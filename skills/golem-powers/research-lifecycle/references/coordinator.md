@@ -43,9 +43,9 @@ Use T3 `delegate_task`, not a headless CLI. Resolve `VERIFIER_ROLE` (default
 `providerInstanceId: "claudeAgent"` with high effort. Call
 `orchestrator_capabilities` first and use the role's catalog-supported options.
 The fleet rule "never fast" means: pass `fastMode: false` wherever the model offers that option,
-and pass no fastMode option for a model that does not offer it (Haiku in T3).
-Haiku's lack of this option does not make its section pending. Keep
-`claude.judgment` (Opus) only as an explicit escalation for a contested section;
+and pass no fastMode option for a model that does not offer it (`claude.research.verifier` in T3; model per `standards/model-roles.json`).
+The resolved `claude.research.verifier` model's lack of this option does not make its section pending. Keep
+`claude.judgment` (model per `standards/model-roles.json`) only as an explicit escalation for a contested section;
 record the reason and resolved model, with fastMode:false when offered.
 
 Run at most 2 concurrent verifier children (fleet canon #5); queue the rest and
