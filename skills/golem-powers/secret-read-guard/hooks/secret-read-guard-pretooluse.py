@@ -150,7 +150,9 @@ def directory_grep_reason(tool_input, absolute, cwd, secrets):
         # Claude's native binary selects embedded ripgrep through argv[0].
         binary = claude
     if not binary:
-        candidates = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg"]
+        # Standard optional installation prefixes; no developer-home paths.
+        candidates = [os.path.join(prefix, "bin", "rg")
+                      for prefix in ("/opt/homebrew", "/usr/local")]
         installed_claude = claude or shutil.which("claude")
         install = os.path.dirname(os.path.realpath(installed_claude)) if installed_claude else None
         if install:
