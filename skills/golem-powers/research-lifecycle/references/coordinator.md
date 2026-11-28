@@ -38,14 +38,15 @@ The brief names the lead as step owner; you cannot self-override the family rule
 ## Visible section verifiers
 
 Use T3 `delegate_task`, not a headless CLI. Resolve `VERIFIER_ROLE` (default
-`claude.research.verifier`) from `standards/model-roles.json` using
+`claude.judgment`, the existing Claude role supporting the required option) from `standards/model-roles.json` using
 `scripts/model-roles.mjs`; pass the resolved model explicitly and pin
 `providerInstanceId: "claudeAgent"`, `options: {effort: "high", fastMode: false}`.
-Call `orchestrator_capabilities` first. If that role's catalog lacks fastMode,
+Call `orchestrator_capabilities` first. The optional `claude.research.verifier`
+role currently lacks fastMode in T3. If a selected role's catalog lacks fastMode,
 leave the section pending and report the unsupported option to the step owner;
-never silently omit it or switch models. The owner may explicitly select the
-existing `claude.judgment` role as verifier override (currently supports this
-option). Do not change the role registry merely to bypass a capability check.
+never silently omit it or switch models. The coordinator may return to the documented default for a new launch only after
+recording that explicit role choice. Do not change the role registry merely to
+bypass a capability check.
 
 Create one visible child per frozen section, with only its section, sources,
 fixed claims, pinned baseline and verifier rubric. Do not pass other sections,

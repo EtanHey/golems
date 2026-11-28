@@ -8,6 +8,7 @@ test('research verification uses visible model-pinned subscription children', ()
   for (const text of [skill, coordinator]) {
     assert.match(text, /delegate_task/);
     assert.match(text, /claude\.research\.verifier/);
+    assert.match(text, /claude\.judgment/);
     assert.match(text, /fastMode:\s*false/);
     assert.match(text, /standards\/model-roles\.json/);
     assert.doesNotMatch(text, /verify-section\.mjs|API-key launcher|never a subscription/);
