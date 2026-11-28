@@ -19,16 +19,37 @@ PR whose worktree matched when `--lease-pr` was missing; it now refuses to run w
   #1007's code was never at fault.
 
 ## Usage
-- `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR> [--lease-repo <its clean worktree>]`.
+- `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR> [--lease-repo <its clean worktree>] [--no-m1-install "<why>"]`.
 - Pin a PR **you own** and won't push during the receipt. Without `--lease-pr` the script fails before any side effect.
 - The lease PR can't be the PR you just merged; it has to still be open. If you have none, open a small draft PR for real
   follow-up work and use that.
 - The row only checks a force-push command against the hook. It never runs the push, so the lease PR is not modified.
-- Order (2026-11-26): arguments, then the lease lookup and validation (read-only `gh`/`git`), then the hook install and
-  trust check, then the live rows. Without a valid lease nothing on the machine changes.
+- Order (2026-11-26, M1 step added 2026-11-28): arguments, then the lease lookup and validation (read-only `gh`/`git`),
+  then the hook install and trust check, then the M1 install of the merge's release (below), then the live rows. Without a
+  valid lease nothing on either machine changes.
 - A failed live-rows run still prints the receipt URL (or says no receipt was posted by this run), runs freshness and
   retention, then exits 1 with `live rows FAILED (exit N); <receipt>; freshness: <line>`. Before this, the script stopped
   at `bash failed: null` and printed nothing (#1366's receipt, 2026-11-26).
+
+## The M1 runs the merge's release before the rows (2026-11-28)
+`installed-skill-parity` compares this checkout (master) with the M1's **installed** release. `golems-release.yml`
+publishes `v<UTC committer date YYYY.MM.DD>-<sha7>` about 2 minutes after each master merge, but until now nothing
+installed it on the M1, so every skill-touching merge's receipt failed parity (#1358's receipt: FAIL 2/3) until someone
+installed the release by hand. Now, after the trust check and before `live-rows.sh`:
+1. `gh pr view <N> --json state,mergeCommit` gives the merge SHA; the tag follows `scripts/release/README.md`. The run
+   waits up to `--release-wait-min` (default 15) for that release to be published with its 3 assets, printing progress,
+   else stops: `release v… for <sha8> not published after <n> min`.
+2. Admission over `ssh m1` (BatchMode): at least 32 GiB free in `~`, and `~/.m1-heavy.next` empty, absent or naming
+   `post-merge-live-pr<N>`; otherwise it stops with `M1 install blocked: <reason>`. A heavy lock (`~/.m1-heavy.lock`)
+   held by another owner is waited on up to `--m1-lock-wait-min` (default 20), then `M1 install blocked: heavy lock held
+   by "<last took line>"`. The lock is never removed.
+3. One ssh session takes the heavy lock (`mkdir`, a `took` line in `~/.m1-heavy.log`), re-checks the reserve under it,
+   runs `sh ~/.golems/current/scripts/release/install.sh --channel <tag>`, and releases the lock (`released` line,
+   `rmdir`) on any exit. Then `~/.golems/release.json`'s `commit` must equal the merge SHA, else the run stops.
+4. The live rows, receipt, freshness and retention run as before.
+
+Every failure stops before the rows, so no receipt is measured against a stale M1. The only skip is
+`--no-m1-install "<why>"`, whose reason is printed in the run output; there is no environment-variable bypass.
 
 ## Options considered
 1. **Keep the auto-pick, document pinning** (this note): zero code risk tonight, but relies on leads reading it.
@@ -42,5 +63,7 @@ GitHub author), and an explicit flag is the cheapest way to make the receipt det
 ## Verification
 - `scripts/tests/ratchet-post-merge.test.mjs`: no `--lease-pr` fails closed with no tool call; only the named PR's clean
   exact-head worktree is accepted; dirty or mismatched worktrees are refused; an invalid lease never reaches the hook
-  install; a failed live-rows run still reports its receipt, freshness and retention and exits non-zero.
+  install; a failed live-rows run still reports its receipt, freshness and retention and exits non-zero; the M1 step
+  installs the merge's release (waiting for it), admits on disk, reserve and heavy lock, checks `release.json`, and stops
+  with no rows on any failure. The fake `ssh m1` runs the real remote scripts in a scratch HOME.
 - skill-creator's `.claude/skills/verify-merge-receipts/` (TLA+ `LiveReceiptIsolated`).

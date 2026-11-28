@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 test('post-merge wrapper requires --lease-pr and picks only that PR\'s clean exact-head worktree', () => {
@@ -31,7 +31,8 @@ else process.exit(9);
 `;
     for (const name of ['git', 'gh', 'bash']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
     writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'), "console.log('freshness PASS');");
-    const run = (extra = {}, args = []) => spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
+    // Lease selection only: the M1 install step has its own tests below, so skip it explicitly here.
+    const run = (extra = {}, args = []) => spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args, '--no-m1-install', 'lease-only test'],
       { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH,
         EXPECT_PATH: process.env.HOME + '/.t3/worktrees/golems/valid', ...extra } });
     // Never auto-pick (#1007; FV3 TLA+ LiveReceiptIsolated): no --lease-pr fails closed with the fix in the message.
@@ -71,7 +72,8 @@ else process.exit(9);
 });
 
 
-// One fake for gh, git and bash that logs every call. A valid lease exists (PR #7, clean worktree at its head)
+const MERGE_SHA = 'e2a66c5b' + '0'.repeat(32), TAG = 'v2026.11.28-e2a66c5';
+// One fake for gh, git, bash and ssh that logs every call. A valid lease exists (PR #7, clean worktree at its head)
 // unless NO_LEASE is set; LIVE_ROWS_EXIT and STICKY steer the live-rows run and the posted receipt.
 function sandbox(prefix) {
   mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
@@ -92,26 +94,59 @@ if (name === 'bash') {
   if (a[0].endsWith('live-rows.sh')) { if (e.STICKY_AFTER) require('fs').writeFileSync(e.CALL_LOG + '.posted', ''); process.exit(Number(e.LIVE_ROWS_EXIT || 0)); }
   process.exit(8);
 }
-if (name === 'gh' && a[0] === 'pr') console.log(JSON.stringify([{number:7,headRefName:'lease',headRefOid:'abc'}]));
+if (name === 'ssh') {
+  // The M1: run the remote command for real, locally, in a scratch HOME with a fake df (M1_FREE_KIB).
+  const cmd = a.slice(a.indexOf('m1') + 1), input = (() => { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } })();
+  // Races: another lane reserves or takes the lock between the admission probe and the install.
+  if (cmd.includes('install') && e.M1_NEXT_LATE) fs.writeFileSync(e.M1_HOME + '/.m1-heavy.next', e.M1_NEXT_LATE + '\\n');
+  if (cmd.includes('install') && e.M1_LOCK_LATE && !fs.existsSync(e.M1_HOME + '/.m1-heavy.lock')) {
+    fs.mkdirSync(e.M1_HOME + '/.m1-heavy.lock'); fs.appendFileSync(e.M1_HOME + '/.m1-heavy.log', e.M1_LOCK_LATE + '\\n');
+  }
+  const r = require('child_process').spawnSync(cmd[0], cmd.slice(1), { input, cwd: e.M1_HOME, stdio: ['pipe', 'inherit', 'inherit'],
+    env: { ...e, HOME: e.M1_HOME, PATH: e.M1_BIN + ':' + e.PATH } });
+  process.exit(r.status ?? 1);
+}
+if (name === 'gh' && a[0] === 'pr' && a[1] === 'view') console.log(JSON.stringify({ state: 'MERGED', mergeCommit: { oid: e.MERGE_SHA } }));
+else if (name === 'gh' && a[0] === 'pr') console.log(JSON.stringify([{number:7,headRefName:'lease',headRefOid:'abc'}]));
+else if (name === 'gh' && a[0] === 'api' && a[1] === 'repos/EtanHey/golems/commits/' + e.MERGE_SHA) console.log('2026-11-28T19:00:00Z');
+else if (name === 'gh' && a[0] === 'release') {
+  const seen = fs.existsSync(e.CALL_LOG + '.release') ? Number(fs.readFileSync(e.CALL_LOG + '.release', 'utf8')) : 0;
+  fs.writeFileSync(e.CALL_LOG + '.release', String(seen + 1));
+  if (e.RELEASE_AFTER === 'never' || seen < Number(e.RELEASE_AFTER || 0)) { console.error('release not found'); process.exit(1); }
+  console.log(JSON.stringify({ isDraft: false, assets: ['golems-' + a[2].slice(1) + '.tar.gz', 'MANIFEST.json', 'SHA256SUMS'].map(name => ({ name })) }));
+}
 else if (name === 'gh' && a[0] === 'api') { const fs = require('fs'); if (e.GH_FAIL_FIRST && !fs.existsSync(e.CALL_LOG + '.looked')) { fs.writeFileSync(e.CALL_LOG + '.looked', ''); process.exit(1); } const s = e.STICKY_AFTER && require('fs').existsSync(e.CALL_LOG + '.posted') ? e.STICKY_AFTER : e.STICKY; console.log(JSON.stringify([s ? [JSON.parse(s)] : []])); }
 else if (a[0] === 'worktree') process.stdout.write('worktree /lease\\0HEAD abc\\0branch refs/heads/lease\\0\\0');
 else if (a[2] === 'rev-parse') console.log('abc');
 else if (a[2] === 'status') { if (e.NO_LEASE) console.log(' M dirty'); }
 else process.exit(9);
 `;
-  for (const name of ['bash', 'gh', 'git']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
+  for (const name of ['bash', 'gh', 'git', 'ssh']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
   writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'),
     `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.CALL_LOG, 'freshness\\n'); console.log('live-tier freshness abc12345: FAIL: receipt ok:false'); process.exit(1);`);
   writeFileSync(join(dir, 'scripts/ratchet/prune-runs.mjs'),
     `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.CALL_LOG, 'prune ' + process.argv.slice(2).join(' ') + '\\n'); console.log('Apply: 0/0 entries');`);
-  const log = join(dir, 'calls');
+  const log = join(dir, 'calls'), m1 = join(dir, 'm1home'), m1bin = join(dir, 'm1bin');
+  mkdirSync(m1bin);
+  writeFileSync(join(m1bin, 'df'), `#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk3s5 1 1 %s 1%% /\\n' "\${M1_FREE_KIB:-104857600}"\n`, { mode: 0o755 });
   const run = (env = {}, args = ['--lease-pr', '7']) => {
-    writeFileSync(log, ''); rmSync(log + '.posted', { force: true }); rmSync(log + '.looked', { force: true });
+    writeFileSync(log, ''); for (const suffix of ['.posted', '.looked', '.release']) rmSync(log + suffix, { force: true });
+    // A fresh scratch M1 HOME: the current release's installer records its call and whether the heavy lock was held.
+    rmSync(m1, { recursive: true, force: true });
+    mkdirSync(join(m1, '.golems/current/scripts/release'), { recursive: true });
+    writeFileSync(join(m1, '.golems/current/scripts/release/install.sh'), `[ -d "$HOME/.m1-heavy.lock" ] && held=held || held=free
+echo "m1-install $* lock=$held" >> "$CALL_LOG"
+printf '{"version":"x","commit":"%s"}\\n' "\${M1_INSTALL_COMMIT:-$MERGE_SHA}" > "$HOME/.golems/release.json"
+echo "golems installed ($2)"
+`);
+    if (env.M1_NEXT) writeFileSync(join(m1, '.m1-heavy.next'), env.M1_NEXT + '\n');
+    if (env.M1_LOCK_OWNER) { mkdirSync(join(m1, '.m1-heavy.lock')); writeFileSync(join(m1, '.m1-heavy.log'), env.M1_LOCK_OWNER + '\n'); }
     const r = spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
-      { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH, CALL_LOG: log, ...env } });
+      { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH, CALL_LOG: log,
+        M1_HOME: m1, M1_BIN: m1bin, MERGE_SHA, ...env } });
     return { ...r, calls: readFileSync(log, 'utf8') };
   };
-  return { dir, run };
+  return { dir, run, m1 };
 }
 
 test('post-merge wrapper changes nothing on the machine without a valid lease', () => {
@@ -192,5 +227,125 @@ test('post-merge wrapper blocks missing Codex trust after the lease and before r
     expect(ok.stderr).toContain('post-merge-live: freshness failed (exit 1)');
     expect(ok.calls).toContain('prune --apply');
     expect(ok.calls).toContain('live-rows.sh --merged-pr 42 --lease-pr 7 --lease-repo /lease');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+// golemsgreen-w5 (2026-11-28): installed-skill-parity compares master with the M1's INSTALLED release, so the run installs
+// the merge's own release on the M1 (ssh m1, heavy-lock admission) and checks its release.json before any live row.
+const sticky = JSON.stringify({ user: { login: 'EtanHey' }, body: '<!-- ratchet-table: golems-ratchet-live -->', html_url: 'https://example.invalid/r' });
+const m1Calls = calls => calls.split('\n').filter(line => /^(gh (pr view|release)|ssh|m1-install|bash .*live-rows\.sh)/.test(line))
+  .map(line => line.replace(/^bash \S*live-rows\.sh.*/, 'live-rows').replace(/^ssh -o BatchMode=yes -o ConnectTimeout=10 m1 /, 'ssh m1 '));
+
+test('post-merge wrapper installs the merged release on the M1 and checks release.json before the live rows', () => {
+  const { dir, run, m1 } = sandbox('post-merge-m1-');
+  try {
+    const r = run({ STICKY: sticky });
+    expect(r.stderr).not.toContain('M1 install');
+    expect(m1Calls(r.calls)).toEqual([
+      'gh pr view 42 --repo EtanHey/golems --json state,mergeCommit',
+      `gh release view ${TAG} --repo EtanHey/golems --json isDraft,assets`,
+      'ssh m1 sh -s -- admission',
+      `ssh m1 sh -s -- install post-merge-live-pr42 ${TAG}`,
+      `m1-install --channel ${TAG} lock=held`,
+      'ssh m1 cat .golems/release.json',
+      'live-rows',
+    ]);
+    expect(r.stdout).toContain(`post-merge-live: M1 on ${TAG} (release.json commit e2a66c5b == merge)`);
+    // The heavy lock was taken for the install and released after it, with both log lines.
+    expect(existsSync(join(m1, '.m1-heavy.lock'))).toBe(false);
+    expect(readFileSync(join(m1, '.m1-heavy.log'), 'utf8')).toMatch(/^post-merge-live-pr42 took \d\d:\d\d\npost-merge-live-pr42 released \d\d:\d\d\n$/);
+    // A reserve naming this run is admitted.
+    const reserved = run({ STICKY: sticky, M1_NEXT: 'post-merge-live-pr42 (orc)' });
+    expect(reserved.calls).toContain(`m1-install --channel ${TAG} lock=held`);
+    expect(reserved.calls).toContain('live-rows.sh');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post-merge wrapper waits for the release, and stops with no rows when it never appears', () => {
+  const { dir, run } = sandbox('post-merge-release-');
+  try {
+    const late = run({ STICKY: sticky, RELEASE_AFTER: '2' }, ['--lease-pr', '7', '--release-wait-min', '0.05']);
+    expect(late.stdout).toContain(`post-merge-live: waiting for release ${TAG} (3 assets) (check 1,`);
+    expect(late.stdout).toContain('(check 2,');
+    expect(late.calls.match(/gh release view/g)).toHaveLength(3);
+    expect(late.calls).toContain('live-rows.sh');
+    const never = run({ STICKY: sticky, RELEASE_AFTER: 'never' }, ['--lease-pr', '7', '--release-wait-min', '0.002']);
+    expect(never.status).toBe(1);
+    expect(never.stderr).toContain(`post-merge-live: release ${TAG} for e2a66c5b not published after 0.002 min`);
+    expect(never.calls).not.toContain('ssh');
+    expect(never.calls).not.toContain('live-rows.sh');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post-merge wrapper refuses a blocked M1: low disk, foreign reserve, held lock; no install, no rows', () => {
+  const { dir, run, m1 } = sandbox('post-merge-admit-');
+  try {
+    const cases = [
+      [{ M1_FREE_KIB: String(10 * 1048576) }, [], 'M1 install blocked: 10.0 GiB free in ~ (need 32)'],
+      [{ M1_NEXT: 'brainlayer-backup' }, [], 'M1 install blocked: ~/.m1-heavy.next reserved for "brainlayer-backup" (not post-merge-live-pr42)'],
+      [{ M1_NEXT: 'post-merge-live-pr420' }, [], 'M1 install blocked: ~/.m1-heavy.next reserved for "post-merge-live-pr420" (not post-merge-live-pr42)'],
+      [{ M1_LOCK_OWNER: 'w223 took 10:00' }, ['--m1-lock-wait-min', '0.01'], 'M1 install blocked: heavy lock held by "w223 took 10:00" after 0.01 min'],
+    ];
+    for (const [env, extra, message] of cases) {
+      const r = run({ STICKY: sticky, ...env }, ['--lease-pr', '7', ...extra]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(message);
+      expect(r.calls).toContain('ssh -o BatchMode=yes -o ConnectTimeout=10 m1 sh -s -- admission');
+      expect(r.calls).not.toContain('m1-install');
+      expect(r.calls).not.toContain('live-rows.sh');
+    }
+    // The install re-checks under the lock: a late reserve stops it (lock released), a raced lock is waited on.
+    const lateNext = run({ STICKY: sticky, M1_NEXT_LATE: 'brainlayer-backup' });
+    expect(lateNext.status).toBe(1);
+    expect(lateNext.stderr).toContain('M1 install blocked: ~/.m1-heavy.next reserved for "brainlayer-backup" (not post-merge-live-pr42)');
+    expect(lateNext.calls).not.toContain('m1-install');
+    expect(lateNext.calls).not.toContain('live-rows.sh');
+    expect(existsSync(join(m1, '.m1-heavy.lock'))).toBe(false);
+    const lateOther = run({ STICKY: sticky, M1_NEXT_LATE: 'post-merge-live-pr420' });
+    expect(lateOther.stderr).toContain('M1 install blocked: ~/.m1-heavy.next reserved for "post-merge-live-pr420" (not post-merge-live-pr42)');
+    expect(lateOther.calls).not.toContain('m1-install');
+    // An unreachable M1 is a block, never a skip.
+    const down = run({ STICKY: sticky, M1_HOME: join(dir, 'no-such-m1') });
+    expect(down.status).toBe(1);
+    expect(down.stderr).toContain('M1 install blocked: admission probe failed: ssh failed');
+    expect(down.calls).not.toContain('live-rows.sh');
+    const lateLock = run({ STICKY: sticky, M1_LOCK_LATE: 'w224 took 11:00' }, ['--lease-pr', '7', '--m1-lock-wait-min', '0.01']);
+    expect(lateLock.status).toBe(1);
+    expect(lateLock.stderr).toContain('M1 install blocked: heavy lock held by "w224 took 11:00" after 0.01 min');
+    expect(lateLock.calls).not.toContain('m1-install');
+    expect(lateLock.calls).not.toContain('live-rows.sh');
+    // Another owner's lock is waited on (progress printed) and never removed.
+    const held = run({ STICKY: sticky, M1_LOCK_OWNER: 'w223 took 10:00' }, ['--lease-pr', '7', '--m1-lock-wait-min', '0.01']);
+    expect(held.stdout).toContain('post-merge-live: waiting for the M1 heavy lock (held by "w223 took 10:00") (check 1,');
+    expect(existsSync(join(m1, '.m1-heavy.lock'))).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30_000);
+
+test('post-merge wrapper stops when the M1 release.json is not the merge commit', () => {
+  const { dir, run } = sandbox('post-merge-stale-');
+  try {
+    const r = run({ STICKY: sticky, M1_INSTALL_COMMIT: 'f'.repeat(40) });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`post-merge-live: M1 ~/.golems/release.json commit ${'f'.repeat(40)} != merge ${MERGE_SHA}; live rows not run against a stale M1`);
+    expect(r.calls).toContain(`m1-install --channel ${TAG}`);
+    expect(r.calls).not.toContain('live-rows.sh');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post-merge wrapper skips the M1 install only with a printed --no-m1-install reason', () => {
+  const { dir, run } = sandbox('post-merge-skip-');
+  try {
+    const r = run({ STICKY: sticky }, ['--lease-pr', '7', '--no-m1-install', 'M1 offline for backup (orc)']);
+    expect(r.stdout).toContain('post-merge-live: M1 install SKIPPED (--no-m1-install): M1 offline for backup (orc)');
+    expect(r.calls).not.toContain('ssh');
+    expect(r.calls).not.toContain('gh release');
+    expect(r.calls).toContain('live-rows.sh');
+    for (const reason of ['', '  ']) {
+      const bad = run({ STICKY: sticky }, ['--lease-pr', '7', '--no-m1-install', reason]);
+      expect(bad.status).toBe(1);
+      expect(bad.stderr).toContain('--no-m1-install "<why>"');
+      expect(bad.calls).toBe('');
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
