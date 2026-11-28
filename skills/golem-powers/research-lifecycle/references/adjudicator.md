@@ -6,6 +6,8 @@ the coordinator brief explicitly
 overrides that rule (record it and double the VERIFIED audit). Read-only except assigned outputs; no
 subagents, installs, credential changes or memory writes.
 
+A verifier never adjudicates its own section; use a separate child invocation.
+
 ## Queue and independence
 
 Receive the fixed claim lists, original report sections/citations, section verdicts,

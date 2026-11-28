@@ -160,6 +160,11 @@ up front and carried in the record: Claude `--auth oauth --oauth-reason <why>`
 The other way round holds too: no seat, worker or reviewer runs on a key; fleet work stays on the
 login (Etan's ruling, 2026-11-25: the API keys are paid credits, not for fleet work).
 
+Ordinary research workers and section verifiers are NOT eval judges: they run as
+normal subscription-backed T3 children. Only evals, judges scoring evals and
+benches bill API keys under this rule; fact verification in the research lifecycle
+is ordinary fleet work.
+
 ### Eval Result Provenance — Validity Gate
 
 **No provenance = no eval.** Every static or live eval result MUST record one

@@ -19,9 +19,9 @@ The brief names the lead as step owner; you cannot self-override the family rule
 2. Pin the grounding corpus/code revision. Split on report headings and freeze
    exact numbered claim lists before grading. Pass each child its section,
    citations, list, baseline and references/verifier.md; require exact ID coverage.
-3. Post the batch projection before fan-out (SKILL.md planning figures are
-   estimates, not caps). Choose explicit per-call budgets, sum them against the
-   batch budget and retain reported usage.
+3. Resolve the verifier role and validate the live T3 catalog before fan-out.
+   Record model, effort and fast-mode setting; these are ordinary subscription
+   workers, not paid eval cells.
 4. Start section verifiers. While they run, organize reports and associated
    prompts and orchestrate the lifecycle; the Drive-capable child performs its
    Drive/NotebookLM steps. Keep verification moving while waiting for its receipt.
@@ -35,31 +35,34 @@ The brief names the lead as step owner; you cannot self-override the family rule
    summary with per-report filed links, R-number associations, verdict counts,
    storage evidence, unresolved items and lifecycle gate results.
 
-## API-key section verifiers
+## Visible section verifiers
 
-Run these commands from a golems checkout (a symlinked install works). A copied
-skill without the checkout registry fails GOLEMS_CHECKOUT_REQUIRED.
+Use T3 `delegate_task`, not a headless CLI. Resolve `VERIFIER_ROLE` (default
+`claude.research.verifier`) from `standards/model-roles.json` using
+`scripts/model-roles.mjs`; pass the resolved model explicitly and pin
+`providerInstanceId: "claudeAgent"`, `options: {effort: "high", fastMode: false}`.
+Call `orchestrator_capabilities` first. If that role's catalog lacks fastMode,
+leave the section pending and report the unsupported option to the step owner;
+never silently omit it or switch models. The owner may explicitly select the
+existing `claude.judgment` role as verifier override (currently supports this
+option). Do not change the role registry merely to bypass a capability check.
 
-For a Claude-family verifier parameter, resolve its model through the role
-registry and use this launcher, not a subscription-backed delegate_task:
+Create one visible child per frozen section, with only its section, sources,
+fixed claims, pinned baseline and verifier rubric. Do not pass other sections,
+other verdicts, private answer keys or the full report. Each task is read-only,
+no children or memory writes; return JSON to the coordinator. Logical input
+isolation is not OS filesystem confinement. The coordinator validates exact ID
+coverage before persisting results.
 
-```bash
-( set -e; set -a; . ~/.config/golems/anthropic-api.env; set +a;
-  node skills/golem-powers/research-lifecycle/scripts/verify-section.mjs \
-    --role "$VERIFIER_ROLE" --prompt-file "$SECTION_PROMPT" \
-    --out "$SECTION_RESULT" --budget-usd "$SECTION_BUDGET_USD" )
-```
+Retain each task ID, child thread link, selected/observed model and options,
+verdict artifact and unresolved state. A failed launch stays pending: record its
+real exit code or signal and the stderr line naming the problem, redacting
+credentials before saving or sharing it. If T3 exposes only a structured error,
+record that exact error and mark exit/signal/stderr unavailable; never invent
+an underlying cause or replace it with a generic success/failure label. Never
+load an API key or retry with an API launcher to work around a child failure.
 
-The key is scoped to that subshell and the clean child's environment; never
-print it, export it globally or write it into the project. The launcher offers
-only Read, Grep, Glob, WebSearch and WebFetch, no ambient MCPs/hooks/credentials.
-Read/Grep/Glob deny the real home credential directories and cell auth directory;
-the child runs in its own cell. It rejects missing/wrong init apiKeySource, child failure, cell leaks and
-unscannable artifacts. It redacts decoded JSON before atomic output, then cleans
-its own cell. A failure leaves the section pending; never retry on subscription.
-Read-only tools are not OS filesystem/network confinement; don't claim that.
-
-For a Codex-family parameter, resolve its model and use delegate_task with
-serviceTier default, effort high and a read-only verification task. Switch the
-adjudicator family as required by the step, or record the owner's override and
-expanded audit. No verifier may itself write memory.
+For an explicit Codex-family override use `delegate_task`, the resolved model,
+serviceTier default and high effort. Switch adjudicator family as required.
+Send the flags, VERIFIED audit and critical unresolved queue to a separate
+adjudicator; a verifier never adjudicates its own section. No verifier writes memory.
