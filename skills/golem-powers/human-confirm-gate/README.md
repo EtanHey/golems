@@ -152,14 +152,21 @@ The command classifier recognizes the explicit command/flag grammar of
 [github/gh-stack v0.1.0](https://github.com/github/gh-stack/tree/v0.1.0/cmd).
 Help/version and `view` pass. `link` follows ordinary PR creation/edit policy:
 its branch push is non-force and atomic. Stack navigation, initialization,
-`add`, `merge`, and `unstack` (alias `delete`) also pass; unstack removes stack
+`add`, and `unstack` (alias `delete`) also pass; unstack removes stack
 membership/tracking, never branch refs. `feedback` opens a browser form without
-posting. Unknown subcommands or flags fail closed with a named explanation;
-`list` and `status` are not commands in this version.
+posting, but is confirmation-gated as outward communication by the lead's ruling.
+Unknown subcommands or flags fail closed with a named explanation;
+`list` and `status` are allowed as read-only names by the lead's ruling, although
+v0.1.0 does not implement them and rejects them itself.
 
 `push`, `submit`, and `sync` require the existing force-push confirmation because
 they implicitly use force-with-lease. `rebase` and `modify` require history-rewrite
 confirmation. These stack-wide operations cannot use the narrow own-branch lease
-exception. Alias removal requires confirmation; alias creation follows ordinary
-local setup policy. Help is exempt only when parsed as a real boolean help flag,
+exception. `merge` requires confirmation because it merges several PRs outside
+the per-PR preflight; merge each PR through preflight instead. Every non-help
+`alias` request is blocked: it writes an exec wrapper (default `gs`, or e.g.
+`gst`) whose subsequent `gs push` / `gst push` the gate cannot inspect.
+`gh extension exec stack ...` follows the same policy after global GitHub flags;
+every other `gh extension exec <extension>` fails closed. Help is exempt only
+when parsed as a real boolean help flag,
 never when consumed as an option value or placed after `--`.

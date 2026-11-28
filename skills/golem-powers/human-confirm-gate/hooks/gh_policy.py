@@ -281,7 +281,7 @@ _STACK_FLAGS = {
     'unstack': ('', '', 'local', ''),
     'alias': ('', '', 'remove', ''),
     **{verb: ('', '', '', '') for verb in
-       ('checkout', 'bottom', 'down', 'switch', 'top', 'trunk', 'up', 'feedback')},
+       ('checkout', 'bottom', 'down', 'switch', 'top', 'trunk', 'up', 'feedback', 'list', 'status')},
 }
 _STACK_FLAGS['delete'] = _STACK_FLAGS['unstack']
 
@@ -344,13 +344,16 @@ def stack_operations(args, cwd):
     # Do not use the narrow own-branch lease exception: stack members and remote
     # leases are resolved later by the extension, outside this inspection.
     if verb in ('push', 'submit', 'sync'):
-        return [dict(class_='force', repo=cwd, refs=args, remote='')]
+        return [dict(class_='force', repo=cwd, refs=args, remote='', stack_command=verb)]
     if verb in ('rebase', 'modify'):
-        return [dict(class_='rewrite', repo=cwd, refs=args)]
-    if verb == 'alias' and flags.get('remove'):
-        return [dict(class_='settings', repo=cwd, target=['stack', 'alias', 'remove'])]
+        return [dict(class_='rewrite', repo=cwd, refs=args, stack_command=verb)]
+    if verb == 'alias':
+        raise StackRefused("Blocked: gh stack alias installs or changes an exec wrapper the gate can't inspect. Use gh stack directly.")
+    if verb in ('feedback', 'merge'):
+        return [dict(class_='settings', repo=cwd, target=['stack', verb], stack_command=verb)]
     # link uses git.Push(..., false, true); unstack/delete removes tracking and
-    # stack membership only, never branches. feedback opens a form, never posts.
+    # stack membership only, never branches. list/status are reserved read-only
+    # names per the lead ruling; v0.1.0 itself rejects those unsupported verbs.
     return []
 
 
@@ -358,6 +361,11 @@ def operations(args, cwd, literal_names=frozenset(), splits=lambda word: '$' in 
     while args and (args[0] in ('-R', '--repo', '--hostname') or args[0].startswith(('--repo=', '--hostname='))):
         args = args[2:] if '=' not in args[0] else args[1:]
     if not args: return []
+    if args[:2] == ['extension', 'exec']:
+        if args[2:3] != ['stack']:
+            extension = args[2] if len(args) > 2 else '<missing>'
+            raise StackRefused(f"Blocked: unknown gh extension exec extension {extension!r}. Only stack has an inspected policy.")
+        return stack_operations(args[3:], cwd)
     if args[0] == 'stack': return stack_operations(args[1:], cwd)
     if args[0] not in BUILTINS or '$' in args[0] or '`' in args[0]:
         raise ValueError('unresolved GitHub CLI alias/subcommand')

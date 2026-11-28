@@ -93,14 +93,21 @@ def test_pinned_gate_write_names_the_rule(tmp_path, tool, tree, command, symlink
 
 
 @pytest.mark.parametrize('command,reason', [
+    ('gh stack alias gst', "Blocked: gh stack alias installs or changes an exec wrapper the gate can't inspect. Use gh stack directly."),
+    ('gh stack feedback', "Blocked: gh stack feedback opens an outward feedback form, so Etan has to approve it. Ask the lead to route it to him."),
+    ('gh stack merge', "Blocked: gh stack merge merges several PRs outside the per-PR preflight. Merge each PR through the preflight instead; Etan has to approve a stack merge."),
+    ('gh extension exec other', "Blocked: unknown gh extension exec extension 'other'. Only stack has an inspected policy."),
     ('gh stack future', "Blocked: unknown gh stack subcommand 'future'. Use a supported, literal subcommand."),
-    ('gh stack push', "Blocked: force-pushing can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
-    ('gh stack sync', "Blocked: force-pushing can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
-    ('gh stack submit --auto', "Blocked: force-pushing can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
-    ('gh stack rebase', "Blocked: rewriting git history can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
-    ('gh stack modify', "Blocked: rewriting git history can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
+    ('gh stack push', "Blocked: gh stack push force-pushes branches, so Etan has to approve it. Ask the lead to route it to him."),
+    ('gh stack sync', "Blocked: gh stack sync force-pushes branches, so Etan has to approve it. Ask the lead to route it to him."),
+    ('gh stack submit --auto', "Blocked: gh stack submit force-pushes branches, so Etan has to approve it. Ask the lead to route it to him."),
+    ('gh stack rebase', "Blocked: gh stack rebase rewrites branch history, so Etan has to approve it. Ask the lead to route it to him."),
+    ('gh stack modify', "Blocked: gh stack modify rewrites branch history, so Etan has to approve it. Ask the lead to route it to him."),
 ])
-def test_stack_denial_names_the_action(tmp_path, command, reason):
+@pytest.mark.parametrize('extension_exec', [False, True])
+def test_stack_denial_names_the_action(tmp_path, command, reason, extension_exec):
+    if extension_exec:
+        command = command.replace('gh stack ', 'gh extension exec stack ')
     result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)],
         input=json.dumps(dict(tool_name='Bash', cwd=str(tmp_path), tool_input=dict(command=command))),
         text=True, capture_output=True, env={**os.environ, 'HOME': str(tmp_path)}, timeout=10)
@@ -110,7 +117,10 @@ def test_stack_denial_names_the_action(tmp_path, command, reason):
 
 @pytest.mark.parametrize('command', ['gh stack --help',
     'cd ~/Gits/tokenlayer && gh stack link 221 223', 'gh stack view --json',
-    'gh stack link topic next', 'gh stack push --help'])
+    'gh stack link topic next', 'gh stack push --help',
+    'gh stack alias --help', 'gh stack merge --help',
+    'gh extension exec stack view', 'gh extension exec stack link 221 223',
+    'gh -R o/r --hostname github.com extension exec stack view'])
 def test_stack_allowed_at_hook_boundary(tmp_path, command):
     result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)],
         input=json.dumps(dict(tool_name='Bash', cwd=str(tmp_path), tool_input=dict(command=command))),
