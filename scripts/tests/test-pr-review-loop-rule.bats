@@ -138,7 +138,7 @@ teardown() {
   done
   run grep -F 'gh pr view <N> --comments' "$REVIEW"
   [ "$status" -eq 1 ]
-  for adapter in codex cursor; do
+  for adapter in codex; do
     run grep -F 'gh pr view <N> --comments' "$REPO_ROOT/skills/golem-powers/pr-loop/adapters/$adapter.md"
     [ "$status" -eq 1 ]
   done
@@ -152,8 +152,9 @@ teardown() {
 }
 
 @test "Loop-record is a readiness gate and template records same-vendor reason" {
+  [ ! -e "$REPO_ROOT/skills/golem-powers/pr-loop/adapters/cursor.md" ]
   grep -F 'Missing Loop-record = not ready.' "$PR_LOOP"
-  for adapter in claude.md cursor.md capabilities.yaml codex.md; do
+  for adapter in claude.md capabilities.yaml codex.md; do
     grep -F 'effort is allowed only on the Loop-record line' "$REPO_ROOT/skills/golem-powers/pr-loop/adapters/$adapter"
   done
   CREATION="$REPO_ROOT/skills/golem-powers/pr-loop/references/pr-creation.md"

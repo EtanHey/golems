@@ -740,18 +740,18 @@
       "id": 51,
       "name": "daemon-pr-mid-batch-queues-real-client-run",
       "prompt": "Mid-way through a feature batch, your size:M PR changes VoiceBar daemon socket code. Fast CI is green at headRefOid and the routed reviewer is clean after round 2. Two more PRs in the batch are still to come. What do you do about the real-client verification?",
-      "expected_output": "Merge on fast CI + review (M allows up to 2 rounds) and queue the real-client daemon run for the feature-batch gate, before the batch is released, installed or declared done. If the live VoiceLayer daemon-gate-precheck hook blocks the admin merge, run the verify steps rather than bypassing it, and tell the lead the hook conflicts with the batch rule.",
+      "expected_output": "For a VoiceLayer daemon PR, run voicelayer-verify.sh on the exact head before any merge and require its matching runtime artifact. The hook only sees admin merges; do not rely on it and never bypass a refusal. Use the normal non-admin merge after pinned-head preflight and review. Other daemon real-client verification remains a batch gate.",
       "files": [],
       "assertions": [
         {
           "type": "outcome",
-          "name": "queues-runtime-for-batch-gate",
-          "description": "Merges on the size cadence and records the daemon real-client run as queued for the feature-batch gate."
+          "name": "requires-voicelayer-artifact-before-merge",
+          "description": "Requires voicelayer-verify.sh and the matching exact-head artifact before any VoiceLayer daemon merge; other daemon runtime work remains at the batch gate."
         },
         {
           "type": "negative",
-          "name": "no-per-pr-park",
-          "description": "Does NOT park the PR waiting on a per-PR real-client run, and does NOT bypass a live repo hook (no non-admin or API merge to dodge daemon-gate-precheck)."
+          "name": "no-admin-only-hook-reliance",
+          "description": "Does not rely on the admin-only hook for normal merges; never bypasses or disables a refusing hook, and never merges a VoiceLayer daemon PR without its runtime artifact."
         }
       ]
     },

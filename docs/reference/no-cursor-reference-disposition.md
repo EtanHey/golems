@@ -9,7 +9,8 @@ Etan: "why are we using my cursor usage again...? I need the usage kept for grok
 - `agent-routing/references/*.md`: fan-out recipes, templates and dispatch guidance.
 - `pr-loop/SKILL.md`: Cursor endpoint and Bugbot panel entries.
 - `pr-loop/references/*.md`: retired triggers; preserved signing, fallback and repository guidance.
-- `pr-loop/adapters/{codex,cursor}.md`: Cursor recipes retired; historical link retained.
+- `pr-loop/adapters/codex.md`: Cursor recipes retired; pinned-head preflight retained.
+- `pr-loop/adapters/cursor.md`: removed; supported adapters own PR workflow guidance.
 - `coderabbit/workflows/{red-team,blue-team}.md`: Cursor dispatch steps retired.
 - `weave/{SKILL.md,references/*.md}`: Cursor mining and gathering routes retired.
 - `cmux-agents/adapters/*`: retired provider and Bugbot capabilities.
