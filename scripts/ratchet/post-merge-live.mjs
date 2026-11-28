@@ -46,6 +46,8 @@ const CALL_TIMEOUT = { timeout: 60_000, killSignal: 'SIGKILL' };
 // ConnectTimeout bounds connection setup; ServerAlive kills an established connection that goes silent (~45 s).
 const SSH = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', 'm1'];
 const M1_MIN_FREE_GIB = 32;
+// The M1 script's worst-case group stop after the installer ends: TERM, up to 5 s, KILL, up to 5 s, plus slack.
+const M1_STOP_MS = 12_000;
 // Runs on the M1 (`sh -s -- admission`): free KiB in ~, the reserve file and the heavy-lock holder (last "took" line).
 const ADMISSION = `free=$(df -Pk "$HOME" | awk 'NR==2 {print $4}')
 printf 'free_kib=%s\\n' "$free"
@@ -56,18 +58,48 @@ if [ -d "$HOME/.m1-heavy.lock" ]; then
 else echo 'lock=free'; fi
 `;
 // Runs on the M1 (`sh -s -- install <lane> <tag> <token> <bound-seconds>`): take the heavy lock (mkdir) and write this
-// run's token into it, re-check the reserve file under it, install the tag with the M1's current installer under a
-// watchdog that stops the whole installer tree after <bound-seconds>, and on any exit stop the installer, then release
-// the lock only while it still holds this run's token. Exit 75 = lock raced, 76 = reserved, 77 = no installer, 124 = bound hit.
+// run's token into it, re-check the reserve file under it, install the tag with the M1's current installer in its own
+// process group under a watchdog that signals that whole group after <bound-seconds>, and on any exit stop the group
+// (TERM, 5 s grace, KILL) and confirm none of it still runs; only then release the lock, and only while it still holds
+// this run's token. Exit 75 = lock raced, 76 = reserved, 77 = no installer, 78 = installer group survived KILL (lock
+// kept), 79 = cannot isolate the installer's process group (nothing installed), 124 = bound hit.
 // AIDEV-NOTE: the M1 side bounds and cleans up by itself (Codex r1 #1397): a dropped or killed ssh leaves no signal on a
 // non-pty session, so the watchdog, not the local side, is what ends an orphaned install and frees the lock. Never
 // remove a lock whose owner file is not this run's token.
-const INSTALL = `lane=$2 tag=$3 token=$4 bound=$5 lock="$HOME/.m1-heavy.lock" log="$HOME/.m1-heavy.log" child='' dog=''
+// AIDEV-NOTE: the installer runs in its own process group (perl setpgrp; dash, Linux's /bin/sh, refuses `set -m` with no
+// tty) because a descendant that ignores TERM is reparented once its parent dies and `pgrep -P` can no longer find it,
+// while its pgid stays (Codex Sol r2 #1397: the lock was released with that descendant still running). The lock is
+// released only after `ps` shows no live process in the group; a process that leaves the group itself (setsid) is beyond this.
+const INSTALL = `lane=$2 tag=$3 token=$4 bound=$5 lock="$HOME/.m1-heavy.lock" log="$HOME/.m1-heavy.log" pid='' child='' dog=''
 killtree() { for kid in $(pgrep -P "$1" 2>/dev/null); do killtree "$kid" "$2"; done; kill -"$2" "$1" 2>/dev/null; }
+# The live (non-zombie) pids in process group $1, space-separated; "ps-failed" when ps cannot answer (fail closed: not empty).
+# shellcheck disable=SC2329 # invoked from release (the EXIT trap)
+members() {
+  out=$(ps -A -o pid= -o pgid= -o stat= 2>/dev/null) || { echo ps-failed; return; }
+  printf '%s\\n' "$out" | awk -v g="$1" '$2 == g && $3 !~ /^Z/ {printf "%s%s", s, $1; s=" "}'
+}
+# Stop process group $1: TERM, up to 5 s grace, KILL, up to 5 s to go. Fails while any member still runs.
+# shellcheck disable=SC2329 # invoked from release (the EXIT trap)
+stopgroup() {
+  [ -n "$(members "$1")" ] || return 0
+  kill -TERM -"$1" 2>/dev/null
+  n=0; while [ -n "$(members "$1")" ] && [ "$n" -lt 10 ]; do sleep 0.5; n=$((n + 1)); done
+  [ -n "$(members "$1")" ] || return 0
+  kill -KILL -"$1" 2>/dev/null
+  n=0; while [ -n "$(members "$1")" ] && [ "$n" -lt 10 ]; do sleep 0.5; n=$((n + 1)); done
+  [ -z "$(members "$1")" ]
+}
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 release() {
   [ -n "$dog" ] && killtree "$dog" TERM
-  if [ -n "$child" ]; then killtree "$child" TERM; sleep 1; killtree "$child" KILL; fi
+  # Ended before the installer was known to lead its group: KILL it and its children by pid, then check its group too.
+  if [ -n "$pid" ] && [ -z "$child" ]; then killtree "$pid" KILL; child=$pid; fi
+  if [ -n "$child" ] && ! stopgroup "$child"; then
+    left=$(members "$child")
+    echo "$lane kept the heavy lock $(date +%H:%M): installer process group $child still running (pids $left) after TERM, KILL" >> "$log"
+    echo "installer process group $child still running after TERM, 5 s, KILL (pids $left); heavy lock $lock kept" >&2
+    trap - EXIT; exit 78
+  fi
   if [ "$(cat "$lock/owner" 2>/dev/null)" = "$token" ]; then
     echo "$lane released $(date +%H:%M)" >> "$log"; rm -f "$lock/owner" "$lock/timedout"; rmdir "$lock"
   fi
@@ -81,12 +113,20 @@ if [ -s "$HOME/.m1-heavy.next" ] && ! grep -qE -- "(^|[^A-Za-z0-9_-])$lane([^A-Z
   tr '\\n' ' ' < "$HOME/.m1-heavy.next" | sed 's/ *$//' >&2; exit 76
 fi
 [ -f "$HOME/.golems/current/scripts/release/install.sh" ] || { echo 'no ~/.golems/current/scripts/release/install.sh on the M1' >&2; exit 77; }
-sh "$HOME/.golems/current/scripts/release/install.sh" --channel "$tag" < /dev/null &
-child=$!
-( sleep "$bound"; : > "$lock/timedout"; killtree "$child" TERM; sleep 5; killtree "$child" KILL ) < /dev/null > /dev/null 2>&1 &
+command -v perl > /dev/null 2>&1 || { echo 'no perl on the M1: cannot give the installer its own process group; nothing installed' >&2; exit 79; }
+# The installer leads a new process group (pgid = its pid = $child) that its descendants keep even when reparented.
+perl -e 'setpgrp(0, 0) or die "setpgrp: $!\\n"; exec @ARGV or die "exec: $!\\n"' \\
+  sh "$HOME/.golems/current/scripts/release/install.sh" --channel "$tag" < /dev/null &
+pid=$! n=0
+# Signal the group only once it exists: wait (at most 5 s) until the installer leads it, or has already exited.
+until [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$pid" ] || ! kill -0 "$pid" 2>/dev/null; do
+  n=$((n + 1)); [ "$n" -lt 50 ] || { killtree "$pid" KILL; echo "installer $pid never led its own process group; stopped it" >&2; exit 79; }
+  sleep 0.1
+done
+child=$pid
+( sleep "$bound"; : > "$lock/timedout"; kill -TERM -"$child"; sleep 5; kill -KILL -"$child" ) < /dev/null > /dev/null 2>&1 &
 dog=$!
 wait "$child"; status=$?
-child=
 if [ -e "$lock/timedout" ]; then echo "install exceeded its \${bound} s bound on the M1; stopped it" >&2; exit 124; fi
 exit "$status"
 `;
@@ -114,11 +154,14 @@ function installOnM1(merged, releaseWaitMin, lockWaitMin, installMin) {
     } catch { return undefined; }
   });
   if (!published) throw new Error(`release ${tag} for ${sha.slice(0, 8)} not published after ${releaseWaitMin} min${cutoff ? ` (${cutoff})` : ''}; live rows not run against a stale M1`);
-  const lane = `post-merge-live-pr${merged}`, names = text => new RegExp(`(^|[^A-Za-z0-9_-])${lane}([^A-Za-z0-9_-]|$)`).test(text);
+  // Whole-word match of the lane name: split on characters outside [A-Za-z0-9_-] and compare tokens (no regex built from input).
+  const lane = `post-merge-live-pr${merged}`, names = text => text.split(/[^A-Za-z0-9_-]+/).includes(lane);
   // The install has its own bound, separate from the lock wait: the M1's watchdog stops the installer at boundSec, and the
   // local ssh gets a grace on top so the M1 normally reports first; if it never does, ssh is killed (the M1 still cleans up).
+  // The grace includes M1_STOP_MS, the M1's own group stop (TERM, 5 s, KILL, 5 s) after the bound, so a stubborn installer
+  // is reported as the M1 saw it (124, or 78 with the lock kept) rather than as a lost connection.
   const token = `${lane}-${randomBytes(8).toString('hex')}`, boundSec = Math.max(1, Math.ceil(installMin * 60));
-  const graceMs = Math.min(60_000, Math.max(2_000, boundSec * 100)), dropped = `the M1's watchdog stops that install within ${installMin} min `
+  const graceMs = Math.min(60_000, Math.max(2_000, boundSec * 100)) + M1_STOP_MS, dropped = `the M1's watchdog stops that install within ${installMin} min `
     + 'and releases the heavy lock only while it still holds this run\'s token';
   let held = '';
   cutoff = '';
@@ -145,6 +188,8 @@ function installOnM1(merged, releaseWaitMin, lockWaitMin, installMin) {
     if (r.error?.code === 'ETIMEDOUT') throw new Error(`M1 install of ${tag}: no answer from the M1 within ${installMin} min + ${graceMs / 1000} s grace, ssh killed; ${dropped}`);
     if (r.status === 75) { held = stderr.replace(/^heavy lock taken by: /, ''); return undefined; }
     if (r.status === 76) throw new Error(`M1 install blocked: ~/.m1-heavy.next reserved for "${stderr}" (not ${lane})`);
+    if (r.status === 78) throw new Error(`M1 install of ${tag}: ${stderr || 'the installer\'s process group survived KILL'}; the M1 kept this run's heavy lock (free it by hand once those pids are gone)`);
+    if (r.status === 79) throw new Error(`M1 install blocked: ${stderr || 'cannot isolate the installer\'s process group'}`);
     if (r.status === 124) throw new Error(`M1 install of ${tag} exceeded its ${installMin} min bound; the M1 stopped it and released this run's heavy lock`);
     if (r.status === 255) throw new Error(`M1 install of ${tag} failed (exit 255: ssh lost the M1)${stderr ? ': ' + stderr : ''}; ${dropped}`);
     if (r.status !== 0) throw new Error(`M1 install of ${tag} failed (${outcome(r)})${stderr ? ': ' + stderr : ''}`);

@@ -142,9 +142,14 @@ else process.exit(9);
     `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.CALL_LOG, 'prune ' + process.argv.slice(2).join(' ') + '\\n'); console.log('Apply: 0/0 entries');`);
   const log = join(dir, 'calls'), m1 = join(dir, 'm1home'), m1bin = join(dir, 'm1bin');
   mkdirSync(m1bin);
+  // ps passes through, except M1_PS_PHANTOM adds a pid that never dies (one KILL cannot stop) to the installer's group.
+  writeFileSync(join(m1bin, 'ps'), `#!/bin/sh
+if [ -n "$M1_PS_PHANTOM" ] && [ "$1" = -A ] && [ -s "$CALL_LOG.pgid" ]; then /bin/ps "$@"; echo "99999999 $(cat "$CALL_LOG.pgid") S"; exit 0; fi
+exec /bin/ps "$@"
+`, { mode: 0o755 });
   writeFileSync(join(m1bin, 'df'), `#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk3s5 1 1 %s 1%% /\\n' "\${M1_FREE_KIB:-104857600}"\n`, { mode: 0o755 });
   const run = (env = {}, args = ['--lease-pr', '7']) => {
-    writeFileSync(log, ''); for (const suffix of ['.posted', '.looked', '.release', '.installer', '.remote-out']) rmSync(log + suffix, { force: true });
+    writeFileSync(log, ''); for (const suffix of ['.posted', '.looked', '.release', '.installer', '.remote-out', '.stubborn', '.pgid']) rmSync(log + suffix, { force: true });
     // A fresh scratch M1 HOME: the current release's installer records its call and whether the heavy lock was held.
     rmSync(m1, { recursive: true, force: true });
     mkdirSync(join(m1, '.golems/current/scripts/release'), { recursive: true });
@@ -152,6 +157,12 @@ else process.exit(9);
 echo "m1-install $* lock=$held" >> "$CALL_LOG"
 # A stuck installer (silent): record its own and its child's pids so the test can prove both were stopped.
 if [ -n "$M1_INSTALL_SLEEP" ]; then sleep "$M1_INSTALL_SLEEP" & echo "$$ $!" > "$CALL_LOG.installer"; wait $!; fi
+[ -n "$M1_PS_PHANTOM" ] && echo "$$" > "$CALL_LOG.pgid"
+# A stuck installer whose child ignores TERM (Codex Sol r2 #1397): once this shell dies the child is reparented.
+if [ -n "$M1_INSTALL_STUBBORN" ]; then
+  node -e "require('fs').writeFileSync(process.env.CALL_LOG + '.stubborn', String(process.pid)); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)" > /dev/null 2>&1 &
+  wait $!
+fi
 # Another owner's lock appears while we run (an empty mkdir lock, the historical convention): ours must not remove it.
 if [ -n "$M1_STEAL" ]; then rm -f "$HOME/.m1-heavy.lock/owner"; rmdir "$HOME/.m1-heavy.lock"; mkdir "$HOME/.m1-heavy.lock"; echo "$M1_STEAL" >> "$HOME/.m1-heavy.log"; fi
 [ -n "$M1_INSTALL_EXIT" ] && { echo "installer failed" >&2; exit "$M1_INSTALL_EXIT"; }
@@ -456,15 +467,58 @@ test('post-merge wrapper: a dropped or silent ssh mid-install stops the run; the
     expect(eventually(() => !existsSync(lock))).toBe(true);
     expect(eventually(() => installerStopped(log))).toBe(true);
     expect(readFileSync(join(m1, '.m1-heavy.log'), 'utf8')).toContain('post-merge-live-pr42 released');
-    // Silent: ssh never answers; the local bound (2 s + 2 s grace) kills it, and the M1 side cleans up the same way.
+    // Silent: ssh never answers; the local bound (2 s + 2 s + the M1's 12 s stop budget) kills it, and the M1 side cleans up the same way.
     const started = Date.now();
     const silent = run({ STICKY: sticky, M1_INSTALL_SLEEP: '600', M1_DROP: 'hang' }, ['--lease-pr', '7', '--m1-install-timeout-min', '0.02']);
     expect(silent.status).toBe(1);
-    expect(silent.stderr).toContain(`M1 install of ${TAG}: no answer from the M1 within 0.02 min + 2 s grace, ssh killed; the M1's watchdog stops that install`);
+    expect(silent.stderr).toContain(`M1 install of ${TAG}: no answer from the M1 within 0.02 min + 14 s grace, ssh killed; the M1's watchdog stops that install`);
     expect(silent.calls).not.toContain('live-rows.sh');
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(Date.now() - started).toBeLessThan(25_000);
     expect(eventually(() => !existsSync(lock))).toBe(true);
     expect(eventually(() => installerStopped(log))).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+// Codex Sol r2 #1397 (BLOCKING), the reviewer's watchdog-proof.mjs as a test: the installer's child ignores TERM. Killing
+// the installer shell reparented it, the EXIT trap then killed the watchdog before its KILL pass, and `pgrep -P` of the
+// dead shell could not find it: the lock was released while it still ran. The installer now runs in its own process
+// group, and the lock is released only once no process of that group is left.
+const running = pid => {
+  const r = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  return r.status === 0 && r.stdout.trim() !== '' && !r.stdout.trim().startsWith('Z');
+};
+test('post-merge wrapper: a TERM-resistant installer descendant is KILLed before the M1 releases the lock', () => {
+  const { dir, run, m1 } = sandbox('post-merge-stubborn-');
+  let pid;
+  try {
+    const r = run({ STICKY: sticky, M1_INSTALL_STUBBORN: '1' }, ['--lease-pr', '7', '--m1-install-timeout-min', '0.02']);
+    pid = Number(readFileSync(join(dir, 'calls.stubborn'), 'utf8'));
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`M1 install of ${TAG} exceeded its 0.02 min bound; the M1 stopped it and released this run's heavy lock`);
+    expect(r.calls).not.toContain('live-rows.sh');
+    // The M1 script has exited and released the lock: the descendant must already be gone, not "eventually".
+    expect(existsSync(join(m1, '.m1-heavy.lock'))).toBe(false);
+    expect(running(pid)).toBe(false);
+    expect(readFileSync(join(m1, '.m1-heavy.log'), 'utf8')).toMatch(/^post-merge-live-pr42 took \d\d:\d\d\npost-merge-live-pr42 released \d\d:\d\d\n$/);
+  } finally {
+    if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 40_000);
+
+test('post-merge wrapper: an installer group that survives KILL keeps the lock and names the pids', () => {
+  const { dir, run, m1 } = sandbox('post-merge-keep-');
+  try {
+    const r = run({ STICKY: sticky, M1_PS_PHANTOM: '1' });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(new RegExp(`M1 install of ${TAG}: installer process group \\d+ still running after TERM, 5 s, KILL \\(pids 99999999\\); `
+      + 'heavy lock .*\\.m1-heavy\\.lock kept; the M1 kept this run\'s heavy lock'));
+    expect(r.calls).not.toContain('live-rows.sh');
+    // The lock stays, still this run's: nothing else may take the M1 while the installer may run.
+    expect(readFileSync(join(m1, '.m1-heavy.lock/owner'), 'utf8')).toMatch(/^post-merge-live-pr42-[0-9a-f]{16}\n$/);
+    const log = readFileSync(join(m1, '.m1-heavy.log'), 'utf8');
+    expect(log).toMatch(/post-merge-live-pr42 kept the heavy lock \d\d:\d\d: installer process group \d+ still running \(pids 99999999\)/);
+    expect(log).not.toContain('released');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 40_000);
 

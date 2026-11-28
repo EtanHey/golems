@@ -46,10 +46,14 @@ installed the release by hand. Now, after the trust check and before `live-rows.
    by "<last took line>"`. The lock is never removed.
 3. One ssh session takes the heavy lock (`mkdir`, this run's random token in `~/.m1-heavy.lock/owner`, a `took` line in
    `~/.m1-heavy.log`), re-checks the reserve under it, and runs `sh ~/.golems/current/scripts/release/install.sh
-   --channel <tag>` under an M1-side watchdog: after `--m1-install-timeout-min` (default 15) it stops the whole installer
-   process tree and the session exits 124. On any exit the M1 side stops the installer, then removes the lock (`released`
-   line, `rmdir`) only while the owner file still holds this run's token; another owner's lock is never removed. Then
-   `~/.golems/release.json`'s `commit` must equal the merge SHA, else the run stops.
+   --channel <tag>` in its own process group (`perl` `setpgrp`) under an M1-side watchdog: after
+   `--m1-install-timeout-min` (default 15) it signals that whole group and the session exits 124. On any exit the M1 side
+   stops the group (TERM, up to 5 s, KILL, up to 5 s) and checks with `ps` that no live process of it is left. Only then
+   does it remove the lock (`released` line, `rmdir`), and only while the owner file still holds this run's token;
+   another owner's lock is never removed. If any process of the group is still running, the lock stays, a `kept the
+   heavy lock` line names the pids in `~/.m1-heavy.log`, and the session exits 78. No `perl`, or an installer that never
+   leads its own group, exits 79 before any install. Then `~/.golems/release.json`'s `commit` must equal the merge SHA,
+   else the run stops.
 4. The live rows, receipt, freshness and retention run as before.
 
 ### Every wait ends (Codex r1 on #1397, 2026-11-28)
@@ -60,10 +64,18 @@ the M1 heavy lock, and an answer that arrived after a wait's deadline was still 
   accept an answer. A probe cut off at the deadline is named in the stop message.
 - ssh runs with `ServerAliveInterval=15`, `ServerAliveCountMax=3` on top of `ConnectTimeout=10`, so a dead connection
   dies in about 45 s. `gh pr view`, `gh api` and the `release.json` read have a 60 s cap.
-- The install's local ssh is killed after the install bound plus a grace (a tenth of the bound, 2 to 60 s), so the M1's
-  own 124 normally arrives first. A non-pty ssh that drops or is killed sends the M1 no signal, so the M1-side watchdog
+- The install's local ssh is killed after the install bound plus a grace (a tenth of the bound, 2 to 60 s, plus 12 s), so the M1's
+  own 124 normally arrives first. The grace includes 12 s for the M1's own group stop. A non-pty ssh that drops or is killed sends the M1 no signal, so the M1-side watchdog
   is what ends an orphaned install and frees the lock; the local side never touches it. Exit 255 (ssh lost the M1) and
   the local timeout both stop the run with no rows and say so.
+
+### A descendant that ignores TERM (Codex Sol r2 on #1397, 2026-11-28)
+The watchdog used to walk the installer's tree with `pgrep -P`. A descendant that handled or ignored TERM outlived its
+parent, was reparented, and could no longer be found; the EXIT trap then killed the watchdog before its KILL pass, and
+the lock was released while that process could still change the install. The installer now leads its own process group,
+which its descendants keep after reparenting, and the lock is released only when `ps` shows no live member of that group.
+`set -m` cannot do this portably: dash, Linux's `/bin/sh`, turns job control off without a tty. A process that leaves
+the group itself (`setsid`) is out of reach; the real installer starts no background processes.
 
 Every failure stops before the rows, so no receipt is measured against a stale M1. The only skip is
 `--no-m1-install "<why>"`, whose reason is printed in the run output; there is no environment-variable bypass.
