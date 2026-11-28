@@ -19,7 +19,8 @@ PR whose worktree matched when `--lease-pr` was missing; it now refuses to run w
   #1007's code was never at fault.
 
 ## Usage
-- `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR> [--lease-repo <its clean worktree>] [--no-m1-install "<why>"]`.
+- `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR> [--lease-repo <its clean worktree>] [--no-m1-install "<why>"]`
+  `[--release-wait-min N] [--m1-lock-wait-min N] [--m1-install-timeout-min N]` (minutes, above 0, at most 120).
 - Pin a PR **you own** and won't push during the receipt. Without `--lease-pr` the script fails before any side effect.
 - The lease PR can't be the PR you just merged; it has to still be open. If you have none, open a small draft PR for real
   follow-up work and use that.
@@ -43,10 +44,26 @@ installed the release by hand. Now, after the trust check and before `live-rows.
    `post-merge-live-pr<N>`; otherwise it stops with `M1 install blocked: <reason>`. A heavy lock (`~/.m1-heavy.lock`)
    held by another owner is waited on up to `--m1-lock-wait-min` (default 20), then `M1 install blocked: heavy lock held
    by "<last took line>"`. The lock is never removed.
-3. One ssh session takes the heavy lock (`mkdir`, a `took` line in `~/.m1-heavy.log`), re-checks the reserve under it,
-   runs `sh ~/.golems/current/scripts/release/install.sh --channel <tag>`, and releases the lock (`released` line,
-   `rmdir`) on any exit. Then `~/.golems/release.json`'s `commit` must equal the merge SHA, else the run stops.
+3. One ssh session takes the heavy lock (`mkdir`, this run's random token in `~/.m1-heavy.lock/owner`, a `took` line in
+   `~/.m1-heavy.log`), re-checks the reserve under it, and runs `sh ~/.golems/current/scripts/release/install.sh
+   --channel <tag>` under an M1-side watchdog: after `--m1-install-timeout-min` (default 15) it stops the whole installer
+   process tree and the session exits 124. On any exit the M1 side stops the installer, then removes the lock (`released`
+   line, `rmdir`) only while the owner file still holds this run's token; another owner's lock is never removed. Then
+   `~/.golems/release.json`'s `commit` must equal the merge SHA, else the run stops.
 4. The live rows, receipt, freshness and retention run as before.
+
+### Every wait ends (Codex r1 on #1397, 2026-11-28)
+A stalled `gh`, an established but silent ssh, or a stuck installer used to hang the gate forever, possibly while holding
+the M1 heavy lock, and an answer that arrived after a wait's deadline was still accepted.
+- Each `gh release view` and admission `ssh` inside a wait is killed (SIGKILL) at that wait's deadline, and an answer that
+  lands after it counts as no answer. The waits must be above 0 minutes (at most 120), since a 0-minute wait could never
+  accept an answer. A probe cut off at the deadline is named in the stop message.
+- ssh runs with `ServerAliveInterval=15`, `ServerAliveCountMax=3` on top of `ConnectTimeout=10`, so a dead connection
+  dies in about 45 s. `gh pr view`, `gh api` and the `release.json` read have a 60 s cap.
+- The install's local ssh is killed after the install bound plus a grace (a tenth of the bound, 2 to 60 s), so the M1's
+  own 124 normally arrives first. A non-pty ssh that drops or is killed sends the M1 no signal, so the M1-side watchdog
+  is what ends an orphaned install and frees the lock; the local side never touches it. Exit 255 (ssh lost the M1) and
+  the local timeout both stop the run with no rows and say so.
 
 Every failure stops before the rows, so no receipt is measured against a stale M1. The only skip is
 `--no-m1-install "<why>"`, whose reason is printed in the run output; there is no environment-variable bypass.
@@ -65,5 +82,8 @@ GitHub author), and an explicit flag is the cheapest way to make the receipt det
   exact-head worktree is accepted; dirty or mismatched worktrees are refused; an invalid lease never reaches the hook
   install; a failed live-rows run still reports its receipt, freshness and retention and exits non-zero; the M1 step
   installs the merge's release (waiting for it), admits on disk, reserve and heavy lock, checks `release.json`, and stops
-  with no rows on any failure. The fake `ssh m1` runs the real remote scripts in a scratch HOME.
+  with no rows on any failure. The fake `ssh m1` runs the real remote scripts in a scratch HOME. Stalled `gh release view`
+  and admission ssh end at their wait (the reviewer's 700 ms late answers past a 60 ms deadline are rejected); an install
+  past its bound, a dropped ssh and a silent ssh all stop with no rows, and the M1-side script itself stops the installer
+  and frees the lock (checked after the local run returns); a lock that changed hands is left alone.
 - skill-creator's `.claude/skills/verify-merge-receipts/` (TLA+ `LiveReceiptIsolated`).

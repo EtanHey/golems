@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -14,20 +15,36 @@ function run(binary, args, options = {}) {
 }
 const lastLine = text => (text ?? '').trim().split('\n').at(-1) ?? '';
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, Math.round(ms)));
-// Poll until check() returns a value or the deadline passes. The interval is 1/30 of the wait, at most 30 s,
+// Poll until check(deadline) returns a value or the deadline passes. The interval is 1/30 of the wait, at most 30 s,
 // so the default 15 min release wait checks every 30 s and a test's tiny wait still checks more than once.
 function waitFor(minutes, label, check) {
   const start = Date.now(), deadline = start + minutes * 60_000, interval = Math.min(30_000, (minutes * 60_000) / 30);
   for (let attempt = 1; ; attempt++) {
-    const value = check();
+    const value = check(deadline);
     if (value !== undefined) return value;
     if (Date.now() >= deadline) return undefined;
     const waited = ((Date.now() - start) / 60_000).toFixed(1);
     console.log(`post-merge-live: ${typeof label === 'function' ? label() : label} (check ${attempt}, ${waited}/${minutes} min)`);
     sleep(Math.min(interval, Math.max(0, deadline - Date.now())));
+    // No check at or past the deadline: its children would get no time and its answer would not count anyway.
+    if (Date.now() >= deadline) return undefined;
   }
 }
-const SSH = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'm1'];
+// AIDEV-NOTE: every child inside a wait is killed at that wait's deadline, and an answer that lands after it counts as
+// none (Codex r1 #1397: a stalled gh or ssh hung the gate forever, and a late answer was accepted past the deadline).
+// Returns the spawnSync result, plus `late` (why it counts as no answer) when the deadline cut it off.
+function beforeDeadline(deadline, binary, args, options = {}) {
+  const left = deadline - Date.now();
+  if (left <= 0) return { late: `${binary} not started: the wait's deadline had passed` };
+  const r = spawnSync(binary, args, { encoding: 'utf8', cwd: root, ...options, timeout: left, killSignal: 'SIGKILL' });
+  if (r.error?.code === 'ETIMEDOUT') return { ...r, late: `${binary} gave no answer before the deadline (killed after ${(left / 1000).toFixed(1)} s)` };
+  if (Date.now() > deadline) return { ...r, late: `${binary} answered after the deadline (answer ignored)` };
+  return r;
+}
+// Calls outside a wait still never hang: one minute is far beyond a healthy gh or ssh answer.
+const CALL_TIMEOUT = { timeout: 60_000, killSignal: 'SIGKILL' };
+// ConnectTimeout bounds connection setup; ServerAlive kills an established connection that goes silent (~45 s).
+const SSH = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', 'm1'];
 const M1_MIN_FREE_GIB = 32;
 // Runs on the M1 (`sh -s -- admission`): free KiB in ~, the reserve file and the heavy-lock holder (last "took" line).
 const ADMISSION = `free=$(df -Pk "$HOME" | awk 'NR==2 {print $4}')
@@ -38,46 +55,82 @@ if [ -d "$HOME/.m1-heavy.lock" ]; then
   printf 'lock=held:%s\\n' "\${owner:-owner unknown}"
 else echo 'lock=free'; fi
 `;
-// Runs on the M1 (`sh -s -- install <lane> <tag>`): take the heavy lock (mkdir), re-check the reserve file under it,
-// install the tag with the M1's current installer, release the lock on any exit. Exit 75 = lock raced, 76 = reserved.
-const INSTALL = `lane=$2 tag=$3 lock="$HOME/.m1-heavy.lock" log="$HOME/.m1-heavy.log"
+// Runs on the M1 (`sh -s -- install <lane> <tag> <token> <bound-seconds>`): take the heavy lock (mkdir) and write this
+// run's token into it, re-check the reserve file under it, install the tag with the M1's current installer under a
+// watchdog that stops the whole installer tree after <bound-seconds>, and on any exit stop the installer, then release
+// the lock only while it still holds this run's token. Exit 75 = lock raced, 76 = reserved, 77 = no installer, 124 = bound hit.
+// AIDEV-NOTE: the M1 side bounds and cleans up by itself (Codex r1 #1397): a dropped or killed ssh leaves no signal on a
+// non-pty session, so the watchdog, not the local side, is what ends an orphaned install and frees the lock. Never
+// remove a lock whose owner file is not this run's token.
+const INSTALL = `lane=$2 tag=$3 token=$4 bound=$5 lock="$HOME/.m1-heavy.lock" log="$HOME/.m1-heavy.log" child='' dog=''
+killtree() { for kid in $(pgrep -P "$1" 2>/dev/null); do killtree "$kid" "$2"; done; kill -"$2" "$1" 2>/dev/null; }
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+release() {
+  [ -n "$dog" ] && killtree "$dog" TERM
+  if [ -n "$child" ]; then killtree "$child" TERM; sleep 1; killtree "$child" KILL; fi
+  if [ "$(cat "$lock/owner" 2>/dev/null)" = "$token" ]; then
+    echo "$lane released $(date +%H:%M)" >> "$log"; rm -f "$lock/owner" "$lock/timedout"; rmdir "$lock"
+  fi
+}
 mkdir "$lock" 2>/dev/null || { echo "heavy lock taken by: $(grep ' took ' "$log" 2>/dev/null | tail -n 1)" >&2; exit 75; }
-trap 'echo "$lane released $(date +%H:%M)" >> "$log"; rmdir "$lock"' EXIT
-trap 'exit 1' HUP INT TERM
+trap release EXIT
+trap 'exit 1' HUP INT TERM PIPE
+printf '%s\\n' "$token" > "$lock/owner"
 echo "$lane took $(date +%H:%M)" >> "$log"
 if [ -s "$HOME/.m1-heavy.next" ] && ! grep -qE -- "(^|[^A-Za-z0-9_-])$lane([^A-Za-z0-9_-]|$)" "$HOME/.m1-heavy.next"; then
   tr '\\n' ' ' < "$HOME/.m1-heavy.next" | sed 's/ *$//' >&2; exit 76
 fi
 [ -f "$HOME/.golems/current/scripts/release/install.sh" ] || { echo 'no ~/.golems/current/scripts/release/install.sh on the M1' >&2; exit 77; }
-sh "$HOME/.golems/current/scripts/release/install.sh" --channel "$tag"
+sh "$HOME/.golems/current/scripts/release/install.sh" --channel "$tag" < /dev/null &
+child=$!
+( sleep "$bound"; : > "$lock/timedout"; killtree "$child" TERM; sleep 5; killtree "$child" KILL ) < /dev/null > /dev/null 2>&1 &
+dog=$!
+wait "$child"; status=$?
+child=
+if [ -e "$lock/timedout" ]; then echo "install exceeded its \${bound} s bound on the M1; stopped it" >&2; exit 124; fi
+exit "$status"
 `;
 // AIDEV-NOTE: installed-skill-parity compares this checkout (master) with the M1's INSTALLED release, so the merge's own
 // release must be on the M1 before the live rows run (golemsgreen-w5, 2026-11-28; #1358's parity FAIL 2/3). Never run the
 // rows against a stale M1: every failure here stops the run. The only skip is --no-m1-install "<why>", printed. No env bypass.
-function installOnM1(merged, releaseWaitMin, lockWaitMin) {
-  const pr = JSON.parse(run('gh', ['pr', 'view', merged, '--repo', 'EtanHey/golems', '--json', 'state,mergeCommit']));
+function installOnM1(merged, releaseWaitMin, lockWaitMin, installMin) {
+  const pr = JSON.parse(run('gh', ['pr', 'view', merged, '--repo', 'EtanHey/golems', '--json', 'state,mergeCommit'], CALL_TIMEOUT));
   const sha = pr.mergeCommit?.oid ?? '';
   if (pr.state !== 'MERGED' || !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`PR #${merged} is not merged (state ${pr.state}, merge commit ${sha || 'none'})`);
   // Release naming (scripts/release/README.md): v<UTC committer date YYYY.MM.DD>-<sha7>.
-  const committed = new Date(run('gh', ['api', `repos/EtanHey/golems/commits/${sha}`, '--jq', '.commit.committer.date']));
+  const committed = new Date(run('gh', ['api', `repos/EtanHey/golems/commits/${sha}`, '--jq', '.commit.committer.date'], CALL_TIMEOUT));
   if (Number.isNaN(committed.getTime())) throw new Error(`cannot read the committer date of ${sha.slice(0, 8)}`);
   const version = `${committed.toISOString().slice(0, 10).replaceAll('-', '.')}-${sha.slice(0, 7)}`, tag = `v${version}`;
   const assets = [`golems-${version}.tar.gz`, 'MANIFEST.json', 'SHA256SUMS'];
   console.log(`post-merge-live: M1 install: PR #${merged} merged as ${sha.slice(0, 8)}; release ${tag}`);
-  const published = waitFor(releaseWaitMin, `waiting for release ${tag} (3 assets)`, () => {
-    const r = spawnSync('gh', ['release', 'view', tag, '--repo', 'EtanHey/golems', '--json', 'isDraft,assets'], { encoding: 'utf8', cwd: root });
-    if (r.status !== 0) return undefined;
+  let cutoff = '';
+  const published = waitFor(releaseWaitMin, `waiting for release ${tag} (3 assets)`, deadline => {
+    const r = beforeDeadline(deadline, 'gh', ['release', 'view', tag, '--repo', 'EtanHey/golems', '--json', 'isDraft,assets']);
+    cutoff = r.late ? `gh release view: ${r.late}` : '';
+    if (r.late || r.status !== 0) return undefined;
     try {
       const release = JSON.parse(r.stdout), names = (release.assets ?? []).map(a => a.name);
       return !release.isDraft && assets.every(name => names.includes(name)) ? true : undefined;
     } catch { return undefined; }
   });
-  if (!published) throw new Error(`release ${tag} for ${sha.slice(0, 8)} not published after ${releaseWaitMin} min; live rows not run against a stale M1`);
+  if (!published) throw new Error(`release ${tag} for ${sha.slice(0, 8)} not published after ${releaseWaitMin} min${cutoff ? ` (${cutoff})` : ''}; live rows not run against a stale M1`);
   const lane = `post-merge-live-pr${merged}`, names = text => new RegExp(`(^|[^A-Za-z0-9_-])${lane}([^A-Za-z0-9_-]|$)`).test(text);
+  // The install has its own bound, separate from the lock wait: the M1's watchdog stops the installer at boundSec, and the
+  // local ssh gets a grace on top so the M1 normally reports first; if it never does, ssh is killed (the M1 still cleans up).
+  const token = `${lane}-${randomBytes(8).toString('hex')}`, boundSec = Math.max(1, Math.ceil(installMin * 60));
+  const graceMs = Math.min(60_000, Math.max(2_000, boundSec * 100)), dropped = `the M1's watchdog stops that install within ${installMin} min `
+    + 'and releases the heavy lock only while it still holds this run\'s token';
   let held = '';
-  const installed = waitFor(lockWaitMin, () => `waiting for the M1 heavy lock (held by "${held}")`, () => {
-    let answer;
-    try { answer = run('ssh', [...SSH, 'sh', '-s', '--', 'admission'], { input: ADMISSION }); } catch (error) { throw new Error(`M1 install blocked: admission probe failed: ${error.message}`); }
+  cutoff = '';
+  const installed = waitFor(lockWaitMin, () => `waiting for the M1 heavy lock (held by "${held}")`, deadline => {
+    const probeRun = beforeDeadline(deadline, 'ssh', [...SSH, 'sh', '-s', '--', 'admission'], { input: ADMISSION });
+    cutoff = probeRun.late ?? '';
+    if (probeRun.late) return undefined;
+    if (probeRun.status !== 0) {
+      const stderr = (probeRun.stderr ?? '').trim();
+      throw new Error(`M1 install blocked: admission probe failed: ssh failed (${outcome(probeRun)})${stderr ? ': ' + stderr : ''}`);
+    }
+    const answer = (probeRun.stdout ?? '').trim();
     const probe = Object.fromEntries(answer
       .split('\n').filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
     const freeGiB = Number(probe.free_kib) / 1048576;
@@ -85,35 +138,47 @@ function installOnM1(merged, releaseWaitMin, lockWaitMin) {
     if (freeGiB < M1_MIN_FREE_GIB) throw new Error(`M1 install blocked: ${freeGiB.toFixed(1)} GiB free in ~ (need ${M1_MIN_FREE_GIB})`);
     if (probe.next && !names(probe.next)) throw new Error(`M1 install blocked: ~/.m1-heavy.next reserved for "${probe.next}" (not ${lane})`);
     if (probe.lock !== 'free') { held = (probe.lock ?? 'unknown').replace(/^held:/, ''); return undefined; }
-    const r = spawnSync('ssh', [...SSH, 'sh', '-s', '--', 'install', lane, tag], { input: INSTALL, encoding: 'utf8', cwd: root });
+    const r = spawnSync('ssh', [...SSH, 'sh', '-s', '--', 'install', lane, tag, token, String(boundSec)],
+      { input: INSTALL, encoding: 'utf8', cwd: root, timeout: boundSec * 1000 + graceMs, killSignal: 'SIGKILL' });
     process.stdout.write(r.stdout ?? '');
     const stderr = (r.stderr ?? '').trim();
+    if (r.error?.code === 'ETIMEDOUT') throw new Error(`M1 install of ${tag}: no answer from the M1 within ${installMin} min + ${graceMs / 1000} s grace, ssh killed; ${dropped}`);
     if (r.status === 75) { held = stderr.replace(/^heavy lock taken by: /, ''); return undefined; }
     if (r.status === 76) throw new Error(`M1 install blocked: ~/.m1-heavy.next reserved for "${stderr}" (not ${lane})`);
+    if (r.status === 124) throw new Error(`M1 install of ${tag} exceeded its ${installMin} min bound; the M1 stopped it and released this run's heavy lock`);
+    if (r.status === 255) throw new Error(`M1 install of ${tag} failed (exit 255: ssh lost the M1)${stderr ? ': ' + stderr : ''}; ${dropped}`);
     if (r.status !== 0) throw new Error(`M1 install of ${tag} failed (${outcome(r)})${stderr ? ': ' + stderr : ''}`);
     return true;
   });
-  if (!installed) throw new Error(`M1 install blocked: heavy lock held by "${held || 'unknown'}" after ${lockWaitMin} min`);
+  if (!installed) {
+    // An earlier probe saw the lock held: that is the reason, even if the last probe got only the deadline's leftovers.
+    if (held) throw new Error(`M1 install blocked: heavy lock held by "${held}" after ${lockWaitMin} min${cutoff ? ' (last admission probe cut off at the deadline)' : ''}`);
+    if (cutoff) throw new Error(`M1 install blocked: the admission probe was cut off at the ${lockWaitMin} min lock-wait deadline (${cutoff})`);
+    throw new Error(`M1 install blocked: heavy lock held by "unknown" after ${lockWaitMin} min`);
+  }
   let commit;
-  try { commit = JSON.parse(run('ssh', [...SSH, 'cat', '.golems/release.json'])).commit; } catch (error) { throw new Error(`cannot read the M1's ~/.golems/release.json after install: ${error.message}`); }
+  try { commit = JSON.parse(run('ssh', [...SSH, 'cat', '.golems/release.json'], CALL_TIMEOUT)).commit; } catch (error) { throw new Error(`cannot read the M1's ~/.golems/release.json after install: ${error.message}`); }
   if (commit !== sha) throw new Error(`M1 ~/.golems/release.json commit ${commit ?? 'missing'} != merge ${sha}; live rows not run against a stale M1`);
   console.log(`post-merge-live: M1 on ${tag} (release.json commit ${sha.slice(0, 8)} == merge)`);
 }
 try {
   const options = {};
   const args = process.argv.slice(2);
-  const usage = 'expected --merged-pr N --lease-pr N [--lease-repo path] [--no-m1-install "<why>"] [--release-wait-min N] [--m1-lock-wait-min N]';
+  const usage = 'expected --merged-pr N --lease-pr N [--lease-repo path] [--no-m1-install "<why>"] [--release-wait-min N] [--m1-lock-wait-min N] [--m1-install-timeout-min N]';
+  const flags = ['--merged-pr', '--lease-pr', '--lease-repo', '--no-m1-install', '--release-wait-min', '--m1-lock-wait-min', '--m1-install-timeout-min'];
   for (let i = 0; i < args.length; i += 2) {
-    if (!['--merged-pr', '--lease-pr', '--lease-repo', '--no-m1-install', '--release-wait-min', '--m1-lock-wait-min'].includes(args[i]) || !args[i + 1]?.trim()) throw new Error(usage);
+    if (!flags.includes(args[i]) || !args[i + 1]?.trim()) throw new Error(usage);
     options[args[i]] = args[i + 1];
   }
+  // Every wait is finite and non-zero: an answer after the deadline never counts, so a 0-minute wait could never pass.
   const minutes = (flag, fallback) => {
     if (options[flag] === undefined) return fallback;
     const value = Number(options[flag]);
-    if (!Number.isFinite(value) || value < 0 || value > 120) throw new Error(`${flag} must be a number of minutes from 0 to 120`);
+    if (!Number.isFinite(value) || value <= 0 || value > 120) throw new Error(`${flag} must be a number of minutes above 0, at most 120`);
     return value;
   };
   const releaseWaitMin = minutes('--release-wait-min', 15), lockWaitMin = minutes('--m1-lock-wait-min', 20);
+  const installMin = minutes('--m1-install-timeout-min', 15);
   // AIDEV-NOTE: never auto-pick a lease. A borrowed branch that moves mid-receipt denies the token (#1007,
   // FV3 TLA+ LiveReceiptIsolated). Fail closed before any side effect; see docs/architecture/post-merge-live-lease.md.
   // Order: arguments -> lease lookup and validation (read-only gh/git) -> hook install/status -> M1 install of the merge's
@@ -146,7 +211,7 @@ try {
     process.exit(3);
   }
   if (options['--no-m1-install'] !== undefined) console.log(`post-merge-live: M1 install SKIPPED (--no-m1-install): ${options['--no-m1-install'].trim()}`);
-  else installOnM1(options['--merged-pr'], releaseWaitMin, lockWaitMin);
+  else installOnM1(options['--merged-pr'], releaseWaitMin, lockWaitMin, installMin);
   // AIDEV-NOTE: a failing live row still posts its receipt (verdict ok:false) before live-rows.sh exits non-zero, and it can
   // also die before posting (exit 2). Either way the receipt URL, freshness and retention still run, then we exit non-zero.
   const findSticky = () => JSON.parse(run('gh', ['api', '--paginate', '--slurp', `repos/EtanHey/golems/issues/${options['--merged-pr']}/comments`])).flat()

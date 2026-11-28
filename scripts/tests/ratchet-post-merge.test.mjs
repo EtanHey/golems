@@ -97,6 +97,19 @@ if (name === 'bash') {
 if (name === 'ssh') {
   // The M1: run the remote command for real, locally, in a scratch HOME with a fake df (M1_FREE_KIB).
   const cmd = a.slice(a.indexOf('m1') + 1), input = (() => { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } })();
+  // A stalled connection (STALL=admission|install|ssh): no answer for STALL_MS, then carry on as if late.
+  if ((e.STALL === 'ssh' || (e.STALL && cmd.includes(e.STALL))) && cmd.includes('-s')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(e.STALL_MS));
+  // A dropped or silent connection during the install (M1_DROP=exit|hang): the M1 side keeps running on its own,
+  // detached, with its output going nowhere we read; this ssh then exits 255 after DROP_MS, or hangs until killed.
+  if (cmd.includes('install') && e.M1_DROP) {
+    const out = fs.openSync(e.CALL_LOG + '.remote-out', 'a');
+    const remote = require('child_process').spawn(cmd[0], cmd.slice(1), { cwd: e.M1_HOME, detached: true, stdio: ['pipe', out, out],
+      env: { ...e, HOME: e.M1_HOME, PATH: e.M1_BIN + ':' + e.PATH } });
+    remote.stdin.end(input); remote.unref();
+    if (e.M1_DROP === 'exit') setTimeout(() => { console.error('Connection to m1 closed by remote host.'); process.exit(255); }, Number(e.DROP_MS || 300));
+    else setInterval(() => {}, 1e6);
+    return;
+  }
   // Races: another lane reserves or takes the lock between the admission probe and the install.
   if (cmd.includes('install') && e.M1_NEXT_LATE) fs.writeFileSync(e.M1_HOME + '/.m1-heavy.next', e.M1_NEXT_LATE + '\\n');
   if (cmd.includes('install') && e.M1_LOCK_LATE && !fs.existsSync(e.M1_HOME + '/.m1-heavy.lock')) {
@@ -110,6 +123,7 @@ if (name === 'gh' && a[0] === 'pr' && a[1] === 'view') console.log(JSON.stringif
 else if (name === 'gh' && a[0] === 'pr') console.log(JSON.stringify([{number:7,headRefName:'lease',headRefOid:'abc'}]));
 else if (name === 'gh' && a[0] === 'api' && a[1] === 'repos/EtanHey/golems/commits/' + e.MERGE_SHA) console.log('2026-11-28T19:00:00Z');
 else if (name === 'gh' && a[0] === 'release') {
+  if (e.STALL_RELEASE_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(e.STALL_RELEASE_MS));
   const seen = fs.existsSync(e.CALL_LOG + '.release') ? Number(fs.readFileSync(e.CALL_LOG + '.release', 'utf8')) : 0;
   fs.writeFileSync(e.CALL_LOG + '.release', String(seen + 1));
   if (e.RELEASE_AFTER === 'never' || seen < Number(e.RELEASE_AFTER || 0)) { console.error('release not found'); process.exit(1); }
@@ -130,12 +144,17 @@ else process.exit(9);
   mkdirSync(m1bin);
   writeFileSync(join(m1bin, 'df'), `#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk3s5 1 1 %s 1%% /\\n' "\${M1_FREE_KIB:-104857600}"\n`, { mode: 0o755 });
   const run = (env = {}, args = ['--lease-pr', '7']) => {
-    writeFileSync(log, ''); for (const suffix of ['.posted', '.looked', '.release']) rmSync(log + suffix, { force: true });
+    writeFileSync(log, ''); for (const suffix of ['.posted', '.looked', '.release', '.installer', '.remote-out']) rmSync(log + suffix, { force: true });
     // A fresh scratch M1 HOME: the current release's installer records its call and whether the heavy lock was held.
     rmSync(m1, { recursive: true, force: true });
     mkdirSync(join(m1, '.golems/current/scripts/release'), { recursive: true });
     writeFileSync(join(m1, '.golems/current/scripts/release/install.sh'), `[ -d "$HOME/.m1-heavy.lock" ] && held=held || held=free
 echo "m1-install $* lock=$held" >> "$CALL_LOG"
+# A stuck installer (silent): record its own and its child's pids so the test can prove both were stopped.
+if [ -n "$M1_INSTALL_SLEEP" ]; then sleep "$M1_INSTALL_SLEEP" & echo "$$ $!" > "$CALL_LOG.installer"; wait $!; fi
+# Another owner's lock appears while we run (an empty mkdir lock, the historical convention): ours must not remove it.
+if [ -n "$M1_STEAL" ]; then rm -f "$HOME/.m1-heavy.lock/owner"; rmdir "$HOME/.m1-heavy.lock"; mkdir "$HOME/.m1-heavy.lock"; echo "$M1_STEAL" >> "$HOME/.m1-heavy.log"; fi
+[ -n "$M1_INSTALL_EXIT" ] && { echo "installer failed" >&2; exit "$M1_INSTALL_EXIT"; }
 printf '{"version":"x","commit":"%s"}\\n' "\${M1_INSTALL_COMMIT:-$MERGE_SHA}" > "$HOME/.golems/release.json"
 echo "golems installed ($2)"
 `);
@@ -234,8 +253,9 @@ test('post-merge wrapper blocks missing Codex trust after the lease and before r
 // golemsgreen-w5 (2026-11-28): installed-skill-parity compares master with the M1's INSTALLED release, so the run installs
 // the merge's own release on the M1 (ssh m1, heavy-lock admission) and checks its release.json before any live row.
 const sticky = JSON.stringify({ user: { login: 'EtanHey' }, body: '<!-- ratchet-table: golems-ratchet-live -->', html_url: 'https://example.invalid/r' });
+const SSH_OPTS = /^ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 m1 /;
 const m1Calls = calls => calls.split('\n').filter(line => /^(gh (pr view|release)|ssh|m1-install|bash .*live-rows\.sh)/.test(line))
-  .map(line => line.replace(/^bash \S*live-rows\.sh.*/, 'live-rows').replace(/^ssh -o BatchMode=yes -o ConnectTimeout=10 m1 /, 'ssh m1 '));
+  .map(line => line.replace(/^bash \S*live-rows\.sh.*/, 'live-rows').replace(SSH_OPTS, 'ssh m1 ').replace(/ post-merge-live-pr42-[0-9a-f]{16} /, ' <token> '));
 
 test('post-merge wrapper installs the merged release on the M1 and checks release.json before the live rows', () => {
   const { dir, run, m1 } = sandbox('post-merge-m1-');
@@ -246,7 +266,7 @@ test('post-merge wrapper installs the merged release on the M1 and checks releas
       'gh pr view 42 --repo EtanHey/golems --json state,mergeCommit',
       `gh release view ${TAG} --repo EtanHey/golems --json isDraft,assets`,
       'ssh m1 sh -s -- admission',
-      `ssh m1 sh -s -- install post-merge-live-pr42 ${TAG}`,
+      `ssh m1 sh -s -- install post-merge-live-pr42 ${TAG} <token> 900`,
       `m1-install --channel ${TAG} lock=held`,
       'ssh m1 cat .golems/release.json',
       'live-rows',
@@ -291,7 +311,7 @@ test('post-merge wrapper refuses a blocked M1: low disk, foreign reserve, held l
       const r = run({ STICKY: sticky, ...env }, ['--lease-pr', '7', ...extra]);
       expect(r.status).toBe(1);
       expect(r.stderr).toContain(message);
-      expect(r.calls).toContain('ssh -o BatchMode=yes -o ConnectTimeout=10 m1 sh -s -- admission');
+      expect(r.calls).toMatch(/^ssh .*-o ServerAliveInterval=15 -o ServerAliveCountMax=3 m1 sh -s -- admission$/m);
       expect(r.calls).not.toContain('m1-install');
       expect(r.calls).not.toContain('live-rows.sh');
     }
@@ -346,6 +366,133 @@ test('post-merge wrapper skips the M1 install only with a printed --no-m1-instal
       expect(bad.status).toBe(1);
       expect(bad.stderr).toContain('--no-m1-install "<why>"');
       expect(bad.calls).toBe('');
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Codex r1 #1397 (BLOCKING): a stalled gh or ssh hung the gate forever (possibly holding the M1 heavy lock), and an answer
+// that landed after a wait's deadline was still accepted. Every child in a wait now dies at that wait's deadline, the
+// install has its own bound enforced on the M1, and the M1 side releases only its own lock however the connection ends.
+const gone = pid => { try { process.kill(Number(pid), 0); return false; } catch { return true; } };
+// Remote cleanup runs on the M1's own clock after the local run returns: wait for it, never just assume it.
+function eventually(ok, ms = 10_000) {
+  const until = Date.now() + ms;
+  while (!ok() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  return ok();
+}
+const installerStopped = log => {
+  const pids = readFileSync(log + '.installer', 'utf8').trim().split(' ');
+  return pids.length === 2 && pids.every(gone);
+};
+
+test('post-merge wrapper: the reviewer\'s 700 ms late answers are rejected past a 60 ms deadline, no rows', () => {
+  const { dir, run } = sandbox('post-merge-late-');
+  try {
+    for (const stall of [{ STALL_RELEASE_MS: '700' }, { STALL: 'ssh', STALL_MS: '700' }]) {
+      const started = Date.now();
+      const r = run({ STICKY: sticky, ...stall }, ['--lease-pr', '7', '--release-wait-min', '0.001', '--m1-lock-wait-min', '0.001']);
+      expect(r.status).toBe(1);
+      expect(r.calls).not.toContain('live-rows.sh');
+      expect(r.calls).not.toContain('m1-install');
+      expect(r.stderr).toContain(stall.STALL ? 'admission probe was cut off at the 0.001 min lock-wait deadline' : 'not published after 0.001 min (gh release view: gh gave no answer before the deadline');
+      expect(Date.now() - started).toBeLessThan(5_000);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);
+
+test('post-merge wrapper: a gh release view that never answers ends at the release wait, no ssh, no rows', () => {
+  const { dir, run } = sandbox('post-merge-ghstall-');
+  try {
+    const started = Date.now();
+    const r = run({ STICKY: sticky, STALL_RELEASE_MS: '600000' }, ['--lease-pr', '7', '--release-wait-min', '0.02']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`release ${TAG} for e2a66c5b not published after 0.02 min (gh release view: gh gave no answer before the deadline (killed after`);
+    expect(r.calls).not.toContain('ssh');
+    expect(r.calls).not.toContain('live-rows.sh');
+    expect(Date.now() - started).toBeLessThan(8_000);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);
+
+test('post-merge wrapper: an admission ssh that never answers ends at the lock wait, no install, no rows', () => {
+  const { dir, run, m1 } = sandbox('post-merge-sshstall-');
+  try {
+    const started = Date.now();
+    const r = run({ STICKY: sticky, STALL: 'admission', STALL_MS: '600000' }, ['--lease-pr', '7', '--m1-lock-wait-min', '0.02']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('M1 install blocked: the admission probe was cut off at the 0.02 min lock-wait deadline (ssh gave no answer before the deadline');
+    expect(r.calls).not.toContain('m1-install');
+    expect(r.calls).not.toContain('live-rows.sh');
+    expect(existsSync(join(m1, '.m1-heavy.lock'))).toBe(false);
+    expect(Date.now() - started).toBeLessThan(8_000);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);
+
+test('post-merge wrapper: an install past its bound is stopped on the M1, which releases its own lock; no rows', () => {
+  const { dir, run, m1 } = sandbox('post-merge-bound-');
+  try {
+    const r = run({ STICKY: sticky, M1_INSTALL_SLEEP: '600' }, ['--lease-pr', '7', '--m1-install-timeout-min', '0.02']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`M1 install of ${TAG} exceeded its 0.02 min bound; the M1 stopped it and released this run's heavy lock`);
+    expect(r.calls).toMatch(new RegExp(`m1 sh -s -- install post-merge-live-pr42 ${TAG} post-merge-live-pr42-[0-9a-f]{16} 2$`, 'm'));
+    expect(r.calls).not.toContain('live-rows.sh');
+    // The fake ssh is a plain pass-through, so only the M1-side script can have stopped the installer and freed the lock.
+    expect(installerStopped(join(dir, 'calls'))).toBe(true);
+    expect(existsSync(join(m1, '.m1-heavy.lock'))).toBe(false);
+    expect(readFileSync(join(m1, '.m1-heavy.log'), 'utf8')).toMatch(/^post-merge-live-pr42 took \d\d:\d\d\npost-merge-live-pr42 released \d\d:\d\d\n$/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);
+
+test('post-merge wrapper: a dropped or silent ssh mid-install stops the run; the M1 side still frees its own lock', () => {
+  const { dir, run, m1 } = sandbox('post-merge-drop-');
+  try {
+    const log = join(dir, 'calls'), lock = join(m1, '.m1-heavy.lock');
+    // Dropped: ssh exits 255 at 300 ms while the M1 keeps installing. The lock is still the M1's when we return ...
+    const dropped = run({ STICKY: sticky, M1_INSTALL_SLEEP: '600', M1_DROP: 'exit', DROP_MS: '300' }, ['--lease-pr', '7', '--m1-install-timeout-min', '0.02']);
+    expect(dropped.status).toBe(1);
+    expect(dropped.stderr).toContain(`M1 install of ${TAG} failed (exit 255: ssh lost the M1): Connection to m1 closed by remote host.; the M1's watchdog stops that install within 0.02 min`);
+    expect(dropped.calls).not.toContain('live-rows.sh');
+    expect(readFileSync(join(lock, 'owner'), 'utf8')).toMatch(/^post-merge-live-pr42-[0-9a-f]{16}\n$/);
+    // ... and the M1's watchdog then stops the installer and removes the lock by itself.
+    expect(eventually(() => !existsSync(lock))).toBe(true);
+    expect(eventually(() => installerStopped(log))).toBe(true);
+    expect(readFileSync(join(m1, '.m1-heavy.log'), 'utf8')).toContain('post-merge-live-pr42 released');
+    // Silent: ssh never answers; the local bound (2 s + 2 s grace) kills it, and the M1 side cleans up the same way.
+    const started = Date.now();
+    const silent = run({ STICKY: sticky, M1_INSTALL_SLEEP: '600', M1_DROP: 'hang' }, ['--lease-pr', '7', '--m1-install-timeout-min', '0.02']);
+    expect(silent.status).toBe(1);
+    expect(silent.stderr).toContain(`M1 install of ${TAG}: no answer from the M1 within 0.02 min + 2 s grace, ssh killed; the M1's watchdog stops that install`);
+    expect(silent.calls).not.toContain('live-rows.sh');
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(eventually(() => !existsSync(lock))).toBe(true);
+    expect(eventually(() => installerStopped(log))).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 40_000);
+
+test('post-merge wrapper: a failed install releases the lock and runs no rows; another owner\'s lock is never removed', () => {
+  const { dir, run, m1 } = sandbox('post-merge-instfail-');
+  try {
+    const failed = run({ STICKY: sticky, M1_INSTALL_EXIT: '3' });
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain(`M1 install of ${TAG} failed (exit 3): installer failed`);
+    expect(failed.calls).not.toContain('live-rows.sh');
+    expect(existsSync(join(m1, '.m1-heavy.lock'))).toBe(false);
+    expect(readFileSync(join(m1, '.m1-heavy.log'), 'utf8')).toContain('post-merge-live-pr42 released');
+    // The lock changed hands during the install (another lane's empty mkdir lock): ours must leave it alone.
+    const stolen = run({ STICKY: sticky, M1_STEAL: 'w225 took 12:00' });
+    expect(stolen.calls).toContain('live-rows.sh');
+    expect(existsSync(join(m1, '.m1-heavy.lock'))).toBe(true);
+    expect(readFileSync(join(m1, '.m1-heavy.log'), 'utf8')).not.toContain('post-merge-live-pr42 released');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);
+
+test('post-merge wrapper refuses a zero-minute wait: an answer after the deadline never counts', () => {
+  const { dir, run } = sandbox('post-merge-zero-');
+  try {
+    for (const flag of ['--release-wait-min', '--m1-lock-wait-min', '--m1-install-timeout-min']) {
+      const r = run({ STICKY: sticky }, ['--lease-pr', '7', flag, '0']);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`${flag} must be a number of minutes above 0, at most 120`);
+      expect(r.calls).toBe('');
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
