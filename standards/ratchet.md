@@ -241,6 +241,18 @@ every merge until the lead fixes the install and posts a passing receipt (#1348/
 claim for merged-but-uninstalled guarded changes. It does not continuously inspect the machine:
 after a passing receipt, later local tampering still requires a fresh lead live run to detect.
 
+## Merge-gate ruleset rows
+
+`ruleset-strict` (`ci`, `unit`) runs `scripts/ci/ruleset-tight.mjs --visible` and fails unless
+master's ruleset 23948189 is active, targets master, requires `ratchet`, and requires branches to be up to date
+(`strict_required_status_checks_policy: true`). GitHub hides `bypass_actors` from the workflow
+`GITHUB_TOKEN` (verified on an Actions run, 2026-11-26), so this row says it did not check them.
+`ruleset-tight` (`live`, `unit`) runs the same script without `--visible` under the lead's admin
+token and also requires `bypass_actors: []`; a hidden field fails closed. A red `ruleset-tight`
+makes the live receipt `ok: false`, which turns `live-tier-freshness` red on every PR.
+Both are `unit`: they read GitHub settings, not an installed binary. See
+[merge gate](../docs/architecture/merge-gate.md).
+
 ## Installed skill parity on both Macs
 
 As of 2026-11-15, this row is blocking again. Its temporary report-only metadata

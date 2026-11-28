@@ -1,9 +1,12 @@
 import { test, expect } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { checkRuleset } from '../ci/ruleset-tight.mjs';
 
 // Shape of GET /repos/{owner}/{repo}/rulesets/{id}; the "loose" form is master's ruleset before the merge-gate change.
 const ruleset = ({ bypass = [], strict = true, checks = ['Loop-record', 'ratchet'] } = {}) => ({
   id: 1, name: 'fixture', target: 'branch', enforcement: 'active', bypass_actors: bypass,
+  conditions: { ref_name: { include: ['refs/heads/master'], exclude: [] } },
   rules: [{ type: 'deletion' }, { type: 'required_status_checks', parameters: {
     strict_required_status_checks_policy: strict, required_status_checks: checks.map(context => ({ context })) } }],
 });
@@ -42,4 +45,32 @@ test('missing strict, missing ratchet check, disabled enforcement and junk all f
   expect(checkRuleset({ ...ruleset(), enforcement: 'evaluate' }).ok).toBe(false);
   expect(checkRuleset(ruleset({ bypass: null })).ok).toBe(false);
   expect(checkRuleset(null).ok).toBe(false);
+});
+
+test('the ruleset must target master: include covers it, exclude does not', () => {
+  const refs = (include, exclude = []) => ({ ...ruleset(), conditions: { ref_name: { include, exclude } } });
+  for (const include of [['refs/heads/master'], ['~DEFAULT_BRANCH'], ['~ALL'], ['refs/heads/*']]) expect(checkRuleset(refs(include)).ok).toBe(true);
+  for (const [include, exclude] of [[['refs/heads/main']], [[]], [['~ALL'], ['refs/heads/master']], [['~ALL'], ['~DEFAULT_BRANCH']], [['refs/heads/*'], ['refs/heads/mas*']]]) {
+    expect(checkRuleset(refs(include, exclude)).problems[0]).toStartWith('does not target master');
+  }
+  expect(checkRuleset({ ...ruleset(), conditions: undefined }).ok).toBe(false);
+  expect(checkRuleset({ ...ruleset(), target: 'tag' }).ok).toBe(false);
+  expect(checkRuleset(refs(['~ALL'], ['refs/heads/release/*'])).ok).toBe(true);
+});
+
+// Real GET responses for ruleset 23948189 before and after Etan's 2026-11-29 change, through the CLI.
+const cli = (...args) => spawnSync('node', [fileURLToPath(new URL('../ci/ruleset-tight.mjs', import.meta.url)), ...args], { encoding: 'utf8' });
+const saved = name => fileURLToPath(new URL(`./fixtures/ruleset/23948189-${name}.json`, import.meta.url));
+
+test('the saved pre-change ruleset FAILs in full mode and the applied one PASSes', () => {
+  const before = cli('--file', saved('before'));
+  expect(before.status).toBe(1);
+  expect(before.stderr).toContain('bypass_actors is not empty');
+  expect(before.stderr).toContain('strict_required_status_checks_policy is not true');
+  expect(cli('--visible', '--file', saved('before')).status).toBe(1);
+  const after = cli('--file', saved('after'));
+  expect(after.status).toBe(0);
+  expect(after.stdout).toContain('has no bypass actors');
+  expect(cli('--file').status).toBe(2);
+  expect(cli('--file', saved('missing')).status).toBe(1);
 });

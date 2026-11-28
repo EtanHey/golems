@@ -1,9 +1,11 @@
 # Merge gate: nothing merges red
 
 Status: decided 2026-11-26 (golems-green lane, PR #1369), on the owner's ask that nothing merges red.
-Changes 1 and 3 are in PR #1369. Change 2 (the ruleset) is **not applied yet**: the agent's `gh api -X PUT`
-was refused by a PreToolUse hook ("changing repo settings can't be undone, so Etan has to approve it"), so it
-waits for Etan. The ruleset rows wait for it too (see change 3).
+Changes 1 and 3 are in PR #1369. Change 2 (the ruleset) was applied by Etan on 2026-11-29 01:01:38 IST
+("I think “yes, apply it”"), after the agent's own `gh api -X PUT` was refused by a PreToolUse hook. The
+GET after it shows `bypass_actors: []`, `strict_required_status_checks_policy: true`,
+`current_user_can_bypass: never`, and every other rule and required check unchanged. The ruleset rows
+joined the ratchet table the same day (see change 3).
 
 ## The rule
 
@@ -31,19 +33,21 @@ Between 24 and 26 Nov the live tier sat red for 48 hours. Three holes let merges
    all-PASS receipt now. Master pushes, manual dispatch and the hourly schedule keep the 120-minute
    grace, so the alert cadence is unchanged. The FAIL line names the merged PR and the
    `post-merge-live.sh --merged-pr N --lease-pr <your open PR>` command.
-2. **Ruleset 23948189** gets `bypass_actors: []` and `strict_required_status_checks_policy: true`.
-   Every other rule and required check stays unchanged. Apply it with `gh api -X PUT` from a fresh
-   GET, changing only those two fields (the exact diff is in PR #1369's body). Then a PR must be up
-   to date with master, and every required check must pass, for everyone, including the admin token.
+2. **Ruleset 23948189** has `bypass_actors: []` and `strict_required_status_checks_policy: true`
+   (applied 2026-11-29). Every other rule and required check stayed unchanged; it was a `gh api -X PUT`
+   from a fresh GET changing only those two fields. A PR must be up to date with master, and every
+   required check must pass, for everyone, including the admin token.
 3. **A check that it stays tight.** GitHub returns `bypass_actors` only to a caller who can edit
    the ruleset; an Actions run showed the workflow `GITHUB_TOKEN` gets no such key. So:
-   - ratchet `ci` row `ruleset-strict` checks what `GITHUB_TOKEN` can see (active, `ratchet`
-     required, strict) and prints that it did not check bypass actors;
+   - ratchet `ci` row `ruleset-strict` checks what `GITHUB_TOKEN` can see (active, targets master,
+     `ratchet` required, strict) and prints that it did not check bypass actors;
    - ratchet `live` row `ruleset-tight` runs under the lead's admin token after each guarded merge
      and also requires `bypass_actors: []`. If it fails, the receipt is `ok: false`, and step 1
      blocks every PR.
-   The script (`scripts/ci/ruleset-tight.mjs`, `--visible` for the CI form) is in PR #1369. The two
-   rows join only after change 2 is applied: before it, `ruleset-strict` FAILs, and the local
+   The script (`scripts/ci/ruleset-tight.mjs`, `--visible` for the CI form, `--file <json>` for a saved
+   GET response) is in PR #1369. "Targets master" means `target: branch`, `conditions.ref_name.include`
+   covers `refs/heads/master` (exactly, by glob, `~DEFAULT_BRANCH` or `~ALL`) and `exclude` does not.
+   The two rows were held until change 2 was applied: before it, `ruleset-strict` FAILed, and the local
    pre-push ratchet correctly refuses to push a guarded branch carrying a red CI row.
 
 ## When the gate deadlocks
@@ -68,6 +72,8 @@ its ruleset and required checks.
   PR with an unreceipted guarded merge FAILs (master's code: PASS by exemption); without PR scope
   the grace still passes inside 120 minutes and fails after.
 - `scripts/tests/ruleset-tight.test.mjs`: the pre-change ruleset fails on both holes; a hidden
-  `bypass_actors` fails closed unless `--visible`.
-- Live, pending the ruleset change: `gh pr merge --merge --admin --match-head-commit` on a throwaway
+  `bypass_actors` fails closed unless `--visible`; a ruleset not covering master fails; the saved
+  real GET responses (`scripts/tests/fixtures/ruleset/23948189-{before,after}.json`) FAIL and PASS
+  through the CLI.
+- Live, not yet run (the ruleset is applied; needs a throwaway PR): `gh pr merge --merge --admin --match-head-commit` on a throwaway
   PR with a red `ratchet` must be refused.
