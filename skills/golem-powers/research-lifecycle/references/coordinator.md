@@ -38,15 +38,25 @@ The brief names the lead as step owner; you cannot self-override the family rule
 ## Visible section verifiers
 
 Use T3 `delegate_task`, not a headless CLI. Resolve `VERIFIER_ROLE` (default
-`claude.judgment`, the existing Claude role supporting the required option) from `standards/model-roles.json` using
+`claude.research.verifier`) from `standards/model-roles.json` using
 `scripts/model-roles.mjs`; pass the resolved model explicitly and pin
-`providerInstanceId: "claudeAgent"`, `options: {effort: "high", fastMode: false}`.
-Call `orchestrator_capabilities` first. The optional `claude.research.verifier`
-role currently lacks fastMode in T3. If a selected role's catalog lacks fastMode,
-leave the section pending and report the unsupported option to the step owner;
-never silently omit it or switch models. The coordinator may return to the documented default for a new launch only after
-recording that explicit role choice. Do not change the role registry merely to
-bypass a capability check.
+`providerInstanceId: "claudeAgent"` with high effort. Call
+`orchestrator_capabilities` first and use the role's catalog-supported options.
+The fleet rule "never fast" means: pass `fastMode: false` wherever the model offers that option,
+and pass no fastMode option for a model that does not offer it (Haiku in T3).
+Haiku's lack of this option does not make its section pending. Keep
+`claude.judgment` (Opus) only as an explicit escalation for a contested section;
+record the reason and resolved model, with fastMode:false when offered.
+
+Run at most 2 concurrent verifier children (fleet canon #5); queue the rest and
+start the next queued section only when a running child finishes. This is an
+upper bound, not permission to exceed shared fleet capacity: count any Opus
+escalations inside the judgment-worker and shared judgment ceilings too.
+
+Use a pinned clean checkout. Dispatch with `isolation: "shared"` and instruct
+children not to write, edit, install, store memory or spawn children. If the
+runtime offers a read-only mode, select it; approval-required is not read-only.
+Record the source head before dispatch and verify it is unchanged after results.
 
 Create one visible child per frozen section, with only its section, sources,
 fixed claims, pinned baseline and verifier rubric. Do not pass other sections,
@@ -66,4 +76,10 @@ load an API key or retry with an API launcher to work around a child failure.
 For an explicit Codex-family override use `delegate_task`, the resolved model,
 serviceTier default and high effort. Switch adjudicator family as required.
 Send the flags, VERIFIED audit and critical unresolved queue to a separate
-adjudicator; a verifier never adjudicates its own section. No verifier writes memory.
+adjudicator in two steps. First send only the fixed claims and original sources,
+without verifier verdicts, rationale, corrections or paths to those artifacts.
+Collect its returned blind grades. Only then supply the verifier verdicts for
+comparison and reconciliation. Record both timestamps in the receipt as
+`blind grades returned at` and `verifier verdicts supplied at`, with result and
+message links; the first must precede the second. A verifier never adjudicates
+its own section. No verifier writes memory.
