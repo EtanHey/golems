@@ -50,7 +50,7 @@ record the reason and resolved model, with fastMode:false when offered.
 
 Run at most 2 concurrent verifier children (fleet canon #5); queue the rest and
 start the next queued section only when a running child finishes. This is an
-upper bound, not permission to exceed shared fleet capacity: count any Opus
+upper bound, not permission to exceed shared fleet capacity: count any `claude.judgment`
 escalations inside the judgment-worker and shared judgment ceilings too.
 
 Use a pinned clean checkout. Dispatch with `isolation: "shared"` and instruct
