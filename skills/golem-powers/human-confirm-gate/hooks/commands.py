@@ -344,22 +344,25 @@ def _operations(command, cwd, alias_lookup=configured_alias, depth=0, bindings=N
         # operands of echo/printf/cat/etc. are not command positions.
         if base not in syntax.DATA and base not in syntax.SHELLS and (not forwarding.enabled() or segments[i] not in {seg for _, seg, _ in invoked}):
             for j, arg in enumerate(args):
-                if syntax.executable(arg)[0] in ('git', 'gh') and syntax.guarded_words(args[j + 1:]):
+                if (syntax.executable(arg)[0] == 'gh-stack' or
+                        syntax.executable(arg)[0] in ('git', 'gh') and syntax.guarded_words(args[j + 1:])):
                     result += operations(syntax.joined(args[j:]), cwd, alias_lookup, depth + 1, current, _state, rejoined=True)
                 elif ' ' in arg:
                     try:
                         words = shlex.split(arg)
                     except ValueError:  # prose with an apostrophe; a Git/GH payload still denies
                         words = arg.split()
-                        if any(syntax.executable(w)[0] in ('git', 'gh') for w in words) and syntax.guarded_words(words):
+                        if (any(syntax.executable(w)[0] == 'gh-stack' for w in words) or
+                                any(syntax.executable(w)[0] in ('git', 'gh') for w in words) and syntax.guarded_words(words)):
                             raise ValueError('unparseable protected payload')
-                    if words and syntax.executable(words[0])[0] in ('git', 'gh') and syntax.guarded_words(words[1:]):
+                    if words and (syntax.executable(words[0])[0] == 'gh-stack' or
+                                  syntax.executable(words[0])[0] in ('git', 'gh') and syntax.guarded_words(words[1:])):
                         result += operations(arg, cwd, alias_lookup, depth + 1, current, _state, rejoined=True)
         if forwarding.enabled() and base in ('source', '.') and args and any(m in args[0].replace('\ue000', '{').replace('\ue001', '}') for m in ('${process-substitution}', '${positional-unknown}')):
             raise ValueError('opaque sourced script')
         if base == 'eval' and any('$' in a or '`' in a for a in args):
             raise ValueError('unresolved eval payload; use a literal command')
-        if base == 'xargs' and any(syntax.executable(a)[0] in ('git', 'gh', 'sh', 'bash', 'zsh', 'fish') for a in args):
+        if base == 'xargs' and any(syntax.executable(a)[0] in ('git', 'gh', 'gh-stack', 'sh', 'bash', 'zsh', 'fish') for a in args):
             raise ValueError('xargs supplies unresolved arguments; use a literal command')
         if base == 'env' and any(a == '-S' or a.startswith('--split-string') for a in args):
             if any(syntax.guarded_words(shlex.split(a)) for a in args):
@@ -492,10 +495,11 @@ def _operations(command, cwd, alias_lookup=configured_alias, depth=0, bindings=N
                 result += operations(' '.join(body), repo, alias_lookup, depth + 1, current, _state, rejoined=True)
             elif sub == 'bisect' and tail[:1] == ['run']:
                 result += operations(syntax.joined(tail[1:]), repo, alias_lookup, depth + 1, current, _state, rejoined=True)
-        elif base == 'gh':
-            if cwd is None and syntax.guarded_words(args): raise ValueError('unknown settings cwd')
+        elif base in ('gh', 'gh-stack'):
+            if cwd is None and (base == 'gh-stack' or syntax.guarded_words(args)): raise ValueError('unknown settings cwd')
             try:
-                result += gh_policy.operations(args, cwd, _state['literal'], splits)
+                result += (gh_policy.stack_operations(args, cwd) if base == 'gh-stack' else
+                           gh_policy.operations(args, cwd, _state['literal'], splits))
             except gh_policy.StackRefused as exc:
                 raise PolicyWriteRefused(str(exc)) from exc
     if result:

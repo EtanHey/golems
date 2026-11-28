@@ -170,3 +170,14 @@ the per-PR preflight; merge each PR through preflight instead. Every non-help
 every other `gh extension exec <extension>` fails closed. Help is exempt only
 when parsed as a real boolean help flag,
 never when consumed as an option value or placed after `--`.
+
+
+Launcher inspection includes `stack` and `extension` protected words, so unknown
+launchers such as `uv run`, `npx`, `mise exec` and `op run` cannot hide these
+commands. A direct executable with basename `gh-stack` (including the installed
+extension path) uses the same stack policy, including through launcher payloads.
+No launcher is executed during classification.
+
+Known residuals tracked in [#1400](https://github.com/EtanHey/golems/issues/1400):
+extension upgrades can stale the v0.1.0 table, and pager environment variables
+can execute commands outside inspected argv (also present for `gh pr view`).

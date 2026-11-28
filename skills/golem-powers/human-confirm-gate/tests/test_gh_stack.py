@@ -87,3 +87,32 @@ def test_alias_then_wrapper_push_chain_is_cut_at_creation(alias, wrapper):
     # opaque, which is why creating *any* such wrapper must be blocked.
     assert decide('gs push') == 'allow'
     assert decide('~/.local/bin/' + wrapper + ' sync') == 'allow'
+
+
+@pytest.mark.parametrize('command,bare', [
+    ('uv run gh stack submit', 'gh stack submit'),
+    ('npx -y gh stack alias', 'gh stack alias'),
+    ('mise exec -- gh extension exec stack rebase', 'gh stack rebase'),
+    ('op run -- gh stack merge 7', 'gh stack merge 7'),
+    ('uv run gh stack view', 'gh stack view'),
+    ('uv run gh stack modify', 'gh stack modify'),
+    ('uv run gh stack feedback', 'gh stack feedback'),
+    ('npx -y gh extension exec stack submit', 'gh stack submit'),
+    ('runner "gh stack alias"', 'gh stack alias'),
+])
+def test_launchers_match_bare_stack(command, bare):
+    # Inspect strings only: in particular never invoke op or a mutating command.
+    assert decide(command) == decide(bare)
+
+
+@pytest.mark.parametrize('binary', ['gh-stack',
+    '~/.local/share/gh/extensions/gh-stack/gh-stack'])
+@pytest.mark.parametrize('sub', ['push', 'sync', 'submit', 'rebase', 'modify',
+    'alias', 'merge 7', 'feedback', 'view', 'link 221 223', '--help', 'alias --help', 'future'])
+def test_direct_stack_binary_matches_gh(binary, sub):
+    assert decide(binary + ' ' + sub) == decide('gh stack ' + sub)
+
+
+@pytest.mark.parametrize('sub', ['submit', 'alias', 'rebase', 'merge 7', 'view'])
+def test_unknown_launcher_direct_binary_matches_bare(sub):
+    assert decide('uv run gh-stack ' + sub) == decide('gh stack ' + sub)
