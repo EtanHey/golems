@@ -144,3 +144,22 @@ inspect the fetched tip before deciding to push it back. Keep the archive for re
 This pre-run policy does not prevent same-user edits after verification or a new PR
 opening before the push; the lease still fences the deleted remote tip. Installed
 hook activation and live GitHub deletion are separate release proof.
+
+
+## GitHub stacks
+
+The command classifier recognizes the explicit command/flag grammar of
+[github/gh-stack v0.1.0](https://github.com/github/gh-stack/tree/v0.1.0/cmd).
+Help/version and `view` pass. `link` follows ordinary PR creation/edit policy:
+its branch push is non-force and atomic. Stack navigation, initialization,
+`add`, `merge`, and `unstack` (alias `delete`) also pass; unstack removes stack
+membership/tracking, never branch refs. `feedback` opens a browser form without
+posting. Unknown subcommands or flags fail closed with a named explanation;
+`list` and `status` are not commands in this version.
+
+`push`, `submit`, and `sync` require the existing force-push confirmation because
+they implicitly use force-with-lease. `rebase` and `modify` require history-rewrite
+confirmation. These stack-wide operations cannot use the narrow own-branch lease
+exception. Alias removal requires confirmation; alias creation follows ordinary
+local setup policy. Help is exempt only when parsed as a real boolean help flag,
+never when consumed as an option value or placed after `--`.

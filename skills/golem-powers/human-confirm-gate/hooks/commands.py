@@ -494,7 +494,10 @@ def _operations(command, cwd, alias_lookup=configured_alias, depth=0, bindings=N
                 result += operations(syntax.joined(tail[1:]), repo, alias_lookup, depth + 1, current, _state, rejoined=True)
         elif base == 'gh':
             if cwd is None and syntax.guarded_words(args): raise ValueError('unknown settings cwd')
-            result += gh_policy.operations(args, cwd, _state['literal'], splits)
+            try:
+                result += gh_policy.operations(args, cwd, _state['literal'], splits)
+            except gh_policy.StackRefused as exc:
+                raise PolicyWriteRefused(str(exc)) from exc
     if result:
         git_scope_refusal(_state)
     # Normalize and deduplicate repeated wrapper/substitution views.
