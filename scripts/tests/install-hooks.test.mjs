@@ -2167,6 +2167,36 @@ test('owner update refuses a foreign catalog entry before hook writes', () => {
   const before = readFileSync(fx.settingsPath, 'utf8');
   const result = run(fx, '--update', '--apply');
   expect(result.status).not.toBe(0); expect(result.out).toContain('catalog-demo: existing entry');
+  expect(result.out).not.toMatch(/\n\s+at |Error: .*existing entry/);
   expect(readFileSync(fx.settingsPath, 'utf8')).toBe(before);
   expect(existsSync(live(fx))).toBe(false);
+});
+
+test('owner catalog warning names checkout HEAD and selected hooks-live pin when they differ', () => {
+  const fx = fixture();
+  const pin = git(fx.repo, 'rev-parse', 'HEAD');
+  git(fx.repo, 'commit', '--allow-empty', '-qm', 'checkout ahead of selected pin');
+  const checkout = git(fx.repo, 'rev-parse', 'HEAD');
+  const result = run(fx, '--update');
+  expect(result.status).toBe(0);
+  expect(result.out).toContain(`checkout HEAD=${checkout} hooks-live pin=${pin}; WARNING new skills link from the checkout`);
+  expect(existsSync(path.join(fx.home, '.agents/skills/catalog-demo'))).toBe(false);
+});
+
+test('owner catalog apply failure is one named refusal and remains retryable', () => {
+  const fx = fixture();
+  const preload = path.join(fx.root, 'fail-catalog-link.cjs');
+  writeFileSync(preload, `const fs = require('node:fs'); const original = fs.symlinkSync;
+fs.symlinkSync = (target, at, ...args) => {
+  if (at === ${JSON.stringify(path.join(fx.home, '.agents/skills/catalog-demo'))}) throw Error('catalog-demo: injected EACCES');
+  return original(target, at, ...args);
+}; require('node:module').syncBuiltinESMExports();`);
+  fx.env = { NODE_OPTIONS: '--require=' + preload };
+  const result = run(fx, '--update', '--apply');
+  expect(result.status).toBe(1);
+  expect(result.out.match(/^install-hooks: catalog-demo: injected EACCES$/gm)).toHaveLength(1);
+  expect(result.out).not.toMatch(/\n\s+at |Error: catalog-demo/);
+  expect(realpathSync(path.join(fx.home, '.claude/skills/catalog-demo'))).toBe(path.join(fx.repo, 'skills/golem-powers/catalog-demo'));
+  fx.env = {};
+  expect(run(fx, '--update', '--apply').status).toBe(0);
 });

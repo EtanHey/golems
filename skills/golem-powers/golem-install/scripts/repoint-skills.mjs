@@ -86,7 +86,10 @@ function lexists(entry) {
   }
 }
 
-export function linkOwnerCatalog({ home, source, apply = false }) {
+export function linkOwnerCatalog({ home, source, apply = false, pin, checkout }) {
+  if (!apply && pin && checkout !== pin) {
+    console.warn(`catalog skills: checkout HEAD=${checkout ?? "unavailable"} hooks-live pin=${pin}; WARNING new skills link from the checkout`);
+  }
   return linkMissing({ home, sourceReal: realpathSync(path.join(source, "skills/golem-powers")), apply,
     catalog: JSON.parse(readFileSync(path.join(source, "skills/catalog.json"), "utf8")) });
 }
