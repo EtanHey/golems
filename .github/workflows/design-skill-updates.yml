@@ -63,21 +63,26 @@ jobs:
           node skills/golem-powers/golem-install/scripts/refresh-vendor.mjs \
             docs.local/design-upstream/anthropic docs.local/design-upstream/emil "$sha_a" "$sha_e" --apply
           git diff --quiet -- skills/vendor && exit 0
-          branch="auto/design-skills-${sha_a:0:12}-${sha_e:0:12}"
-          # An existing open, rejected or merged PR settles this immutable pair.
-          existing=$(gh pr list --head "$branch" --state all --json number --jq 'length')
-          [ "$existing" = 0 ] || exit 0
-          found=0
-          git ls-remote --exit-code --heads origin "$branch" >/dev/null || found=$?
-          [ "$found" = 0 ] || [ "$found" = 2 ] || exit "$found"
-          if [ "$found" = 2 ]; then
-            git switch -c "$branch"
-            git add -- skills/vendor
+          branch="auto/design-skills"
+          existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          remote=$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)
+          if [ -n "$remote" ]; then
+            git fetch --depth 1 origin "refs/heads/$branch"
+          fi
+          git switch -c "$branch"
+          git add -- skills/vendor
+          same=false
+          if [ -n "$remote" ] && git diff --cached --quiet FETCH_HEAD -- skills/vendor; then
+            same=true
+            [ -z "$existing" ] || exit 0
+          fi
+          if [ "$same" = false ]; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git commit -m 'chore(skills): propose pinned design upstream refresh'
             gh auth setup-git
-            git push origin "HEAD:refs/heads/$branch"
+            # Only the fixed bot branch is replaceable; reject concurrent writers.
+            git push "--force-with-lease=refs/heads/$branch:$remote" origin "HEAD:refs/heads/$branch"
           fi
           cat > docs.local/design-upstream/PR.md <<'BODY'
           Proposes refreshed upstream design skill bytes, licenses and provenance pins.
@@ -92,6 +97,11 @@ jobs:
           Loop-record: implementer=automation/upstream-sync/default reviewer=none rounds=0/0 defects=0 role=worker
           — designSkillsUpdater (automation) · GitHub Actions
           BODY
-          gh pr create --base master --head "$branch" --label size:L \
-            --title 'chore(skills): refresh pinned design upstreams' \
-            --body-file docs.local/design-upstream/PR.md
+          printf '\nUpstream pins: %s %s\n' "$sha_a" "$sha_e" >> docs.local/design-upstream/PR.md
+          title="chore(skills): refresh design upstreams ${sha_a:0:12} / ${sha_e:0:12}"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --add-label size:L --title "$title" --body-file docs.local/design-upstream/PR.md
+          else
+            gh pr create --base master --head "$branch" --label size:L \
+              --title "$title" --body-file docs.local/design-upstream/PR.md
+          fi

@@ -27,7 +27,7 @@ function fixture({ changed = false, existing = false, fail = false, symlink = fa
       } else mkdirSync(root, { recursive: true });
     }
     if (args[0] === "rev-parse") return "a".repeat(40);
-    if (args[0] === "pr" && args[1] === "list") return existing ? '[{"url":"https://example.test/existing"}]' : '[]';
+    if (args[0] === "pr" && args[1] === "list") return existing ? '[{"url":"https://github.com/EtanHey/golems/pull/123"}]' : '[]';
     if (args[0] === "pr" && args[1] === "create") return "https://github.com/EtanHey/golems/pull/123";
     if (args[0] === "diff") return "5\t2\tskills/vendor/example.md\n";
     return "";
@@ -53,22 +53,24 @@ test("unchanged payload is a logged no-op with no GitHub writes", async () => {
   expect(f.calls.some((c) => c.includes("create") || c.includes("push"))).toBe(false);
 });
 
-test("changed payload creates one normal PR with gh credentials, no merge/approve/force", async () => {
+test("changed payload creates one normal PR with gh credentials and a scoped bot-branch lease", async () => {
   const { update } = await import("../design-skill-updates.mjs"), f = fixture({ changed: true });
   expect((await update(f)).status).toBe("PR_OPENED");
   expect(f.calls.filter((c) => c[0] === f.tools.gh && c[2] === "create")).toHaveLength(1);
   expect(f.calls.flat()).toContain("credential.helper=!'/opt/homebrew/bin/gh' auth git-credential");
   expect(f.calls.find((c) => c[0] === "/bin/bash" && c[2] === "compute")?.[3]).toBe("123");
   expect(f.calls.flat()).not.toContain("--force");
+  expect(f.calls.flat()).toContain("--force-with-lease=refs/heads/auto/design-skills:");
   expect(f.calls.flat()).not.toContain("merge");
   expect(f.calls.flat()).not.toContain("approve");
   expect(f.calls.flat()).not.toContain("token");
 });
 
-test("an existing proposal is not reopened or pushed", async () => {
+test("an existing proposal is updated instead of duplicated", async () => {
   const { update } = await import("../design-skill-updates.mjs"), f = fixture({ changed: true, existing: true });
-  expect((await update(f)).status).toBe("NOOP");
-  expect(f.calls.some((c) => c.includes("create") || c.includes("push"))).toBe(false);
+  expect((await update(f)).status).toBe("PR_UPDATED");
+  expect(f.calls.some((c) => c.includes("create"))).toBe(false);
+  expect(f.calls.some((c) => c.includes("edit"))).toBe(true);
 });
 
 test("changed payload proposal installs no dependencies or hooks", async () => {
@@ -156,4 +158,90 @@ test("installer renders daily durable MBP job and loads only its own label", asy
   expect(readFileSync(result.runner, "utf8")).toContain("export async function update");
   expect(calls.some((c) => c.includes("bootstrap"))).toBe(true);
   expect(calls.some((c) => c.includes("bootout"))).toBe(false);
+});
+
+// Stateful git/gh boundary: the real updater runs twice; no command reaches the network.
+test("successive upstream revisions reuse one open PR with the newest branch pins", async () => {
+  const { update } = await import("../design-skill-updates.mjs"), f = fixture({ changed: true });
+  let pins = ["a".repeat(40), "b".repeat(40)], staged, remote;
+  const prs = [], baseRun = f.run;
+  f.run = (bin, args, cwd) => {
+    if (args[0] === "rev-parse" && path.basename(cwd) !== "golems") return pins[path.basename(cwd) === "anthropic" ? 0 : 1];
+    if (args[0] === "ls-remote") return remote ? `${"d".repeat(40)}\trefs/heads/${args.at(-1).replace("refs/heads/", "")}` : "";
+    if (args[0] === "diff" && args.includes("--cached")) return JSON.stringify(staged) === JSON.stringify(remote) ? "" : "skills/vendor/manifest.json";
+    if (args.includes("push")) { remote = [...staged]; return ""; }
+    if (args[0] === "pr" && args[1] === "list") {
+      const branch = args[args.indexOf("--head") + 1];
+      return JSON.stringify(prs.filter((pr) => pr.branch === branch));
+    }
+    if (args[0] === "pr" && ["create", "edit"].includes(args[1])) {
+      const title = args[args.indexOf("--title") + 1], body = readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
+      if (args[1] === "create") prs.push({ url: "https://github.com/EtanHey/golems/pull/123", branch: args[args.indexOf("--head") + 1], title, body });
+      else Object.assign(prs[0], { title, body });
+      return prs[0].url;
+    }
+    return baseRun(bin, args, cwd);
+  };
+  f.refresh = async () => { staged = [...pins]; return { changed: true }; };
+  await update(f);
+  pins = ["c".repeat(40), "e".repeat(40)];
+  await update(f);
+  expect(prs).toHaveLength(1);
+  expect(prs[0].branch).toBe("auto/design-skills");
+  expect(remote).toEqual(pins);
+  for (const pin of pins) { expect(prs[0].body).toContain(pin); expect(prs[0].title).toContain(pin.slice(0, 12)); }
+  expect((await update(f)).status).toBe("NOOP");
+});
+
+
+test("workflow shell reuses one PR across upstream revisions without a real git or gh call", () => {
+  const f = fixture(), bin = path.join(f.state, "bin"), stateFile = path.join(f.state, "remote.json");
+  mkdirSync(bin);
+  const fake = `#!${process.execPath}
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+const file = process.env.FAKE_REMOTE, state = JSON.parse(readFileSync(file)), args = process.argv.slice(2), tool = path.basename(process.argv[1]);
+const pins = JSON.parse(process.env.FAKE_PINS);
+let output = "";
+if (tool === "git") {
+  if (args.includes("rev-parse")) output = pins[args[1].endsWith("anthropic") ? 0 : 1];
+  if (args[0] === "diff") {
+    if (!args.includes("--cached") || JSON.stringify(state.remote) !== JSON.stringify(pins)) process.exit(1);
+  }
+  if (args[0] === "ls-remote" && state.remote) output = "d".repeat(40) + "\\trefs/heads/auto/design-skills";
+  if (args[0] === "push") {
+    if (!args.includes("--force-with-lease=refs/heads/auto/design-skills:" + (state.remote ? "d".repeat(40) : ""))) throw Error("missing exact lease");
+    state.remote = pins; state.pushes++;
+  }
+} else if (tool === "gh") {
+  if (args[0] === "pr" && args[1] === "list") {
+    if (!args.includes("open")) throw Error("must query open PRs");
+    const branch = args[args.indexOf("--head") + 1];
+    output = state.prs.find(pr => pr.branch === branch)?.number ?? "";
+  }
+  if (args[0] === "pr" && ["create", "edit"].includes(args[1])) {
+    const title = args[args.indexOf("--title") + 1], body = readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
+    if (args[1] === "create") state.prs.push({ branch: args[args.indexOf("--head") + 1], number: 123 });
+    Object.assign(state.prs[0], { title, body });
+  }
+} else if (tool !== "node") throw Error("unexpected tool");
+writeFileSync(file, JSON.stringify(state));
+console.log(output);
+`;
+  for (const tool of ["git", "gh", "node"]) writeFileSync(path.join(bin, tool), fake, { mode: 0o755 });
+  writeFileSync(stateFile, JSON.stringify({ prs: [], pushes: 0 }));
+  const workflow = readFileSync(path.resolve(import.meta.dir, "../../.github/workflows/design-skill-updates.yml"), "utf8");
+  const shell = workflow.split("        run: |\n").at(-1).split("\n").map(line => line.replace(/^          /, "")).join("\n");
+  let pins = ["a".repeat(40), "b".repeat(40)];
+  const run = () => {
+    const r = Bun.spawnSync(["/bin/bash", "-c", shell], { cwd: f.state, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, FAKE_REMOTE: stateFile, FAKE_PINS: JSON.stringify(pins) }, stdout: "pipe", stderr: "pipe" });
+    expect(r.stderr.toString()).toBe(""); expect(r.exitCode).toBe(0);
+  };
+  run(); pins = ["c".repeat(40), "e".repeat(40)]; run(); run();
+  const result = JSON.parse(readFileSync(stateFile));
+  expect(result.prs).toHaveLength(1); expect(result.prs[0].branch).toBe("auto/design-skills");
+  expect(result.remote).toEqual(pins); expect(result.pushes).toBe(2);
+  for (const pin of pins) { expect(result.prs[0].body).toContain(pin); expect(result.prs[0].title).toContain(pin.slice(0, 12)); }
+  expect(result.prs[0].body).toContain("Never merge automatically");
+  expect(workflow).toContain("--label size:L");
 });
