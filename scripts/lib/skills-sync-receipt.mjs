@@ -49,6 +49,10 @@ export function buildSkillsReceipt({ mode, source, alias, owner, parity, snapsho
   r.activation.skill_parity = parity;
   if (mixed) { r.verdict = 'MISMATCH'; r.reasons.push('Mixed/unresolved golems-owned roots: ' +
     JSON.stringify(identities.filter(root => !commits.size || root.unresolved || root.commits.some(commit => commit !== sha)))); }
+  if (snapshot.catalog_errors?.length) {
+    if (r.verdict === 'LIVE') r.verdict = 'INSTALLED_NOT_ACTIVE';
+    r.reasons.push(...snapshot.catalog_errors);
+  }
   return assessed(r);
 }
 export function buildHooksReceipt({ source, alias, owner }) {
