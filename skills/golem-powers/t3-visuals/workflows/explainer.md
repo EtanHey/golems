@@ -27,11 +27,17 @@ Read and invoke **audio-dashboard:adash** from its installed plugin. Do not use 
 audio-dashboard skill, copy its synth runner, use system speech, or fabricate word timings.
 Let `ADASH` below be the installed plugin's `bin/adash.mjs`, resolved from that plugin's SKILL.md;
 let `SKILL` be this t3-visuals directory, and `WORK` your durable work directory (never /tmp).
+Supply the voice-specific positive pitch ceiling used by its take checks; the generator
+requires it because adash check alone does not catch a missing provider option.
 Choose an installed expert voice profile; do not edit shared voice settings or read credentials.
+Start with a fresh author folder: this generator replaces `adash init`. If init has already run,
+inspect and explicitly remove its unrelated sample cards first. The generator refuses every
+card-directory entry outside the new ORDER.json scene set before writing metadata; it never
+silently deletes old content. Keep only sourced, ordered cards, then run `adash check`.
 
 ```sh
 node "$ADASH" doctor --json
-node "$SKILL/scripts/make-spec.mjs" "$WORK/story.json" "$WORK/author" <profile>
+node "$SKILL/scripts/make-spec.mjs" "$WORK/story.json" "$WORK/author" <profile> <pitch-ceiling-hz>
 node "$ADASH" check "$WORK/author"
 # Have the lead route the plugin-required cross-vendor fact check of source and cards here.
 node "$ADASH" narrate "$WORK/author"
@@ -45,7 +51,9 @@ second audio engine. Concise scenes use intro clips to avoid padding. Adash owns
 real synthesis, Whisper alignment, take checks, cache/resume and listen gates. A busy daemon is
 WAIT: respect the plugin's queue and retry instructions, never substitute fake audio. Preserve
 failed/accepted/unchecked receipts. The embed step refuses any unpassed clip and ambiguous token
-alignment. Inspect transcript, first/last words and numbers; rephrase or fix pronunciation via a
+alignment. Whisper can normalize spoken currency to digit tokens; use the plugin's logged wording-change
+mechanism when that causes a mismatch, then keep your story fact/verdict text identical to the
+passed clip script before embedding. Do not bless a kept-best failure. Inspect transcript, first/last words and numbers; rephrase or fix pronunciation via a
 work-local overlay and narrate again when needed. Never silence a gate to get a finished file.
 
 ## Compose from the template

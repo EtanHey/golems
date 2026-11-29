@@ -1,0 +1,18 @@
+{
+  "kind": "real-unmuted-browser-playback",
+  "transitions": [
+    {
+      "scene": 1,
+      "result": "PASS"
+    },
+    {
+      "scene": 2,
+      "result": "PASS"
+    }
+  ],
+  "keyboard": [
+    "timeline Home/ArrowRight",
+    "inspect/Escape"
+  ],
+  "limitations": "Browser media playback and DOM continuity measured; audible pronunciation and visual taste require a listener."
+}

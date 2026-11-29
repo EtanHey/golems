@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 export function validate(story) {
@@ -14,13 +14,17 @@ export function validate(story) {
   }
   return story;
 }
-export function makeSpec(story, out, profile) {
+export function makeSpec(story, out, profile, pitchCeilingHz) {
   validate(story);
   if (!profile) throw Error('pass an installed NarrationLayer profile, never a guessed voice');
+  if (!Number.isFinite(pitchCeilingHz) || pitchCeilingHz <= 0) throw Error('pass a positive voice-specific pitchCeilingHz');
   mkdirSync(join(out, 'cards'), { recursive:true });
+  const allowed = new Set(story.scenes.map(s=>s.id+'.md'));
+  const extras = readdirSync(join(out,'cards')).filter(name=>!allowed.has(name));
+  if (extras.length) throw Error('Unordered card files: '+extras.join(', ')+'. Use a fresh author folder or explicitly remove reviewed scaffold files.');
   const order = { dashboardId:story.id, title:story.title, cardsDir:'cards', sections:[{sectionKey:'story',title:story.title,cards:story.scenes.map(s=>s.id)}] };
   writeFileSync(join(out,'ORDER.json'), JSON.stringify(order,null,2));
-  writeFileSync(join(out,'voices.json'), JSON.stringify({expert:{provider:'narrationlayer',profile,role:'expert',maxWords:30}},null,2));
+  writeFileSync(join(out,'voices.json'), JSON.stringify({expert:{provider:'narrationlayer',profile,pitchCeilingHz,role:'expert',maxWords:30}},null,2));
   for (const s of story.scenes) {
     // Intro clips admit the concise 17–26 word cadence without padding to answer-clip length.
     writeFileSync(join(out,'cards',s.id+'.md'), `cardKey: ${s.id}\ntitle: ${JSON.stringify(s.label)}\nresponse: intro\nclips:\n  - expert: ${JSON.stringify(s.fact+' '+s.verdict)}\ntext:\n  - ${JSON.stringify(s.label)}\ndetails:\n  - ${JSON.stringify(s.detail)}\n<!--\nSources: ${story.source.replace(/-->/g,'')}\n-->\n`);
@@ -28,7 +32,7 @@ export function makeSpec(story, out, profile) {
   writeFileSync(join(out,'story.json'), JSON.stringify(story,null,2));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [, ,input,out,profile] = process.argv;
-  makeSpec(JSON.parse(readFileSync(input,'utf8')),resolve(out),profile);
+  const [, ,input,out,profile,pitch] = process.argv;
+  makeSpec(JSON.parse(readFileSync(input,'utf8')),resolve(out),profile,Number(pitch));
   console.log(`Author folder: ${resolve(out)}; next: adash check, cross-vendor fact check, adash narrate`);
 }

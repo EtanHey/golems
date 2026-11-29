@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync, mkdtempSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { readFileSync, mkdtempSync, mkdirSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { validate, makeSpec } from '../scripts/make-spec.mjs';
+const work=process.env.EXPLAINER_TEST_WORK??fileURLToPath(new URL('../../../../docs.local/t3-visuals-tests/',import.meta.url));
+mkdirSync(work,{recursive:true});
 const path='skills/golem-powers/t3-visuals/SKILL.md';
 const skill=process.env.T3_VISUALS_REF?execFileSync('git',['show',`${process.env.T3_VISUALS_REF}:${path}`],{encoding:'utf8'}):readFileSync(new URL('../SKILL.md',import.meta.url),'utf8');
 const story=JSON.parse(readFileSync(new URL('../examples/filter.json',import.meta.url),'utf8'));
@@ -18,18 +21,18 @@ test('cadence refuses short facts, long verdicts, absent number and duplicate ID
   const candidate=structuredClone(story);Object.assign(candidate.scenes[0],patch);assert.throws(()=>validate(candidate));
  }
 });
-test('generator emits plugin author job that real adash check can consume',{skip:!process.env.EXPLAINER_TEST_WORK},()=>{
+test('generator emits plugin author job that real adash check can consume',()=>{
  // Caller provides durable scratch; no system temporary-directory writes.
- if(!process.env.EXPLAINER_TEST_WORK)return;
- const dir=mkdtempSync(process.env.EXPLAINER_TEST_WORK+'/author-');makeSpec(story,dir,'example-profile');
+ const dir=mkdtempSync(work+'/author-');makeSpec(story,dir,'example-profile',260);
  const order=JSON.parse(readFileSync(dir+'/ORDER.json'));assert.deepEqual(order.sections[0].cards,['input','filter','decision']);
  assert.equal(JSON.parse(readFileSync(dir+'/voices.json')).expert.provider,'narrationlayer');
+ assert.equal(JSON.parse(readFileSync(dir+'/voices.json')).expert.pitchCeilingHz,260);
  assert.match(readFileSync(dir+'/cards/filter.md','utf8'),/response: intro/);
 });
-test('embed accepts plugin milliseconds and refuses unpassed or misaligned clips',{skip:!process.env.EXPLAINER_TEST_WORK},async()=>{
+test('embed accepts plugin milliseconds and refuses unpassed or misaligned clips',{skip:spawnSync('ffmpeg',['-version'],{stdio:'ignore'}).status!==0},async()=>{
  const {writeFileSync,mkdirSync,existsSync}=await import('node:fs');
  const {join,resolve}=await import('node:path');
- const dir=mkdtempSync(process.env.EXPLAINER_TEST_WORK+'/embed-');
+ const dir=mkdtempSync(work+'/embed-');
  const storyPath=resolve(new URL('../examples/filter.json',import.meta.url).pathname),embed=resolve(new URL('../scripts/embed.mjs',import.meta.url).pathname);
  const clips=story.scenes.map(s=>{
   const key=s.id+'-01',folder=join(dir,'clips',key);mkdirSync(folder,{recursive:true});
@@ -46,4 +49,15 @@ test('embed accepts plugin milliseconds and refuses unpassed or misaligned clips
  clips[0].check.status='passed';writeFileSync(manifestPath,JSON.stringify(manifest));
  const wordsPath=join(dir,clips[0].words);const words=JSON.parse(readFileSync(wordsPath));words[0].word='wrong';writeFileSync(wordsPath,JSON.stringify(words));
  assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out],{stdio:'pipe'}),/timing\/script mismatch/);
+});
+test('generator refuses unordered scaffold cards before overwriting the author job',async()=>{
+ const {writeFileSync,mkdirSync,existsSync}=await import('node:fs');
+ const dir=mkdtempSync(work+'/strays-');mkdirSync(dir+'/cards');
+ writeFileSync(dir+'/cards/shelf-move.md','unrelated sample card');
+ assert.throws(()=>makeSpec(story,dir,'example-profile',260),/Unordered card.*shelf-move\.md/);
+ assert.equal(existsSync(dir+'/ORDER.json'),false,'refusal happens before overwriting metadata');
+});
+test('generator refuses a missing or invalid pitch ceiling before creating a job',()=>{
+ const dir=mkdtempSync(work+'/pitch-');
+ for(const pitch of [undefined,0,-1,NaN,Infinity])assert.throws(()=>makeSpec(story,dir,'example-profile',pitch),/positive voice-specific pitchCeilingHz/);
 });

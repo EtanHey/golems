@@ -11,7 +11,7 @@ try{
    const r=await page.evaluate(()=>{
     const failures=[],boxes=[];let min=Infinity;
     const rgba=s=>{const m=s.match(/[\d.]+/g)?.map(Number);if(!m||m.length<3)throw Error('unsupported colour '+s);return [...m.slice(0,3),m[3]??1]};
-    const over=(a,b)=>[...a.slice(0,3).map((v,i)=>v*a[3]+b[i]*(1-a[3])),1];
+    const over=(a,b)=>{const alpha=a[3]+b[3]*(1-a[3]);return [...a.slice(0,3).map((v,i)=>alpha?(v*a[3]+b[i]*b[3]*(1-a[3]))/alpha:0),alpha]};
     const lum=c=>c.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((v,n,i)=>v+n*[.2126,.7152,.0722][i],0);
     const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
     while(walk.nextNode()){
@@ -21,9 +21,9 @@ try{
      const s=getComputedStyle(e),id=e.id||e.tagName;
      if(parseFloat(s.fontSize)<12)failures.push('font <12: '+id);
      if(e.scrollWidth>e.clientWidth+1)failures.push('overflow: '+id);
-     let bg=[255,255,255,1],opacity=1;
-     for(const a of ancestors.reverse()){const cs=getComputedStyle(a);if(cs.backgroundImage!=='none')failures.push('manual background required: '+id);bg=over(rgba(cs.backgroundColor),bg);opacity*=+cs.opacity}
-     const fg=rgba(s.color);fg[3]*=opacity;const l=[lum(over(fg,bg)),lum(bg)].sort((a,b)=>a-b),ratio=(l[1]+.05)/(l[0]+.05);min=Math.min(min,ratio);if(ratio<4.5)failures.push('contrast '+ratio.toFixed(2)+': '+id);
+     let bg=[0,0,0,0],fg=rgba(s.color);
+     for(const a of ancestors){const cs=getComputedStyle(a);if(cs.backgroundImage!=='none'||cs.filter!=='none'||cs.mixBlendMode!=='normal')failures.push('manual background required: '+id);const layer=rgba(cs.backgroundColor);fg=over(fg,layer);bg=over(bg,layer);fg[3]*=+cs.opacity;bg[3]*=+cs.opacity;for(const pseudo of ['::before','::after']){const content=getComputedStyle(a,pseudo).content;if(!['none','normal','""'].includes(content))failures.push('manual pseudo-element review required: '+id)}}
+     const l=[lum(over(fg,[255,255,255,1])),lum(over(bg,[255,255,255,1]))].sort((a,b)=>a-b),ratio=(l[1]+.05)/(l[0]+.05);min=Math.min(min,ratio);if(ratio<4.5)failures.push('contrast '+ratio.toFixed(2)+': '+id);
      const range=document.createRange();range.selectNodeContents(n);
      for(const r of range.getClientRects()){
       if(r.width<=0||r.height<=0)continue;
@@ -33,6 +33,7 @@ try{
      }
     }
     for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){const a=boxes[i],b=boxes[j];if(Math.min(a.right,b.right)-Math.max(a.x,b.x)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.y,b.y)>1)failures.push('text overlap: '+a.id+'/'+b.id)}
+    if(!boxes.length)failures.push('no visible text to verify');
     if(document.documentElement.scrollWidth>innerWidth)failures.push('page overflow');
     return {min,failures};
    });

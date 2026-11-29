@@ -6,7 +6,7 @@
     {
       "id": "input",
       "label": "3 records",
-      "fact": "Our illustrative list contains three records priced at ten, twenty, and thirty dollars before any filtering starts.",
+      "fact": "Our illustrative list starts with three priced records, and every record remains present before any filtering begins.",
       "verdict": "All three start here.",
       "detail": "Input prices: [10, 20, 30]. A record is one item in this list.",
       "value": 3
