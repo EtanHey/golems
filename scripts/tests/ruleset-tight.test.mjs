@@ -58,6 +58,37 @@ test('the ruleset must target master: include covers it, exclude does not', () =
   expect(checkRuleset(refs(['~ALL'], ['refs/heads/release/*'])).ok).toBe(true);
 });
 
+test('master coverage follows fnmatch and fails closed on syntax it does not model (#1369 Codex r2 B1)', () => {
+  const refs = (include, exclude = []) => ({ ...ruleset(), conditions: { ref_name: { include, exclude } } });
+  const covers = include => checkRuleset(refs(include)).ok;
+  const removes = exclude => checkRuleset(refs(['~ALL'], exclude)).problems[0]?.startsWith('does not target master') === true;
+  // `?` and `[...]` are real fnmatch syntax: they cover master as an include and remove it as an exclude.
+  for (const pattern of ['refs/heads/mas?er', 'refs/heads/[m]aster', 'refs/heads/[!x]aster', 'refs/heads/[^x]aster', 'refs/heads/[a-z]aster']) {
+    expect(covers([pattern])).toBe(true);
+    expect(removes([pattern])).toBe(true);
+  }
+  // `**/` may match zero segments (Ruby FNM_PATHNAME), so as an exclude it removes master; as an include it is not
+  // trusted to cover master, because GitHub's docs also allow the reading in which it needs a `/`.
+  expect(removes(['refs/heads/**/master'])).toBe(true);
+  expect(removes(['refs/**'])).toBe(true);
+  expect(covers(['refs/heads/**/master'])).toBe(false);
+  expect(covers(['refs/**'])).toBe(false);
+  expect(covers(['refs/heads/**'])).toBe(true);
+  // Patterns that cannot match master stay harmless in exclude and useless in include.
+  for (const pattern of ['refs/heads/mas?', 'refs/heads/[!m]aster', 'refs/heads/[a-l]aster', 'refs/heads/?/master', 'refs/heads/*/master']) {
+    expect(covers([pattern])).toBe(false);
+    expect(removes([pattern])).toBe(false);
+  }
+  // Syntax not modelled here (braces, escapes, unclosed or odd classes, non-strings) fails closed both ways.
+  for (const pattern of ['refs/heads/{master,main}', 'refs/heads/mas\\ter', 'refs/heads/[master', 'refs/heads/[]', 'refs/heads/[[:alpha:]]aster', 42]) {
+    expect(covers([pattern])).toBe(false);
+    expect(removes([pattern])).toBe(true);
+  }
+  // A literal `.` or `+` is not a regex wildcard.
+  expect(covers(['refs/heads/maste.'])).toBe(false);
+  expect(removes(['refs/heads/m+ster'])).toBe(false);
+});
+
 // Real GET responses for ruleset 23948189 before and after Etan's 2026-11-29 change, through the CLI.
 const cli = (...args) => spawnSync('node', [fileURLToPath(new URL('../ci/ruleset-tight.mjs', import.meta.url)), ...args], { encoding: 'utf8' });
 const saved = name => fileURLToPath(new URL(`./fixtures/ruleset/23948189-${name}.json`, import.meta.url));

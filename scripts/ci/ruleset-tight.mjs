@@ -12,16 +12,41 @@ import { fileURLToPath } from 'node:url';
 
 export const RULESET_ID = 23948189;
 
-// GitHub ref_name patterns: ~ALL, ~DEFAULT_BRANCH, or fnmatch globs (`*` within a segment, `**` across).
-const glob = pattern => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\0').replace(/\*/g, '[^/]*').replace(/\0/g, '.*')}$`);
-const coversMaster = pattern => pattern === '~ALL' || pattern === '~DEFAULT_BRANCH' || (typeof pattern === 'string' && glob(pattern).test('refs/heads/master'));
+// GitHub ref_name patterns: ~ALL, ~DEFAULT_BRANCH, or fnmatch globs in which `*`, `?` and `[...]` stay inside one
+// path segment. GitHub's docs leave `**` loose (Ruby's FNM_PATHNAME lets `**/` match zero segments; the docs say `**`
+// crosses `/`), so it gets both readings: an include covers master only if the narrow reading matches, an exclude
+// removes master if the wide one does. Syntax this file does not model (`{`, `}`, `\`, an unclosed `[`, a class
+// member other than letters, digits, `_`, `.` and `-`) fails closed the same way: such an include never covers master,
+// such an exclude always removes it. AIDEV-NOTE: #1369 Codex r2 B1 (mas?er, [m]aster, **/master).
+const CLASS = /^\[([!^])?(\]?[A-Za-z0-9_.-]*)\]/;
+function globRegExp(pattern, wide) {
+  if (/[{}\\]/.test(pattern)) return null;
+  let out = '';
+  for (let i = 0; i < pattern.length;) {
+    const rest = pattern.slice(i);
+    if (rest.startsWith('**/')) { out += wide ? '(?:.*/)?' : '(?:[^/]*/)+'; i += 3; }
+    else if (rest.startsWith('**')) { out += wide ? '.*' : '[^/]*'; i += 2; }
+    else if (rest[0] === '*') { out += '[^/]*'; i += 1; }
+    else if (rest[0] === '?') { out += '[^/]'; i += 1; }
+    else if (rest[0] === '[') {
+      const m = CLASS.exec(rest);
+      if (!m || !m[2]) return null;
+      out += `[${m[1] ? '^/' : ''}${m[2].replace(']', '\\]')}]`; i += m[0].length;
+    } else { out += rest[0].replace(/[.+^$()|\]]/, '\\$&'); i += 1; }
+  }
+  return new RegExp(`^${out}$`);
+}
+const MASTER = 'refs/heads/master';
+const special = pattern => pattern === '~ALL' || pattern === '~DEFAULT_BRANCH';
+const includesMaster = pattern => special(pattern) || (typeof pattern === 'string' && globRegExp(pattern, false)?.test(MASTER) === true);
+const excludesMaster = pattern => special(pattern) || typeof pattern !== 'string' || globRegExp(pattern, true)?.test(MASTER) !== false;
 
 export function checkRuleset(ruleset, { visibleOnly = false } = {}) {
   const problems = [], notes = [];
   if (!ruleset || typeof ruleset !== 'object') return { ok: false, problems: ['ruleset response is not an object'], notes };
   if (ruleset.enforcement !== 'active') problems.push(`enforcement is ${JSON.stringify(ruleset.enforcement)}, not "active"`);
   const refs = ruleset.conditions?.ref_name;
-  if (ruleset.target !== 'branch' || !(refs?.include ?? []).some(coversMaster) || (refs?.exclude ?? []).some(coversMaster)) {
+  if (ruleset.target !== 'branch' || !(refs?.include ?? []).some(includesMaster) || (refs?.exclude ?? []).some(excludesMaster)) {
     problems.push(`does not target master: target ${JSON.stringify(ruleset.target)}, ref_name ${JSON.stringify(refs ?? null)}`);
   }
   const hidden = !Object.hasOwn(ruleset, 'bypass_actors');
