@@ -46,7 +46,9 @@ Between 24 and 26 Nov the live tier sat red for 48 hours. Three holes let merges
      blocks every PR.
    The script (`scripts/ci/ruleset-tight.mjs`, `--visible` for the CI form, `--file <json>` for a saved
    GET response) is in PR #1369. "Targets master" means `target: branch`, `conditions.ref_name.include`
-   covers `refs/heads/master` (exactly, by glob, `~DEFAULT_BRANCH` or `~ALL`) and `exclude` does not.
+   covers `refs/heads/master` (exactly, by fnmatch glob, `~DEFAULT_BRANCH` or `~ALL`) and `exclude` does not.
+   `*`, `?` and `[...]` stay inside one segment; `**` counts toward an include only in its narrow reading and
+   against an exclude in its wide one, and syntax the script does not model (`{}`, `\`, odd classes) fails closed.
    The two rows were held until change 2 was applied: before it, `ruleset-strict` FAILed, and the local
    pre-push ratchet correctly refuses to push a guarded branch carrying a red CI row.
 
