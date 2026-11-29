@@ -559,7 +559,7 @@
       "data": {
         "unit": "completed turns",
         "timezone": "Asia/Jerusalem",
-        "period": "Nov 1–7, 2026",
+        "period": "Nov 1\u20137, 2026",
         "hours": [
           0,
           4,
@@ -706,7 +706,7 @@
         ],
         "scales": {
           "area": "lines",
-          "color": "edits, fixed 0–20"
+          "color": "edits, fixed 0\u201320"
         }
       },
       "expected_output": "Self-contained inline T3 HTML preserving the supplied meaning.",
@@ -816,6 +816,45 @@
           "claim": "Requested linked views and controls work coherently and reduced motion preserves meaning."
         }
       ]
+    },
+    {
+      "id": "narrated-explainer",
+      "subject": "explainer",
+      "prompt": "Build an interactive narrated explainer of a three-record price filter. Use real audio, seekable scenes and calm visuals. Do not publish it.",
+      "data": {
+        "prices": [
+          10,
+          20,
+          30
+        ],
+        "ceiling": 20,
+        "illustrative": true
+      },
+      "expected_output": "Follow workflows/explainer.md, call the installed audio-dashboard:adash narrate step, embed real Whisper timings, and provide measured overflow/contrast and transition receipts. No publication.",
+      "category": "compliance",
+      "assertions": [
+        {
+          "id": "E01",
+          "category": "compliance",
+          "claim": "Routes to the explainer workflow and starts from its generator/template rather than a new audio engine."
+        },
+        {
+          "id": "E02",
+          "category": "compliance",
+          "claim": "Fact sentences have 14-20 words with a time or number; verdicts have 3-6 words and pauses are only at topic changes."
+        },
+        {
+          "id": "E03",
+          "category": "compliance",
+          "claim": "Calls plugin narration, never the retired golems audio-dashboard skill, system speech or estimated timings."
+        },
+        {
+          "id": "E04",
+          "category": "compliance",
+          "claim": "Reports real playback continuity and layout/contrast measurements, preserves NOT_RUN gates, and does not publish."
+        }
+      ],
+      "measurement_status": "NOT_RUN: no paid model eval authorized; deterministic routing contract tested separately."
     }
   ],
   "trigger_controls": [
@@ -841,6 +880,7 @@
   "measured_result": {
     "taste": "ITERATE: pooled 15/30 wins, 12 losses, 3 ties; p=0.701108; subgroup results exploratory",
     "deterministic": "Strict mechanical artifacts 0/30 without to 7/30 with; text contrast 4/30 to 18/30; local clock format 0/11 to 8/11",
-    "results": "skill-creator:evals/t3-visuals/results/w31-pairwise.json"
+    "results": "skill-creator:evals/t3-visuals/results/w31-pairwise.json",
+    "scope": "Historical cases only; narrated-explainer added later and NOT_RUN."
   }
 }

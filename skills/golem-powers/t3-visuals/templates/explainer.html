@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Narrated explainer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:16px;background:#fff;color:#17212b;font:16px/1.5 system-ui}main{max-width:1100px;margin:auto}h1{font-size:22px;margin:0 0 12px}button,input{font:inherit}button{padding:8px 12px;border:1px solid #64748b;border-radius:8px;background:#fff;color:#17212b;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid #2563eb;outline-offset:3px}#stage{padding:24px;background:#111820;color:#f8fafc;border-radius:12px;min-height:280px}#station{width:100%;background:#192631;color:#f8fafc;text-align:left;padding:24px;border-color:#64748b}#value{display:block;font-size:40px;font-variant-numeric:tabular-nums}#options{display:flex;flex-wrap:wrap;gap:12px}#options span{border:1px solid #64748b;padding:8px;border-radius:8px;font-size:13px}#caption{min-height:72px;margin:16px 0 0;color:#cbd5e1}#verdict{min-height:24px;color:#fde68a}#dock{position:sticky;bottom:0;padding:12px 0;background:#fff;display:flex;flex-wrap:wrap;gap:8px}#timeline{width:100%;accent-color:#2563eb}#detail{max-width:500px;border:1px solid #64748b;border-radius:12px;padding:20px;color:#17212b;background:#fff}#detail::backdrop{background:#0008}#tip{position:fixed;padding:6px 10px;background:#fff;color:#17212b;border:1px solid #64748b;max-width:calc(100vw - 16px);white-space:nowrap;font-style:normal;font-size:12px;pointer-events:none;z-index:3}#tip[hidden]{display:none}#error{color:#991b1b}#scenes{display:flex;gap:8px;flex-wrap:wrap}@media(prefers-color-scheme:dark){body,#dock{background:#111820;color:#f8fafc}}@media(max-width:480px){#stage{padding:16px}#station{padding:16px}h1{font-size:20px}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<main><h1 id="title"></h1><div id="stage"><button id="station" data-tip="Inspect the current step"><span id="label"></span><strong id="value"></strong></button><div id="caption" aria-live="polite"></div><div id="verdict"></div><div id="options"></div></div>
+<div id="dock"><button id="play">Play</button><button id="back">Back</button><button id="next">Next</button><button id="replay">Replay</button><button id="sound" aria-pressed="false">Sound on</button><input id="timeline" type="range" min="0" value="0" step="0.01" aria-label="Narration timeline"><nav id="scenes" aria-label="Scenes"></nav></div><p id="error" role="alert"></p>
+<dialog id="detail"><p id="detailText"></p><button id="close">Close inspection</button></dialog><div id="tip" role="tooltip" hidden></div></main>
+<script>
+const DATA=/*__DATA__*/null;
+const $=s=>document.querySelector(s), scenes=DATA.scenes, audio=DATA.clips.map(c=>new Audio(c.src));
+const base=[0];DATA.clips.forEach(c=>base.push(base.at(-1)+c.duration));const total=base.at(-1);
+let index=0,playing=false,frame=0,muted=false;
+// Every track inherits the preceding end state. No scene-load resets visual state.
+function stateAt(i,t){const prev=i?scenes[i-1]:{label:'Ready',value:0},sc=scenes[i],cue=DATA.clips[i].words[0].start;
+ const duration=Math.min(.45,DATA.clips[i].duration-cue),f=matchMedia('(prefers-reduced-motion:reduce)').matches?Number(t>cue):Math.max(0,Math.min(1,(t-cue)/duration));
+ return {label:t<=cue?prev.label:sc.label,value:prev.value+(sc.value-prev.value)*(1-Math.pow(1-f,3))};}
+function paint(i,t){const s=stateAt(i,t);$('#label').textContent=s.label;$('#value').textContent=String(Math.round(s.value));
+ const clip=DATA.clips[i];$('#caption').textContent=t>=clip.words[0].start?scenes[i].fact:'';$('#verdict').textContent=t>=clip.verdictStart?scenes[i].verdict:'';
+ $('#options').replaceChildren(...(t>clip.words[0].start?(scenes[i].options||[]):[]).map(text=>{const e=document.createElement('span');e.textContent=text;return e}));
+ $('#timeline').value=base[i]+t;$('#timeline').setAttribute('aria-valuetext',`Scene ${i+1} of ${scenes.length}, ${Math.round(base[i]+t)} seconds`);
+ $('#play').textContent=playing?'Pause':'Play';$('#back').disabled=i===0;$('#next').disabled=i===scenes.length-1;}
+function pause(){playing=false;cancelAnimationFrame(frame);audio.forEach(a=>a.pause());paint(index,audio[index].currentTime)}
+async function play(){cancelAnimationFrame(frame);if(audio[index].ended||audio[index].currentTime>=DATA.clips[index].duration){seek(0,0)}playing=true;audio[index].muted=muted;try{await audio[index].play();tick()}catch(e){pause();$('#error').textContent='Audio unavailable: '+e.message}}
+function tick(){paint(index,audio[index].currentTime);if(playing)frame=requestAnimationFrame(tick)}
+function seek(i,t){pause();index=i;audio[i].currentTime=Math.min(t,DATA.clips[i].duration);paint(i,audio[i].currentTime)}
+const boundaries=[];audio.forEach((a,i)=>a.addEventListener('ended',()=>{const end=stateAt(i,DATA.clips[i].duration);if(i<scenes.length-1){const start=stateAt(i+1,0);boundaries.push({i,end,start});index=i+1;audio[index].currentTime=0;play()}else pause()}));
+$('#title').textContent=DATA.title;document.title=DATA.title;$('#timeline').max=total;
+$('#play').onclick=()=>playing?pause():play();$('#back').onclick=()=>seek(Math.max(0,index-1),0);$('#next').onclick=()=>seek(Math.min(scenes.length-1,index+1),0);$('#replay').onclick=()=>{seek(0,0);play()};
+$('#sound').onclick=()=>{muted=!muted;audio.forEach(a=>a.muted=muted);$('#sound').textContent=muted?'Muted':'Sound on';$('#sound').setAttribute('aria-pressed',String(muted))};
+function globalSeek(t){let i=base.findIndex((b,j)=>j<scenes.length&&t<base[j+1]);if(i<0)i=scenes.length-1;seek(i,Math.max(0,t-base[i]))}
+$('#timeline').oninput=e=>globalSeek(+e.target.value);$('#timeline').onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();globalSeek(e.key==='Home'?0:e.key==='End'?total:Math.max(0,Math.min(total,+e.target.value+(e.key==='ArrowLeft'?-2:2))))}};
+scenes.forEach((s,i)=>{const b=document.createElement('button');b.textContent=String(i+1);b.setAttribute('aria-label',s.label);b.onclick=()=>seek(i,0);$('#scenes').append(b)});
+$('#station').onclick=()=>{pause();$('#tip').hidden=true;$('#detailText').textContent=scenes[index].detail;$('#detail').showModal()};$('#close').onclick=()=>$('#detail').close();
+document.addEventListener('keydown',e=>{if(e.key===' '&&!['BUTTON','INPUT'].includes(e.target.tagName)&&!$('#detail').open){e.preventDefault();playing?pause():play()}});
+function tooltip(){const tip=$('#tip'),r=$('#station').getBoundingClientRect();tip.textContent=$('#station').dataset.tip;tip.hidden=false;tip.style.left=Math.max(8,Math.min(r.left,innerWidth-tip.offsetWidth-8))+'px';tip.style.top=Math.max(8,r.top-tip.offsetHeight-8)+'px'}
+$('#station').onmouseenter=tooltip;$('#station').onfocus=tooltip;$('#station').onmouseleave=()=>$('#tip').hidden=true;$('#station').onblur=()=>$('#tip').hidden=true;
+window.__explainer={scenes,clips:DATA.clips,base,total,stateAt,seek,play,pause,boundaries,status:()=>({index,playing,muted,time:audio[index].currentTime}),fingerprint:()=>({label:$('#label').textContent,value:$('#value').textContent})};paint(0,0);
+</script></html>

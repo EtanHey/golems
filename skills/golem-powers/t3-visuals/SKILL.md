@@ -1,12 +1,20 @@
 ---
 name: t3-visuals
-description: "Show/visualize/chart/diagram/compare/status board in T3 with compact interactive HTML. Not standalone dashboards."
+description: "Inline T3 charts, diagrams and narrated explainers with interactive HTML. Not standalone dashboards."
 ---
 
 # T3 visuals
 
 Use for inline T3 `html_render` visuals, across orc, coach and leads.
 For a standalone published dashboard, use `/html-dashboard`; keep its delivery workflow.
+
+## Narrated explainers
+
+For an explainer, narrated walkthrough or interactive teaching scene, follow
+[workflows/explainer.md](workflows/explainer.md): start from the template, generate the audio
+plugin job, call audio-dashboard:adash narrate, embed real word timings, and run the transition
+and overflow/contrast audits. Keep the existing contracts below; that workflow defines the
+short spoken-caption exception for teaching scenes.
 
 ## Choose the encoding
 

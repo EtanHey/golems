@@ -1,0 +1,34 @@
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+export function validate(story) {
+  if (!/^[a-z][a-z0-9-]*$/.test(story.id) || !story.title || !story.source || !story.scenes?.length) throw Error('story metadata missing');
+  const ids = new Set();
+  for (const s of story.scenes) {
+    if (!/^[a-z][a-z0-9-]*$/.test(s.id) || ids.has(s.id)) throw Error('invalid/duplicate scene id');
+    ids.add(s.id);
+    const n = s.fact.trim().split(/\s+/).length, v = s.verdict.trim().split(/\s+/).length;
+    if (n < 14 || n > 20 || v < 3 || v > 6) throw Error(`${s.id}: long + verdict word counts ${n}/${v}`);
+    if (!/\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|seconds?|minutes?|hours?)\b/i.test(s.fact)) throw Error(`${s.id}: fact needs a number or time`);
+    if (!s.label || !s.detail || !Number.isFinite(s.value)) throw Error(`${s.id}: visual fields missing`);
+  }
+  return story;
+}
+export function makeSpec(story, out, profile) {
+  validate(story);
+  if (!profile) throw Error('pass an installed NarrationLayer profile, never a guessed voice');
+  mkdirSync(join(out, 'cards'), { recursive:true });
+  const order = { dashboardId:story.id, title:story.title, cardsDir:'cards', sections:[{sectionKey:'story',title:story.title,cards:story.scenes.map(s=>s.id)}] };
+  writeFileSync(join(out,'ORDER.json'), JSON.stringify(order,null,2));
+  writeFileSync(join(out,'voices.json'), JSON.stringify({expert:{provider:'narrationlayer',profile,role:'expert',maxWords:30}},null,2));
+  for (const s of story.scenes) {
+    // Intro clips admit the concise 17–26 word cadence without padding to answer-clip length.
+    writeFileSync(join(out,'cards',s.id+'.md'), `cardKey: ${s.id}\ntitle: ${JSON.stringify(s.label)}\nresponse: intro\nclips:\n  - expert: ${JSON.stringify(s.fact+' '+s.verdict)}\ntext:\n  - ${JSON.stringify(s.label)}\ndetails:\n  - ${JSON.stringify(s.detail)}\n<!--\nSources: ${story.source.replace(/-->/g,'')}\n-->\n`);
+  }
+  writeFileSync(join(out,'story.json'), JSON.stringify(story,null,2));
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [, ,input,out,profile] = process.argv;
+  makeSpec(JSON.parse(readFileSync(input,'utf8')),resolve(out),profile);
+  console.log(`Author folder: ${resolve(out)}; next: adash check, cross-vendor fact check, adash narrate`);
+}

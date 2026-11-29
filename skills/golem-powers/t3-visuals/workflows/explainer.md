@@ -1,0 +1,90 @@
+# Narrated explainer
+
+Use this workflow for an explainer, narrated walkthrough or interactive teaching scene in T3.
+Keep the parent skill's accessibility, action buttons, honest evidence and compact-label contracts.
+Spoken teaching and a short caption are the explainer exception to the no-prose-block rule; keep
+long receipts inside the inspector. Do not turn ordinary charts into narrated presentations.
+
+## Start with a story and a real source
+
+Copy `examples/filter.json` to your work folder. It is a public, illustrative three-record filter.
+Replace its title, source and scenes with verified facts; define each unfamiliar term on first use.
+Label illustrative numbers as illustrative. Never copy private prompts, messages or application
+facts into public examples or PRs. Reserve the last scene for the decision, viable options and
+one-line trade-offs, with the recommendation marked. If an owner action is real, give it the exact
+copy button or destination link required by the parent skill. The sample's decision is illustrative.
+
+Narration cadence: **Gabe's long + verdict**. Write one long fact sentence of **14 to 20 words**
+carrying a time or a number, then a **3 to 6 word verdict**. Pauses only at topic changes: do not
+insert a silent gap after every caption or a padding sentence to satisfy another format's length.
+Put the important word last; say numbers naturally, and keep exact figures on screen.
+`make-spec.mjs` checks word counts and common numeric/time expressions; manually check meaning,
+sentence boundaries and number spellings outside its small English lexicon.
+
+## Generate, then call the audio plugin
+
+Read and invoke **audio-dashboard:adash** from its installed plugin. Do not use the retired golems
+audio-dashboard skill, copy its synth runner, use system speech, or fabricate word timings.
+Let `ADASH` below be the installed plugin's `bin/adash.mjs`, resolved from that plugin's SKILL.md;
+let `SKILL` be this t3-visuals directory, and `WORK` your durable work directory (never /tmp).
+Choose an installed expert voice profile; do not edit shared voice settings or read credentials.
+
+```sh
+node "$ADASH" doctor --json
+node "$SKILL/scripts/make-spec.mjs" "$WORK/story.json" "$WORK/author" <profile>
+node "$ADASH" check "$WORK/author"
+# Have the lead route the plugin-required cross-vendor fact check of source and cards here.
+node "$ADASH" narrate "$WORK/author"
+node "$ADASH" build "$WORK/author" "$WORK/publish"
+node "$ADASH" validate "$WORK/publish"
+node "$SKILL/scripts/embed.mjs" "$WORK/story.json" "$WORK/publish" "$WORK/explainer.html"
+```
+
+The synth-job generator emits the plugin's author-folder job (ORDER, voices and cards), not a
+second audio engine. Concise scenes use intro clips to avoid padding. Adash owns voice selection,
+real synthesis, Whisper alignment, take checks, cache/resume and listen gates. A busy daemon is
+WAIT: respect the plugin's queue and retry instructions, never substitute fake audio. Preserve
+failed/accepted/unchecked receipts. The embed step refuses any unpassed clip and ambiguous token
+alignment. Inspect transcript, first/last words and numbers; rephrase or fix pronunciation via a
+work-local overlay and narrate again when needed. Never silence a gate to get a finished file.
+
+## Compose from the template
+
+`templates/explainer.html` is a calm, responsive starting point: one station, inherited numeric
+track, short caption, sticky controls, keyboard seeking, inspector and immediate hover/focus tip.
+Extend it for the actual relationship: up to three panels, thin lines, one accent per meaning,
+labels in DOM at >=12px, measured paths only where data really travels. Keep color plus a word
+or shape. Use `stateAt(scene,time)` and idempotent paint: a scene inherits the preceding final
+state; apply changes at real word starts and finish motion within its clip. Never reset state
+on load. Keep captions outside the continuity fingerprint, but review their word transitions.
+A what-if branch needs its own real narration, a saved return position, deterministic state and
+back-to-story control; omit a branch when it teaches nothing. Honor reduced motion.
+
+## Verify before delivery
+
+The browser must be the dedicated agent Chrome Beta, never the owner's Helium windows. Start
+`agent-browser start`; nonzero means stop rather than connect. The scripts connect to CDP 9333,
+open their own tab and close it afterwards. Provide Playwright in the caller's Node environment,
+or set `PLAYWRIGHT_MODULE` to an installed Playwright entry file. No server is needed.
+
+```sh
+node "$SKILL/scripts/check-ui.mjs" "$WORK/explainer.html" "$WORK/layout.json"
+node "$SKILL/scripts/audit.mjs" "$WORK/explainer.html" "$WORK/transitions.json"
+```
+
+The layout checker samples 390/728/1100px, light/dark and reduced motion, reporting minimum
+alpha-composited text contrast (>=4.5:1), >=12px fonts, text rectangles, clipping and horizontal
+overflow. Unsupported image/gradient backgrounds require manual review; do not call them passed.
+It checks motion midpoint as well as settled frames. Decorative odometer strips or packet glyphs
+need a scoped clipping-aware checker extension, never a blanket overlap exemption.
+The transition audit compares rendered stage end/start and plays every scene in order with
+unmuted real audio, then checks timeline arrows and inspector Escape. Browser playback does not
+prove audible pronunciation: listen and compare the real transcript. Neither audit proves
+screen-reader quality; check Tab/focus, visible control bar, caption announcements and any new
+what-if separately. Read the reports, inspect desktop and 390px screenshots, and fix failures.
+
+Then `html_preview` at 728px, followed by `html_render` for an inline delivery when the caller
+asks you to show it; if the parent owns rendering, hand it the file instead. Do not publish an
+audio dashboard or a Page as a substitute for an unopened owner page. Publishing is a separate
+explicit task. Report HTML path, real audio duration, layout minimum and transition n/n, plus any
+NOT_RUN listener/accessibility gates. Stop short of a done claim if a required gate is missing.

@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFileSync, mkdtempSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { validate, makeSpec } from '../scripts/make-spec.mjs';
+const path='skills/golem-powers/t3-visuals/SKILL.md';
+const skill=process.env.T3_VISUALS_REF?execFileSync('git',['show',`${process.env.T3_VISUALS_REF}:${path}`],{encoding:'utf8'}):readFileSync(new URL('../SKILL.md',import.meta.url),'utf8');
+const story=JSON.parse(readFileSync(new URL('../examples/filter.json',import.meta.url),'utf8'));
+test('explainer asks route to workflow, plugin and real audits',()=>{
+ assert.match(skill,/For an explainer, narrated walkthrough or interactive teaching scene/);
+ assert.match(skill,/workflows\/explainer\.md/);assert.match(skill,/audio-dashboard:adash narrate/);assert.match(skill,/overflow\/contrast audits/);
+});
+test('public fixture matches its executable filter example',()=>{
+ assert.deepEqual(story.scenes.map(s=>s.value),[3,[10,20,30].filter(p=>p<=20).length,2]);validate(story);
+});
+test('cadence refuses short facts, long verdicts, absent number and duplicate IDs',()=>{
+ for(const patch of [{fact:'Too short.'},{verdict:'This verdict runs past six words by far.'},{fact:'The filter keeps matching records while its condition determines which items remain available for the following operation.'},{id:story.scenes[1].id}]){
+  const candidate=structuredClone(story);Object.assign(candidate.scenes[0],patch);assert.throws(()=>validate(candidate));
+ }
+});
+test('generator emits plugin author job that real adash check can consume',{skip:!process.env.EXPLAINER_TEST_WORK},()=>{
+ // Caller provides durable scratch; no system temporary-directory writes.
+ if(!process.env.EXPLAINER_TEST_WORK)return;
+ const dir=mkdtempSync(process.env.EXPLAINER_TEST_WORK+'/author-');makeSpec(story,dir,'example-profile');
+ const order=JSON.parse(readFileSync(dir+'/ORDER.json'));assert.deepEqual(order.sections[0].cards,['input','filter','decision']);
+ assert.equal(JSON.parse(readFileSync(dir+'/voices.json')).expert.provider,'narrationlayer');
+ assert.match(readFileSync(dir+'/cards/filter.md','utf8'),/response: intro/);
+});
+test('embed accepts plugin milliseconds and refuses unpassed or misaligned clips',{skip:!process.env.EXPLAINER_TEST_WORK},async()=>{
+ const {writeFileSync,mkdirSync,existsSync}=await import('node:fs');
+ const {join,resolve}=await import('node:path');
+ const dir=mkdtempSync(process.env.EXPLAINER_TEST_WORK+'/embed-');
+ const storyPath=resolve(new URL('../examples/filter.json',import.meta.url).pathname),embed=resolve(new URL('../scripts/embed.mjs',import.meta.url).pathname);
+ const clips=story.scenes.map(s=>{
+  const key=s.id+'-01',folder=join(dir,'clips',key);mkdirSync(folder,{recursive:true});
+  const words=(s.fact+' '+s.verdict).split(/\s+/).map((word,i)=>({word,startMs:i*100,endMs:(i+1)*100}));
+  writeFileSync(join(folder,'words.json'),JSON.stringify(words));
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=r=24000:cl=mono','-t',String(words.length/10+.1),join(folder,'audio.mp3')]);
+  return {clipKey:key,check:{status:'passed'},words:`clips/${key}/words.json`,audio:`clips/${key}/audio.mp3`};
+ });
+ const manifest={sections:[{cards:[{clips}]}]},manifestPath=join(dir,'dashboard.json'),out=join(dir,'test-only.html');
+ writeFileSync(manifestPath,JSON.stringify(manifest));
+ execFileSync(process.execPath,[embed,storyPath,dir,out]);assert.ok(existsSync(out));
+ clips[0].check.status='failed';writeFileSync(manifestPath,JSON.stringify(manifest));
+ assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out],{stdio:'pipe'}),/narration not passed/);
+ clips[0].check.status='passed';writeFileSync(manifestPath,JSON.stringify(manifest));
+ const wordsPath=join(dir,clips[0].words);const words=JSON.parse(readFileSync(wordsPath));words[0].word='wrong';writeFileSync(wordsPath,JSON.stringify(words));
+ assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out],{stdio:'pipe'}),/timing\/script mismatch/);
+});
