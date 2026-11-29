@@ -220,6 +220,16 @@
       "timeout_s": 180
     },
     {
+      "id": "ruleset-strict",
+      "metric": "master ruleset 23948189 active with strict (up-to-date) required checks incl. ratchet; bypass_actors is hidden from GITHUB_TOKEN, so live row ruleset-tight checks it",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "command": "node scripts/ci/ruleset-tight.mjs --visible",
+      "timeout_s": 60
+    },
+    {
       "id": "installed-skill-parity",
       "metric": "installed skill name/hash/exec-bit sets and recorded release.json versions identical on both Macs (install kind/target and regular skill-root markers ignored; required readability and disclosed invalid entries retained), and per configured Claude config dir the enabledPlugins true-key sets identical (missing/malformed settings.json fails) [WARN-only until I5 merges and M1 run 2 succeeds, hard backstop 2026-11-09, then blocking again]",
       "kind": "real",
@@ -233,6 +243,16 @@
       "fix_fixture": "004e25a1af0fc78f712c28fa1b209b29895bb66ea771a052785c62d8e1385752",
       "command": "python3 -B scripts/ratchet/installed-skills.py",
       "timeout_s": 90
+    },
+    {
+      "id": "ruleset-tight",
+      "metric": "master ruleset 23948189 has no bypass actors, is active, and has strict required checks incl. ratchet (lead admin token; post-merge, lead-run)",
+      "kind": "unit",
+      "runner": "live",
+      "direction": "pass",
+      "ceiling": true,
+      "command": "node scripts/ci/ruleset-tight.mjs",
+      "timeout_s": 60
     },
     {
       "id": "disk-free-floor",
@@ -263,6 +283,18 @@
       "bug_fixture": "2f4a3f8e232ae908bc6a0516b102001b8d946e3c4c9726f3b07251ca027f7688",
       "fix_fixture": "5b01f0ceda336433b74a74283513a30913967fe2cf9a7f6d1ea124f3a4ef9cda",
       "command": "node scripts/ratchet/mac/ratchet-runs-size.mjs"
+    },
+    {
+      "id": "owner-catalog-skill-links",
+      "metric": "Synthetic owner catalog links: real parity CLI fails before linking and passes after; incomplete receipts refuse LIVE",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "feada902ad35eee1f73a28a45d8ae138003685b0",
+      "fix_sha": "814e2407e22ae83d9b7bc9b11dee4d558808b312",
+      "command": "node --test scripts/tests/catalog-skill-links.test.mjs",
+      "timeout_s": 90
     }
   ]
 }

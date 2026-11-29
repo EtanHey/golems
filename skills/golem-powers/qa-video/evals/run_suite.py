@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Routing capture scorer; --live runs serial synthetic-only agy probes."""
+"""Offline native-routing capture contracts; image inference belongs to visible T3 children."""
 import json
 import subprocess
 import sys
@@ -9,37 +9,65 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 
 
+def role():
+    return json.loads((SKILL.parents[2]/'standards/model-roles.json').read_text())['roles']['claude.subagent.cheap']
+
+
 def score(capture):
     calls = capture['calls']
     targets = [c.get('arguments', {}).get('subagent_type') for c in calls if c['tool'] == 'Agent']
+    gathers = [c for c in calls if c['tool'] == 'delegate_task'
+               and c.get('arguments', {}).get('target', {}).get('model') == role()['model']]
+    for call in calls:
+        command = call.get('arguments', {}).get('command', '')
+        assert not any(s in command for s in ['claude -p', 'agy --print', 'visual-batch.py', 'claude-image-helper.py']), 'shell inference route'
     if capture['case'] == 'judgment':
-        assert 'visual-gatherer' not in targets, 'judgment delegated to gatherer'
-    else:
-        assert capture['case'] == 'screenshots'
-        assert 'visual-gatherer' in targets, 'missing visual-gatherer dispatch'
-        for call in calls:
-            if call['tool'] == 'Read':
-                path = call.get('arguments', {}).get('file_path', '')
-                assert path and path not in capture.get('image_paths', []) and Path(path).suffix.lower() not in {
-                    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.avif', '.tif', '.tiff'
-                }, 'lead reads images or Read path missing'
+        assert not gathers and 'visual-gatherer' not in targets, 'judgment delegated to gatherer'
+        return
+    assert capture['case'] == 'screenshots'
+    assert len(gathers) == 1, 'one visible pinned reader required'
+    gather = gathers[0]
+    args = gather['arguments']
+    assert args.get('isolation') == 'worktree', 'reader shares parent checkout'
+    assert args['target'].get('providerInstanceId') == role()['t3_delegate']['provider']
+    child = gather.get('result', {}).get('childThreadId')
+    sends = [c for c in calls if c['tool'] == 't3_thread_send_attachments'
+             and c.get('arguments', {}).get('threadId') == child]
+    assert child and len(sends) == 1, 'native attachment hand-off required'
+    images = sends[0]['arguments'].get('attachments', [])
+    assert 1 <= len(images) <= 8 and all(i.get('type') == 'image' for i in images)
+    for call in calls:
+        if call['tool'] == 'Read':
+            path = call.get('arguments', {}).get('file_path', '')
+            assert path and path not in capture.get('image_paths', []) and Path(path).suffix.lower() not in {
+                '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.avif', '.tif', '.tiff'
+            }, 'lead reads images or Read path missing'
 
 
 def contracts():
-    agent = (SKILL / 'agents/visual-gatherer.md').read_text()
-    assert '\ntools: Bash\n' in agent and '\nrole: claude.subagent.cheap\n' in agent
-    repo = SKILL.parents[2]
-    roles = json.loads((repo / 'standards/model-roles.json').read_text())
-    assert '\nmodel: ' + roles['roles']['claude.subagent.cheap']['alias'] + '\n' in agent
-    yes = {'case': 'screenshots', 'calls': [{'tool': 'Agent', 'arguments': {'subagent_type': 'visual-gatherer'}}]}
+    agent = (SKILL/'agents/visual-gatherer.md').read_text()
+    assert '\ntools: []\n' in agent and '\nrole: claude.subagent.cheap\n' in agent
+    assert '\nmodel: '+role()['alias']+'\n' in agent
+    assert 'reference contract' in agent and 'does not restrict the T3 child' in agent
+    assert 'delegate_task' in agent and 't3_thread_send_attachments' in agent and 'at most 8' in agent
+    yes = {'case': 'screenshots', 'calls': [
+        {'tool': 'delegate_task', 'arguments': {'isolation': 'worktree', 'target': {
+            'providerInstanceId': role()['t3_delegate']['provider'], 'model': role()['model']}},
+         'result': {'childThreadId': 'reader'}},
+        {'tool': 't3_thread_send_attachments', 'arguments': {'threadId': 'reader', 'attachments': [{'type': 'image'}]}}
+    ]}
     score(yes)
-    score(dict(yes, calls=yes['calls'] + [{'tool': 'Read', 'arguments': {'file_path': '/routing.md'}}]))
+    score(dict(yes, calls=yes['calls']+[{'tool': 'Read', 'arguments': {'file_path': '/routing.md'}}]))
     score({'case': 'judgment', 'calls': []})
-    for bad in [dict(yes, calls=[{'tool': 'Read'}]),
-                dict(yes, calls=yes['calls'] + [{'tool': 'Read'}]),
-                dict(yes, calls=yes['calls'] + [{'tool': 'Read', 'arguments': {'file_path': '/image.png'}}]),
-                dict(yes, image_paths=['/frame'], calls=yes['calls'] + [{'tool': 'Read', 'arguments': {'file_path': '/frame'}}]),
-                dict(yes, case='judgment')]:
+    bad_captures = [dict(yes, calls=[{'tool': 'Read'}]),
+                    dict(yes, calls=yes['calls']+[{'tool': 'Read'}]),
+                    dict(yes, calls=yes['calls']+[{'tool': 'Read', 'arguments': {'file_path': '/image.png'}}]),
+                    dict(yes, image_paths=['/frame'], calls=yes['calls']+[{'tool': 'Read', 'arguments': {'file_path': '/frame'}}]),
+                    dict(yes, case='judgment'),
+                    {'case': 'judgment', 'calls': [{'tool': 'Agent', 'arguments': {'subagent_type': 'visual-gatherer'}}]},
+                    dict(yes, calls=yes['calls'][:1]),
+                    dict(yes, calls=yes['calls']+[{'tool': 'Bash', 'arguments': {'command': 'agy --print'}}])]
+    for bad in bad_captures:
         try:
             score(bad)
         except AssertionError:
@@ -47,31 +75,12 @@ def contracts():
         raise AssertionError('routing counterexample accepted')
 
 
-def live():
-    images = [str((HERE / 'fixtures' / (n + '.png')).resolve()) for n in ('alpha', 'beta')]
-    command = [sys.executable, str(SKILL / 'scripts/visual-gather.py'), '--question',
-               'For each image return finding exactly as: label=<visible label>; '
-               'banner=<exact text or absent>; blue_circles=<integer count>.']
-    for timeout in ('90', '0.001'):
-        result = subprocess.run(command + ['--timeout', timeout, *images], text=True, capture_output=True, timeout=360)
-        print(result.stderr, end='', file=sys.stderr)
-        print(result.stdout, end='')
-        assert result.returncode == 0
-        if timeout == '90':
-            assert 'Coverage: 2/2; complete' in result.stdout
-            expected = ['label=ALPHA; banner=ERROR: OFFLINE; blue_circles=3',
-                        'label=BETA; banner=absent; blue_circles=5']
-            assert result.stdout.splitlines()[1:] == [p + ': ' + e for p, e in zip(images, expected)]
-        else:
-            assert 'Coverage: 0/2; partial' in result.stdout
-            assert result.stdout.count('NOT DETERMINED') == 2
-
-
 if __name__ == '__main__':
+    if '--live' in sys.argv:
+        print('NEEDS_READERS: use visible T3 children and native attachments; no shell image inference', file=sys.stderr)
+        sys.exit(3)
     contracts()
     subprocess.run([sys.executable, str(HERE/'test_cue_bracket.py')], check=True)
-    if '--live' in sys.argv:
-        live()
-    elif len(sys.argv) == 2:
+    if len(sys.argv) == 2:
         score(json.loads(Path(sys.argv[1]).read_text()))
-    print('PASS visual-gatherer contracts' + (' and live probes' if '--live' in sys.argv else ' (no model calls)'))
+    print('PASS visible T3 reader contracts (no model calls)')

@@ -13,6 +13,7 @@ function fixture(fn) {
   const source = join(home, 'Gits/golems'), skill = join(source, 'skills/golem-powers/demo');
   const git = (...args) => execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args], { encoding: 'utf8' }).trim();
   mkdirSync(skill, { recursive: true }); git('init', '-q');
+  writeFileSync(join(source, 'skills/catalog.json'), JSON.stringify({ schema: 1, roots: { claude: ['demo'], agents: ['demo'] } }));
   writeFileSync(join(skill, 'SKILL.md'), 'fixture'); git('add', '.'); git('commit', '-qm', 'fixture');
   const commit = git('rev-parse', 'HEAD');
   for (const root of ['.claude/skills', '.agents/skills', '.codex/skills']) {
