@@ -27,7 +27,7 @@ export function makeSpec(story, out, profile, pitchCeilingHz) {
   writeFileSync(join(out,'voices.json'), JSON.stringify({expert:{provider:'narrationlayer',profile,pitchCeilingHz,role:'expert',maxWords:30}},null,2));
   for (const s of story.scenes) {
     // Intro clips admit the concise 17–26 word cadence without padding to answer-clip length.
-    writeFileSync(join(out,'cards',s.id+'.md'), `cardKey: ${s.id}\ntitle: ${JSON.stringify(s.label)}\nresponse: intro\nclips:\n  - expert: ${JSON.stringify(s.fact+' '+s.verdict)}\ntext:\n  - ${JSON.stringify(s.label)}\ndetails:\n  - ${JSON.stringify(s.detail)}\n<!--\nSources: ${story.source.replace(/-->/g,'')}\n-->\n`);
+    writeFileSync(join(out,'cards',s.id+'.md'), `cardKey: ${s.id}\ntitle: ${JSON.stringify(s.label)}\nresponse: intro\nclips:\n  - expert: ${JSON.stringify(s.fact+' '+s.verdict)}\ntext:\n  - ${JSON.stringify(s.label)}\ndetails:\n  - ${JSON.stringify(s.detail)}\n<!--\nSources: ${story.source.replaceAll('<','&lt;').replaceAll('>','&gt;')}\n-->\n`);
   }
   writeFileSync(join(out,'story.json'), JSON.stringify(story,null,2));
 }

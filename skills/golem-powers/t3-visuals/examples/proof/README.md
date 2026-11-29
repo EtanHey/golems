@@ -62,3 +62,8 @@ Human acoustic judgment and native screen-reader/VoiceOver testing are **NOT_RUN
 The plugin's listen gate does not measure inside-word silence from word endpoints,
 and its lower pace window is not exercised by clips shorter than fifteen seconds.
 A browser pass does not establish these properties or guarantee visual taste.
+
+Subsequent source-only fix: source-comment text now escapes angle brackets instead
+of filtering one comment terminator spelling. Its regression fails before the fix;
+current local source contracts are 10/10. No narration, template or embedded media
+changed in that fix, so the saved playback/layout receipts remain the original run.

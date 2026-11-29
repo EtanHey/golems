@@ -61,3 +61,12 @@ test('generator refuses a missing or invalid pitch ceiling before creating a job
  const dir=mkdtempSync(work+'/pitch-');
  for(const pitch of [undefined,0,-1,NaN,Infinity])assert.throws(()=>makeSpec(story,dir,'example-profile',pitch),/positive voice-specific pitchCeilingHz/);
 });
+test('source text cannot terminate the generated HTML source comment',()=>{
+ const dir=mkdtempSync(work+'/source-comment-');
+ const candidate=structuredClone(story);candidate.source='Source --> stray --!> <script> example';
+ makeSpec(candidate,dir,'example-profile',260);
+ const card=readFileSync(dir+'/cards/input.md','utf8');
+ assert.equal(card.includes('--!>'),false);
+ assert.equal(card.includes('<script>'),false);
+ assert.equal(card.split('-->').length-1,1,'only the generated wrapper closes the source comment');
+});
