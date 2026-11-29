@@ -48,7 +48,7 @@ print(json.dumps(dict(type='result', is_error=False, result=json.dumps(dict(imag
 
 
 def batch(tmp_path, image, env, *extra):
-    return subprocess.run([sys.executable, str(S/'visual-batch.py'), '--workdir', str(tmp_path/'work'),
+    return subprocess.run([sys.executable, str(S/'visual-batch.py'), '--helper', str(S/'claude-image-helper.py'), '--workdir', str(tmp_path/'work'),
         '--question', 'visible facts', *extra, str(image)], env=env, capture_output=True, text=True, timeout=20)
 
 
@@ -96,7 +96,7 @@ def test_cost_for_whole_batch_counts_every_sheet(tmp_path):
         (tmp_path/f'sheet-{i}.png').write_bytes(image.read_bytes())
     index.write_text(''.join(f'sheet-{i}.png\t0\t1\t1\tfixture\n' for i in range(51)))
     env.pop('QA_VIDEO_ADMISSION')
-    result = subprocess.run([sys.executable, str(S/'visual-batch.py'), '--workdir', str(tmp_path/'work'),
+    result = subprocess.run([sys.executable, str(S/'visual-batch.py'), '--helper', str(S/'claude-image-helper.py'), '--workdir', str(tmp_path/'work'),
         '--question', 'facts', '--index', str(index)], env=env, capture_output=True, text=True, timeout=20)
     assert result.returncode == 2
     assert '51 sheets x $0.10 = $5.10' in result.stderr

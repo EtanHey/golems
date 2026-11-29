@@ -60,8 +60,7 @@ For targeted debrief/review stills: use admit "$WORKDIR" <all moment paths> inst
 Before any reader dispatch: estimate ALL sheets x price (default \$0.10/sheet including retry); above \$5 STOP and state cost unless a lead-authorized ceiling is recorded (SKILL.md cost section).
 Authorization flags record an attestation the script cannot verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with --authorized-by naming that lead; otherwise hold.
 Re-plan clears authorization; record it with reader-policy.py admit AFTER default.sh plan (this wrapper does not forward authorization flags).
-Gather (gatherers read every sheet; you never open one), first that works:
-  1. Tool-free Claude reader: per batch of <=15 sheets from dense/index.tsv:
+Gather: visible T3 child per window (<=15 sheets); no shell fallback.
 EOF
   else
     cat <<EOF
@@ -77,20 +76,20 @@ For targeted debrief/review stills: use admit "$WORKDIR" <all moment paths> inst
 Before any reader dispatch: estimate ALL stills x price (default \$0.10/still including retry); above \$5 STOP and state cost unless a lead-authorized ceiling is recorded (SKILL.md cost section).
 Authorization flags record an attestation the script cannot verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with --authorized-by naming that lead; otherwise hold.
 Re-plan clears authorization; record it with reader-policy.py admit AFTER default.sh plan (this wrapper does not forward authorization flags).
-Gather (gatherers read every still; you never open one), first that works:
-  1. Tool-free Claude reader: up to 24 stills means two batches (<=15 per batch):
+Gather: visible T3 child per window (<=15 stills); no shell fallback.
 EOF
   fi
   cat <<EOF
-     delegate_task({title: "qa-video gather bN", role: "research", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "Read and follow $WORKDIR/briefs/gather-bN.md; run $SCRIPTS/claude-image-helper.py with --model $READER_MODEL --admission $WORKDIR/visual/cost-admission.json, one image per call within the remaining deadline; return text only"})
-  2. bash "$SCRIPTS/default.sh" gather "$WORKDIR"$([ "$MODE" = qa ] || printf ' "" %s-gather "%s"/moment-*.jpg' "$MODE" "$WORKDIR")   (visual-batch.py, tool-free Claude reader)
-  (For debrief/review, moment-*.jpg includes both start and midpoint files.)
-  3. STOP: no frames were read; no QA verdict. TOOLING FAILURE with the raw error path; unread windows stay NOT DETERMINED. Never read the frames instead.
-Wait budgets, enforced by bounded waits (never by a completion wake): 300 s per gatherer call, the gather stage gets
-  max(600, 24 x video minutes) s, each timeout = the earliest of call/stage/parent deadline.
-  T3: delegate_task mode:"wait", timeoutMs:300000; on timeout task_cancel that child. Parallel: dispatch async, then one
-  t3_thread_wait({threadId: <childThreadId>, timeoutMs: <remaining>}) per child; task_cancel any child still running at
-  the stage deadline. Scripts: visual-batch.py clamps every call to its absolute deadline.
+  Resolve claude.subagent.cheap from standards/model-roles.json (resolved: $READER_MODEL).
+  Call orchestrator_capabilities. Pin target.model and providerInstanceId; fastMode:false only where offered.
+  delegate_task creates ONE visible child per window, instructed READY FOR ATTACHMENT and no tools.
+  t3_attachment_prepare_upload -> POST exact bytes -> t3_thread_send_attachments to childThreadId.
+  Include ordered paths, decoded PTS, transcript-window JSON and admission run ID in the attachment message.
+  See references/t3-image-reader.md for cost admission, per-window receipts and subscription hub proof.
+  Without dispatch/attachments: NEEDS_READERS; never run a headless model CLI in the shell.
+  Bound waits by the remaining call/stage/parent deadline; delegate_task wait is at most 45000 ms.
+  On timeout preserve unread windows as NOT DETERMINED; cancel only the expired owned child.
+  TOOLING FAILURE on zero valid reads.
   Zero valid reads: STOP with "no frames were read" and no QA verdict.
   With visual evidence, a stalled stage yields PARTIAL at the deadline: name the missing windows NOT DETERMINED, continue with what
   arrived, mark the report PARTIAL.
@@ -103,37 +102,15 @@ Pin the first pointer crop per item via 'reference'; use 'sweep' briefs for ever
 Every named value and negative gatherer claim needs a judge frame; indicator-chosen frames need >=1s render lag.
 Briefs pass verbatim narration or transcript path and say 'look where the pointer is'.
 Explicit gatherer model/exclusion in the requesting brief wins over the defaults above; never use an excluded fallback.
-Gemini only when explicitly named: visual-batch.py --helper "$SCRIPTS/visual-gather.py" --model <named concrete ID>.
+A named gatherer override still uses a visible T3 child and attachment hand-off; stop if unavailable.
 Too small: crop.sh or re-densify, then gather again. Missing measurement script: NOT DETERMINED + file a row.
 EOF
   exit 0
 fi
 
 if [ "${1:-}" = "gather" ]; then
-  [ $# -ge 2 ] || { echo "usage: default.sh gather <workdir> [index.tsv|\"\"] [step] [image ...]" >&2; exit 2; }
-  WORKDIR="$2"; INDEX="${3:-}"; STEP="${4:-gather-01}"
-  [ $# -ge 4 ] && shift 4 || shift $#
-  # Historical Gemini timings informed these deadlines; Claude latency remains unmeasured.
-  # The stage stops at its budget, regardless of provider.
-  BUDGET="--budget-seconds ${GATHER_BUDGET_S:-600} --timeout ${GATHER_CALL_S:-300}"
-  QUESTION='Per tile: cursor target, before/after UI state, visible defects, with zero-based tile indexes. Mark unclear tiles NOT DETERMINED; never invent timestamps.'
-  export QA_VIDEO_ADMISSION="$WORKDIR/visual/cost-admission.json"
-  if [ $# -gt 0 ]; then
-    if [ -f "$WORKDIR/dense/index.tsv" ]; then
-      python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR" --index "$WORKDIR/dense/index.tsv"
-    fi
-    # Include crops/refinements alongside the complete index; admit accumulates.
-    python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR" "$@"
-    # shellcheck disable=SC2086
-    exec bash "$SCRIPTS/run-step.sh" "$WORKDIR" "$STEP" -- python3 "$SCRIPTS/visual-batch.py" \
-      --workdir "$WORKDIR/visual-$STEP" $BUDGET --question "$QUESTION" "$@"
-  fi
-  INDEX="${INDEX:-$WORKDIR/dense/index.tsv}"
-  [ -f "$INDEX" ] || { echo "TOOLING FAILURE: no index at $INDEX (run dense-windows.sh first)" >&2; exit 3; }
-  python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR" --index "$INDEX"
-  # shellcheck disable=SC2086
-  exec bash "$SCRIPTS/run-step.sh" "$WORKDIR" "$STEP" -- python3 "$SCRIPTS/visual-batch.py" \
-    --index "$INDEX" --workdir "$WORKDIR/visual-$STEP" $BUDGET --question "$QUESTION"
+  echo 'NEEDS_READERS: use visible T3 delegate_task + t3_thread_send_attachments; no shell inference. See references/t3-image-reader.md.' >&2
+  exit 3
 fi
 
 ORCHESTRATOR_REPO="${ORCHESTRATOR_REPO:-$HOME/Gits/orchestrator}"

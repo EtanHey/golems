@@ -191,7 +191,9 @@ def check(work, transcript):
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ('plan', 'admit'):
+    if len(sys.argv) > 1 and sys.argv[1] == 'validate':
+        validate(sys.argv[2], sys.argv[3:])
+    elif len(sys.argv) > 1 and sys.argv[1] in ('plan', 'admit'):
         p = argparse.ArgumentParser()
         p.add_argument('action'); p.add_argument('work', type=Path)
         p.add_argument('--index', type=Path)

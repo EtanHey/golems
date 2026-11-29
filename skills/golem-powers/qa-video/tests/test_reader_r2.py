@@ -110,8 +110,7 @@ def test_gather_cannot_shrink_sixty_sheet_run_to_one_call(tmp_path):
     for i in range(60):
         (dense/f'sheet-{i}.png').write_bytes(b'synthetic')
     (dense/'index.tsv').write_text(''.join(f'sheet-{i}.png\t0\t1\t1\tfixture\n' for i in range(60)))
-    result = subprocess.run(['bash', str(S/'default.sh'), 'gather', str(tmp_path), '', 'subset',
-        str(dense/'sheet-0.png')], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, str(S/'reader-policy.py'), 'admit', str(tmp_path)], capture_output=True, text=True)
     assert result.returncode != 0
     assert '60 sheets x $0.10 = $6.00' in result.stderr
     assert not (tmp_path/'logs/subset.pid').exists()
