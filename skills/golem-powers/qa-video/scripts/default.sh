@@ -83,6 +83,7 @@ EOF
   Resolve claude.subagent.cheap from standards/model-roles.json (resolved: $READER_MODEL).
   Call orchestrator_capabilities. Pin target.model and providerInstanceId; fastMode:false only where offered.
   delegate_task creates ONE visible child per window, instructed READY FOR ATTACHMENT and no tools.
+  delegate_task({title: "qa-video gather window N", role: "research", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "Use no tools or memory. Return READY FOR ATTACHMENT, then read attached images as visible facts only."})
   t3_attachment_prepare_upload -> POST exact bytes -> t3_thread_send_attachments to childThreadId.
   Include ordered paths, decoded PTS, transcript-window JSON and admission run ID in the attachment message.
   See references/t3-image-reader.md for cost admission, per-window receipts and subscription hub proof.

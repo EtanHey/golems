@@ -10,7 +10,7 @@ policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
 
 
-def record(work, activity_path, send_path, findings_path):
+def record(work, activity_path, send_path, findings_path, *, named_model=None, provider="claudeAgent", override_reason=None):
     work = Path(work).resolve()
     activity = json.loads(Path(activity_path).read_text())
     send = json.loads(Path(send_path).read_text())
@@ -24,9 +24,13 @@ def record(work, activity_path, send_path, findings_path):
     visual = importlib.util.module_from_spec(role_spec)
     role_spec.loader.exec_module(visual)
     model = json.loads(visual.roles_file().read_text())['roles']['claude.subagent.cheap']['model']
+    if named_model or provider != 'claudeAgent':
+        if not named_model or not override_reason or not override_reason.strip():
+            raise ValueError('named reader override requires model and requesting brief reason')
+        model = named_model
     if (thread['threadId'] != send['threadId'] or thread['relationshipToParent'] != 'subagent'
             or run['status'] != 'completed' or run['model'] != model
-            or run.get('executedModel') != model or run['providerInstanceId'] != 'claudeAgent'):
+            or run.get('executedModel') != model or run['providerInstanceId'] != provider):
         raise ValueError('completed role-pinned child required')
     from datetime import datetime
     started = int(datetime.fromisoformat(run['requestedAt'].replace('Z', '+00:00')).timestamp()*1e9)
@@ -56,6 +60,7 @@ def record(work, activity_path, send_path, findings_path):
            'image_sha256': successful, 'provider': 't3-attachment', 'model': model,
            'child_link': thread['link'], 'child_run_id': send['runId'],
            'source_activity': activity, 'source_send': send, 'findings': findings,
+           'override_reason': override_reason, 'reader_provider': provider,
            'window_estimated_usd': round(len(findings)*admission['price_per_sheet_usd'],6),
            'whole_run_estimated_usd': admission['estimated_usd'],
            'authorized_ceiling_usd': policy.authorization(admission),
@@ -69,7 +74,16 @@ def record(work, activity_path, send_path, findings_path):
 
 if __name__ == '__main__':
     try:
-        print(record(*sys.argv[1:]))
+        import argparse
+        parser = argparse.ArgumentParser(description=__doc__)
+        for arg in ['work', 'activity', 'send', 'findings']:
+            parser.add_argument(arg)
+        parser.add_argument('--named-model')
+        parser.add_argument('--provider', default='claudeAgent')
+        parser.add_argument('--override-reason')
+        args = parser.parse_args()
+        print(record(args.work, args.activity, args.send, args.findings,
+                     named_model=args.named_model, provider=args.provider, override_reason=args.override_reason))
     except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
         print(f'NEEDS_READERS: {error}', file=sys.stderr)
         sys.exit(3)

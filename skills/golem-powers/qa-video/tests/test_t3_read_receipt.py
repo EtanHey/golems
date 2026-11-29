@@ -65,3 +65,15 @@ def test_uncertain_and_prior_run_receipts_do_not_count(tmp_path):
     receipt.policy.begin(tmp_path)
     receipt.policy.admit(tmp_path, [image])
     with pytest.raises(ValueError): receipt.policy.check(tmp_path, '/absent')
+
+
+def test_named_reader_override_must_match_and_have_brief_reason(tmp_path):
+    image, activity, send = fixture(tmp_path)
+    activity['recentRuns'][0].update(model='named-fixture', executedModel='named-fixture')
+    with pytest.raises(ValueError): record(tmp_path, image, activity, send)
+    # Exports exist from the refused default. An explicit request permits this exact model.
+    args = [tmp_path, tmp_path/'activity.json', tmp_path/'send.json', tmp_path/'findings.json']
+    with pytest.raises(ValueError): receipt.record(*args, named_model='named-fixture')
+    path = receipt.record(*args, named_model='named-fixture', override_reason='brief names this reader')
+    assert json.loads(path.read_text())['model'] == 'named-fixture'
+    receipt.policy.check(tmp_path, '/absent')

@@ -42,7 +42,10 @@ not a claim that T3 removed its tool inventory or host instructions.
    `python3 scripts/t3-read-receipt.py <workdir> <activity.json> <send.json>
    <findings.json>`. It validates admission/hashes, matching completed attachment
    run, pinned model, no reader tool calls, and nonempty findings; it preserves
-   source exports and writes a current-run receipt. Read every finding against
+   source exports and writes a current-run receipt. For an explicitly named reader override, pass --named-model and --provider plus
+   --override-reason quoting the requesting brief constraint; these are caller
+   attestations and the exported executed model/provider must match. Never use them
+   to substitute for an unavailable default. Read every finding against
    the returned child text before recording. The map is the parent's attestation
    of per-image coverage, not an independent semantic validator. Missing source
    evidence cannot count. Zero valid reads stops finalization, including pointer-only
