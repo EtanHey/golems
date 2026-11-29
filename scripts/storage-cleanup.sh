@@ -1,6 +1,8 @@
 #!/bin/bash
 # Storage Cleanup Script - runs weekly via launchd
 # Cleans recurring storage hogs that creep up over time
+# Rule: `brew cleanup` is never a cache or disk step; only a named `brew cleanup <formula>`
+# runs, after a verified upgrade (skills/golem-powers/orc/agents/deploy-local-prod.md, T10/T14).
 
 set -euo pipefail
 
@@ -45,8 +47,9 @@ if [ -d "$CURSOR_EXT" ]; then
   rm -rf "$HOME/Library/Application Support/Cursor/CachedExtensionVSIXs/.trash" 2>/dev/null
 fi
 
-# 5. Homebrew cache
-brew cleanup --prune=7 2>/dev/null && log "Cleaned Homebrew cache"
+# 5. Homebrew: skipped on purpose. A blanket cleanup deletes old kegs that pinned
+# wrappers and running jobs still use (golems #1388).
+log "Skipped Homebrew cleanup: only a named brew cleanup <formula> after a verified upgrade (deploy-local-prod.md T10/T14)"
 
 # 6. pnpm store prune
 pnpm store prune 2>/dev/null && log "Pruned pnpm store"

@@ -42,7 +42,7 @@ Call the CI tools from `scripts/ci/` and the sync tools from `scripts/sync/`.
 
 - Security and repo guards: `guard-no-docslocal.sh`, `google-drive-oauth-guard.mjs` (+ `install-…`), `materialize-deep-security-plan.sh`
 - Document generators live with their skills: `skills/branded-doc/scripts/` and `skills/explanatory-doc/scripts/`.
-- Host upkeep: `storage-cleanup.sh`, `worktree-gc.sh`, `setup-golem-profiles.sh`
+- Host upkeep: `storage-cleanup.sh`, `worktree-gc.sh`, `setup-golem-profiles.sh`. `brew cleanup` is never a cache or disk step; only a named `brew cleanup <formula>` runs, after a verified upgrade (`skills/golem-powers/orc/agents/deploy-local-prod.md`).
 
 ## `deepsource-issues`
 
