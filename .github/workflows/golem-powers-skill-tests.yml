@@ -159,6 +159,7 @@ jobs:
           python -m pytest scripts/tests/test_lifecycle_no_temp_clones.py -q
           python -m pytest scripts/tests/test_mutant_inputs_changed.py -q
           python -m pytest scripts/tests/test_pr_watch.py -q
+          python -m pytest scripts/tests/test_merge_required.py -q
           python -m pytest scripts/tests/test_writer_locks.py -q
           python -m pytest scripts/tests/test_pyyaml_runtime.py -q
           python -m pytest scripts/tests/test_run_skill_tests.py -q
@@ -202,6 +203,7 @@ jobs:
                    ./scripts/tests/ratchet-pre-push.test.mjs \
                    ./scripts/tests/ratchet-debt.test.mjs \
                    ./scripts/tests/ratchet-live-freshness.test.mjs \
+                   ./scripts/tests/ruleset-tight.test.mjs \
                    ./scripts/tests/ratchet-post-merge.test.mjs \
                    ./scripts/tests/ratchet-perf.test.mjs \
                    ./scripts/tests/repogolem-agents.test.ts \
@@ -248,6 +250,8 @@ jobs:
         run: |
           node --test scripts/fleet/*.test.mjs
           node --test skills/golem-powers/t3-visuals/evals/action-contract.test.mjs
+          node --test skills/golem-powers/t3-visuals/evals/explainer.test.mjs
+          node --test scripts/tests/grokbot-contract.test.mjs
           node --test scripts/tests/precommit-identity.test.mjs
           node --test scripts/tests/boundary-credentials.test.mjs scripts/tests/boundary-ipv4.test.mjs scripts/tests/boundary-prepush.test.mjs scripts/tests/boundary-upstream.test.mjs
           node --test scripts/tests/boundary-clones-alias.test.mjs
