@@ -48,7 +48,7 @@ print(json.dumps(dict(type='result', is_error=False, result=json.dumps(dict(imag
 
 
 def batch(tmp_path, image, env, *extra):
-    return subprocess.run([sys.executable, str(S/'visual-batch.py'), '--workdir', str(tmp_path/'work'),
+    return subprocess.run([sys.executable, str(S/'visual-batch.py'), '--helper', str(S/'claude-image-helper.py'), '--workdir', str(tmp_path/'work'),
         '--question', 'visible facts', *extra, str(image)], env=env, capture_output=True, text=True, timeout=20)
 
 
@@ -96,7 +96,7 @@ def test_cost_for_whole_batch_counts_every_sheet(tmp_path):
         (tmp_path/f'sheet-{i}.png').write_bytes(image.read_bytes())
     index.write_text(''.join(f'sheet-{i}.png\t0\t1\t1\tfixture\n' for i in range(51)))
     env.pop('QA_VIDEO_ADMISSION')
-    result = subprocess.run([sys.executable, str(S/'visual-batch.py'), '--workdir', str(tmp_path/'work'),
+    result = subprocess.run([sys.executable, str(S/'visual-batch.py'), '--helper', str(S/'claude-image-helper.py'), '--workdir', str(tmp_path/'work'),
         '--question', 'facts', '--index', str(index)], env=env, capture_output=True, text=True, timeout=20)
     assert result.returncode == 2
     assert '51 sheets x $0.10 = $5.10' in result.stderr
@@ -123,9 +123,9 @@ def test_missing_receipts_cannot_finalize(tmp_path):
     assert 'no frames were read' in result.stderr
 
 
-def test_successful_helper_receipt_admits_current_image(tmp_path):
+def test_legacy_helper_receipt_cannot_replace_fresh_t3_evidence(tmp_path):
     home, image, env = fixture(tmp_path)
     assert batch(tmp_path, image, env).returncode == 0
     # Receipts are next to the input; finalization uses the run root.
     args = [sys.executable, str(S/'reader-policy.py'), str(tmp_path), str(tmp_path/'unused.jsonl')]
-    assert subprocess.run(args, capture_output=True).returncode == 0
+    assert subprocess.run(args, capture_output=True).returncode != 0

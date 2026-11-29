@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, readdirSync, statSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -38,10 +38,12 @@ for (const host of Object.keys(realManifest.codex_hosts)) {
       "human-confirm": "golems human-confirm: Etan approves actions that can't be undone",
       "heredoc-guard": "golems heredoc-guard: stops hidden commands in here-documents",
       "m1-window-gate": "golems m1-window-gate: waits while the M1 is installing",
+      "secret-read-guard": "golems secret-read-guard: stops commands that would print a secret",
     };
     expect(groups.map(g => g.hooks[0].statusMessage)).toEqual(realManifest.codex_hosts[host].map(e => names[e.gate]));
     expect(groups.map(g => g.matcher)).toEqual(realManifest.codex_hosts[host].map(e => e.matcher));
     expect(gatesIn(plan)).toContain("heredoc-guard");
+    expect(gatesIn(plan)).toContain("secret-read-guard");
     expect(readFileSync(path.join(f.codexHome, "config.toml"))).toEqual(config);
     expect(readdirSync(f.codexHome)).toEqual(["config.toml"]);
   });
@@ -65,7 +67,7 @@ function releaseCheckFixture() {
   return { f, options };
 }
 
-test("release self-check exercises allow and deny for all four gates on both harnesses", () => {
+test("release self-check exercises allow and deny for all five gates on both harnesses", () => {
   const { options } = releaseCheckFixture();
   const logs = [];
   const log = console.log;
@@ -73,7 +75,7 @@ test("release self-check exercises allow and deny for all four gates on both har
     console.log = value => logs.push(value);
     checkReleaseHooks(options);
   } finally { console.log = log; }
-  expect(logs).toEqual(["public hook self-tests: PASS (16 specimens)"]);
+  expect(logs).toEqual(["public hook self-tests: PASS (20 specimens)"]);
 });
 
 test("release self-check refuses a missing heredoc registration", () => {
@@ -243,6 +245,9 @@ test("hooks-live CLI uses the selected manifest for both hosts despite invoking-
     mkdirSync(path.join(repo, "scripts/hooks"), { recursive: true });
     writeFileSync(path.join(repo, "scripts/hooks/codex-policy-hook.py"), "print('{}')\n");
     writeFileSync(path.join(repo, "scripts/hooks/codex-gate.sh"), readFileSync(path.resolve(import.meta.dir, "../hooks/codex-gate.sh")));
+    mkdirSync(path.join(repo, "skills/golem-powers/fixture-skill"), { recursive: true });
+    writeFileSync(path.join(repo, "skills/golem-powers/fixture-skill/SKILL.md"), "fixture catalog skill");
+    writeFileSync(path.join(repo, "skills/catalog.json"), JSON.stringify({ schema: 1, roots: { claude: ["fixture-skill"], agents: ["fixture-skill"] } }));
     const manifest = { ...f.manifest, hosts: { mbp: [], m1: [] } };
     writeFileSync(path.join(repo, "scripts/hooks/manifest.json"), JSON.stringify(manifest));
     git("add", "."); git("commit", "-qm", "selected pin"); git("push", "-q", "origin", "HEAD:master");
@@ -252,7 +257,7 @@ test("hooks-live CLI uses the selected manifest for both hosts despite invoking-
     writeFileSync(file, "import pytest\nparametrize=pytest.mark.parametrize\n@parametrize('i',range(96))\ndef test_fixture(i):\n    assert i >= 0\n");
     writeFileSync(path.join(privateRoot, "manifest.json"), JSON.stringify({ version:2, expectedCases:96,
       fixtures:[{path:file,sha256:createHash("sha256").update(readFileSync(file)).digest("hex")}],dependencies:[] }));
-    // Neither main checkout contents nor the caller's default manifest are used.
+    // Hook definitions ignore invoking-manifest drift; skills still use the checkout catalog.
     writeFileSync(path.join(repo, "scripts/hooks/manifest.json"), "uncommitted invoking drift");
     const env = { ...process.env, HOME: path.join(f.root, "home"), CODEX_HOME: f.codexHome,
       RATCHET_SKILL_CONFIG: path.join(f.root, "fixture-parity-not-configured.json"),
@@ -269,7 +274,7 @@ require('node:module').syncBuiltinESMExports();\n`);
     const invoke = (...args) => spawnSync("node", [path.resolve(import.meta.dir, "../hooks/install-hooks.mjs"),
       "--host", host, "--repo", repo, ...args], { env, encoding: "utf8" });
     const before = readFileSync(path.join(f.codexHome, "config.toml"));
-    const dry = invoke("--update", selected); expect(dry.status).toBe(0);
+    const dry = invoke("--update", selected); expect(dry.status, dry.stdout + dry.stderr).toBe(0);
     expect(readdirSync(f.codexHome)).toEqual(["config.toml"]);
     const applied = invoke("--update", selected, "--apply"); expect(applied.status, applied.stdout + applied.stderr).toBe(0);
     expect(readFileSync(probes, "utf8")).toBe("probe\n");
@@ -278,7 +283,11 @@ require('node:module').syncBuiltinESMExports();\n`);
     expect(installed.hooks.PreToolUse.length).toBe(2);
     for (const group of installed.hooks.PreToolUse) expect(group.hooks[0].command).toContain(f.live);
     expect(readFileSync(path.join(f.codexHome, "config.toml"))).toEqual(before);
-    expect(readdirSync(defaultHome)).toEqual(["config.toml"]);
+    expect(readdirSync(defaultHome).sort()).toEqual(host === "mbp" ? ["config.toml", "skills"] : ["config.toml"]);
+    if (host === "mbp") {
+      expect(readdirSync(path.join(defaultHome, "skills"))).toEqual(["fixture-skill"]);
+      expect(realpathSync(path.join(defaultHome, "skills/fixture-skill"))).toBe(path.join(repo, "skills/golem-powers/fixture-skill"));
+    }
     const status = invoke("--status"); expect(status.status).toBe(1);
     expect(status.stdout).toContain("codex wiring=ok");
     expect(status.stdout).toContain("trust=missing");

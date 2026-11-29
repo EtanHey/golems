@@ -68,3 +68,14 @@ prints a loud sync-skipped warning and status reports
 `boundary-prepush drift: release lacks boundary files`. Releases declaring these
 files still fail closed on missing or changed content through manifest integrity
 checks; their boundary sync errors are not suppressed.
+
+Owner checkout updates (`--host mbp --update --apply`) also fill missing entries
+from `skills/catalog.json` using the repoint-skills link-missing function. This
+runs in the existing hook-update step before skills receipts, including when
+called by post-merge-live. It targets the owner checkout, preserves existing
+Codex-to-agents links, and refuses conflicting entries by name before hook writes.
+When checkout HEAD differs from the selected hooks-live pin, the update names
+both commits and warns that skills link from the checkout. Link failures print
+a named refusal; a partially linked update can be retried without overwriting.
+Dry-run reports missing links without creating them. Client release installation
+continues to use the release installer's link phase.
