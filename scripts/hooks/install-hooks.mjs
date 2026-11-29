@@ -32,7 +32,6 @@ import { hookDriftPaths } from "./hook-paths.mjs";
 import { installContextFleetJobs, reportFleetJobsStatus } from "./fleet-jobs.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { linkMissing } from "../../skills/golem-powers/golem-install/scripts/repoint-skills.mjs";
 import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
 import { planCodexHooks, applyCodexHooks, codexStatus, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
@@ -564,7 +563,10 @@ async function install(o) {
   const machine = o.apply ? machineHost() : o.host;
   if (!machine) die("machine identity unavailable or unmapped; refusing installation");
   if (o.apply && machine !== o.host) die(`machine identity ${machine} does not match requested host ${o.host}; refusing installation`);
-  const catalogLinks = o.host === "mbp" && o.update ? {
+  // Client installs and owner status do not load checkout-only linking code.
+  const linkMissing = o.host === "mbp" && o.update
+    ? (await import("../../skills/golem-powers/golem-install/scripts/repoint-skills.mjs")).linkMissing : null;
+  const catalogLinks = linkMissing ? {
     home: homedir(), sourceReal: realpathSync(path.join(o.repo, "skills/golem-powers")),
     catalog: JSON.parse(readFileSync(path.join(o.repo, "skills/catalog.json"), "utf8")),
   } : null;

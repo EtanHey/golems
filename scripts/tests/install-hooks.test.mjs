@@ -97,7 +97,14 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   git(root, "clone", "-q", origin, repo);
   mkdirSync(path.join(repo, "skills/golem-powers/demo-gate/hooks"), { recursive: true });
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/SKILL.md"), "fixture");
-  writeFileSync(path.join(repo, "skills/catalog.json"), JSON.stringify({ schema: 1, roots: { claude: ['demo-gate'], agents: ['demo-gate'] } }));
+  mkdirSync(path.join(repo, "skills/golem-powers/catalog-demo"), { recursive: true });
+  writeFileSync(path.join(repo, "skills/golem-powers/catalog-demo/SKILL.md"), "catalog fixture");
+  writeFileSync(path.join(repo, "skills/catalog.json"), JSON.stringify({ schema: 1, roots: { claude: ['catalog-demo'], agents: ['catalog-demo'] } }));
+  const linker = path.join(repo, 'skills/golem-powers/golem-install/scripts');
+  mkdirSync(linker, { recursive: true });
+  for (const file of ['repoint-skills.mjs', 'vendor-skills.mjs']) {
+    cpSync(path.join(sourceRoot, 'skills/golem-powers/golem-install/scripts', file), path.join(linker, file));
+  }
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/hooks/demo-gate.py"), "print('{}')\n");
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/hooks/demo.mjs"), "process.stdout.write('{}');\n");
   mkdirSync(path.join(repo, "scripts/hooks"), { recursive: true });
@@ -2146,20 +2153,20 @@ test('shipped fleet hosts stay disabled pending a separate rollout', () => {
 test('owner update links the checkout catalog before receipt emission; dry-run does not write', () => {
   const fx = fixture();
   const dry = run(fx, '--update'); expect(dry.status).toBe(0); expect(dry.out).toContain('catalog skills: missing=3');
-  expect(existsSync(path.join(fx.home, '.agents/skills/demo-gate'))).toBe(false);
+  expect(existsSync(path.join(fx.home, '.agents/skills/catalog-demo'))).toBe(false);
   const result = run(fx, '--update', '--apply'); expect(result.status).toBe(0);
   expect(result.out).toContain('catalog skills: linked=3');
   for (const root of ['.claude/skills', '.agents/skills', '.codex/skills']) {
-    expect(realpathSync(path.join(fx.home, root, 'demo-gate'))).toBe(path.join(fx.repo, 'skills/golem-powers/demo-gate'));
+    expect(realpathSync(path.join(fx.home, root, 'catalog-demo'))).toBe(path.join(fx.repo, 'skills/golem-powers/catalog-demo'));
   }
   expect(run(fx, '--update', '--apply').out).toContain('catalog skills: linked=0');
 });
 test('owner update refuses a foreign catalog entry before hook writes', () => {
   const fx = fixture();
-  mkdirSync(path.join(fx.home, '.agents/skills/demo-gate'), { recursive: true });
+  mkdirSync(path.join(fx.home, '.agents/skills/catalog-demo'), { recursive: true });
   const before = readFileSync(fx.settingsPath, 'utf8');
   const result = run(fx, '--update', '--apply');
-  expect(result.status).not.toBe(0); expect(result.out).toContain('demo-gate: existing entry');
+  expect(result.status).not.toBe(0); expect(result.out).toContain('catalog-demo: existing entry');
   expect(readFileSync(fx.settingsPath, 'utf8')).toBe(before);
   expect(existsSync(live(fx))).toBe(false);
 });
