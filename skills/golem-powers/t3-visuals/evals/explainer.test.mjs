@@ -47,8 +47,6 @@ test('embed accepts plugin milliseconds and refuses unpassed or misaligned clips
  clips[0].check.status='failed';writeFileSync(manifestPath,JSON.stringify(manifest));
  assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out],{stdio:'pipe'}),/narration not passed/);
  clips[0].check.status='passed';writeFileSync(manifestPath,JSON.stringify(manifest));
- const badTemplate=join(dir,'no-marker.html');writeFileSync(badTemplate,'<html>no data marker</html>');
- assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out,badTemplate],{stdio:'pipe'}),/missing explainer data marker/);
  const wordsPath=join(dir,clips[0].words);const words=JSON.parse(readFileSync(wordsPath));words[0].word='wrong';writeFileSync(wordsPath,JSON.stringify(words));
  assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out],{stdio:'pipe'}),/timing\/script mismatch/);
 });
@@ -74,3 +72,12 @@ test('source text cannot terminate the generated HTML source comment',()=>{
 });
 
 test('catalog preserves chart triggers and explainer range',()=>{for(const word of ['Show','visualize','chart','diagram','compare','status board','narrated explainers'])assert.ok(skill.split('\n')[2].includes(word));assert.ok(skill.split('\n')[2].split('\"')[1].length<=120)});
+
+test('embed refuses a missing template marker without media tools',async()=>{
+ const {writeFileSync}=await import('node:fs');
+ const dir=mkdtempSync(work+'/marker-'),bad=dir+'/no-marker.html';
+ writeFileSync(bad,'<html>no data marker</html>');
+ const embed=fileURLToPath(new URL('../scripts/embed.mjs',import.meta.url));
+ const source=fileURLToPath(new URL('../examples/filter.json',import.meta.url));
+ assert.throws(()=>execFileSync(process.execPath,[embed,source,dir,dir+'/output.html',bad],{env:{...process.env,PATH:''},stdio:'pipe'}),/missing explainer data marker/);
+});

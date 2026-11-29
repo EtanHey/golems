@@ -21,7 +21,7 @@ was published. The prices in `../filter.json` are illustrative, not store data.
 - [Engine checks](engine.json): repeated-phrase occurrence lookup, clip-end
   keyframe clamping, hidden-panel inert/tab state and missing-phrase recording.
   An injected missing phrase also makes the playback audit fail before playing.
-- Local Node contracts: 11/11, zero skips on the proof machine; description-cap
+- Local Node contracts: 12/12, zero skips on the proof machine; description-cap
   suite: 8/8. Single-sentence and missing-marker cases included. CI now runs the
   explainer contract next to the existing action contract.
 - Catalog description retains all original trigger verbs plus narrated explainers.
@@ -69,3 +69,11 @@ Human acoustic judgment, native VoiceOver/screen-reader testing and paid model
 eval remain **NOT_RUN**. Plugin lower pace windows are not exercised by clips
 under15seconds; inside-word silence is unavailable from word endpoints. Browser
 and transcript checks do not establish those properties or visual taste.
+
+Final mechanical correction after round2: previous verdict/options clear or replace at the
+next scene's first word, not at the next verdict. The [reviewer probe](final-cue-probe.json)
+shows equal handoffs and empty verdictBeforeOwn in every scene. The supplemental
+[options probe](final-options-probe.json) seeds stale options and verifies they clear
+after the next cue. A standalone marker test runs even with PATH empty: that run
+passes9 tests and skips only the media-dependent test. Full local head suite:12/12.
+Browser setup requires the playwright/index.mjs entry file. Spoken scripts unchanged.

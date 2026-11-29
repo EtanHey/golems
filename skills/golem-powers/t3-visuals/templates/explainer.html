@@ -37,8 +37,8 @@ function stateAt(i,t){const initial=i?stateAt(i-1,DATA.clips[i-1].duration):B,re
 function busy(i,t){return !matchMedia('(prefers-reduced-motion:reduce)').matches&&Object.values(tracks[i]).flat().some(k=>typeof k.to==='number'&&t>k.t&&t<k.t+k.dur);}
 scenes.forEach((sc,i)=>{const {K,cue}=tracksFor(i),start=cue(sc.fact.split(/\s+/).slice(0,3).join(' '));
  K('label',start,sc.label);K('value',start,sc.value,.45);K('caption',start,sc.caption||sc.label);
- K('verdict',DATA.clips[i].verdictStart,sc.verdict);
- if(sc.options)K('options',start,sc.options);
+ K('verdict',start,'');K('verdict',DATA.clips[i].verdictStart,sc.verdict);
+ K('options',start,sc.options??[]);
  if(i===scenes.length-1&&i>0){K('aOpacity',start,0,.15);K('bOpacity',start===null?null:start+.15,1,.15)}
 });
 function paint(i,t){const s=stateAt(i,t);

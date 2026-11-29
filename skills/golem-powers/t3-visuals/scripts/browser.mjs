@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-// Set PLAYWRIGHT_MODULE to an installed package path if this skill is used outside a node workspace.
+// Set PLAYWRIGHT_MODULE to the installed playwright/index.mjs entry file if this skill is used outside a node workspace.
 export async function openPage(file) {
   const mod=process.env.PLAYWRIGHT_MODULE;
   const {chromium}=await import(mod?pathToFileURL(resolve(mod)).href:'playwright');
