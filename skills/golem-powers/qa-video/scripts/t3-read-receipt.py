@@ -6,7 +6,7 @@ same-user evidence custody, not an OS sandbox or authentication against the host
 """
 import argparse
 import base64
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 from urllib.parse import quote
+from urllib.request import Request, urlopen
 
 spec = importlib.util.spec_from_file_location('policy', Path(__file__).with_name('reader-policy.py'))
 policy = importlib.util.module_from_spec(spec)
@@ -47,6 +48,71 @@ def fresh_thread(thread_id):
     return value
 
 
+def fresh_hub(session_id, windows):
+    """Read-only traced-hub query; credentials/errors never enter receipts/output."""
+    if not re.fullmatch(r'[0-9a-f-]{36}', session_id):
+        raise ValueError('invalid hub session identity')
+    try:
+        # Same env-file syntax/defaults as tokenlayer; read only this external file.
+        config = {}
+        path = Path.home()/'.config/tokenlayer/clickhouse.env'
+        if path.is_file():
+            for line in path.read_text().splitlines():
+                match = re.fullmatch(r'(?:export\s+)?(CLICKHOUSE_[A-Z_]+)=(.*)', line.strip())
+                if match:
+                    value = match[2].strip()
+                    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                        value = value[1:-1]
+                    config[match[1]] = value
+        config.update({k: v for k, v in os.environ.items() if k.startswith('CLICKHOUSE_')})
+        def sql_time(value):
+            return datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')[:23]
+        start = min(windows, key=lambda w: stamp(w['requestedAt']))['requestedAt']
+        end = max(windows, key=lambda w: stamp(w['completedAt']))['completedAt']
+        query = ("SELECT ts, model, auth_type, session_id, request_id, status_code "
+                 "FROM tokenlayer.proxy_usage FINAL WHERE session_id = '" + session_id + "' "
+                 "AND ts >= toDateTime64('" + sql_time(start) + "',3,'UTC') "
+                 "AND ts <= toDateTime64('" + sql_time(end) + "',3,'UTC') "
+                 "ORDER BY ts FORMAT JSONEachRow")
+        request = Request(config.get('CLICKHOUSE_URL', 'http://127.0.0.1:8123').rstrip('/')
+                          + '/?wait_end_of_query=1&readonly=1', data=query.encode(), method='POST',
+                          headers={'X-ClickHouse-User': config.get('CLICKHOUSE_USER', 'default'),
+                                   'X-ClickHouse-Key': config.get('CLICKHOUSE_PASSWORD', '')})
+        with urlopen(request, timeout=10) as response:
+            if response.status != 200 or response.headers.get('X-ClickHouse-Exception-Code'):
+                raise ValueError('hub query failed')
+            return [json.loads(line) for line in response.read().decode().splitlines() if line.strip()]
+    except Exception:
+        raise ValueError('HUB_EVIDENCE_UNAVAILABLE: read-only traced hub required') from None
+
+
+def bind_hub(session_id, windows, messages, model, read_hub):
+    """Exactly one immutable successful OAuth request per actual T3 user turn."""
+    rows = read_hub(session_id, windows)
+    if not isinstance(rows, list) or len(rows) != len(windows):
+        raise ValueError('hub request count must equal child turn count')
+    if len({r['request_id'] for r in rows}) != len(rows) or any(not r['request_id'] for r in rows):
+        raise ValueError('unique hub request IDs required')
+    for row in rows:
+        if (row['session_id'] != session_id or row['model'] != model or row['auth_type'] != 'oauth'
+                or row['status_code'] != 200):
+            raise ValueError('hub session/model/OAuth/success mismatch')
+    for window in windows:
+        matched = [r for r in rows if stamp(window['requestedAt']) <= stamp(r['ts']+'Z') <= stamp(window['completedAt'])]
+        if len(matched) != 1:
+            raise ValueError('one hub request required inside each child run window')
+        turn = [m for m in messages if m['runId'] == window['runId']]
+        if sorted(m['role'] for m in turn) != ['assistant', 'user']:
+            raise ValueError('one user/assistant pair required per hub-bound turn')
+    return [{k: r[k] for k in ('ts', 'model', 'auth_type', 'session_id', 'request_id', 'status_code')}
+            for r in sorted(rows, key=lambda r: (r['ts'], r['request_id']))]
+
+
+def only_session(session):
+    if list(session.parent.glob('*.jsonl')) != [session]:
+        raise ValueError('only one session file is allowed in the child project directory')
+
+
 def expected_model(row):
     role_spec = importlib.util.spec_from_file_location('visual', Path(__file__).with_name('visual-gather.py'))
     visual = importlib.util.module_from_spec(role_spec)
@@ -62,7 +128,7 @@ def expected_model(row):
     return model
 
 
-def verify(work, row, provider_session, *, read_thread=fresh_thread):
+def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fresh_hub):
     """Re-derive every accepted field; callers supply the live source, never the child."""
     work = Path(work).resolve()
     send, activity = row['source_send'], row['source_activity']
@@ -113,6 +179,20 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread):
             or thread['status'] != 'completed' or thread.get('activeRunId')
             or thread['model'] != model or thread['providerInstanceId'] != row['reader_provider']):
         raise ValueError('fresh completed child of this parent required')
+    # Run times/override authority are parent-saved claims. Bound them to the
+    # fresh thread envelope, and bind every actual turn to immutable hub rows.
+    run_ids = {m['runId'] for m in live['messages']}
+    windows = activity['recentRuns']
+    if (len(windows) != len(run_ids) or {w['runId'] for w in windows} != run_ids
+            or thread['runCount'] != len(run_ids)):
+        raise ValueError('complete child run windows required')
+    ordered = sorted(windows, key=lambda w: stamp(w['requestedAt']))
+    for i, window in enumerate(ordered):
+        if (not admission['started_ns'] <= stamp(window['requestedAt']) < stamp(window['completedAt']) <= stamp(thread['updatedAt'])
+                or window['model'] != model or window.get('executedModel') != model
+                or window['providerInstanceId'] != row['reader_provider'] or window['status'] != 'completed'
+                or (i and stamp(ordered[i-1]['completedAt']) > stamp(window['requestedAt']))):
+            raise ValueError('saved run window outside fresh thread envelope')
     messages = [m for m in live['messages'] if m['runId'] == send['runId']]
     users = [m['text'] for m in messages if m['role'] == 'user']
     answers = [m['text'] for m in messages if m['role'] == 'assistant']
@@ -126,8 +206,10 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread):
         raise ValueError('fresh response differs from receipt')
     if admission['run_id'] in users[0] or any(p in users[0] for p in paths):
         raise ValueError('reader must receive opaque IDs, not admission identity or paths')
-    if any(i not in users[0] for i in ids):
-        raise ValueError('opaque image IDs missing from child prompt')
+    tokens = re.findall(r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{12,80}(?![A-Za-z0-9_-])', users[0])
+    exact_ids = list(dict.fromkeys(token for token in tokens if token in ids))
+    if exact_ids != ids:
+        raise ValueError('exact ordered opaque image IDs required in child prompt')
     session = Path(provider_session).absolute()
     cwd = thread.get('worktreePath')
     if cwd and work.is_relative_to(Path(cwd).resolve()):
@@ -137,7 +219,9 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread):
     if (not cwd or session.resolve() != session or session.parent != Path.home()/'.claude/projects'/project
             or not re.fullmatch(r'[0-9a-f-]{36}', session.stem) or session.suffix != '.jsonl'):
         raise ValueError('parent must supply canonical live provider session path')
-    events = [json.loads(line) for line in session.read_text().splitlines() if line.strip()]
+    only_session(session)
+    session_bytes = session.read_bytes()
+    events = [json.loads(line) for line in session_bytes.splitlines() if line.strip()]
     for event in events:
         if event['type'] not in SESSION_TYPES:
             raise ValueError('unknown provider session type')
@@ -198,16 +282,21 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread):
                   if not found[a['image_id']].strip().upper().startswith('NOT DETERMINED')}
     evidence_hash = digest({'run': send['runId'], 'session': session.stem, 'images': proven,
                             'findings': found, 'user_timestamp': event['timestamp'], 'answer': text})
+    hub_rows = bind_hub(session.stem, ordered, live['messages'], model, read_hub)
+    # Recheck sole-source identity/bytes after the hub await as well.
+    only_session(session)
+    if session.read_bytes() != session_bytes:
+        raise ValueError('live provider session changed during hub verification')
     # Revalidate admission/bytes AFTER the fresh read and provider log parsing.
     policy.validate(work/'visual/cost-admission.json', paths)
     return {'image_sha256': successful, 'read_count': len(successful), 'evidence_sha256': evidence_hash,
-            'provider_session_id': session.stem, 'model': model, 'child_link': thread['link'],
+            'hub_rows': hub_rows, 'provider_session_id': session.stem, 'model': model, 'child_link': thread['link'],
             'window_estimated_usd': round(len(paths)*admission['price_per_sheet_usd'], 6),
             'whole_run_estimated_usd': admission['estimated_usd'], 'authorized_ceiling_usd': policy.authorization(admission)}
 
 
 def record(work, activity_path, send_path, findings_path, *, provider_session, named_model=None,
-           provider='claudeAgent', override_reason=None, read_thread=fresh_thread):
+           provider='claudeAgent', override_reason=None, read_thread=fresh_thread, read_hub=fresh_hub):
     work = Path(work).resolve()
     admission = policy.validate(work/'visual/cost-admission.json', [])
     row = {'run_id': admission['run_id'], 'provider': 't3-attachment', 'exit_code': 0,
@@ -215,7 +304,7 @@ def record(work, activity_path, send_path, findings_path, *, provider_session, n
            'source_send': json.loads(Path(send_path).read_text()),
            'findings': json.loads(Path(findings_path).read_text()), 'reader_provider': provider,
            'named_model': named_model, 'override_reason': override_reason}
-    row.update(verify(work, row, provider_session, read_thread=read_thread))
+    row.update(verify(work, row, provider_session, read_thread=read_thread, read_hub=read_hub))
     key = digest(row['source_send']['runId'])[:24]
     path = work/'helper-receipts'/f't3-{key}.json'
     policy.save(path, row)

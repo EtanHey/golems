@@ -55,6 +55,9 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    truncation and incomplete exports fail closed. Save the returned JSON findings
    as an opaque-ID-to-finding map. Locate the child's actual provider session from
    its own T3 worktree's Claude project directory, not a copied or child-written log.
+   The passed file must be the ONLY `*.jsonl` in that project folder; any second
+   file (even empty or outside the run window) means NEEDS_READERS. The parent
+   rechecks this after the hub read, so a newly planted file also revokes evidence.
    Run `t3-read-receipt.py <workdir> <activity.json> <send.json> <findings.json>
    --provider-session <canonical live .claude/projects/.../session.jsonl>`.
    Named Claude overrides require --named-model plus --override-reason; live model
@@ -66,7 +69,12 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    (repeat the flag per child). `default.sh finalize` forwards these trailing flags.
    At EVERY check the parent runs a fresh read-only `t3 thread show --json`, checks
    its actual child relationship/current completed run and matches messages to the
-   live provider session. It proves exactly one image block per claimed image,
+   live provider session. Activity items, requestedAt/completedAt/executedModel
+   and named-model override/reason are still from the parent-saved export/receipt;
+   they are not fresh T3 run metadata or authenticated override approval. The
+   saved run windows must cover every fresh user/assistant turn and stay within
+   admission start and fresh thread.updatedAt, with no overlaps. Image IDs must
+   match whole tokens in first-occurrence order, never substrings. It proves exactly one image block per claimed image,
    byte size/MIME/SHA256 and ordered opaque IDs, derives findings from that same
    response, refuses tools/unknown record and content types, then revalidates
    admission after the read. Receipt evidence hashes/counts must match this fresh
@@ -75,8 +83,17 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    are same-user custody checks, not authentication against arbitrary host-UID
    tampering. Minimum reads still exclude judge-only pointer images and do not
    replace the full-coverage/per-finding gates.
-8. Billing: subscription through the traced hub, no loaded API key/paid eval.
-   Retain read-only proxy_usage rows matched to the provider session/run intervals:
+8. Session binding is mandatory, not a billing annotation. At EVERY verify() and
+   check() the parent reads tokenlayer.proxy_usage read-only from the traced hub
+   (ClickHouse configuration in ~/.config/tokenlayer/clickhouse.env or process
+   CLICKHOUSE_* settings; no credentials are printed or written). Exactly one
+   unique successful OAuth request is required per fresh T3 user/assistant turn,
+   inside its bounded saved run window, with this provider session UUID and exact
+   model. Missing, extra, duplicate, mismatched, non-OAuth or unavailable hub rows
+   mean REFUSE/NEEDS_READERS; never retry model inference to create proof. Hub
+   ingestion can lag, so a later parent check may be needed, with no bypass.
+   Billing remains subscription through the traced hub, no loaded model API key
+   or paid eval. Retain only these safe fields:
    timestamp, model, auth_type=oauth, status and opaque IDs only, no keys/tokens.
    Missing rows/billing stays UNKNOWN. Per-window proof carries child link,
    pin/executed model, checkout isolation, cost allowance, admission hashes,

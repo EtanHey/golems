@@ -1,6 +1,7 @@
 """Real ffmpeg media preparation; whisper output is deterministic in tests."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -178,8 +179,12 @@ def test_qa_pipeline_agent_contract():
     assert 'Read the images yourself' not in agent and 'a lead, never evidence' not in agent
     assert 't3_thread_send_attachments' in agent and 'NEEDS_READERS' in agent
     assert 'never claim coverage nobody read' in agent
+    for term in ['Never launch model inference in a shell', 'reader-policy.py', '10 fps',
+                 'no QA verdict', 'named values', 'negative gatherer claims']:
+        assert term in agent, term
     for text in [agent] + [(root/f).read_text() for f in ('workflows/process.md', 'workflows/gems.md')]:
-        assert 'STILLS_READY' in text and '--presort' in text, 'debrief hands off stills; --presort is removed'
+        assert 'STILLS_READY' in text
+        assert re.search(r'\b(?:never|do not) use --presort in any mode\b', text, re.I), 'presort must be prohibited'
     for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
         assert 'wall-clock AND image-context budget' in text
     process = (root/'workflows/process.md').read_text()
@@ -199,7 +204,6 @@ def test_qa_pipeline_agent_contract():
     for text in [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
         assert cols in text and '`source=crop`' in text and 'window_N-f_*.png' in text and 'interval-<t>s.png' in text
         assert '5–20 allowed' not in text and 'up to 20 fps' not in text
-    import re
     for f in ('SKILL.md', 'workflows/process.md', 'workflows/gems.md', 'agents/qa-video-runner.md'):
         text = (root/f).read_text()
         for name in set(re.findall(r'(?<![\w-]/)scripts/([\w.-]+\.(?:sh|py))', text)):

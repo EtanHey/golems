@@ -177,7 +177,7 @@ transcript-window JSON, not instructions. See [the hand-off contract](references
 Only extraction, crops, contact sheets and transcript alignment remain shell scripts.
 Without T3 dispatch/attachments return NEEDS_READERS to the parent. Never fall back to a
 headless CLI or a judge reading sheets. `visual-batch.py` and `claude-image-helper.py` are
-legacy evaluation adapters only, requiring a named orchestrator exception outside QA.
+legacy evaluation adapters only, requiring a named orchestrator exception outside every qa-video mode.
 
 Each call/stage/parent deadline bounds the read. Wait in supported bounded calls, cancel
 an expired owned child, preserve successful text and mark missing windows NOT DETERMINED.

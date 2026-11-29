@@ -30,8 +30,12 @@ def live_read(tmp_path):
     return lambda _: json.loads((tmp_path/'live.json').read_text())
 
 
+def live_hub(tmp_path):
+    return lambda session_id, windows: json.loads((tmp_path/'hub.json').read_text())
+
+
 def check(tmp_path):
-    return receipt.policy.check(tmp_path, '/absent', [session_path(tmp_path)], read_thread=live_read(tmp_path))
+    return receipt.policy.check(tmp_path, '/absent', [session_path(tmp_path)], read_thread=live_read(tmp_path), read_hub=live_hub(tmp_path))
 
 
 def fixture(tmp_path):
@@ -51,9 +55,13 @@ def fixture(tmp_path):
         'mimeType': 'image/png', 'sizeBytes': 7, 'sha256': receipt.hashlib.sha256(b'fixture').hexdigest()}]}
     live = {'thread': {'threadId': 'child', 'parentThreadId': 'parent', 'relationshipToParent': 'subagent',
         'latestRunId': 'r', 'status': 'completed', 'activeRunId': None, 'model': 'claude-sonnet-5-5',
-        'providerInstanceId': 'claudeAgent', 'worktreePath': '/isolated-reader', 'link': 'child-link'},
+        'providerInstanceId': 'claudeAgent', 'worktreePath': '/isolated-reader', 'link': 'child-link',
+        'updatedAt': '2099-01-01T00:00:04Z', 'runCount': 1},
         'messages': [{'runId': 'r', 'role': 'user', 'text': prompt}, {'runId': 'r', 'role': 'assistant', 'text': answer}]}
     (tmp_path/'live.json').write_text(json.dumps(live))
+    (tmp_path/'hub.json').write_text(json.dumps([{'ts': '2099-01-01 00:00:01.500',
+        'session_id': SID, 'model': 'claude-sonnet-5-5', 'auth_type': 'oauth',
+        'status_code': 200, 'request_id': 'hub-request-1'}]))
     source = session_path(tmp_path)
     source.parent.mkdir(parents=True)
     source.write_text('\n'.join(map(json.dumps, [
@@ -70,7 +78,7 @@ def record(tmp_path, image, activity, send, finding='blue rectangle'):
     paths = []
     for name, value in [('activity', activity), ('send', send), ('findings', {IMAGE_ID: finding})]:
         path = tmp_path/(name+'.json'); path.write_text(json.dumps(value)); paths.append(path)
-    return receipt.record(tmp_path, *paths, provider_session=session_path(tmp_path), read_thread=live_read(tmp_path))
+    return receipt.record(tmp_path, *paths, provider_session=session_path(tmp_path), read_thread=live_read(tmp_path), read_hub=live_hub(tmp_path))
 
 
 def test_completed_attachment_is_reread_at_check_and_changed_bytes_fail(tmp_path):
@@ -152,8 +160,8 @@ def test_named_reader_override_requires_exact_live_sources_and_reason(tmp_path):
     image, activity, send = fixture(tmp_path)
     record(tmp_path, image, activity, send)
     args = [tmp_path, tmp_path/'activity.json', tmp_path/'send.json', tmp_path/'findings.json']
-    with pytest.raises(ValueError): receipt.record(*args, provider_session=session_path(tmp_path), named_model='named-fixture', read_thread=live_read(tmp_path))
-    with pytest.raises(ValueError): receipt.record(*args, provider_session=session_path(tmp_path), named_model='named-fixture', override_reason='brief names it', read_thread=live_read(tmp_path))
+    with pytest.raises(ValueError): receipt.record(*args, provider_session=session_path(tmp_path), named_model='named-fixture', read_thread=live_read(tmp_path), read_hub=live_hub(tmp_path))
+    with pytest.raises(ValueError): receipt.record(*args, provider_session=session_path(tmp_path), named_model='named-fixture', override_reason='brief names it', read_thread=live_read(tmp_path), read_hub=live_hub(tmp_path))
 
 
 def test_two_findings_with_one_attachment_refused(tmp_path):
@@ -163,7 +171,7 @@ def test_two_findings_with_one_attachment_refused(tmp_path):
     p.write_text(json.dumps({IMAGE_ID: 'blue rectangle', 'opaque_image_0002': 'unproven'}))
     with pytest.raises(ValueError, match='findings differ'):
         receipt.record(tmp_path, tmp_path/'activity.json', tmp_path/'send.json', p,
-                       provider_session=session_path(tmp_path), read_thread=live_read(tmp_path))
+                       provider_session=session_path(tmp_path), read_thread=live_read(tmp_path), read_hub=live_hub(tmp_path))
 
 
 def test_saved_provider_copy_under_checkout_is_not_live_source(tmp_path):
@@ -172,7 +180,7 @@ def test_saved_provider_copy_under_checkout_is_not_live_source(tmp_path):
     copied = tmp_path/f'{SID}.jsonl'; copied.write_bytes(session_path(tmp_path).read_bytes())
     with pytest.raises(ValueError, match='canonical live provider'):
         receipt.record(tmp_path, tmp_path/'activity.json', tmp_path/'send.json', tmp_path/'findings.json',
-                       provider_session=copied, read_thread=live_read(tmp_path))
+                       provider_session=copied, read_thread=live_read(tmp_path), read_hub=live_hub(tmp_path))
 
 
 def test_only_exact_service_workspace_preparation_before_provider_is_allowed(tmp_path):

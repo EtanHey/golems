@@ -118,7 +118,7 @@ def validate(admission, images):
     return row
 
 
-def check(work, transcript, provider_sessions=(), *, read_thread=None):
+def check(work, transcript, provider_sessions=(), *, read_thread=None, read_hub=None):
     """Only fresh native evidence can earn gathering; local summaries never do."""
     work = Path(work).resolve()
     try:
@@ -137,7 +137,8 @@ def check(work, transcript, provider_sessions=(), *, read_thread=None):
                 for session in provider_sessions:
                     if Path(session).stem != row.get('provider_session_id'):
                         continue
-                    verified = reader.verify(work, row, session, **({'read_thread': read_thread} if read_thread else {}))
+                    verified = reader.verify(work, row, session, **({'read_thread': read_thread} if read_thread else {}),
+                                             **({'read_hub': read_hub} if read_hub else {}))
                     if any(row.get(k) != verified[k] for k in verified):
                         continue  # Hashes/counts/findings must match the fresh source, not the receipt.
                     for image in verified['image_sha256']:
