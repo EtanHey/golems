@@ -2,12 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 // Same assertions against a Git ref or the working tree; never sends a request.
+const repoRoot = new URL('../../', import.meta.url);
+const gitOptions = { cwd: fileURLToPath(repoRoot), encoding: 'utf8' };
 const prefix = 'skills/golem-powers/grokbot/';
 const read = (file) => process.env.GROKBOT_CONTRACT_REF
-  ? execFileSync('git', ['show', `${process.env.GROKBOT_CONTRACT_REF}:${prefix}${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-  : readFileSync(new URL(`../../${prefix}${file}`, import.meta.url), 'utf8');
+  ? execFileSync('git', ['show', `${process.env.GROKBOT_CONTRACT_REF}:${prefix}${file}`], { ...gitOptions, stdio: ['ignore', 'pipe', 'pipe'] })
+  : readFileSync(new URL(`${prefix}${file}`, repoRoot), 'utf8');
 
 test('relay route keeps the ask in the orc thread and sends only one pointer', () => {
   for (const file of ['SKILL.md', 'workflows/ask.md']) {
@@ -61,18 +64,21 @@ test('public skill files contain no deployment identities, URLs or secret-file p
   }
 });
 
-test('public grokbot files obey repository private-structure policy', () => {
+test('public grokbot files obey all repository publication pattern classes', () => {
   // Consume the source policy rather than maintaining a second pattern list.
   const policy = JSON.parse(execFileSync('ruby', ['-ryaml', '-rjson', '-e',
-    'd = YAML.load_file(ARGV[0]); puts JSON.generate(d.fetch("forbidden_classes").select { |k, _| k.start_with?("private") })',
-    'scripts/publish-boundary-policy.yaml'], { encoding: 'utf8' }));
+    'd = YAML.load_file(ARGV[0]); puts JSON.generate(d.fetch("forbidden_classes").merge(d.fetch("push_patterns")).select { |_, r| r.key?("patterns") })',
+    fileURLToPath(new URL('scripts/publish-boundary-policy.yaml', repoRoot))], { encoding: 'utf8' }));
   assert.ok(policy['private-structure'].patterns.length > 0);
-  const files = execFileSync('git', ['ls-files', '--', prefix], { encoding: 'utf8' }).trim().split('\n');
+  const files = execFileSync('git', ['ls-files', '--', prefix], gitOptions).trim().split('\n');
   files.push('scripts/tests/grokbot-contract.test.mjs');
   for (const file of files) {
-    const text = file.startsWith(prefix) ? read(file.slice(prefix.length)) : readFileSync(file, 'utf8');
+    const text = file.startsWith(prefix) ? read(file.slice(prefix.length)) : readFileSync(new URL(file, repoRoot), 'utf8');
     for (const [name, rule] of Object.entries(policy)) {
+      assert.ok(Array.isArray(rule.patterns) && rule.patterns.length > 0, name);
+      // These files require no policy exemptions; reject every pattern match.
       for (const pattern of rule.patterns) {
+        assert.equal(typeof pattern, 'string', name);
         const result = spawnSync('grep', ['-E', '-i', '-q', '--', pattern], { input: text, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
         assert.equal(result.status, 1, `${file}: ${name} must have no matches (grep status ${result.status})`);
       }
@@ -86,7 +92,7 @@ test('create frame and named eval cases cover registry and relay failures', () =
     assert.match(frame, new RegExp('`' + field + '`'));
   }
   const evals = JSON.parse(read('evals/evals.json'));
-  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry']) {
+  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry']) {
     assert.ok(evals.some((entry) => entry.name === name), name);
   }
 });
