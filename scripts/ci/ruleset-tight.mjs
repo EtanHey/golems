@@ -31,8 +31,8 @@ function globRegExp(pattern, wide) {
     else if (rest[0] === '[') {
       const m = CLASS.exec(rest);
       if (!m || !m[2]) return null;
-      out += `[${m[1] ? '^/' : ''}${m[2].replace(']', '\\]')}]`; i += m[0].length;
-    } else { out += rest[0].replace(/[.+^$()|\]]/, '\\$&'); i += 1; }
+      out += `[${m[1] ? '^/' : ''}${m[2].replace(/]/g, '\\]')}]`; i += m[0].length;
+    } else { out += rest[0].replace(/[.+^$()|\]]/g, '\\$&'); i += 1; }
   }
   return new RegExp(`^${out}$`);
 }
