@@ -316,3 +316,37 @@ for (const [label, read] of [
 ]) test(`mutant caught by leadShape: ${label}`, () => expect(leadShape(read).length).toBeGreaterThan(0));
 test("leadShape ignores a later item's own number", () =>
   expect(leadShape(withNextItem("Run at most 4 of these at once.", ITEM_8, ITEM_8))).toEqual([]));
+
+// Lead self-snooze (Etan, 2026-11-27, via orc): after the turn-end children sweep, a lead with nothing
+// of its own running snoozes its OWN thread to the next thing it expects, and never settles itself.
+// Workers and scheduled-task threads already had this; leads did not. Presence lint, same LIMIT.
+const LARGE_PLAN = "skills/golem-powers/large-plan/SKILL.md";
+function leadSelfSnooze(read) {
+  const turnEnd = flat(section(read(LARGE_PLAN), "## At every turn end (lead)"));
+  if (!turnEnd) return ["large-plan has no lead turn-end section"];
+  const errors = [];
+  for (const phrase of [
+    "nothing of your own is running",
+    'snooze your own lead thread: `t3_thread_organize {action: "snooze", threadId: <your own threadId>, snoozedUntil: <ISO>}`',
+    "to the earliest thing you expect", "write that time and the reason in the plan",
+    "An armed waiter still wakes a snoozed thread", "If Etan snoozed your thread himself, leave it as he left it (#7 there)",
+    "Never settle your own lead thread: the seat stays open", "(Etan, 2026-11-27, via orc.)",
+  ]) if (!turnEnd.includes(phrase)) errors.push(`lead turn-end lacks: ${phrase.slice(0, 60)}`);
+  if (/\bsettle your own lead thread\b/i.test(turnEnd.replace("Never settle your own lead thread", "")))
+    errors.push("lead turn-end tells the lead to settle its own thread");
+  return errors;
+}
+test("large-plan turn end snoozes the lead's own idle thread", () => expect(leadSelfSnooze(readRepo)).toEqual([]));
+const SNOOZE_RULE = "**Then your own thread.**";
+for (const [label, read] of [
+  ["the rule removed", (r) => {
+    const text = readRepo(r);
+    if (r !== LARGE_PLAN) return text;
+    const at = text.indexOf(SNOOZE_RULE);
+    if (at < 0) throw new Error(`mutant anchor missing in ${LARGE_PLAN}: ${SNOOZE_RULE}`);
+    return text.slice(0, at) + text.slice(text.indexOf("\n", at) + 1);
+  }],
+  ["the rule moved out of the turn-end section", withEdit(LARGE_PLAN, `\n\n${SNOOZE_RULE}`, `\n\n## Moved\n${SNOOZE_RULE}`)],
+  ["the lead settles itself", withEdit(LARGE_PLAN, "Never settle your own lead thread: the seat stays open.", "Then settle your own lead thread.")],
+  ["Etan's own snooze overridden", withEdit(LARGE_PLAN, "If Etan snoozed your thread himself, leave it as he left it (#7 there).", "Re-snooze it even if Etan snoozed it.")],
+]) test(`mutant caught by leadSelfSnooze: ${label}`, () => expect(leadSelfSnooze(read).length).toBeGreaterThan(0));
