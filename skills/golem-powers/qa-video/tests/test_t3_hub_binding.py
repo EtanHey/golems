@@ -96,3 +96,16 @@ def test_second_session_appearing_during_hub_read_revokes_evidence(tmp_path):
         return live_hub(tmp_path)(session_id, windows)
     with pytest.raises(ValueError, match='only one session'):
         receipt.verify(tmp_path, row, session_path(tmp_path), read_thread=live_read(tmp_path), read_hub=changed_hub)
+
+
+def test_replan_during_hub_read_cannot_earn_the_new_run(tmp_path):
+    image, activity, send = fixture(tmp_path)
+    path = record(tmp_path, image, activity, send)
+    row = json.loads(path.read_text())
+    def replanned_hub(session_id, windows):
+        result = live_hub(tmp_path)(session_id, windows)
+        receipt.policy.begin(tmp_path)
+        receipt.policy.admit(tmp_path, [image])
+        return result
+    with pytest.raises(ValueError, match='run changed'):
+        receipt.verify(tmp_path, row, session_path(tmp_path), read_thread=live_read(tmp_path), read_hub=replanned_hub)

@@ -288,7 +288,9 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fr
     if session.read_bytes() != session_bytes:
         raise ValueError('live provider session changed during hub verification')
     # Revalidate admission/bytes AFTER the fresh read and provider log parsing.
-    policy.validate(work/'visual/cost-admission.json', paths)
+    current = policy.validate(work/'visual/cost-admission.json', paths)
+    if current['run_id'] != admission['run_id']:
+        raise ValueError('run changed during hub verification')
     return {'image_sha256': successful, 'read_count': len(successful), 'evidence_sha256': evidence_hash,
             'hub_rows': hub_rows, 'provider_session_id': session.stem, 'model': model, 'child_link': thread['link'],
             'window_estimated_usd': round(len(paths)*admission['price_per_sheet_usd'], 6),
