@@ -559,7 +559,7 @@
       "data": {
         "unit": "completed turns",
         "timezone": "Asia/Jerusalem",
-        "period": "Nov 1\u20137, 2026",
+        "period": "Nov 1–7, 2026",
         "hours": [
           0,
           4,
@@ -706,7 +706,7 @@
         ],
         "scales": {
           "area": "lines",
-          "color": "edits, fixed 0\u201320"
+          "color": "edits, fixed 0–20"
         }
       },
       "expected_output": "Self-contained inline T3 HTML preserving the supplied meaning.",

@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { validate } from './make-spec.mjs';
-const [,,storyFile,publishDir,out]=process.argv;
+const [,,storyFile,publishDir,out,templateFile]=process.argv;
 const story=validate(JSON.parse(readFileSync(storyFile,'utf8'))), root=resolve(publishDir);
 const manifest=JSON.parse(readFileSync(join(root,'dashboard.json'),'utf8'));
 // Consume the plugin's validated public format, never its private synth job internals.
@@ -19,6 +19,7 @@ const clips=story.scenes.map(s=>{
  if(!Number.isFinite(duration)||duration<=0||words.some(w=>!Number.isFinite(w.start)||!Number.isFinite(w.end)||w.start<0||w.end<w.start||w.end>duration+.01))throw Error('invalid word timing');
  return {duration,words,verdictStart:words[s.fact.split(/\s+/).length].start,src:'data:audio/mpeg;base64,'+readFileSync(safe(c.audio)).toString('base64')};
 });
-const data={...story,clips};const template=readFileSync(new URL('../templates/explainer.html',import.meta.url),'utf8');
+const data={...story,clips};const template=readFileSync(templateFile??new URL('../templates/explainer.html',import.meta.url),'utf8');
+if(!template.includes('/*__DATA__*/null'))throw Error('missing explainer data marker');
 writeFileSync(out,template.replace('/*__DATA__*/null',()=>JSON.stringify(data).replace(/</g,'\\u003c')));
 console.log(JSON.stringify({out,scenes:clips.length,seconds:clips.reduce((a,c)=>a+c.duration,0)}));

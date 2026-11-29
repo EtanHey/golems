@@ -1,6 +1,7 @@
 {
   "kind": "sampled-browser-layout",
   "samples": 216,
+  "contrastSamples": 180,
   "minContrast": 12.034130541133068,
   "failures": [],
   "limitations": "Samples scene start, first word, animation midpoint/end, verdict and clip end; screenshots and human inspection still required. Images, gradients and pseudo-element text are refused for manual contrast review."

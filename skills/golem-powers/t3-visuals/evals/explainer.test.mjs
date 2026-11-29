@@ -17,7 +17,7 @@ test('public fixture matches its executable filter example',()=>{
  assert.deepEqual(story.scenes.map(s=>s.value),[3,[10,20,30].filter(p=>p<=20).length,2]);validate(story);
 });
 test('cadence refuses short facts, long verdicts, absent number and duplicate IDs',()=>{
- for(const patch of [{fact:'Too short.'},{verdict:'This verdict runs past six words by far.'},{fact:'The filter keeps matching records while its condition determines which items remain available for the following operation.'},{id:story.scenes[1].id}]){
+ for(const patch of [{fact:'There are three records. They stay present before filtering begins. Every original record remains available here.'},{verdict:'All stay. Three remain.'},{fact:'Too short.'},{verdict:'This verdict runs past six words by far.'},{fact:'The filter keeps matching records while its condition determines which items remain available for the following operation.'},{id:story.scenes[1].id}]){
   const candidate=structuredClone(story);Object.assign(candidate.scenes[0],patch);assert.throws(()=>validate(candidate));
  }
 });
@@ -47,6 +47,8 @@ test('embed accepts plugin milliseconds and refuses unpassed or misaligned clips
  clips[0].check.status='failed';writeFileSync(manifestPath,JSON.stringify(manifest));
  assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out],{stdio:'pipe'}),/narration not passed/);
  clips[0].check.status='passed';writeFileSync(manifestPath,JSON.stringify(manifest));
+ const badTemplate=join(dir,'no-marker.html');writeFileSync(badTemplate,'<html>no data marker</html>');
+ assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out,badTemplate],{stdio:'pipe'}),/missing explainer data marker/);
  const wordsPath=join(dir,clips[0].words);const words=JSON.parse(readFileSync(wordsPath));words[0].word='wrong';writeFileSync(wordsPath,JSON.stringify(words));
  assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out],{stdio:'pipe'}),/timing\/script mismatch/);
 });
@@ -70,3 +72,5 @@ test('source text cannot terminate the generated HTML source comment',()=>{
  assert.equal(card.includes('<script>'),false);
  assert.equal(card.split('-->').length-1,1,'only the generated wrapper closes the source comment');
 });
+
+test('catalog preserves chart triggers and explainer range',()=>{for(const word of ['Show','visualize','chart','diagram','compare','status board','narrated explainers'])assert.ok(skill.split('\n')[2].includes(word));assert.ok(skill.split('\n')[2].split('\"')[1].length<=120)});

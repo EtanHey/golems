@@ -7,9 +7,10 @@ export function validate(story) {
   for (const s of story.scenes) {
     if (!/^[a-z][a-z0-9-]*$/.test(s.id) || ids.has(s.id)) throw Error('invalid/duplicate scene id');
     ids.add(s.id);
+    if (/[.!?]\s+\S/.test(s.fact.trim()) || /[.!?]\s+\S/.test(s.verdict.trim())) throw Error(`${s.id}: fact and verdict must each be one sentence`);
     const n = s.fact.trim().split(/\s+/).length, v = s.verdict.trim().split(/\s+/).length;
     if (n < 14 || n > 20 || v < 3 || v > 6) throw Error(`${s.id}: long + verdict word counts ${n}/${v}`);
-    if (!/\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|seconds?|minutes?|hours?)\b/i.test(s.fact)) throw Error(`${s.id}: fact needs a number or time`);
+    if (!/\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|percent|seconds?|minutes?|hours?)\b/i.test(s.fact)) throw Error(`${s.id}: fact needs a number or time`);
     if (!s.label || !s.detail || !Number.isFinite(s.value)) throw Error(`${s.id}: visual fields missing`);
   }
   return story;

@@ -1,6 +1,6 @@
 ---
 name: t3-visuals
-description: "Inline T3 charts, diagrams and narrated explainers with interactive HTML. Not standalone dashboards."
+description: "Show/visualize/chart/diagram/compare/status board/narrated explainers in T3. Interactive HTML; no standalone dashboards."
 ---
 
 # T3 visuals

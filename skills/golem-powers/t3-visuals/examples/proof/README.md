@@ -1,69 +1,71 @@
 # Public filter explainer proof
 
-Generated from `../filter.json`, `../../templates/explainer.html` and the installed
-**audio-dashboard:adash 0.1.8** plugin on 2026-11-29. No page was published.
-Open [explainer.html](explainer.html) locally: its three real MP3 clips and ASR word timings
-are embedded. Source prices are illustrative, not measurements of an actual store.
+Open [explainer.html](explainer.html) locally. It embeds three real MP3 clips and
+ASR-derived word timings from installed **audio-dashboard:adash 0.1.8**. No page
+was published. The prices in `../filter.json` are illustrative, not store data.
 
-## Receipts
+## Current browser proof after review fixes
 
-- Plugin check, narrate, build and validate passed. Build: three clips, 27,500ms,
-  zero accepted failures, zero warnings. See [build.json](build.json).
-- [Layout report](layout.json): 216 samples across 390/728/1100px, light/dark,
-  reduced/full motion; minimum text contrast 12.0341:1, zero findings.
-- [Transition report](transitions.json): real unmuted browser playback, both
-  stage boundaries passed (2/2), timeline Home/ArrowRight and inspect/Escape passed.
-- Node contracts: 9 passed, zero failures, zero skips on the proof machine.
-  New unordered-card regression failed before the generator fix (missing exception).
-  New routing contract failed on the base before the workflow existed.
-- Deliberate 10px text, width squeeze and low-contrast injection produced 648
-  findings and exit 1; the checker is capable of rejecting these defects.
-- 728px T3 html_preview: contentHeight 547, no console messages.
-- [Desktop](desktop.png), [390px](mobile.png), [playback GIF](playback.gif).
-  There is no prior explainer artifact for before images or screenshot diffs.
-  GIF is a sampled real-playback recording, without an audio track; listen using HTML.
+- [DOM boundary report](transitions.json): real unmuted playback, both handoffs
+  PASS (2/2). An independent browser wrapper fingerprints every visible stage
+  slot, including caption, verdict, options, opacity, transform and geometry,
+  before/after the actual handoff and on the next animation frame. Expected
+  rule: identical DOM before the next spoken cue. No pure-state comparison.
+- [Prior-template failure](boundary-before.json): the same audit fails on the
+  preceding template because its caption and verdict disappear. This replaces
+  the earlier inadequate pure-state/label-only audit; that old result is not
+  continuity proof.
+- [Layout report](layout.json): 216 overflow/overlap samples at 390/728/1100px,
+  light/dark, reduced/full motion; 180 settled contrast samples, minimum
+  12.0341:1, zero findings. Mid-fade frames do not receive contrast scores.
+- [Engine checks](engine.json): repeated-phrase occurrence lookup, clip-end
+  keyframe clamping, hidden-panel inert/tab state and missing-phrase recording.
+  An injected missing phrase also makes the playback audit fail before playing.
+- Local Node contracts: 11/11, zero skips on the proof machine; description-cap
+  suite: 8/8. Single-sentence and missing-marker cases included. CI now runs the
+  explainer contract next to the existing action contract.
+- Catalog description retains all original trigger verbs plus narrated explainers.
+  No static catalog-trigger evaluator was found for this skill; its paid runner
+  was not invoked. Trigger eval NOT_RUN; textual contracts do not prove selection.
+- [Desktop](desktop.png), [390px](mobile.png), [sampled playback GIF](playback.gif).
+  No earlier feature artifact exists for before-image diffs. The GIF has no
+  audio track; listen through the HTML.
 
-## Adverse receipts retained
+## Audio and source receipts
 
-The first provider call failed before synthesis because pitchCeilingHz was missing.
-The generator now requires an explicit positive ceiling; this run used 260 Hz.
-The reference clip's measured worst one-second median was 166.33 Hz with no
-windows over that ceiling. This is a local voice choice, not a universal default.
+[Build report](build.json): 3 clips, 27,500ms, zero accepted failures/warnings.
+The plugin check/narrate/build/validate pipeline passed. Review changes affected
+only scene rendering/captions, generation validation, tests and docs; no spoken
+script or audio changed, so no re-narration was performed. First/last timed words
+were checked against scripts: input21 Our/here, filter22 A/leaves, decision21
+Keeping/you. Currency normalization in raw transcripts agrees with the values.
 
-Original input wording listed three currency amounts. Six takes failed the
-provider's word-matching check because ASR normalized them to currency tokens.
-A proposed numeric wording change failed bare-number lint before any new take.
-Neither failed revision was accepted. The final input removes the unnecessary
-spoken price list and retains the previously source-checked claim that three priced
-records exist before filtering; exact prices remain in details. The final three
-clips passed all take and plugin listen gates in a fresh authored revision.
+Lead ruling: fact sentence 14–20 words with **a time or a number**, followed by
+one 3–6 word verdict. Each part must be a single sentence. Terse screen captions
+are separate from speech; the inspector contains the transcript.
 
-The lead-routed cross-vendor fact check approved all original claims and found four
-unordered scaffold cards, which were removed. The generator now refuses unordered
-entries before overwriting metadata. Final input wording states a subset of those
-approved claims; no new factual claim was introduced.
+Adverse audio receipts retained in the private build work folder: an initial
+missing pitch ceiling blocked synthesis; six input takes failed currency-list
+normalization; proposed numeric spelling failed bare-number lint before audio.
+The final input removes unnecessary spoken amounts, retaining approved claims
+and exact prices in details. No failed revision was accepted. The generator now
+requires an explicit voice-specific pitch ceiling; this local run used260Hz.
+Four unordered scaffold cards found by source review were removed; the generator
+now refuses unordered entries before overwriting metadata.
 
 ## Scope and limits
 
-Checked entry points: skill routing, workflow, generator, embed, layout checker,
-transition audit and the public example. Checked client: local Chrome Beta over
-CDP 9333 and T3's headless preview. Checked provider: installed adash with local
-NarrationLayer. No alternate speech provider is promised. Checked contracts:
-word counts, source/sample values, plugin millisecond timings, failed-take refusal,
-script mismatch refusal, unordered cards and existing user-action rules. Checked
-reverse states: seek, replay, scene boundary, inspect close and keyboard timeline.
-Checked connection modes: local file and inline preview; no host or publication.
-Docs: parent skill routes here and the workflow contains commands and gate limits.
+Checked entry points: skill routing text, workflow, generator, embed, template,
+layout checker, playback audit and example. Client: local Chrome Beta CDP9333;
+provider: installed adash/NarrationLayer. No alternate speech provider is promised.
+Contracts: cadence, fixture values, plugin millisecond timings, failed-take and
+script mismatch refusal, stray cards, pitch option, source comments, data marker
+and parent action rules. Reverse states: seek, replay, handoff, inspector close,
+keyboard timeline, hidden panels. Connection: local file; no host/publication.
+The whatIf hook is empty until a builder supplies real branch start/stop handlers.
+Docs include commands and gate limits. Existing embedded MP3s are reused exactly.
 
-Raw transcripts were read against scripts, including first and last words:
-input 21 timed words, Our/here; filter 22, A/leaves; decision 21, Keeping/you.
-Currency normalization in the last two raw transcripts agrees with the spoken values.
-Human acoustic judgment and native screen-reader/VoiceOver testing are **NOT_RUN**.
-The plugin's listen gate does not measure inside-word silence from word endpoints,
-and its lower pace window is not exercised by clips shorter than fifteen seconds.
-A browser pass does not establish these properties or guarantee visual taste.
-
-Subsequent source-only fix: source-comment text now escapes angle brackets instead
-of filtering one comment terminator spelling. Its regression fails before the fix;
-current local source contracts are 10/10. No narration, template or embedded media
-changed in that fix, so the saved playback/layout receipts remain the original run.
+Human acoustic judgment, native VoiceOver/screen-reader testing and paid model
+eval remain **NOT_RUN**. Plugin lower pace windows are not exercised by clips
+under15seconds; inside-word silence is unavailable from word endpoints. Browser
+and transcript checks do not establish those properties or visual taste.

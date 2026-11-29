@@ -14,7 +14,7 @@ facts into public examples or PRs. Reserve the last scene for the decision, viab
 one-line trade-offs, with the recommendation marked. If an owner action is real, give it the exact
 copy button or destination link required by the parent skill. The sample's decision is illustrative.
 
-Narration cadence: **Gabe's long + verdict**. Write one long fact sentence of **14 to 20 words**
+Narration cadence: **long + verdict**. Write one long fact sentence of **14 to 20 words**
 carrying a time or a number, then a **3 to 6 word verdict**. Pauses only at topic changes: do not
 insert a silent gap after every caption or a padding sentence to satisfy another format's length.
 Put the important word last; say numbers naturally, and keep exact figures on screen.
@@ -58,13 +58,21 @@ work-local overlay and narrate again when needed. Never silence a gate to get a 
 
 ## Compose from the template
 
-`templates/explainer.html` is a calm, responsive starting point: one station, inherited numeric
-track, short caption, sticky controls, keyboard seeking, inspector and immediate hover/focus tip.
+`templates/explainer.html` has two panels sharing one slot, inherited multi-track keyframes,
+a terse `caption` field, sticky controls, keyboard seeking, transcript inspector and immediate
+hover/focus tips. Use `const {K,cue}=tracksFor(scene)` then `K(track,cue("spoken phrase",nth),to,dur)`.
+`nth` is zero-based. Phrase lookup uses real aligned words; failures enter `missing`, which the
+audit refuses. Motion ends are clamped within the clip. Hidden panels get `inert` and
+`tabIndex=-1` from the same opacity value. Keep captions, verdict and options until the next
+spoken cue replaces them; never blank them on scene load. The optional `whatIf` hook starts
+empty: configure real branch start/stop handlers, then enter/back saves and restores the story
+position. `embed.mjs` optionally accepts a custom template path after its output path and
+refuses a missing data marker.
 Extend it for the actual relationship: up to three panels, thin lines, one accent per meaning,
 labels in DOM at >=12px, measured paths only where data really travels. Keep color plus a word
 or shape. Use `stateAt(scene,time)` and idempotent paint: a scene inherits the preceding final
 state; apply changes at real word starts and finish motion within its clip. Never reset state
-on load. Keep captions outside the continuity fingerprint, but review their word transitions.
+on load. Carry the caption across the handoff too; the browser audit includes its visible text.
 A what-if branch needs its own real narration, a saved return position, deterministic state and
 back-to-story control; omit a branch when it teaches nothing. Honor reduced motion.
 
@@ -83,10 +91,15 @@ node "$SKILL/scripts/audit.mjs" "$WORK/explainer.html" "$WORK/transitions.json"
 The layout checker samples 390/728/1100px, light/dark and reduced motion, reporting minimum
 alpha-composited text contrast (>=4.5:1), >=12px fonts, text rectangles, clipping and horizontal
 overflow. Unsupported image/gradient backgrounds require manual review; do not call them passed.
-It checks motion midpoint as well as settled frames. Decorative odometer strips or packet glyphs
+It checks overflow and overlap at motion midpoints too; contrast is scored only when
+`__explainer.busy(scene,time)` is false, including reduced-motion settled states. Decorative odometer strips or packet glyphs
 need a scoped clipping-aware checker extension, never a blanket overlap exemption.
-The transition audit compares rendered stage end/start and plays every scene in order with
-unmuted real audio, then checks timeline arrows and inspector Escape. Browser playback does not
+The transition audit wraps actual browser paint calls during unmuted real playback. It
+fingerprints every visible stage slot (including caption, verdict, options, opacity, transform
+and geometry) immediately before/after the scene handoff and on the next animation frame.
+The expected rule is exact DOM continuity before the next spoken cue. A real boundary snap
+fails; pure state-function equality is insufficient. Missing phrase cues also fail. It then
+checks timeline arrows and inspector Escape. Browser playback does not
 prove audible pronunciation: listen and compare the real transcript. Neither audit proves
 screen-reader quality; check Tab/focus, visible control bar, caption announcements and any new
 what-if separately. Read the reports, inspect desktop and 390px screenshots, and fix failures.
