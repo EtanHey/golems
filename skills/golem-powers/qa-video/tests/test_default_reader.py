@@ -12,7 +12,7 @@ ROOT = SKILL.parents[2]
 
 
 @pytest.mark.parametrize('explicit_model', [None, 'claude-explicit-fixture'])
-def test_default_batch_attaches_images_to_tool_free_claude(tmp_path, explicit_model):
+def test_legacy_batch_attaches_images_to_tool_free_claude(tmp_path, explicit_model):
     image = tmp_path / 'frame.png'
     image.write_bytes(b'synthetic image bytes')
     (tmp_path / 'index.tsv').write_text('frame.png\t0.000\t10\t1\tfixture\n')
@@ -41,7 +41,7 @@ print(json.dumps({'type': 'result', 'is_error': False, 'result': json.dumps({
     env = {k: v for k, v in os.environ.items() if k not in
            {'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'GOLEMS_ROOT'}}
     env['PATH'] = str(bindir) + os.pathsep + env.get('PATH', '')
-    result = subprocess.run([sys.executable, str(SKILL / 'scripts/visual-batch.py'),
+    result = subprocess.run([sys.executable, str(SKILL / 'scripts/visual-batch.py'), '--helper', str(SKILL / 'scripts/claude-image-helper.py'),
         '--question', 'visible facts', '--workdir', str(tmp_path / 'work'),
         *(['--model', explicit_model] if explicit_model else []), str(image)],
         env=env, capture_output=True, text=True, timeout=30)
@@ -58,10 +58,10 @@ print(json.dumps({'type': 'result', 'is_error': False, 'result': json.dumps({
 def test_plan_names_claude_default_and_explicit_gemini_only(tmp_path):
     result = subprocess.run(['bash', str(SKILL / 'scripts/default.sh'), 'plan',
         '/unused.mov', str(tmp_path), 'debrief'], capture_output=True, text=True, check=True)
-    assert 'tool-free Claude reader' in result.stdout
-    assert 'claude-image-helper.py' in result.stdout
+    assert 'visible T3 child' in result.stdout
+    assert 't3_thread_send_attachments' in result.stdout
     assert 'providerInstanceId: "antigravity"' not in result.stdout
-    assert 'Gemini only when explicitly named:' in result.stdout
+    assert 'A named gatherer override' in result.stdout
     assert 'Explicit gatherer model/exclusion' in result.stdout
 
 
