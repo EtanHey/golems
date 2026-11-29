@@ -121,13 +121,26 @@ def test_whisper_language_and_repetition_settings(media, language):
 
 
 def test_skill_owns_iterative_loop():
-    root=SCRIPT.parents[1]
-    for name in ['SKILL.md','workflows/process.md','workflows/gems.md']:
-        text=(root/name).read_text()
-        for required in ['own shell','delegate_task','t3_thread_send_attachments','NEEDS_READERS','NOT DETERMINED','re-densify']:
-            assert required in text, (name, required)
+    root = SCRIPT.parents[1]
+    for relative in ['SKILL.md', 'workflows/process.md', 'workflows/gems.md']:
+        text = (root/relative).read_text()
+        assert 'own shell' in text
         assert 'never open a terminal pane' in text.lower()
-        assert 'run `visual-batch.py`' not in text
+        assert 'video-qa' in text
+        if relative != 'workflows/process.md':
+            assert 'qa-video-runner' in text and 'video-gems' in text
+        assert 'explicitly' in text and 'visible Gemini worker' in text
+        assert 'never read images' not in text.lower() and 'for every sheet/frame' not in text
+        assert 'delegate_task' in text and 't3_thread_send_attachments' in text
+        assert 'TOOLING FAILURE' in text and 'NEEDS_READERS' in text
+        assert 'spot-check' in text.lower()
+        assert 'run-step.sh' in text and '.log' in text and '.pid' in text and '.exit' in text
+        assert 'run_command' in text and 'view_file' in text
+        assert 'pending confirmation' not in text
+        assert 're-densify' in text
+        assert 'NOT DETERMINED' in text
+        assert 'sheet' in text and 'tile' in text and 'timestamp' in text
+        assert 'ready: true' not in text and 'prepare.sh' not in text
 
 
 def test_one_judge_child_gatherers_read_the_frames():
@@ -154,19 +167,45 @@ def test_one_judge_child_gatherers_read_the_frames():
 
 
 def test_qa_pipeline_agent_contract():
-    root=SCRIPT.parents[1]
-    agent=(root/'agents/qa-video-runner.md').read_text()
-    for required in ['role: claude.subagent.cheap','tools: Bash, Write, Read','NEEDS_READERS',
-                     'delegate_task','t3_thread_send_attachments','Never launch model inference in a shell',
-                     'reader-policy.py','10 fps','no QA verdict','NOT DETERMINED',
-                     'crop.sh','inspected.sh','coverage-count.sh','source-fps.sh','pts_s',
-                     'Narration / user says','Screen shows','named values','negative gatherer claims',
-                     'STILLS_READY','do not use --presort','never claim coverage nobody read']:
-        assert required in agent,required
-    process=(root/'workflows/process.md').read_text()
-    for required in ['stays a confirmed FAIL','can never earn a full-coverage PASS',
-                     '≥1 full-size frame or crop before','re-check that window at full size']:
-        assert required in process,required
+    root = SCRIPT.parents[1]
+    agent = (root/'agents/qa-video-runner.md').read_text()
+    import json
+    roles = json.loads((root.parents[2]/'standards/model-roles.json').read_text())
+    assert '\nrole: claude.subagent.cheap\n' in agent
+    assert '\nmodel: ' + roles['roles']['claude.subagent.cheap']['alias'] + '\n' in agent
+    assert '\ntools: Bash, Write, Read\n' in agent
+    assert 'never read images' not in agent.lower()
+    assert 'Read the images yourself' not in agent and 'a lead, never evidence' not in agent
+    assert 't3_thread_send_attachments' in agent and 'NEEDS_READERS' in agent
+    assert 'never claim coverage nobody read' in agent
+    for text in [agent] + [(root/f).read_text() for f in ('workflows/process.md', 'workflows/gems.md')]:
+        assert 'STILLS_READY' in text and '--presort' in text, 'debrief hands off stills; --presort is removed'
+    for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
+        assert 'wall-clock AND image-context budget' in text
+    process = (root/'workflows/process.md').read_text()
+    assert 'stays a confirmed FAIL' in process and 'can never earn a full-coverage PASS' in process
+    assert 'delegate_task' in agent and 'NOT DETERMINED' in agent
+    assert 'NEEDS_READERS' in agent and 're-densify' in agent.lower()
+    for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
+        for term in ('crop.sh', 'inspected.sh', 'coverage-count.sh', 'source-fps.sh', 'pts_s',
+                     'TOOLING FAILURE', 'Narration / user says', 'Screen shows', 'slowed, narrated repro'):
+            assert term in text, term
+    for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md', 'workflows/gems.md')]:
+        assert 'references/provenance.md' in text or '(../references/provenance.md)' in text
+    assert '≥1 full-size frame or crop before' in process and 're-check that window at full size' in process
+    assert 'cite sheet + tile + timestamp' not in process.lower(), 'a tile is an index, not a citation'
+    assert '"provenance unavailable"' in (root/'SKILL.md').read_text()
+    cols = '`sheet_file`, `tile`, `t_s`, `frame`, `pts_s`, `source`, `sheet`, `sha256`, `repeat_of`, `crop_of`'
+    for text in [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
+        assert cols in text and '`source=crop`' in text and 'window_N-f_*.png' in text and 'interval-<t>s.png' in text
+        assert '5–20 allowed' not in text and 'up to 20 fps' not in text
+    import re
+    for f in ('SKILL.md', 'workflows/process.md', 'workflows/gems.md', 'agents/qa-video-runner.md'):
+        text = (root/f).read_text()
+        for name in set(re.findall(r'(?<![\w-]/)scripts/([\w.-]+\.(?:sh|py))', text)):
+            assert (root/'scripts'/name).is_file(), (f, name)
+        for name in set(re.findall(r'(?<![\w-]/)references/([\w.-]+\.md)', text)):
+            assert (root/'references'/name).is_file(), (f, name)
 
 
 def test_extract_aligns_a_late_audio_track_to_the_frame_timeline(media, tmp_path):
@@ -226,6 +265,8 @@ def test_exhaustive_debrief_review_never_ends_in_a_self_reader():
                      'fresh visible children','NEEDS_READERS','unread IDs']:
         assert required in gems,required
     assert 'or read them in the no-dispatch fallback' not in gems
+    skill = (SCRIPT.parents[1]/'SKILL.md').read_text()
+    assert 'not a\nguarantee of reader accuracy' in skill and 'not a misread' not in skill
 
 
 def test_wait_budget_is_a_bounded_wait_not_a_wake():

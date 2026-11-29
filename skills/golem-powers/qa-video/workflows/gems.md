@@ -23,7 +23,7 @@ or video-gems seats return NEEDS_READERS to their parent with complete ordered
 window manifests. Without dispatch anywhere, stop with TOOLING FAILURE; no
 single-reader or shell inference fallback. One judge connects the returned text.
 The worker owns deterministic extraction and reader coordination in its own shell.
-Never use --presort for QA. The judge spot-checks <=2 full-size frames per finding;
+Never use --presort in any mode. The judge spot-checks <=2 full-size frames per finding;
 mandatory pointer/level evidence remains governed by SKILL.md.
 
 Only when Etan **explicitly** asks for a **visible Gemini worker**, the lead opens a
@@ -113,7 +113,7 @@ empty transcript is a mode switch, not a reason to end the visual pass.
    ```
    Use the actual downloaded video path. Local video needs no download.
 3. In your own shell launch `bash "$SCRIPTS/run-step.sh" "$WORKDIR" gems -- python3 "$SCRIPTS/debrief.py" "$VIDEO" --workdir "$WORKDIR" --mode gems`.
-   By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` for you to view them; never use --presort for QA; send stills as T3 attachments.
+   By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` for you to view them; never use --presort in any mode; send stills as T3 attachments.
    Use a fresh workdir (source video/info.json and run-step logs are allowed); progress.txt covers every phase.
    Poll logs/gems.exit and inspect timing.json and actual outputs. A nonzero budget/partial exit still earns a transcript-only debrief.md when SRT exists; read it and report missing visual coverage.
 4. Read the full transcript and plan.json; the English keyword planner ranks candidate moments across the duration, capped at 12 topics / 24 initial stills. `plan.json` preserves the topic anchor (`start`), `window_start_s`, `window_end_s` and `frame_times_s`; only candidates are scored, and unscored segments count toward the three-segment lookback too. Synthesize insights/opinions/numbers and warnings from the full transcript, including transcript-only material.

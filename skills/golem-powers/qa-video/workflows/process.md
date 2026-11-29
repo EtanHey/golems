@@ -2,7 +2,7 @@
 
 Before media work, route named model/subagent requests through [SKILL.md](../SKILL.md) § Subagent routing — named requests first.
 
-**qa** keeps the dense action pipeline below. **debrief / review / gems** normally uses TRANSCRIPT-FIRST: ≤12 transcript questions/claims/numbers/referenced-slide moments, at least a start and midpoint frame per cue window (containing transcript segment plus preceding three; use all available at the start), ≤24 initial stills total. Count frames and reader waves within the same budget; check decoded PTS inside each window and refine or mark NOT DETERMINED. No blanket 30s coverage and no scene sweep unless narration references visuals. Default debrief budget is max(600, 24 × video minutes) seconds wall-clock; explicit --budget-seconds overrides it. Preserve/read debrief.md whenever transcript.srt exists, including BUDGET_EXCEEDED/PARTIAL; missing visual reads stay NOT DETERMINED. For these modes use `scripts/debrief.py VIDEO --workdir FRESH_DIR --mode debrief` through run-step.sh. By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` so the judge hands the stills to its gatherers (it never reads them to plan); do not use --presort for QA; hand off attachments through T3. Then read the full SRT, debrief.md and the gatherer text, and spot-check ≤2 stills behind each visual claim you keep, for the final synthesis. Skip QA phases 3–5. Never infer visual coverage for unsampled parts of the video. The judge writes root progress.txt at every phase and gatherer text lands in visual/; on delay questions read progress.txt. For manual qa steps, rewrite root progress.txt on every phase transition too.
+**qa** keeps the dense action pipeline below. **debrief / review / gems** normally uses TRANSCRIPT-FIRST: ≤12 transcript questions/claims/numbers/referenced-slide moments, at least a start and midpoint frame per cue window (containing transcript segment plus preceding three; use all available at the start), ≤24 initial stills total. Count frames and reader waves within the same budget; check decoded PTS inside each window and refine or mark NOT DETERMINED. No blanket 30s coverage and no scene sweep unless narration references visuals. Default debrief budget is max(600, 24 × video minutes) seconds wall-clock; explicit --budget-seconds overrides it. Preserve/read debrief.md whenever transcript.srt exists, including BUDGET_EXCEEDED/PARTIAL; missing visual reads stay NOT DETERMINED. For these modes use `scripts/debrief.py VIDEO --workdir FRESH_DIR --mode debrief` through run-step.sh. By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` so the judge hands the stills to its gatherers (it never reads them to plan); do not use --presort in any mode; hand off attachments through T3. Then read the full SRT, debrief.md and the gatherer text, and spot-check ≤2 stills behind each visual claim you keep, for the final synthesis. Skip QA phases 3–5. Never infer visual coverage for unsampled parts of the video. The judge writes root progress.txt at every phase and gatherer text lands in visual/; on delay questions read progress.txt. For manual qa steps, rewrite root progress.txt on every phase transition too.
 
 For debrief/review/gems cues with small target text, follow the [Small-text crop rule](gems.md#small-text-crop-rule): read crops of both bracketed frames within the same deadline.
 
@@ -180,12 +180,12 @@ ceiling is recorded (SKILL.md cost section). The flags record an attestation the
 verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with
 --authorized-by naming that lead; otherwise hold. Re-plan clears the authorization; record it
 after default.sh plan. Every helper/delegate
-receives `--admission "$MEDIADIR/visual/cost-admission.json"`; no admission means no reader.
+receives opaque IDs only; the parent validates admission locally before uploads.
 A successful pointer read cannot replace gathering. If all gatherers fail, STOP with
 "no frames were read", no QA verdict; retain transcript evidence notes only.
 
 **Gatherers read every contact sheet; you never open one.** Split index.tsv into time-ordered
-windows of <=15 sheets including boundary overlap. Admit the whole run first, validate
+windows of <=8 sheets including boundary overlap. Admit the whole run first, validate
 before every upload, dispatch one visible T3 child per window and attach images. Follow
 [the native reader contract](../references/t3-image-reader.md), including per-window source
 exports and receipts. Readiness is not a read; no dispatch means NEEDS_READERS, never a shell
@@ -227,8 +227,7 @@ without a frame citation is transcript-only and must be labelled
 **Coverage honesty.** The coverage line is the pasted output of
 `scripts/coverage-count.sh "$MEDIADIR"` (`extracted= unique= repeated= inspected=
 pre-sorted-only=`), counted from `frames.tsv` and `inspected.tsv`, never
-estimated: `inspected` = your spot-checks, `pre-sorted-only` = gathered by visual-batch.py and not
-spot-checked; delegate_task gathers add `gathered=N/M (batches b1..bK)`. Extracted is not gathered,
+estimated: `inspected` = your spot-checks, `pre-sorted-only` = historical pre-sort artifacts, never current gathering proof; delegate_task gathers add `gathered=N/M (batches b1..bK)`. Extracted is not gathered,
 and a repeated frame is not a second observation. Never claim full
 coverage nobody read. Keep the two verdicts apart: a failure a gatherer read and you spot-checked
 stays a confirmed FAIL, whatever else went unread. The unread spans

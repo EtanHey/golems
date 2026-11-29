@@ -6,8 +6,8 @@ set -euo pipefail
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ "${1:-}" = finalize ]; then
-  [ $# == 5 ] && [ "$4" = --transcript ] || { echo 'usage: default.sh finalize <workdir> <qa-report.md> --transcript <judge-session.jsonl>' >&2; exit 2; }
-  python3 "$SCRIPTS/reader-policy.py" "$2" "$5"
+  [ $# -ge 5 ] && [ "$4" = --transcript ] || { echo 'usage: default.sh finalize <workdir> <qa-report.md> --transcript <judge-session.jsonl>' >&2; exit 2; }
+  python3 "$SCRIPTS/reader-policy.py" "$2" "$5" "${@:6}"
   bash "$SCRIPTS/must-read-check.sh" "$2" "$3" --transcript "$5"
   python3 "$SCRIPTS/narration-evidence.py" check "$2" "$3"
   exec bun "$SCRIPTS/../../qa-verdict-gate/scripts/qa-verdict-gate-cli.mjs" "$5"
@@ -60,7 +60,7 @@ For targeted debrief/review stills: use admit "$WORKDIR" <all moment paths> inst
 Before any reader dispatch: estimate ALL sheets x price (default \$0.10/sheet including retry); above \$5 STOP and state cost unless a lead-authorized ceiling is recorded (SKILL.md cost section).
 Authorization flags record an attestation the script cannot verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with --authorized-by naming that lead; otherwise hold.
 Re-plan clears authorization; record it with reader-policy.py admit AFTER default.sh plan (this wrapper does not forward authorization flags).
-Gather: visible T3 child per window (<=15 sheets); no shell fallback.
+Gather: visible T3 child per window (<=8 sheets); no shell fallback.
 EOF
   else
     cat <<EOF
@@ -76,16 +76,16 @@ For targeted debrief/review stills: use admit "$WORKDIR" <all moment paths> inst
 Before any reader dispatch: estimate ALL stills x price (default \$0.10/still including retry); above \$5 STOP and state cost unless a lead-authorized ceiling is recorded (SKILL.md cost section).
 Authorization flags record an attestation the script cannot verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with --authorized-by naming that lead; otherwise hold.
 Re-plan clears authorization; record it with reader-policy.py admit AFTER default.sh plan (this wrapper does not forward authorization flags).
-Gather: visible T3 child per window (<=15 stills); no shell fallback.
+Gather: visible T3 child per window (<=8 stills); no shell fallback.
 EOF
   fi
   cat <<EOF
   Resolve claude.subagent.cheap from standards/model-roles.json (resolved: $READER_MODEL).
   Call orchestrator_capabilities. Pin target.model and providerInstanceId; fastMode:false only where offered.
   delegate_task creates ONE visible child per window, instructed READY FOR ATTACHMENT and no tools.
-  delegate_task({title: "qa-video gather window N", role: "research", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "Use no tools or memory. Return READY FOR ATTACHMENT, then read attached images as visible facts only."})
+  delegate_task({title: "qa-video gather window N", role: "research", isolation: "worktree", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "Use no tools or memory. Return READY FOR ATTACHMENT, then read attached images as visible facts only."})
   t3_attachment_prepare_upload -> POST exact bytes -> t3_thread_send_attachments to childThreadId.
-  Include ordered paths, decoded PTS, transcript-window JSON and admission run ID in the attachment message.
+  Include opaque image IDs with decoded PTS/narration data; never send parent paths or admission run ID.
   See references/t3-image-reader.md for cost admission, per-window receipts and subscription hub proof.
   Without dispatch/attachments: NEEDS_READERS; never run a headless model CLI in the shell.
   Bound waits by the remaining call/stage/parent deadline; delegate_task wait is at most 45000 ms.

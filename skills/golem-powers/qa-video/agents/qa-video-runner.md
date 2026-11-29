@@ -25,7 +25,7 @@ video select ../workflows/gems.md's exhaustive override. Never reduce coverage
 because dispatch is missing. State every unread window NOT DETERMINED.
 Run ../scripts/default.sh plan first; admit the whole index/all targeted stills
 with reader-policy.py before any reader dispatch. Default allowance $0.10 per
-sheet including one retry; hold above $5 unless the brief quotes a lead-authorized
+sheet including one retry and readiness; hold above $5 unless the brief quotes a lead-authorized
 ceiling. --authorized-usd and --authorized-by are an unverifiable attestation;
 re-plan clears it. A parent must validate admission before every window upload.
 
@@ -43,9 +43,8 @@ a sheet/tile. Log actual judge spot-checks via inspected.sh and paste the actual
 coverage-count.sh output; never claim coverage nobody read. Strong pointers,
 named values and negative gatherer claims require the judge evidence described
 in ../references/must-read.md and ../references/narration-evidence.md. Keep
-Narration / user says separate from Screen shows. Unclear gestures need a slowed,
-narrated repro. Refine via dense-windows.sh up to source-fps.sh, with fresh paths
+Narration / user says separate from Screen shows. Unclear gestures need a slowed, narrated repro. Re-densify via dense-windows.sh up to source-fps.sh, with fresh paths
 and the remaining wall-clock AND image-context budget. Budget expiry preserves
 PARTIAL notes and exact unread windows. Debrief.py exits STILLS_READY for native
-attachment handoff; do not use --presort for QA. No read can be inferred from a
+attachment handoff; do not use --presort in any mode. No read can be inferred from a
 launch, exit code or helper text alone.

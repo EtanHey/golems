@@ -91,9 +91,9 @@ def test_new_behavior_eval_cases_exist():
     assert {'all-readers-fail-stop', 'sixty-sheets-cost-hold'} <= names
 
 
-def test_successful_nonpointer_result_is_admitted(tmp_path):
+def test_saved_native_read_without_fresh_child_source_is_not_admitted(tmp_path):
     image, session = native(tmp_path)
-    assert check(tmp_path, session).returncode == 0
+    assert check(tmp_path, session).returncode != 0
 
 
 def test_old_summary_cannot_satisfy_new_run(tmp_path):
@@ -123,7 +123,7 @@ def test_replan_same_workdir_ignores_previous_success_then_failed_readers(tmp_pa
     home, image, env = fixture(tmp_path)
     assert batch(tmp_path, image, env).returncode == 0
     session = tmp_path/'judge.jsonl'; session.write_text('')
-    assert check(tmp_path, session).returncode == 0
+    assert check(tmp_path, session).returncode != 0
     first = json.loads((tmp_path/'visual/run.json').read_text())['run_id']
     result = subprocess.run([sys.executable, str(S/'reader-policy.py'), 'plan', str(tmp_path), str(image)],
                             capture_output=True, text=True)

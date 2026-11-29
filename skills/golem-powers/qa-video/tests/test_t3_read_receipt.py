@@ -1,7 +1,10 @@
-"""Run admission cannot be earned by readiness, wrong/stale runs, or tool reads."""
+"""Fresh-source evidence gates: hostile local receipts never establish image reads."""
+import base64
+import copy
 import importlib.util
 import json
 from pathlib import Path
+import re
 
 import pytest
 
@@ -9,6 +12,26 @@ SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 spec = importlib.util.spec_from_file_location('receipt', SCRIPTS/'t3-read-receipt.py')
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
+SID = '11111111-2222-3333-4444-555555555555'
+IMAGE_ID = 'opaque_image_0001'
+
+
+@pytest.fixture(autouse=True)
+def trusted_parent(tmp_path, monkeypatch):
+    monkeypatch.setenv('T3CODE_THREAD_ID', 'parent')
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path/'home'))
+
+
+def session_path(tmp_path):
+    return tmp_path/'home/.claude/projects/-isolated-reader'/f'{SID}.jsonl'
+
+
+def live_read(tmp_path):
+    return lambda _: json.loads((tmp_path/'live.json').read_text())
+
+
+def check(tmp_path):
+    return receipt.policy.check(tmp_path, '/absent', [session_path(tmp_path)], read_thread=live_read(tmp_path))
 
 
 def fixture(tmp_path):
@@ -16,31 +39,46 @@ def fixture(tmp_path):
     image.write_bytes(b'fixture')
     receipt.policy.begin(tmp_path)
     receipt.policy.admit(tmp_path, [image])
+    prompt = f'Read attached image {IMAGE_ID}. Return images JSON with id/finding. No tools.'
+    answer = json.dumps({'images': [{'id': IMAGE_ID, 'finding': 'blue rectangle'}]})
     activity = {'thread': {'threadId': 'child', 'relationshipToParent': 'subagent', 'link': 'child-link'},
-        'recentRuns': [{'runId': 'r', 'requestedAt': '2099-01-01T00:00:00Z', 'status': 'completed',
-            'model': 'claude-sonnet-5-5', 'executedModel': 'claude-sonnet-5-5', 'providerInstanceId': 'claudeAgent'}],
-        'items': [{'runId': 'r', 'messageId': 'm', 'type': 'user_message'},
-                  {'runId': 'r', 'type': 'assistant_message', 'text': 'blue rectangle; read 1/1'}], 'hasMore': False}
-    send = {'threadId': 'child', 'runId': 'r', 'messageId': 'm'}
+        'recentRuns': [{'runId': 'r', 'requestedAt': '2099-01-01T00:00:00Z', 'completedAt': '2099-01-01T00:00:03Z',
+            'status': 'completed', 'model': 'claude-sonnet-5-5', 'executedModel': 'claude-sonnet-5-5', 'providerInstanceId': 'claudeAgent'}],
+        'items': [{'runId': 'r', 'messageId': 'm', 'type': 'user_message', 'text': prompt},
+                  {'runId': 'r', 'type': 'assistant_message', 'text': answer}], 'hasMore': False}
+    send = {'threadId': 'child', 'runId': 'r', 'messageId': 'm', 'attachments': [{
+        'id': 't3-upload-id', 'image_id': IMAGE_ID, 'image': str(image), 'name': IMAGE_ID+'.png',
+        'mimeType': 'image/png', 'sizeBytes': 7, 'sha256': receipt.hashlib.sha256(b'fixture').hexdigest()}]}
+    live = {'thread': {'threadId': 'child', 'parentThreadId': 'parent', 'relationshipToParent': 'subagent',
+        'latestRunId': 'r', 'status': 'completed', 'activeRunId': None, 'model': 'claude-sonnet-5-5',
+        'providerInstanceId': 'claudeAgent', 'worktreePath': '/isolated-reader', 'link': 'child-link'},
+        'messages': [{'runId': 'r', 'role': 'user', 'text': prompt}, {'runId': 'r', 'role': 'assistant', 'text': answer}]}
+    (tmp_path/'live.json').write_text(json.dumps(live))
+    source = session_path(tmp_path)
+    source.parent.mkdir(parents=True)
+    source.write_text('\n'.join(map(json.dumps, [
+        {'type': 'user', 'timestamp': '2099-01-01T00:00:01Z', 'sessionId': SID, 'message': {'content': [
+            {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': base64.b64encode(b'fixture').decode()}},
+            {'type': 'text', 'text': prompt}]}},
+        {'type': 'assistant', 'timestamp': '2099-01-01T00:00:02Z', 'sessionId': SID,
+            'message': {'model': 'claude-sonnet-5-5', 'content': [{'type': 'text', 'text': answer}]}}
+    ])))
     return image, activity, send
 
 
 def record(tmp_path, image, activity, send, finding='blue rectangle'):
     paths = []
-    for name, value in [('activity', activity), ('send', send), ('findings', {str(image): finding})]:
-        path = tmp_path/(name+'.json')
-        path.write_text(json.dumps(value))
-        paths.append(path)
-    return receipt.record(tmp_path, *paths)
+    for name, value in [('activity', activity), ('send', send), ('findings', {IMAGE_ID: finding})]:
+        path = tmp_path/(name+'.json'); path.write_text(json.dumps(value)); paths.append(path)
+    return receipt.record(tmp_path, *paths, provider_session=session_path(tmp_path), read_thread=live_read(tmp_path))
 
 
-def test_completed_native_attachment_counts_and_changed_bytes_fail(tmp_path):
+def test_completed_attachment_is_reread_at_check_and_changed_bytes_fail(tmp_path):
     image, activity, send = fixture(tmp_path)
     record(tmp_path, image, activity, send)
-    receipt.policy.check(tmp_path, '/absent')
+    check(tmp_path)
     image.write_bytes(b'changed')
-    with pytest.raises(ValueError, match='no frames were read'):
-        receipt.policy.check(tmp_path, '/absent')
+    with pytest.raises(ValueError, match='no frames were read'): check(tmp_path)
 
 
 @pytest.mark.parametrize('mutation', ['ready', 'stale', 'wrong_model', 'tools', 'truncated', 'wrong_message', 'incomplete'])
@@ -54,26 +92,84 @@ def test_invalid_sources_do_not_count(tmp_path, mutation):
     if mutation == 'wrong_message': send['messageId'] = 'other'
     if mutation == 'incomplete': activity['hasMore'] = True
     with pytest.raises(ValueError): record(tmp_path, image, activity, send)
-    with pytest.raises(ValueError, match='no frames were read'): receipt.policy.check(tmp_path, '/absent')
+    with pytest.raises(ValueError): check(tmp_path)
 
 
 def test_uncertain_and_prior_run_receipts_do_not_count(tmp_path):
     image, activity, send = fixture(tmp_path)
-    record(tmp_path, image, activity, send, 'NOT DETERMINED')
-    with pytest.raises(ValueError): receipt.policy.check(tmp_path, '/absent')
+    with pytest.raises(ValueError): record(tmp_path, image, activity, send, 'NOT DETERMINED')
     record(tmp_path, image, activity, send)
-    receipt.policy.begin(tmp_path)
-    receipt.policy.admit(tmp_path, [image])
-    with pytest.raises(ValueError): receipt.policy.check(tmp_path, '/absent')
+    receipt.policy.begin(tmp_path); receipt.policy.admit(tmp_path, [image])
+    with pytest.raises(ValueError): check(tmp_path)
 
 
-def test_named_reader_override_must_match_and_have_brief_reason(tmp_path):
+@pytest.mark.parametrize('mutation', ['receipt_hash', 'receipt_count', 'live_tools', 'live_unknown', 'live_answer', 'log_missing', 't3_later_run', 't3_wrong_parent'])
+def test_fresh_source_mutations_revoke_previously_valid_receipt(tmp_path, mutation):
     image, activity, send = fixture(tmp_path)
-    activity['recentRuns'][0].update(model='named-fixture', executedModel='named-fixture')
-    with pytest.raises(ValueError): record(tmp_path, image, activity, send)
-    # Exports exist from the refused default. An explicit request permits this exact model.
+    path = record(tmp_path, image, activity, send)
+    check(tmp_path)
+    row = json.loads(path.read_text())
+    if mutation == 'receipt_hash': row['image_sha256'][str(image)] = 'forged'
+    if mutation == 'receipt_count': row['read_count'] = 99
+    path.write_text(json.dumps(row))
+    if mutation.startswith('live_'):
+        events = [json.loads(l) for l in session_path(tmp_path).read_text().splitlines()]
+        if mutation == 'live_tools': events[1]['message']['content'].append({'type': 'tool_use', 'name': 'Write'})
+        if mutation == 'live_unknown': events.append({'type': 'future_execution', 'sessionId': SID})
+        if mutation == 'live_answer': events[1]['message']['content'][0]['text'] = 'forged response'
+        session_path(tmp_path).write_text('\n'.join(map(json.dumps, events)))
+    if mutation == 'log_missing': session_path(tmp_path).rename(session_path(tmp_path).with_suffix('.unavailable'))
+    if mutation.startswith('t3_'):
+        live = json.loads((tmp_path/'live.json').read_text())
+        live['thread']['latestRunId' if mutation == 't3_later_run' else 'parentThreadId'] = 'other'
+        (tmp_path/'live.json').write_text(json.dumps(live))
+    with pytest.raises(ValueError, match='no frames were read'): check(tmp_path)
+
+
+def test_two_claimed_images_with_one_source_image_is_refused(tmp_path):
+    image, activity, send = fixture(tmp_path)
+    other = tmp_path/'other.png'; other.write_bytes(image.read_bytes())
+    receipt.policy.admit(tmp_path, [other])
+    second = {**send['attachments'][0], 'id': 'different-upload', 'image_id': 'opaque_image_0002', 'image': str(other)}
+    send['attachments'].append(second)
+    # Include both IDs in live prompt so the test reaches actual image-count validation.
+    for item in [activity['items'][0]]: item['text'] += ' opaque_image_0002'
+    live = json.loads((tmp_path/'live.json').read_text()); live['messages'][0]['text'] = activity['items'][0]['text']
+    (tmp_path/'live.json').write_text(json.dumps(live))
+    events = [json.loads(l) for l in session_path(tmp_path).read_text().splitlines()]
+    events[0]['message']['content'][1]['text'] = live['messages'][0]['text']
+    session_path(tmp_path).write_text('\n'.join(map(json.dumps, events)))
+    with pytest.raises(ValueError, match='claimed image count'): record(tmp_path, image, activity, send)
+
+
+def test_nine_attachments_in_one_send_refused(tmp_path):
+    image, activity, send = fixture(tmp_path)
+    send['attachments'] *= 9
+    with pytest.raises(ValueError, match='1..8 attachments'): record(tmp_path, image, activity, send)
+
+
+def test_named_reader_override_requires_exact_live_sources_and_reason(tmp_path):
+    image, activity, send = fixture(tmp_path)
+    record(tmp_path, image, activity, send)
     args = [tmp_path, tmp_path/'activity.json', tmp_path/'send.json', tmp_path/'findings.json']
-    with pytest.raises(ValueError): receipt.record(*args, named_model='named-fixture')
-    path = receipt.record(*args, named_model='named-fixture', override_reason='brief names this reader')
-    assert json.loads(path.read_text())['model'] == 'named-fixture'
-    receipt.policy.check(tmp_path, '/absent')
+    with pytest.raises(ValueError): receipt.record(*args, provider_session=session_path(tmp_path), named_model='named-fixture', read_thread=live_read(tmp_path))
+    with pytest.raises(ValueError): receipt.record(*args, provider_session=session_path(tmp_path), named_model='named-fixture', override_reason='brief names it', read_thread=live_read(tmp_path))
+
+
+def test_two_findings_with_one_attachment_refused(tmp_path):
+    image, activity, send = fixture(tmp_path)
+    record(tmp_path, image, activity, send)
+    p = tmp_path/'findings.json'
+    p.write_text(json.dumps({IMAGE_ID: 'blue rectangle', 'opaque_image_0002': 'unproven'}))
+    with pytest.raises(ValueError, match='findings differ'):
+        receipt.record(tmp_path, tmp_path/'activity.json', tmp_path/'send.json', p,
+                       provider_session=session_path(tmp_path), read_thread=live_read(tmp_path))
+
+
+def test_saved_provider_copy_under_checkout_is_not_live_source(tmp_path):
+    image, activity, send = fixture(tmp_path)
+    record(tmp_path, image, activity, send)
+    copied = tmp_path/f'{SID}.jsonl'; copied.write_bytes(session_path(tmp_path).read_bytes())
+    with pytest.raises(ValueError, match='canonical live provider'):
+        receipt.record(tmp_path, tmp_path/'activity.json', tmp_path/'send.json', tmp_path/'findings.json',
+                       provider_session=copied, read_thread=live_read(tmp_path))

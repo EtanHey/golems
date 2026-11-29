@@ -44,3 +44,8 @@ they do not measure accuracy across real recordings or prove instruction isolati
 
 The provider's attached image bytes match the admitted PNG SHA256:
 `a4431a1b24ff1eb622e74f016ce8855d6caeaaaa848864a3d09c3d16a44d0350`.
+
+Historical proof only: the first-review fix replaces this shared-checkout receipt
+path with a fresh T3/provider-session check and isolated reader checkout. This
+older smoke does not prove those new gates. See the PR's current-head proof for
+the isolated rerun and its fresh-source receipt.

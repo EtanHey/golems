@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_t3_read_receipt import fixture, record, receipt
+from test_t3_read_receipt import fixture, record, receipt, check, trusted_parent
 
 
 def test_handwritten_minimal_receipt_cannot_finalize(tmp_path):
@@ -32,4 +32,5 @@ def test_checkpoint_with_changes_fails_closed(tmp_path):
 
 def test_no_proven_attachment_cannot_earn_read(tmp_path):
     image, activity, send = fixture(tmp_path)
+    send["attachments"] = []
     with pytest.raises(ValueError): record(tmp_path, image, activity, send)

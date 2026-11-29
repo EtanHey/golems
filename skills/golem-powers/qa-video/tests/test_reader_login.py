@@ -123,9 +123,9 @@ def test_missing_receipts_cannot_finalize(tmp_path):
     assert 'no frames were read' in result.stderr
 
 
-def test_successful_helper_receipt_admits_current_image(tmp_path):
+def test_legacy_helper_receipt_cannot_replace_fresh_t3_evidence(tmp_path):
     home, image, env = fixture(tmp_path)
     assert batch(tmp_path, image, env).returncode == 0
     # Receipts are next to the input; finalization uses the run root.
     args = [sys.executable, str(S/'reader-policy.py'), str(tmp_path), str(tmp_path/'unused.jsonl')]
-    assert subprocess.run(args, capture_output=True).returncode == 0
+    assert subprocess.run(args, capture_output=True).returncode != 0

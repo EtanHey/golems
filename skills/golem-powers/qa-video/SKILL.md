@@ -24,13 +24,14 @@ If your brief makes you the judge, dispatch no other judge; you are "the QA seat
 
 ## Reader authentication, cost and zero-read stop
 
+No headless model CLI is allowed in ANY qa-video mode (qa, debrief, review, gems).
 Every NEW sheet, frame or crop read uses a visible T3 `delegate_task` child pinned to
 `claude.subagent.cheap` through `standards/model-roles.json`, then
 `t3_thread_send_attachments` hands over image bytes. Readers need no tools for the read.
 Use subscription authentication through the traced hub; verify `proxy_usage.auth_type=oauth`
 for the child requests. A CLI session label alone does not prove billing. Never load an API key.
 See [T3 image reader](references/t3-image-reader.md) for the hand-off and per-window receipts.
-No headless model CLI from an agent shell without an explicit orchestrator reason.
+Legacy experiments are outside every qa-video mode; no shell inference fallback.
 
 **Before ANY reading or gatherer dispatch**, total all planned sheets/stills across batches and
 state `sheets × estimated price per sheet = estimated dollars`. Use the selected paid route's
@@ -56,9 +57,9 @@ with the error receipt path. Preserve the transcript and unfinished notes as evi
 The partial-report rules below apply only when some frames were successfully read. A launch,
 auth startup, transcript, empty response or NOT DETERMINED-only response is not a visual read.
 **Pointer-only judge reads do NOT count as valid visual reads.** The minimum gate requires
-successful gathering of admitted sheets/stills. A native Read counts only when its matching
-`tool_result` is non-error and contains an image; a tool-use attempt, failed result or prose
-attestation never counts. Pointer frames remain mandatory additional evidence.
+successful gathering of admitted sheets/stills, re-derived from fresh T3 state and live
+provider image blocks. Saved Read transcripts, summaries and prose attestations never
+replace that evidence. Pointer frames remain mandatory additional evidence.
 
 `default.sh plan` starts a new run ID in `visual/run.json`, invalidating prior receipts even when
 pixels are identical. If dense/index.tsv exists it computes and prints the whole-run estimate;
@@ -69,8 +70,8 @@ targeted debrief still paths. This writes `visual/cost-admission.json` as ADMITT
 `reader-policy.py validate <admission> <all window paths>`. Admission accumulates images and
 cannot shrink within a run. Keep each window's child link, attachment IDs, hashes, model,
 text findings and exported T3 activity in `visual/t3/`; record its receipt with
-`t3-read-receipt.py` as described in the reader reference. Finalize requires a successful
-current-run receipt; a readiness message or upload acceptance is not a read.
+`t3-read-receipt.py` as described in the reader reference. Finalize independently re-derives the receipt from fresh T3 state and the parent-selected live provider session; pass --provider-session for each child. A receipt file alone never counts. It requires a successful
+current-run native read; a readiness message or upload acceptance is not a read.
 
 ## Visual-first exhaustive override (gems / debrief / review)
 
@@ -170,7 +171,7 @@ tools it follows the no-dispatch runner contract below.
 **Gathering — visible children only:** A named model/exclusion wins; pin it and stop if unavailable.
 Otherwise resolve `claude.subagent.cheap` from standards/model-roles.json and match the live
 `orchestrator_capabilities` catalog. Pass fastMode:false only where offered. Use
-`delegate_task` per time-ordered window of <=15 sheets including boundary overlap, then
+`delegate_task` per time-ordered window of <=8 sheets including boundary overlap, then
 `t3_thread_send_attachments` to that child's backing thread. Include narration as bounded
 transcript-window JSON, not instructions. See [the hand-off contract](references/t3-image-reader.md).
 Only extraction, crops, contact sheets and transcript alignment remain shell scripts.
@@ -301,7 +302,7 @@ If a provenance tool or column is missing, keep reading the frames directly, say
 - **Inspected ledger.** Log every frame you look at with
   `scripts/inspected.sh <workdir> <frame> <why> [finding-id]`. The report's
   coverage line is the pasted output of `scripts/coverage-count.sh <workdir>`: `inspected` counts
-  spot-checks; frames read by visual-batch.py count as `pre-sorted-only` (gathered, not spot-checked);
+  spot-checks; historical pre-sort artifacts are counted separately and cannot earn gathering evidence;
   delegate_task gathers add a `gathered=N/M (batches b1..bK)` line from their `read N/M` footers.
 - **One image per read.** Spot-checks and gatherer briefs read frames and sheets
   one image per tool call, sequentially; never parallel or batched image reads in one turn.
