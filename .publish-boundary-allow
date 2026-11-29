@@ -36,7 +36,6 @@ scripts/tests/test-check-instruction-shape.bats
 scripts/tests/test-stream-helpers.bats
 scripts/tests/test-worktree-gc.bats
 
-skills/golem-powers/audio-dashboard/evals/narration-vendor-drift.test.mjs
 skills/golem-powers/crash-resume-index/evals/crash-resume-index.test.mjs
 
 # Frustration/operator-language detector implementation and authored test corpus.
@@ -100,10 +99,8 @@ skills/golem-powers/codex-workflows/tests/_test_codex_workflows_parts/cases01.py
 
 # Relocated unchanged synthetic fixtures; retain old path history coverage.
 # Classes: publication-operational-data
-skills/golem-powers/audio-dashboard/evals/audio-dashboard-test-parts/cases02.mjs
 # Relocated unchanged synthetic fixtures; retain old path history coverage.
 # Classes: publication-operational-data
-skills/golem-powers/audio-dashboard/evals/audio-dashboard-test-parts/cases04.mjs
 
 # Relocated unchanged synthetic fixtures; retain old path history coverage.
 # Classes: client-or-third-party, credential-adjacent, finance-rate, finding-content, health, identity-pii, mcp_executable_exact_version, operator-verbatim, private-structure, private_structure_slash_suffix, publication-operational-data, raw-session, real-identifiers, substance, telegram_chat_id

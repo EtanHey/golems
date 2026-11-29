@@ -306,7 +306,7 @@ A lead in a T3 thread dispatches child work through the T3 MCP, not panes. The l
 ## Dispatch Boundaries
 
 - Cursor model selection lives in Routing rules (SSOT).
-- Claude Workflow/Agent-tool fan-out is read-only recon, verification, or synthesis except audio-dashboard builds.
+- Claude Workflow/Agent-tool fan-out is read-only recon, verification, or synthesis.
 - T3 child work follows § T3-native dispatch.
 - Easy standalone read-only lanes go to Antigravity Flash-high (the 2026-11-02 rule in Routing rules (SSOT)); the 2026-10-28 tiers or Cursor are the fallback.
 - Skills, hooks, agent definitions, and global agent settings are skillCreator-domain work. If skillCreator is not already in the loop, stop and request its audit before patching.

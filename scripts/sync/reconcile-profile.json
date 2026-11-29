@@ -14,9 +14,7 @@
         "installRoot": "$HOME/.golems/skills",
         "linkRoot": "$HOME/.claude/skills",
         "legacyCheckoutRoot": "$HOME/Gits/golems",
-        "verifyCommands": [
-          "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.golems/skills/audio-dashboard\" && bun scripts/bootstrap.mjs --json"
-        ]
+        "verifyCommands": []
       },
       "ralphtools": {
         "id": "ralphtools-install",
@@ -34,13 +32,6 @@
       ],
       "hostEnvCheckers": [
         {
-          "id": "audio-dashboard-hard-deps",
-          "checkCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.golems/skills/audio-dashboard\" && NARRATIONLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun scripts/bootstrap.mjs --json --require-tts",
-          "provisionCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; set -euo pipefail; test -x /opt/homebrew/bin/bun || { echo 'missing bun -> brew install bun'; brew install bun; }; command -v ffmpeg >/dev/null 2>&1 || { echo 'missing ffmpeg -> brew install ffmpeg'; brew install ffmpeg; }; command -v ffprobe >/dev/null 2>&1 || { echo 'missing ffprobe -> brew install ffmpeg (ships ffprobe)'; brew install ffmpeg; }; command -v whisper-cli >/dev/null 2>&1 || { echo 'missing whisper-cli -> brew install whisper-cpp'; brew install whisper-cpp; }; model=\"$HOME/.cache/whisper/ggml-large-v3-turbo.bin\"; if [ ! -f \"$model\" ]; then echo 'missing whisper-model -> download a ggml model to ~/.cache/whisper/ (e.g. ggml-large-v3-turbo.bin) or set NARRATIONLAYER_WHISPER_MODEL'; mkdir -p \"$(dirname \"$model\")\"; curl -fL --retry 3 -o \"$model\" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin; fi",
-          "verifyCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.golems/skills/audio-dashboard\" && NARRATIONLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun scripts/bootstrap.mjs --json --require-tts",
-          "installHint": "Run the standalone bootstrap JSON report and follow each exact hint; public hard deps may be auto-provisioned, but machine-local profiles and media are never bundled by this reconciler."
-        },
-        {
           "id": "voicelayer-stt-polish",
           "checkCommand": "set -euo pipefail; test \"$(uname -m)\" = arm64 || { echo 'mlx-lm disabled: MLX requires arm64'; exit 3; }; test -x /opt/homebrew/bin/mlx_lm.server || { echo 'missing mlx_lm.server -> /opt/homebrew/bin/pip3.13 install --break-system-packages mlx-lm'; exit 1; }; test -d \"$HOME/.cache/huggingface/hub/models--mlx-community--Qwen3-4B-Instruct-2507-4bit\" || { echo 'missing model -> pull mlx-community/Qwen3-4B-Instruct-2507-4bit with huggingface_hub.snapshot_download'; exit 1; }",
           "provisionCommand": "set -euo pipefail; test \"$(uname -m)\" = arm64 || { echo 'mlx-lm disabled: MLX requires arm64'; exit 3; }; if [ ! -x /opt/homebrew/bin/mlx_lm.server ]; then /opt/homebrew/bin/pip3.13 install --break-system-packages mlx-lm; fi; if [ ! -d \"$HOME/.cache/huggingface/hub/models--mlx-community--Qwen3-4B-Instruct-2507-4bit\" ]; then /opt/homebrew/bin/python3.13 -c 'from huggingface_hub import snapshot_download; snapshot_download(\"mlx-community/Qwen3-4B-Instruct-2507-4bit\")'; fi",
@@ -49,11 +40,6 @@
         }
       ],
       "runtimeChecks": [
-        {
-          "id": "audio-dashboard-tts-8880",
-          "checkCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.golems/skills/audio-dashboard\" && NARRATIONLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun scripts/bootstrap.mjs --json --require-tts",
-          "installHint": "start the qwen3 voice daemon on :8880 and verify ~/.voicelayer/daemon.secret plus the locally configured profile reference"
-        },
         {
           "id": "voicelayer-stt-polish-8080",
           "checkCommand": "set -euo pipefail; curl -fsS --max-time 10 http://127.0.0.1:8080/v1/models | grep -q 'Qwen3-4B-Instruct-2507-4bit'; response=$(curl -fsS --max-time 45 http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' --data-binary '{\"model\":\"mlx-community/Qwen3-4B-Instruct-2507-4bit\",\"messages\":[{\"role\":\"user\",\"content\":\"Clean this transcript without changing meaning: um I I think this is is ready\"}],\"max_tokens\":64}'); printf '%s' \"$response\" | grep -q '\"choices\"'",
@@ -70,16 +56,6 @@
       "retireBackupRoot": "$HOME/.golems/backups",
       "retire": [
         {
-          "name": "aftercode",
-          "replacement": "$HOME/.golems/skills/audio-dashboard AfterCode workflow",
-          "requiresGreen": ["skills-install"]
-        },
-        {
-          "name": "narrationlayer",
-          "replacement": "$HOME/.golems/skills/audio-dashboard vendored engine and $HOME/.voicelayer/profiles.local.yaml",
-          "requiresGreen": ["skills-install", "narration-config", "audio-dashboard-hard-deps", "audio-dashboard-tts-8880"]
-        },
-        {
           "name": "ralph",
           "replacement": "$HOME/.config/ralphtools/lib real launcher files",
           "requiresGreen": ["ralphtools-install"]
@@ -87,7 +63,7 @@
         {
           "name": "golems",
           "replacement": "$HOME/.golems/skills real content with $HOME/.claude/skills links",
-          "requiresGreen": ["skills-install", "ralphtools-install", "narration-config", "audio-dashboard-hard-deps", "audio-dashboard-tts-8880"]
+          "requiresGreen": ["skills-install", "ralphtools-install", "narration-config"]
         }
       ]
     }

@@ -36,7 +36,7 @@ Trigger selection on real API calls with stub dispatch is measured; temporal ord
 ## Scope and follow-ups
 Four non-golems skills remain out of scope: anatomy, linear, emil-design-eng, improve-animations. cursor-workflows retains #1224; optional accurate unslop trim is skipped. gemini-research keeps its no-NotebookLM description.
 
-Packaging/helper follow-ups: audio-dashboard eval/fixtures; brain-store-fallback fixtures and pain-points pointer; false-green-gate evals; frustration-capture hook test corpus; install-runbook-linter tests/fixtures; deploy-verify's missing Claude-catalog helper route.
+Packaging/helper follow-ups: brain-store-fallback fixtures and pain-points pointer; false-green-gate evals; frustration-capture hook test corpus; install-runbook-linter tests/fixtures; deploy-verify's missing Claude-catalog helper route.
 
 Simple reference fixes already included: session-handoff JSONL field-map path, whats-new registry path, dead query-only /braindrive pointers in drive-filing and gemini-research. research-lifecycle still needs a separate executable contract repair: lifecycle-gate.mjs and its fixtures require /braindrive in resolvedWith, so replacing only the prose would leave the gate inconsistent.
 

@@ -121,8 +121,7 @@ const ENTRYPOINT_OUT_RE =
   /(manifest valid|contract test result:?\s*ok|integration test (pass|ok|green)|e2e (pass|ok|green)|round-?trip ok|\.verified\b|\.mov\b|exit 0)/i;
 
 // AIDEV-NOTE: the expert clone family is `<person>-c4`, where <person> is the
-// stream author from GOLEMS_EXPERT_VOICE — the repo never names them. Same
-// contract as audio-dashboard/src/voice-role-gate.mjs (expertVoiceFromEnv).
+// stream author from GOLEMS_EXPERT_VOICE — the repo never names them.
 const EXPERT_VOICE = (() => {
   const person = String(process.env.GOLEMS_EXPERT_VOICE ?? "").trim().toLowerCase();
   if (!person) return "examplechannel";
