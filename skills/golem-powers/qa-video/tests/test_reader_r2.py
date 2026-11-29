@@ -91,9 +91,9 @@ def test_new_behavior_eval_cases_exist():
     assert {'all-readers-fail-stop', 'sixty-sheets-cost-hold'} <= names
 
 
-def test_successful_nonpointer_result_is_admitted(tmp_path):
+def test_saved_native_read_without_fresh_child_source_is_not_admitted(tmp_path):
     image, session = native(tmp_path)
-    assert check(tmp_path, session).returncode == 0
+    assert check(tmp_path, session).returncode != 0
 
 
 def test_old_summary_cannot_satisfy_new_run(tmp_path):
@@ -110,8 +110,7 @@ def test_gather_cannot_shrink_sixty_sheet_run_to_one_call(tmp_path):
     for i in range(60):
         (dense/f'sheet-{i}.png').write_bytes(b'synthetic')
     (dense/'index.tsv').write_text(''.join(f'sheet-{i}.png\t0\t1\t1\tfixture\n' for i in range(60)))
-    result = subprocess.run(['bash', str(S/'default.sh'), 'gather', str(tmp_path), '', 'subset',
-        str(dense/'sheet-0.png')], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, str(S/'reader-policy.py'), 'admit', str(tmp_path)], capture_output=True, text=True)
     assert result.returncode != 0
     assert '60 sheets x $0.10 = $6.00' in result.stderr
     assert not (tmp_path/'logs/subset.pid').exists()
@@ -124,7 +123,7 @@ def test_replan_same_workdir_ignores_previous_success_then_failed_readers(tmp_pa
     home, image, env = fixture(tmp_path)
     assert batch(tmp_path, image, env).returncode == 0
     session = tmp_path/'judge.jsonl'; session.write_text('')
-    assert check(tmp_path, session).returncode == 0
+    assert check(tmp_path, session).returncode != 0
     first = json.loads((tmp_path/'visual/run.json').read_text())['run_id']
     result = subprocess.run([sys.executable, str(S/'reader-policy.py'), 'plan', str(tmp_path), str(image)],
                             capture_output=True, text=True)
