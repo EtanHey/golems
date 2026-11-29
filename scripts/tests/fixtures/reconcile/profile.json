@@ -13,7 +13,7 @@
       "skills": [
         {
           "path": "skills/golem-powers/html-dashboard",
-          "keyFiles": ["SKILL.md", "SKILL.md"]
+          "keyFiles": ["SKILL.md", "templates/template.html"]
         }
       ],
       "hostEnvCheckers": [
