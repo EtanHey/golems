@@ -4,13 +4,17 @@ Status: source hook behavior; installed/native Mac and post-merge receipts are s
 Owner decision 2026-11-24: literal scratch child deletes already pass. This change
 adds no new cleanup permission and introduces no name allowlist.
 
-Recursive deletion of a temporary root is refused. Roots include /tmp, /private/tmp,
+Recursive deletion of a temporary root or its ancestor is refused. Roots include /tmp, /private/tmp,
 /var/tmp, /private/var/tmp, the live and statically resolved TMPDIR, and canonical
 macOS per-user /var/folders/<bucket>/<user>/T roots. Filesystem identity uses
 samefile; realpath plus casefold provides a conservative fallback. This protects
 case aliases such as the same APFS directory spelled with lowercase /t, and symlink
 aliases. A normal literal child remains eligible under the existing path policy.
-The same root check covers find-delete roots, move sources and rmdir operands.
+Ancestor checks use casefolded physical containment and protect macOS
+/var/folders containers through the bucket and user levels, even without an
+existing per-user tree. The same check covers find-delete roots, rsync-delete
+destinations, move sources and rmdir operands. Temp-root refusals explain the
+shared-root risk and tell the caller to name a child path instead.
 
 The existing unresolved-variable refusal now ends with an actionable sentence:
 `Name the path literally, e.g. rm -r "$TMPDIR/<dir>".`

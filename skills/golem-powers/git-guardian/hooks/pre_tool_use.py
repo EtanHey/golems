@@ -499,6 +499,10 @@ def block(reason):
             operation = name
             break
     result_reason = f"Blocked: this git command can destroy work ({operation}). Use a safe alternative, or ask the lead."
+    if 'temp root' in (reason or ''):
+        result_reason += (' That path is a temporary root ($TMPDIR, /tmp or /var/folders/…/T); '
+                          'deleting it breaks every process using it. '
+                          'Name the child path instead, e.g. rm -r "$TMPDIR/<dir>".')
     if 'cannot be resolved safely' in (reason or ''):
         result_reason += ' Name the path literally, e.g. rm -r "$TMPDIR/<dir>".'
     if 'update-ref --stdin input is not in the command' in (reason or ''):

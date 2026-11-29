@@ -106,13 +106,16 @@ def test_physical_case_and_symlink_alias(tmp_path):
     root = os.environ.get('TMPDIR') or '/tmp'
     alias = tmp_path / 'temp-alias'
     alias.symlink_to(root, target_is_directory=True)
-    assert run(f'rm -r "{alias}"')[0] == 2
+    assert run(f'rm -r "{alias}/"')[0] == 2
+    assert run(f'find -L "{alias}" -delete')[0] == 2
     assert run(f'rm -r "{os.path.realpath(root).swapcase()}"')[0] == 2
 
 
 @pytest.mark.parametrize('command', ['rm -r "$TMPDIR/normal-child"',
     'scratch="$TMPDIR/normal-child"; rm -r "$scratch"',
-    'rmdir "$TMPDIR/normal-child"'])
+    'rmdir "$TMPDIR/normal-child"', 'find "$TMPDIR/normal-child" -delete',
+    'rsync -a --delete ./empty/ "$TMPDIR/normal-child/"',
+    'mv "$TMPDIR/normal-child" ./docs.local/moved'])
 def test_literal_child_unchanged(command):
     assert run(command)[0] == 0
 
@@ -144,3 +147,50 @@ def test_codex_transport(command, denied):
     assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
     decision = json.loads(result.stdout).get('hookSpecificOutput', {}).get('permissionDecision')
     assert (decision == 'deny') == denied
+
+
+# Classification only: none of these deletion/move payloads is executed.
+@pytest.mark.parametrize('target', [
+    '/private/var/folders', '/var/folders/ab', '/var/folders/ab/synthetic',
+    '/PRIVATE/VAR/FOLDERS/AB', '/PRIVATE/VAR/FOLDERS/AB/SYNTHETIC',
+    os.path.dirname(os.path.realpath(os.environ.get('TMPDIR') or '/tmp')),
+])
+@pytest.mark.parametrize('template', [
+    'rm -r "{target}"', 'find "{target}" -delete',
+    'rsync -a --delete ./empty/ "{target}/"', 'mv "{target}" ./docs.local/moved',
+])
+def test_temp_root_refused_ancestors(target, template):
+    assert run(template.format(target=target))[0] == 2
+
+
+@pytest.mark.parametrize('command', [
+    'rm -r "$TMPDIR"', 'rmdir "$TMPDIR"', 'find "$TMPDIR" -delete',
+    'rm -r /var/folders/ab/synthetic/t',
+])
+def test_temp_root_refused_message(command):
+    code, output = run(command)
+    assert code == 2
+    assert json.loads(output)['reason'] == (
+        'Blocked: this git command can destroy work (deleting files). '
+        'Use a safe alternative, or ask the lead. '
+        'That path is a temporary root ($TMPDIR, /tmp or /var/folders/…/T); '
+        'deleting it breaks every process using it. '
+        'Name the child path instead, e.g. rm -r "$TMPDIR/<dir>".')
+
+
+@pytest.mark.parametrize('template', [
+    'rm -r "{target}"', 'find "{target}" -delete',
+    'rsync -a --delete ./empty/ "{target}/"', 'mv "{target}" ./docs.local/moved',
+])
+def test_temp_root_refused_custom_ancestor(tmp_path, template):
+    # Exercise physical containment independently of the macOS shape fallback.
+    parent = tmp_path / 'custom-parent'
+    root = parent / 'temp-root'
+    root.mkdir(parents=True)
+    alias = tmp_path / 'parent-alias'
+    alias.symlink_to(parent, target_is_directory=True)
+    env = dict(os.environ, TMPDIR=str(root))
+    assert run(template.format(target=parent), env=env)[0] == 2
+    assert run(template.format(target=alias), env=env)[0] == 2
+    assert run(template.format(target=root / 'child'), env=env)[0] == 0
+    assert run(template.format(target=parent / 'temp-root-sibling'), env=env)[0] == 0

@@ -471,13 +471,17 @@ def _rm_allows_ignored_directory(segments):
 
 
 def _is_temp_root(path, variables):
-    """Root identity, including APFS case aliases and macOS temp firmlinks."""
+    """Protect temp roots and ancestors, including case aliases and firmlinks."""
     roots = ('/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp',
              os.environ.get('TMPDIR'), variables.get('TMPDIR'))
     if any(root and os.path.isabs(root) and _same_path(path, root) for root in roots):
         return True
-    return bool(re.fullmatch(r'/(?:private/)?var/folders/[^/]+/[^/]+/t',
-                             os.path.realpath(path).casefold()))
+    physical = os.path.realpath(path).casefold()
+    for root in roots:
+        if root and os.path.isabs(root) and _within(os.path.realpath(root).casefold(), physical):
+            return True
+    return bool(re.fullmatch(
+        r'/(?:private/)?var/folders(?:(?:/[^/]+){0,2}|/[^/]+/[^/]+/t)', physical))
 
 
 def _rmdir_temp_root_reason(words, position, cwd, variables):
