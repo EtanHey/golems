@@ -316,3 +316,35 @@ for (const [label, read] of [
 ]) test(`mutant caught by leadShape: ${label}`, () => expect(leadShape(read).length).toBeGreaterThan(0));
 test("leadShape ignores a later item's own number", () =>
   expect(leadShape(withNextItem("Run at most 4 of these at once.", ITEM_8, ITEM_8))).toEqual([]));
+
+// Lead self-snooze (Etan, 2026-11-27, via orc): after the turn-end children sweep, a lead with nothing
+// of its own running snoozes its OWN thread to the next thing it expects, and never settles itself.
+// Workers and scheduled-task threads already had this; leads did not. Presence lint, same LIMIT: it pins
+// the mechanics (section, command, exceptions), not the prose; meaning is gated by large-plan evals #46-#49.
+const LARGE_PLAN = "skills/golem-powers/large-plan/SKILL.md";
+const SNOOZE_RULE = "**Then your own thread.**";
+function leadSelfSnooze(read) {
+  const turnEnd = flat(section(read(LARGE_PLAN), "## At every turn end (lead)"));
+  if (!turnEnd) return ["large-plan has no lead turn-end section"];
+  const at = turnEnd.indexOf(SNOOZE_RULE);
+  if (at < 0) return ["lead turn-end has no own-thread rule"];
+  const rule = turnEnd.slice(at);
+  const errors = [];
+  if (!/t3_thread_organize \{action: "snooze", threadId: <your own threadId>/.test(rule)) errors.push("rule lacks the own-threadId snooze");
+  if (!/\bnever settle your own lead thread\b/i.test(rule)) errors.push("rule lacks never-settle-yourself");
+  if (/\bsettle your own lead thread\b/i.test(rule.replace(/never settle your own lead thread/gi, ""))) errors.push("rule tells the lead to settle itself");
+  if (!/Etan snoozed your thread himself[^.]*\(#7 there\)/.test(rule)) errors.push("rule lacks the #7 Etan-snooze exception");
+  const mail = rule.match(/[^.]*\baddressed-mail waiter\b[^.]*\./)?.[0] ?? "";
+  if (!/\bnever keeps you awake\b/.test(mail) || !/\bstays armed\b/.test(mail)) errors.push("rule does not exempt the standing mail waiter and keep it armed");
+  if (/\bwakes a snoozed thread\b|\bblocks no delivery\b/i.test(rule)) errors.push("rule promises delivery through a snooze");
+  return errors;
+}
+test("large-plan turn end snoozes the lead's own idle thread", () => expect(leadSelfSnooze(readRepo)).toEqual([]));
+for (const [label, read] of [
+  ["the rule removed", withEdit(LARGE_PLAN, SNOOZE_RULE, "**Then nothing.**")],
+  ["the rule moved out of the turn-end section", withEdit(LARGE_PLAN, `\n\n${SNOOZE_RULE}`, `\n\n## Moved\n${SNOOZE_RULE}`)],
+  ["the lead settles itself", withEdit(LARGE_PLAN, "Never settle your own lead thread: the seat stays open.", "Then settle your own lead thread.")],
+  ["Etan's own snooze overridden", withEdit(LARGE_PLAN, "If Etan snoozed your thread himself, leave it as he left it (#7 there).", "Re-snooze it even if Etan snoozed it.")],
+  ["the mail waiter counted as active work", withEdit(LARGE_PLAN, "it never keeps you awake, and it stays armed", "it counts as running, so stay awake")],
+  ["a delivery promise restored", withEdit(LARGE_PLAN, "Snooze is sidebar state, not a wake:", "An armed waiter still wakes a snoozed thread:")],
+]) test(`mutant caught by leadSelfSnooze: ${label}`, () => expect(leadSelfSnooze(read).length).toBeGreaterThan(0));

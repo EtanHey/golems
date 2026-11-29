@@ -2,7 +2,7 @@
 
 Before media work, route named model/subagent requests through [SKILL.md](../SKILL.md) § Subagent routing — named requests first.
 
-**qa** keeps the dense action pipeline below. **debrief / review / gems** normally uses TRANSCRIPT-FIRST: ≤12 transcript questions/claims/numbers/referenced-slide moments, at least a start and midpoint frame per cue window (containing transcript segment plus preceding three; use all available at the start), ≤24 initial stills total. Count frames and reader waves within the same budget; check decoded PTS inside each window and refine or mark NOT DETERMINED. No blanket 30s coverage and no scene sweep unless narration references visuals. Default debrief budget is max(600, 24 × video minutes) seconds wall-clock; explicit --budget-seconds overrides it. Preserve/read debrief.md whenever transcript.srt exists, including BUDGET_EXCEEDED/PARTIAL; missing visual reads stay NOT DETERMINED. For these modes use `scripts/debrief.py VIDEO --workdir FRESH_DIR --mode debrief` through run-step.sh. By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` so the judge hands the stills to its gatherers (it never reads them to plan); `--presort` runs the visual-batch.py gather inline. Then read the full SRT, debrief.md and the gatherer text, and spot-check ≤2 stills behind each visual claim you keep, for the final synthesis. Skip QA phases 3–5. Never infer visual coverage for unsampled parts of the video. The judge writes root progress.txt at every phase and gatherer text lands in visual/; on delay questions read progress.txt. For manual qa steps, rewrite root progress.txt on every phase transition too.
+**qa** keeps the dense action pipeline below. **debrief / review / gems** normally uses TRANSCRIPT-FIRST: ≤12 transcript questions/claims/numbers/referenced-slide moments, at least a start and midpoint frame per cue window (containing transcript segment plus preceding three; use all available at the start), ≤24 initial stills total. Count frames and reader waves within the same budget; check decoded PTS inside each window and refine or mark NOT DETERMINED. No blanket 30s coverage and no scene sweep unless narration references visuals. Default debrief budget is max(600, 24 × video minutes) seconds wall-clock; explicit --budget-seconds overrides it. Preserve/read debrief.md whenever transcript.srt exists, including BUDGET_EXCEEDED/PARTIAL; missing visual reads stay NOT DETERMINED. For these modes use `scripts/debrief.py VIDEO --workdir FRESH_DIR --mode debrief` through run-step.sh. By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` so the judge hands the stills to its gatherers (it never reads them to plan); do not use --presort in any mode; hand off attachments through T3. Then read the full SRT, debrief.md and the gatherer text, and spot-check ≤2 stills behind each visual claim you keep, for the final synthesis. Skip QA phases 3–5. Never infer visual coverage for unsampled parts of the video. The judge writes root progress.txt at every phase and gatherer text lands in visual/; on delay questions read progress.txt. For manual qa steps, rewrite root progress.txt on every phase transition too.
 
 For debrief/review/gems cues with small target text, follow the [Small-text crop rule](gems.md#small-text-crop-rule): read crops of both bracketed frames within the same deadline.
 
@@ -28,16 +28,10 @@ Default pipeline: one `claude.judgment` judge, a delegate child of the requestin
 (on the machine holding the recording; SKILL.md § Execution routing gives the exact calls), and
 `Agent(video-gems)` for gems. The judge is "the QA seat" and "you" below. It runs the packaged
 extraction scripts in its **own shell** (a script, not a read), then gathers: gatherers read every
-sheet and frame and return text with tile, frame path and `pts_s` — tool-free Claude image reader
-(`claude-image-helper.py`), else `scripts/visual-batch.py` (same Claude reader by default), else
-TOOLING FAILURE; never the judge reading instead, except mandatory pointer evidence below. The judge connects text over time
-(what changed across a cue, whether an element's state carries across windows) and spot-checks at most
-2 full-size frames per reported finding, plus every mandatory pointer frame. Gatherer text with frame refs is the evidence the judge
-judges; gatherers never form a verdict. `qa-video-runner` is only the contract for a judge with no
-dispatch tool: it still gathers with visual-batch.py and returns NEEDS_READERS if that fails.
-NEVER hand-roll a shell loop over sheets; shells must be Bash 3.2 safe.
-Gatherers are leaf workers and never dispatch. The judge may use `Agent(visual-gatherer)` for
-a few frames on a Claude terminal seat.
+sheet and frame and return text with tile, frame path and decoded pts_s. Use visible T3
+`delegate_task` children, pinned to `claude.subagent.cheap`, and
+`t3_thread_send_attachments`. See [T3 hand-off](../references/t3-image-reader.md).
+A no-dispatch runner returns NEEDS_READERS with window manifests. No shell model fallback.
 
 **Include this rule in every gatherer brief** (and apply it to your own spot-checks):
 
@@ -186,48 +180,18 @@ ceiling is recorded (SKILL.md cost section). The flags record an attestation the
 verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with
 --authorized-by naming that lead; otherwise hold. Re-plan clears the authorization; record it
 after default.sh plan. Every helper/delegate
-receives `--admission "$MEDIADIR/visual/cost-admission.json"`; no admission means no reader.
+receives opaque IDs only; the parent validates admission locally before uploads.
 A successful pointer read cannot replace gathering. If all gatherers fail, STOP with
 "no frames were read", no QA verdict; retain transcript evidence notes only.
 
-**Gatherers read every contact sheet; you never open one.** Split `index.tsv` into time-ordered
-batches of ≤15 sheets (each with the adjacent window's last sheet) and gather, first route that works
-(SKILL.md § Execution routing has the exact calls):
-
-1. Tool-free Claude image reader (`claude-image-helper.py`), pinned to `claude.subagent.cheap`;
-   use the T3 wrapper example in SKILL.md and save returned text to `$MEDIADIR/visual/gather-b<N>.md`.
-2. Without dispatch, or if the wrapper fails: `bash "$SCRIPTS/default.sh" gather "$MEDIADIR"`, which runs
-   the packaged batch driver (one sheet per call, default 3 concurrent, hard cap 4) in a fresh batch
-   workdir inside `$MEDIADIR`, so coverage-count.sh finds its `visual/findings.jsonl`:
-
-```bash
-python3 "$SCRIPTS/visual-batch.py" --admission "$MEDIADIR/visual/cost-admission.json" --index "$MEDIADIR/dense/index.tsv" \
-  --workdir "$MEDIADIR/visual-dense-01" --budget-seconds 480 --question \
-  'Describe cursor targets and before/after states with zero-based tile indexes. Mark unclear moments NOT DETERMINED; never invent timestamps.'
-```
-
-3. Both failed: TOOLING FAILURE with the raw error path; unread windows stay NOT DETERMINED.
-   Never fall back to reading the frames yourself or through a Claude helper.
-
-For coverage frames, supply their absolute paths instead of `--index`.
-NEVER hand-roll a shell loop over sheets. Shells must be Bash 3.2 safe.
-Read `progress.txt`, `progress.json`, `visual/findings.jsonl` as calls finish and
-`visual/summary.json` at the end. Exit 0 requires complete observations; inspect
-the READ/INVALID/FAILED/NOT_READ counts and `covered=READ/total` (gathered coverage,
-not your spot-checked count). Tile bounds
-come from the index or `frames.tsv`; out-of-bounds and conflicting reads are
-INVALID. Failed or invalid reads retry once with backoff within the budget.
-Budget expiry stops new calls,
-allows bounded in-flight calls to finish, and returns `BUDGET_EXCEEDED` with
-unread sheets marked NOT DETERMINED. Quota/auth errors stop dispatch with a
-nonzero exit and the cause: our own visual dispatch. Do not relaunch blindly.
-Retry/refine only unresolved sheets within the remaining session budget, using
-a fresh workdir. An unread/unresolved sheet never supports a visual finding.
-**A gatherer, parser or validator failure is a TOOLING FAILURE.** Report
-`TOOLING FAILURE` with the raw output path (`logs/<step>.log`, the saved raw
-response); never report it as "no screenshots", and never read the frames instead.
-`unresolved` lists unread sheets only; an ok finding with inline NOT DETERMINED tiles is a refinement candidate for those tiles.
-An explicitly requested visible `video-qa` worker keeps the same evidence ledger.
+**Gatherers read every contact sheet; you never open one.** Split index.tsv into time-ordered
+windows of <=8 sheets including boundary overlap. Admit the whole run first, validate
+before every upload, dispatch one visible T3 child per window and attach images. Follow
+[the native reader contract](../references/t3-image-reader.md), including per-window source
+exports and receipts. Readiness is not a read; no dispatch means NEEDS_READERS, never a shell
+batch. Failed/unread windows remain NOT DETERMINED; no valid gathering means no QA verdict.
+Keep progress.txt current. Preserve child text and every uncertainty. Refine unread or
+conflicting regions within the remaining deadline, with a fresh child and admitted attachments.
 
 **Judge the text.** Join the gatherer text with `frames.tsv` (tile → `frame`, `pts_s`) and the SRT,
 in time order, and connect it: the before/after state around each cue, and whether an element's state
@@ -263,8 +227,7 @@ without a frame citation is transcript-only and must be labelled
 **Coverage honesty.** The coverage line is the pasted output of
 `scripts/coverage-count.sh "$MEDIADIR"` (`extracted= unique= repeated= inspected=
 pre-sorted-only=`), counted from `frames.tsv` and `inspected.tsv`, never
-estimated: `inspected` = your spot-checks, `pre-sorted-only` = gathered by visual-batch.py and not
-spot-checked; delegate_task gathers add `gathered=N/M (batches b1..bK)`. Extracted is not gathered,
+estimated: `inspected` = your spot-checks, `pre-sorted-only` = historical pre-sort artifacts, never current gathering proof; delegate_task gathers add `gathered=N/M (batches b1..bK)`. Extracted is not gathered,
 and a repeated frame is not a second observation. Never claim full
 coverage nobody read. Keep the two verdicts apart: a failure a gatherer read and you spot-checked
 stays a confirmed FAIL, whatever else went unread. The unread spans
@@ -288,8 +251,7 @@ bash "$SCRIPTS/run-step.sh" "$WORKDIR" refine-01 -- bash "$SCRIPTS/dense-windows
 
 Poll `logs/refine-01.exit` and require `0` before gathering the new sheets.
 QA retains pre=1/post=2 padding; a `refine*` directory records `source=refine`.
-A gatherer reads the new sheets (a delegate_task batch, or
-`default.sh gather "$MEDIADIR" <new index.tsv> refine-01-gather`); use that pass's `frames.tsv` for exact tile timestamps. Repeat at different bounds if needed.
+A fresh visible T3 child reads the new sheets through image attachments; use that pass's `frames.tsv` for exact tile timestamps. Repeat at different bounds if needed.
 If source-rate sampling or source resolution cannot resolve the moment, mark it **NOT
 DETERMINED**, explain the limitation and request better evidence. Higher output
 fps cannot create detail absent from the original video. **When a gesture is

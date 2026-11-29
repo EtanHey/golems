@@ -1,26 +1,26 @@
 {
   "schemaVersion": 1,
   "vendor": "narrationlayer",
-  "vendorDate": "2026-11-23",
+  "vendorDate": "2026-11-29",
   "upstream": {
     "repository": "EtanHey/narrationlayer",
-    "commit": "f1c3414e67d41519ffb59c4df0b592d754bdbb89",
-    "committedAt": "2026-11-20T23:57:18+02:00"
+    "commit": "18eb1b17f63cabd11b0ca92eae6dc3fb60175e09",
+    "committedAt": "2026-11-29T06:11:07+02:00"
   },
   "pairs": [
     {
       "id": "local-tts-runner",
       "vendorPath": "vendor/narrationlayer/local-tts-runner.ts",
       "sourcePath": "bin/local-tts-runner.ts",
-      "vendorSha256": "1671613a639918e1ee19f924890be351a7d575c2f593a7f20e98c350ca422a8e",
-      "sourceSha256": "1671613a639918e1ee19f924890be351a7d575c2f593a7f20e98c350ca422a8e"
+      "vendorSha256": "f405e430aae8b89361b3d399189060685238eec6eacdb731f8549464c55f1fec",
+      "sourceSha256": "f405e430aae8b89361b3d399189060685238eec6eacdb731f8549464c55f1fec"
     },
     {
       "id": "profiles",
       "vendorPath": "vendor/narrationlayer/profiles.ts",
       "sourcePath": "src/profiles.ts",
-      "vendorSha256": "cf030a35c82a7d4626fb12516ca59d2eaba8e415cb16ab1374ce14bdac8597c2",
-      "sourceSha256": "cf030a35c82a7d4626fb12516ca59d2eaba8e415cb16ab1374ce14bdac8597c2"
+      "vendorSha256": "9ec2ea47fac22b688287c68b1f963d6c9ab92db173b7e8f240d5d4d18173d5d5",
+      "sourceSha256": "9ec2ea47fac22b688287c68b1f963d6c9ab92db173b7e8f240d5d4d18173d5d5"
     },
     {
       "id": "schema",
@@ -75,8 +75,8 @@
       "id": "src-pipelines-local-tts-take-cache",
       "sourcePath": "src/pipelines/local-tts/take-cache.ts",
       "vendorPath": "vendor/narrationlayer/src/pipelines/local-tts/take-cache.ts",
-      "sourceSha256": "6673f4b692bf978ecdfd4ec5629fffdfa05f7aec1bda6af0f92e69482f6d9fe5",
-      "vendorSha256": "6673f4b692bf978ecdfd4ec5629fffdfa05f7aec1bda6af0f92e69482f6d9fe5"
+      "sourceSha256": "c633368338bc3b2586a238816698e480e61dec2ccdec62d1b45d0087ab2cd0a1",
+      "vendorSha256": "c633368338bc3b2586a238816698e480e61dec2ccdec62d1b45d0087ab2cd0a1"
     },
     {
       "id": "src-pipelines-local-tts-failure",
@@ -89,8 +89,8 @@
       "id": "src-pipelines-local-tts-index",
       "sourcePath": "src/pipelines/local-tts/index.ts",
       "vendorPath": "vendor/narrationlayer/src/pipelines/local-tts/index.ts",
-      "sourceSha256": "64bf5c264a0a323d8ec2412d57badd4b74db32194fa952e8d3d6ff7440b8c72f",
-      "vendorSha256": "64bf5c264a0a323d8ec2412d57badd4b74db32194fa952e8d3d6ff7440b8c72f"
+      "sourceSha256": "570d583d6b4bbe6e9ce90aaa4f417b0d2307912181fb4d1d494fa596565ab1a2",
+      "vendorSha256": "570d583d6b4bbe6e9ce90aaa4f417b0d2307912181fb4d1d494fa596565ab1a2"
     },
     {
       "id": "src-quality-take-checks",
@@ -145,22 +145,22 @@
       "id": "src-pipelines-local-tts-breathing",
       "sourcePath": "src/pipelines/local-tts/breathing.ts",
       "vendorPath": "vendor/narrationlayer/src/pipelines/local-tts/breathing.ts",
-      "sourceSha256": "3f995c07680eb20a316db4bf69b24bac18b12edd7b12e7f732ab1246c3873f1c",
-      "vendorSha256": "3f995c07680eb20a316db4bf69b24bac18b12edd7b12e7f732ab1246c3873f1c"
+      "sourceSha256": "bac506b234341ac184c4ad42a86acd84dbe13abdfbbeea52ce6c4687d90a10de",
+      "vendorSha256": "bac506b234341ac184c4ad42a86acd84dbe13abdfbbeea52ce6c4687d90a10de"
     },
     {
       "id": "src-plan-index",
       "sourcePath": "src/plan/index.ts",
       "vendorPath": "vendor/narrationlayer/src/plan/index.ts",
-      "sourceSha256": "12cde92b8b236e1704d9b997accf29d90b349ff2628a96dc329ccfa410559cd0",
-      "vendorSha256": "12cde92b8b236e1704d9b997accf29d90b349ff2628a96dc329ccfa410559cd0"
+      "sourceSha256": "456b337ddc6189842df09d61bd87ad5315ac1962bf08bc24a03a610796bfcdcc",
+      "vendorSha256": "456b337ddc6189842df09d61bd87ad5315ac1962bf08bc24a03a610796bfcdcc"
     },
     {
       "id": "src-plan-utterances",
       "sourcePath": "src/plan/utterances.ts",
       "vendorPath": "vendor/narrationlayer/src/plan/utterances.ts",
-      "sourceSha256": "674104e2f25dd7fb95d426e47efb4d4b6fe424b813c47a7160c94606f26d8b5a",
-      "vendorSha256": "674104e2f25dd7fb95d426e47efb4d4b6fe424b813c47a7160c94606f26d8b5a"
+      "sourceSha256": "46301a1f94303b16cd9a83323c5b09c1310f2fad3647a534dde53aa2e3d63cd1",
+      "vendorSha256": "46301a1f94303b16cd9a83323c5b09c1310f2fad3647a534dde53aa2e3d63cd1"
     },
     {
       "id": "src-pipelines-local-tts-loudness",
@@ -180,8 +180,8 @@
       "id": "src-core-render-types",
       "sourcePath": "src/core/render-types.ts",
       "vendorPath": "vendor/narrationlayer/src/core/render-types.ts",
-      "sourceSha256": "42ce380de53e04fee66cb7c1ae9066a537694c81ed7234c8d1d3b2ed6000acba",
-      "vendorSha256": "42ce380de53e04fee66cb7c1ae9066a537694c81ed7234c8d1d3b2ed6000acba"
+      "sourceSha256": "7e72953ab7ffc7c34e72249e558fd9d2bd2d6032b473e80ae2e0e6a9c192d202",
+      "vendorSha256": "7e72953ab7ffc7c34e72249e558fd9d2bd2d6032b473e80ae2e0e6a9c192d202"
     },
     {
       "id": "src-quality-check-take",
@@ -421,7 +421,7 @@
     }
   ],
   "pendingRevendor": {
-    "sourceCommit": "f1c3414e67d41519ffb59c4df0b592d754bdbb89",
+    "sourceCommit": "18eb1b17f63cabd11b0ca92eae6dc3fb60175e09",
     "status": "refreshed-with-open-debt",
     "aidevNote": "Exact committed runtime dependency closure; existing type-only shims and repo-free profile/pronunciation bridge debt retained. Historical debt resolutions remain historical."
   },

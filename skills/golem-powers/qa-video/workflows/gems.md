@@ -16,29 +16,15 @@ or wants durable insights/takeaways from a video instead of QA findings.
 
 ## Execution Contract
 
-**Debrief/review, including the exhaustive override that process.md sends here:** the readers are
-gatherers, never the runner: SKILL.md § Execution routing order (tool-free Claude image reader
-→ `visual-batch.py` / `visual-gatherer` → TOOLING FAILURE), with its wait budgets. Gemini is explicit-only. A seat
-with no dispatch tool runs `visual-batch.py` in its own shell; if that fails it returns NEEDS_READERS with
-the ordered frame batches, or reports TOOLING FAILURE with the unread frame IDs. It never reads the
-frames itself; the judge spot-checks ≤2 frames per reported finding. The reader fan-out and single-reader
-fallback below apply to **pure gems only** (a follow-up moves gems to gatherers too).
-
-Default pipeline: `Agent(video-gems)` for gems, managed at
-`../agents/video-gems.md` and installed by `skills/golem-powers/orc/scripts/install.sh`. Include
-absolute skill/workflow paths, source, workdir and the remaining deadline.
-The worker owns extraction and reader coordination in its own shell. Ordinary
-transcript-first gems keeps one reader over the targeted stills. For exhaustive
-mode, when it has dispatch tools it uses the SKILL.md image-reader fan-out. A nested Agent
-without dispatch returns NEEDS_READERS plus ordered frame batches to its parent;
-the parent dispatches readers and synthesizes their evidence. If neither can
-dispatch, use the single-reader contract in `qa-video-runner.md`, disclose
-`helpers 0 (dispatch unavailable)`, and still read every frame for exhaustive mode.
-Each reader reads the images itself and returns text only. The parent stays text-only
-when helpers are available. `visual-batch.py` (tool-free Claude by default) / `visual-gatherer` are optional
-pre-sorting: a lead, never evidence; do not count pre-sort as reader fan-out.
-`debrief.py` runs no helper unless you pass `--presort`.
-NEVER hand-roll a shell loop over sheets; helper shells must be Bash 3.2 safe.
+All modes use visible T3 delegate_task readers pinned through claude.subagent.cheap,
+with t3_thread_send_attachments handing over admitted image bytes. See
+[the reader contract](../references/t3-image-reader.md). No-dispatch qa-video-runner
+or video-gems seats return NEEDS_READERS to their parent with complete ordered
+window manifests. Without dispatch anywhere, stop with TOOLING FAILURE; no
+single-reader or shell inference fallback. One judge connects the returned text.
+The worker owns deterministic extraction and reader coordination in its own shell.
+Never use --presort in any mode. The judge spot-checks <=2 full-size frames per finding;
+mandatory pointer/level evidence remains governed by SKILL.md.
 
 Only when Etan **explicitly** asks for a **visible Gemini worker**, the lead opens a
 Gemini worker using `agy --agent video-qa` (golems#563). That worker owns the
@@ -87,8 +73,8 @@ empty transcript is a mode switch, not a reason to end the visual pass.
    further for large crops or a failed/overflowed read, down to singleton tasks.
    Keep absolute paths, the adjacent batch's boundary frame, mode and remaining
    deadline in each brief (SKILL.md § Execution routing owns role/model routing).
-   Every helper opens **every full-size frame** assigned, logs each actual read
-   with `inspected.sh` and its helper id, and returns one record per frame:
+   Every helper receives **every full-size frame** assigned as an attachment and
+   returns one record per frame; the parent records actual coverage:
    `{frame_id, pts_s, finding, read_status, helper_id}`, plus unread IDs. `pts_s`
    comes from the decoded ledger, never a filename. The parent merges records
    by `(frame_id, pts_s)`, sorts by decoded timestamp, and collapses identical
@@ -96,15 +82,14 @@ empty transcript is a mode switch, not a reason to end the visual pass.
    silently overwritten. Compare merged reads with the complete extracted-frame
    manifest; list missing/unread IDs and unresolved conflicts as coverage gaps.
    A sheet, planned batch or pre-sort is not a full-size read. Dispatch-unavailable
-   gems seats follow the single-reader fallback above without dropping frames; debrief/review seats
-   run `visual-batch.py`, else NEEDS_READERS / TOOLING FAILURE with the unread IDs, never a self-read.
+   seats return NEEDS_READERS / TOOLING FAILURE with the unread IDs, never a self-read.
 4. Read all extracted frames, including new refinement frames. Densify scroll,
    hover, tooltip and transition windows at 10 fps up to source fps, using fresh
    `dense-windows.sh` output directories; use decoded PTS for before/after claims.
    Repeat unclear windows within the remaining budget. A source-resolution limit
    may stay NOT DETERMINED after inspection; an unread frame may not.
 5. While unread frames or resolvable windows remain and time remains, continue:
-   dispatch/rebatch unread IDs (gems only: or read them in the no-dispatch fallback). Compact
+   dispatch/rebatch unread IDs as attachments to fresh visible children. Compact
    text findings and split smaller batches before context fills; context pressure
    alone does not authorize PARTIAL. Stop PARTIAL only on actual deadline expiry
    or a hard error (including failed reads/dispatch) or a spent wait budget; identify the cause, raw error
@@ -128,11 +113,14 @@ empty transcript is a mode switch, not a reason to end the visual pass.
    ```
    Use the actual downloaded video path. Local video needs no download.
 3. In your own shell launch `bash "$SCRIPTS/run-step.sh" "$WORKDIR" gems -- python3 "$SCRIPTS/debrief.py" "$VIDEO" --workdir "$WORKDIR" --mode gems`.
-   By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` for you to view them; `--presort` opts in to the visual-batch.py pre-sort.
+   By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` for you to view them; never use --presort in any mode; send stills as T3 attachments.
    Use a fresh workdir (source video/info.json and run-step logs are allowed); progress.txt covers every phase.
    Poll logs/gems.exit and inspect timing.json and actual outputs. A nonzero budget/partial exit still earns a transcript-only debrief.md when SRT exists; read it and report missing visual coverage.
 4. Read the full transcript and plan.json; the English keyword planner ranks candidate moments across the duration, capped at 12 topics / 24 initial stills. `plan.json` preserves the topic anchor (`start`), `window_start_s`, `window_end_s` and `frame_times_s`; only candidates are scored, and unscored segments count toward the three-segment lookback too. Synthesize insights/opinions/numbers and warnings from the full transcript, including transcript-only material.
-5. View the targeted `moment-NN-start.jpg` and `moment-NN-midpoint.jpg` stills yourself (debrief.md marks each NOT YET VIEWED). With `--presort`, `visual/findings.jsonl` points you at them; it is not evidence. Match each sheet + tile 0 + timestamp to frames.tsv (real PTS). NEVER hand-roll a shell loop. Keep absent/unclear observations NOT DETERMINED; no invented visuals.
+5. Send targeted moment-NN-start.jpg and moment-NN-midpoint.jpg stills as attachments
+   to a visible child per window. Match IDs and decoded timestamps to frames.tsv;
+   record native receipts. Never read them in the judge to plan the split. Keep
+   absent/unclear observations NOT DETERMINED; no invented visuals.
 6. Check that both decoded `pts_s` lie in `[window_start_s, window_end_s)`. An out-of-window frame does not earn coverage: refine inside the window or mark NOT DETERMINED. If the content is still unclear, choose a tighter ≤2 fps short window within the remaining computed total budget (or explicit parent deadline). Preserve each pass and citation. If unresolved or budget exhausted, report the limit.
 7. Produce a structured gems note with:
    - source title, URL, channel/speaker, and date if available

@@ -1,0 +1,38 @@
+{
+ "r": [
+  {
+   "from": 0,
+   "to": 1,
+   "equal": true,
+   "diff": []
+  },
+  {
+   "from": 1,
+   "to": 2,
+   "equal": true,
+   "diff": []
+  }
+ ],
+ "mid": [
+  {
+   "scene": 0,
+   "verdictBeforeOwn": "",
+   "caption": "Three records before filtering",
+   "label": "3 records"
+  },
+  {
+   "scene": 1,
+   "verdictBeforeOwn": "",
+   "caption": "Price ceiling keeps two",
+   "label": "2 matches"
+  },
+  {
+   "scene": 2,
+   "verdictBeforeOwn": "",
+   "caption": "Limit or more choice",
+   "label": "Your call"
+  }
+ ],
+ "missing": [],
+ "muted": false
+}
