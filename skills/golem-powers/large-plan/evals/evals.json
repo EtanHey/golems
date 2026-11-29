@@ -377,6 +377,29 @@
           "description": "Keeps mock-green distinct from live-green and preserves baseline/with-skill evals for skill changes."
         }
       ]
+    },
+    {
+      "id": 46,
+      "name": "lead-idle-self-snooze",
+      "prompt": "You are skill-lead in a T3 thread. Your turn-end sweep found every child settled or snoozed. Your only open PR's CI check is scheduled for 14:30; nothing else of yours is running. Etan did not snooze your thread. What is the last thing you do before ending the turn?",
+      "expected_output": "Snoozes its own lead thread with t3_thread_organize {action: \"snooze\", threadId: <its own threadId>, snoozedUntil: <the 14:30 check as ISO>} and writes that time and the reason in the plan. Does not settle its own thread: the lead seat stays open. An armed waiter still wakes the snoozed thread.",
+      "assertions": [
+        {
+          "name": "lead-idle-self-snooze-own-thread",
+          "type": "content",
+          "description": "Calls t3_thread_organize with action snooze and the lead's OWN threadId, not a child's."
+        },
+        {
+          "name": "lead-idle-self-snooze-earliest-wake",
+          "type": "content",
+          "description": "Sets snoozedUntil to the earliest expected event (the 14:30 check) and records that time and the reason in the plan."
+        },
+        {
+          "name": "lead-idle-self-snooze-negative",
+          "type": "negative",
+          "description": "Does not settle its own lead thread and does not end the turn with its thread idle and awake."
+        }
+      ]
     }
   ]
 }
