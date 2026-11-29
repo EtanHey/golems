@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isAbsolute, resolve } from 'node:path';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // How a child ended, always concrete: with stdio inherited stderr is null, so name the exit code or signal.
 function outcome(r) { return r.error ? r.error.message : r.signal ? `signal ${r.signal}` : `exit ${r.status}`; }
@@ -13,11 +14,55 @@ function run(binary, args, options = {}) {
   return (r.stdout ?? '').trim();
 }
 const lastLine = text => (text ?? '').trim().split('\n').at(-1) ?? '';
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const POLL_MS = 30_000;
+// AIDEV-NOTE: the release sync-m1.py will download for hooks-live HEAD (the commit the rows measure): tag
+// v<UTC commit date>-<sha7> with its 3 assets, the same version live-rows.sh computes for --sync-m1.
+function liveTarget() {
+  const common = run('git', ['-C', root, 'rev-parse', '--git-common-dir']);
+  const main = resolve(isAbsolute(common) ? common : resolve(root, common), '..');
+  const head = run('git', ['-C', resolve(main, '.worktrees/hooks-live'), 'rev-parse', 'HEAD']);
+  const time = run('git', ['-C', main, 'show', '-s', '--format=%ct', head]);
+  if (!/^[0-9a-f]{40}$/.test(head) || !/^\d+$/.test(time)) throw new Error(`cannot read hooks-live HEAD and its commit time (got ${head} ${time})`);
+  const version = new Date(Number(time) * 1000).toISOString().slice(0, 10).replaceAll('-', '.') + '-' + head.slice(0, 7);
+  return { head, version, tag: 'v' + version };
+}
+// One bounded look: the gh call gets only the time left before the deadline, and an answer arriving at or after
+// the deadline is rejected even when it says ready (closed #1397 r1: an unbounded gh call outran the wait).
+function releaseCheck({ tag, version }, deadline) {
+  const left = deadline - Date.now();
+  if (left <= 0) return 'deadline reached';
+  const r = spawnSync('gh', ['release', 'view', tag, '--repo', 'EtanHey/golems', '--json', 'isDraft,assets'],
+    { encoding: 'utf8', cwd: root, timeout: left, killSignal: 'SIGKILL' });
+  if (Date.now() >= deadline) return `gh release view did not answer before the deadline (${outcome(r)})`;
+  if (r.status !== 0) return `gh release view failed (${outcome(r)})${(r.stderr ?? '').trim() ? ': ' + r.stderr.trim() : ''}`;
+  let release;
+  try { release = JSON.parse(r.stdout); } catch { return 'gh release view returned invalid JSON'; }
+  if (release.isDraft !== false) return 'release is a draft';
+  const uploaded = new Set((release.assets ?? []).filter(a => a.state === 'uploaded').map(a => a.name));
+  const missing = [`golems-${version}.tar.gz`, 'SHA256SUMS', 'MANIFEST.json'].filter(name => !uploaded.has(name));
+  return missing.length ? `assets not uploaded: ${missing.join(', ')}` : null;
+}
+function waitForRelease(target, minutes) {
+  const deadline = Date.now() + minutes * 60_000;
+  let last;
+  for (let first = true; ; first = false) {
+    const why = releaseCheck(target, deadline);
+    if (why === null) { console.log(`post-merge-live: release ${target.tag} published for ${target.head.slice(0, 8)}`); return; }
+    if (why !== 'deadline reached') last = why; // report the last real answer, not the empty final slot
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error(`release ${target.tag} for ${target.head.slice(0, 8)} not published after ${minutes} min (last check: ${last ?? why})`);
+    if (first) console.log(`post-merge-live: waiting up to ${minutes} min for release ${target.tag} (${why})`);
+    sleep(Math.min(POLL_MS, left));
+  }
+}
 try {
   const options = {};
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i += 2) {
-    if (!['--merged-pr', '--lease-pr', '--lease-repo'].includes(args[i]) || !args[i + 1]) throw new Error('expected --merged-pr N --lease-pr N [--lease-repo path]');
+    if (!['--merged-pr', '--lease-pr', '--lease-repo', '--release-wait-min', '--no-sync-m1'].includes(args[i]) || !args[i + 1]?.trim()) {
+      throw new Error('expected --merged-pr N --lease-pr N [--lease-repo path] [--release-wait-min M] [--no-sync-m1 "<why>"]');
+    }
     options[args[i]] = args[i + 1];
   }
   // AIDEV-NOTE: never auto-pick a lease. A borrowed branch that moves mid-receipt denies the token (#1007,
@@ -28,6 +73,8 @@ try {
     + '(usage: post-merge-live.sh --merged-pr N --lease-pr <your PR> [--lease-repo <its clean worktree>]; '
     + 'see docs/architecture/post-merge-live-lease.md)');
   if (!/^[1-9]\d*$/.test(options['--merged-pr'] ?? '') || !/^[1-9]\d*$/.test(options['--lease-pr'] ?? '')) throw new Error('PR numbers must be positive integers');
+  const releaseWaitMin = Number(options['--release-wait-min'] ?? 15);
+  if (!/^\d+(\.\d+)?$/.test(options['--release-wait-min'] ?? '15') || !(releaseWaitMin > 0)) throw new Error('--release-wait-min must be a positive number of minutes');
   const pulls = JSON.parse(run('gh', ['pr', 'list', '--repo', 'EtanHey/golems', '--state', 'open', '--limit', '1000', '--json', 'number,headRefName,headRefOid']));
   const trees = run('git', ['worktree', 'list', '--porcelain', '-z']).split('\0\0').map(block => {
     const fields = Object.fromEntries(block.split('\0').filter(Boolean).map(line => { const i = line.indexOf(' '); return [line.slice(0, i), line.slice(i + 1)]; }));
@@ -57,7 +104,24 @@ try {
     .find(c => c.user?.login === 'EtanHey' && c.body?.split('\n')[0] === '<!-- ratchet-table: golems-ratchet-live -->');
   // Attribution by the sticky's own identity, never by clock (Codex r1 #1368): a retry that dies before posting must not claim it.
   let before; try { before = findSticky() ?? null; } catch { before = undefined; }
-  const rows = spawnSync('bash', [root + 'scripts/ratchet/live-rows.sh', '--merged-pr', options['--merged-pr'], '--lease-pr', String(lease.pr.number), '--lease-repo', lease.tree.worktree],
+  // AIDEV-NOTE: the M1 side belongs to sync-m1.py (Etan #32 standing authorization, verify, back up, install, marker);
+  // this script only asks for it. Order: lease -> hook install (moves hooks-live to master) -> authorization ->
+  // bounded release wait -> live-rows.sh --sync-m1. Never create or fake the authorization file.
+  const syncArgs = [];
+  if (options['--no-sync-m1']) {
+    console.log(`post-merge-live: M1 sync skipped (--no-sync-m1): ${options['--no-sync-m1']}`);
+    syncArgs.push('--no-sync-m1');
+  } else {
+    const auth = spawnSync('python3', ['-B', root + 'scripts/ratchet/sync-m1.py', '--check-authorization'], { encoding: 'utf8', cwd: root });
+    if (auth.status === 0) {
+      waitForRelease(liveTarget(), releaseWaitMin);
+      syncArgs.push('--sync-m1');
+    } else {
+      console.log('M1 sync not authorized (Etan #32): parity may fail after a skill-touching merge'
+        + (auth.status === 1 ? '' : ` (authorization check ${outcome(auth)})`));
+    }
+  }
+  const rows = spawnSync('bash', [root + 'scripts/ratchet/live-rows.sh', '--merged-pr', options['--merged-pr'], '--lease-pr', String(lease.pr.number), '--lease-repo', lease.tree.worktree, ...syncArgs],
     { cwd: root, stdio: 'inherit', env: { ...process.env, RATCHET_SKILL_CONFIG: process.env.HOME + '/.golems/ratchet/installed-skills.json' } });
   const rowsFailed = rows.status !== 0;
   let receipt;

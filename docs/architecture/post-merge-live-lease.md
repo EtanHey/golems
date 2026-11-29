@@ -19,13 +19,19 @@ PR whose worktree matched when `--lease-pr` was missing; it now refuses to run w
   #1007's code was never at fault.
 
 ## Usage
-- `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR> [--lease-repo <its clean worktree>]`.
+- `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR> [--lease-repo <its clean worktree>]
+  [--release-wait-min M] [--no-sync-m1 "<why>"]`.
 - Pin a PR **you own** and won't push during the receipt. Without `--lease-pr` the script fails before any side effect.
 - The lease PR can't be the PR you just merged; it has to still be open. If you have none, open a small draft PR for real
   follow-up work and use that.
 - The row only checks a force-push command against the hook. It never runs the push, so the lease PR is not modified.
 - Order (2026-11-26): arguments, then the lease lookup and validation (read-only `gh`/`git`), then the hook install and
   trust check, then the live rows. Without a valid lease nothing on the machine changes.
+- M1 sync (2026-11-28): after the trust check the script asks `sync-m1.py --check-authorization` for Etan's #32
+  authorization. Valid: a bounded wait (`--release-wait-min`, default 15) for the hooks-live HEAD release, then
+  `live-rows.sh --sync-m1`; no release by the deadline stops before the rows. Not authorized: the read-only rows run
+  and one line says parity may fail. `--no-sync-m1 "<why>"` opts out with its reason printed. Before this, parity
+  failed after every skill-touching merge until someone synced the M1 by hand (#1358's receipt).
 - A failed live-rows run still prints the receipt URL (or says no receipt was posted by this run), runs freshness and
   retention, then exits 1 with `live rows FAILED (exit N); <receipt>; freshness: <line>`. Before this, the script stopped
   at `bash failed: null` and printed nothing (#1366's receipt, 2026-11-26).
@@ -42,5 +48,7 @@ GitHub author), and an explicit flag is the cheapest way to make the receipt det
 ## Verification
 - `scripts/tests/ratchet-post-merge.test.mjs`: no `--lease-pr` fails closed with no tool call; only the named PR's clean
   exact-head worktree is accepted; dirty or mismatched worktrees are refused; an invalid lease never reaches the hook
-  install; a failed live-rows run still reports its receipt, freshness and retention and exits non-zero.
+  install; a failed live-rows run still reports its receipt, freshness and retention and exits non-zero; with valid
+  authorization live-rows gets `--sync-m1` only after the release wait, without it the rows stay read-only with the
+  warning line, an unpublished or stalled release stops before the rows at the deadline, and `--no-sync-m1` passes through.
 - skill-creator's `.claude/skills/verify-merge-receipts/` (TLA+ `LiveReceiptIsolated`).
