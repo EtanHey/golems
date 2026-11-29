@@ -23,7 +23,8 @@ owner status covers ~/.claude/hooks, so no extra hook-root snapshot is needed.
 Skills LIVE requires clean owner status plus live parity PASS. The local snapshot
 also checks every per-client catalog skill for presence and a readable SKILL.md.
 Missing entries downgrade to INSTALLED_NOT_ACTIVE with the root/skill and
-`host 0 name missing` diagnostic, even if cross-host parity was reported as passing.
+`host 0 name missing` diagnostic for checkout mode or `local: <root>/<name> missing`
+for release-channel mode, even if cross-host parity was reported as passing.
 Hooks LIVE requires clean owner status. Neither needs a process or an invented ancestry probe.
 Status checks both artifacts independently before CURRENT; hooks BEHIND and skills
 AHEAD can coexist. Failures preserve successful installs and print explicit errors.

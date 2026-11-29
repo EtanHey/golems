@@ -41,9 +41,11 @@ def snapshot(mode, source, home, prefix):
             skills.name(name)
             entry = Path(home) / root / name
             if not entry.exists() and not entry.is_symlink():
-                catalog_errors.append(root + '/' + name + ': host 0 name missing')
+                catalog_errors.append('local: ' + root + '/' + name + ' missing' if mode == 'release-channel' else
+                                      root + '/' + name + ': host 0 name missing')
             elif not (entry / 'SKILL.md').is_file():
-                catalog_errors.append(root + '/' + name + ': host 0 required readable skill missing')
+                catalog_errors.append('local: ' + root + '/' + name + ' required readable skill missing' if mode == 'release-channel' else
+                                      root + '/' + name + ': host 0 required readable skill missing')
     records, identities, excluded = [], [], []
     for root in roots:
         records.append(dict(path=str(root), tree_sha256=skills.tree_sha256(root)))
