@@ -440,6 +440,8 @@ These fleet constraints apply independently of the usage proposal below:
   rules (default service, no fast; Cursor stays Auto-only).
 - `animate` must use the repo's existing dependencies. `pick-ui-library` is not
   installed: never fetch it or a replacement library to satisfy that reference.
+- `choreograph` is not installed either. Where a vendored Emil file says to follow
+  `../choreograph/SKILL.md`, skip that step; never fetch it.
 
 ## Design skills usage — FRONTEND RULE, 2026-10-28
 
@@ -470,7 +472,8 @@ layout/tokens win on visual cohesion; Emil governs local interaction craft.
   `find-animation-opportunities` for restrained proposals. Do not load the full suite
   into every worker; no animation is a valid decision. Give Emil a concrete task
   because a bare invocation only greets. `animate` references the uninstalled
-  `pick-ui-library`; use existing repo dependencies and never fetch it. The
+  `pick-ui-library` and the uninstalled `choreograph`; use existing repo dependencies
+  and never fetch either. The
   audit-only, docs.local output and never-execute constraints above always apply.
 
 Claude keeps the official auto-updating
