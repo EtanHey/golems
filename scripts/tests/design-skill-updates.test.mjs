@@ -26,8 +26,9 @@ function fixture({ changed = false, existing = false, fail = false, symlink = fa
         mkdirSync(path.join(state, "outside")); symlinkSync(path.join(state, "outside"), root);
       } else mkdirSync(root, { recursive: true });
     }
+    if (args[0] === "show") return `design-skills@users.noreply.github.com\ndesign-skills@users.noreply.github.com\n${"a".repeat(40)}`;
     if (args[0] === "rev-parse") return "a".repeat(40);
-    if (args[0] === "pr" && args[1] === "list") return existing ? '[{"url":"https://github.com/EtanHey/golems/pull/123"}]' : '[]';
+    if (args[0] === "pr" && args[1] === "list") return existing && args.includes("open") ? '[{"url":"https://github.com/EtanHey/golems/pull/123","isCrossRepository":false,"headRepositoryOwner":{"login":"EtanHey"}}]' : '[]';
     if (args[0] === "pr" && args[1] === "create") return "https://github.com/EtanHey/golems/pull/123";
     if (args[0] === "diff") return "5\t2\tskills/vendor/example.md\n";
     return "";
@@ -172,11 +173,11 @@ test("successive upstream revisions reuse one open PR with the newest branch pin
     if (args.includes("push")) { remote = [...staged]; return ""; }
     if (args[0] === "pr" && args[1] === "list") {
       const branch = args[args.indexOf("--head") + 1];
-      return JSON.stringify(prs.filter((pr) => pr.branch === branch));
+      return JSON.stringify(prs.filter((pr) => pr.branch === branch && args.includes("open")));
     }
     if (args[0] === "pr" && ["create", "edit"].includes(args[1])) {
       const title = args[args.indexOf("--title") + 1], body = readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
-      if (args[1] === "create") prs.push({ url: "https://github.com/EtanHey/golems/pull/123", branch: args[args.indexOf("--head") + 1], title, body });
+      if (args[1] === "create") prs.push({ isCrossRepository: false, headRepositoryOwner: { login: "EtanHey" }, url: "https://github.com/EtanHey/golems/pull/123", branch: args[args.indexOf("--head") + 1], title, body });
       else Object.assign(prs[0], { title, body });
       return prs[0].url;
     }
@@ -204,44 +205,127 @@ const file = process.env.FAKE_REMOTE, state = JSON.parse(readFileSync(file)), ar
 const pins = JSON.parse(process.env.FAKE_PINS);
 let output = "";
 if (tool === "git") {
+  if (args[0] === "show") output = args.includes("--format=%P") ? "a".repeat(40) : (state.tipEmail ?? "design-skills@users.noreply.github.com") + "\\n" + (state.tipEmail ?? "design-skills@users.noreply.github.com");
   if (args.includes("rev-parse")) output = pins[args[1].endsWith("anthropic") ? 0 : 1];
+  if (args[0] === "merge-base" && state.parentOnMaster === false) process.exit(1);
   if (args[0] === "diff") {
     if (!args.includes("--cached") || JSON.stringify(state.remote) !== JSON.stringify(pins)) process.exit(1);
   }
-  if (args[0] === "ls-remote" && state.remote) output = "d".repeat(40) + "\\trefs/heads/auto/design-skills";
+  if (args[0] === "ls-remote" && state.remote) output = "f".repeat(40) + "\\tx/refs/heads/auto/design-skills\\n" + "d".repeat(40) + "\\trefs/heads/auto/design-skills";
   if (args[0] === "push") {
     if (!args.includes("--force-with-lease=refs/heads/auto/design-skills:" + (state.remote ? "d".repeat(40) : ""))) throw Error("missing exact lease");
     state.remote = pins; state.pushes++;
   }
 } else if (tool === "gh") {
   if (args[0] === "pr" && args[1] === "list") {
-    if (!args.includes("open")) throw Error("must query open PRs");
+
     const branch = args[args.indexOf("--head") + 1];
-    output = state.prs.find(pr => pr.branch === branch)?.number ?? "";
+    let proposals = state.prs.filter(pr => pr.branch === branch && (!!pr.closed === args.includes("closed")));
+    const query = args[args.indexOf("--jq") + 1];
+    if (query.includes('.isCrossRepository == false') && query.includes('.headRepositoryOwner.login == "EtanHey"')) proposals = proposals.filter(pr => !pr.isCrossRepository && pr.headRepositoryOwner.login === "EtanHey");
+    output = args.includes("open") ? (proposals[0]?.number ?? "") : proposals.filter(pr => pr.mergedAt === null).map(pr => pr.body).join("\\n");
   }
   if (args[0] === "pr" && ["create", "edit"].includes(args[1])) {
     const title = args[args.indexOf("--title") + 1], body = readFileSync(args[args.indexOf("--body-file") + 1], "utf8");
-    if (args[1] === "create") state.prs.push({ branch: args[args.indexOf("--head") + 1], number: 123 });
-    Object.assign(state.prs[0], { title, body });
+    if (args[1] === "create") state.prs.push({ branch: args[args.indexOf("--head") + 1], number: state.prs.length + 123, isCrossRepository: false, headRepositoryOwner: { login: "EtanHey" }, mergedAt: null });
+    const proposal = args[1] === "create" ? state.prs.at(-1) : state.prs.find(pr => String(pr.number) === args[2]);
+    Object.assign(proposal, { title, body });
   }
 } else if (tool !== "node") throw Error("unexpected tool");
 writeFileSync(file, JSON.stringify(state));
 console.log(output);
 `;
   for (const tool of ["git", "gh", "node"]) writeFileSync(path.join(bin, tool), fake, { mode: 0o755 });
-  writeFileSync(stateFile, JSON.stringify({ prs: [], pushes: 0 }));
+  writeFileSync(stateFile, JSON.stringify({ prs: [{ branch: "auto/design-skills", number: 999, isCrossRepository: true, headRepositoryOwner: { login: "attacker" } }], pushes: 0 }));
   const workflow = readFileSync(path.resolve(import.meta.dir, "../../.github/workflows/design-skill-updates.yml"), "utf8");
   const shell = workflow.split("        run: |\n").at(-1).split("\n").map(line => line.replace(/^          /, "")).join("\n");
   let pins = ["a".repeat(40), "b".repeat(40)];
-  const run = () => {
+  const run = (exit = 0) => {
     const r = Bun.spawnSync(["/bin/bash", "-c", shell], { cwd: f.state, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, FAKE_REMOTE: stateFile, FAKE_PINS: JSON.stringify(pins) }, stdout: "pipe", stderr: "pipe" });
-    expect(r.stderr.toString()).toBe(""); expect(r.exitCode).toBe(0);
+    expect(r.stderr.toString()).toBe(""); expect(r.exitCode).toBe(exit);
+    return r.stdout.toString();
   };
   run(); pins = ["c".repeat(40), "e".repeat(40)]; run(); run();
   const result = JSON.parse(readFileSync(stateFile));
-  expect(result.prs).toHaveLength(1); expect(result.prs[0].branch).toBe("auto/design-skills");
+  expect(result.prs).toHaveLength(2); expect(result.prs[1].branch).toBe("auto/design-skills");
+  expect(result.prs[0].body).toBeUndefined();
   expect(result.remote).toEqual(pins); expect(result.pushes).toBe(2);
-  for (const pin of pins) { expect(result.prs[0].body).toContain(pin); expect(result.prs[0].title).toContain(pin.slice(0, 12)); }
-  expect(result.prs[0].body).toContain("Never merge automatically");
+  for (const pin of pins) { expect(result.prs[1].body).toContain(pin); expect(result.prs[1].title).toContain(pin.slice(0, 12)); }
+  expect(result.prs[1].body).toContain("Never merge automatically");
   expect(workflow).toContain("--label size:L");
+  result.prs[1].closed = true;
+  writeFileSync(stateFile, JSON.stringify(result));
+  expect(run()).toContain("NOOP rejected pair, not reopening");
+  expect(JSON.parse(readFileSync(stateFile)).prs).toHaveLength(2);
+  pins = ["f".repeat(40), "1".repeat(40)];
+  expect(run()).toContain("PR_OPENED");
+  const newer = JSON.parse(readFileSync(stateFile)); expect(newer.prs).toHaveLength(3);
+  newer.tipEmail = "human@example.test";
+  writeFileSync(stateFile, JSON.stringify(newer));
+  pins = ["2".repeat(40), "3".repeat(40)];
+  expect(run(1)).toContain("REFUSED replacing bot branch");
+  expect(JSON.parse(readFileSync(stateFile)).pushes).toBe(newer.pushes);
+  newer.tipEmail = "design-skills@users.noreply.github.com"; newer.parentOnMaster = false;
+  writeFileSync(stateFile, JSON.stringify(newer));
+  expect(run(1)).toContain("parent is not on master");
+  expect(JSON.parse(readFileSync(stateFile)).pushes).toBe(newer.pushes);
+});
+
+function reviewedFixture() {
+  const f = fixture({ changed: true }), fallback = f.run;
+  f.prs = []; f.pins = ["a".repeat(40), "b".repeat(40)]; f.remote = false;
+  f.tipEmail = "design-skills@users.noreply.github.com"; f.parentOnMaster = true;
+  f.writes = [];
+  f.run = (bin, args, cwd) => {
+    if (args[0] === "rev-parse" && path.basename(cwd) !== "golems") return f.pins[path.basename(cwd) === "anthropic" ? 0 : 1];
+    if (args[0] === "ls-remote") return f.remote ? `${"f".repeat(40)}\tx/refs/heads/auto/design-skills\n${"d".repeat(40)}\trefs/heads/auto/design-skills` : "";
+    if (args[0] === "show") return `${f.tipEmail}\n${f.tipEmail}\n${"a".repeat(40)}`;
+    if (args[0] === "merge-base" && !f.parentOnMaster) throw Error("parent not on master");
+    if (args[0] === "pr" && args[1] === "list") return JSON.stringify(f.prs.filter(pr => pr.state === args[args.indexOf("--state") + 1]));
+    if (args.includes("push")) { f.writes.push("push"); f.remote = true; return ""; }
+    if (args[0] === "pr" && args[1] === "edit") { f.writes.push("edit"); return ""; }
+    if (args[0] === "pr" && args[1] === "create") {
+      f.writes.push("create");
+      f.prs.push({ isCrossRepository: false, headRepositoryOwner: { login: "EtanHey" }, url: "https://github.com/EtanHey/golems/pull/123", state: "open", isCrossRepository: false, headRepositoryOwner: { login: "EtanHey" }, mergedAt: null, body: readFileSync(args[args.indexOf("--body-file") + 1], "utf8") });
+      return f.prs.at(-1).url;
+    }
+    return fallback(bin, args, cwd);
+  };
+  return f;
+}
+
+test("review R1: fork proposal neither gets edited nor suppresses a real proposal", async () => {
+  const { update } = await import("../design-skill-updates.mjs");
+  for (const same of [false, true]) {
+    const f = reviewedFixture();
+    f.prs.push({ state: "open", url: "https://github.com/EtanHey/golems/pull/999", isCrossRepository: true, headRepositoryOwner: { login: "attacker" } });
+    if (same) {
+      f.remote = true; const run = f.run;
+      f.run = (bin, args, cwd) => args[0] === "diff" && args.includes("--cached") ? "" : run(bin, args, cwd);
+    }
+    expect((await update(f)).status).toBe("PR_OPENED");
+    expect(f.writes).toContain("create"); expect(f.writes).not.toContain("edit");
+  }
+});
+
+test("review R2: closing an unmerged pair suppresses it but permits a newer pair", async () => {
+  const { update } = await import("../design-skill-updates.mjs"), f = reviewedFixture();
+  await update(f); f.prs[0].state = "closed"; f.writes.length = 0;
+  expect((await update(f)).status).toBe("NOOP");
+  expect(f.writes).toEqual([]);
+  expect(readFileSync(f.logFile, "utf8")).toContain("rejected pair, not reopening");
+  f.pins = ["c".repeat(40), "e".repeat(40)];
+  expect((await update(f)).status).toBe("PR_OPENED");
+  expect(f.writes.filter(w => w === "create")).toHaveLength(1);
+});
+
+test("review R3: refuse human tips or a bot tip whose parent is not on master", async () => {
+  const { update } = await import("../design-skill-updates.mjs");
+  for (const human of [true, false]) {
+    const f = reviewedFixture(); f.remote = true;
+    if (human) f.tipEmail = "maintainer@example.test"; else f.parentOnMaster = false;
+    await expect(update(f)).rejects.toThrow();
+    expect(f.writes).toEqual([]);
+    expect(readFileSync(f.logFile, "utf8")).toContain("REFUSED");
+  }
 });

@@ -17,7 +17,10 @@ Unchanged payloads log NOOP and exit 0. Changes use the merged master's copier i
 an isolated temporary checkout and existing gh login to open a normal review PR.
 Both entry points reuse the bot-owned `auto/design-skills` branch and its open PR.
 New payloads replace that branch with an explicit force-with-lease and refresh the
-PR title/body pins; unchanged proposals log NOOP. Closed proposals are not reopened.
+PR title/body pins; force-push is limited to this bot branch, and a non-bot tip
+or a tip whose parent is not on master is refused. Unchanged proposals log NOOP.
+A closed, unmerged proposal rejects that exact pin pair; later runs log
+“rejected pair, not reopening”. A newer pair may open a new PR.
 Normal CI and independent review remain required; there is no auto-merge.
 No upstream code runs. A runner-side guard
 rejects a symlinked upstream skills/ root. The fresh clone enables no Git hooks

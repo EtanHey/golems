@@ -62,21 +62,41 @@ jobs:
           sha_e=$(git -C docs.local/design-upstream/emil rev-parse HEAD)
           node skills/golem-powers/golem-install/scripts/refresh-vendor.mjs \
             docs.local/design-upstream/anthropic docs.local/design-upstream/emil "$sha_a" "$sha_e" --apply
-          git diff --quiet -- skills/vendor && exit 0
+          if git diff --quiet -- skills/vendor; then echo "NOOP unchanged payload"; exit 0; fi
           branch="auto/design-skills"
-          existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
-          remote=$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)
+          existing=$(gh pr list --head "$branch" --state open --limit 1000 --json number,isCrossRepository,headRepositoryOwner \
+            --jq '[.[] | select(.isCrossRepository == false and .headRepositoryOwner.login == "EtanHey")][0].number // empty')
+          if [ -z "$existing" ]; then
+            rejected=$(gh pr list --head "$branch" --state closed --limit 1000 --json body,mergedAt,isCrossRepository,headRepositoryOwner \
+              --jq '.[] | select(.isCrossRepository == false and .headRepositoryOwner.login == "EtanHey" and .mergedAt == null) | .body')
+            if printf '%s\n' "$rejected" | grep -Fx "Upstream pins: $sha_a $sha_e" >/dev/null; then
+              echo "NOOP rejected pair, not reopening"; exit 0
+            fi
+          fi
+          remote=$(git ls-remote origin "refs/heads/$branch" | awk '$2=="refs/heads/auto/design-skills"{print $1}')
           if [ -n "$remote" ]; then
-            git fetch --depth 1 origin "refs/heads/$branch"
+            git fetch --depth 2 origin "refs/heads/$branch"
           fi
           git switch -c "$branch"
           git add -- skills/vendor
           same=false
           if [ -n "$remote" ] && git diff --cached --quiet FETCH_HEAD -- skills/vendor; then
             same=true
-            [ -z "$existing" ] || exit 0
+            if [ -n "$existing" ]; then echo "NOOP unchanged proposal"; exit 0; fi
           fi
           if [ "$same" = false ]; then
+            if [ -n "$remote" ]; then
+              authors=$(git show --no-patch --format='%ae%n%ce' "$remote")
+              parents=$(git show --no-patch --format='%P' "$remote")
+              if ! printf '%s\n' "$authors" | grep -Exq 'design-skills@users\.noreply\.github\.com|41898282\+github-actions\[bot\]@users\.noreply\.github\.com' ||
+                 ! [[ "$parents" =~ ^[a-f0-9]{40}$ ]]; then
+                echo "REFUSED replacing bot branch $remote: unowned tip"; exit 1
+              fi
+              git fetch --unshallow origin +refs/heads/master:refs/remotes/origin/master
+              if ! git merge-base --is-ancestor "$parents" origin/master; then
+                echo "REFUSED replacing bot branch $remote: parent is not on master"; exit 1
+              fi
+            fi
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git commit -m 'chore(skills): propose pinned design upstream refresh'
@@ -91,8 +111,10 @@ jobs:
           skill discovery after installation. Preserve the five-skill Emil scope and
           provider boundaries: Claude official frontend plugin + Emil; Codex/Cursor
           vendor copies (Cursor review-only); no Gemini/agy. Never merge automatically.
+          The bot-owned auto/design-skills branch is replaced on each refresh. Do not
+          push manual changes there.
           GITHUB_TOKEN-opened PRs do not trigger pull_request CI. Required checks must
-          be started by a maintainer push or close/reopen, or a suitable App/user token
+          be started by close/reopen, or a suitable App/user token
           route. Require normal CI plus independent review before merge.
           Loop-record: implementer=automation/upstream-sync/default reviewer=none rounds=0/0 defects=0 role=worker
           — designSkillsUpdater (automation) · GitHub Actions
@@ -101,7 +123,9 @@ jobs:
           title="chore(skills): refresh design upstreams ${sha_a:0:12} / ${sha_e:0:12}"
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --add-label size:L --title "$title" --body-file docs.local/design-upstream/PR.md
+            echo "PR_UPDATED $existing"
           else
             gh pr create --base master --head "$branch" --label size:L \
               --title "$title" --body-file docs.local/design-upstream/PR.md
+            echo "PR_OPENED $branch"
           fi
