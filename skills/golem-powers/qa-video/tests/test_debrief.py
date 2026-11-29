@@ -64,14 +64,14 @@ def test_end_to_end_evidence_and_phase_progress(media, setup, monkeypatch):
     whisper = Path(env['PATH'].split(':')[0])/'whisper-cli'
     whisper.write_text(whisper.read_text().replace('Now I click here.', 'The slide is 42 percent.'))
     monkeypatch.setenv('PATH', env['PATH']); monkeypatch.setenv('WHISPER_MODEL', env['WHISPER_MODEL'])
-    monkeypatch.setattr(sys, 'argv', [str(SCRIPT), str(video), '--workdir', str(work), '--presort',
-                                      '--helper', str(setup[0]/'helper.py')])
+    monkeypatch.setattr(sys, 'argv', [str(SCRIPT), str(video), '--workdir', str(work)])
     assert module.main() == 0
     receipt = json.loads((work/'timing.json').read_text())
-    assert receipt['status'] == 'COMPLETE' and receipt['wall_seconds'] < 600
+    assert receipt['status'] == 'STILLS_READY' and receipt['wall_seconds'] < 600
     assert any('transcribed' in phase for phase in receipt['phases'])
     assert any('compiling' in phase for phase in receipt['phases'])
-    assert len((work/'visual/findings.jsonl').read_text().splitlines()) == 2
+    assert not (work/'visual/findings.jsonl').exists()
+    assert len((work/'frames.tsv').read_text().splitlines()) == 2
     assert float((work/'frames.tsv').read_text().split('\t')[2]) >= .5
     assert '42 percent' in (work/'debrief.md').read_text()
 
@@ -97,7 +97,7 @@ def failure_pipeline(tmp_path, monkeypatch):
     return module, scripts, video, work
 
 @pytest.mark.parametrize('stage,status', [('extract_timeout', 'BUDGET_EXCEEDED'),
-                                         ('reserve', 'BUDGET_EXCEEDED'), ('frame_failure', 'PARTIAL')])
+                                         ('frame_failure', 'PARTIAL')])
 def test_failure_preserves_transcript_note(failure_pipeline, monkeypatch, stage, status):
     import json
     module, scripts, video, work = failure_pipeline
@@ -107,8 +107,7 @@ def test_failure_preserves_transcript_note(failure_pipeline, monkeypatch, stage,
     if stage == 'frame_failure':
         (scripts/'ffmpeg').write_text('#!/bin/bash\nexit 1\n')
     monkeypatch.setattr(sys, 'argv', [str(SCRIPT), str(video), '--workdir', str(work),
-                                    '--budget-seconds', '.15' if stage == 'extract_timeout' else '1']
-                        + (['--presort'] if stage == 'reserve' else []))
+                                    '--budget-seconds', '.15' if stage == 'extract_timeout' else '1'])
     assert module.main() == 2
     assert json.loads((work/'timing.json').read_text())['status'] == status
     assert json.loads((work/'timing.json').read_text())['budget_seconds'] == (.15 if stage == 'extract_timeout' else 1)
@@ -132,20 +131,19 @@ def test_duration_scales_default_budget(failure_pipeline, monkeypatch, seconds, 
     assert any('transcribing' in p and f'budget {budget}s' in p for p in timing['phases'])
     assert f'budget {budget}s' in (work/'progress.txt').read_text()
 
-def test_partial_visuals_keep_transcript_note(failure_pipeline, setup, monkeypatch):
-    import json
-    module, _, video, work = failure_pipeline
-    helper = setup[0]/'helper.py'
-    helper.write_text(helper.read_text().replace("print('Coverage: 1/1; complete; 0 image findings omitted by output cap.')",
-                                              "print('NOT DETERMINED: missing response'); sys.exit(1)"))
-    monkeypatch.setattr(sys, 'argv', [str(SCRIPT), str(video), '--workdir', str(work),
-                                    '--budget-seconds', '300', '--presort', '--helper', str(helper)])
-    assert module.main() == 2
-    assert json.loads((work/'timing.json').read_text())['status'] == 'NO_FRAMES_READ'
-    assert len((work/'visual/findings.jsonl').read_text().splitlines()) == 8
-    note = (work/'debrief.md').read_text()
-    assert '42 percent' in note and '99 percent' in note and 'Status: NO_FRAMES_READ' in note
-    assert note.count('visual: NOT DETERMINED (budget/failed)') == 4
+@pytest.mark.parametrize('mode', ['debrief', 'review', 'gems'])
+def test_removed_presort_cannot_launch_model_cli(tmp_path, mode):
+    import os
+    marker = tmp_path/'called'
+    bindir = tmp_path/'bin'; bindir.mkdir()
+    for name in ['agy', 'claude']:
+        cli = bindir/name
+        cli.write_text('#!/bin/sh\ntouch "'+str(marker)+'"\nexit 99\n'); cli.chmod(0o700)
+    result = subprocess.run([sys.executable, str(SCRIPT), '/missing.mp4', '--workdir', str(tmp_path/'work'),
+                             '--mode', mode, '--presort'], capture_output=True, text=True,
+                             env={**os.environ, 'PATH': str(bindir)+os.pathsep+os.environ['PATH']})
+    assert result.returncode == 2 and 'unrecognized arguments: --presort' in result.stderr
+    assert not marker.exists() and not (tmp_path/'work').exists()
 
 
 def tripwire(path, marker):
@@ -170,7 +168,7 @@ def test_direct_route_returns_stills_without_helper(failure_pipeline, monkeypatc
     assert all((work/f'moment-0{i}-{position}.jpg').is_file() for i in range(2) for position in ('start', 'midpoint'))
     assert not (work/'visual').exists()
     note = (work/'debrief.md').read_text()
-    assert note.count('NOT YET VIEWED; open moment-0') == 4 and 'NOT DETERMINED' not in note
+    assert note.count('NOT YET VIEWED; send moment-0') == 4 and 'NOT DETERMINED' not in note
 
 
 def test_helper_override_requires_presort(failure_pipeline, monkeypatch, capsys):
@@ -178,21 +176,16 @@ def test_helper_override_requires_presort(failure_pipeline, monkeypatch, capsys)
     monkeypatch.setattr(sys, 'argv', [str(SCRIPT), str(video), '--workdir', str(work), '--helper', str(scripts/'visual-gather.py')])
     with pytest.raises(SystemExit):
         module.main()
-    assert 'requires --presort' in capsys.readouterr().err and not work.exists()
+    assert 'unrecognized arguments: --helper' in capsys.readouterr().err and not work.exists()
 
 
-def test_presort_calls_helper(failure_pipeline, setup, monkeypatch):
-    import json
+def test_removed_helper_override_never_runs(failure_pipeline, setup, monkeypatch):
     module, _, video, work = failure_pipeline
     helper = setup[0]/'helper.py'
-    helper.write_text(helper.read_text() + "\n(image.parent/'helper-called').write_text('called')\n")
     monkeypatch.setattr(sys, 'argv', [str(SCRIPT), str(video), '--workdir', str(work),
-                                      '--budget-seconds', '300', '--presort', '--helper', str(helper)])
-    assert module.main() == 0
-    assert (work/'helper-called').exists()
-    timing = json.loads((work/'timing.json').read_text())
-    assert timing['status'] == 'COMPLETE' and timing['presort'] is True
-    assert len((work/'visual/findings.jsonl').read_text().splitlines()) == 4
+                                      '--presort', '--helper', str(helper)])
+    with pytest.raises(SystemExit): module.main()
+    assert not work.exists()
 
 
 def test_out_of_window_pts_retains_receipt_without_earning_coverage(failure_pipeline, monkeypatch):

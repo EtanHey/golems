@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import sys
+import subprocess
 import time
 import uuid
 
@@ -117,81 +118,46 @@ def validate(admission, images):
     return row
 
 
-def successful_reads(session):
-    requests, succeeded = {}, set()
-    def walk(value):
-        if isinstance(value, list):
-            for item in value:
-                walk(item)
-        elif isinstance(value, dict):
-            if value.get('type') == 'tool_use' and value.get('name') == 'Read':
-                raw = value.get('input', {}).get('file_path')
-                if raw and value.get('id'):
-                    requests[value['id']] = str(Path(raw).resolve())
-            if value.get('type') == 'tool_result' and not value.get('is_error', False):
-                content = value.get('content')
-                if isinstance(content, list) and any(isinstance(c, dict) and c.get('type') == 'image' for c in content):
-                    succeeded.add(value.get('tool_use_id'))
-            for key in ('message', 'content', 'payload', 'item', 'output'):
-                if key in value:
-                    walk(value[key])
-    for line in Path(session).read_text().splitlines():
-        if line.strip():
-            walk(json.loads(line))
-    return {requests[key] for key in succeeded if key in requests}
-
-
-def check(work, transcript):
+def check(work, transcript, provider_sessions=(), *, read_thread=None, read_hub=None):
+    """Only fresh native evidence can earn gathering; local summaries never do."""
     work = Path(work).resolve()
     try:
-        run = json.loads((work/'visual/run.json').read_text())
         admission = validate(work/'visual/cost-admission.json', [])
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('t3_receipt', Path(__file__).with_name('t3-read-receipt.py'))
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        allowed = set(admission['sheets'])
+        for path in work.rglob('helper-receipts/*.json'):
+            try:
+                row = json.loads(path.read_text())
+                if (row.get('provider') != 't3-attachment' or row.get('run_id') != admission['run_id']
+                        or row.get('exit_code') != 0 or row.get('failure')):
+                    continue
+                for session in provider_sessions:
+                    if Path(session).stem != row.get('provider_session_id'):
+                        continue
+                    verified = reader.verify(work, row, session, **({'read_thread': read_thread} if read_thread else {}),
+                                             **({'read_hub': read_hub} if read_hub else {}))
+                    if any(row.get(k) != verified[k] for k in verified):
+                        continue  # Hashes/counts/findings must match the fresh source, not the receipt.
+                    for image in verified['image_sha256']:
+                        image = Path(image).resolve()
+                        if (str(image) in allowed and image.is_relative_to(work)
+                                and 'must-read' not in image.relative_to(work).parts):
+                            return
+            except (OSError, ValueError, TypeError, AttributeError, KeyError, StopIteration,
+                    subprocess.SubprocessError):
+                continue
     except (OSError, ValueError, KeyError, TypeError):
-        raise ValueError(NO_READS) from None
-    allowed = set(admission['sheets'])
-    # Only gathered run images qualify. Mandatory pointer frames / judge-only
-    # inspections cannot substitute for dense-window gathering.
-    def gathered(image):
-        image = Path(image).resolve()
-        if not image.is_relative_to(work):
-            return False
-        return str(image) in allowed and 'must-read' not in image.relative_to(work).parts
-    for path in work.rglob('helper-receipts/*.json'):
-        try:
-            row = json.loads(path.read_text())
-            if row.get('run_id') != run['run_id'] or row.get('failure') or row.get('exit_code') != 0 or not row.get('read_count', 0):
-                continue
-            for image, digest in row.get('image_sha256', {}).items():
-                if gathered(image) and hashlib.sha256(Path(image).read_bytes()).hexdigest() == digest:
-                    return
-        except (OSError, ValueError, TypeError, AttributeError):
-            continue
-    for path in work.rglob('visual/summary.json'):
-        try:
-            row = json.loads(path.read_text())
-            if row.get('run_id') != run['run_id']:
-                continue
-            for item in row.get('sheets', []):
-                image = item.get('sheet', '')
-                if item.get('state') == 'READ' and item.get('ok') and gathered(image):
-                    validate(work/'visual/cost-admission.json', [image])
-                    return
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            continue
-    try:
-        session = Path(transcript)
-        if session.stat().st_mtime_ns >= run['started_ns']:
-            for image in successful_reads(session):
-                if gathered(image):
-                    validate(work/'visual/cost-admission.json', [image])
-                    return
-    except (OSError, ValueError, TypeError, KeyError):
         pass
     raise ValueError(NO_READS)
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ('plan', 'admit'):
+    if len(sys.argv) > 1 and sys.argv[1] == 'validate':
+        validate(sys.argv[2], sys.argv[3:])
+    elif len(sys.argv) > 1 and sys.argv[1] in ('plan', 'admit'):
         p = argparse.ArgumentParser()
         p.add_argument('action'); p.add_argument('work', type=Path)
         p.add_argument('--index', type=Path)
@@ -212,7 +178,11 @@ def main():
         admit(a.work, a.images or index_images(index), a.price_per_sheet_usd,
               a.authorized_usd, a.authorized_by)
     else:
-        check(*sys.argv[1:])
+        p = argparse.ArgumentParser()
+        p.add_argument('work'); p.add_argument('transcript')
+        p.add_argument('--provider-session', action='append', default=[])
+        a = p.parse_args()
+        check(a.work, a.transcript, a.provider_session)
 
 
 if __name__ == '__main__':

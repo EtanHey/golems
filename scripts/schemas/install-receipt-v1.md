@@ -20,8 +20,12 @@ Mixed/unresolved OWNED commits are MISMATCH; broken links name the installed pat
 Skills released_sha follows the owned commit, independently of the hook pin.
 Hooks use worktree-pin and released_sha equal to the owner --status hooks-live pin;
 owner status covers ~/.claude/hooks, so no extra hook-root snapshot is needed.
-Skills LIVE requires clean owner status plus live parity PASS. Hooks LIVE requires
-clean owner status. Neither needs a process or an invented ancestry probe.
+Skills LIVE requires clean owner status plus live parity PASS. The local snapshot
+also checks every per-client catalog skill for presence and a readable SKILL.md.
+Missing entries downgrade to INSTALLED_NOT_ACTIVE with the root/skill and
+`host 0 name missing` diagnostic for checkout mode or `local: <root>/<name> missing`
+for release-channel mode, even if cross-host parity was reported as passing.
+Hooks LIVE requires clean owner status. Neither needs a process or an invented ancestry probe.
 Status checks both artifacts independently before CURRENT; hooks BEHIND and skills
 AHEAD can coexist. Failures preserve successful installs and print explicit errors.
 Latest files are `latest-<artifact_kind>-<mode>.json`; generic artifacts retain

@@ -26,9 +26,12 @@ def crop_run(tmp_path, count, crops):
     plan=subprocess.run(['bash',str(S/'default.sh'),'plan','/unused.mov',str(tmp_path)],
                         env=env,capture_output=True,text=True)
     assert plan.returncode==0,plan.stderr
-    env['RUN_STEP_FOREGROUND']='1'
-    result=subprocess.run(['bash',str(S/'default.sh'),'gather',str(tmp_path),'','crop-03',*map(str,images)],
-                          env=env,capture_output=True,text=True,timeout=15)
+    result=subprocess.run([sys.executable,str(S/'reader-policy.py'),'admit',str(tmp_path)],
+                          env=env,capture_output=True,text=True)
+    if result.returncode==0:
+        result=subprocess.run([sys.executable,str(S/'reader-policy.py'),'admit',str(tmp_path),*map(str,images)],
+                              env=env,capture_output=True,text=True)
+
     return home,images,result,json.loads((tmp_path/'visual/cost-admission.json').read_text())
 
 
@@ -37,9 +40,11 @@ def test_explicit_crop_gather_admits_index_and_crop(tmp_path):
     assert result.returncode==0,result.stdout+result.stderr
     assert len(admission['sheets'])==5 and str(images[0]) in admission['sheets']
     assert admission['estimated_usd']==.5 and admission['status']=='ADMITTED'
-    summary=json.loads((tmp_path/'visual-crop-03/visual/summary.json').read_text())
-    assert summary['counts']['READ']==1 and summary['status']=='COMPLETE'
-    assert (home/'called').exists()
+    validated=subprocess.run([sys.executable,str(S/'reader-policy.py'),'validate',
+        str(tmp_path/'visual/cost-admission.json'),*map(str,images)], capture_output=True,text=True)
+    assert validated.returncode==0,validated.stderr
+    assert not (home/'called').exists(), 'admission must not launch inference'
+
 
 
 def test_explicit_crops_still_hold_whole_run_above_five(tmp_path):
