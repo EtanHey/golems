@@ -32,6 +32,7 @@ import { hookDriftPaths } from "./hook-paths.mjs";
 import { installContextFleetJobs, reportFleetJobsStatus } from "./fleet-jobs.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { linkMissing } from "../../skills/golem-powers/golem-install/scripts/repoint-skills.mjs";
 import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
 import { planCodexHooks, applyCodexHooks, codexStatus, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
@@ -563,6 +564,11 @@ async function install(o) {
   const machine = o.apply ? machineHost() : o.host;
   if (!machine) die("machine identity unavailable or unmapped; refusing installation");
   if (o.apply && machine !== o.host) die(`machine identity ${machine} does not match requested host ${o.host}; refusing installation`);
+  const catalogLinks = o.host === "mbp" && o.update ? {
+    home: homedir(), sourceReal: realpathSync(path.join(o.repo, "skills/golem-powers")),
+    catalog: JSON.parse(readFileSync(path.join(o.repo, "skills/catalog.json"), "utf8")),
+  } : null;
+  if (catalogLinks) console.log(`catalog skills: missing=${linkMissing({ ...catalogLinks, apply: false }).linked}`);
   const sha = selectedPin(o, path.join(o.repo, ".worktrees", "hooks-live"));
   // Read/validate the immutable selected manifest before creating or moving the pin.
   const ctx = context(o, sha);
@@ -645,6 +651,7 @@ async function install(o) {
     console.log("dry-run: nothing written (pass --apply)");
     return 0;
   }
+  if (catalogLinks) console.log(`catalog skills: linked=${linkMissing({ ...catalogLinks, apply: true }).linked}`);
   mkdirSync(ctx.hooksDir, { recursive: true });
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
   if (!existsSync(wrapper) || !readFileSync(wrapper).equals(readFileSync(WRAPPER_SRC))) {

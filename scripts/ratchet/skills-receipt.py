@@ -28,6 +28,22 @@ def snapshot(mode, source, home, prefix):
     gemini = Path(home) / '.gemini/config/skills'
     if gemini.exists(): roots.append(gemini)
     if mode == 'release-channel': roots.append(Path(prefix) / 'bin')
+    # Completeness is independent of cross-host equality: both hosts can lack
+    # the same new skill. Do not infer catalog coverage from whole-root hashes.
+    catalog_errors = []
+    catalog = json.loads((Path(source) / 'skills/catalog.json').read_text())
+    if catalog.get('schema') != 1 or set(catalog.get('roots', {})) != {'claude', 'agents'}:
+        raise ValueError('invalid skills catalog')
+    for names in catalog['roots'].values():
+        skills.names(names, nonempty=True)
+    for root, client in zip(skills.ROOTS, ('claude', 'agents', 'agents')):
+        for name in catalog['roots'][client]:
+            skills.name(name)
+            entry = Path(home) / root / name
+            if not entry.exists() and not entry.is_symlink():
+                catalog_errors.append(root + '/' + name + ': host 0 name missing')
+            elif not (entry / 'SKILL.md').is_file():
+                catalog_errors.append(root + '/' + name + ': host 0 required readable skill missing')
     records, identities, excluded = [], [], []
     for root in roots:
         records.append(dict(path=str(root), tree_sha256=skills.tree_sha256(root)))
@@ -49,7 +65,7 @@ def snapshot(mode, source, home, prefix):
                                    unresolved=None in commits))
     owned = {c for row in identities for c in row['commits']}
     checkout_commit = next(iter(owned)) if len(owned) == 1 else commit(source)
-    return dict(roots=records, root_commits=identities, excluded=excluded, commit=checkout_commit if mode == 'checkout' else
+    return dict(catalog_errors=catalog_errors, roots=records, root_commits=identities, excluded=excluded, commit=checkout_commit if mode == 'checkout' else
                 json.loads((Path(prefix) / 'release.json').read_text())['commit'])
 
 

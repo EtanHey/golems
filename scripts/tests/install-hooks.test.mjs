@@ -96,6 +96,8 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   git(root, "init", "-q", "--bare", "-b", "master", origin);
   git(root, "clone", "-q", origin, repo);
   mkdirSync(path.join(repo, "skills/golem-powers/demo-gate/hooks"), { recursive: true });
+  writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/SKILL.md"), "fixture");
+  writeFileSync(path.join(repo, "skills/catalog.json"), JSON.stringify({ schema: 1, roots: { claude: ['demo-gate'], agents: ['demo-gate'] } }));
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/hooks/demo-gate.py"), "print('{}')\n");
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/hooks/demo.mjs"), "process.stdout.write('{}');\n");
   mkdirSync(path.join(repo, "scripts/hooks"), { recursive: true });
@@ -156,6 +158,7 @@ test('owner apply emits a checkout skills-sync receipt through the shared writer
   const fx = fixture();
   const skill = path.join(fx.repo, 'skills/golem-powers/demo-gate');
   writeFileSync(path.join(skill, 'SKILL.md'), 'receipt fixture');
+  writeFileSync(path.join(fx.repo, 'skills/catalog.json'), JSON.stringify({ schema: 1, roots: { claude: ['demo'], agents: ['demo'] } }));
   git(fx.repo, 'add', '.'); git(fx.repo, 'commit', '-qm', 'skill fixture'); git(fx.repo, 'push', '-q', 'origin', 'HEAD:master');
   for (const root of ['.claude/skills', '.agents/skills', '.codex/skills']) {
     mkdirSync(path.join(fx.home, root), { recursive: true }); symlinkSync(skill, path.join(fx.home, root, 'demo'));
@@ -1130,6 +1133,11 @@ function pinnedManifestFixture() {
   mkdirSync(directory, { recursive: true });
   copyLaunchdSupport(path.resolve(directory, '../..'));
   cpSync(installer, path.join(directory, 'install-hooks.mjs'));
+  const linker = path.resolve(directory, '../../skills/golem-powers/golem-install/scripts');
+  mkdirSync(linker, { recursive: true });
+  for (const file of ['repoint-skills.mjs', 'vendor-skills.mjs']) {
+    cpSync(path.join(sourceRoot, 'skills/golem-powers/golem-install/scripts', file), path.join(linker, file));
+  }
   cpSync(path.join(path.dirname(installer), 'machine-host.mjs'), path.join(directory, 'machine-host.mjs'));
   cpSync(path.join(path.dirname(installer), 'hook-paths.mjs'), path.join(directory, 'hook-paths.mjs'));
   cpSync(path.join(path.dirname(installer), 'fleet-jobs.mjs'), path.join(directory, 'fleet-jobs.mjs'));
@@ -2132,4 +2140,26 @@ test('fleet opt-in never aliases the retired M1 owner profile', () => {
 
 test('shipped fleet hosts stay disabled pending a separate rollout', () => {
   expect(realManifest.fleet_hosts).toEqual([]);
+});
+
+
+test('owner update links the checkout catalog before receipt emission; dry-run does not write', () => {
+  const fx = fixture();
+  const dry = run(fx, '--update'); expect(dry.status).toBe(0); expect(dry.out).toContain('catalog skills: missing=3');
+  expect(existsSync(path.join(fx.home, '.agents/skills/demo-gate'))).toBe(false);
+  const result = run(fx, '--update', '--apply'); expect(result.status).toBe(0);
+  expect(result.out).toContain('catalog skills: linked=3');
+  for (const root of ['.claude/skills', '.agents/skills', '.codex/skills']) {
+    expect(realpathSync(path.join(fx.home, root, 'demo-gate'))).toBe(path.join(fx.repo, 'skills/golem-powers/demo-gate'));
+  }
+  expect(run(fx, '--update', '--apply').out).toContain('catalog skills: linked=0');
+});
+test('owner update refuses a foreign catalog entry before hook writes', () => {
+  const fx = fixture();
+  mkdirSync(path.join(fx.home, '.agents/skills/demo-gate'), { recursive: true });
+  const before = readFileSync(fx.settingsPath, 'utf8');
+  const result = run(fx, '--update', '--apply');
+  expect(result.status).not.toBe(0); expect(result.out).toContain('demo-gate: existing entry');
+  expect(readFileSync(fx.settingsPath, 'utf8')).toBe(before);
+  expect(existsSync(live(fx))).toBe(false);
 });
