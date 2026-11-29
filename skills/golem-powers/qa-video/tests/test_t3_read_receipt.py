@@ -173,3 +173,20 @@ def test_saved_provider_copy_under_checkout_is_not_live_source(tmp_path):
     with pytest.raises(ValueError, match='canonical live provider'):
         receipt.record(tmp_path, tmp_path/'activity.json', tmp_path/'send.json', tmp_path/'findings.json',
                        provider_session=copied, read_thread=live_read(tmp_path))
+
+
+def test_only_exact_service_workspace_preparation_before_provider_is_allowed(tmp_path):
+    from urllib.parse import quote
+    image, activity, send = fixture(tmp_path)
+    prep = {'runId': 'setup', 'type': 'command_execution',
+            'itemId': 'turn-item:provider:claudeAgent:native-item:workspace-preparation%3A'+quote('setup', safe=''),
+            'title': 'Workspace ready', 'text': '$ Preparing workspace\nWorkspace preparation completed.',
+            'status': 'completed', 'messageId': None, 'createdBy': None, 'creationSource': None,
+            'updatedAt': '2099-01-01T00:00:00Z'}
+    activity['items'].insert(0, prep)
+    record(tmp_path, image, activity, send)
+    check(tmp_path)
+    prep['updatedAt'] = '2099-01-01T00:00:02Z'
+    with pytest.raises(ValueError, match='precede every provider'): record(tmp_path, image, activity, send)
+    prep['updatedAt'] = '2099-01-01T00:00:00Z'; prep['text'] = '$ arbitrary agent command'
+    with pytest.raises(ValueError, match='unknown activity'): record(tmp_path, image, activity, send)

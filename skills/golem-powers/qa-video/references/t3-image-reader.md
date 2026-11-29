@@ -48,7 +48,10 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    an expired owned task, preserve partial text and unread IDs; no shell fallback.
 6. Export t3_thread_read(view activity)'s complete structuredContent under visual/t3/.
    Only observed activity kinds user_message, assistant_message, system_notice and
-   checkpoint are accepted; checkpoint text must be exactly `[]`. Unknown types,
+   checkpoint are accepted; checkpoint text must be exactly `[]`. The sole
+   management exception is T3's exact observed Workspace ready preparation record,
+   identified by its encoded native item ID/title/text/status and required to
+   precede every provider user turn. Ordinary command_execution is still refused. Unknown types,
    truncation and incomplete exports fail closed. Save the returned JSON findings
    as an opaque-ID-to-finding map. Locate the child's actual provider session from
    its own T3 worktree's Claude project directory, not a copied or child-written log.

@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 spec = importlib.util.spec_from_file_location('policy', Path(__file__).with_name('reader-policy.py'))
 policy = importlib.util.module_from_spec(spec)
@@ -77,7 +78,21 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread):
     admission = policy.validate(work/'visual/cost-admission.json', paths)
     if row['run_id'] != admission['run_id']:
         raise ValueError('stale receipt')
+    preparations = []
     for item in activity['items']:
+        # T3 emits this service-owned item when creating an isolated checkout.
+        # It is not an agent command. Admit only its exact observed lifecycle;
+        # every ordinary/unknown command_execution still fails the allowlist.
+        preparation_id = ('turn-item:provider:' + row['reader_provider']
+                          + ':native-item:workspace-preparation%3A' + quote(item['runId'], safe=''))
+        if (item['type'] == 'command_execution' and item.get('itemId') == preparation_id
+                and item['runId'] != send['runId'] and item.get('title') == 'Workspace ready'
+                and item.get('text') == '$ Preparing workspace\nWorkspace preparation completed.'
+                and item.get('status') == 'completed' and item.get('messageId') is None
+                and item.get('createdBy') is None and item.get('creationSource') is None
+                and not item.get('textTruncated')):
+            preparations.append(item)
+            continue
         if (item['type'] not in ACTIVITY_TYPES or item.get('textTruncated')
                 or (item['type'] == 'checkpoint' and item.get('text') != '[]')):
             raise ValueError('unknown activity, truncation or changed checkpoint')
@@ -135,6 +150,9 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread):
             permitted = {'text', 'image'} if event['type'] == 'user' else {'text', 'thinking', 'redacted_thinking'}
             if not isinstance(content, list) or any(c.get('type') not in permitted for c in content):
                 raise ValueError('tool use or unknown provider content')
+    first_user = min(stamp(e['timestamp']) for e in events if e['type'] == 'user')
+    if any(stamp(i['updatedAt']) >= first_user for i in preparations):
+        raise ValueError('workspace preparation must precede every provider user turn')
     candidates = []
     for event in events:
         content = event.get('message', {}).get('content', [])
