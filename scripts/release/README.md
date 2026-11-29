@@ -121,8 +121,9 @@ reach it through the authorized ratchet sync, `scripts/ratchet/live-rows.sh --sy
 which calls `scripts/ratchet/sync-m1.py` (Etan #32; standards/ratchet.md § M1 sync).
 That path backs up the skill roots, verifies the assets, installs with
 `--from-file --sums --preserve-releases`, repoints the links and writes the success
-marker under `~/.golems/m1-sync/`. A direct install writes no marker, and a later
-`--sync-m1` to that same commit then stops with "needs attention: no success marker".
+marker under `~/.golems/m1-sync/`. A direct install writes no marker; unless an earlier
+sync to that same commit already left one, a later `--sync-m1` to it stops with
+"needs attention: no success marker".
 
 Pass `--preserve-releases` to keep every previously installed release directory
 when activating an update. The default keeps the current release and two prior
