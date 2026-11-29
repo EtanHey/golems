@@ -26,6 +26,7 @@
     "test-skill-catalog-lint.bats",
     "test-stalker-brainlayer.bats",
     "test-stalker-durable-failures.bats",
+    "test-storage-cleanup-no-brew.bats",
     "test-stream-helpers.bats",
     "test-sync-config.bats",
     "test-wired-hook-shared-parser.bats",

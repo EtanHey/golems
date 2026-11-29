@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Default attached-image Claude adapter for visual-batch --helper. No Read tool.
+"""Legacy evaluation-only Claude adapter for explicit visual-batch --helper. No Read tool.
 
 Uses the existing Claude CLI session/settings unless a key is explicitly configured.
 Tools and MCP remain disabled; login startup is not hermetic isolation.

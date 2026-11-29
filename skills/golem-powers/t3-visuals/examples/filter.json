@@ -1,0 +1,38 @@
+{
+  "id": "filter-explainer",
+  "title": "A filter keeps only matching records",
+  "source": "Illustrative fixture: prices [10, 20, 30]; keep price <= 20. Computed in evals/explainer.test.mjs.",
+  "scenes": [
+    {
+      "id": "input",
+      "label": "3 records",
+      "fact": "Our illustrative list starts with three priced records, and every record remains present before any filtering begins.",
+      "verdict": "All three start here.",
+      "detail": "Input prices: [10, 20, 30]. A record is one item in this list.",
+      "value": 3,
+      "caption": "Three records before filtering"
+    },
+    {
+      "id": "filter",
+      "label": "2 matches",
+      "fact": "A filter keeps records matching its rule, so a twenty dollar ceiling keeps two of these three records.",
+      "verdict": "The expensive record leaves.",
+      "detail": "[10, 20, 30].filter(price => price <= 20) returns [10, 20].",
+      "value": 2,
+      "caption": "Price ceiling keeps two"
+    },
+    {
+      "id": "decision",
+      "label": "Your call",
+      "fact": "Keeping the twenty dollar ceiling returns two records, while removing that ceiling returns all three original records.",
+      "verdict": "Which ceiling suits you?",
+      "detail": "Illustrative options, not a requested owner action. Recommended: keep the ceiling to preserve the stated limit. Alternative: remove it for more results.",
+      "value": 2,
+      "options": [
+        "Keep ceiling: limit preserved (recommended)",
+        "Remove ceiling: more results, no price limit"
+      ],
+      "caption": "Limit or more choice"
+    }
+  ]
+}
