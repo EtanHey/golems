@@ -316,10 +316,20 @@ actionable error before GitHub, lease or issuer probes. Creating the file only s
 inputs; it does not install hooks, deploy the checker or prove the whole live tier. The lead runs
 that post-install tier, including real issuers and publication, after review.
 
-M1 sync is **off by default**. `--sync-m1` requires Etan's standing authorization for M1
-installs (pending, #32); without it the parity row stays red after a guarded merge until he
-authorizes a sync. `--no-sync-m1` explicitly retains the default after a manual sync. Both
+M1 sync is **off by default** in `live-rows.sh`. `--sync-m1` requires Etan's standing
+authorization for M1 installs (#32); without it the parity row stays red after a guarded merge
+until he authorizes a sync. `--no-sync-m1` explicitly retains the default after a manual sync. Both
 paths keep parity read-only and blocking, with no sync-helper invocation.
+`post-merge-live.sh` requests the authorized sync itself: after the lease check and the M4 hook
+install (which moves hooks-live to master) it runs `python3 -B scripts/ratchet/sync-m1.py
+--check-authorization`. Valid: it waits, bounded by `--release-wait-min` (default 15), for
+`v<UTC commit date of hooks-live HEAD>-<sha7>` with its 3 uploaded assets, then calls live-rows with
+`--sync-m1`. Each `gh release view` in the wait is timed out at the remaining deadline and a late
+answer is rejected; no release by the deadline stops before the rows with `release v… for <sha8>
+not published after <n> min`. Missing/invalid authorization keeps the read-only path and prints
+`M1 sync not authorized (Etan #32): parity may fail after a skill-touching merge`; the script never
+creates the file. `--no-sync-m1 "<why>"` prints the reason and passes `--no-sync-m1`; there is no
+environment-variable bypass. sync-m1.py owns every M1-side step.
 Authorization is `~/.golems/ratchet/m1-sync-authorized.json`: a regular, current-user-owned file
 with no group/other permissions, opened with O_NOFOLLOW and checked with fstat; its parent must
 not be group/world-writable. This is a policy gate: anything that can set HOME can forge it;
