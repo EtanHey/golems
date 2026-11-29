@@ -19,7 +19,7 @@
 // ~/.gemini/config/skills entry, create
 // ~/.gemini/config/skills/<name> -> ../../../.agents/skills/<name>. Never overwrites an
 // existing entry; skipped when ~/.gemini/config is missing. Reports linked=N.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { installVendorSkills } from "./vendor-skills.mjs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -84,6 +84,11 @@ function lexists(entry) {
   } catch {
     return false;
   }
+}
+
+export function linkOwnerCatalog({ home, source, apply = false }) {
+  return linkMissing({ home, sourceReal: realpathSync(path.join(source, "skills/golem-powers")), apply,
+    catalog: JSON.parse(readFileSync(path.join(source, "skills/catalog.json"), "utf8")) });
 }
 
 export function linkMissing({ home, sourceReal, apply, catalog }) {

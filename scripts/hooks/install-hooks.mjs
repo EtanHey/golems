@@ -563,14 +563,9 @@ async function install(o) {
   const machine = o.apply ? machineHost() : o.host;
   if (!machine) die("machine identity unavailable or unmapped; refusing installation");
   if (o.apply && machine !== o.host) die(`machine identity ${machine} does not match requested host ${o.host}; refusing installation`);
-  // Client installs and owner status do not load checkout-only linking code.
-  const linkMissing = o.host === "mbp" && o.update
-    ? (await import("../../skills/golem-powers/golem-install/scripts/repoint-skills.mjs")).linkMissing : null;
-  const catalogLinks = linkMissing ? {
-    home: homedir(), sourceReal: realpathSync(path.join(o.repo, "skills/golem-powers")),
-    catalog: JSON.parse(readFileSync(path.join(o.repo, "skills/catalog.json"), "utf8")),
-  } : null;
-  if (catalogLinks) console.log(`catalog skills: missing=${linkMissing({ ...catalogLinks, apply: false }).linked}`);
+  const catalogLinks = o.host === "mbp" && o.update
+    ? (await import("../../skills/golem-powers/golem-install/scripts/repoint-skills.mjs")).linkOwnerCatalog : null;
+  if (catalogLinks) console.log(`catalog skills: missing=${catalogLinks({ home: homedir(), source: o.repo }).linked}`);
   const sha = selectedPin(o, path.join(o.repo, ".worktrees", "hooks-live"));
   // Read/validate the immutable selected manifest before creating or moving the pin.
   const ctx = context(o, sha);
@@ -653,7 +648,7 @@ async function install(o) {
     console.log("dry-run: nothing written (pass --apply)");
     return 0;
   }
-  if (catalogLinks) console.log(`catalog skills: linked=${linkMissing({ ...catalogLinks, apply: true }).linked}`);
+  if (catalogLinks) console.log(`catalog skills: linked=${catalogLinks({ home: homedir(), source: o.repo, apply: true }).linked}`);
   mkdirSync(ctx.hooksDir, { recursive: true });
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
   if (!existsSync(wrapper) || !readFileSync(wrapper).equals(readFileSync(WRAPPER_SRC))) {
