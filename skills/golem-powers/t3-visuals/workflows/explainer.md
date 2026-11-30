@@ -14,10 +14,10 @@ facts into public examples or PRs. Reserve the last scene for the decision, viab
 one-line trade-offs, with the recommendation marked. If an owner action is real, give it the exact
 copy button or destination link required by the parent skill. The sample's decision is illustrative.
 
-Narration is a **real conversation**. Write each topic as a conversation written by Opus (never
-Haiku): the asker asks, the expert explains in full sentences, then the asker brings a deeper
+Narration is a **real conversation**. Write each topic as a conversation written by the `claude.judgment`
+role from standards/model-roles.json (never a cheap tier): the asker asks, the expert explains in full sentences, then the asker brings a deeper
 follow-up and the expert gives a deeper answer. Each card holds **6 to 14 turns per card**, opening
-with the asker and ending on the expert. Record the writing model in the story's `writtenBy`.
+with the asker and ending on the expert. Record that role's model, as standards/model-roles.json names it, in the story's `writtenBy`.
 
 - Every fact the listener needs is said aloud. Card text is only short pointers: a link, a chart,
   or a checklist of things only the owner can do. Exact figures and receipts go in `detail`.
@@ -29,7 +29,7 @@ with the asker and ending on the expert. Record the writing model in the story's
   limit) are checked by `adash check`.
 
 `make-spec.mjs` runs light checks only: the turn count, asker/expert order, full-sentence expert
-turns, the Opus author, quotation marks, triage, the time-phrase comma and short label/caption
+turns, the `claude.judgment` author, quotation marks, triage, the time-phrase comma and short label/caption
 pointers. Check meaning, term definitions and natural speech yourself; `adash check` owns the real
 listen lint.
 

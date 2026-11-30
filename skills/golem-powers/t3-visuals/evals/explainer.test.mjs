@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { readFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validate, makeSpec } from '../scripts/make-spec.mjs';
+import { validate, makeSpec, authorModel } from '../scripts/make-spec.mjs';
+const roles=JSON.parse(readFileSync(new URL('../../../../standards/model-roles.json',import.meta.url),'utf8')).roles;
 const work=process.env.EXPLAINER_TEST_WORK??fileURLToPath(new URL('../../../../docs.local/t3-visuals-tests/',import.meta.url));
 mkdirSync(work,{recursive:true});
 const atRef=(path,local)=>process.env.T3_VISUALS_REF?execFileSync('git',['show',`${process.env.T3_VISUALS_REF}:${path}`],{encoding:'utf8'}):readFileSync(new URL(local,import.meta.url),'utf8');
@@ -15,9 +16,9 @@ test('explainer asks route to workflow, plugin and real audits',()=>{
  assert.match(skill,/For an explainer, narrated walkthrough or interactive teaching scene/);
  assert.match(skill,/workflows\/explainer\.md/);assert.match(skill,/audio-dashboard:adash narrate/);assert.match(skill,/overflow\/contrast audits/);
 });
-test('narration rule is a real Opus conversation, not the retired fact plus verdict cadence',()=>{
+test('narration rule is a real claude.judgment conversation, not the retired fact plus verdict cadence',()=>{
  const text=(skill+' '+workflow).replace(/\s+/g,' ');
- assert.match(text,/real conversation/i);assert.match(text,/written by Opus.*never Haiku/i);assert.match(text,/6(?: to |–|-)14 turns per card/);
+ assert.match(text,/real conversation/i);assert.match(text,/written by the `claude\.judgment`.*never a cheap tier/i);assert.equal(story.writtenBy,authorModel());assert.match(text,/6(?: to |–|-)14 turns per card/);
  assert.match(text,/every fact the listener needs is said aloud/i);assert.match(text,/short pointers/i);
  assert.match(text,/first time a lane term appears, say what it is/i);
  assert.match(text,/comma after an opening time phrase/i);assert.match(text,/no quotation marks in spoken text/i);assert.match(text,/sorting.*instead of.*triage/i);
@@ -51,8 +52,8 @@ test('conversation rule refuses bad turns, quotes, triage, missing time comma, n
   ['time phrase without comma',/comma after the opening time phrase/,c=>turn(c,1,'On Tuesday evening the filter ran once.')],
   ['clock time without comma',/comma after the opening time phrase/,c=>turn(c,1,'It ran once. At 7 pm the filter ran again.')],
   ['expert fragment',/full sentences/,c=>turn(c,1,'Three records and a price')],
-  ['haiku author',/never Haiku/,c=>{c.writtenBy='claude-haiku-5-5'}],
-  ['missing author',/never Haiku/,c=>{delete c.writtenBy}],
+  ['cheap-tier author',/claude\.judgment model/,c=>{c.writtenBy=roles['claude.subagent.cheap'].model}],
+  ['missing author',/claude\.judgment model/,c=>{delete c.writtenBy}],
   ['long label',/short pointers/,c=>{c.scenes[0].label='This label is far too long to be a short pointer'}],
   ['long caption',/short pointers/,c=>{c.scenes[0].caption='This caption runs on far too long to stay a short pointer'}],
   ['old fact and verdict',/retired/,c=>{delete c.scenes[0].turns;c.scenes[0].fact='Our illustrative list starts with three priced records, and every record remains present before any filtering begins.';c.scenes[0].verdict='All three start here.'}],

@@ -1,9 +1,12 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
-import { resolve, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-// AIDEV-NOTE: narration is a real asker/expert conversation (6–14 turns per card), written by Opus.
+import { resolve, join, dirname } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+// AIDEV-NOTE: narration is a real asker/expert conversation (6–14 turns per card), written by the
+// claude.judgment role. Its model comes from standards/model-roles.json (the one place models are named).
 // These are light checks only; audio-dashboard's `adash check` owns the real listen lint.
 const SPEAKERS = ['asker', 'expert'];
+const ROLES = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../standards/model-roles.json');
+export const authorModel = () => JSON.parse(readFileSync(ROLES, 'utf8')).roles['claude.judgment'].model;
 const WEEKDAY = '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)';
 const PART = '(?:morning|afternoon|evening|night)';
 // An opening time phrase must be followed by a comma: "On Tuesday evening, ...", "At 7 pm, ...".
@@ -22,7 +25,7 @@ function checkSpoken(where, text) {
 }
 export function validate(story) {
   if (!/^[a-z][a-z0-9-]*$/.test(story.id) || !story.title || !story.source || !story.scenes?.length) throw Error('story metadata missing');
-  if (typeof story.writtenBy !== 'string' || !/opus/i.test(story.writtenBy) || /haiku/i.test(story.writtenBy)) throw Error('writtenBy must name the Opus model that wrote the conversation, never Haiku');
+  if (story.writtenBy !== authorModel()) throw Error('writtenBy must be the claude.judgment model from standards/model-roles.json');
   const ids = new Set();
   for (const s of story.scenes) {
     if (!/^[a-z][a-z0-9-]*$/.test(s.id) || ids.has(s.id)) throw Error('invalid/duplicate scene id');
