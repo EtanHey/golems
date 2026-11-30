@@ -12,24 +12,39 @@ const read = (file) => process.env.GROKBOT_CONTRACT_REF
   ? execFileSync('git', ['show', `${process.env.GROKBOT_CONTRACT_REF}:${prefix}${file}`], { ...gitOptions, stdio: ['ignore', 'pipe', 'pipe'] })
   : readFileSync(new URL(`${prefix}${file}`, repoRoot), 'utf8');
 
-test('relay route keeps the ask in the orc thread and sends only one pointer', () => {
+test('relay route: orc writes the addressed ask in the orc thread or inbox and the poller wakes the bot', () => {
   for (const file of ['SKILL.md', 'workflows/ask.md']) {
     const text = read(file).replace(/\s+/g, " ");
     assert.match(text, /Only orc sends/);
-    assert.match(text, /full ask.*orc thread/i);
-    assert.match(text, /relay request/);
-    assert.match(text, /one pointer with no ask text/i);
-    assert.match(text, /reads the thread and relays/);
+    assert.match(text, /full ask.*orc thread or the orc inbox/i);
+    assert.match(text, /addressed to the orchestrator bot/i);
+    assert.match(text, /please relay to/);
+    assert.match(text, /poller.*within about two minutes/i);
+    assert.match(text, /no webhook pointer is needed/i);
+    assert.match(text, /relays to its arms/);
     assert.match(text, /no repeat sends/i);
   }
 });
 
-test('HTTP 200 cannot prove acted and the pointer starts UNPROVEN', () => {
+test('the route no longer requires a webhook pointer step', () => {
+  for (const file of ['SKILL.md', 'workflows/ask.md', 'workflows/create.md']) {
+    const text = read(file).replace(/\s+/g, " ");
+    assert.doesNotMatch(text, /one pointer/i, file);
+    assert.doesNotMatch(text, /pointer step/i, file);
+    assert.doesNotMatch(text, /pointer('s)? receipt/i, file);
+    assert.doesNotMatch(text, /sends? (one|a|the) pointer/i, file);
+  }
+  const evals = read('evals/evals.json');
+  assert.doesNotMatch(evals, /only orc sends the pointer/i);
+  assert.doesNotMatch(evals, /Record pointer receipt/i);
+});
+
+test('only an answer in the thread proves acted; the route is proven by the first answered relay', () => {
   for (const file of ['SKILL.md', 'workflows/ask.md']) {
     const text = read(file).replace(/\s+/g, " ");
-    assert.match(text, /200.*only.*pointer.*receipt/i);
     assert.match(text, /ACTED only when.*answers in the thread/);
-    assert.match(text, /UNPROVEN until.*first answered relay/);
+    assert.match(text, /proven once the registry records the first answered relay/);
+    assert.doesNotMatch(text, /UNPROVEN/);
   }
 });
 
@@ -55,6 +70,46 @@ test('registry requires explicit configuration with no default and stops on miss
   assert.match(text, /Read only this one resolved path/);
   assert.match(text, /missing.*stop.*ask orc/i);
   assert.match(text, /never read.*transcript.*payload/i);
+});
+
+// A line that starts with an orc fleet heading would wake the bot if copied into the inbox.
+const headingStart = /^[ \t>]*#{3}[ \t]*@?orc[ \t]*(?:->|→|=>|⟶)/;
+
+test('the wake heading format is described in words, never written as a heading line', () => {
+  for (const file of ['SKILL.md', 'workflows/ask.md']) {
+    const text = read(file).replace(/\s+/g, " ");
+    assert.match(text, /starts with the fleet heading/i, file);
+    assert.match(text, /three hashes, the word orc, the arrow, the orchestrator bot's handle .*with an at sign, a dash, the time, then a one-line ask/i, file);
+    assert.match(text, /Only orc writes (that|the) heading line/, file);
+    assert.match(text, /Naming the bot in prose does not wake it/, file);
+  }
+  const files = execFileSync('git', ['ls-files', '--', prefix], gitOptions).trim().split('\n');
+  for (const file of files) {
+    const text = read(file.slice(prefix.length));
+    const lines = text.split('\n');
+    if (file.endsWith('.json')) {
+      JSON.stringify(JSON.parse(text), (key, value) => {
+        if (typeof value === 'string') lines.push(...value.split('\n'));
+        return value;
+      });
+    }
+    for (const line of lines) assert.doesNotMatch(line, headingStart, `${file}: a line starts with an orc fleet heading`);
+  }
+  for (const line of readFileSync(new URL('scripts/tests/grokbot-contract.test.mjs', repoRoot), 'utf8').split('\n')) {
+    assert.doesNotMatch(line, headingStart, 'contract test: a line starts with an orc fleet heading');
+  }
+});
+
+test('secrets stay by file reference only in the skill and the relay workflow', () => {
+  for (const file of ['SKILL.md', 'workflows/ask.md']) {
+    const text = read(file).replace(/\s+/g, " ");
+    assert.match(text, /Secrets are passed by file reference only/, file);
+    assert.match(text, /never read secret contents into a transcript or put them in a payload/i, file);
+  }
+  const evals = JSON.parse(read('evals/evals.json'));
+  const entry = evals.find((e) => e.name === 'secret-by-reference');
+  assert.ok(entry, 'secret-by-reference eval');
+  assert.match(entry.description, /file reference only/);
 });
 
 test('public skill files contain no deployment identities, URLs or secret-file paths', () => {
@@ -92,7 +147,7 @@ test('create frame and named eval cases cover registry and relay failures', () =
     assert.match(frame, new RegExp('`' + field + '`'));
   }
   const evals = JSON.parse(read('evals/evals.json'));
-  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry']) {
+  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry', 'no-pointer-needed', 'secret-by-reference', 'heading-wakes-not-prose']) {
     assert.ok(evals.some((entry) => entry.name === name), name);
   }
 });

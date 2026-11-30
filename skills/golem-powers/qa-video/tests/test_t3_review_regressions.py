@@ -17,8 +17,8 @@ def test_handwritten_minimal_receipt_cannot_finalize(tmp_path):
         receipt.policy.check(tmp_path, '/absent')
 
 
-@pytest.mark.parametrize('kind', ['command_execution', 'unknown_future_type'])
-def test_unknown_activity_type_fails_closed(tmp_path, kind):
+@pytest.mark.parametrize('kind', ['command_execution', 'tool_call'])
+def test_execution_activity_type_fails_closed(tmp_path, kind):
     image, activity, send = fixture(tmp_path)
     activity['items'].append({'runId': 'r', 'type': kind})
     with pytest.raises(ValueError): record(tmp_path, image, activity, send)

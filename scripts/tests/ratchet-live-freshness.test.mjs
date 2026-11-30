@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { parse } from 'yaml';
-import { checkLiveFreshness, recoveryCommand, postMergeCommand } from '../ratchet/live-freshness.mjs';
+import { checkLiveFreshness, recoveryCommand, postMergeCommand, batchDeclaration, bindMergedPull } from '../ratchet/live-freshness.mjs';
 import { evaluate } from '../ratchet/table.mjs';
 mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
@@ -176,6 +176,7 @@ if (a[0] === 'show' && a[1] === e.FIXTURE_BASE + ':scripts/ratchet/rows.json') {
 }
 if (a[0] === 'worktree' && a[1] === 'add' && a[2] === '--detach' && a[3] === e.RUNNER_TEMP + '/base' && a[4] === e.FIXTURE_BASE) process.exit(0);
 if (a[0] === 'log' && a.includes('origin/master')) { console.log(e.FIXTURE_GUARDED); process.exit(0); }
+if (a[0] === 'show' && a.includes('--format=%B')) { console.log('ordinary merge'); process.exit(0); }
 if (a[0] === 'show' && a[1] === 'origin/master:scripts/ratchet/rows.json') {
   console.log(JSON.stringify({schema: 1, rows: [{id:'live', metric:'live', kind:'real', runner:'live', direction:'pass', ceiling:true, bug_sha:e.FIXTURE_BASE, fix_sha:e.FIXTURE_GUARDED, command:'false'}]})); process.exit(0);
 }
@@ -232,3 +233,136 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
     expect(workflow.on.pull_request_target).toBeUndefined();
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }, 30_000);
+
+// Synthetic guarded history, oldest first. No network or live install.
+function batchFixture(count = 3) {
+  const now = Date.parse('2026-11-30T00:00:00Z');
+  const members = Array.from({ length: count }, (_, i) => ({
+    number: 100 + i, body: `Batch: morning ${i + 1}/3`, base: { ref: 'master' },
+    merged_at: new Date(now - 60 * 60000 + i * 60000).toISOString(),
+    merge_commit_sha: String(i + 1).repeat(40), comments: [],
+  }));
+  const tip = members.at(-1);
+  const extra = { guardedHead: tip.merge_commit_sha, pulls: [tip], comments: [], expectedReal: 2,
+    prScope: true, expectedMacReal: 2, now, candidateBody: 'Batch: morning 3/3', batchMembers: members };
+  const receipt = (ok = true) => ({ ...pass, body: pass.body.replace(sha, tip.merge_commit_sha).replace('"ok":true', `"ok":${ok}`)
+    + '\n<!-- ratchet-batch: ' + JSON.stringify({ id: 'morning', merges: members.map(p => ({ pr: p.number, head: p.merge_commit_sha })) }) + ' -->' });
+  const mac = { ...pass, body: receipt().body.split('\n').slice(0, 2).join('\n').replaceAll('golems-ratchet-live', 'golems-ratchet-mac') };
+  return { extra, members, receipt, mac };
+}
+test('batch: the third PR stays green after two declared merges before the tip receipt', () => {
+  const { extra } = batchFixture(2);
+  expect(checkLiveFreshness(extra).ok).toBe(true);
+  expect(checkLiveFreshness(extra).batch).toBe(true);
+});
+test('batch: fifth merge and invalid declarations fail closed for everyone', () => {
+  const { extra } = batchFixture(5);
+  expect(checkLiveFreshness(extra).ok).toBe(false);
+  for (const candidateBody of ['', 'Batch: other 3/3']) expect(checkLiveFreshness({ ...batchFixture().extra, candidateBody }).ok).toBe(false);
+});
+test('batch: deadline is first merge plus two hours, for every PR and schedule', () => {
+  const { extra } = batchFixture(2);
+  for (const prScope of [false, true]) for (const candidateBody of ['', extra.candidateBody]) {
+    expect(checkLiveFreshness({ ...extra, now: extra.now + 60 * 60000 + 1, prScope, candidateBody }).ok).toBe(false);
+  }
+  expect(checkLiveFreshness({ ...extra, now: extra.now + 60 * 60000 }).ok).toBe(true);
+});
+test('batch: failed receipt goes red for everyone; passing bound tip receipt clears batch', () => {
+  const { extra, members, receipt, mac } = batchFixture();
+  members[0].comments = [receipt(false)];
+  expect(checkLiveFreshness({ ...extra, prScope: false }).ok).toBe(false);
+  expect(checkLiveFreshness({ ...extra, comments: [receipt(), mac], prScope: false }).ok).toBe(true);
+  members[0].comments = [];
+  for (const prScope of [false, true]) {
+    expect(checkLiveFreshness({ ...extra, comments: [receipt(false)], prScope }).ok).toBe(false);
+    expect(checkLiveFreshness({ ...extra, comments: [receipt(), mac], candidateBody: '', now: extra.now + 200 * 60000, prScope }).ok).toBe(true);
+  }
+  expect(checkLiveFreshness({ ...extra, comments: [pass], prScope: false }).ok).toBe(true); // stale PASS cannot close the batch, but declared grace remains
+});
+
+test('batch declarations reject overflow, duplicates and malformed totals', () => {
+  expect(batchDeclaration('description only')).toBeNull();
+  expect(batchDeclaration('batch: informal prose')).toBeNull();
+  expect(batchDeclaration('Batch: good 1/4')).toEqual({ id: 'good', index: 1, total: 4 });
+  for (const body of ['Batch: bad 5/5', 'Batch: bad 3/2', 'Batch: bad 1/0', 'Batch: bad 1/3\nBatch: bad 1/3'])
+    expect(() => batchDeclaration(body)).toThrow();
+});
+test('batch receipt must cover the completed tip exactly; absent or forged coverage cannot clear overdue batch', () => {
+  const { extra, receipt } = batchFixture();
+  const now = extra.now + 200 * 60000;
+  for (const body of [receipt().body.split('\n').slice(0, 2).join('\n'), receipt().body.replace('"pr":100', '"pr":999')])
+    expect(checkLiveFreshness({ ...extra, now, comments: [{ ...pass, body }] }).ok).toBe(false);
+  const incomplete = batchFixture(2);
+  expect(checkLiveFreshness({ ...incomplete.extra, now, comments: [incomplete.receipt()] }).ok).toBe(false);
+});
+
+test('r1 admission: duplicate and fifth ordinals are red BEFORE merge', () => {
+  for (const count of [1, 3, 4]) {
+    const f = batchFixture(count);
+    if (count === 4) f.members.forEach((p, i) => p.body = `Batch: morning ${i + 1}/4`);
+    for (const candidateBody of [`Batch: morning 1/${count === 4 ? 4 : 3}`, `Batch: morning ${count}/${count === 4 ? 4 : 3}`])
+      expect(checkLiveFreshness({ ...f.extra, candidateBody }).ok).toBe(false);
+  }
+});
+test('r1 admission: a closed id cannot be reused BEFORE merge', () => {
+  const f = batchFixture();
+  expect(checkLiveFreshness({ ...f.extra, comments: [f.receipt(), f.mac], candidateBody: 'Batch: morning 1/3' }).ok).toBe(false);
+});
+test('r1 closure: live coverage with no tip Mac verdict cannot close', () => {
+  const f = batchFixture();
+  expect(checkLiveFreshness({ ...f.extra, prScope: false, now: f.extra.now + 200 * 60000, comments: [f.receipt()] }).ok).toBe(false);
+});
+test('r1 singleton declaration cannot defer Mac rows', () => {
+  expect(() => batchDeclaration('Batch: singleton 1/1')).toThrow();
+});
+test('r1 recovery: abandoned 2/3 stays red until logged short closure and tip Mac pass', () => {
+  const f = batchFixture(2), now = f.extra.now + 200 * 60000;
+  const coverage = { id: 'morning', merges: f.members.map(p => ({ pr: p.number, head: p.merge_commit_sha })), close_short: 'third member abandoned after review', declared_total: 3 };
+  const live = { ...pass, body: f.receipt().body.split('\n').slice(0, 2).join('\n') + '\n<!-- ratchet-batch: ' + JSON.stringify(coverage) + ' -->' };
+  const mac = { ...pass, body: f.receipt().body.split('\n').slice(0, 2).join('\n').replaceAll('golems-ratchet-live', 'golems-ratchet-mac') };
+  expect(checkLiveFreshness({ ...f.extra, now, prScope: false }).ok).toBe(false);
+  expect(checkLiveFreshness({ ...f.extra, now, prScope: false, comments: [live] }).ok).toBe(false);
+  expect(checkLiveFreshness({ ...f.extra, now, prScope: false, expectedMacReal: 2, comments: [live, mac] }).ok).toBe(true);
+});
+
+test('r1 admission: historical closed id stays reserved after a later ordinary merge', () => {
+  expect(check([pass], { prScope: true, candidateBody: 'Batch: old-id 1/3', usedBatchIds: ['old-id'] }).ok).toBe(false);
+  expect(check([pass], { prScope: true, candidateBody: 'Batch: fresh-id 1/3', usedBatchIds: ['old-id'] }).ok).toBe(true);
+  expect(check([pass], { prScope: true, candidateBody: 'Batch: fresh-id 2/3' }).ok).toBe(false);
+  expect(check([pass], { prScope: true, candidateBody: 'Batch: fresh-id 1/3', candidateGuarded: false }).ok).toBe(false);
+});
+test('r1 prose: lowercase batch line cannot turn ordinary receipt red', () => {
+  expect(check([pass], { pulls: [{ ...pulls[0], body: 'batch: ordinary prose' }] }).ok).toBe(true);
+});
+
+for (const ordinal of [1, 2]) test(`r2 forgotten Batch commit line at member ${ordinal} fails closed`, () => {
+  const f = batchFixture(ordinal), d = { id: 'morning', index: ordinal, total: 3 };
+  f.members.at(-1).batchMismatch = { pr: d, commit: null };
+  const result = checkLiveFreshness({ ...f.extra, prScope: false });
+  expect(result.ok).toBe(false);
+  expect(result.reason).toContain('Batch declaration disagreement');
+});
+
+test('r2 disagreement recovery must record both declarations plus reason and both tip verdicts', () => {
+  const f = batchFixture(2);
+  f.members[1].batchMismatch = { pr: {id:'morning',index:2,total:3}, commit:null };
+  const metadata = { id:'morning', merges:f.members.map(p=>({pr:p.number,head:p.merge_commit_sha})),
+    declaration_mismatches:[{pr:101,head:f.members[1].merge_commit_sha,pr_batch:f.members[1].batchMismatch.pr,commit_batch:null}],
+    close_short:'forgotten middle line',declared_total:3 };
+  const live = { ...pass, body:f.receipt().body.split('\n').slice(0,2).join('\n')+'\n<!-- ratchet-batch: '+JSON.stringify(metadata)+' -->' };
+  expect(checkLiveFreshness({...f.extra,prScope:false,comments:[live,f.mac]}).ok).toBe(true);
+  for(const key of ['declaration_mismatches','close_short']) {
+    const broken={...metadata}; delete broken[key];
+    const bad={...live,body:live.body.replace(JSON.stringify(metadata),JSON.stringify(broken))};
+    expect(checkLiveFreshness({...f.extra,prScope:false,comments:[bad,f.mac]}).ok).toBe(false);
+  }
+});
+
+test('r2 binding rejects a missing PR-body line or different committed declaration', () => {
+  for(const [prBody, mergeBody] of [['', 'Batch: morning 1/3'], ['Batch: morning 1/3', 'Batch: other 1/3']]) {
+    const f=batchFixture(1);
+    const tip=bindMergedPull({...f.members[0],body:prBody},mergeBody);
+    const result=checkLiveFreshness({...f.extra,pulls:[tip],batchMembers:[tip],prScope:false});
+    expect(result.ok).toBe(false); expect(result.reason).toContain('Batch declaration disagreement');
+  }
+});

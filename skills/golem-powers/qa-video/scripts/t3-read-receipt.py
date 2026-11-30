@@ -22,12 +22,53 @@ spec = importlib.util.spec_from_file_location('policy', Path(__file__).with_name
 policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
 
-ACTIVITY_TYPES = {'user_message', 'assistant_message', 'system_notice', 'checkpoint'}
+# Only these activity kinds supply read evidence. Unknown kinds fail closed.
+EVIDENCE_FIELDS = {'user_message': ('runId', 'messageId', 'text'),
+                   'assistant_message': ('runId', 'text')}
+# Pure narration observed in real T3 exports; never a source of read evidence.
+SKIPPABLE_ACTIVITY_TYPES = {'reasoning', 'system_notice'}
+EXECUTION_TYPES = {'command_execution', 'file_change', 'dynamic_tool', 'subagent',
+                   'mcp_tool_call', 'mcp_tool_result', 'web_search', 'web_fetch',
+                   'tool_call', 'tool_use', 'tool_result'}
 # These are the outer record types observed in the real Claude session. Unknown
 # types fail closed, as do tool_use/tool_result or other unknown content blocks.
 SESSION_TYPES = {'custom-title', 'queue-operation', 'attachment', 'user', 'assistant',
                  'atis-latch', 'api-request-shape', 'api-request-blob', 'api-request',
                  'last-prompt', 'cost-state', 'mode', 'system'}
+
+
+def activity_export(value):
+    """Accept a legacy complete export or an ordered JSON array of MCP pages.
+
+    Pages are saved verbatim as structuredContent (or its MCP wrapper), starting
+    at afterPosition=-1. Never interpret a last page alone as a complete export.
+    """
+    if not isinstance(value, list):
+        value = value.get('structuredContent', value)
+        if value.get('hasMore') or value.get('earlierPosition') is not None:
+            raise ValueError('complete activity export required')
+        return value
+    if not value:
+        raise ValueError('complete activity export required')
+    pages = [p.get('structuredContent', p) for p in value]
+    first = pages[0]
+    if first.get('earlierPosition') is not None:
+        raise ValueError('activity pages must start at afterPosition=-1')
+    items = []
+    cursor = -1
+    for n, page in enumerate(pages):
+        if (page['thread']['threadId'] != first['thread']['threadId']
+                or page['recentRuns'] != first['recentRuns']):
+            raise ValueError('activity thread or run metadata changed between pages')
+        positions = [i['position'] for i in page['items']]
+        if not positions or positions != list(range(cursor + 1, cursor + 1 + len(positions))):
+            raise ValueError('activity pages missing, repeated or out of order')
+        cursor = positions[-1]
+        if page.get('nextPosition') != cursor or page.get('hasMore') is not (n < len(pages)-1):
+            raise ValueError('complete activity pages and matching nextPosition required')
+        items.extend(page['items'])
+    return {**first, 'items': items, 'hasMore': False, 'earlierPosition': None,
+            'nextPosition': cursor}
 
 
 def stamp(value):
@@ -131,7 +172,9 @@ def expected_model(row):
 def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fresh_hub):
     """Re-derive every accepted field; callers supply the live source, never the child."""
     work = Path(work).resolve()
-    send, activity = row['source_send'], row['source_activity']
+    send, activity = row['source_send'], activity_export(row['source_activity'])
+    if activity['thread']['threadId'] != send['threadId']:
+        raise ValueError('activity thread differs from send')
     attachments = send['attachments']
     if not isinstance(attachments, list) or not 1 <= len(attachments) <= 8:
         raise ValueError('one send must prove 1..8 attachments')
@@ -149,8 +192,10 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fr
         # T3 emits this service-owned item when creating an isolated checkout.
         # It is not an agent command. Admit only its exact observed lifecycle;
         # every ordinary/unknown command_execution still fails the allowlist.
+        if item.get('type') in SKIPPABLE_ACTIVITY_TYPES:
+            continue
         preparation_id = ('turn-item:provider:' + row['reader_provider']
-                          + ':native-item:workspace-preparation%3A' + quote(item['runId'], safe=''))
+                          + ':native-item:workspace-preparation%3A' + quote(item.get('runId') or '', safe=''))
         if (item['type'] == 'command_execution' and item.get('itemId') == preparation_id
                 and item['runId'] != send['runId'] and item.get('title') == 'Workspace ready'
                 and item.get('text') == '$ Preparing workspace\nWorkspace preparation completed.'
@@ -159,9 +204,14 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fr
                 and not item.get('textTruncated')):
             preparations.append(item)
             continue
-        if (item['type'] not in ACTIVITY_TYPES or item.get('textTruncated')
+        if (item.get('type') in EXECUTION_TYPES
+                or item.get('type') not in EVIDENCE_FIELDS.keys() | {'checkpoint'}
+                or item.get('textTruncated')
                 or (item['type'] == 'checkpoint' and item.get('text') != '[]')):
-            raise ValueError('unknown activity, truncation or changed checkpoint')
+            raise ValueError('unknown activity execution, truncation or changed checkpoint')
+        if any(field not in item or not isinstance(item[field], str)
+               for field in EVIDENCE_FIELDS.get(item['type'], ())):
+            raise ValueError('required read evidence fields missing')
     if activity.get('hasMore') or activity.get('earlierPosition') is not None:
         raise ValueError('complete activity export required')
     run = next(r for r in activity['recentRuns'] if r['runId'] == send['runId'])
@@ -198,7 +248,7 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fr
     answers = [m['text'] for m in messages if m['role'] == 'assistant']
     if len(users) != 1 or len(answers) != 1 or len(messages) != 2:
         raise ValueError('one complete attachment message and response required')
-    selected = [i for i in activity['items'] if i['runId'] == send['runId']]
+    selected = [i for i in activity['items'] if i.get('runId') == send['runId']]
     if not any(i.get('messageId') == send['messageId'] and i['type'] == 'user_message'
                and i.get('text') == users[0] for i in selected):
         raise ValueError('fresh message differs from receipt')
