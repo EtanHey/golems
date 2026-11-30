@@ -128,6 +128,46 @@ job's owner reviews and installs the printed definition through its own guarded
 installer. If adopting an env-loader wrapper, keep that loader as the fixed
 target to retain its environment setup.
 
+## Adopting an installed job
+
+`adopt-job-app.mjs` does the whole adoption for ONE label on this host, using
+`job-apps.json` (label, app name, owner, icon, hosts, which hosts are adopted,
+and whether the job will ever need a privacy grant):
+
+```sh
+node launchd/adopt-job-app.mjs com.tokenlayer.usage --dry-run   # prints the plan, writes nothing
+node launchd/adopt-job-app.mjs com.tokenlayer.usage             # build, register, patch, reload
+node launchd/adopt-job-app.mjs com.tokenlayer.usage --rollback  # restore the newest backup
+```
+
+It reads `~/Library/LaunchAgents/<label>.plist`, builds `~/Applications/Golems
+Jobs/<Name>.app` with the manifest's Developer ID identity (or reuses an existing
+app whose signature, bundle id, name and compiled program all match), runs
+`lsregister -f` on it, and saves a uniquely named backup under `~/Library/Application
+Support/Golems Jobs/backups/`, outside LaunchAgents so launchd never loads a copy.
+Only `ProgramArguments[0]` and `AssociatedBundleIdentifiers` change. A loaded job
+is booted out, waited on until it leaves `launchctl list`, and bootstrapped again;
+on a failed bootstrap the backup is restored and reloaded and the tool exits
+nonzero. A job that was not loaded stays unloaded. A label already adopted with
+different bytes (an unsigned or edited app, a mismatched app, a missing
+association) is refused, and so is an existing app built for another program.
+Rollback keeps the replaced plist beside the backups and leaves the app installed.
+Icons come from the owner's app (VoiceBar, BrainBar) or the builder default; the
+golems mascot is SVG and needs a square PNG before a golems job is adopted.
+
+Every job in the manifest runs a bare runtime today, so its app is built with
+`--allow-interpreter`: fine for the name and icon, and never for a privacy
+grant. Jobs marked `needs-loader` reach a protected surface (iCloud Drive,
+Apple Events) and must first get a dedicated, protected loader as their target.
+
+System Settings caches background items: after a rollback the pane can keep
+showing the app's name until macOS refreshes it, so check `launchctl list` and the
+plist itself, not the pane, for the rolled-back state.
+
+Proof: `node --test launchd/adopt-job-app.test.mjs` runs adopt, dry run,
+idempotence, rollback, re-adopt, bootstrap-failure restore and the refusals
+against a synthetic HOME with a fake `launchctl` and `lsregister`.
+
 Proof: `node --test launchd/build-job-app.test.mjs` builds an ad-hoc app under
 `docs.local/item17/`, exercises the actual native binary and checks sealing,
 arguments, env/cwd/stdin/stdout, exit status, signals and print-only patching.
