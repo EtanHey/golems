@@ -22,6 +22,14 @@ def isolated_temp_root(tmp_path, monkeypatch):
     root = tmp_path / 'temp-root'
     root.mkdir()
     monkeypatch.setenv('TMPDIR', str(root))
+    # The hook must never resolve a shell path against its own process cwd.
+    # Run it from an ordinary deep directory that is neither a temp root, an
+    # ancestor of one, nor a repo boundary, like the private regression gate's
+    # pytest cwd (docs.local/hooks-private-gate-runs/<id>), so a cd that
+    # lands on the process cwd's parent is no longer refused by accident.
+    process_cwd = tmp_path / 'gate-runs' / 'run-id'
+    process_cwd.mkdir(parents=True)
+    monkeypatch.chdir(process_cwd)
 
 
 def run(command, hook=GUARD, env=None):
@@ -98,6 +106,30 @@ NEON_CASES = [
 @pytest.mark.parametrize('command', NEON_CASES)
 def test_neon_removed_admission_stays_denied(command):
     assert run(command)[0] == 2
+
+
+# After a cd the guard cannot follow, the shell's directory is unknown. A later
+# relative cd must keep it unknown, never resolve against the hook's own cwd.
+@pytest.mark.parametrize('command', [
+    'cd "$unresolved_dir"; cd ..; rm -r .',
+    'cd "$unresolved_dir"; cd ../..; rm -rf .',
+    'cd "$unresolved_dir"; cd sub; rm -r .',
+    'cd "$unresolved_dir"; pushd ..; rm -r .',
+    'cd "$unresolved_dir"; cd ..; find . -delete',
+    'cd "$unresolved_dir"; cd ..; mv . ~/moved',
+    'cd; cd ..; rm -r .',
+    'cd -; cd ..; rm -r .',
+    'popd; cd ..; rm -r .',
+])
+def test_relative_cd_after_unknown_cwd_stays_denied(command):
+    assert run(command)[0] == 2
+
+
+def test_hook_process_cwd_is_not_the_shell_cwd():
+    # The parent of the hook's process cwd is an ordinary deletable path; the
+    # guard must still refuse because the shell's real directory is unknown.
+    assert run(f'rm -r "{Path.cwd().parent}/run-id"')[0] == 0
+    assert run('s=$(mktemp -d); cd "$s"; cd ..; rm -r .')[0] == 2
 
 
 @pytest.mark.parametrize('command', [

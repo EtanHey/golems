@@ -1049,7 +1049,7 @@ def is_dangerous_rm(
             )
             if complete:
                 expanded, complete = _expand_tilde(expanded, argument_variables)
-            if complete:
+            if complete and (current or os.path.isabs(expanded)):  # unknown "" + relative stays unknown, never this process's cwd
                 previous = current
                 current = os.path.abspath(
                     expanded
