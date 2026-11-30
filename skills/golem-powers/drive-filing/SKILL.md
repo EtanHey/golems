@@ -15,6 +15,7 @@ description: "Brain Drive upload, archive this, post-digest archival, docs.local
 |---|---|
 | Which folder, what name | § Brain Drive folder model, § Decision tree, § Naming convention (below) |
 | Put a heavy (>100KB / media / transcript) artifact into Drive, with ledger + brain_digest | § Archive a heavy artifact → [references/archive-procedure.md](references/archive-procedure.md) |
+| Archive a whole docs.local folder or a file over about 100 MB | § Archive a heavy artifact → Big files and whole folders (`brainlayer drive-archive`) |
 | Keep `docs.local/` legible over time (daily → monthly → Drive) | § docs.local lifecycle |
 | Manifest schema, disk measurement commands, path reconciliation | [references/archiving-convention.md](references/archiving-convention.md) |
 
@@ -172,6 +173,25 @@ or a `/tmp` cleanup that may hold forever-knowledge. The eight steps, in short:
 
 Never: commit a 1.5GB transcript, `rm -rf /tmp/…` before the forever check, digest without
 uploading, upload without a ledger row, re-upload what Drive already has.
+
+### Big files and whole folders: `brainlayer drive-archive`
+
+For a whole `docs.local` folder, or any file over about 100 MB, use `brainlayer drive-archive`
+instead of steps 3-4; the MCP `uploadFile` route stays for small files. The forever check and the
+credential gate still come first. Each step appends a row to the CLI's ledger (this route's ledger
+row). Commands, `--json` and the checkout invocation: [archive-procedure.md](references/archive-procedure.md#big-files-and-whole-folders-brainlayer-drive-archive).
+
+1. `drive-archive pack` → `<folder>.tar.zst` + listing + sha256 beside the folder. It refuses anything changed in the last 14 days.
+2. `drive-archive upload` → `06_ARCHIVE/<area>/<topic>/<YYYY-MM-DD>`, resumable.
+3. `drive-archive verify` → live name, size, md5, not trashed, parent.
+4. `drive-archive finalize` is this route's verified deletion step and never runs without a
+   same-session `verify` that passed. It does a live re-verify, removes only byte-identical archived
+   entries and leaves `ARCHIVED.md`; on any change it answers PARTIAL and keeps everything. It is the
+   mechanism, not the authority: step 7's authorization (Etan's, or a door already opened for this
+   work, quoted) comes before it.
+
+Listing what pack would refuse as recent: `find` may be bfs, where `-newermt '-14 days'` errors and
+prints nothing, so pass an absolute date: `find <folder> -newermt "$(date -v-14d '+%Y-%m-%dT%H:%M:%S')"`.
 
 ## docs.local lifecycle
 

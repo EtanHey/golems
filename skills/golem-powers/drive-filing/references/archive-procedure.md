@@ -92,6 +92,37 @@ Skipping the archive grants no deletion authority; § Machine hygiene rules 2 an
 
 ## Workflow
 
+### Big files and whole folders: `brainlayer drive-archive`
+
+Pick the route before step 3. For a whole `docs.local` folder, or any file over about 100 MB, use
+`brainlayer drive-archive` pack → upload → verify → finalize in place of steps 3, 4 and 7's removal;
+the MCP `createFolder` + `uploadFile` route stays for small files. The safety rules do not change:
+step 1's forever check and the credential gate come first, every step leaves a ledger row, and
+nothing is removed without verification. The CLI's docs (brainlayer `docs/drive-archive.md`) hold
+the detail; every subcommand takes `--json` and prints one result object.
+
+1. `brainlayer drive-archive pack <repo>/docs.local/<folder>` writes a deterministic
+   `<folder>.tar.zst`, a `.listing.txt` and a sha256 beside the folder. It refuses anything
+   modified in the last 14 days unless `--allow-recent`; secret-like names are excluded and stay.
+2. `brainlayer drive-archive upload <archive> --folder "Brain Drive/06_ARCHIVE/<area>/<topic>/<YYYY-MM-DD>"`
+   is resumable (re-run the same command), runs one at a time, and creates missing deeper folders
+   (the root must exist).
+3. `brainlayer drive-archive verify <archive>` checks the live Drive name, size, md5, not-trashed
+   and parent.
+4. `brainlayer drive-archive finalize <folder> --archive <archive>` is this route's verified
+   deletion step, and it never runs without a same-session `verify` that passed. It does a live
+   re-verify, needs exclusive access to the folder, writes `ARCHIVED.md` (Drive id, size, sha256,
+   md5, restore steps) and removes only byte-identical archived entries and the local archive. If
+   anything changed it answers PARTIAL (exit 1) and keeps everything. finalize is the mechanism,
+   not the authority: step 7's authorization (Etan's, or a door he already opened for this work,
+   quoted) is required before it runs.
+
+Every step, refusals included, appends to `~/.local/share/brainlayer/drive-archive/ledger.jsonl`;
+that is this route's ledger row, and `ARCHIVED.md` is the local pointer. Scope is
+`~/Gits/*/docs.local/**` only; protected names (handoffs, collab, plans, briefs, reports,
+scratch, ...) are refused. Until a brainlayer release ships it on the installed CLI, run it from a
+brainlayer checkout: `PYTHONPATH=<checkout>/src <brainlayer venv python> -c "from brainlayer.cli import app; app()" drive-archive ...`.
+
 ### 1. Decide: ephemeral or forever?
 
 Ask: **"Will future-Etan or another agent want to re-read this raw artifact a month from now?"**
@@ -144,7 +175,7 @@ mcp__google-drive__uploadFile(localPath=<absolute>, parentFolderId=<id>)
 ```
 
 - Parallel for files in the same folder is safe.
-- Big files (>100MB): the MCP handles them; just call once and wait.
+- Files over about 100 MB and whole folders: use [§ Big files and whole folders](#big-files-and-whole-folders-brainlayer-drive-archive), not the MCP.
 - Capture `id`, `link`, and `size` from each upload return.
 
 ### 5. brain_digest text content
@@ -189,6 +220,9 @@ as the single deletion gate. Write the ledger first, then require all of:
 - A one-file restore test passes.
 - Etan explicitly instructs the deletion, or already opened that door for this
   work (quote his authorization). A lead's own call is insufficient.
+
+On the `drive-archive` route, `finalize` (after a same-session `verify`) supplies the archive
+proof and does the removal; the authorization above is still required before it runs.
 
 A folder listing, matching size/name or ledger entry alone is insufficient;
 archive proof alone grants no deletion authority. Keep preservation proof outside
