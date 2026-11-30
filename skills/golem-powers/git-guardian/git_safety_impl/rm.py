@@ -933,8 +933,9 @@ def is_dangerous_rm(
             r"(?:^|[;&|(\n]\s*)(?:[^\s;&|]*/)?rm\b"
             r"(?=[^;&|\n]*(?:--recursive\b|-[A-Za-z]*[rR][A-Za-z]*))",
             active,
-        )
-        return (True, "rm command cannot be parsed safely") if direct_rm else (False, None)
+        )  # an unparsed eval is refused too: shell.py leaves its argument's rm scan to this file
+        unparsed_eval = re.search(r"(?<![\w.-])eval(?![\w.-])", active)
+        return (True, "rm command cannot be parsed safely") if direct_rm or unparsed_eval else (False, None)
 
     segments, scopes = shell_scope.split_segments(tokens)
     variables = dict(os.environ if env is None else env)
