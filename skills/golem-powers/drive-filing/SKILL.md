@@ -15,6 +15,7 @@ description: "Brain Drive upload, archive this, post-digest archival, docs.local
 |---|---|
 | Which folder, what name | § Brain Drive folder model, § Decision tree, § Naming convention (below) |
 | Put a heavy (>100KB / media / transcript) artifact into Drive, with ledger + brain_digest | § Archive a heavy artifact → [references/archive-procedure.md](references/archive-procedure.md) |
+| Archive a whole docs.local folder (a single file over 64 MiB holds at the credential gate) | § Archive a heavy artifact → Big files and whole folders (`brainlayer drive-archive`) |
 | Keep `docs.local/` legible over time (daily → monthly → Drive) | § docs.local lifecycle |
 | Manifest schema, disk measurement commands, path reconciliation | [references/archiving-convention.md](references/archiving-convention.md) |
 
@@ -163,15 +164,54 @@ or a `/tmp` cleanup that may hold forever-knowledge. The eight steps, in short:
    `repos`, `voice`); `mcp__google-drive__search` for precedent first.
 3. `createFolder` per level, keeping every ID. 4. `uploadFile`; keep `id`, `link`, `size`.
 5. `brain_digest` every text file (a background agent for >150KB).
-6. Write `docs.local/<area>/<topic>/_DRIVE-LEDGER.md` (never committed) with pending rows, then run § Verify the ledger after uploads. Never mark rows verified by hand.
-7. Write the ledger, then apply § Machine hygiene rules 2 and 5 as the single deletion gate:
-   manifest hashes must match verified archive bytes, a one-file restore test must pass,
-   and Etan must authorize deletion (or have already opened that door for this work, quoted).
+6. MCP route: write `docs.local/<area>/<topic>/_DRIVE-LEDGER.md` (never committed) with pending rows, then run § Verify the ledger after uploads. Never mark rows verified by hand.
+7. Write the ledger, then apply § Machine hygiene rules 2 and 5 as the single deletion gate.
+   On the MCP route, manifest hashes must match verified archive bytes and a one-file restore test
+   must pass (the drive-archive route's proof is below). On either route, Etan must authorize
+   deletion (or have already opened that door for this work, quoted).
    A `listFolder` result and ledger alone never authorize deletion.
 8. `brain_store` unusual archive decisions only.
 
 Never: commit a 1.5GB transcript, `rm -rf /tmp/…` before the forever check, digest without
 uploading, upload without a ledger row, re-upload what Drive already has.
+
+### Big files and whole folders: `brainlayer drive-archive`
+
+For a whole `docs.local` folder, use `brainlayer drive-archive` in place of steps 3-4 and the MCP
+route's proof in steps 6-7; the MCP `uploadFile` route stays for small files. Commands, `--json` and
+the checkout invocation: [archive-procedure.md](references/archive-procedure.md#big-files-and-whole-folders-brainlayer-drive-archive).
+
+- **Gate first.** Step 1's forever check, then the credential gate on the folder (receipt outside it;
+  `--verify` before pack and again before upload). The route runs only for a folder the classifier
+  clears: one member over its 64 MiB bound, or in an unsupported encoding, HOLDs the whole run.
+  Report the hold and escalate it to the owner. Pack's name exclusions and a successful upload
+  never replace the gate.
+- **A single file over about 100 MB** is over that bound, so it HOLDs too. Never pack or finalize
+  its parent (or a new folder around it) to move it. If scanning that covers it is proven
+  separately, its CLI path is `upload` + `verify` only (pack and finalize take only a packed
+  directory), and removing the local file is a separately authorized cleanup.
+
+1. `drive-archive pack` → `<folder>.tar.zst` + listing + sha256 beside the folder, and a source
+   manifest bound to the pack. It refuses anything changed in the last 14 days.
+2. `drive-archive upload` → `06_ARCHIVE/<area>/<topic>/<YYYY-MM-DD>`, resumable.
+3. `drive-archive verify` → live name, size, md5, not trashed, parent.
+4. `drive-archive finalize` is this route's verified deletion step and never runs without a
+   same-session `verify` that passed. It does a live re-verify, removes each archived entry only
+   after a byte-identical re-hash against the source manifest, and leaves `ARCHIVED.md`.
+   Outcomes: ok (archived entries and the local archive are gone); REFUSED, exit 2, nothing removed
+   (for example the folder changed after pack, caught before the live check); PARTIAL, exit 1:
+   entries that changed or appeared stay, matching entries are still removed, and the local
+   archive, listing and sha256 are kept (if exclusive access fails, nothing is removed). finalize is
+   the mechanism, not the authority: an identified owner and step 7's authorization (Etan's, or a
+   door already opened for this work, quoted) come before it.
+
+**Proof on this route.** Step 6's `_DRIVE-LEDGER.md` + `verify-ledger.mjs` and step 7's uploaded
+`MANIFEST.json` + one-file restore drill apply to the MCP route only. Here the ledger is the CLI's
+`ledger.jsonl` plus `ARCHIVED.md`, and the proof is the live name, size, md5 and parent verify, the
+pack-bound source manifest and finalize's byte-identical per-entry re-hash.
+
+Listing what pack would refuse as recent: `find` may be bfs, where `-newermt '-14 days'` errors and
+prints nothing, so pass an absolute date: `find <folder> -newermt "$(date -v-14d '+%Y-%m-%dT%H:%M:%S')"`.
 
 ## docs.local lifecycle
 
