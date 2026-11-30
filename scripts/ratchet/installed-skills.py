@@ -458,6 +458,30 @@ def compare(left, right, requirements, dirs=DEFAULT_CLAUDE_CONFIG_DIRS):
                 plugin_enabled_parity=not plugin_errors, disclosed_invalid=invalid, errors=errors)
 
 
+REQUIREMENTS_FIX = 'copy the requirements file to ~/.golems/ratchet/requirements-v2.json and point `requirements` at it'
+
+
+def requirements_path(value, config):
+    """The requirements file lives beside the config, owner-only, never in docs.local scratch (#1429)."""
+    prefix, fix = 'RATCHET_SKILL_CONFIG requirements ', '; ' + REQUIREMENTS_FIX
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError(prefix + 'must be an absolute path' + fix)
+    home = Path(os.path.abspath(config)).parent
+    pairs = ((Path(os.path.normpath(value)), home), (Path(value).resolve(), home.resolve()))
+    for path, base in pairs:
+        # Only the part below the folder it shares with the config counts, so a fixture config may sit in docs.local.
+        if 'docs.local' in path.parts[len(Path(os.path.commonpath((path, base))).parts):]:
+            raise ValueError(prefix + value + ' is under a docs.local directory, which is archivable scratch' + fix)
+    if not all(path.is_relative_to(base) for path, base in pairs):
+        raise ValueError(prefix + value + ' is not under the config directory ' + str(home) + fix)
+    try:
+        metadata = Path(value).lstat()
+    except OSError:
+        raise ValueError(prefix + 'file missing: ' + value + fix)
+    if not Path(value).is_file() or Path(value).is_symlink() or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise ValueError(prefix + value + ' must be an owner-only (0600) regular file, not a symlink')
+
+
 def load_config(path):
     config = Path(path)
     try:
@@ -477,10 +501,10 @@ def load_config(path):
         raise ValueError('RATCHET_SKILL_CONFIG schema must be 1')
     if not isinstance(values['host'], str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._@:-]*', values['host']):
         raise ValueError('RATCHET_SKILL_CONFIG host unavailable or malformed')
-    for field in ('identity', 'requirements'):
-        value = values[field]
-        if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_file():
-            raise ValueError('RATCHET_SKILL_CONFIG ' + field + ' must name an existing absolute file')
+    value = values['identity']
+    if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_file():
+        raise ValueError('RATCHET_SKILL_CONFIG identity must name an existing absolute file')
+    requirements_path(values['requirements'], config)
     try:
         values['claude_config_dirs'] = config_dirs(values.get('claude_config_dirs', ['~/' + d for d in DEFAULT_CLAUDE_CONFIG_DIRS]))
     except ValueError as error:

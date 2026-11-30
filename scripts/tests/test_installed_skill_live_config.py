@@ -41,12 +41,12 @@ class LiveConfig(unittest.TestCase):
                 skill_sha256=hashlib.sha256(data).hexdigest(), internal_skills={},
                 files={'SKILL.md': dict(kind='file', sha256=hashlib.sha256(data).hexdigest(), executable=False)})})
         self.settings('.claude', {PLUGIN: True})
-        self.required = self.home / 'class-requirements.json'
-        self.required.write_text(json.dumps(required))
-        self.remote = self.home / 'class-remote.json'; self.remote.write_text(json.dumps(remote))
-        key = self.home / 'class-identity'; key.write_text('class-only marker, not a credential\n')
         self.config = self.home / '.golems/ratchet/installed-skills.json'
         self.config.parent.mkdir(parents=True)
+        self.required = self.config.parent / 'requirements-v2.json'
+        self.required.write_text(json.dumps(required)); self.required.chmod(0o600)
+        self.remote = self.home / 'class-remote.json'; self.remote.write_text(json.dumps(remote))
+        key = self.home / 'class-identity'; key.write_text('class-only marker, not a credential\n')
         self.config.write_text(json.dumps(dict(schema=1, host='class-remote', identity=str(key), requirements=str(self.required))))
         self.config.chmod(0o600)
         definition = json.loads((ROOT / 'scripts/ratchet/rows.json').read_text())
@@ -108,6 +108,18 @@ sys.exit(module.main())''' % self.pins[0])
         run = self.run_recovery()
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('RATCHET_SKILL_CONFIG missing', run.stderr)
+        self.assertFalse(self.gh_marker.exists()); self.assertFalse(self.ssh_args.exists())
+
+    def test_docs_local_requirements_fail_before_probes_with_named_fix(self):
+        evidence = self.main / 'docs.local/class-evidence/requirements.json'
+        evidence.parent.mkdir(parents=True); self.required.rename(evidence)
+        config = json.loads(self.config.read_text()); config['requirements'] = str(evidence)
+        self.config.write_text(json.dumps(config))
+        run = self.run_recovery()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('RATCHET_SKILL_CONFIG requirements ' + str(evidence) + ' is under a docs.local directory', run.stderr)
+        self.assertIn('~/.golems/ratchet/requirements-v2.json', run.stderr)
+        self.assertIn('fix the file the FAIL line above names', run.stderr)
         self.assertFalse(self.gh_marker.exists()); self.assertFalse(self.ssh_args.exists())
 
     def test_public_permissions_and_malformed_config_fail_before_probes(self):

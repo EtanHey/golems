@@ -302,9 +302,14 @@ extracts a real release tarball to verify checkout/release parity and byte/mode 
 
 Create an owner-only regular file at `~/.golems/ratchet/installed-skills.json`, owned by the
 runner's user. Its JSON is `{"schema":1,"host":"class-remote",
-"identity":"/absolute/path/to/existing-identity","requirements":"/absolute/path/to/private-requirements.json"}`.
-Use actual private values locally; the identity and requirements paths must be absolute existing
-files. The optional `"claude_config_dirs"` is a nonempty list of `~/`-relative Claude config dirs
+"identity":"/absolute/path/to/existing-identity","requirements":"/absolute/path/to/.golems/ratchet/requirements-v2.json"}`.
+Use actual private values locally; the identity path must be an absolute existing file. The
+requirements file lives beside the config, under the config's own directory (`~/.golems/ratchet/`),
+as an owner-only (0600) regular file, not a symlink. A requirements path under any `docs.local/`
+directory, or outside the config's directory, is refused by name: `docs.local/` is archivable
+scratch, and an archive pass that removed it once broke every receipt (#1429). A missing file is
+refused with its path. The fix the refusal prints: copy the requirements file to
+`~/.golems/ratchet/requirements-v2.json` and point `requirements` at it. The optional `"claude_config_dirs"` is a nonempty list of `~/`-relative Claude config dirs
 whose enabled plugins must match, default `["~/.claude"]` (for example
 `["~/.claude","~/.claude-secondary"]`). The same list applies to both hosts; it is sent inside the
 scanner over SSH, never as a shell argument. The checker only passes the existing identity path to SSH, with `IdentitiesOnly=yes` and
@@ -316,7 +321,7 @@ The private requirements JSON is
 readable lists. Freeze required catalogs from the approved source before reconciliation;
 never regenerate them to excuse a lost skill. An alias maps an entry to its ordered local,
 remote normalized targets, not to a content exception. Keep host identities and real manifests
-in durable private evidence, never public fixtures. The command also supports explicit
+in `~/.golems/ratchet/` beside the config, never in `docs.local/` or public fixtures. The command also supports explicit
 `--left/--right --requirements` fixture inputs, labeled `fixture`; the live row never supplies
 those flags. Run `python3 -B scripts/ratchet/installed-skills.py --check-config` to validate inputs
 without SSH or issuers, then the same command without flags for the read-only live row.
