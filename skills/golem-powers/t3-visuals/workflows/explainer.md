@@ -64,7 +64,9 @@ The synth-job generator emits the plugin's author-folder job (ORDER, voices and 
 second audio engine. Each card's turns become its clips in order (asker as the plugin's host voice,
 expert as its expert voice); the first card is the section intro the plugin requires. The embed
 step joins a scene's passed turn clips into one track and shifts each turn's word timings by the
-measured length of the turns before it. Adash owns voice selection,
+decoded length of the turns before it. It writes each joined track as a seekable MP3 in a
+`<output>.audio/` folder beside the HTML, so the encoder's gapless header keeps cues on time, and
+refuses a track whose decoded length drifts from its turns. Adash owns voice selection,
 real synthesis, Whisper alignment, take checks, cache/resume and listen gates. A busy daemon is
 WAIT: respect the plugin's queue and retry instructions, never substitute fake audio. Preserve
 failed/accepted/unchecked receipts. The embed step refuses any unpassed clip and ambiguous token
