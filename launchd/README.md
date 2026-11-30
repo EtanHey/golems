@@ -145,14 +145,34 @@ Jobs/<Name>.app` with the manifest's Developer ID identity (or reuses an existin
 app whose signature, bundle id, name and compiled program all match), runs
 `lsregister -f` on it, and saves a uniquely named backup under `~/Library/Application
 Support/Golems Jobs/backups/`, outside LaunchAgents so launchd never loads a copy.
-Only `ProgramArguments[0]` and `AssociatedBundleIdentifiers` change, and the
-installed plist keeps its original mode: every staged, candidate and backup file
-is created 0600 (no copied ACL) and the backups directory is 0700, because a
-plist can carry EnvironmentVariables. A loaded job is booted out, waited on until
-it leaves `launchctl list`, and bootstrapped again. Any failure after bootout
-(the write or rename, the bootstrap, the follow-up listing) restores the
-previous definition, reloads it if it was loaded, and exits nonzero with both
-the original error and any recovery error. A job that was not loaded stays unloaded. A label already adopted with
+Only `ProgramArguments[0]` and `AssociatedBundleIdentifiers` change. Because a
+plist can carry EnvironmentVariables, every file the tool writes (staged plist,
+candidate, backup, lock) is created 0600, has its ACL removed with `chmod -N`
+and checked empty before any byte is written, and then gets its final mode: the
+installed plist keeps the mode bits it had, with no ACL. The backups directory
+is set to 0700 and its ACL removed. Access is never wider than that, though an
+original plist that had its own ACL comes back without it.
+
+One cooperating run per label: an `O_EXCL` lock file in the backups directory
+(`<label>.lock`); a held lock refuses the run before anything changes. A lock
+left by a crashed run must be removed by hand. Writers that ignore the lock are
+detected, not prevented: before the swap and before any restore the tool checks
+that the installed file still holds the bytes it expects (the backed-up bytes,
+then the bytes it published). If not, it leaves the newer file in place, reports
+the conflict and the backup path, and exits nonzero; the job may then be left
+unloaded. The check and the rename are separate steps, so a writer racing that
+gap is not caught.
+
+A loaded job is booted out, waited on until it leaves `launchctl list`, and
+bootstrapped again. From bootout on it is one transaction: if the bootout wait,
+the write or rename, the bootstrap or the follow-up listing fails, the tool
+unloads whatever may be loaded (a failed listing counts as unknown, not as
+loaded or gone), restores the previous bytes, bootstraps them if the job was
+loaded before, and exits nonzero. Each recovery step runs even if an earlier one
+failed, and every error is reported. Recovery cannot fix launchd itself: if
+launchctl keeps failing, the previous bytes are back in place but the job's
+loaded state is reported as unverified. A bootout that leaves the job listed
+changes nothing and says so. A job that was not loaded stays unloaded. A label already adopted with
 different bytes (an unsigned or edited app, a mismatched app, a missing
 association) is refused, and so is an existing app built for another program.
 Rollback keeps the replaced plist beside the backups and leaves the app installed.
@@ -169,8 +189,11 @@ showing the app's name until macOS refreshes it, so check `launchctl list` and t
 plist itself, not the pane, for the rolled-back state.
 
 Proof: `node --test launchd/adopt-job-app.test.mjs` runs adopt, dry run,
-idempotence, rollback, re-adopt, bootstrap-failure restore and the refusals
-against a synthetic HOME with a fake `launchctl` and `lsregister`.
+idempotence, rollback, re-adopt and the refusals against a synthetic HOME with a
+fake `launchctl` and `lsregister`, plus fault cases in both adopt and rollback
+mode: write failure, hidden or failing listings after bootout and after
+bootstrap, a double failure, newer plists written mid-run, inheritable ACLs, a
+held lock and a 0600 plist. `ADOPT_TEST_MODES=adopt|rollback` runs one mode's legs.
 
 Proof: `node --test launchd/build-job-app.test.mjs` builds an ad-hoc app under
 `docs.local/item17/`, exercises the actual native binary and checks sealing,

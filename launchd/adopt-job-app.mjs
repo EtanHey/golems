@@ -137,69 +137,114 @@ function loaded(c) {
 }
 function bootout(c) {
   spawnSync(c.launchctl, ['bootout', `${c.domain}/${c.job.label}`], { stdio: 'ignore' });
+  waitGone(c);
+}
+/** Wait for launchd to drop the label. A failed listing propagates: the state is then UNKNOWN. */
+function waitGone(c) {
   // bootout can return before launchd finishes removing the service.
   for (let attempt = 0; attempt < 25; attempt++) { if (!loaded(c)) return; sleep(200); }
-  throw Error(`${c.job.label} still loaded after bootout`);
+  throw Object.assign(Error(`${c.job.label} still loaded after bootout`), { stillLoaded: true });
 }
 const bootstrap = c => spawnSync(c.launchctl, ['bootstrap', c.domain, c.plist], { encoding: 'utf8' }).status === 0;
+const conflict = message => Object.assign(Error(`conflict: ${message}`), { conflict: true });
 
+/** Remove every ACL entry (inherited ones included) and prove none remains. */
+function stripAcl(file) {
+  command('/bin/chmod', ['-N', file]);
+  if (command('/bin/ls', ['-led', file]).split('\n').slice(1).some(line => /^\s*\d+:/.test(line))) throw Error(`an ACL remains on ${file}`);
+}
 /**
- * Write `bytes` to a new private file (0600 from creation, no copied ACL), then set `mode`.
- * Plists can carry EnvironmentVariables: never widen them, even briefly.
+ * Write `bytes` to a new file that is private before any byte lands: created 0600, its
+ * inherited ACL stripped and verified gone, then given `mode`. Plists can carry
+ * EnvironmentVariables, so they are never widened, even briefly.
  */
 function writePrivate(file, bytes, mode = 0o600) {
   const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try { writeFileSync(fd, bytes); fchmodSync(fd, mode); fsyncSync(fd); }
+  try { stripAcl(file); writeFileSync(fd, bytes); fchmodSync(fd, mode); fsyncSync(fd); }
   catch (error) { closeSync(fd); unlinkSync(file); throw error; }
   closeSync(fd);
 }
-/** Atomically put `source`'s bytes at the plist path with `mode` (write beside, then rename). */
-function placePlist(c, source, mode) {
+/**
+ * Put `bytes` at the plist path with `mode` (write beside, then rename), only while the
+ * installed file still holds `expected`; otherwise leave the newer file and refuse.
+ */
+function placePlist(c, bytes, mode, expected) {
   const staged = `${c.plist}.staged-${randomBytes(4).toString('hex')}`;
-  writePrivate(staged, readFileSync(source), mode);
-  try { renameSync(staged, c.plist); }
-  catch (error) { unlinkSync(staged); throw error; }
+  writePrivate(staged, bytes, mode);
+  try {
+    if (!readFileSync(c.plist).equals(expected)) throw conflict(`${c.plist} changed during this run; the newer file was left in place`);
+    renameSync(staged, c.plist);
+  } catch (error) { unlinkSync(staged); throw error; }
 }
 function privateBackupsDir(c) {
   mkdirSync(c.backupsDir, { recursive: true, mode: 0o700 });
   chmodSync(c.backupsDir, 0o700);
+  stripAcl(c.backupsDir);
 }
-function saveCopy(c, kind) {
+function saveCopy(c, kind, expected) {
   privateBackupsDir(c);
   const file = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}.${kind}.plist`);
-  writePrivate(file, readFileSync(c.plist));
-  if (!readFileSync(file).equals(readFileSync(c.plist))) throw Error(`backup differs from ${c.plist}`);
+  writePrivate(file, expected);
+  if (!readFileSync(c.plist).equals(expected)) throw conflict(`${c.plist} changed before it was backed up; nothing was replaced`);
   return file;
+}
+/** One cooperating run per label: an O_EXCL lock file in the backups directory. */
+function withLock(c, work) {
+  privateBackupsDir(c);
+  const lock = path.join(c.backupsDir, `${c.job.label}.lock`);
+  try { writePrivate(lock, `${process.pid}\n`); }
+  catch (error) {
+    if (error.code === 'EEXIST') throw Error(`another run holds ${lock}; if no adopt-job-app run is active, remove it by hand`);
+    throw error;
+  }
+  try { return work(); } finally { unlinkSync(lock); }
 }
 
 /**
- * Swap the plist to `next`; reload only if the job was loaded. Every failure after bootout
- * (write, rename, bootstrap, the follow-up listing) restores `restore` and reloads it.
+ * Swap the plist from the `restore` bytes to `next`; reload only if the job was loaded.
+ * Everything from bootout on is one transaction: on any failure the previous definition is
+ * put back (unless the installed file changed under us: then it is left and reported) and
+ * reloaded if it was loaded. Recovery steps run independently; every error is kept.
  */
 function swapAndReload(c, next, restore, log) {
   const mode = lstatSync(c.plist).mode & 0o777;
-  const wasLoaded = loaded(c);
-  if (wasLoaded) bootout(c); // A throw here changed nothing: the old job is still loaded.
+  const previous = readFileSync(restore);
+  const nextBytes = readFileSync(next);
+  const wasLoaded = loaded(c); // A throw here changed nothing.
+  let published = false;
   try {
-    placePlist(c, next, mode);
+    if (wasLoaded) bootout(c);
+    placePlist(c, nextBytes, mode, previous);
+    published = true;
     if (!wasLoaded) { log(`${c.job.label} was not loaded; plist replaced, left unloaded`); return; }
     if (!bootstrap(c)) throw Error(`bootstrap failed for ${c.job.label}`);
     if (!loaded(c)) throw Error(`${c.job.label} bootstrapped but is not listed`);
   } catch (primary) {
+    if (primary.stillLoaded) throw Error(`${primary.message}; the previous job is still loaded and its plist untouched`);
     log(`ERROR: ${primary.message}; restoring ${restore}`);
-    try {
-      if (wasLoaded && loaded(c)) bootout(c);
-      let same = false;
-      try { same = readFileSync(c.plist).equals(readFileSync(restore)); } catch { /* unreadable: place it */ }
-      if (!same) placePlist(c, restore, mode);
-      if (wasLoaded) {
-        if (!bootstrap(c)) throw Error('the restored plist did not bootstrap');
-        if (!loaded(c)) throw Error('the restored job is not listed');
+    const problems = [];
+    const step = (name, fn) => { try { return fn(); } catch (error) { problems.push(`${name}: ${error.message}`); return undefined; } };
+    const report = tail => Error([primary.message, ...(problems.length ? [`recovery problems: ${problems.join('; ')}`] : []), tail].join('; '));
+    if (primary.conflict) throw report(`previous definition kept at ${restore}${wasLoaded ? `; ${c.job.label} is not loaded` : ''}`);
+    if (wasLoaded) {
+      // Unknown (undefined) is treated like loaded: unload whatever the failed step may have left.
+      const state = step('list', () => loaded(c));
+      if (state !== false) {
+        spawnSync(c.launchctl, ['bootout', `${c.domain}/${c.job.label}`], { stdio: 'ignore' });
+        if (state === true) step('unload', () => waitGone(c));
       }
-    } catch (recovery) {
-      throw Error(`${primary.message}; recovery also failed: ${recovery.message}; backup kept at ${restore}`);
     }
-    throw Error(`${primary.message}; previous definition restored${wasLoaded ? ' and reloaded' : ''} (backup kept at ${restore})`);
+    const installed = step('read', () => readFileSync(c.plist));
+    if (installed && !installed.equals(published ? nextBytes : previous)) {
+      throw report(`conflict: ${c.plist} changed during this run; the newer file was left in place; previous definition kept at ${restore}`);
+    }
+    if (installed && published) step('restore', () => placePlist(c, previous, mode, nextBytes));
+    if (wasLoaded) {
+      step('bootstrap', () => { if (!bootstrap(c)) throw Error('the restored plist did not bootstrap'); });
+      step('verify', () => { if (!loaded(c)) throw Error('the restored job is not listed'); });
+    }
+    if (!problems.length) throw report(`previous definition restored${wasLoaded ? ' and reloaded' : ''} (backup kept at ${restore})`);
+    throw report(`backup kept at ${restore}`);
   }
 }
 
@@ -223,6 +268,9 @@ function builderArgs(c, program) {
 }
 
 export function adopt(c, options, log = console.log) {
+  return options['dry-run'] ? adoptLocked(c, options, log) : withLock(c, () => adoptLocked(c, options, log));
+}
+function adoptLocked(c, options, log) {
   const plan = planAdoption(c);
   const icon = plan.state === 'build' ? iconFile(c) : undefined;
   const identity = options.sign ?? c.manifest.signingIdentity;
@@ -242,8 +290,9 @@ export function adopt(c, options, log = console.log) {
     log(buildJobApp([...builderArgs(c, plan.program), ...(icon ? ['--icon', icon] : []), ...sign]).trim());
   }
   command(c.lsregister, ['-f', c.app]);
+  const start = readFileSync(c.plist);
   const patched = buildJobApp([...builderArgs(c, plan.program), '--plist-patch', c.plist]);
-  const backup = saveCopy(c, 'backup');
+  const backup = saveCopy(c, 'backup', start);
   log(`backup: ${backup}`);
   const candidate = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}.candidate.plist`);
   writePrivate(candidate, patched);
@@ -257,6 +306,9 @@ export function adopt(c, options, log = console.log) {
 
 /** Restore the newest backup; the replaced plist is kept beside it, never deleted. */
 export function rollback(c, options, log = console.log) {
+  return options['dry-run'] ? rollbackLocked(c, options, log) : withLock(c, () => rollbackLocked(c, options, log));
+}
+function rollbackLocked(c, options, log) {
   const prefix = `${c.job.label}.`;
   const backups = existsSync(c.backupsDir) ? readdirSync(c.backupsDir).filter(f => f.startsWith(prefix) && f.endsWith('.backup.plist')).sort() : [];
   if (!backups.length) throw Error(`no backup for ${c.job.label} in ${c.backupsDir}`);
@@ -267,7 +319,7 @@ export function rollback(c, options, log = console.log) {
   if (readJob(c.plist).label !== c.job.label) throw Error(`${c.plist}: Label is not ${c.job.label}`);
   log(`rollback ${c.job.label}: restore ${newest}`);
   if (options['dry-run']) { log('dry run: would save the current plist, restore that backup and reload'); return newest; }
-  const replaced = saveCopy(c, 'replaced');
+  const replaced = saveCopy(c, 'replaced', readFileSync(c.plist));
   log(`current plist kept at ${replaced}; app left installed at ${c.app}`);
   swapAndReload(c, newest, replaced, log);
   log(`rolled back ${c.job.label}`);
