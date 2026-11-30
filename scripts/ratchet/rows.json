@@ -317,6 +317,18 @@
       "bug_sha": "016d044a199a67df2a1e424140b3ae554f712a13",
       "fix_sha": "56cfb0e5042b6c0178ae9d097b1f4ade81464195",
       "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_tile_noun.py"
+    },
+    {
+      "id": "temp-root-refusal",
+      "metric": "real source hook: temp-root identity and case/alias refusal, literal-child controls (not installed proof)",
+      "kind": "real",
+      "runner": "mac",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "f25ed72f9a504e30f275607d64b65c6807fd5468",
+      "fix_sha": "05a9dd6d841c5b56dad371eaa6a8eeba9294774f",
+      "command": "\"${PYTHON_BIN:-python3}\" -m pytest -q -p no:cacheprovider skills/golem-powers/git-guardian/hooks/tests/test_temp_roots.py -k \"temp_root_refused or physical_case_and_symlink_alias or literal_child_unchanged\" --basetemp=docs.local/ratchet-temp-root-refusal",
+      "timeout_s": 60
     }
   ]
 }
