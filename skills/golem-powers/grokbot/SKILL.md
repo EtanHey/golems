@@ -28,25 +28,24 @@ state. Per-bot fields: `name`, `role`, `specialties`, `reached_via`, `asks_we_se
 the frame and route metadata. Keep private values in that registry, never in
 public skill files, evals, PRs or logs.
 
-Secrets are passed by file reference only: never read secret contents into a
-transcript or put them in a payload. Use only the approved reference-capable
-transport identified by orc; if unavailable, stop and ask orc. This skill supplies
-no endpoint, credentials or sending command.
+Never read secret contents into a transcript or put them in a payload. The relay
+route needs no endpoint, credentials or sending command, and this skill supplies none.
 
 ## Relay through orc
 
 Every ask goes through the orchestrator bot named in the registry. Only orc sends.
-A lead posts its request to orc; it never calls the webhook itself.
+A lead posts its request to orc; it never writes to the bot or calls a webhook itself.
 
-1. Post the full ask in the orc thread as a relay request addressed to the
+1. Orc writes the full ask in the orc thread or the orc inbox, addressed to the
    orchestrator bot: “To <orchestrator bot>, please relay to <bot>: <full ask>.”
-2. Orc sends one pointer with no ask text through the configured webhook.
-3. The orchestrator bot reads the thread and relays to its arms.
+2. The orchestrator bot's poller reads the orc thread and inbox and wakes within
+   about two minutes; no webhook pointer is needed.
+3. The orchestrator bot relays to its arms and answers in the thread.
 
-HTTP 200 is only the pointer's receipt. Mark ACTED only when the orchestrator bot
-answers in the thread. Keep the pointer step UNPROVEN until the registry records
-the first answered relay. A receipt, silence, or an arm's unconfirmed output cannot
-upgrade it. Record pending or unknown honestly; never infer completion.
+Mark ACTED only when the orchestrator bot answers in the thread. The posted ask,
+silence, or an arm's unconfirmed output cannot upgrade it. Record pending or
+unknown honestly; never infer completion. The poller route is proven once the
+registry records the first answered relay.
 
 ## Limits on our asks
 
