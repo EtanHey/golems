@@ -6,7 +6,7 @@ import forwarding
 from pathlib import Path
 
 SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'}
-DATA = {'echo', 'printf', 'cat', 'rg', 'grep', 'sed', 'awk', 'test', '[', '[[', 'git', 'gh', 'trap'}
+DATA = {'echo', 'printf', 'cat', 'rg', 'grep', 'sed', 'awk', 'test', '[', '[[', 'git', 'gh', 'gh-stack', 'trap'}
 WRAPPERS = {'timeout', 'gtimeout', 'builtin', 'arch', 'xcrun', 'script', 'watch',
             'parallel', 'nice', 'nohup', 'env', 'sudo', 'stdbuf', 'caffeinate', 'time', 'exec', 'command'}
 VALUE_OPTIONS = {
@@ -347,7 +347,7 @@ def joined(words):
 
 def guarded_words(words):
     return any(w in ('push', 'send-pack', 'filter-repo', 'filter-branch', 'replace',
-                     'api', 'delete', 'edit', 'sync', 'archive', 'rename') or
+                     'api', 'delete', 'edit', 'sync', 'archive', 'rename', 'stack', 'extension') or
                w.startswith(('--force', '--delete', '--mirror', '+', ':')) or
                w == '-f' for w in words)
 

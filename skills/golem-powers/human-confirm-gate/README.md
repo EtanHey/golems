@@ -144,3 +144,40 @@ inspect the fetched tip before deciding to push it back. Keep the archive for re
 This pre-run policy does not prevent same-user edits after verification or a new PR
 opening before the push; the lease still fences the deleted remote tip. Installed
 hook activation and live GitHub deletion are separate release proof.
+
+
+## GitHub stacks
+
+The command classifier recognizes the explicit command/flag grammar of
+[github/gh-stack v0.1.0](https://github.com/github/gh-stack/tree/v0.1.0/cmd).
+Help/version and `view` pass. `link` follows ordinary PR creation/edit policy:
+its branch push is non-force and atomic. Stack navigation, initialization,
+`add`, and `unstack` (alias `delete`) also pass; unstack removes stack
+membership/tracking, never branch refs. `feedback` opens a browser form without
+posting, but is confirmation-gated as outward communication by the lead's ruling.
+Unknown subcommands or flags fail closed with a named explanation;
+`list` and `status` are allowed as read-only names by the lead's ruling, although
+v0.1.0 does not implement them and rejects them itself.
+
+`push`, `submit`, and `sync` require the existing force-push confirmation because
+they implicitly use force-with-lease. `rebase` and `modify` require history-rewrite
+confirmation. These stack-wide operations cannot use the narrow own-branch lease
+exception. `merge` requires confirmation because it merges several PRs outside
+the per-PR preflight; merge each PR through preflight instead. Every non-help
+`alias` request is blocked: it writes an exec wrapper (default `gs`, or e.g.
+`gst`) whose subsequent `gs push` / `gst push` the gate cannot inspect.
+`gh extension exec stack ...` follows the same policy after global GitHub flags;
+every other `gh extension exec <extension>` fails closed. Help is exempt only
+when parsed as a real boolean help flag,
+never when consumed as an option value or placed after `--`.
+
+
+Launcher inspection includes `stack` and `extension` protected words, so unknown
+launchers such as `uv run`, `npx`, `mise exec` and `op run` cannot hide these
+commands. A direct executable with basename `gh-stack` (including the installed
+extension path) uses the same stack policy, including through launcher payloads.
+No launcher is executed during classification.
+
+Known residuals tracked in [#1400](https://github.com/EtanHey/golems/issues/1400):
+extension upgrades can stale the v0.1.0 table, and pager environment variables
+can execute commands outside inspected argv (also present for `gh pr view`).
