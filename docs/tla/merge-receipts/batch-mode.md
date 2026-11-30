@@ -44,3 +44,17 @@ requires that verdict plus passing live coverage. `--close-short <reason>` recor
 shortfall and reason, and runs the same checks at an incomplete batch's current tip.
 These batch transitions remain outside MergeReceipts; their admission, missing-Mac and
 short-recovery cases have fail-first tests. Default single-PR model actions remain intact.
+
+## Final review corrections
+
+`--batch` and recovery now create a detached instrument worktree at the guarded tip,
+verify HEAD/clean/detached before and after the run, and remove it without force. The
+producer's `--batch-tip` mode independently checks the instrument checkout; `--no-post`
+cannot downgrade a refusal in this mode. Rows and instruments come from the tip tree.
+
+Merged PR-body and commit-message declarations must agree. Disagreement never receives
+grace or silently falls back to the ordinary path; normal `--merged-pr` also refuses a
+batch-declared PR. Explicit `--close-short` recovery records both declarations and all
+actual members, requiring the same Mac/live proof, even for a complete mismatched batch.
+The original model does not cover these worktree/provenance/recovery transitions; tests
+exercise them. The default single-PR model and its limitations remain unchanged.

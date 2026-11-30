@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { parse } from 'yaml';
-import { checkLiveFreshness, recoveryCommand, postMergeCommand, batchDeclaration } from '../ratchet/live-freshness.mjs';
+import { checkLiveFreshness, recoveryCommand, postMergeCommand, batchDeclaration, bindMergedPull } from '../ratchet/live-freshness.mjs';
 import { evaluate } from '../ratchet/table.mjs';
 mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
@@ -333,4 +333,36 @@ test('r1 admission: historical closed id stays reserved after a later ordinary m
 });
 test('r1 prose: lowercase batch line cannot turn ordinary receipt red', () => {
   expect(check([pass], { pulls: [{ ...pulls[0], body: 'batch: ordinary prose' }] }).ok).toBe(true);
+});
+
+for (const ordinal of [1, 2]) test(`r2 forgotten Batch commit line at member ${ordinal} fails closed`, () => {
+  const f = batchFixture(ordinal), d = { id: 'morning', index: ordinal, total: 3 };
+  f.members.at(-1).batchMismatch = { pr: d, commit: null };
+  const result = checkLiveFreshness({ ...f.extra, prScope: false });
+  expect(result.ok).toBe(false);
+  expect(result.reason).toContain('Batch declaration disagreement');
+});
+
+test('r2 disagreement recovery must record both declarations plus reason and both tip verdicts', () => {
+  const f = batchFixture(2);
+  f.members[1].batchMismatch = { pr: {id:'morning',index:2,total:3}, commit:null };
+  const metadata = { id:'morning', merges:f.members.map(p=>({pr:p.number,head:p.merge_commit_sha})),
+    declaration_mismatches:[{pr:101,head:f.members[1].merge_commit_sha,pr_batch:f.members[1].batchMismatch.pr,commit_batch:null}],
+    close_short:'forgotten middle line',declared_total:3 };
+  const live = { ...pass, body:f.receipt().body.split('\n').slice(0,2).join('\n')+'\n<!-- ratchet-batch: '+JSON.stringify(metadata)+' -->' };
+  expect(checkLiveFreshness({...f.extra,prScope:false,comments:[live,f.mac]}).ok).toBe(true);
+  for(const key of ['declaration_mismatches','close_short']) {
+    const broken={...metadata}; delete broken[key];
+    const bad={...live,body:live.body.replace(JSON.stringify(metadata),JSON.stringify(broken))};
+    expect(checkLiveFreshness({...f.extra,prScope:false,comments:[bad,f.mac]}).ok).toBe(false);
+  }
+});
+
+test('r2 binding rejects a missing PR-body line or different committed declaration', () => {
+  for(const [prBody, mergeBody] of [['', 'Batch: morning 1/3'], ['Batch: morning 1/3', 'Batch: other 1/3']]) {
+    const f=batchFixture(1);
+    const tip=bindMergedPull({...f.members[0],body:prBody},mergeBody);
+    const result=checkLiveFreshness({...f.extra,pulls:[tip],batchMembers:[tip],prScope:false});
+    expect(result.ok).toBe(false); expect(result.reason).toContain('Batch declaration disagreement');
+  }
 });

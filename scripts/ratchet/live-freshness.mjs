@@ -17,7 +17,19 @@ export function batchDeclaration(body = '') {
   if (!match || +match[2] > +match[3]) throw new Error('invalid Batch declaration (expected Batch: id n/total, 2 <= total <= 4)');
   return { id: match[1], index: +match[2], total: +match[3] };
 }
-export const batchCoverage = (id, members) => ({ id, merges: members.map(p => ({ pr: p.number, head: p.merge_commit_sha })) });
+// Keep both sources: disagreement never grants grace, but can be explicitly receipted at the actual tip.
+export function bindMergedPull(pr, mergeBody) {
+  const fromPR = batchDeclaration(pr.body), fromCommit = batchDeclaration(mergeBody);
+  const batchMismatch = JSON.stringify(fromPR) === JSON.stringify(fromCommit) ? null : { pr: fromPR, commit: fromCommit };
+  return { ...pr, prBody: pr.body, mergeBody,
+    body: batchMismatch && fromPR ? pr.body : mergeBody, batchMismatch };
+}
+export function batchCoverage(id, members) {
+  const coverage = { id, merges: members.map(p => ({ pr: p.number, head: p.merge_commit_sha })) };
+  const mismatches = members.filter(p => p.batchMismatch).map(p => ({ pr: p.number, head: p.merge_commit_sha, pr_batch: p.batchMismatch.pr, commit_batch: p.batchMismatch.commit }));
+  if (mismatches.length) coverage.declaration_mismatches = mismatches;
+  return coverage;
+}
 export function batchReceipt(body) {
   const lines = String(body ?? '').split('\n').filter(l => l.startsWith('<!-- ratchet-batch: '));
   try { return lines.length === 1 ? JSON.parse(lines[0].slice(20, -4)) : null; } catch { return null; }
@@ -78,16 +90,20 @@ export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal,
       if (readVerdict(sticky?.body ?? '', 'golems-ratchet-live')?.ok === false) failed = true;
       if (readVerdict(findSticky(comments, 'golems-ratchet-mac', ['EtanHey'])?.body ?? '', 'golems-ratchet-mac')?.ok === false) failed = true;
       const coverage = batchReceipt(sticky?.body);
+      const expectedCoverage = batchCoverage(declaration.id, batchMembers);
+      const mismatch = batchMembers.some(p => p.batchMismatch);
       const short = typeof coverage?.close_short === 'string' && coverage.close_short.trim().length > 0
-        && coverage.declared_total === declaration.total && declaration.index < declaration.total;
+        && coverage.declared_total === declaration.total && (declaration.index < declaration.total || mismatch);
       const covered = JSON.stringify(coverage && { id: coverage.id, merges: coverage.merges })
-        === JSON.stringify(batchCoverage(declaration.id, batchMembers));
+        === JSON.stringify({ id: expectedCoverage.id, merges: expectedCoverage.merges })
+        && JSON.stringify(coverage?.declaration_mismatches ?? []) === JSON.stringify(expectedCoverage.declaration_mismatches ?? []);
       const mac = expectedMacReal > 0 && checkVerdict({ comments, marker: 'golems-ratchet-mac', head: guardedHead,
         expectedReal: expectedMacReal, expectedReportOnly: expectedMacReportOnly, now, authors: ['EtanHey'], baseHasRows: true }).ok;
-      if (result.ok && (declaration.index === declaration.total || short) && covered && mac) {
+      if (result.ok && (mismatch ? short : declaration.index === declaration.total || short) && covered && mac) {
         if (candidate?.id === declaration.id) return fail('closed batch id cannot be reused');
         return admitNew();
       }
+      if (mismatch) return fail('Batch declaration disagreement between PR body and merge commit; recover with --batch ' + declaration.id + ' --close-short \"<reason>\"');
       if (failed) return fail('failed receipt blocks everyone');
       const age = now - Date.parse(batchMembers[0].merged_at);
       if (!Number.isFinite(age) || age < 0 || age > GRACE_MINUTES * 60000) return fail('tip receipt overdue; blocks everyone');
@@ -138,7 +154,7 @@ export function main() {
     const expectedReal = rows.rows.filter(r => r.runner === 'live' && r.kind === 'real').length;
     const api = path => JSON.parse(run('gh', ['api', '--paginate', '--slurp', `repos/EtanHey/golems/${path}`])).flat()
       .map(p => path.startsWith('commits/') && p.merged_at && p.base?.ref === 'master'
-        ? { ...p, body: run('git', ['show', '-s', '--format=%B', p.merge_commit_sha]) } : p);
+        ? bindMergedPull(p, run('git', ['show', '-s', '--format=%B', p.merge_commit_sha])) : p);
     const pulls = api(`commits/${guardedHead}/pulls`);
     const pr = pulls.find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === guardedHead);
     mergedPR = pr?.number;

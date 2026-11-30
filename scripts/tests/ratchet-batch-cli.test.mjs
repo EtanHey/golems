@@ -17,7 +17,7 @@ test('batch CLI resolves guarded history, binds coverage, rejects wrong tip and 
   try {
     mkdirSync(join(dir, 'scripts/ratchet'), { recursive: true });
     mkdirSync(join(dir, 'scripts/hooks'), { recursive: true });
-    for (const f of ['post-merge-live.mjs', 'live-freshness.mjs', 'check-comment.mjs', 'table.mjs', 'guarded-set.mjs'])
+    for (const f of ['post-merge-live.mjs', 'live-freshness.mjs', 'check-comment.mjs', 'table.mjs', 'guarded-set.mjs', 'local-run.sh', 'lib.sh'])
       cpSync(resolve('scripts/ratchet', f), join(dir, 'scripts/ratchet', f));
     cpSync(resolve('scripts/hooks/hook-paths.mjs'), join(dir, 'scripts/hooks/hook-paths.mjs'));
     writeFileSync(join(dir, 'scripts/ratchet/rows.json'), JSON.stringify({ schema: 1, rows: [
@@ -49,28 +49,38 @@ const path=a.find(x=>x.startsWith('repos/'))?.replace('repos/EtanHey/golems/',''
 if(a.includes('PATCH') || a.includes('POST')) { const b=JSON.parse(fs.readFileSync(0,'utf8')); const target=b.body.startsWith('<!-- ratchet-table: golems-ratchet-mac -->')?e.MAC_STATE:e.STATE; let s=JSON.parse(fs.readFileSync(target))||{id:124,user:{login:'EtanHey'}}; s.body=b.body; fs.writeFileSync(target,JSON.stringify(s)); console.log('{}'); process.exit(0); }
 if(path==='pulls/7') { console.log(JSON.stringify({state:'open',head:{sha:e.HEAD},body:'Batch: cli 3/3'})); process.exit(0); }
 if(path==='issues/'+e.TIP_PR+'/comments') {const s=JSON.parse(fs.readFileSync(e.STATE)),m=JSON.parse(fs.readFileSync(e.MAC_STATE)); console.log(JSON.stringify([[s,m].filter(Boolean)])); process.exit(0);}
-const map=JSON.parse(e.MAP); if(!(path in map)) process.exit(9); console.log(JSON.stringify([map[path]]));
+const map=JSON.parse(e.MAP); if(!(path in map)) process.exit(9); console.log(JSON.stringify(path.startsWith('pulls/') ? map[path] : [map[path]]));
 `, { mode: 0o755 });
     // Delegate real history reads to real git; stub only network fetch and lease inventory.
     const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
     writeFileSync(join(bin, 'git'), `#!/usr/bin/env node
 const a=process.argv.slice(2),e=process.env;
 if(a[0]==='fetch') process.exit(0);
-if(a[0]==='worktree'){process.stdout.write('worktree '+e.LEASE+'\\0HEAD '+e.HEAD+'\\0branch refs/heads/lease\\0\\0');process.exit(0);}
-if(a[0]==='-C' && a[2]==='status') process.exit(0);
+if(a[0]==='worktree' && a[1]==='list'){process.stdout.write('worktree '+e.LEASE+'\\0HEAD '+e.HEAD+'\\0branch refs/heads/lease\\0\\0');process.exit(0);}
+if(a[0]==='-C' && a[1].includes('/.worktrees/') && e.BAD_MAC_CHECKOUT==='wrong-head' && a[2]==='rev-parse') {console.log('f'.repeat(40));process.exit(0);}
+if(a[0]==='-C' && a[2]==='status' && a[1].includes('/.worktrees/') && e.BAD_MAC_CHECKOUT==='dirty'){console.log(' M scripts/ratchet/rows.json');process.exit(0);}
+if(a[0]==='-C' && a[2]==='status' && a[1]===e.LEASE)process.exit(0);
 const r=require('child_process').spawnSync(${JSON.stringify(realGit)},a,{stdio:'inherit'});process.exit(r.status??1);
 `, { mode: 0o755 });
     writeFileSync(join(bin, 'bash'), `#!/usr/bin/env node
 const fs=require('fs'),a=process.argv.slice(2),e=process.env;
 fs.appendFileSync(e.LOG,'bash '+a.join(' ')+'\\n');
 if(a.includes('--status')) console.log('codex wiring=ok trust=ok');
-if(a[0].endsWith('local-run.sh')) { console.log('local-run: fixture only'); console.log('<!-- ratchet-table: golems-ratchet-mac -->'+ '\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:!e.MAC_FAIL,real_pass:e.MAC_FAIL?0:1,real_total:1,bootstrap:false})+' -->'); if(e.MAC_FAIL)process.exit(1); }
+if(a[0].endsWith('local-run.sh')) { if(!a[0].includes('/.worktrees/') || process.cwd()!==require('path').resolve(a[0],'../../..') || a.includes('--no-post') || !a.includes('--batch-tip'))process.exit(9); console.log('local-run: fixture only'); console.log('<!-- ratchet-table: golems-ratchet-mac -->'+ '\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:!e.MAC_FAIL,real_pass:e.MAC_FAIL?0:1,real_total:1,bootstrap:false})+' -->'); console.log('<!-- ratchet-table-end: golems-ratchet-mac -->'); console.log('fixture trailer must never post'); if(e.MAC_FAIL)process.exit(1); }
 if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:123,updated_at:'new',html_url:'https://example.invalid/receipt',user:{login:'EtanHey'},body:${JSON.stringify(marker)}+'\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:true,real_pass:1,real_total:1,bootstrap:false})+' -->'}));
 `, { mode: 0o755 });
-    const run = (file, args = [], more = {}) => spawnSync('node', [join(dir, 'scripts/ratchet', file), ...args], { cwd: dir, encoding: 'utf8', timeout: 20000,
+    const run = (file, args = [], more = {}) => spawnSync('node', [join(dir, 'scripts/ratchet', file), ...args], { cwd: dir, encoding: 'utf8', timeout: 60000,
       env: { ...env, PATH: bin + ':' + env.PATH, MAP: JSON.stringify(map), LOG: log, STATE: state, MAC_STATE: macState, TIP: heads[1], TIP_PR: '2', HEAD: heads[2], LEASE: dir, ...more } });
     const scope = { RATCHET_PR_BASE: heads[1], RATCHET_PR_HEAD: heads[2] };
+    for (const BAD_MAC_CHECKOUT of ['dirty', 'wrong-head']) {
+      const bad = run('post-merge-live.mjs', ['--batch','cli','--close-short','abandoned','--lease-pr','7','--no-sync-m1','fixture'], { BAD_MAC_CHECKOUT });
+      expect(bad.status).toBe(1);
+      expect(readFileSync(macState,'utf8')).toBe('null');
+    }
     pulls[1].body = 'Batch: forged-by-body-edit 1/4'; // merged declaration stays bound to commit message
+    const edited = run('live-freshness.mjs', [], scope);
+    expect(edited.status).toBe(1); expect(edited.stdout).toContain('Batch declaration disagreement');
+    pulls[1].body = 'Batch: cli 2/3';
     expect(run('live-freshness.mjs', [], scope).status).toBe(0);
     expect(run('check-comment.mjs', ['--repo','EtanHey/golems','--pr','7','--marker','golems-ratchet-mac','--head',heads[2],'--base-ref',heads[1],'--rows',join(dir,'scripts/ratchet/rows.json'),'--runner','mac','--author','EtanHey']).status).toBe(0);
     map[`commits/${heads[2]}/pulls`].at(-1).body = '';
@@ -95,5 +105,34 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
     const sticky = JSON.parse(readFileSync(state,'utf8'));
     expect(sticky.body).toContain('"merges":[{"pr":1,"head":"'+heads[0]);
     expect(run('live-freshness.mjs', [], { ...scope, ...complete }).status).toBe(0); // undeclared candidate resumes after receipt
+    expect(JSON.parse(readFileSync(macState,'utf8')).body).not.toContain('fixture trailer');
+    expect(git('worktree','list','--porcelain')).not.toContain('/.worktrees/');
+    // Real forgotten-message histories at member 1 and at a middle member; PR bodies still declare them.
+    for (const forgotten of [1, 2]) {
+      git('checkout','-q','--detach',base);
+      const recovered = [];
+      for (let ordinal = 1; ordinal <= (forgotten === 2 ? 3 : 1); ordinal++) {
+        writeFileSync(join(dir,'scripts/hooks/change'), `forgotten-${forgotten}-${ordinal}`); git('add','scripts/hooks/change');
+        git('commit','-qm', ordinal === forgotten ? 'forgotten Batch line' : `Batch: recovery-${forgotten} ${ordinal}/3`);
+        const head = git('rev-parse','HEAD'), number = 10 * forgotten + ordinal;
+        const pr = {number, body:`Batch: recovery-${forgotten} ${ordinal}/3`, merged_at:new Date().toISOString(), base:{ref:'master'}, merge_commit_sha:head};
+        map[`commits/${head}/pulls`] = [pr]; map[`pulls/${number}`] = pr; map[`issues/${number}/comments`] = [];
+        recovered.push(pr);
+      }
+      git('checkout','-q','--detach',heads[2]);
+      const tip = recovered.at(-1); git('update-ref','refs/remotes/origin/master',tip.merge_commit_sha);
+      writeFileSync(state,'null'); writeFileSync(macState,'null');
+      const boundary = { TIP:tip.merge_commit_sha, TIP_PR:String(tip.number) };
+      const red = run('live-freshness.mjs', [], boundary);
+      expect(red.status).toBe(1); expect(red.stdout).toContain('Batch declaration disagreement');
+      const normal = run('post-merge-live.mjs',['--merged-pr',String(tip.number),'--lease-pr','7'],boundary);
+      expect(normal.status).toBe(1); expect(normal.stderr).toContain('use --batch');
+      const close = run('post-merge-live.mjs',['--batch',`recovery-${forgotten}`,'--close-short','merge message omitted declaration','--lease-pr','7','--no-sync-m1','fixture'],boundary);
+      expect(close.stderr).toBe(''); expect(close.status).toBe(0);
+      expect(run('live-freshness.mjs',[],boundary).status).toBe(0);
+      expect(JSON.parse(readFileSync(state,'utf8')).body).toContain('declaration_mismatches');
+      expect(git('worktree','list','--porcelain')).not.toContain('/.worktrees/');
+    }
+
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 120000);
+}, 300000);
