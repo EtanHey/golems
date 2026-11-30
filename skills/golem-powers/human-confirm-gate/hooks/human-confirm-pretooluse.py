@@ -47,6 +47,17 @@ def approval_reason(ops):
     names = {'force': 'force-pushing', 'lease': 'force-pushing',
              'delete': 'deleting a remote branch', 'rewrite': 'rewriting git history'}
     op = ops[0]
+    verb = op.get('stack_command')
+    if verb in ('push', 'sync', 'submit', 'rebase', 'modify'):
+        effect = 'force-pushes branches' if op['class'] == 'force' else 'rewrites branch history'
+        return (f"Blocked: gh stack {verb} {effect}, so Etan has to approve it. "
+                "Ask the lead to route it to him.")
+    if verb == 'merge':
+        return ("Blocked: gh stack merge merges several PRs outside the per-PR preflight. "
+                "Merge each PR through the preflight instead; Etan has to approve a stack merge.")
+    if verb == 'feedback':
+        return ("Blocked: gh stack feedback opens an outward feedback form, so Etan has to approve it. "
+                "Ask the lead to route it to him.")
     action = names.get(op['class'], 'changing repo settings')
     if op['class'] == 'delete' and op.get('local'): action = 'deleting a local branch'
     target = str(op.get('target', '')).casefold()
