@@ -14,6 +14,16 @@ GUARD = ROOT / 'skills/golem-powers/git-guardian/hooks/pre_tool_use.py'
 TMP = ROOT / 'skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py'
 
 
+@pytest.fixture(autouse=True)
+def isolated_temp_root(tmp_path, monkeypatch):
+    # Linux may have TMPDIR=/tmp: its immediate children still hit the existing
+    # <3-components breadth guard. Exercise temp-root policy independently of
+    # that guard and of the host's ambient TMPDIR (macOS happens to be deeper).
+    root = tmp_path / 'temp-root'
+    root.mkdir()
+    monkeypatch.setenv('TMPDIR', str(root))
+
+
 def run(command, hook=GUARD, env=None):
     env = dict(os.environ, TMPDIR=os.environ.get('TMPDIR') or '/tmp') if env is None else env
     result = subprocess.run([sys.executable, '-I', '-B', str(hook)], text=True,
