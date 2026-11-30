@@ -491,6 +491,8 @@ def _rmdir_temp_root_reason(words, position, cwd, variables):
     for target in words[position + 1:]:
         expanded, complete = _expand_known_vars(target, variables, _SHELL_VAR_RE)
         if complete and expanded and not expanded.startswith('-'):
+            if not cwd and not os.path.isabs(expanded):  # unknown shell cwd, never this process's
+                return 'rmdir target cannot be resolved safely; name it with an absolute path'
             path = os.path.realpath(os.path.join(cwd, expanded))
             if _is_temp_root(path, variables):
                 return 'rmdir targeting temp root; name a child path instead'

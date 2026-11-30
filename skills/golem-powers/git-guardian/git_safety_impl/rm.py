@@ -10,7 +10,7 @@ import stat
 import time
 from functools import lru_cache
 
-from . import shell_parse, branch_move, move_history
+from . import shell_parse, branch_move, move_history, shell_scope
 from .trash import trash_move, literal_trash_syntax
 from .move_glob import move_sources_reason
 from .paths import (
@@ -940,32 +940,19 @@ def is_dangerous_rm(
         )
         return (True, "rm command cannot be parsed safely") if direct_rm else (False, None)
 
-    segments = []
-    segment = []
-    preceding_operator = None
-    for token, is_operator in tokens:
-        if is_operator and (all(char in ';&|()' for char in token)
-                            or token.startswith((')$', ')`'))):
-            if segment:
-                segments.append((segment, preceding_operator, token))
-                segment = []
-            preceding_operator = token
-            continue
-        if token == "$" and not segment:
-            continue
-        segment.append(token)
-    if segment:
-        segments.append((segment, preceding_operator, None))
-
+    segments, scopes = shell_scope.split_segments(tokens)
     variables = dict(os.environ if env is None else env)
-    current = os.path.abspath(cwd or os.getcwd())
+    # None means no cwd was given; UNKNOWN ("") is a cd this scan could not follow.
+    current = os.getcwd() if cwd is None else (cwd and os.path.abspath(cwd))
     if protected_cwd is None:
         protected_cwd = current
     previous = variables.get("OLDPWD", "")
     assignment_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
     allow_ignored_directory = _rm_allows_ignored_directory(segments)
-    for words, operator_before, operator_after in segments:
+    subshells = []
+    for (words, operator_before, operator_after), parens in zip(segments, scopes):
+        current, previous = shell_scope.enter(parens, subshells, current, previous)
         variables.update(PWD=current, OLDPWD=previous)
         argument_variables = dict(variables)
         local_variables = dict(variables)
@@ -1029,7 +1016,7 @@ def is_dangerous_rm(
             continue
         if command_name in {"cd", "pushd"}:
             if (
-                control_prefix_seen
+                control_prefix_seen or shell_scope.detached(operator_before, operator_after)
                 or operator_before == "||"
                 or (operator_before == "&&" and operator_after != "&&")
             ):
@@ -1041,7 +1028,8 @@ def is_dangerous_rm(
             target_position = position + 1
             if words[target_position] == "--":
                 target_position += 1
-            if target_position >= len(words) or words[target_position].startswith("-"):
+            # An option or an extra operand (cd fails: too many arguments) is not followed.
+            if len(words) != target_position + 1 or words[target_position].startswith("-"):
                 current = ""
                 continue
             expanded, complete = api["_expand_known_vars"](

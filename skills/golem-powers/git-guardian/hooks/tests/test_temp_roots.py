@@ -132,6 +132,61 @@ def test_hook_process_cwd_is_not_the_shell_cwd():
     assert run('s=$(mktemp -d); cd "$s"; cd ..; rm -r .')[0] == 2
 
 
+# Round 2. A bare cd puts the real shell at HOME, so each rm below targets
+# ~/.config (or HOME's parent). The unknown cwd must survive sh -c, bash -c and
+# eval. A cd that may not move the outer shell (in a subshell, command
+# substitution, pipeline, background job or case arm; an echo operand; a cd
+# with too many arguments) must not repair it. {here} is the hook's process
+# cwd: an ordinary deep directory where the rm would be allowed if the cd
+# counted.
+@pytest.mark.parametrize('template', [
+    pytest.param("cd; sh -c 'rm -r .config'", id='sh-c'),
+    pytest.param("cd; bash -c 'rm -r .config'", id='bash-c'),
+    pytest.param("cd; sh -c 'cd ..; rm -r .'", id='sh-c-relative-cd'),
+    pytest.param("cd; eval 'rm -r .config'", id='eval'),
+    pytest.param('cd "$unresolved_dir"; eval \'rm -r child\'', id='eval-unresolved'),
+    pytest.param('cd; (cd {here}); rm -r .config', id='subshell-abs-cd'),
+    pytest.param('cd; ( (cd {here}) ); rm -r .config', id='nested-subshell-abs-cd'),
+    pytest.param('cd; (true; (cd {here}; cd sub)); rm -r .config', id='nested-subshell-two-cds'),
+    pytest.param("cd; sh -c '(cd {here}); rm -r .config'", id='subshell-inside-sh-c'),
+    pytest.param('cd; echo $(cd {here}); rm -r .config', id='command-substitution-cd'),
+    pytest.param('cd; echo `cd {here}`; rm -r .config', id='backtick-cd'),
+    pytest.param('cd; cd {here} | true; rm -r .config', id='pipeline-cd'),
+    pytest.param('cd; true | cd {here}; rm -r .config', id='pipeline-last-cd'),
+    pytest.param('cd; cd {here} & rm -r .config', id='background-cd'),
+    pytest.param('cd; case x in y) cd {here};; esac; rm -r .config', id='case-arm-cd'),
+    pytest.param('cd; echo $(true) cd {here}; rm -r .config', id='cd-as-echo-operand'),
+    pytest.param('cd; cd {here} extra; rm -r .config', id='cd-too-many-arguments'),
+    pytest.param('cd "$unresolved_dir"; rmdir child', id='rmdir-unresolved'),
+])
+def test_unknown_cwd_survives_nested_and_subshell_cd(template):
+    assert run(template.format(here=Path.cwd()))[0] == 2
+
+
+# Recovering forms still recover: an absolute cd in the same shell is known, a
+# known cwd reaches nested shells and eval, and a subshell's cd is undone at its
+# close (so `(cd /)` cannot widen the outer `rm -r child` to `/child`).
+@pytest.mark.parametrize('template', [
+    pytest.param('cd {here}; rm -r child', id='abs-cd'),
+    pytest.param('cd -- {here}; rm -r child', id='abs-cd-double-dash'),
+    pytest.param('pushd {here}; rm -r child', id='abs-pushd'),
+    pytest.param('cd; cd {here}; rm -r child', id='unknown-then-abs-cd'),
+    pytest.param('cd "$unresolved_dir"; cd {here}; rm -r child', id='unresolved-then-abs-cd'),
+    pytest.param("cd {here}; sh -c 'rm -r child'", id='known-sh-c'),
+    pytest.param("cd {here}; bash -c 'cd sub; rm -r child'", id='known-bash-c-relative-cd'),
+    pytest.param("cd {here}; eval 'rm -r child'", id='known-eval'),
+    pytest.param('(cd {here}; rm -r child)', id='inside-subshell'),
+    pytest.param('cd; (cd {here}; rm -r child)', id='unknown-outer-inside-subshell'),
+    pytest.param('cd {here}; (cd /); rm -r child', id='subshell-cd-restored'),
+    pytest.param('cd {here}; echo $(cd /); rm -r child', id='command-substitution-restored'),
+    pytest.param('cd {here}; rmdir child', id='rmdir-known'),
+    pytest.param('cd {here} >/dev/null; rm -r child', id='abs-cd-redirected'),
+    pytest.param('cd {here} && rm -r child', id='abs-cd-and-chain'),
+])
+def test_recovered_cwd_still_allows_child_cleanup(template):
+    assert run(template.format(here=Path.cwd()))[0] == 0
+
+
 @pytest.mark.parametrize('command', [
     'rm -r "$TMPDIR"', 'rm -r "${TMPDIR}"', 'rm -r "$TMPDIR/"', 'rm -r "$TMPDIR/."',
     'rm -r /tmp', 'rm -r /private/tmp', 'rm -r /var/tmp', 'rm -r /private/var/tmp',

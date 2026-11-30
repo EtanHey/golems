@@ -43,3 +43,20 @@ Root/control fail-first replay using the extracted base hook: 14 FAIL / 6 PASS;
 the candidate root/control selection passes 20/20. Neon probe.py reports only two
 obsolete mktemp-ALLOW expectations; verify_all.py's 39-row matrix has zero newly
 allowed commands. Its historical 71-case score remains HEAD 38/33, BASE 32/39.
+
+## Fix round 2 (unknown shell cwd)
+
+A cd the scanner cannot follow leaves the shell cwd unknown (the empty string),
+which is distinct from a cwd that was never given (None). `is_dangerous_rm` now
+keeps that unknown value when it recurses into `sh -c`, `bash -c` and `eval`,
+instead of falling back to the hook's own process cwd. `git_safety_impl/shell_scope.py`
+saves the cwd at each `(` and restores it at the matching `)`, so a cd inside a
+subshell or command substitution never repairs or moves the outer cwd. An
+unmatched `)` (such as a case pattern) leaves the cwd unknown. A cd in a pipeline
+or a background job also leaves it unknown, because zsh runs a pipeline's last
+command in the current shell. So does a cd straight after a `)` (a case arm, or
+an operand as in `echo $(true) cd /x`) and a cd with an extra operand, which
+fails with too many arguments. rmdir's temp-root check refuses a relative target
+when the cwd is unknown. Moving segment splitting into `shell_scope.py` puts rm.py
+at 1065 lines (ceiling 1078). `hooks/tests/test_temp_roots.py` has 18 fail-first
+deny shapes and 15 recovery controls.
