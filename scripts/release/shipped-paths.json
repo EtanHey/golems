@@ -20,6 +20,7 @@
     "release-gate.json",
     "scripts/pr-watch",
     "scripts/merge-preflight",
+    "scripts/ci/ui-skills-check.mjs",
     ".claude/hooks/block-dangerous-commands.py",
     "hooks/daemon-gate-precheck.py",
     "scripts/model-roles.mjs",

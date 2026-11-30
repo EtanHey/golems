@@ -1,20 +1,45 @@
 #!/usr/bin/env python3
 """Read-only exact-head required-check receipt; never merges or waits."""
 import argparse
+import json
 import runpy
+import subprocess
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
+# AIDEV-NOTE: UI PRs must name both design skills (pr-loop § Design skills); same checker as golems CI.
+UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
+
+
+def ui_skills_gate(repo, pr, before, deadline):
+    """Run the shared UI design-skills checker over this PR's body and changed files."""
+    rows = watch['api_list'](f'repos/{repo}/pulls/{pr}/files?per_page=100', None, deadline)
+    files = sorted({name for row in rows for name in (row.get('filename'), row.get('previous_filename'))
+                    if isinstance(name, str) and name})
+    expected = before.get('changedFiles')
+    if not isinstance(expected, int) or len({row.get('filename') for row in rows}) < expected:
+        print(f'NOT-OK ui-skills: changed-file list incomplete ({len(rows)} of {expected})')
+        return False
+    try:
+        proc = subprocess.run(['node', str(UI_SKILLS_CHECK), '--json-stdin'], capture_output=True, text=True,
+                              input=json.dumps(dict(body=before.get('body') or '', files=files)),
+                              timeout=max(1, deadline - time.monotonic()))
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f'NOT-OK ui-skills: checker did not run ({error})')
+        return False
+    for line in (proc.stdout + proc.stderr).splitlines():
+        print(f'{"OK" if proc.returncode == 0 else "NOT-OK"} {line}')
+    return proc.returncode == 0
 
 
 def preflight(repo, pr, head):
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
     read = watch['gh_json']
-    fields = 'headRefOid,baseRefName,state,isDraft,mergeStateStatus'
+    fields = 'headRefOid,baseRefName,state,isDraft,mergeStateStatus,body,changedFiles'
     def read_pr():
         return read(['pr', 'view', str(pr), '--json', fields], repo=repo,
                     timeout=max(.001, deadline - time.monotonic()))
@@ -40,6 +65,7 @@ def preflight(repo, pr, head):
     # Also block queued ready-triggered workflows, including those without jobs yet.
     snapshot = dict(statusCheckRollup=checks, requiredChecks=required)
     ok = ok and watch['checks_verdict'](snapshot) == 'green'
+    ok = ui_skills_gate(repo, pr, before, deadline) and ok
     after = read_pr()
     stable_fields = ('headRefOid', 'baseRefName', 'state', 'isDraft')
     if any(before.get(field) != after.get(field) for field in stable_fields):
@@ -50,7 +76,7 @@ def preflight(repo, pr, head):
     else:
         print('ADMIN-ELIGIBLE: BEHIND only' if ok and after.get('mergeStateStatus') == 'BEHIND'
               else 'admin not allowed')
-    print('MERGE-READY (CI only; routed review and authority still required)' if ok else 'NOT READY')
+    print('MERGE-READY (CI and design-skills section only; routed review and authority still required)' if ok else 'NOT READY')
     return 0 if ok else 1
 
 

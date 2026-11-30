@@ -142,6 +142,8 @@ Fixes #N
 - [ ] Tests pass
 - [ ] Manual verification done
 
+<!-- UI PR (touches UI files)? Add the "## Design skills" section: see "Design skills template" below. -->
+
 Loop-record: implementer=<vendor/model/effort> reviewer=<vendor/model|none> rounds=<inner>/<remote> defects=<n> role=<lead|worker>
 
 ## Bot policy
@@ -228,3 +230,36 @@ E2E screenshot diffs: [diffs](https://github.com/OWNER/REPO/blob/HEAD_SHA/artifa
 
 If applicable, replace the GIF line with exactly:
 `GIF: none: no animation or interaction changed`.
+
+## Design skills template
+
+A builder that builds or changes UI invokes BOTH design skills, `frontend-design:frontend-design`
+and `emil-design-eng`, at the start of its session and says so in its first message. The PR body
+shows where each one shaped a choice. A PR whose diff touches UI files ships only with this section:
+`scripts/ci/ui-skills-check.mjs` checks it in golems CI and in `merge-preflight` on every repo, so a
+UI PR without it is NOT READY.
+
+```markdown
+## Design skills
+- `frontend-design:frontend-design`: <where it shaped a choice, for example the panel's type scale and two-column desktop layout>
+- `emil-design-eng`: <where it shaped a choice, for example the copy button's press state and the toast's exit timing>
+```
+
+Accepted shape, exactly:
+- A level-2 heading `## Design skills`. The section runs to the next `#` or `##` heading.
+- One bullet per skill (`-` or `*`). The skill name may be in backticks and is followed by `:` or a
+  spaced dash, then a sentence of at least 6 words saying where the skill shaped a choice. A Codex
+  builder may write `frontend-design`, which is its route to the same skill.
+- Refused: a bare mention, a placeholder (`<...>`, TODO, TBD, "used", "loaded"), and anything inside
+  an HTML comment or a code fence.
+
+UI files: `.tsx .jsx .vue .svelte .astro .css .scss .sass .less .html .htm`; SwiftUI files named
+`*View.swift` or `*Views.swift`, or under a directory whose name ends in `UI`; and any file under a
+directory named `app`, `site`, `web`, `ui`, `components`, `views`, `pages`, `screens` or `dashboard`.
+Deleted or renamed-away paths count. Never UI: lock files, generated or vendored output (`dist/`,
+`build/`, `.next/`, `vendor/`, `*.min.*`, `*.map`, `*.d.ts`, `*.generated.*`), tests and fixtures
+(`*.test.*`, `*.spec.*`, `*.stories.*`, `test/`, `tests/`, `__tests__/`, `fixtures/`, `evals/`), and docs
+(`.md`, `.mdx`, `.txt`, `.rst`). The list lives at the top of the checker; the checker's tests pin it.
+
+Run it before opening the PR: `node <golems>/scripts/ci/ui-skills-check.mjs --base origin/<base> --head HEAD --body-file <body file>`.
+It exits 0 (pass or not a UI diff), 1 (names what is missing) or 2 (bad input).

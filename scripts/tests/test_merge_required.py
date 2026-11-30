@@ -6,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WATCH = runpy.run_path(str(Path(os.environ.get('MERGE_RULE_ROOT', ROOT)) / 'scripts/pr-watch'))
+# A PR with no changed files: the UI design-skills gate has nothing to check.
+NO_FILES = {'api_list': lambda *a, **kw: []}
 
 
 class RequiredCheckTests(unittest.TestCase):
@@ -52,23 +54,23 @@ class PreflightTests(unittest.TestCase):
         preflight = ns['preflight']
         watch = preflight.__globals__['watch']
         head = 'a' * 40
-        pr = dict(headRefOid=head, baseRefName='master', state='OPEN', isDraft=False)
+        pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False)
         for conclusion, status, expected in [('skipped', 'completed', 1), (None, 'queued', 1),
                 ('cancelled', 'completed', 1), ('success', 'completed', 0)]:
-            with self.subTest(conclusion=conclusion), patch.dict(watch, {
+            with self.subTest(conclusion=conclusion), patch.dict(watch, {**NO_FILES,
                 'gh_json': lambda *a, **kw: pr,
                 'read_required_policy': lambda *a: ([('suite', None)], True),
                 'read_checks': lambda *a: [dict(id=1, name='suite', status=status, conclusion=conclusion)]
             }), redirect_stdout(StringIO()):
                 self.assertEqual(preflight('owner/repo', 1, head), expected)
         for rows in [[], [dict(id=1, name='other', status='completed', conclusion='success')]]:
-            with patch.dict(watch, {'gh_json': lambda *a, **kw: pr,
+            with patch.dict(watch, {**NO_FILES,'gh_json': lambda *a, **kw: pr,
                     'read_required_policy': lambda *a: ([('suite', None)], True), 'read_checks': lambda *a: rows}), redirect_stdout(StringIO()):
                 self.assertEqual(preflight('owner/repo', 1, head), 1)
-        with patch.dict(watch, {'gh_json': lambda *a, **kw: dict(pr, isDraft=True)}), redirect_stdout(StringIO()):
+        with patch.dict(watch, {**NO_FILES,'gh_json': lambda *a, **kw: dict(pr, isDraft=True)}), redirect_stdout(StringIO()):
             self.assertEqual(preflight('owner/repo', 1, head), 1)
         reads = iter([pr, dict(pr, headRefOid='b' * 40)])
-        with patch.dict(watch, {'gh_json': lambda *a, **kw: next(reads),
+        with patch.dict(watch, {**NO_FILES,'gh_json': lambda *a, **kw: next(reads),
                 'read_required_policy': lambda *a: ([('suite', None)], True),
                 'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion='success')]}), redirect_stdout(StringIO()):
             self.assertEqual(preflight('owner/repo', 1, head), 1)
@@ -99,10 +101,10 @@ class CollisionTests(unittest.TestCase):
         preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
         watch = preflight.__globals__['watch']
         head = 'a' * 40
-        pr = dict(headRefOid=head, baseRefName='master', state='OPEN', isDraft=False,
+        pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus='CLEAN')
         for name, rows in collision_cases().items():
-            with self.subTest(case=name), patch.dict(watch, {
+            with self.subTest(case=name), patch.dict(watch, {**NO_FILES,
                     'gh_json': lambda *a, **kw: pr,
                     'read_required_policy': lambda *a: ([('suite', None)], True),
                     'read_checks': lambda *a: rows}), redirect_stdout(StringIO()):
@@ -118,9 +120,9 @@ class CollisionTests(unittest.TestCase):
         self.assertEqual(WATCH['checks_verdict'](data), 'green')
         preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
         head = 'a' * 40
-        pr = dict(headRefOid=head, baseRefName='master', state='OPEN', isDraft=False,
+        pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus='CLEAN')
-        with patch.dict(preflight.__globals__['watch'], {
+        with patch.dict(preflight.__globals__['watch'], {**NO_FILES,
                 'gh_json': lambda *a, **kw: pr,
                 'read_required_policy': lambda *a: ([('suite', None)], True),
                 'read_checks': lambda *a: rows}), redirect_stdout(StringIO()):
@@ -137,11 +139,11 @@ class AdminReceiptTests(unittest.TestCase):
         head = 'a' * 40
         for state in ['BEHIND', 'BLOCKED', 'CLEAN', 'UNKNOWN']:
             for conclusion in ['SUCCESS', 'SKIPPED']:
-                pr = dict(headRefOid=head, baseRefName='master', state='OPEN', isDraft=False,
+                pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
                           mergeStateStatus=state)
                 rows = [dict(id=1, name='suite', status='COMPLETED', conclusion=conclusion)]
                 output = StringIO()
-                with self.subTest(state=state, conclusion=conclusion), patch.dict(watch, {
+                with self.subTest(state=state, conclusion=conclusion), patch.dict(watch, {**NO_FILES,
                         'gh_json': lambda *a, **kw: pr,
                         'read_required_policy': lambda *a: ([('suite', None)], True),
                         'read_checks': lambda *a: rows}), redirect_stdout(output):
@@ -167,7 +169,7 @@ class PolicyAndWorkflowTests(unittest.TestCase):
         preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
         reads = iter([before, after])
         out = StringIO()
-        with patch.dict(preflight.__globals__['watch'], {
+        with patch.dict(preflight.__globals__['watch'], {**NO_FILES,
                 'gh_json': lambda *a, **kw: next(reads),
                 'read_required_policy': lambda *a: ([('suite', None)], strict),
                 'read_checks': lambda *a: rows}), redirect_stdout(out):
@@ -175,7 +177,7 @@ class PolicyAndWorkflowTests(unittest.TestCase):
         return rc, out.getvalue()
 
     def test_lazy_merge_state_change_does_not_change_pr_identity(self):
-        pr = dict(headRefOid='a' * 40, baseRefName='master', state='OPEN', isDraft=False,
+        pr = dict(headRefOid='a' * 40, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus='UNKNOWN')
         rows = [dict(id=1, name='suite', status='completed', conclusion='success')]
         for state in ['BEHIND', 'CLEAN']:
@@ -234,10 +236,63 @@ class PolicyAndWorkflowTests(unittest.TestCase):
             rows = reader(SimpleNamespace(repo='owner/repo', head=head), 100)
         data = dict(requiredChecks=[('suite', None)], statusCheckRollup=rows)
         self.assertNotEqual(WATCH['checks_verdict'](data), 'green')
-        pr = dict(headRefOid=head, baseRefName='master', state='OPEN', isDraft=False, mergeStateStatus='BEHIND')
+        pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False, mergeStateStatus='BEHIND')
         rc, out = self.gate(rows, pr, pr, True)
         self.assertEqual(rc, 1)
         self.assertNotIn('ADMIN-ELIGIBLE', out)
+
+
+class UiSkillsGateTests(unittest.TestCase):
+    """A UI PR is NOT MERGE-READY unless its body names both design skills (pr-loop § Design skills)."""
+    BOTH = ('## Design skills\n'
+            '- `frontend-design:frontend-design`: set the panel type scale and the two-column desktop layout.\n'
+            '- `emil-design-eng`: shaped the copy button press state and the toast exit timing.\n')
+
+    def gate(self, body, files, changed=None):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        head = 'a' * 40
+        pr = dict(headRefOid=head, changedFiles=len(files) if changed is None else changed, baseRefName='master',
+                  state='OPEN', isDraft=False, mergeStateStatus='CLEAN', body=body)
+        out = StringIO()
+        with patch.dict(preflight.__globals__['watch'], {
+                'gh_json': lambda *a, **kw: pr,
+                'api_list': lambda *a, **kw: [dict(filename=name) for name in files],
+                'read_required_policy': lambda *a: ([('suite', None)], True),
+                'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion='success')]}), \
+                redirect_stdout(out):
+            rc = preflight('owner/repo', 1, head)
+        return rc, out.getvalue()
+
+    def test_ui_pr_without_section_is_not_merge_ready(self):
+        rc, out = self.gate('Fixes the panel.', ['site/components/Panel.tsx'])
+        self.assertEqual(rc, 1)
+        self.assertIn('UI skills missing: missing a "## Design skills" section', out)
+        self.assertTrue(out.rstrip().endswith('NOT READY'), out)
+
+    def test_ui_pr_with_one_skill_is_not_merge_ready(self):
+        body = '## Design skills\n- `emil-design-eng`: shaped the copy button press state and the toast exit timing.\n'
+        rc, out = self.gate(body, ['brain-bar/Sources/BrainBar/BrainBarSettingsView.swift'])
+        self.assertEqual(rc, 1)
+        self.assertIn('frontend-design:frontend-design', out)
+        self.assertIn('NOT READY', out)
+
+    def test_ui_pr_with_both_skills_is_merge_ready(self):
+        rc, out = self.gate(self.BOTH, ['site/components/Panel.tsx', 'README.md'])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('MERGE-READY', out)
+
+    def test_non_ui_pr_needs_no_section(self):
+        rc, out = self.gate('Fixes the parser.', ['scripts/ci/pr-loop-record.mjs'])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('not a UI diff', out)
+
+    def test_incomplete_file_list_is_not_merge_ready(self):
+        rc, out = self.gate(self.BOTH, ['scripts/a.mjs'], changed=4000)
+        self.assertEqual(rc, 1)
+        self.assertIn('NOT-OK ui-skills: changed-file list incomplete', out)
 
 
 if __name__ == '__main__':
