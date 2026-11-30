@@ -64,9 +64,13 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    cannot fit this export path, stop NEEDS_READERS rather than omit it. The
    fresh run-window check also refuses exports missing older recentRuns.
 
+   The export threadId must equal the attachment send threadId.
    Required user/assistant fields are allowlisted and matched to fresh messages.
-   `reasoning`, notices and unknown non-evidence types are skipped and cannot
-   earn reads. Known execution types remain refused, except T3's exact observed
+   Only the observed pure-narration types `reasoning` and `system_notice` are
+   skipped; neither can earn reads. Every other unknown non-message type is
+   refused, including future types. Execution kinds `command_execution`,
+   `file_change`, `dynamic_tool`, `subagent`, MCP/tool and web kinds are refused,
+   except T3's exact observed
    Workspace ready preparation record before every provider user turn.
    Checkpoint text must remain exactly `[]`. Provider-session tool use and
    unknown records/content still fail closed. Save the returned JSON findings

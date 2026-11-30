@@ -9,3 +9,9 @@ Before the parser fix, the new file produced 12 failures (including rejection
 of `reasoning` and inability to consume MCP page arrays). After the fix, the
 T3 receipt/regression suite passed 60 tests. These are local synthetic proofs,
 not a successful rerun of the private M4 finalize gate or live billing proof.
+
+Review round 1 found the initial unknown-type skip was too permissive. The
+corrected policy skips only reasoning/system_notice and refuses unknown types.
+The added execution/unknown-type and export-thread binding tests failed before
+that correction with 10 failures (DID NOT RAISE ValueError), 16 passes. Required
+message and paging negatives now assert their intended error text.

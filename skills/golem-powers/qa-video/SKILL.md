@@ -70,7 +70,8 @@ targeted debrief still paths. This writes `visual/cost-admission.json` as ADMITT
 `reader-policy.py validate <admission> <all window paths>`. Admission accumulates images and
 cannot shrink within a run. Keep each window's child link, attachment IDs, hashes, model,
 text findings and exported T3 activity in `visual/t3/`. To save activity, call MCP
-`t3_thread_read` with `view: "activity", afterPosition: -1`; follow every
+`t3_thread_read` with `view: "activity", afterPosition: -1, runLimit: 50,
+limit: 100, maxCharsPerItem: 20000`; follow every
 `nextPosition` while `hasMore`, then write the ordered `structuredContent` pages
 as one JSON array to `visual/t3/<window>/activity.json` with your file-write tool.
 There is no CLI activity-export command. Pass that array file directly to

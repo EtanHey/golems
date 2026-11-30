@@ -22,10 +22,14 @@ spec = importlib.util.spec_from_file_location('policy', Path(__file__).with_name
 policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
 
-# Only these activity kinds supply read evidence. Other kinds cannot earn reads.
+# Only these activity kinds supply read evidence. Unknown kinds fail closed.
 EVIDENCE_FIELDS = {'user_message': ('runId', 'messageId', 'text'),
                    'assistant_message': ('runId', 'text')}
-EXECUTION_TYPES = {'command_execution', 'tool_call', 'tool_use', 'tool_result'}
+# Pure narration observed in real T3 exports; never a source of read evidence.
+SKIPPABLE_ACTIVITY_TYPES = {'reasoning', 'system_notice'}
+EXECUTION_TYPES = {'command_execution', 'file_change', 'dynamic_tool', 'subagent',
+                   'mcp_tool_call', 'mcp_tool_result', 'web_search', 'web_fetch',
+                   'tool_call', 'tool_use', 'tool_result'}
 # These are the outer record types observed in the real Claude session. Unknown
 # types fail closed, as do tool_use/tool_result or other unknown content blocks.
 SESSION_TYPES = {'custom-title', 'queue-operation', 'attachment', 'user', 'assistant',
@@ -169,6 +173,8 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fr
     """Re-derive every accepted field; callers supply the live source, never the child."""
     work = Path(work).resolve()
     send, activity = row['source_send'], activity_export(row['source_activity'])
+    if activity['thread']['threadId'] != send['threadId']:
+        raise ValueError('activity thread differs from send')
     attachments = send['attachments']
     if not isinstance(attachments, list) or not 1 <= len(attachments) <= 8:
         raise ValueError('one send must prove 1..8 attachments')
@@ -186,7 +192,7 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fr
         # T3 emits this service-owned item when creating an isolated checkout.
         # It is not an agent command. Admit only its exact observed lifecycle;
         # every ordinary/unknown command_execution still fails the allowlist.
-        if item.get('type') not in EVIDENCE_FIELDS and item.get('type') not in EXECUTION_TYPES | {'checkpoint'}:
+        if item.get('type') in SKIPPABLE_ACTIVITY_TYPES:
             continue
         preparation_id = ('turn-item:provider:' + row['reader_provider']
                           + ':native-item:workspace-preparation%3A' + quote(item.get('runId') or '', safe=''))
@@ -198,7 +204,9 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fr
                 and not item.get('textTruncated')):
             preparations.append(item)
             continue
-        if (item['type'] in EXECUTION_TYPES or item.get('textTruncated')
+        if (item.get('type') in EXECUTION_TYPES
+                or item.get('type') not in EVIDENCE_FIELDS.keys() | {'checkpoint'}
+                or item.get('textTruncated')
                 or (item['type'] == 'checkpoint' and item.get('text') != '[]')):
             raise ValueError('unknown activity execution, truncation or changed checkpoint')
         if any(field not in item or not isinstance(item[field], str)
