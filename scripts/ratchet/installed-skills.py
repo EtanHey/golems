@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import stat
 import uuid
 import subprocess
 import sys
@@ -466,20 +467,27 @@ def requirements_path(value, config):
     prefix, fix = 'RATCHET_SKILL_CONFIG requirements ', '; ' + REQUIREMENTS_FIX
     if not isinstance(value, str) or not Path(value).is_absolute():
         raise ValueError(prefix + 'must be an absolute path' + fix)
+    target = Path(value).resolve()
+    # Any ancestor, as written or resolved; case-folded because macOS resolves Docs.Local to docs.local.
+    if any(part.casefold() == 'docs.local' for path in (Path(os.path.normpath(value)), target) for part in path.parts):
+        raise ValueError(prefix + value + ' is under a docs.local directory, which is archivable scratch' + fix)
+    # Canonical containment: same directory inode, so symlinked or case-aliased spellings of the config's
+    # directory are accepted while a parent link that escapes it is not.
     home = Path(os.path.abspath(config)).parent
-    pairs = ((Path(os.path.normpath(value)), home), (Path(value).resolve(), home.resolve()))
-    for path, base in pairs:
-        # Only the part below the folder it shares with the config counts, so a fixture config may sit in docs.local.
-        if 'docs.local' in path.parts[len(Path(os.path.commonpath((path, base))).parts):]:
-            raise ValueError(prefix + value + ' is under a docs.local directory, which is archivable scratch' + fix)
-    if not all(path.is_relative_to(base) for path, base in pairs):
+    try:
+        anchor = home.stat()
+        beside = any(parent.exists() and (parent.stat().st_dev, parent.stat().st_ino) == (anchor.st_dev, anchor.st_ino)
+                     for parent in target.parents)
+    except OSError:
+        beside = False
+    if not beside:
         raise ValueError(prefix + value + ' is not under the config directory ' + str(home) + fix)
     try:
         metadata = Path(value).lstat()
     except OSError:
         raise ValueError(prefix + 'file missing: ' + value + fix)
-    if not Path(value).is_file() or Path(value).is_symlink() or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
-        raise ValueError(prefix + value + ' must be an owner-only (0600) regular file, not a symlink')
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o600:
+        raise ValueError(prefix + value + ' must be a regular file you own with mode exactly 0600, not a symlink' + fix)
 
 
 def load_config(path):

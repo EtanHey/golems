@@ -305,10 +305,12 @@ runner's user. Its JSON is `{"schema":1,"host":"class-remote",
 "identity":"/absolute/path/to/existing-identity","requirements":"/absolute/path/to/.golems/ratchet/requirements-v2.json"}`.
 Use actual private values locally; the identity path must be an absolute existing file. The
 requirements file lives beside the config, under the config's own directory (`~/.golems/ratchet/`),
-as an owner-only (0600) regular file, not a symlink. A requirements path under any `docs.local/`
-directory, or outside the config's directory, is refused by name: `docs.local/` is archivable
-scratch, and an archive pass that removed it once broke every receipt (#1429). A missing file is
-refused with its path. The fix the refusal prints: copy the requirements file to
+as a regular file you own with mode exactly 0600, not a symlink. A requirements path with any
+ancestor named `docs.local` (as written or resolved, any letter case) is refused by name:
+`docs.local/` is archivable scratch, and an archive pass that removed it once broke every receipt
+(#1429). Containment is canonical: the resolved file must sit under the config's real directory, so
+a symlinked spelling of that directory is accepted and a parent link that escapes it is refused. A
+missing file is refused with its path. Every refusal prints the fix: copy the requirements file to
 `~/.golems/ratchet/requirements-v2.json` and point `requirements` at it. The optional `"claude_config_dirs"` is a nonempty list of `~/`-relative Claude config dirs
 whose enabled plugins must match, default `["~/.claude"]` (for example
 `["~/.claude","~/.claude-secondary"]`). The same list applies to both hosts; it is sent inside the

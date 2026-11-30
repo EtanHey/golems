@@ -38,6 +38,7 @@ packages/coach/_list-*.ts
 
 # Test artifacts
 packages/shared/.test-state-store/
+.test-scratch/
 __pycache__/
 *.py[cod]
 
