@@ -217,6 +217,78 @@ If you are an autonomous agent, this step is NON-NEGOTIABLE. The orchestrator sh
 
 ---
 
+### Declared guarded batches (optional)
+
+The single-PR receipt path above stays the default. Under orc's 2026-11-30 02:12 ruling,
+2–4 reviewed guarded PRs may merge back to back on green hosted checks, with one Mac run
+and one live receipt at the tip. Declare the same unique id and total in every PR body:
+
+```text
+Batch: morning-hooks 1/3
+```
+
+Use 2/3 and 3/3 next. Every member must touch guarded paths. Admission checks the ordinal
+BEFORE merging: after two merges, only 3/3 can proceed. Completed batches admit no more
+members, and closed ids cannot be reused, even after later batches or ordinary merges.
+Only this batch's next PR gets pending-receipt admission; undeclared PRs retain the existing
+gate. Once golems #1399's stack guard fix lands, open new batches as a real stack. The lead
+still owns reviews and exact-head merge checks. Do not interleave other guarded work.
+
+Preserve the literal `Batch: <id> <n>/<total>` line in EACH merge/squash commit's message.
+Pass it in the merge commit body (alongside any other merge text/rulings), for example with
+`gh pr merge ... --body-file <prepared merge-message file>` while keeping the exact-head
+merge options above. Candidate declarations come from open PR bodies; merged declarations
+come from immutable first-parent commit messages. A missing or different line in either
+source makes freshness red with a named Batch declaration disagreement. Body edits cannot open or silently erase a batch; an explicit
+covered recovery receipt is required. The normal `--merged-pr N` command refuses any PR
+whose body declares a batch and directs the caller to `--batch`.
+
+Dispatch from the golems root checkout:
+
+```bash
+scripts/ratchet/post-merge-live.sh --batch morning-hooks --lease-pr <your open PR>
+```
+
+The explicit lease rules above still apply. The wrapper resolves the latest guarded merge
+and creates a clean DETACHED instrument worktree at that SHA under the root
+checkout's `.worktrees/`. It runs THAT checkout's `local-run.sh --pr <lease> --install <tip>
+--batch-tip <tip>` from that checkout, using its own rows and instruments. Both the wrapper
+and producer reject a dirty or wrong-head instrument checkout; the wrapper rechecks after
+the run. `--batch-tip` never downgrades a ratchet_post_mode refusal through `--no-post`.
+The producer still installs artifacts in its existing scratch HOME. The wrapper removes
+the instrument worktree with `git worktree remove`, without force. A failed removal is a
+stop and preserves the named worktree for diagnosis. It posts the resulting tip-bound
+`golems-ratchet-mac` verdict on the merged tip PR, then runs the live receipt. The lease head never substitutes for the measured tip. This
+reuses the current Mac producer and seven real rows instead of duplicating their setup.
+A Mac failure stops before the live run and posts the failed table when available.
+
+Closure requires BOTH that exact-tip Mac PASS and a live PASS recording all covered PRs
+and merge SHAs. Finish within two hours of the FIRST guarded merge. Until closure, a fifth
+member, duplicate ordinal, failed receipt or overdue tip receipt blocks admission. Failed
+or overdue batches block everyone. The wrapper rechecks the guarded tip around its runs;
+a changed tip refuses coverage. A nonzero exit is a stop, not permission for a blind retry.
+Evidence, including the Mac log and coverage, goes under `docs.local/batch-receipts/`.
+
+If a member is abandoned, a partial batch cannot advance, or declarations disagree, close the
+actual guarded tip with a logged reason:
+
+```bash
+scripts/ratchet/post-merge-live.sh --batch morning-hooks --close-short "member 3 abandoned after review" --lease-pr <your open PR>
+```
+
+This runs the same Mac and live checks, records the reason, declared total and actual
+covered merges on the receipt, and closes only if both checks pass. An abandoned 2/3
+batch remains red after its deadline until then; the reason alone never clears it. After
+short closure, remaining members need a fresh id starting at 1, or the single-PR path.
+For a forgotten first or middle merge-message line, use the same command at the actual
+guarded tip. Coverage records both declarations (including a missing one) for every
+disagreement, the reason, and the members actually merged. A complete but mismatched
+batch also needs this explicit recovery. PR-body rulings from all covered members are
+provided to the Mac table, which posts only its bounded table text. Never edit merged
+declarations to recover a stuck batch.
+
+---
+
 ## Feature-Batch Gate
 
 > **Merging:** small PRs merge right away on fast CI + 1 review. Heavy or e2e tests run per FEATURE BATCH (a full plan or feature change tested together), not per PR and not as a pre-merge gate.

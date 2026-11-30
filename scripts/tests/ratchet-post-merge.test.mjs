@@ -20,6 +20,7 @@ if (name === 'bash') {
   process.exit(8);
 }
 if (name === 'gh') {
+  if (a[0] === 'api' && a[1] === 'repos/EtanHey/golems/pulls/42') { console.log(JSON.stringify({body:''})); process.exit(0); }
   if (a[0] === 'pr') console.log(JSON.stringify([{number:7,headRefName:'lease',headRefOid:'abc'}]));
   else console.log(JSON.stringify([[{user:{login:'EtanHey'},body:'<!-- ratchet-table: golems-ratchet-live -->',html_url:'https://example.invalid/comment'}]]));
 } else if (a[0] === 'worktree') {
@@ -30,7 +31,7 @@ else if (a[2] === 'status') { if (e.NO_LEASE || a[1].endsWith('dirty')) console.
 else process.exit(9);
 `;
     for (const name of ['git', 'gh', 'bash', 'python3']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
-    writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'), "console.log('freshness PASS');");
+    writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'), `export { batchDeclaration } from ${JSON.stringify(new URL('../ratchet/live-freshness.mjs', import.meta.url).href)}; if(process.argv[1].endsWith('/live-freshness.mjs')) console.log('freshness PASS');`);
     const run = (extra = {}, args = []) => spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
       { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH,
         EXPECT_PATH: process.env.HOME + '/.t3/worktrees/golems/valid', ...extra } });
@@ -93,6 +94,7 @@ if (name === 'bash') {
   process.exit(8);
 }
 if (name === 'gh' && a[0] === 'pr') console.log(JSON.stringify([{number:7,headRefName:'lease',headRefOid:'abc'}]));
+else if (name === 'gh' && a[0] === 'api' && a[1] === 'repos/EtanHey/golems/pulls/42') console.log(JSON.stringify({body:e.NULL_BODY ? null : e.TARGET_BODY || ''}));
 else if (name === 'gh' && a[0] === 'api') { const fs = require('fs'); if (e.GH_FAIL_FIRST && !fs.existsSync(e.CALL_LOG + '.looked')) { fs.writeFileSync(e.CALL_LOG + '.looked', ''); process.exit(1); } const s = e.STICKY_AFTER && require('fs').existsSync(e.CALL_LOG + '.posted') ? e.STICKY_AFTER : e.STICKY; console.log(JSON.stringify([s ? [JSON.parse(s)] : []])); }
 else if (name === 'gh' && a[0] === 'release') {
   if (e.RELEASE === 'stall') setInterval(() => {}, 1e6);
@@ -113,7 +115,7 @@ else process.exit(9);
 `;
   for (const name of ['bash', 'gh', 'git', 'python3']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
   writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'),
-    `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.CALL_LOG, 'freshness\\n'); console.log('live-tier freshness abc12345: FAIL: receipt ok:false'); process.exit(1);`);
+    `export { batchDeclaration } from ${JSON.stringify(new URL('../ratchet/live-freshness.mjs', import.meta.url).href)}; import { appendFileSync } from 'node:fs'; if(process.argv[1].endsWith('/live-freshness.mjs')) { appendFileSync(process.env.CALL_LOG, 'freshness\\n'); console.log('live-tier freshness abc12345: FAIL: receipt ok:false'); process.exit(1); }`);
   writeFileSync(join(dir, 'scripts/ratchet/prune-runs.mjs'),
     `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.CALL_LOG, 'prune ' + process.argv.slice(2).join(' ') + '\\n'); console.log('Apply: 0/0 entries');`);
   const log = join(dir, 'calls');
@@ -192,9 +194,9 @@ test('post-merge wrapper blocks missing Codex trust after the lease and before r
     const calls = missing.calls.trim().split('\n');
     // The lease is found and validated (read-only) before the hook install, the only side effect, runs.
     expect(calls[0]).toStartWith('gh pr list');
-    expect(calls).toHaveLength(6);
-    expect(calls[4]).toEndWith('install-hooks.sh --host mbp --update --apply');
-    expect(calls[5]).toEndWith('install-hooks.sh --host mbp --status');
+    expect(calls).toHaveLength(7);
+    expect(calls[5]).toEndWith('install-hooks.sh --host mbp --update --apply');
+    expect(calls[6]).toEndWith('install-hooks.sh --host mbp --status');
     expect(missing.calls).not.toContain('live-rows.sh');
     // Even a failed status probe continues when it does not report missing trust.
     // (The sandbox's freshness always FAILs, so a clean rows run still exits 1, after prune.)
@@ -277,5 +279,23 @@ test('post-merge wrapper passes an explicit --no-sync-m1 opt-out through with it
       expect(refused.status).toBe(1);
       expect(refused.calls).toBe('');
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('r2 normal receipt refuses a batch PR and names --batch before install', () => {
+  const { dir, run } = sandbox('post-merge-batch-refusal-');
+  try {
+    const r = run({ TARGET_BODY: 'Batch: forgotten 1/3' });
+    expect(r.status).toBe(1); expect(r.stderr).toContain('use --batch forgotten');
+    expect(r.calls).not.toContain('install-hooks.sh'); expect(r.calls).not.toContain('live-rows.sh');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('r2 ordinary null PR body remains on normal live-receipt path', () => {
+  const { dir, run } = sandbox('post-merge-null-body-');
+  try {
+    const r = run({ NULL_BODY: '1' });
+    expect(r.calls).toContain('install-hooks.sh'); expect(r.calls).toContain('live-rows.sh');
+    expect(r.stderr).not.toContain('cannot read merged PR body');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
