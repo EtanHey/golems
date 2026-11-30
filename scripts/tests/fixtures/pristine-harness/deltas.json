@@ -684,6 +684,24 @@
     "reason": "Worker continue/resume launches: every agent-shaped Codex launch (anything but --lead or the bare human shape) strips the codex_apps connectors with -c features.apps=false when no connector cache exists (golems#678)"
   },
   {
+    "authority": "golems#1375",
+    "candidate_sha256": {
+      "darwin": "a64dd49f22aba81a1d4c21c3ad0ff4673f9cf826e528375a77fd258e3b00ec7e",
+      "linux": "a64dd49f22aba81a1d4c21c3ad0ff4673f9cf826e528375a77fd258e3b00ec7e"
+    },
+    "case": "mined-002",
+    "reason": "Temp-root API refusal is now specific instead of the generic breadth reason; refusal and probe exit 0 unchanged."
+  },
+  {
+    "authority": "golems#1375",
+    "candidate_sha256": {
+      "darwin": "fbd021f0713abdaee6ad046925121d57f0e897092669bc35cd8aab4e28fb3df5",
+      "linux": "fbd021f0713abdaee6ad046925121d57f0e897092669bc35cd8aab4e28fb3df5"
+    },
+    "case": "mined-004",
+    "reason": "A cd to a directory that does not exist now leaves the cwd unknown, so the rm reason becomes 'rm target cannot be resolved safely: child' instead of the 2-component breadth reason; the block decision is unchanged."
+  },
+  {
     "authority": "golems#501",
     "candidate_sha256": {
       "darwin": "4c9aa451a893d636c35a42ca12fae358eacb44143ef45fc345cc7933d051d56f",
@@ -873,13 +891,13 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1375",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "543038fd88604a4011615129ca99a1fed487119e42c63d1e4aeaf28ec0b761c6",
+      "linux": "543038fd88604a4011615129ca99a1fed487119e42c63d1e4aeaf28ec0b761c6"
     },
     "case": "r2-guardian-012",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Unresolved rm operand adds literal-path guidance; block decision and hook exit 2 unchanged."
   },
   {
     "authority": "golems#1048",
@@ -918,13 +936,13 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1375",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "543038fd88604a4011615129ca99a1fed487119e42c63d1e4aeaf28ec0b761c6",
+      "linux": "543038fd88604a4011615129ca99a1fed487119e42c63d1e4aeaf28ec0b761c6"
     },
     "case": "r2-guardian-017",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Unresolved find-exec operand adds literal-path guidance; block decision and hook exit 2 unchanged."
   },
   {
     "authority": "golems#1048",

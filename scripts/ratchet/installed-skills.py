@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import stat
 import uuid
 import subprocess
 import sys
@@ -458,6 +459,37 @@ def compare(left, right, requirements, dirs=DEFAULT_CLAUDE_CONFIG_DIRS):
                 plugin_enabled_parity=not plugin_errors, disclosed_invalid=invalid, errors=errors)
 
 
+REQUIREMENTS_FIX = 'copy the requirements file to ~/.golems/ratchet/requirements-v2.json and point `requirements` at it'
+
+
+def requirements_path(value, config):
+    """The requirements file lives beside the config, owner-only, never in docs.local scratch (#1429)."""
+    prefix, fix = 'RATCHET_SKILL_CONFIG requirements ', '; ' + REQUIREMENTS_FIX
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError(prefix + 'must be an absolute path' + fix)
+    target = Path(value).resolve()
+    # Any ancestor, as written or resolved; case-folded because macOS resolves Docs.Local to docs.local.
+    if any(part.casefold() == 'docs.local' for path in (Path(os.path.normpath(value)), target) for part in path.parts):
+        raise ValueError(prefix + value + ' is under a docs.local directory, which is archivable scratch' + fix)
+    # Canonical containment: same directory inode, so symlinked or case-aliased spellings of the config's
+    # directory are accepted while a parent link that escapes it is not.
+    home = Path(os.path.abspath(config)).parent
+    try:
+        anchor = home.stat()
+        beside = any(parent.exists() and (parent.stat().st_dev, parent.stat().st_ino) == (anchor.st_dev, anchor.st_ino)
+                     for parent in target.parents)
+    except OSError:
+        beside = False
+    if not beside:
+        raise ValueError(prefix + value + ' is not under the config directory ' + str(home) + fix)
+    try:
+        metadata = Path(value).lstat()
+    except OSError:
+        raise ValueError(prefix + 'file missing: ' + value + fix)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o600:
+        raise ValueError(prefix + value + ' must be a regular file you own with mode exactly 0600, not a symlink' + fix)
+
+
 def load_config(path):
     config = Path(path)
     try:
@@ -477,10 +509,10 @@ def load_config(path):
         raise ValueError('RATCHET_SKILL_CONFIG schema must be 1')
     if not isinstance(values['host'], str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._@:-]*', values['host']):
         raise ValueError('RATCHET_SKILL_CONFIG host unavailable or malformed')
-    for field in ('identity', 'requirements'):
-        value = values[field]
-        if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_file():
-            raise ValueError('RATCHET_SKILL_CONFIG ' + field + ' must name an existing absolute file')
+    value = values['identity']
+    if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_file():
+        raise ValueError('RATCHET_SKILL_CONFIG identity must name an existing absolute file')
+    requirements_path(values['requirements'], config)
     try:
         values['claude_config_dirs'] = config_dirs(values.get('claude_config_dirs', ['~/' + d for d in DEFAULT_CLAUDE_CONFIG_DIRS]))
     except ValueError as error:

@@ -506,6 +506,12 @@ def block(reason):
             'Use git checkout -b <name> / git switch -c <name> for a new branch from HEAD, '
             'git init -b <name> for a new repo, or git branch -M <name> to rename the current branch.'
         )
+    if 'temp root' in (reason or ''):
+        result_reason += (' That path is a temporary root ($TMPDIR, /tmp or /var/folders/…/T); '
+                          'deleting it breaks every process using it. '
+                          'Name the child path instead, e.g. rm -r "$TMPDIR/<dir>".')
+    if 'cannot be resolved safely' in (reason or ''):
+        result_reason += ' Name the path literally, e.g. rm -r "$TMPDIR/<dir>".'
     if 'update-ref --stdin input is not in the command' in (reason or ''):
         result_reason += (' git update-ref --stdin reads its input from somewhere this command does not show, '
                           'so the guard cannot tell which branches it moves; put the lines in a heredoc or printf.')
