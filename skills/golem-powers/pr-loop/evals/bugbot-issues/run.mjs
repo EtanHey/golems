@@ -16,7 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const baselineSha = execFileSync('git', ['rev-parse', baseline], { encoding: 'utf8' }).trim();
 const model = 'gpt-6-luna', effort = 'medium', cells = new Set();
-const relatives = ['SKILL.md', 'references/pr-creation.md', 'references/review-loop.md', 'adapters/codex.md', 'adapters/cursor.md'];
+const relatives = ['SKILL.md', 'references/pr-creation.md', 'references/review-loop.md', 'adapters/codex.md'];
 const prefix = 'skills/golem-powers/pr-loop/';
 const allCases = JSON.parse(await readFile(path.join(here, 'cases.json'), 'utf8'));
 const ids = caseFilter?.split(',') ?? allCases.map(c => c.id);

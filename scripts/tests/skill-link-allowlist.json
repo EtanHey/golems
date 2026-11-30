@@ -8,7 +8,6 @@
     "pr-loop/SKILL.md -> ../../../standards/vercel-deploys.md",
     "pr-loop/adapters/claude.md -> ../../../../scripts/pr-watch-lib/README.md#usage-and-exits",
     "pr-loop/adapters/codex.md -> ../../../../scripts/pr-watch-lib/README.md#usage-and-exits",
-    "pr-loop/adapters/cursor.md -> ../../../../scripts/pr-watch-lib/README.md#usage-and-exits",
     "pr-loop/references/review-loop.md -> ../../../../scripts/pr-watch-lib/README.md#usage-and-exits",
     "tmp-block/SKILL.md -> ../../../docs/codex-policy-hooks.md"
   ]
