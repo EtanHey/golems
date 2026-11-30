@@ -69,7 +69,13 @@ targeted debrief still paths. This writes `visual/cost-admission.json` as ADMITT
 `default.sh gather` returns NEEDS_READERS; it launches no model. Validate the same admission before every window attachment upload with
 `reader-policy.py validate <admission> <all window paths>`. Admission accumulates images and
 cannot shrink within a run. Keep each window's child link, attachment IDs, hashes, model,
-text findings and exported T3 activity in `visual/t3/`; record its receipt with
+text findings and exported T3 activity in `visual/t3/`. To save activity, call MCP
+`t3_thread_read` with `view: "activity", afterPosition: -1`; follow every
+`nextPosition` while `hasMore`, then write the ordered `structuredContent` pages
+as one JSON array to `visual/t3/<window>/activity.json` with your file-write tool.
+There is no CLI activity-export command. Pass that array file directly to
+`t3-read-receipt.py`; the [reader reference](references/t3-image-reader.md) gives
+exact call parameters and completeness rules. Record its receipt with
 `t3-read-receipt.py` as described in the reader reference. Finalize independently re-derives the receipt from fresh T3 state and the parent-selected live provider session; pass --provider-session for each child. A receipt file alone never counts. It requires a successful
 current-run native read; a readiness message or upload acceptance is not a read.
 
