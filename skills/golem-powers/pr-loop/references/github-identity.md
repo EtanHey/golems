@@ -25,8 +25,7 @@ naming the model(s) that did the work and the harness:
 
 Read the model at write time from live session records or the harness's runtime metadata.
 Never use self-report, a spawn registry or a value cached at boot. If unavailable, use `unknown`.
-Per-harness read paths: [Claude](../adapters/claude.md), [Codex](../adapters/codex.md),
-[Cursor](../adapters/cursor.md).
+Per-harness read paths: [Claude](../adapters/claude.md) and [Codex](../adapters/codex.md). Cursor is retired.
 
 Append the line manually on every signed write. Use `--body-file` or stdin to preserve
 backticks and literal text; see [PR creation](pr-creation.md#step-7-creating-the-pr).
