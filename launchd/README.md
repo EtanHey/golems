@@ -75,7 +75,9 @@ compiled path does not pin the target file's contents. NEVER grant privacy
 access to an app targeting a bare interpreter (bash, sh, python, bun, node, etc.).
 The builder refuses recognized interpreter names, including symlink targets,
 unless `--allow-interpreter` is passed; the override prints the same warning.
-Name detection is a guardrail, not a way to authenticate an arbitrary executable.
+A renamed copy of a shell cannot be detected by name. The dedicated, protected
+loader and its argument validation are the privacy boundary; the name check is
+only a guardrail. env, xargs and awk are also refused as command dispatchers.
 
 Build on the M4 with Command Line Tools and the Developer ID Application identity:
 
@@ -93,6 +95,8 @@ icon (default: plain blue placeholder), LSUIElement=true and bundle id
 partial failed builds; choose a fresh output directory to rebuild and review
 before replacing an installed artifact. Compiler scratch is created next to the
 bundle in a unique `.job-build-*` directory and removed on success or failure.
+If cleanup also fails, both errors are reported and the original build error
+is preserved.
 This helper never activates jobs.
 An ad-hoc signature requires `--adhoc-for-test` instead of `--sign`; use it only
 in a synthetic output directory, never for an installed job.

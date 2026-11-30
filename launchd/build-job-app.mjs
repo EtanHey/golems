@@ -27,7 +27,7 @@ function parse(args) {
   options['--program'] = absolute(options['--program'], 'program');
   try { accessSync(options['--program'], constants.X_OK); if (!statSync(options['--program']).isFile()) throw Error('not a file'); }
   catch { throw Error('program must be an existing executable file'); }
-  const interpreter = value => /^(?:ba|z|k|da|a|c|tc)?sh$|^(?:python(?:\d+(?:\.\d+)*)?|bun|node(?:js)?|pypy\d*|perl|ruby|php|lua|deno|fish|osascript)$/i.test(path.basename(value));
+  const interpreter = value => /^(?:ba|z|k|da|a|c|tc)?sh$|^(?:python(?:\d+(?:\.\d+)*)?|bun|node(?:js)?|pypy\d*|perl|ruby|php|lua|deno|fish|osascript|env|xargs|awk)$/i.test(path.basename(value));
   if (interpreter(options['--program']) || interpreter(realpathSync(options['--program']))) {
     if (!options['--allow-interpreter']) throw Error('bare interpreter target requires --allow-interpreter');
     console.error('WARNING: bare interpreter; arguments remain caller-controlled. NEVER grant this app Full Disk Access, Accessibility or other privacy access.');
@@ -85,7 +85,7 @@ export function buildJobApp(args) {
   const resources = path.join(app, 'Contents/Resources'); mkdirSync(resources);
   // Keep compiler temporary files out of the system temporary directory.
   const build = mkdtempSync(path.join(o['--out'], '.job-build-'));
-  try {
+  return withBuildCleanup(build, () => {
     // Octal-escape each UTF-8 byte: quotes, backslashes, trigraphs and Unicode are data.
     const literal = [...Buffer.from(o['--program'])].map(b => '\\' + b.toString(8).padStart(3, '0')).join('');
     const source = path.join(build, 'JobLauncher.c');
@@ -105,8 +105,23 @@ export function buildJobApp(args) {
     command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], app]);
     command('/usr/bin/codesign', ['--verify', '--strict', app]);
     return `Bundle identifier: ${id}\nAdoption: ProgramArguments[0] := ${JSON.stringify(launcher)}; AssociatedBundleIdentifiers += ${JSON.stringify(id)}\n`;
-  } finally { removeBuildFiles(build); }
+  });
 }
+/** Preserve a failed build's error even when its scratch cleanup also fails. */
+export function withBuildCleanup(directory, build, cleanup = removeBuildFiles) {
+  let failed = false;
+  let original;
+  try { return build(); }
+  catch (error) { failed = true; original = error; throw error; }
+  finally {
+    try { cleanup(directory); }
+    catch (error) {
+      console.error(`build-job-app: cleanup failed: ${error.message}${failed ? `; original build error: ${original?.message ?? original}` : ''}`);
+      if (!failed) throw error;
+    }
+  }
+}
+
 function removeBuildFiles(directory) {
   for (const name of readdirSync(directory)) {
     const file = path.join(directory, name);

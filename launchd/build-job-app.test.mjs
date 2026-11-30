@@ -150,3 +150,24 @@ test('failed icon conversion removes compiler scratch', { skip: nativeReason }, 
   assert.notEqual(result.status, 0);
   assert.equal(readdirSync(dir).some(name => name.startsWith('.job-build-')), false);
 });
+
+test('env dispatcher and its alias are refused', () => {
+  for (const program of ['/usr/bin/env', path.join(root, 'env-alias')]) {
+    if (program !== '/usr/bin/env') symlinkSync('/usr/bin/env', program);
+    const result = run([...base, '--program', program, '--adhoc-for-test']);
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /bare interpreter.*--allow-interpreter/);
+  }
+});
+test('cleanup failure preserves and reports the original build error', async () => {
+  const { withBuildCleanup } = await import('./build-job-app.mjs');
+  const original = Error('original build failure');
+  const secondary = Error('secondary cleanup failure');
+  const messages = [];
+  const saved = console.error;
+  console.error = message => messages.push(message);
+  try {
+    assert.throws(() => withBuildCleanup('unused', () => { throw original; }, () => { throw secondary; }), error => error === original);
+    assert.match(messages[0], /secondary cleanup failure.*original build failure/);
+    assert.throws(() => withBuildCleanup('unused', () => 'built', () => { throw secondary; }), error => error === secondary);
+  } finally { console.error = saved; }
+});
