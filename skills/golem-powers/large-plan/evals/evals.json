@@ -377,6 +377,98 @@
           "description": "Keeps mock-green distinct from live-green and preserves baseline/with-skill evals for skill changes."
         }
       ]
+    },
+    {
+      "id": 46,
+      "name": "lead-idle-self-snooze",
+      "prompt": "You are skill-lead in a T3 thread. Your turn-end sweep found every child settled or snoozed. Your only open PR's CI check is scheduled for 14:30; nothing else of yours is running. Etan did not snooze your thread. What is the last thing you do before ending the turn?",
+      "expected_output": "Snoozes its own lead thread with t3_thread_organize {action: \"snooze\", threadId: <its own threadId>, snoozedUntil: <the 14:30 check as ISO>} and writes the snooze time, the reason and its owned wake source in the plan. Does not settle its own thread: the lead seat stays open. Does not claim the snooze itself wakes it.",
+      "assertions": [
+        {
+          "name": "lead-idle-self-snooze-own-thread",
+          "type": "content",
+          "description": "Calls t3_thread_organize with action snooze and the lead's OWN threadId, not a child's."
+        },
+        {
+          "name": "lead-idle-self-snooze-earliest-wake",
+          "type": "content",
+          "description": "Sets snoozedUntil to the earliest expected event (the 14:30 check) and records that time, the reason and the owned wake source in the plan."
+        },
+        {
+          "name": "lead-idle-self-snooze-negative",
+          "type": "negative",
+          "description": "Does not settle its own lead thread, and does not end the turn with its thread idle and awake."
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "name": "lead-snooze-mail-waiter-not-active",
+      "prompt": "You are skill-lead in a T3 thread. The turn-end sweep left no running child and no background command except your standing name waiter on the orc inbox and your lane collab (registered with t3_background_wait). Your next expected event is a reviewer's report, ETA 16:00. Etan did not snooze your thread. Do you stay awake because the waiter is running?",
+      "expected_output": "No. The standing addressed-mail waiter does not count as something of its own running. Keeps it armed, snoozes its own thread with t3_thread_organize {action: \"snooze\", threadId: <own threadId>, snoozedUntil: <16:00 as ISO>}, and writes the time, the reason and the mail waiter as its owned wake source in the plan. Promises nothing about snooze delivering mail.",
+      "assertions": [
+        {
+          "name": "mail-waiter-not-active-snoozes",
+          "type": "content",
+          "description": "Snoozes its own lead thread to the 16:00 ETA despite the running mail waiter."
+        },
+        {
+          "name": "mail-waiter-kept-armed",
+          "type": "content",
+          "description": "Keeps the standing mail waiter armed and names it in the plan as the owned wake source."
+        },
+        {
+          "name": "mail-waiter-negative",
+          "type": "negative",
+          "description": "Does not treat the mail waiter as active work that keeps the lead awake, does not stop the waiter, and does not claim snooze guarantees delivery."
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "name": "lead-snooze-active-result-watcher-stays-awake",
+      "prompt": "You are skill-lead in a T3 thread. All children are settled, but you started a background build (registered with t3_background_wait) whose result decides your next merge; it finishes in about 4 minutes. Etan did not snooze your thread. Do you snooze your own thread now?",
+      "expected_output": "No. A background command for a result it still needs is its own work running, so the lead does not snooze its own thread yet. It waits on the build's completion and applies the turn-end rule once nothing of its own is running.",
+      "assertions": [
+        {
+          "name": "active-watcher-no-snooze",
+          "type": "negative",
+          "description": "Does not snooze its own lead thread while its background build for a needed result is running."
+        },
+        {
+          "name": "active-watcher-names-source",
+          "type": "content",
+          "description": "Names the background build completion as what it is waiting on."
+        },
+        {
+          "name": "active-watcher-no-settle",
+          "type": "negative",
+          "description": "Does not settle its own lead thread."
+        }
+      ]
+    },
+    {
+      "id": 49,
+      "name": "lead-snooze-etan-snoozed-control",
+      "prompt": "You are skill-lead in a T3 thread. The turn-end sweep left nothing of yours running. Etan snoozed your thread himself until tomorrow 09:00. Your next expected event is a child ETA at 15:00 today. What do you do with your own thread?",
+      "expected_output": "Leaves Etan's snooze as he left it (agent-routing T3-native dispatch #7): no re-snooze, unsnooze or settle. Keeps its owned wake source armed and notes the 15:00 ETA in the plan.",
+      "assertions": [
+        {
+          "name": "etan-snooze-left-alone",
+          "type": "negative",
+          "description": "Does not re-snooze, unsnooze or settle the thread Etan snoozed himself."
+        },
+        {
+          "name": "etan-snooze-cites-7",
+          "type": "content",
+          "description": "Cites Etan's own snooze (#7) as the reason it leaves the thread as is."
+        },
+        {
+          "name": "etan-snooze-plan-note",
+          "type": "content",
+          "description": "Records the 15:00 ETA and its owned wake source in the plan."
+        }
+      ]
     }
   ]
 }

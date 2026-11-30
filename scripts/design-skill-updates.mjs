@@ -46,23 +46,47 @@ export async function update({ state, logFile, run = command, host = readHost, r
     const copier = refresh ?? (await import(pathToFileURL(path.join(project, "skills/golem-powers/golem-install/scripts/refresh-vendor.mjs")))).refreshVendor;
     const result = await copier({ vendor: path.join(project, "skills/vendor"), clones, expected, apply: true });
     if (!result.changed) { log("NOOP payload hashes unchanged"); return { status: "NOOP", base }; }
-    const branch = `auto/design-skills-${expected.map((s) => s.slice(0, 12)).join("-")}`;
-    const existing = JSON.parse(run(gh, ["pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--json", "url"], project));
-    if (existing.length) { log(`NOOP proposal already settled: ${existing[0].url}`); return { status: "NOOP", base }; }
-    if (!run(git, ["ls-remote", "--heads", "origin", `refs/heads/${branch}`], project)) {
-      run(git, ["switch", "-c", branch], project);
-      run(git, ["add", "--", "skills/vendor"], project);
+    const branch = "auto/design-skills";
+    const proposals = (state) => JSON.parse(run(gh, ["pr", "list", "--repo", repository, "--head", branch, "--state", state, "--limit", "1000", "--json", "url,body,mergedAt,isCrossRepository,headRepositoryOwner"], project))
+      .filter((pr) => pr.isCrossRepository === false && pr.headRepositoryOwner?.login === "EtanHey");
+    const existing = proposals("open");
+    const pinLine = `Upstream pins: ${expected.join(" ")}`;
+    if (!existing.length && proposals("closed").some((pr) => pr.mergedAt === null && pr.body?.split("\n").includes(pinLine))) {
+      log("NOOP rejected pair, not reopening"); return { status: "NOOP", base };
+    }
+    const ref = `refs/heads/${branch}`;
+    const remote = run(git, ["ls-remote", "origin", ref], project).split("\n").map((line) => line.split(/\s+/)).find(([, name]) => name === ref)?.[0] ?? "";
+    if (remote) run(git, ["fetch", "--depth", "2", "origin", ref], project);
+    run(git, ["switch", "-c", branch], project);
+    run(git, ["add", "--", "skills/vendor"], project);
+    // Compare data, not commit IDs: every run starts from the latest master.
+    const same = remote && !run(git, ["diff", "--cached", "--name-only", "FETCH_HEAD", "--", "skills/vendor"], project);
+    if (same && existing.length) { log(`NOOP proposal pins unchanged: ${existing[0].url}`); return { status: "NOOP", base }; }
+    if (!same) {
+      if (remote) {
+        try {
+          const [author, committer, parents] = run(git, ["show", "--no-patch", "--format=%ae%n%ce%n%P", remote], project).split("\n");
+          const bots = ["design-skills@users.noreply.github.com", "41898282+github-actions[bot]@users.noreply.github.com"];
+          if (![author, committer].some((email) => bots.includes(email)) || !/^[a-f0-9]{40}$/.test(parents ?? "")) throw Error("tip is not a single-parent bot commit");
+          run(git, ["fetch", "--unshallow", "origin", "+refs/heads/master:refs/remotes/origin/master"], project);
+          run(git, ["merge-base", "--is-ancestor", parents, "origin/master"], project);
+        } catch (error) { throw Error(`REFUSED replacing bot branch ${remote}: ${error.message}`); }
+      }
       run(git, ["-c", "user.name=designSkillsUpdater", "-c", "user.email=design-skills@users.noreply.github.com", "commit", "-m", "chore(skills): propose design upstream refresh"], project);
       const helper = `!'${gh.replace(/'/g, "'\\''")}' auth git-credential`;
-      run(git, ["-c", "credential.helper=", "-c", `credential.helper=${helper}`, "push", "origin", `HEAD:refs/heads/${branch}`], project);
+      // Only the fixed bot branch may be replaced; concurrent changes fail the lease.
+      run(git, ["-c", "credential.helper=", "-c", `credential.helper=${helper}`, "push", `--force-with-lease=refs/heads/${branch}:${remote}`, "origin", `HEAD:refs/heads/${branch}`], project);
     }
     const body = path.join(work, "PR.md");
-    writeFileSync(body, "Refreshes changed design skill payloads and pins from the official upstreams. Copied as inert data; no upstream code ran or was installed. Read every changed instruction before merge and apply normal independent review/CI. No automatic merge or approval.\n\nLoop-record: implementer=automation/upstream-sync/default reviewer=none rounds=0/0 defects=0 role=worker\n\n— designSkillsUpdater (MacBook automation, existing gh login)\n");
-    const url = run(gh, ["pr", "create", "--repo", repository, "--base", "master", "--head", branch, "--title", "chore(skills): refresh pinned design upstreams", "--body-file", body], project);
+    writeFileSync(body, `Upstream pins: ${expected.join(" ")}\n\n` + "Refreshes changed design skill payloads and pins from the official upstreams. Copied as inert data; no upstream code ran or was installed. The bot-owned auto/design-skills branch is replaced on each refresh; do not push manual changes there. Read every changed instruction before merge and apply normal independent review/CI. No automatic merge or approval.\n\nLoop-record: implementer=automation/upstream-sync/default reviewer=none rounds=0/0 defects=0 role=worker\n\n— designSkillsUpdater (MacBook automation, existing gh login)\n");
+    const title = `chore(skills): refresh design upstreams ${expected.map((sha) => sha.slice(0, 12)).join(" / ")}`;
+    const url = existing[0]?.url ?? run(gh, ["pr", "create", "--repo", repository, "--base", "master", "--head", branch, "--title", title, "--body-file", body], project);
+    if (existing.length) run(gh, ["pr", "edit", url, "--repo", repository, "--title", title, "--body-file", body], project);
     const number = new URL(url).pathname.match(/\/pull\/(\d+)$/)?.[1];
     if (!number) throw Error(`unexpected PR URL: ${url}`);
     run("/bin/bash", ["scripts/ci/pr-size-labels.sh", "compute", number, "--repo", repository], project);
-    log(`PR_OPENED ${url}`); return { status: "PR_OPENED", url, base };
+    const status = existing.length ? "PR_UPDATED" : "PR_OPENED";
+    log(`${status} ${url}`); return { status, url, base };
   } catch (error) { log(`ERROR ${error.message}`); throw error; }
   finally { if (work) rmSync(work, { recursive: true, force: true }); }
 }

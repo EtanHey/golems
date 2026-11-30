@@ -130,6 +130,17 @@ def test_literal_child_unchanged(command):
     assert run(command)[0] == 0
 
 
+@pytest.mark.parametrize('command', [
+    'rm -r "$TMPDIR/normal-child"',
+    'scratch="$TMPDIR/normal-child"; rm -r "$scratch"',
+    'find "$TMPDIR/normal-child" -delete',
+    'rsync -a --delete ./empty/ "$TMPDIR/normal-child/"',
+])
+def test_shallow_temp_child_retains_breadth_guard(command):
+    # Classification only: keep the pre-existing shallow-path denial on Linux.
+    assert run(command, env=dict(os.environ, TMPDIR='/tmp'))[0] == 2
+
+
 def test_unresolved_hint():
     code, output = run('rm -r "$unresolved_scratch"')
     assert code == 2
