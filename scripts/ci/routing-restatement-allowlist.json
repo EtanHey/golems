@@ -2,13 +2,6 @@
   "description": "CX37 reviewed baseline. Exact trimmed hit-line markers; counts cap repeated content. POINTER rows are temporary ssot-sweep debt removed by 3b/3c; other classes are permanent with reasons. No whole-file exemptions.",
   "exclusions": [
     {
-      "file": "skills/golem-powers/model-pin-gate/SKILL.md",
-      "marker": "> Every non-Cursor spawn pins its model explicitly (canon #5); a non-default model such as Fable is used only by explicit per-invocation selection, never inherited. Routing: see `/agent-routing` \u00a7 Routing rules (SSOT).",
-      "class": "FUNCTIONAL",
-      "reason": "the gate's own enforced contract, canon #5",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/agada-bench/workflows/build-new-domain.md",
       "marker": "- `cascade-opus`: single-judge outlier with high agreement among the other two \u2192 adjudication resolves. Routing: see `/agent-routing` \u00a7 Routing rules (SSOT).",
       "class": "FUNCTIONAL",
@@ -195,13 +188,6 @@
       "marker": "- `-S` / `--sonnet` is a legacy model selector, refused for full panes; resolve roles for new commands",
       "class": "FALSE POSITIVE",
       "reason": "Legacy selector refusal describes launcher compatibility; not a recommended model choice.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/cmux-agents/adapters/cursor.md",
-      "marker": "Trigger on PRs: `@cursor @bugbot review` (as PR comment)",
-      "class": "FALSE POSITIVE",
-      "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
       "count": 1
     },
     {
@@ -429,31 +415,10 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/large-plan/adapters/cursor.md",
-      "marker": "@cursor @bugbot review",
-      "class": "FALSE POSITIVE",
-      "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/large-plan/adapters/cursor.md",
-      "marker": "Re-review after fixes: `@cursor @bugbot re-review`",
-      "class": "FALSE POSITIVE",
-      "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/large-plan/workflows/collab.md",
       "marker": "| lead-w2 | `gemini.gather.text` | 2, 4 | $HOME/Gits/repo-b |",
       "class": "FALSE POSITIVE",
       "reason": "Illustrative status/collab row; clause scanner bleeds from adjacent table text.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/large-plan/workflows/execute-phase.md",
-      "marker": "**Why:** Bot reviewers (CodeRabbit, Cursor Bugbot) take 10-20 minutes. Local audit catches the same issues in one pass, reducing fix-push-wait cycles.",
-      "class": "FALSE POSITIVE",
-      "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
       "count": 1
     },
     {
@@ -605,9 +570,16 @@
     },
     {
       "file": "skills/golem-powers/plan-council/SKILL.md",
-      "marker": "`codex.implement`, and the separately declared R3 Fable 5 seat. Never use background subagents.",
+      "marker": "`codex.implement`, the separately declared R3 Fable 5 seat (cmux panes), and R4 `gemini.judgment`",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/plan-council/SKILL.md",
+      "marker": "- **A family is a model family, not a vendor**, one per seat; calculator tokens: R1 `opus`, R2 `sol`, R3 `fable`, R4 `neon`.",
+      "class": "FUNCTIONAL",
+      "reason": "plan-council merge contract: the council_bias.py --author-family family tokens, one per council seat (Neon R4, 2026-11-24); seat routing itself lives in /agent-routing",
       "count": 1
     },
     {
@@ -808,7 +780,7 @@
     },
     {
       "file": "skills/golem-powers/plan-council/workflows/run-council.md",
-      "marker": "2. Create 3 visible cmux panes. Use repo launchers for the judgment and implement roles; use the separate raw Fable command.",
+      "marker": "2. Create 3 visible cmux panes for R1\u2013R3. Use repo launchers for the judgment and implement roles; use the separate raw Fable command. Dispatch R4 as a T3 `delegate_task` on `antigravity` (launch contract below).",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1
@@ -951,13 +923,6 @@
       "marker": "Use Codex for pr-loop ONLY when:",
       "class": "FALSE POSITIVE",
       "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/pr-loop/adapters/cursor.md",
-      "marker": "| No BrainLayer MCP | Can't brain_store post-merge | Orchestrate from Claude session |",
-      "class": "FALSE POSITIVE",
-      "reason": "Tool/path/capability or changelog mention; clause scanner pairs neighboring review/implementation prose.",
       "count": 1
     },
     {
@@ -1304,34 +1269,6 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/pr-loop/SKILL.md",
-      "marker": "8. For every S-or-larger PR, after the routed inner-loop review and before exact-head merge checks, run the read-only Cursor diff pass once per head ([\u00a78a.2](references/review-loop.md#8a2--the-cursor-diff-pass-is-read-only)); XS skips it. Use Cursor Auto (no model flag), findings only: never edit or push. This advisory bot-tier pass never replaces the routed reviewer. Answer every finding before merge; a real finding arriving after merge opens a NEW PR. Record `Cursor pass: head=<sha> findings=<count>` in the PR body, or `Cursor pass: unavailable (<reason>)` on errors/quota exhaustion and proceed without retrying or blocking. If this dispatch exhausted quota, name that dispatch as the cause.",
-      "class": "FALSE POSITIVE",
-      "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/pr-loop/SKILL.md",
-      "marker": "| XS/S | Fast CI green + one clean review round from the routed reviewer (+ the Cursor endpoint pass for S, step 8) \u2192 merge promptly |",
-      "class": "FALSE POSITIVE",
-      "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/pr-loop/SKILL.md",
-      "marker": "- Repo bot policy tightens the fleet default panel. Bugbot is opt-in only for an L PR or a very important/core-risk PR (daemon/engine/transport, security, release); never request it for routine XS/S/M PRs. Record `Bugbot: unavailable (usage)` in the PR body only when Bugbot was actually requested and is unavailable, or it posted a real usage/rate/spend-limit notice on this PR. An actual notice must be recorded even on a routine PR where Bugbot was never requested. Routine PRs with no Bugbot activity do nothing Bugbot-related. After an eligible request, run any owed Cursor endpoint pass, then continue to exact-head merge checks in the same turn: no \"awaiting Bugbot\", watch, grace period or re-review gate. Actual posted findings still follow the normal finding rules.",
-      "class": "FALSE POSITIVE",
-      "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/pr-loop/SKILL.md",
-      "marker": "| XS/S PR, fast CI green at head, one clean routed review (S: Cursor endpoint pass recorded, step 8) | Merge now (seat with merge authority); no wait for bots or heavy gates |",
-      "class": "FALSE POSITIVE",
-      "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/pr-loop/evals/bugbot-issues/CURSOR-ENDPOINTS-RESULTS.md",
       "marker": "All 68 completed cells carry requested/effective `gpt-6-luna`, observed medium",
       "class": "DATA",
@@ -1420,6 +1357,55 @@
       "marker": "Fable transcript. The prior PR head also failed all eight new assertions.",
       "class": "DATA",
       "reason": "Exact hook inheritance contract or recorded proof; routing policy stays in agent-routing.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/qa-video/evals/results/t3-attachment-smoke/README.md",
+      "marker": "Pinned/executed model claude-sonnet-5-5 (claude.subagent.cheap), effort high;",
+      "class": "DATA",
+      "reason": "Observed dated synthetic reader/hub receipt requested as proof, not a routing recommendation; preserve the concrete historical model.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/qa-video/evals/results/t3-attachment-smoke/README.md",
+      "marker": "| 2026-11-29 01:23:36.817 | claude-sonnet-5-5 | oauth | 200 | 01a224e6-84ee-79d7-af71-4945bc365129 |",
+      "class": "DATA",
+      "reason": "Observed dated synthetic reader/hub receipt requested as proof, not a routing recommendation; preserve the concrete historical model.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/qa-video/evals/results/t3-attachment-smoke/README.md",
+      "marker": "| 2026-11-29 01:23:50.464 | claude-sonnet-5-5 | oauth | 200 | 01a224e6-ba3c-7eff-b2dc-45e10e7e58ac |",
+      "class": "DATA",
+      "reason": "Observed dated synthetic reader/hub receipt requested as proof, not a routing recommendation; preserve the concrete historical model.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/cursor-workflows/SKILL.md",
+      "marker": "No Cursor in the fleet. Never dispatch a Cursor worker, gatherer, verifier or reviewer, and never request Bugbot. Use `/agent-routing` for supported providers and role selection. This compatibility skill path remains so old references fail with a clear retirement notice instead of silently launching work.",
+      "class": "FUNCTIONAL",
+      "reason": "PR #1390 retirement notice and updated existing operational contract; provider selection remains owned by /agent-routing.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/model-pin-gate/SKILL.md",
+      "marker": "> Every spawn pins its model explicitly (canon #5); a non-default model such as Fable is used only by explicit per-invocation selection, never inherited. Routing: see `/agent-routing` \u00a7 Routing rules (SSOT).",
+      "class": "FUNCTIONAL",
+      "reason": "PR #1390 retirement notice and updated existing operational contract; provider selection remains owned by /agent-routing.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/pr-loop/SKILL.md",
+      "marker": "**Bot clarification (2026-11-04):** Review bots (CodeRabbit/Codex) run only AFTER the inner loop, and they're advisory. Answer an already-posted bot finding like any finding; never await a bot or rate-limit recovery.",
+      "class": "FUNCTIONAL",
+      "reason": "PR #1390 retirement notice and updated existing operational contract; provider selection remains owned by /agent-routing.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/weave/references/verification-and-discharge.md",
+      "marker": "(gather = `/agent-routing` \u00a7 Gathering, 2026-11-27 21:09: Codex Terra low/medium; a Haiku child for pure file lookups; bounded Claude recall/verifiers =",
+      "class": "FUNCTIONAL",
+      "reason": "PR #1390 retirement notice and updated existing operational contract; provider selection remains owned by /agent-routing.",
       "count": 1
     }
   ]

@@ -338,14 +338,17 @@ test("a Codex root symlink into agents refuses before writes, preventing Gemini 
   expect(existsSync(path.join(fx.agents, "emil-design-eng"))).toBe(false);
 });
 
-test("scheduled updater proposes review PRs, uses immutable branches and never auto-merges", () => {
+test("scheduled updater reuses its leased bot branch and never auto-merges", () => {
   const workflow = readFileSync(new URL("../../../../.github/workflows/design-skill-updates.yml", import.meta.url), "utf8");
   expect(workflow).toContain("schedule:");
   expect(workflow).toContain("workflow_dispatch:");
   expect(workflow).toContain("refresh-vendor.mjs");
   expect(workflow).toContain("gh pr create");
-  expect(workflow).toContain("--state all");
-  expect(workflow).not.toMatch(/gh pr merge|--auto|--force|pull_request_target/);
+  expect(workflow).toContain('branch="auto/design-skills"');
+  expect(workflow).toContain("--state open");
+  expect(workflow).toContain('--force-with-lease=refs/heads/$branch:$remote');
+  expect(workflow).toContain("gh pr edit");
+  expect(workflow).not.toMatch(/gh pr merge|--auto|--force(?:\s|["'])|pull_request_target/);
   expect(workflow).toContain("persist-credentials: false");
   expect(workflow).toContain("review-before-merge");
 });
