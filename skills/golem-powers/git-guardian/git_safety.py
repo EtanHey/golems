@@ -64,7 +64,20 @@ for _module, _names in (
         globals()[_name] = getattr(_module, _name)
 _FILE_REDIRECT_RE = re.compile(r"(?<![<>])(?:>>|>)(?![>&])")
 _ASSIGNMENT_RE = re.compile(r"(?:^|[;&\n]\s*)([A-Za-z_][A-Za-z0-9_]*)=" r"(?:\"([^\"]*)\"|'([^']*)'|([^\s;&]+))")
-_SHELL_CONTROL_PREFIXES = {"!", "if", "then", "elif", "else", "while", "until", "do", "fi", "done"}
+_SHELL_CONTROL_PREFIXES = {"!", "if", "then", "elif", "else", "while", "until", "do", "fi", "done", "{", "coproc"}
+
+
+def _control_prefix_end(words, position):
+    """Skip keywords that run the command after them, including a brace group
+    and bash's `coproc NAME { ... }`, so that command is still inspected."""
+    while position < len(words):
+        if words[position] == "coproc" and position + 2 < len(words) and words[position + 2] == "{":
+            position += 2
+        elif words[position].lower() in _SHELL_CONTROL_PREFIXES:
+            position += 1
+        else:
+            break
+    return position
 _MAX_WRAPPER_DEPTH = 64
 
 

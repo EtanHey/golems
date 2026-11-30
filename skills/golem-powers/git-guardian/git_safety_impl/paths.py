@@ -7,6 +7,8 @@ import re
 import subprocess
 import time
 
+from .shell_scope import anchors
+
 _SHELL_VAR_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 _REGENERABLE_BUILD_DIRS = frozenset({
     '.build', '.build.noindex', 'build', 'dist', 'node_modules', '.next',
@@ -255,7 +257,7 @@ def _protected_root_reason(resolved, physical, home, cwd, protected_cwd, *,
             return "rm targeting agent configuration root or its ancestor"
         if directory_target and _same_path(os.path.dirname(physical), config):
             return "rm targeting agent configuration directory"
-    for anchor in (protected_cwd, cwd):
+    for anchor in (*anchors(protected_cwd), cwd):
         if not anchor:
             continue
         active_repo = outermost_repo_root_fn(os.path.realpath(anchor))
@@ -359,6 +361,8 @@ def _rm_target_reason(
     # initial/current checkout. Resolve aliases for identity and bound descendant
     # probing to the container; keep the nested-fixture breadth boundary.
     physical = os.path.realpath(resolved)
+    if _is_temp_root(physical, variables):
+        return "rm targeting temp root; name a child path instead"
     # rm/default find unlink the link itself; directory-traversing tools must
     # evaluate its physical target even without a trailing slash.
     follows_target = follow_symlinks or not complete or not os.path.islink(resolved) or prefix.endswith(("/", "/."))
@@ -466,3 +470,32 @@ def _rm_allows_ignored_directory(segments):
     return not any(
         word in {'for', 'while', 'until', 'select', 'repeat'}
         for words, _before, _after in segments for word in words)
+
+
+def _is_temp_root(path, variables):
+    """Protect temp roots and ancestors, including case aliases and firmlinks."""
+    roots = ('/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp',
+             os.environ.get('TMPDIR'), variables.get('TMPDIR'))
+    if any(root and os.path.isabs(root) and _same_path(path, root) for root in roots):
+        return True
+    physical = os.path.realpath(path).casefold()
+    for root in roots:
+        if root and os.path.isabs(root) and _within(os.path.realpath(root).casefold(), physical):
+            return True
+    return bool(re.fullmatch(
+        r'/(?:private/)?var/folders(?:(?:/[^/]+){0,2}|/[^/]+/[^/]+/t)', physical))
+
+
+def _rmdir_temp_root_reason(words, position, cwd, variables):
+    """Keep rmdir's existing child policy; add only the temp-root refusal."""
+    if os.path.basename(words[position]) != 'rmdir':
+        return None
+    for target in words[position + 1:]:
+        expanded, complete = _expand_known_vars(target, variables, _SHELL_VAR_RE)
+        if complete and expanded and not expanded.startswith('-'):
+            if not cwd and not os.path.isabs(expanded):  # unknown shell cwd, never this process's
+                return 'rmdir target cannot be resolved safely; name it with an absolute path'
+            path = os.path.realpath(os.path.join(cwd, expanded))
+            if _is_temp_root(path, variables):
+                return 'rmdir targeting temp root; name a child path instead'
+    return None

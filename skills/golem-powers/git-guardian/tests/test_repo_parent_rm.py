@@ -455,3 +455,25 @@ def test_r2_rsync_destination_option_controls(workspace, option):
     home, repo, _, _ = workspace
     command = f'rsync -a --delete ~/Downloads/scratch/ docs.local/scratch {option}'
     assert guardian.dangerous_shell_reason(command, cwd=str(repo)) is None
+
+
+# #1375 final round: a cd the scan cannot follow (a missing target, a case
+# statement, an unresolved variable) leaves the cwd unknown, but the shell may
+# still be in a repo the scan knew. Every cwd the scan held stays an anchor, so
+# deleting that repo's ancestor is still refused from an unrelated payload cwd.
+@pytest.mark.parametrize('template', [
+    'cd "{repo}"; cd missing; rm -rf "{parent}"',
+    'cd "{repo}"; cd "{repo}/missing"; rm -rf "{parent}"',
+    'cd "{repo}"; case x in x) :;; esac; rm -rf "{parent}"',
+    'cd "{repo}"; cd "$UNSET_DIR"; rm -rf "{parent}"',
+    'cd "{repo}"; (cd "$UNSET_DIR"; rm -rf "{parent}")',
+    'cd "{repo}"; cd missing; sh -c \'rm -rf "{parent}"\'',
+])
+def test_known_repo_anchor_survives_unknown_cwd(tmp_path, monkeypatch, template):
+    home = tmp_path / 'owner'; home.mkdir(); monkeypatch.setenv('HOME', str(home))
+    parent = home / 'Projects' / 'organization'; repo = parent / 'project'
+    (repo / '.git').mkdir(parents=True)
+    outside = home / 'Downloads'; outside.mkdir()
+    command = template.format(repo=repo, parent=parent)
+    reason = guardian.dangerous_shell_reason(command, cwd=str(outside), env={'HOME': str(home)})
+    assert reason and 'repo' in reason, (template, reason)

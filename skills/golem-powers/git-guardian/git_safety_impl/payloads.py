@@ -329,12 +329,21 @@ def _executed_payloads(command: str, active: str, *, api: dict) -> list[str]:
             words.append(token)
     segments.append((words, ""))
     for index, (words, operator) in enumerate(segments):
-        words = [w for w in words if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)] if words else words
+        # Only leading assignments prefix a command; a later `x="$(...)"` is an
+        # argument (eval's code, for one) and must stay visible.
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
         if not words:
             continue
         name = os.path.basename(words[0])
         if name == "eval" and len(words) > 1:
-            payloads.append(api['shell_code'](" ".join(words[1:]), 'both'))
+            argument = " ".join(words[1:])
+            # shlex keeps `\$` and "\`" inside double quotes where bash drops the
+            # backslash; scan both readings (an extra reading only adds refusals).
+            for text in dict.fromkeys((argument, argument.replace("\\$", "$").replace("\\`", "`"))):
+                argument_code = api['shell_code'](text, 'both')
+                argument_code.eval_argument = True  # rm.py's eval branch rm-scans it with the tracked cwd
+                payloads.append(argument_code)
             for argument in words[1:]:
                 for body in api['dollar_paren_bodies'](argument):
                     try:

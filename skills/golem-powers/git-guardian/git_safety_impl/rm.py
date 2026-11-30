@@ -10,11 +10,11 @@ import stat
 import time
 from functools import lru_cache
 
-from . import shell_parse, branch_move, move_history
+from . import shell_parse, branch_move, move_history, shell_scope
 from .trash import trash_move, literal_trash_syntax
 from .move_glob import move_sources_reason
 from .paths import (
-    _expand_tilde, _is_bare_repo, _bare_repo_ancestor, _created_target_reason,
+    _expand_tilde, _is_bare_repo, _bare_repo_ancestor, _created_target_reason, _rmdir_temp_root_reason,
     _rm_exact_target_reason, _rm_allows_ignored_directory,
 )
 
@@ -554,11 +554,7 @@ def _rm_reason_in_words(
         _find_cache = {}
     if _created_paths is None:
         _created_paths = []
-    while (
-        position < len(words)
-        and words[position].lower() in api["_SHELL_CONTROL_PREFIXES"]
-    ):
-        position += 1
+    position = api["_control_prefix_end"](words, position)
     if position >= len(words):
         return None
     command_name = os.path.basename(words[position]).lower()
@@ -890,7 +886,7 @@ def _rm_reason_in_words(
         return api["_rm_target_reason"](destination, cwd, argument_variables, protected_cwd, follow_symlinks=True)
 
     if command_name != "rm":
-        return branch_move.checked_out_branch_move_reason(api, words, position, cwd, argument_variables, depth=_depth, git_environment=variables)
+        return _rmdir_temp_root_reason(words, position, cwd, argument_variables) or branch_move.checked_out_branch_move_reason(api, words, position, cwd, argument_variables, depth=_depth, git_environment=variables)
 
     arguments = words[position + 1:]
     flags = [word for word in arguments if word.startswith("-") and word != "-"]
@@ -937,46 +933,30 @@ def is_dangerous_rm(
             r"(?:^|[;&|(\n]\s*)(?:[^\s;&|]*/)?rm\b"
             r"(?=[^;&|\n]*(?:--recursive\b|-[A-Za-z]*[rR][A-Za-z]*))",
             active,
-        )
-        return (True, "rm command cannot be parsed safely") if direct_rm else (False, None)
+        )  # an unparsed eval is refused too: shell.py leaves its argument's rm scan to this file
+        unparsed_eval = re.search(r"(?<![\w.-])eval(?![\w.-])", active)
+        return (True, "rm command cannot be parsed safely") if direct_rm or unparsed_eval else (False, None)
 
-    segments = []
-    segment = []
-    preceding_operator = None
-    for token, is_operator in tokens:
-        if is_operator and (all(char in ';&|()' for char in token)
-                            or token.startswith((')$', ')`'))):
-            if segment:
-                segments.append((segment, preceding_operator, token))
-                segment = []
-            preceding_operator = token
-            continue
-        if token == "$" and not segment:
-            continue
-        segment.append(token)
-    if segment:
-        segments.append((segment, preceding_operator, None))
-
+    segments, scopes = shell_scope.split_segments(tokens)
     variables = dict(os.environ if env is None else env)
-    current = os.path.abspath(cwd or os.getcwd())
+    # None means no cwd was given; UNKNOWN ("") is a cd this scan could not follow.
+    current = os.getcwd() if cwd is None else (cwd and os.path.abspath(cwd))
     if protected_cwd is None:
         protected_cwd = current
     previous = variables.get("OLDPWD", "")
     assignment_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
     allow_ignored_directory = _rm_allows_ignored_directory(segments)
-    for words, operator_before, operator_after in segments:
+    subshells, case_at = [], shell_scope.case_start(segments)
+    for index, ((words, operator_before, operator_after), parens) in enumerate(zip(segments, scopes)):
+        protected_cwd = shell_scope.add_anchor(protected_cwd, current)  # before a case or ( can hide it
+        current, previous = shell_scope.enter(parens, subshells, current, previous,
+                                              after_case=case_at is not None and index >= case_at)
         variables.update(PWD=current, OLDPWD=previous)
         argument_variables = dict(variables)
         local_variables = dict(variables)
-        position = 0
-        control_prefix_seen = False
-        while (
-            position < len(words)
-            and words[position].lower() in api["_SHELL_CONTROL_PREFIXES"]
-        ):
-            control_prefix_seen = True
-            position += 1
+        position = api["_control_prefix_end"](words, 0)
+        control_prefix_seen = position > 0
         assignments = []
         while position < len(words):
             assignment = assignment_re.match(words[position])
@@ -1029,7 +1009,7 @@ def is_dangerous_rm(
             continue
         if command_name in {"cd", "pushd"}:
             if (
-                control_prefix_seen
+                control_prefix_seen or shell_scope.detached(operator_before, operator_after)
                 or operator_before == "||"
                 or (operator_before == "&&" and operator_after != "&&")
             ):
@@ -1041,7 +1021,8 @@ def is_dangerous_rm(
             target_position = position + 1
             if words[target_position] == "--":
                 target_position += 1
-            if target_position >= len(words) or words[target_position].startswith("-"):
+            # An option or an extra operand (cd fails: too many arguments) is not followed.
+            if len(words) != target_position + 1 or words[target_position].startswith("-"):
                 current = ""
                 continue
             expanded, complete = api["_expand_known_vars"](
@@ -1049,16 +1030,20 @@ def is_dangerous_rm(
             )
             if complete:
                 expanded, complete = _expand_tilde(expanded, argument_variables)
-            if complete:
+            if complete and (current or os.path.isabs(expanded)):  # unknown "" + relative stays unknown, never this process's cwd
                 previous = current
                 current = os.path.abspath(
                     expanded
                     if os.path.isabs(expanded)
                     else os.path.join(current, expanded)
                 )
+                if not (os.path.isdir(current) and os.access(current, os.X_OK)):
+                    current = ""  # a failed cd leaves the shell where it was: unknown, never the target
             else:
                 current = ""
             continue
+        if shell_scope.function_body(segments[index - 1] if index else None, parens, words):
+            continue  # not run here; a cd in it already left the cwd unknown above
 
         reason = _rm_reason_in_words(
             api,
