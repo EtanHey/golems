@@ -1384,29 +1384,30 @@
       "file": "skills/golem-powers/cursor-workflows/SKILL.md",
       "marker": "No Cursor in the fleet. Never dispatch a Cursor worker, gatherer, verifier or reviewer, and never request Bugbot. Use `/agent-routing` for supported providers and role selection. This compatibility skill path remains so old references fail with a clear retirement notice instead of silently launching work.",
       "class": "FUNCTIONAL",
-      "reason": "PR #1390 retirement notice and updated existing operational contract; provider selection remains owned by /agent-routing.",
+      "reason": "Compatibility refusal for the retired provider; directs role selection to the routing SSOT.",
       "count": 1
     },
     {
       "file": "skills/golem-powers/model-pin-gate/SKILL.md",
       "marker": "> Every spawn pins its model explicitly (canon #5); a non-default model such as Fable is used only by explicit per-invocation selection, never inherited. Routing: see `/agent-routing` \u00a7 Routing rules (SSOT).",
       "class": "FUNCTIONAL",
-      "reason": "PR #1390 retirement notice and updated existing operational contract; provider selection remains owned by /agent-routing.",
+      "reason": "The gate's own enforced explicit model pin contract, canon #5.",
       "count": 1
     },
     {
       "file": "skills/golem-powers/pr-loop/SKILL.md",
       "marker": "**Bot clarification (2026-11-04):** Review bots (CodeRabbit/Codex) run only AFTER the inner loop, and they're advisory. Answer an already-posted bot finding like any finding; never await a bot or rate-limit recovery.",
-      "class": "FUNCTIONAL",
-      "reason": "PR #1390 retirement notice and updated existing operational contract; provider selection remains owned by /agent-routing.",
+      "class": "FALSE POSITIVE",
+      "reason": "Review bot timing and advisory status; not an implementer/reviewer assignment.",
       "count": 1
     },
     {
       "file": "skills/golem-powers/weave/references/verification-and-discharge.md",
       "marker": "(gather = `/agent-routing` \u00a7 Gathering, 2026-11-27 21:09: Codex Terra low/medium; a Haiku child for pure file lookups; bounded Claude recall/verifiers =",
-      "class": "FUNCTIONAL",
-      "reason": "PR #1390 retirement notice and updated existing operational contract; provider selection remains owned by /agent-routing.",
-      "count": 1
+      "class": "POINTER",
+      "reason": "Existing recall workflow restatement updated to the owner-approved Terra/Haiku gather ruling; tracked SSOT sweep debt.",
+      "count": 1,
+      "tag": "ssot-sweep"
     }
   ]
 }
