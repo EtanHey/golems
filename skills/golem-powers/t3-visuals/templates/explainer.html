@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Narrated explainer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:16px;background:#fff;color:#17212b;font:16px/1.5 system-ui}main{max-width:1100px;margin:auto}h1{font-size:22px;margin:0 0 12px}button,input{font:inherit}button{padding:8px 12px;border:1px solid #64748b;border-radius:8px;background:#fff;color:#17212b;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid #2563eb;outline-offset:3px}#stage{padding:24px;background:#111820;color:#f8fafc;border-radius:12px;min-height:280px}#slots{display:grid;min-height:140px}#slots>.panel{grid-area:1/1}#station,#stationB{width:100%;background:#192631;color:#f8fafc;text-align:left;padding:24px;border-color:#64748b}#value,#valueB{display:block;font-size:40px;font-variant-numeric:tabular-nums}#options{display:flex;flex-wrap:wrap;gap:12px}#options span{border:1px solid #64748b;padding:8px;border-radius:8px;font-size:13px}#caption{min-height:72px;margin:16px 0 0;color:#cbd5e1}#verdict{min-height:24px;color:#fde68a}#dock{position:sticky;bottom:0;padding:12px 0;background:#fff;display:flex;flex-wrap:wrap;gap:8px}#timeline{width:100%;accent-color:#2563eb}#detail{max-width:500px;border:1px solid #64748b;border-radius:12px;padding:20px;color:#17212b;background:#fff}#detail::backdrop{background:#0008}#tip{position:fixed;padding:6px 10px;background:#fff;color:#17212b;border:1px solid #64748b;max-width:calc(100vw - 16px);white-space:nowrap;font-style:normal;font-size:12px;pointer-events:none;z-index:3}#tip[hidden]{display:none}#error{color:#991b1b}#scenes{display:flex;gap:8px;flex-wrap:wrap}@media(prefers-color-scheme:dark){body,#dock{background:#111820;color:#f8fafc}}@media(max-width:480px){#stage{padding:16px}#slots{display:grid;min-height:140px}#slots>.panel{grid-area:1/1}#station,#stationB{padding:16px}h1{font-size:20px}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<main><h1 id="title"></h1><div id="stage"><div id="slots"><button class="panel" id="station" data-tip="Inspect the current step"><span id="label"></span><strong id="value"></strong></button><button class="panel" id="stationB" data-tip="Inspect the decision"><span id="labelB"></span><strong id="valueB"></strong></button></div><div id="caption" aria-live="polite"></div><div id="verdict"></div><div id="options"></div></div>
+<div id="dock"><button id="play">Play</button><button id="back">Back</button><button id="next">Next</button><button id="replay">Replay</button><button id="sound" aria-pressed="false">Sound on</button><input id="timeline" type="range" min="0" value="0" step="0.01" aria-label="Narration timeline"><nav id="scenes" aria-label="Scenes"></nav></div><p id="error" role="alert"></p>
+<dialog id="detail"><p id="detailText"></p><button id="close">Close inspection</button></dialog><div id="tip" role="tooltip" hidden></div></main>
+<script>
+const DATA=/*__DATA__*/null;
+const $=s=>document.querySelector(s), scenes=DATA.scenes, audio=DATA.clips.map(c=>new Audio(c.src));
+const base=[0];DATA.clips.forEach(c=>base.push(base.at(-1)+c.duration));const total=base.at(-1);
+let index=0,playing=false,frame=0,muted=false;
+// Per-scene tracks inherit every preceding final value. All motion is derived from time.
+const B={value:0,label:'Ready',caption:'Press Play to start.',verdict:'',options:[],aOpacity:1,bOpacity:0};
+const tracks=scenes.map(()=>({})),missing=[];
+const normal=w=>w.toLowerCase().replace(/[^a-z0-9]/g,'');
+function phraseCue(i,phrase,nth=0){
+ const wanted=phrase.trim().split(/\s+/).map(normal),words=DATA.clips[i].words;let occurrence=0;
+ for(let k=0;k+wanted.length<=words.length;k++)if(wanted.every((w,j)=>normal(words[k+j].word)===w)&&occurrence++===nth)return words[k].start;
+ missing.push({scene:i,phrase,nth});return null;
+}
+function tracksFor(i){return {
+ cue:(phrase,nth=0)=>phraseCue(i,phrase,nth),
+ K(track,t,to,dur=0){
+  if(!(track in B))throw Error('unknown track '+track);if(t===null)return;
+  if(!Number.isFinite(t)||!Number.isFinite(dur)||dur<0)throw Error('invalid keyframe');
+  const start=Math.max(0,Math.min(t,Math.max(0,DATA.clips[i].duration-.001)));
+  (tracks[i][track]??=[]).push({t:start,to,dur:Math.min(dur,DATA.clips[i].duration-start)});
+  tracks[i][track].sort((a,b)=>a.t-b.t);
+ }
+}}
+function valueAt(list,initial,t){let value=initial;for(let n=0;n<(list??[]).length;n++){const k=list[n];if(t<=k.t)break;const from=valueAt(list.slice(0,n),initial,k.t);const d=matchMedia('(prefers-reduced-motion:reduce)').matches?0:k.dur;
+ const f=d?Math.min(1,(t-k.t)/d):1;value=typeof k.to==='number'?from+(k.to-from)*(1-(1-f)**3):k.to;}return value;}
+function stateAt(i,t){const initial=i?stateAt(i-1,DATA.clips[i-1].duration):B,result={...initial};for(const key of Object.keys(B))result[key]=valueAt(tracks[i][key],initial[key],t);return result;}
+function busy(i,t){return !matchMedia('(prefers-reduced-motion:reduce)').matches&&Object.values(tracks[i]).flat().some(k=>typeof k.to==='number'&&t>k.t&&t<k.t+k.dur);}
+scenes.forEach((sc,i)=>{const {K,cue}=tracksFor(i),start=cue(sc.fact.split(/\s+/).slice(0,3).join(' '));
+ K('label',start,sc.label);K('value',start,sc.value,.45);K('caption',start,sc.caption||sc.label);
+ K('verdict',start,'');K('verdict',DATA.clips[i].verdictStart,sc.verdict);
+ K('options',start,sc.options??[]);
+ if(i===scenes.length-1&&i>0){K('aOpacity',start,0,.15);K('bOpacity',start===null?null:start+.15,1,.15)}
+});
+function paint(i,t){const s=stateAt(i,t);
+ for(const suffix of ['', 'B']){$('#label'+suffix).textContent=s.label;$('#value'+suffix).textContent=String(Math.round(s.value))}
+ for(const [id,opacity] of [['station',s.aOpacity],['stationB',s.bOpacity]]){const p=$('#'+id);p.style.opacity=opacity;p.style.visibility=opacity===0?'hidden':'visible';p.inert=opacity===0;p.tabIndex=opacity===0?-1:0;}
+ $('#caption').textContent=s.caption;$('#verdict').textContent=s.verdict;
+ if($('#options').dataset.key!==JSON.stringify(s.options)){$('#options').dataset.key=JSON.stringify(s.options);$('#options').replaceChildren(...s.options.map(text=>{const e=document.createElement('span');e.textContent=text;return e}))}
+ $('#timeline').value=base[i]+t;$('#timeline').setAttribute('aria-valuetext',`Scene ${i+1} of ${scenes.length}, ${Math.round(base[i]+t)} seconds`);
+ $('#play').textContent=playing?'Pause':'Play';$('#back').disabled=i===0;$('#next').disabled=i===scenes.length-1;
+}
+function pause(){playing=false;cancelAnimationFrame(frame);audio.forEach(a=>a.pause());paint(index,audio[index].currentTime)}
+async function play(){cancelAnimationFrame(frame);if(audio[index].ended||audio[index].currentTime>=DATA.clips[index].duration){seek(0,0)}playing=true;audio[index].muted=muted;try{await audio[index].play();tick()}catch(e){pause();$('#error').textContent='Audio unavailable: '+e.message}}
+function tick(){paint(index,audio[index].currentTime);if(playing)frame=requestAnimationFrame(tick)}
+function seek(i,t){pause();index=i;audio[i].currentTime=Math.min(t,Math.max(0,DATA.clips[i].duration-.001));paint(i,audio[i].currentTime)}
+audio.forEach((a,i)=>a.addEventListener('ended',()=>{if(i<scenes.length-1){index=i+1;audio[index].currentTime=0;paint(index,0);play()}else pause()}));
+$('#title').textContent=DATA.title;document.title=DATA.title;$('#timeline').max=total;
+$('#play').onclick=()=>playing?pause():play();$('#back').onclick=()=>seek(Math.max(0,index-1),0);$('#next').onclick=()=>seek(Math.min(scenes.length-1,index+1),0);$('#replay').onclick=()=>{seek(0,0);play()};
+$('#sound').onclick=()=>{muted=!muted;audio.forEach(a=>a.muted=muted);$('#sound').textContent=muted?'Muted':'Sound on';$('#sound').setAttribute('aria-pressed',String(muted))};
+function globalSeek(t){let i=base.findIndex((b,j)=>j<scenes.length&&t<base[j+1]);if(i<0)i=scenes.length-1;seek(i,Math.max(0,t-base[i]))}
+$('#timeline').oninput=e=>globalSeek(+e.target.value);$('#timeline').onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();globalSeek(e.key==='Home'?0:e.key==='End'?total:Math.max(0,Math.min(total,+e.target.value+(e.key==='ArrowLeft'?-2:2))))}};
+scenes.forEach((s,i)=>{const b=document.createElement('button');b.textContent=String(i+1);b.setAttribute('aria-label',s.label);b.onclick=()=>seek(i,0);$('#scenes').append(b)});
+function inspect(){pause();$('#tip').hidden=true;$('#detailText').textContent=scenes[index].detail+' Transcript: '+scenes[index].fact+' '+scenes[index].verdict;$('#detail').showModal()};$('#station').onclick=inspect;$('#stationB').onclick=inspect;$('#close').onclick=()=>$('#detail').close();
+document.addEventListener('keydown',e=>{if(e.key===' '&&!['BUTTON','INPUT'].includes(e.target.tagName)&&!$('#detail').open){e.preventDefault();playing?pause():play()}});
+function tooltip(e){const station=e.currentTarget,tip=$('#tip'),r=station.getBoundingClientRect();tip.textContent=station.dataset.tip;tip.hidden=false;tip.style.left=Math.max(8,Math.min(r.left,innerWidth-tip.offsetWidth-8))+'px';tip.style.top=Math.max(8,r.top-tip.offsetHeight-8)+'px'}
+for(const id of ['station','stationB']){const p=$('#'+id);p.onmouseenter=tooltip;p.onfocus=tooltip;p.onmouseleave=()=>$('#tip').hidden=true;p.onblur=()=>$('#tip').hidden=true;}
+let branch=null,returnPoint=null;
+const whatIf={configure:b=>branch=b,enter(){if(!branch)return false;returnPoint={index,time:audio[index].currentTime,playing};pause();branch.start();return true},back(){if(!returnPoint)return;branch.stop();const r=returnPoint;returnPoint=null;seek(r.index,r.time);if(r.playing)play()}};
+window.__explainer={missing,busy,tracks,tracksFor,phraseCue,whatIf,scenes,clips:DATA.clips,base,total,stateAt,seek,play,pause,status:()=>({index,playing,muted,time:audio[index].currentTime}),fingerprint:()=>({label:$('#label').textContent,value:$('#value').textContent})};paint(0,0);
+</script></html>
