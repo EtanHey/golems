@@ -87,3 +87,17 @@ statement. Every cwd the scan has known stays a protected anchor
 still be in: `cd REPO; cd missing; rm -rf REPO-PARENT` stays refused. The
 pristine delta `mined-004` (`cd /outside && rm -rf child`) records the new
 reason text; that command is blocked either way. rm.py is 1061 lines (ceiling 1078).
+
+## CI fix: executed payloads use the tracked or unknown cwd
+
+shell.py rescans executed payloads (eval arguments, `$()` bodies, invoked
+functions, printed text piped or fed to a shell, here-strings, process
+substitutions). It used the payload cwd, so `cd N; eval 'rm -r child'` was
+measured against the payload repo, and `cd; x="$(rm -r .config)"` was allowed.
+When the command may change directory (cd/pushd/popd, or eval/source/.), those
+payloads now start from an unknown cwd. An eval's own argument is rm-scanned
+only by rm.py's eval branch, with the tracked cwd, exactly like `sh -c`.
+`_executed_payloads` keeps assignment-shaped eval arguments, and also scans the
+bash reading of `\$` and "\`" inside double quotes. `hooks/tests/test_eval_tracked_cwd.py`
+uses a fixture HOME and a top-level fixture repo, so it does not depend on
+whether the checkout is nested inside another repo.
