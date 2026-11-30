@@ -145,10 +145,14 @@ Jobs/<Name>.app` with the manifest's Developer ID identity (or reuses an existin
 app whose signature, bundle id, name and compiled program all match), runs
 `lsregister -f` on it, and saves a uniquely named backup under `~/Library/Application
 Support/Golems Jobs/backups/`, outside LaunchAgents so launchd never loads a copy.
-Only `ProgramArguments[0]` and `AssociatedBundleIdentifiers` change. A loaded job
-is booted out, waited on until it leaves `launchctl list`, and bootstrapped again;
-on a failed bootstrap the backup is restored and reloaded and the tool exits
-nonzero. A job that was not loaded stays unloaded. A label already adopted with
+Only `ProgramArguments[0]` and `AssociatedBundleIdentifiers` change, and the
+installed plist keeps its original mode: every staged, candidate and backup file
+is created 0600 (no copied ACL) and the backups directory is 0700, because a
+plist can carry EnvironmentVariables. A loaded job is booted out, waited on until
+it leaves `launchctl list`, and bootstrapped again. Any failure after bootout
+(the write or rename, the bootstrap, the follow-up listing) restores the
+previous definition, reloads it if it was loaded, and exits nonzero with both
+the original error and any recovery error. A job that was not loaded stays unloaded. A label already adopted with
 different bytes (an unsigned or edited app, a mismatched app, a missing
 association) is refused, and so is an existing app built for another program.
 Rollback keeps the replaced plist beside the backups and leaves the app installed.

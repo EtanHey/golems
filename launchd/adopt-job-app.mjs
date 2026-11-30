@@ -4,7 +4,7 @@
 //   node launchd/adopt-job-app.mjs <label> --rollback [--dry-run] [--host m4|m1]
 // Test seams: HOME, JOB_APPS_MANIFEST, JOB_APPS_LAUNCHCTL, JOB_APPS_LSREGISTER;
 // --adhoc-for-test is refused unless HOME is synthetic.
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
@@ -143,32 +143,64 @@ function bootout(c) {
 }
 const bootstrap = c => spawnSync(c.launchctl, ['bootstrap', c.domain, c.plist], { encoding: 'utf8' }).status === 0;
 
-/** Atomically put `source`'s bytes at the plist path (copy beside, then rename). */
-function placePlist(c, source) {
+/**
+ * Write `bytes` to a new private file (0600 from creation, no copied ACL), then set `mode`.
+ * Plists can carry EnvironmentVariables: never widen them, even briefly.
+ */
+function writePrivate(file, bytes, mode = 0o600) {
+  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try { writeFileSync(fd, bytes); fchmodSync(fd, mode); fsyncSync(fd); }
+  catch (error) { closeSync(fd); unlinkSync(file); throw error; }
+  closeSync(fd);
+}
+/** Atomically put `source`'s bytes at the plist path with `mode` (write beside, then rename). */
+function placePlist(c, source, mode) {
   const staged = `${c.plist}.staged-${randomBytes(4).toString('hex')}`;
-  copyFileSync(source, staged, constants.COPYFILE_EXCL);
-  renameSync(staged, c.plist);
+  writePrivate(staged, readFileSync(source), mode);
+  try { renameSync(staged, c.plist); }
+  catch (error) { unlinkSync(staged); throw error; }
+}
+function privateBackupsDir(c) {
+  mkdirSync(c.backupsDir, { recursive: true, mode: 0o700 });
+  chmodSync(c.backupsDir, 0o700);
 }
 function saveCopy(c, kind) {
-  mkdirSync(c.backupsDir, { recursive: true });
+  privateBackupsDir(c);
   const file = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}.${kind}.plist`);
-  copyFileSync(c.plist, file, constants.COPYFILE_EXCL);
+  writePrivate(file, readFileSync(c.plist));
   if (!readFileSync(file).equals(readFileSync(c.plist))) throw Error(`backup differs from ${c.plist}`);
   return file;
 }
 
-/** Swap the plist to `next`; reload only if the job was loaded. Restore `restore` on failure. */
+/**
+ * Swap the plist to `next`; reload only if the job was loaded. Every failure after bootout
+ * (write, rename, bootstrap, the follow-up listing) restores `restore` and reloads it.
+ */
 function swapAndReload(c, next, restore, log) {
+  const mode = lstatSync(c.plist).mode & 0o777;
   const wasLoaded = loaded(c);
-  if (wasLoaded) bootout(c);
-  placePlist(c, next);
-  if (!wasLoaded) { log(`${c.job.label} was not loaded; plist replaced, left unloaded`); return; }
-  if (bootstrap(c)) { if (!loaded(c)) throw Error(`${c.job.label} bootstrapped but is not listed`); return; }
-  log(`ERROR: bootstrap failed for ${c.job.label}; restoring ${restore}`);
-  try { bootout(c); } catch (error) { throw Error(`bootstrap failed and the failed job could not be unloaded: ${error.message}; backup kept at ${restore}`); }
-  placePlist(c, restore);
-  if (!bootstrap(c)) throw Error(`bootstrap failed and the restored plist did not load either; backup kept at ${restore}`);
-  throw Error(`bootstrap failed; previous definition restored and reloaded (backup kept at ${restore})`);
+  if (wasLoaded) bootout(c); // A throw here changed nothing: the old job is still loaded.
+  try {
+    placePlist(c, next, mode);
+    if (!wasLoaded) { log(`${c.job.label} was not loaded; plist replaced, left unloaded`); return; }
+    if (!bootstrap(c)) throw Error(`bootstrap failed for ${c.job.label}`);
+    if (!loaded(c)) throw Error(`${c.job.label} bootstrapped but is not listed`);
+  } catch (primary) {
+    log(`ERROR: ${primary.message}; restoring ${restore}`);
+    try {
+      if (wasLoaded && loaded(c)) bootout(c);
+      let same = false;
+      try { same = readFileSync(c.plist).equals(readFileSync(restore)); } catch { /* unreadable: place it */ }
+      if (!same) placePlist(c, restore, mode);
+      if (wasLoaded) {
+        if (!bootstrap(c)) throw Error('the restored plist did not bootstrap');
+        if (!loaded(c)) throw Error('the restored job is not listed');
+      }
+    } catch (recovery) {
+      throw Error(`${primary.message}; recovery also failed: ${recovery.message}; backup kept at ${restore}`);
+    }
+    throw Error(`${primary.message}; previous definition restored${wasLoaded ? ' and reloaded' : ''} (backup kept at ${restore})`);
+  }
 }
 
 function iconFile(c) {
@@ -214,7 +246,7 @@ export function adopt(c, options, log = console.log) {
   const backup = saveCopy(c, 'backup');
   log(`backup: ${backup}`);
   const candidate = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}.candidate.plist`);
-  writeFileSync(candidate, patched, { flag: 'wx' });
+  writePrivate(candidate, patched);
   try {
     command('/usr/bin/plutil', ['-lint', candidate]);
     swapAndReload(c, candidate, backup, log);
@@ -231,6 +263,8 @@ export function rollback(c, options, log = console.log) {
   const newest = path.join(c.backupsDir, backups.at(-1));
   if (readJob(newest).label !== c.job.label) throw Error(`${newest} is not a ${c.job.label} plist`);
   command('/usr/bin/plutil', ['-lint', newest]);
+  // Same guard as adoption: a regular plist for this label, no Program/BundleProgram override.
+  if (readJob(c.plist).label !== c.job.label) throw Error(`${c.plist}: Label is not ${c.job.label}`);
   log(`rollback ${c.job.label}: restore ${newest}`);
   if (options['dry-run']) { log('dry run: would save the current plist, restore that backup and reload'); return newest; }
   const replaced = saveCopy(c, 'replaced');

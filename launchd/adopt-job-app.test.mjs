@@ -1,7 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -42,16 +42,25 @@ function setup() {
   const bin = path.join(home, 'bin'); mkdirSync(bin);
   const program = path.join(bin, 'job program'); writeFileSync(program, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const other = path.join(bin, 'other'); writeFileSync(other, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  // Fake launchctl: a state file of loaded labels plus a call log; bootstrap can be told to fail on adopted plists.
+  // Fake launchctl: a state file of loaded labels plus a call log. Deterministic faults:
+  //   FAKE_FAIL_LAUNCHER     bootstrap exits 5 for a plist containing JobLauncher
+  //   FAKE_LOCK_AGENTS       bootout makes LaunchAgents read-only, so the next write fails
+  //   FAKE_HIDE_MATCH=s      bootstrap of a plist containing s exits 0 but never lists the label
+  //   FAKE_LIST_FAIL_MATCH=s bootstrap of a plist containing s makes the next list exit 1
   const state = path.join(home, 'loaded'); writeFileSync(state, `${LABEL}\n`);
   const calls = path.join(home, 'calls');
+  const listFail = path.join(home, 'list-fail-once');
   const launchctl = path.join(bin, 'launchctl');
   writeFileSync(launchctl, `#!/bin/bash
 echo "$*" >> '${calls}'
 case "$1" in
-  list) printf 'PID\\tStatus\\tLabel\\n'; while read -r l; do [ -z "$l" ] || printf -- '-\\t0\\t%s\\n' "$l"; done < '${state}' ;;
-  bootout) l="\${2##*/}"; grep -vxF "$l" '${state}' > '${state}.n' || true; mv '${state}.n' '${state}' ;;
+  list) if [ -e '${listFail}' ]; then rm '${listFail}'; exit 1; fi
+    printf 'PID\\tStatus\\tLabel\\n'; while read -r l; do [ -z "$l" ] || printf -- '-\\t0\\t%s\\n' "$l"; done < '${state}' ;;
+  bootout) l="\${2##*/}"; grep -vxF "$l" '${state}' > '${state}.n' || true; mv '${state}.n' '${state}'
+    if [ -n "$FAKE_LOCK_AGENTS" ]; then chmod 555 '${agents}'; fi ;;
   bootstrap) if [ -n "$FAKE_FAIL_LAUNCHER" ] && grep -q JobLauncher "$3"; then exit 5; fi
+    if [ -n "$FAKE_HIDE_MATCH" ] && grep -qF "$FAKE_HIDE_MATCH" "$3"; then exit 0; fi
+    if [ -n "$FAKE_LIST_FAIL_MATCH" ] && grep -qF "$FAKE_LIST_FAIL_MATCH" "$3"; then : > '${listFail}'; fi
     /usr/bin/plutil -extract Label raw -o - "$3" >> '${state}'; echo >> '${state}' ;;
 esac
 `, { mode: 0o755 });
@@ -76,7 +85,9 @@ esac
   const read = file => JSON.parse(spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' }).stdout);
   const log = () => readFileSync(calls, 'utf8').split('\n').filter(l => l && l !== 'list');
   const isLoaded = () => readFileSync(state, 'utf8').split('\n').includes(LABEL);
-  return { home, program, other, plist, original, originalBytes, run, app, listBackups, read, log, calls, isLoaded, launcher: path.join(app, 'Contents/MacOS/JobLauncher'), backups };
+  const mode = file => lstatSync(file).mode & 0o777;
+  const stray = () => readdirSync(agents).filter(f => f.includes('.staged-'));
+  return { home, agents, program, other, plist, original, originalBytes, run, app, listBackups, read, log, calls, isLoaded, mode, stray, launcher: path.join(app, 'Contents/MacOS/JobLauncher'), backups };
 }
 
 test('dry run writes nothing', { skip: nativeReason, timeout: 60000 }, () => {
@@ -129,10 +140,77 @@ test('failed bootstrap restores the backup, reloads it and exits nonzero', { ski
   const t = setup();
   const r = t.run(['--adhoc-for-test'], { FAKE_FAIL_LAUNCHER: '1' });
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /bootstrap failed; previous definition restored and reloaded/);
+  assert.match(r.stderr, /bootstrap failed for com\.example\.adopt; previous definition restored and reloaded/);
   assert.deepEqual(readFileSync(t.plist), t.originalBytes);
   assert.ok(t.isLoaded(), 'previous definition loaded again');
   assert.equal(t.listBackups('backup').length, 1, 'backup retained for diagnosis');
+});
+
+test('a private 0600 plist stays 0600 through adopt and rollback; backups are private', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  chmodSync(t.plist, 0o600);
+  const r = t.run(['--adhoc-for-test']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(t.mode(t.plist).toString(8), '600', 'adopted plist keeps 0600');
+  assert.equal(t.mode(t.backups).toString(8), '700');
+  for (const f of t.listBackups('backup')) assert.equal(t.mode(path.join(t.backups, f)).toString(8), '600');
+  assert.equal(t.run(['--rollback']).status, 0);
+  assert.equal(t.mode(t.plist).toString(8), '600', 'rolled-back plist keeps 0600');
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+});
+
+test('every failure after bootout restores and reloads the previous definition (adopt)', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const [name, env, reason] of [
+    ['write failure', { FAKE_LOCK_AGENTS: '1' }, /EACCES|permission denied/i],
+    ['bootstrapped but not listed', { FAKE_HIDE_MATCH: 'JobLauncher' }, /bootstrapped but is not listed/],
+    ['listing fails after bootstrap', { FAKE_LIST_FAIL_MATCH: 'JobLauncher' }, /launchctl list: exit 1/],
+  ]) {
+    const t = setup();
+    const r = t.run(['--adhoc-for-test'], env);
+    chmodSync(t.agents, 0o755);
+    assert.notEqual(r.status, 0, name);
+    assert.match(r.stderr, reason, name);
+    assert.match(r.stderr, /previous definition restored and reloaded/, name);
+    assert.deepEqual(readFileSync(t.plist), t.originalBytes, `${name}: original bytes`);
+    assert.ok(t.isLoaded(), `${name}: previous job loaded again`);
+    assert.deepEqual(t.stray(), [], `${name}: no staged files left`);
+  }
+});
+
+test('every failure after bootout restores and reloads the previous definition (rollback)', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const [name, env, reason] of [
+    ['write failure', { FAKE_LOCK_AGENTS: '1' }, /EACCES|permission denied/i],
+    ['bootstrapped but not listed', { FAKE_HIDE_MATCH: 'job program' }, /bootstrapped but is not listed/],
+    ['listing fails after bootstrap', { FAKE_LIST_FAIL_MATCH: 'job program' }, /launchctl list: exit 1/],
+  ]) {
+    const t = setup();
+    assert.equal(t.run(['--adhoc-for-test']).status, 0);
+    const adopted = readFileSync(t.plist);
+    const r = t.run(['--rollback'], env);
+    chmodSync(t.agents, 0o755);
+    assert.notEqual(r.status, 0, name);
+    assert.match(r.stderr, reason, name);
+    assert.match(r.stderr, /previous definition restored and reloaded/, name);
+    assert.deepEqual(readFileSync(t.plist), adopted, `${name}: adopted bytes back`);
+    assert.ok(t.isLoaded(), `${name}: adopted job loaded again`);
+  }
+});
+
+test('a failed recovery reports both errors; rollback refuses an unsafe current plist', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const r = t.run(['--adhoc-for-test'], { FAKE_HIDE_MATCH: '<key>Label</key>' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /bootstrapped but is not listed; recovery also failed: the restored job is not listed; backup kept at /);
+
+  const u = setup();
+  assert.equal(u.run(['--adhoc-for-test']).status, 0);
+  spawnSync('/usr/bin/plutil', ['-insert', 'Program', '-string', '/bin/echo', u.plist]);
+  const before = readFileSync(u.plist);
+  const refused = u.run(['--rollback']);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /Program overrides ProgramArguments/);
+  assert.deepEqual(readFileSync(u.plist), before);
+  assert.equal(u.listBackups('replaced').length, 0);
 });
 
 test('refuses differing bytes: tampered adopted app, or an existing app for another program', { skip: nativeReason, timeout: 60000 }, () => {
