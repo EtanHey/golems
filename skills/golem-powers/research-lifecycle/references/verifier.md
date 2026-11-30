@@ -2,11 +2,11 @@
 
 Status: required by VERIFY BEFORE STORE. Read-only verification; no subagents,
 installs, credential changes, file writes or memory writes. Return outputs to
-the coordinator; the launcher captures the response.
+the coordinator through the visible T3 child response.
 
 ## Inputs and fixed claim inventory
 
-The coordinator supplies the harvested report, one section, its citation appendix,
+The coordinator supplies only one section, its citation appendix,
 a fixed numbered claim list, accessible grounding documents, and a pinned code or
 corpus revision. Freeze that inventory before grading; do not select a different
 list for another verifier. Each item has an ID, an exact quote and report location,

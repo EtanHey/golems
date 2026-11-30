@@ -1,0 +1,17 @@
+{
+  "position": 6,
+  "visibility": "local",
+  "sourceThreadId": "synthetic-child",
+  "itemId": "synthetic-reasoning",
+  "runId": "r",
+  "messageId": null,
+  "createdBy": "agent",
+  "creationSource": "provider",
+  "type": "reasoning",
+  "status": "completed",
+  "title": null,
+  "text": "Synthetic reasoning without image evidence.",
+  "textTruncated": false,
+  "nextTextOffset": null,
+  "updatedAt": "2099-01-01T00:00:02Z"
+}

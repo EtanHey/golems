@@ -27,3 +27,10 @@ expiry or a hard error permits PARTIAL. End completed analysis with actual
 Keep speech separate from screen evidence; preserve notes and return text paths
 for the parent's BrainLayer persistence. Never open panes or send media commands
 to another terminal. No implementation edits.
+
+The judge saves each child's activity using MCP `t3_thread_read` with
+`view: "activity", afterPosition: -1`, then every `nextPosition` while `hasMore`.
+Write the ordered `structuredContent` pages as a single JSON array at
+`<workdir>/visual/t3/<window>/activity.json`; pass it directly to
+`t3-read-receipt.py`. Follow ../references/t3-image-reader.md for exact parameters.
+There is no CLI activity-export command. Never omit evidence or invent an export.

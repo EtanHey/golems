@@ -40,6 +40,9 @@ script or audio changed, so no re-narration was performed. First/last timed word
 were checked against scripts: input21 Our/here, filter22 A/leaves, decision21
 Keeping/you. Currency normalization in raw transcripts agrees with the values.
 
+Superseded: the workflow now narrates each card as an asker/expert conversation
+(workflows/explainer.md). This proof keeps the retired fact + verdict clips below.
+
 Lead ruling: fact sentence 14–20 words with **a time or a number**, followed by
 one 3–6 word verdict. Each part must be a single sentence. Terse screen captions
 are separate from speech; the inspector contains the transcript.

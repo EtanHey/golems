@@ -6,10 +6,17 @@ the coordinator brief explicitly
 overrides that rule (record it and double the VERIFIED audit). Read-only except assigned outputs; no
 subagents, installs, credential changes or memory writes.
 
+A verifier never adjudicates its own section; use a separate child invocation.
+
 ## Queue and independence
 
-Receive the fixed claim lists, original report sections/citations, section verdicts,
-grounding corpus and exact code revision. Re-grade ALL WRONG/HALLUCINATED claims.
+Step 1: receive only the fixed claim lists, original report sections/citations,
+grounding corpus and exact code revision. Return your blind grades before the
+coordinator supplies any verifier verdicts, rationale, corrections or artifact
+paths. Step 2: after those grades have returned, receive the section verdicts
+and reconcile them against your recorded grades. Record both timestamps
+(`blind grades returned at`, `verifier verdicts supplied at`) and message/result
+links in VERIFY-SUMMARY.md. Re-grade ALL WRONG/HALLUCINATED claims.
 The coordinator also selects 85 VERIFIED claims (170 for an explicit same-family
 override) uniformly at random without
 replacement (all if fewer), records the seed, population and sampled IDs before

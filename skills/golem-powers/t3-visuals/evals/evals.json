@@ -841,7 +841,7 @@
         {
           "id": "E02",
           "category": "compliance",
-          "claim": "Fact sentences have 14-20 words with a time or number; verdicts have 3-6 words and pauses are only at topic changes."
+          "claim": "Each card is a real Opus-written asker/expert conversation of 6-14 turns; every needed fact is spoken, card text is only short pointers, lane terms are defined on first use, and spoken text has a comma after an opening time phrase, no quotation marks and says sorting instead of triage."
         },
         {
           "id": "E03",

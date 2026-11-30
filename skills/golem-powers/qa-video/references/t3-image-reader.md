@@ -46,13 +46,34 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    Reference crops count in the eight and must be admitted too. Readiness or upload
    acceptance is not a read. Respect remaining call/stage/parent deadlines, cancel
    an expired owned task, preserve partial text and unread IDs; no shell fallback.
-6. Export t3_thread_read(view activity)'s complete structuredContent under visual/t3/.
-   Only observed activity kinds user_message, assistant_message, system_notice and
-   checkpoint are accepted; checkpoint text must be exactly `[]`. The sole
-   management exception is T3's exact observed Workspace ready preparation record,
-   identified by its encoded native item ID/title/text/status and required to
-   precede every provider user turn. Ordinary command_execution is still refused. Unknown types,
-   truncation and incomplete exports fail closed. Save the returned JSON findings
+6. Save the activity with the **T3 MCP tool**, not a CLI activity-export command
+   (there is no such CLI command). Call
+   `t3_thread_read({threadId: childThreadId, view: "activity", afterPosition: -1,
+   limit: 100, maxCharsPerItem: 20000, runLimit: 50})` on the child's environment.
+   Save its `structuredContent` object verbatim as the first element of a JSON
+   array. While `hasMore` is true, call the same tool with
+   `afterPosition: previous.nextPosition` and append each page in returned order.
+   Start at -1, never the newest-first default. Keep all items and recentRuns.
+   Use your file-write tool (or a quoted heredoc with the literal returned JSON)
+   to write that array to `<workdir>/visual/t3/<window>/activity.json`. Do not
+   concatenate bare JSON objects: the file must be one valid JSON array. The
+   receipt command below accepts this array directly, including pages wrapped
+   in `structuredContent`; no manual flattening or fabricated metadata needed.
+   Missing/repeated/out-of-order pages or changing thread/run metadata fail
+   closed. Truncated user/assistant evidence must be fetched in full; if that
+   cannot fit this export path, stop NEEDS_READERS rather than omit it. The
+   fresh run-window check also refuses exports missing older recentRuns.
+
+   The export threadId must equal the attachment send threadId.
+   Required user/assistant fields are allowlisted and matched to fresh messages.
+   Only the observed pure-narration types `reasoning` and `system_notice` are
+   skipped; neither can earn reads. Every other unknown non-message type is
+   refused, including future types. Execution kinds `command_execution`,
+   `file_change`, `dynamic_tool`, `subagent`, MCP/tool and web kinds are refused,
+   except T3's exact observed
+   Workspace ready preparation record before every provider user turn.
+   Checkpoint text must remain exactly `[]`. Provider-session tool use and
+   unknown records/content still fail closed. Save the returned JSON findings
    as an opaque-ID-to-finding map. Locate the child's actual provider session from
    its own T3 worktree's Claude project directory, not a copied or child-written log.
    The passed file must be the ONLY `*.jsonl` in that project folder; any second
