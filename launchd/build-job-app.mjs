@@ -1,4 +1,4 @@
-import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, realpathSync, readdirSync, lstatSync, unlinkSync, rmdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +18,7 @@ function parse(args) {
   const options = {};
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
-    if (key === '--adhoc-for-test') { options[key] = true; continue; }
+    if (['--adhoc-for-test', '--allow-interpreter'].includes(key)) { options[key] = true; continue; }
     if (!['--label', '--name', '--program', '--icon', '--out', '--sign', '--plist-patch'].includes(key) || !args[i + 1] || args[i + 1].startsWith('--')) throw Error(`invalid option or missing value: ${key}`);
     options[key] = args[++i];
   }
@@ -27,11 +27,16 @@ function parse(args) {
   options['--program'] = absolute(options['--program'], 'program');
   try { accessSync(options['--program'], constants.X_OK); if (!statSync(options['--program']).isFile()) throw Error('not a file'); }
   catch { throw Error('program must be an existing executable file'); }
+  const interpreter = value => /^(?:ba|z|k|da|a|c|tc)?sh$|^(?:python(?:\d+(?:\.\d+)*)?|bun|node(?:js)?|pypy\d*|perl|ruby|php|lua|deno|fish|osascript)$/i.test(path.basename(value));
+  if (interpreter(options['--program']) || interpreter(realpathSync(options['--program']))) {
+    if (!options['--allow-interpreter']) throw Error('bare interpreter target requires --allow-interpreter');
+    console.error('WARNING: bare interpreter; arguments remain caller-controlled. NEVER grant this app Full Disk Access, Accessibility or other privacy access.');
+  }
   options['--out'] = absolute(options['--out'], 'out');
   if (options['--sign']) options['--sign'] = options['--sign'].trim();
   if (options['--sign'] === '-' && !options['--adhoc-for-test']) throw Error('ad-hoc requires --adhoc-for-test');
   if (options['--adhoc-for-test'] && options['--sign']) throw Error('use either --sign or --adhoc-for-test');
-  if (!options['--adhoc-for-test'] && !options['--sign']?.trim()) throw Error('signing identity required: --sign IDENTITY (or --adhoc-for-test)');
+  if (!options['--plist-patch'] && !options['--adhoc-for-test'] && !options['--sign']?.trim()) throw Error('signing identity required: --sign IDENTITY (or --adhoc-for-test)');
   if (options['--icon']) {
     options['--icon'] = absolute(options['--icon'], 'icon');
     if (!/\.(png|icns)$/i.test(options['--icon']) || !statSync(options['--icon']).isFile()) throw Error('icon must be a PNG or ICNS file');
@@ -55,8 +60,11 @@ function patchPlist(file, launcher, id, label, program) {
   }
   args[0] = launcher;
   text = command('/usr/bin/plutil', ['-replace', 'ProgramArguments', '-json', JSON.stringify(args), '-o', '-', '--', '-'], { input: text });
-  // -replace inserts when absent, as documented by plutil's usage.
-  return command('/usr/bin/plutil', ['-replace', 'AssociatedBundleIdentifiers', '-json', JSON.stringify([id]), '-o', '-', '--', '-'], { input: text });
+  const existing = spawnSync('/usr/bin/plutil', ['-extract', 'AssociatedBundleIdentifiers', 'xml1', '-o', '-', '--', '-'], { input: text, encoding: 'utf8' });
+  const associations = existing.status === 0 ? JSON.parse(extract('AssociatedBundleIdentifiers')) : [];
+  if (!Array.isArray(associations) || associations.some(x => typeof x !== 'string')) throw Error('AssociatedBundleIdentifiers must be an array of strings');
+  if (!associations.includes(id)) associations.push(id);
+  return command('/usr/bin/plutil', ['-replace', 'AssociatedBundleIdentifiers', '-json', JSON.stringify(associations), '-o', '-', '--', '-'], { input: text });
 }
 export function buildJobApp(args) {
   const o = parse(args);
@@ -76,22 +84,35 @@ export function buildJobApp(args) {
   mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true });
   const resources = path.join(app, 'Contents/Resources'); mkdirSync(resources);
   // Keep compiler temporary files out of the system temporary directory.
-  const build = path.join(o['--out'], `.job-build-${process.pid}`); mkdirSync(build);
-  command('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', '-O2', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0', '-framework', 'CoreFoundation', path.join(here, 'JobLauncher.c'), '-o', launcher], { env: { ...process.env, TMPDIR: build } });
-  const fields = { CFBundleIdentifier: id, CFBundleName: o['--name'], CFBundleDisplayName: o['--name'], CFBundleExecutable: 'JobLauncher', CFBundlePackageType: 'APPL', CFBundleVersion: '1', CFBundleShortVersionString: '1.0', CFBundleIconFile: 'JobIcon.icns', JobLauncherProgram: o['--program'], LSMinimumSystemVersion: '11.0' };
-  writeFileSync(path.join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(fields).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}<key>LSUIElement</key><true/></dict></plist>\n`);
-  const icon = path.join(resources, 'JobIcon.icns');
-  if (o['--icon']?.toLowerCase().endsWith('.icns')) copyFileSync(o['--icon'], icon);
-  else {
-    const png = path.join(build, 'icon.png');
-    command('/usr/bin/sips', ['-z', '128', '128', o['--icon'] ?? path.join(here, 'job-icon.png'), '--out', png]);
-    const bytes = readFileSync(png);
-    const header = Buffer.alloc(16); header.write('icns'); header.writeUInt32BE(bytes.length + 16, 4); header.write('ic07', 8); header.writeUInt32BE(bytes.length + 8, 12);
-    writeFileSync(icon, Buffer.concat([header, bytes]));
+  const build = mkdtempSync(path.join(o['--out'], '.job-build-'));
+  try {
+    // Octal-escape each UTF-8 byte: quotes, backslashes, trigraphs and Unicode are data.
+    const literal = [...Buffer.from(o['--program'])].map(b => '\\' + b.toString(8).padStart(3, '0')).join('');
+    const source = path.join(build, 'JobLauncher.c');
+    writeFileSync(source, `static const char target[] = "${literal}";\n${readFileSync(path.join(here, 'JobLauncher.c'), 'utf8')}`);
+    command('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', '-O2', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0', source, '-o', launcher], { env: { ...process.env, TMPDIR: build } });
+    const fields = { CFBundleIdentifier: id, CFBundleName: o['--name'], CFBundleDisplayName: o['--name'], CFBundleExecutable: 'JobLauncher', CFBundlePackageType: 'APPL', CFBundleVersion: '1', CFBundleShortVersionString: '1.0', CFBundleIconFile: 'JobIcon.icns', JobLauncherProgram: o['--program'], LSMinimumSystemVersion: '11.0' };
+    writeFileSync(path.join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(fields).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}<key>LSUIElement</key><true/></dict></plist>\n`);
+    const icon = path.join(resources, 'JobIcon.icns');
+    if (o['--icon']?.toLowerCase().endsWith('.icns')) copyFileSync(o['--icon'], icon);
+    else {
+      const png = path.join(build, 'icon.png');
+      command('/usr/bin/sips', ['-z', '128', '128', o['--icon'] ?? path.join(here, 'job-icon.png'), '--out', png]);
+      const bytes = readFileSync(png);
+      const header = Buffer.alloc(16); header.write('icns'); header.writeUInt32BE(bytes.length + 16, 4); header.write('ic07', 8); header.writeUInt32BE(bytes.length + 8, 12);
+      writeFileSync(icon, Buffer.concat([header, bytes]));
+    }
+    command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], app]);
+    command('/usr/bin/codesign', ['--verify', '--strict', app]);
+    return `Bundle identifier: ${id}\nAdoption: ProgramArguments[0] := ${JSON.stringify(launcher)}; AssociatedBundleIdentifiers += ${JSON.stringify(id)}\n`;
+  } finally { removeBuildFiles(build); }
+}
+function removeBuildFiles(directory) {
+  for (const name of readdirSync(directory)) {
+    const file = path.join(directory, name);
+    if (lstatSync(file).isDirectory()) removeBuildFiles(file); else unlinkSync(file);
   }
-  command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], app]);
-  command('/usr/bin/codesign', ['--verify', '--strict', app]);
-  return `Bundle identifier: ${id}\nAdoption: ProgramArguments[0] := ${JSON.stringify(launcher)}; AssociatedBundleIdentifiers := ${JSON.stringify([id])}\n`;
+  rmdirSync(directory);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try { process.stdout.write(buildJobApp(process.argv.slice(2))); }

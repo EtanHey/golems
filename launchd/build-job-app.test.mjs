@@ -1,7 +1,7 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, copyFileSync, readdirSync, lstatSync, unlinkSync, rmdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,6 +9,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const scratch = path.resolve(here, '../docs.local/item17');
 mkdirSync(scratch, { recursive: true });
 const root = mkdtempSync(path.join(scratch, 'proof-'));
+function cleanup(dir) {
+  for (const name of readdirSync(dir)) {
+    const file = path.join(dir, name);
+    if (lstatSync(file).isDirectory()) cleanup(file); else unlinkSync(file);
+  }
+  rmdirSync(dir);
+}
+after(() => cleanup(root));
 const cli = path.join(here, 'build-job-app.mjs');
 const run = args => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
 const base = ['--label', 'com.example.job', '--name', 'Test & Job', '--program', '/bin/echo', '--out', root];
@@ -20,6 +28,7 @@ for (const [name, args, reason] of [
   ['missing program file', [...base, '--program', path.join(root, 'absent'), '--adhoc-for-test'], /program/],
   ['ad-hoc via identity', [...base, '--sign', '-'], /adhoc-for-test/],
   ['unsafe name', [...base, '--name', '../escape', '--adhoc-for-test'], /invalid name/],
+  ['bare interpreter', [...base, '--program', '/bin/sh', '--adhoc-for-test'], /bare interpreter.*--allow-interpreter/],
 ]) test(`refuses ${name}`, () => {
   const result = run(args);
   assert.notEqual(result.status, 0);
@@ -31,9 +40,10 @@ const plist = file => JSON.parse(spawnSync('/usr/bin/plutil', ['-convert', 'json
 test('native sealed bundle, execution, signals and print-only adoption', { skip: nativeReason, timeout: 30000 }, async () => {
   const dir = path.join(root, 'native'); mkdirSync(dir);
   const fake = path.join(dir, 'fake program');
-  writeFileSync(fake, `#!/bin/sh\nif [ "$1" = signal ]; then kill -TERM $$; fi\nif [ "$1" = wait ]; then\n trap 'echo relayed; exit 23' TERM INT HUP\n echo ready\n while :; do sleep 0.1; done\nfi\nprintf '%s\\n' "$@" "$JOB_TEST" "$PWD"\ncat\nexit 37\n`, { mode: 0o755 });
+  writeFileSync(fake, `#!/bin/sh\nif [ "$1" = signal ]; then kill -"$2" $$; fi\nif [ "$1" = wait ]; then\n trap 'echo relayed; exit 23' TERM INT HUP\n echo ready\n while :; do sleep 0.1; done\nfi\nprintf '%s\\n' "$@" "$JOB_TEST" "$PWD"\ncat\nexit 37\n`, { mode: 0o755 });
   const args = ['--label', 'com.example.native', '--name', 'Test & Job', '--program', fake, '--out', dir, '--adhoc-for-test'];
   const built = run(args); assert.equal(built.status, 0, built.stderr);
+  assert.equal(readdirSync(dir).some(name => name.startsWith('.job-build-')), false);
   const app = path.join(dir, 'Test & Job.app');
   const launcher = path.join(app, 'Contents/MacOS/JobLauncher');
   const info = plist(path.join(app, 'Contents/Info.plist'));
@@ -61,19 +71,25 @@ test('native sealed bundle, execution, signals and print-only adoption', { skip:
       child.kill(signal); assert.equal(await ended, 23); assert.match(output, /relayed/);
     } finally { if (child.exitCode === null) child.kill('SIGKILL'); }
   }
-  const signalled = spawnSync(launcher, ['signal'], { encoding: 'utf8' });
-  assert.equal(signalled.status, 128 + 15);
+  for (const signal of ['TERM', 'INT', 'HUP', 'KILL']) {
+    const signalled = spawnSync(launcher, ['signal', signal], { encoding: 'utf8' });
+    assert.equal(signalled.status, null); assert.equal(signalled.signal, `SIG${signal}`);
+  }
   const input = path.join(dir, 'source.plist');
   const original = { Label: 'com.example.native', ProgramArguments: [fake, 'x & y'], EnvironmentVariables: { KEEP: 'yes' }, StartInterval: 42, KeepAlive: false, Nested: { Program: 'unrelated' }, AssociatedBundleIdentifiers: ['old'] };
   const raw = JSON.stringify(original); writeFileSync(input, raw);
-  const patched = run([...args, '--plist-patch', input]); assert.equal(patched.status, 0, patched.stderr);
+  const patched = run([...args.filter(x => x !== '--adhoc-for-test'), '--plist-patch', input]); assert.equal(patched.status, 0, patched.stderr);
   const patchFile = path.join(dir, 'printed.plist'); writeFileSync(patchFile, patched.stdout);
-  assert.deepEqual(plist(patchFile), { ...original, ProgramArguments: [launcher, 'x & y'], AssociatedBundleIdentifiers: ['com.example.native.app'] });
+  assert.deepEqual(plist(patchFile), { ...original, ProgramArguments: [launcher, 'x & y'], AssociatedBundleIdentifiers: ['old', 'com.example.native.app'] });
   assert.equal(readFileSync(input, 'utf8'), raw);
   delete original.AssociatedBundleIdentifiers;
   writeFileSync(input, JSON.stringify(original));
   const absent = run([...args, '--plist-patch', input]); assert.equal(absent.status, 0, absent.stderr);
   writeFileSync(patchFile, absent.stdout);
+  assert.deepEqual(plist(patchFile).AssociatedBundleIdentifiers, ['com.example.native.app']);
+  writeFileSync(input, absent.stdout);
+  const twice = run([...args.filter(x => x !== '--adhoc-for-test'), '--plist-patch', input]);
+  assert.equal(twice.status, 0, twice.stderr); writeFileSync(patchFile, twice.stdout);
   assert.deepEqual(plist(patchFile).AssociatedBundleIdentifiers, ['com.example.native.app']);
   for (const key of ['Program', 'BundleProgram']) {
     writeFileSync(input, JSON.stringify({ ...original, [key]: '/bin/echo' }));
@@ -90,4 +106,47 @@ test('native sealed bundle, execution, signals and print-only adoption', { skip:
   // Metadata is covered by the signature, rather than a mutable sidecar.
   writeFileSync(path.join(app, 'Contents/Info.plist'), 'tampered');
   assert.notEqual(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
+});
+
+for (const mode of ['edited plist', 'copied binary']) {
+  test(`compiled target survives ${mode}`, { skip: nativeReason }, () => {
+    const dir = path.join(root, mode); mkdirSync(dir);
+    const target = path.join(dir, 'dedicated "quote" \\ café');
+    writeFileSync(target, '#!/bin/sh\necho compiled-only\n', { mode: 0o755 });
+    const result = run(['--label', 'com.example.sealed', '--name', 'Sealed', '--program', target, '--out', dir, '--adhoc-for-test']);
+    assert.equal(result.status, 0, result.stderr);
+    const app = path.join(dir, 'Sealed.app');
+    let binary = path.join(app, 'Contents/MacOS/JobLauncher');
+    let info = path.join(app, 'Contents/Info.plist');
+    if (mode === 'copied binary') {
+      const copy = path.join(dir, 'Copy/Contents/MacOS'); mkdirSync(copy, { recursive: true });
+      copyFileSync(binary, path.join(copy, 'JobLauncher'));
+      binary = path.join(copy, 'JobLauncher'); info = path.join(copy, '../Info.plist');
+    }
+    writeFileSync(info, '<?xml version="1.0"?><plist version="1.0"><dict><key>JobLauncherProgram</key><string>/usr/bin/whoami</string></dict></plist>');
+    const executed = spawnSync(binary, [], { encoding: 'utf8' });
+    assert.equal(executed.status, 0, executed.stderr);
+    assert.equal(executed.stdout, 'compiled-only\n');
+  });
+}
+
+test('explicit interpreter override warns', { skip: nativeReason }, () => {
+  const dir = path.join(root, 'override');
+  const result = run([...base, '--program', '/bin/sh', '--out', dir, '--adhoc-for-test', '--allow-interpreter']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /WARNING: bare interpreter.*NEVER grant/);
+  assert.equal(readdirSync(dir).some(name => name.startsWith('.job-build-')), false);
+});
+
+test('interpreter symlink is refused by its resolved name', () => {
+  const alias = path.join(root, 'dedicated-looking-alias'); symlinkSync('/bin/sh', alias);
+  const result = run([...base, '--program', alias, '--adhoc-for-test']);
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /bare interpreter/);
+});
+test('failed icon conversion removes compiler scratch', { skip: nativeReason }, () => {
+  const dir = path.join(root, 'failed-icon');
+  const icon = path.join(root, 'broken.png'); writeFileSync(icon, 'not a PNG');
+  const result = run([...base, '--out', dir, '--icon', icon, '--adhoc-for-test']);
+  assert.notEqual(result.status, 0);
+  assert.equal(readdirSync(dir).some(name => name.startsWith('.job-build-')), false);
 });

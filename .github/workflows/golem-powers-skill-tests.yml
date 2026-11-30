@@ -248,6 +248,7 @@ jobs:
 
       - name: node suites
         run: |
+          node --test launchd/build-job-app.test.mjs
           node --test scripts/fleet/*.test.mjs
           node --test skills/golem-powers/t3-visuals/evals/action-contract.test.mjs
           node --test skills/golem-powers/t3-visuals/evals/explainer.test.mjs
