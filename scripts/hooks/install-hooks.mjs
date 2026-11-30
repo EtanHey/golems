@@ -563,7 +563,11 @@ async function install(o) {
   const machine = o.apply ? machineHost() : o.host;
   if (!machine) die("machine identity unavailable or unmapped; refusing installation");
   if (o.apply && machine !== o.host) die(`machine identity ${machine} does not match requested host ${o.host}; refusing installation`);
+  const catalogLinks = o.host === "mbp" && o.update
+    ? (await import("../../skills/golem-powers/golem-install/scripts/repoint-skills.mjs")).linkOwnerCatalog : null;
   const sha = selectedPin(o, path.join(o.repo, ".worktrees", "hooks-live"));
+  const linkCatalog = apply => { try { return catalogLinks({ home: homedir(), source: o.repo, apply, pin: sha, checkout: git(o.repo, "rev-parse", "HEAD") }).linked; } catch (error) { die(error.message); } };
+  if (catalogLinks) console.log(`catalog skills: missing=${linkCatalog(false)}`);
   // Read/validate the immutable selected manifest before creating or moving the pin.
   const ctx = context(o, sha);
   if (ctx.golems.some((e) => e.command.includes("--fail-closed")) && !supportsFailClosed(readFileSync(WRAPPER_SRC))) {
@@ -585,7 +589,7 @@ async function install(o) {
   }
   // Gate every selected source; missing guards and git errors cannot skip it.
   const gate = path.join(here, "private-regression-gate.py");
-  const gateArgs = ["-I", gate, o.repo, sha, ...(machine === "mbp" ? ["--require-private"] : [])];
+  const gateArgs = ["-I", "-B", gate, o.repo, sha, ...(machine === "mbp" ? ["--require-private"] : [])];
   console.log(`private regression gate: python3 ${gateArgs.join(" ")}; suites=${o.repo}/docs.local/private-guard-suites`);
   // --restore-live resets only to the RECORDED pin: a HEAD moved away from it
   // (possible tampering) is never adopted or blessed (#656 R1 F1; plain
@@ -645,6 +649,7 @@ async function install(o) {
     console.log("dry-run: nothing written (pass --apply)");
     return 0;
   }
+  if (catalogLinks) console.log(`catalog skills: linked=${linkCatalog(true)}`);
   mkdirSync(ctx.hooksDir, { recursive: true });
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
   if (!existsSync(wrapper) || !readFileSync(wrapper).equals(readFileSync(WRAPPER_SRC))) {

@@ -1,0 +1,621 @@
+{
+  "kind": "real-unmuted-DOM-boundary-playback",
+  "rule": "Every visible stage slot stays identical across the handoff before the next word cue.",
+  "transitions": [
+    {
+      "from": 0,
+      "to": 1,
+      "time": 0,
+      "before": [
+        {
+          "element": "stage",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            206,
+            61,
+            1100,
+            294
+          ]
+        },
+        {
+          "element": "station",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": 0,
+          "rect": [
+            230,
+            85,
+            1052,
+            134
+          ]
+        },
+        {
+          "element": "label",
+          "text": "3 records",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            112.5,
+            69.2,
+            19
+          ]
+        },
+        {
+          "element": "value",
+          "text": "3",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            134,
+            1002,
+            60
+          ]
+        },
+        {
+          "element": "caption",
+          "text": "Our illustrative list starts with three priced records, and every record remains present before any filtering begins.",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            235,
+            1052,
+            72
+          ]
+        },
+        {
+          "element": "verdict",
+          "text": "All three start here.",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            307,
+            1052,
+            24
+          ]
+        },
+        {
+          "element": "options",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            331,
+            1052,
+            0
+          ]
+        }
+      ],
+      "after": [
+        {
+          "element": "stage",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            206,
+            61,
+            1100,
+            294
+          ]
+        },
+        {
+          "element": "station",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": 0,
+          "rect": [
+            230,
+            85,
+            1052,
+            134
+          ]
+        },
+        {
+          "element": "label",
+          "text": "3 records",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            112.5,
+            69.2,
+            19
+          ]
+        },
+        {
+          "element": "value",
+          "text": "3",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            134,
+            1002,
+            60
+          ]
+        },
+        {
+          "element": "caption",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            235,
+            1052,
+            72
+          ]
+        },
+        {
+          "element": "verdict",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            307,
+            1052,
+            24
+          ]
+        },
+        {
+          "element": "options",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            331,
+            1052,
+            0
+          ]
+        }
+      ],
+      "firstFrame": [
+        {
+          "element": "stage",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            206,
+            61,
+            1100,
+            294
+          ]
+        },
+        {
+          "element": "station",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": 0,
+          "rect": [
+            230,
+            85,
+            1052,
+            134
+          ]
+        },
+        {
+          "element": "label",
+          "text": "3 records",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            112.5,
+            69.2,
+            19
+          ]
+        },
+        {
+          "element": "value",
+          "text": "3",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            134,
+            1002,
+            60
+          ]
+        },
+        {
+          "element": "caption",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            235,
+            1052,
+            72
+          ]
+        },
+        {
+          "element": "verdict",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            307,
+            1052,
+            24
+          ]
+        },
+        {
+          "element": "options",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            331,
+            1052,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "time": 0,
+      "before": [
+        {
+          "element": "stage",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            206,
+            61,
+            1100,
+            294
+          ]
+        },
+        {
+          "element": "station",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": 0,
+          "rect": [
+            230,
+            85,
+            1052,
+            134
+          ]
+        },
+        {
+          "element": "label",
+          "text": "2 matches",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            112.5,
+            75.7,
+            19
+          ]
+        },
+        {
+          "element": "value",
+          "text": "2",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            134,
+            1002,
+            60
+          ]
+        },
+        {
+          "element": "caption",
+          "text": "A filter keeps records matching its rule, so a twenty dollar ceiling keeps two of these three records.",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            235,
+            1052,
+            72
+          ]
+        },
+        {
+          "element": "verdict",
+          "text": "The expensive record leaves.",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            307,
+            1052,
+            24
+          ]
+        },
+        {
+          "element": "options",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            331,
+            1052,
+            0
+          ]
+        }
+      ],
+      "after": [
+        {
+          "element": "stage",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            206,
+            61,
+            1100,
+            294
+          ]
+        },
+        {
+          "element": "station",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": 0,
+          "rect": [
+            230,
+            85,
+            1052,
+            134
+          ]
+        },
+        {
+          "element": "label",
+          "text": "2 matches",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            112.5,
+            75.7,
+            19
+          ]
+        },
+        {
+          "element": "value",
+          "text": "2",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            134,
+            1002,
+            60
+          ]
+        },
+        {
+          "element": "caption",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            235,
+            1052,
+            72
+          ]
+        },
+        {
+          "element": "verdict",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            307,
+            1052,
+            24
+          ]
+        },
+        {
+          "element": "options",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            331,
+            1052,
+            0
+          ]
+        }
+      ],
+      "firstFrame": [
+        {
+          "element": "stage",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            206,
+            61,
+            1100,
+            294
+          ]
+        },
+        {
+          "element": "station",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": 0,
+          "rect": [
+            230,
+            85,
+            1052,
+            134
+          ]
+        },
+        {
+          "element": "label",
+          "text": "2 matches",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            112.5,
+            75.7,
+            19
+          ]
+        },
+        {
+          "element": "value",
+          "text": "2",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            255,
+            134,
+            1002,
+            60
+          ]
+        },
+        {
+          "element": "caption",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            235,
+            1052,
+            72
+          ]
+        },
+        {
+          "element": "verdict",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            307,
+            1052,
+            24
+          ]
+        },
+        {
+          "element": "options",
+          "text": "",
+          "opacity": "1",
+          "transform": "none",
+          "inert": false,
+          "tabIndex": -1,
+          "rect": [
+            230,
+            331,
+            1052,
+            0
+          ]
+        }
+      ]
+    }
+  ],
+  "keyboard": [],
+  "failures": [
+    "DOM handoff 1→2\n+ actual - expected\n... Skipped lines\n\n  [\n    {\n      element: 'stage',\n      inert: false,\n      opacity: '1',\n...\n      tabIndex: -1,\n+     text: '',\n-     text: 'Our illustrative list starts with three priced records, and every record remains present before any filtering begins.',\n      transform: 'none'\n    },\n    {\n      element: 'verdict',\n      inert: false,\n...\n      tabIndex: -1,\n+     text: '',\n-     text: 'All three start here.',\n      transform: 'none'\n    },\n    {\n      element: 'options',\n      inert: false,\n"
+  ],
+  "limitations": "DOM sampled around actual playback paints; audible pronunciation and native screen-reader quality require a listener."
+}

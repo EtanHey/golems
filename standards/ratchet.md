@@ -224,21 +224,34 @@ requires the merged master PR for that commit to carry the lead's `golems-ratche
 comment. The fixed-line verdict must match that merge SHA or a later first-parent master commit, have `bootstrap: false`, and
 pass every real live row defined on master. Missing, stale, red, wrong-author receipts and API
 failures fail closed. Candidate PR changes and later unguarded merges do not invalidate a receipt.
-For 120 minutes from `merged_at`, the immediately preceding guarded merge's valid receipt may cover a missing/invalid latest receipt; all current row, report-only and head checks apply.
-Two consecutive unreceipted guarded merges fail; after 120 minutes the latest receipt is required. Run `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR>`: update mbp hooks-live, use that PR's clean exact-head worktree as the token lease, run live rows with installed-skills.json, print comment URL and freshness. `--lease-pr` is required and checked before any side effect: an auto-picked lease can be another lead's branch that moves mid-receipt (#1007; docs/architecture/post-merge-live-lease.md).
+Without PR scope (master pushes, manual dispatch, the hourly schedule), for 120 minutes from `merged_at`, the immediately preceding guarded merge's valid receipt may cover a missing/invalid latest receipt; all current row, report-only and head checks apply.
+Two consecutive unreceipted guarded merges fail; after 120 minutes the latest receipt is required.
+With PR scope (`RATCHET_PR_BASE`/`RATCHET_PR_HEAD`, the PR-time row) there is no grace: the latest guarded merge's own receipt is required at once, so no PR merges until it passes ([merge gate](../docs/architecture/merge-gate.md)). Run `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR>`: update mbp hooks-live, use that PR's clean exact-head worktree as the token lease, run live rows with installed-skills.json, print comment URL and freshness. `--lease-pr` is required and checked before any side effect: an auto-picked lease can be another lead's branch that moves mid-receipt (#1007; docs/architecture/post-merge-live-lease.md).
 Exit 3 means Codex hook trust is missing: the owner must open plain `codex` (no `--profile`), run `/hooks`, approve the changed definitions, then rerun; no live rows run or receipt is posted.
 Optional `--lease-repo <path>` picks among worktrees of that PR. Later unguarded master SHAs are accepted; branch SHAs and receipts preceding the guarded merge are rejected. The receipt measures the live
 install's status and token probe; this CI row checks the receipt, never uses lead tokens or
 installs hooks. It is labeled `unit` so receipt checks cannot be mistaken for a live replay.
 
-The existing required `ratchet` job enforces this row only on guarded-path PRs, and on master
+The existing required `ratchet` job enforces this row on every PR, guarded or not, and on master
 pushes and manual dispatch. Hourly scheduled runs evaluate this row under the
 [scheduled alert deduplication](#scheduled-alert-deduplication) policy above.
-Non-guarded PRs are exempt before any live API request, so the lead install
-cannot block unrelated work. Failure output prints the exact `post-merge-live.sh --merged-pr N --lease-pr <your open PR>` command. After the lead publishes the receipt, rerun the failed master/PR ratchet jobs
+Since 2026-11-26 non-guarded PRs are no longer exempt: a missing or red live receipt blocks
+every merge until the lead fixes the install and posts a passing receipt (#1348/#1357). Failure output prints the exact `post-merge-live.sh --merged-pr N --lease-pr <your open PR>` command. After the lead publishes the receipt, rerun the failed master/PR ratchet jobs
 (or dispatch the workflow); posting a comment alone does not rerun CI. This prevents a green CI
 claim for merged-but-uninstalled guarded changes. It does not continuously inspect the machine:
 after a passing receipt, later local tampering still requires a fresh lead live run to detect.
+
+## Merge-gate ruleset rows
+
+`ruleset-strict` (`ci`, `unit`) runs `scripts/ci/ruleset-tight.mjs --visible` and fails unless
+master's ruleset 23948189 is active, targets master, requires `ratchet`, and requires branches to be up to date
+(`strict_required_status_checks_policy: true`). GitHub hides `bypass_actors` from the workflow
+`GITHUB_TOKEN` (verified on an Actions run, 2026-11-26), so this row says it did not check them.
+`ruleset-tight` (`live`, `unit`) runs the same script without `--visible` under the lead's admin
+token and also requires `bypass_actors: []`; a hidden field fails closed. A red `ruleset-tight`
+makes the live receipt `ok: false`, which turns `live-tier-freshness` red on every PR.
+Both are `unit`: they read GitHub settings, not an installed binary. See
+[merge gate](../docs/architecture/merge-gate.md).
 
 ## Installed skill parity on both Macs
 
@@ -316,10 +329,20 @@ actionable error before GitHub, lease or issuer probes. Creating the file only s
 inputs; it does not install hooks, deploy the checker or prove the whole live tier. The lead runs
 that post-install tier, including real issuers and publication, after review.
 
-M1 sync is **off by default**. `--sync-m1` requires Etan's standing authorization for M1
-installs (pending, #32); without it the parity row stays red after a guarded merge until he
-authorizes a sync. `--no-sync-m1` explicitly retains the default after a manual sync. Both
+M1 sync is **off by default** in `live-rows.sh`. `--sync-m1` requires Etan's standing
+authorization for M1 installs (#32); without it the parity row stays red after a guarded merge
+until he authorizes a sync. `--no-sync-m1` explicitly retains the default after a manual sync. Both
 paths keep parity read-only and blocking, with no sync-helper invocation.
+`post-merge-live.sh` requests the authorized sync itself: after the lease check and the M4 hook
+install (which moves hooks-live to master) it runs `python3 -B scripts/ratchet/sync-m1.py
+--check-authorization`. Valid: it waits, bounded by `--release-wait-min` (default 15), for
+`v<UTC commit date of hooks-live HEAD>-<sha7>` with its 3 uploaded assets, then calls live-rows with
+`--sync-m1`. Each `gh release view` in the wait is timed out at the remaining deadline and a late
+answer is rejected; no release by the deadline stops before the rows with `release v… for <sha8>
+not published after <n> min`. Missing/invalid authorization keeps the read-only path and prints
+`M1 sync not authorized (Etan #32): parity may fail after a skill-touching merge`; the script never
+creates the file. `--no-sync-m1 "<why>"` prints the reason and passes `--no-sync-m1`; there is no
+environment-variable bypass. sync-m1.py owns every M1-side step.
 Authorization is `~/.golems/ratchet/m1-sync-authorized.json`: a regular, current-user-owned file
 with no group/other permissions, opened with O_NOFOLLOW and checked with fstat; its parent must
 not be group/world-writable. This is a policy gate: anything that can set HOME can forge it;
