@@ -437,6 +437,7 @@ class Parity(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='class-config-dirs-') as directory:
             base = Path(directory)
             for name in ('identity', 'requirements'): (base / name).write_text('class\n')
+            (base / 'requirements').chmod(0o600)
             config = base / 'config.json'
             values = dict(schema=1, host='class-remote', identity=str(base / 'identity'), requirements=str(base / 'requirements'))
             for extra, expected in [({}, ('.claude',)), ({'claude_config_dirs': ['~/.claude', '~/.claude-secondary']}, ('.claude', '.claude-secondary'))]:
@@ -701,6 +702,103 @@ class Parity(unittest.TestCase):
                                  env={'PATH': '/usr/bin:/bin', 'HOME': home})
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('FAIL', run.stderr)
+
+
+
+class RequirementsBesideConfig(unittest.TestCase):
+    """#1429: the live requirements file lives beside the config, mode 0600, never under any docs.local.
+    The fixture HOME sits in this checkout's gitignored .test-scratch, outside docs.local and /tmp."""
+    FIX = 'copy the requirements file to ~/.golems/ratchet/requirements-v2.json and point `requirements` at it'
+
+    def setUp(self):
+        scratch = SCRIPT.parents[2] / '.test-scratch'
+        scratch.mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(prefix='class-1429-', dir=scratch)
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name).resolve() / 'class-home'
+        self.config = self.home / '.golems/ratchet/installed-skills.json'
+        self.config.parent.mkdir(parents=True)
+        pins = [{k: hashlib.sha256((label+k).encode()).hexdigest() for k in ('machine', 'hostname', 'home')}
+                for label in ('class-local', 'class-remote')]
+        self.document = json.dumps(dict(schema=2, identities=pins, roots={root: dict(
+            readable=['class-a'], allow_broken=[], allow_empty=[], target_aliases={}) for root in parity.ROOTS}))
+        self.identity = self.home / 'class-identity'; self.identity.write_text('class-only marker, not a credential\n')
+        self.beside = self.config.parent / 'requirements-v2.json'
+
+    def requirements(self, path, mode=0o600):
+        path.parent.mkdir(parents=True, exist_ok=True); path.write_text(self.document); path.chmod(mode)
+        return path
+
+    def check(self, requirements, config=None):
+        config = config or self.config
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps(dict(schema=1, host='class-remote', identity=str(self.identity),
+                                          requirements=str(requirements))))
+        config.chmod(0o600)
+        return subprocess.run([sys.executable, '-B', str(SCRIPT), '--check-config', '--config', str(config)],
+                              capture_output=True, text=True, env={'PATH': '/usr/bin:/bin', 'HOME': str(self.home)})
+
+    def ready(self, requirements, config=None):
+        run = self.check(requirements, config)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('installed skill parity configuration READY', run.stdout)
+
+    def refused(self, requirements, reason, config=None):
+        run = self.check(requirements, config)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertNotIn('READY', run.stdout)
+        self.assertIn(str(requirements), run.stderr); self.assertIn(reason, run.stderr); self.assertIn(self.FIX, run.stderr)
+        self.assertNotIn('Traceback', run.stderr)
+
+    def test_owner_only_requirements_beside_config_passes(self):
+        self.ready(self.requirements(self.beside))
+
+    def test_requirements_under_docs_local_refused_by_name(self):
+        reason = 'is under a docs.local directory'
+        evidence = self.requirements(self.home / 'Gits/class-repo/docs.local/class-evidence/requirements.json')
+        self.refused(evidence, reason)
+        self.refused(self.requirements(self.home / 'Gits/class-repo/Docs.Local/class-upper/requirements.json'), reason)
+        self.beside.symlink_to(evidence)
+        self.refused(self.beside, reason)
+
+    def test_config_and_requirements_sharing_a_docs_local_ancestor_refused(self):
+        config = self.home / 'Gits/class-repo/docs.local/ratchet/installed-skills.json'
+        self.refused(self.requirements(config.parent / 'requirements-v2.json'), 'is under a docs.local directory', config)
+
+    def test_requirements_outside_config_directory_refused_by_name(self):
+        self.refused(self.requirements(self.home / 'class-private/requirements.json'), 'is not under the config directory')
+
+    def test_config_through_symlinked_parent_accepts_canonical_requirements_beside_it(self):
+        alias = self.home / 'class-alias'; alias.symlink_to(self.config.parent, target_is_directory=True)
+        self.ready(self.requirements(self.beside), alias / 'installed-skills.json')
+        upper = Path(str(self.config.parent).replace('/.golems/ratchet', '/.golems/RATCHET'))
+        if upper.exists():  # case-insensitive filesystem (macOS default): an alias spelling of the same directory
+            self.ready(upper / 'requirements-v2.json')
+
+    def test_parent_link_escape_refused_by_name(self):
+        self.requirements(self.home / 'class-elsewhere/requirements.json')
+        (self.config.parent / 'escape').symlink_to(self.home / 'class-elsewhere', target_is_directory=True)
+        self.refused(self.config.parent / 'escape/requirements.json', 'is not under the config directory')
+
+    def test_missing_requirements_refused_by_name(self):
+        self.refused(self.beside, 'file missing: ' + str(self.beside))
+
+    def test_requirements_mode_must_be_exactly_0600(self):
+        for mode in (0o640, 0o604, 0o700, 0o400):
+            with self.subTest(mode=oct(mode)):
+                self.refused(self.requirements(self.beside, mode), 'must be a regular file you own with mode exactly 0600')
+
+    def test_symlinked_requirements_beside_config_refused_with_fix(self):
+        real = self.requirements(self.config.parent / 'class-real.json')
+        self.beside.symlink_to(real)
+        self.refused(self.beside, 'not a symlink')
+
+    def test_foreign_owner_refused_with_fix(self):
+        self.requirements(self.beside)
+        with patch.object(parity.os, 'getuid', return_value=parity.os.getuid() + 1), \
+                self.assertRaises(ValueError) as caught:
+            parity.requirements_path(str(self.beside), self.config)
+        for text in (str(self.beside), 'you own', self.FIX): self.assertIn(text, str(caught.exception))
 
 
 if __name__ == '__main__': unittest.main()
