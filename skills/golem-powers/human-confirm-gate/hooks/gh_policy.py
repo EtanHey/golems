@@ -265,10 +265,108 @@ def help_only(args):
     return help_
 
 
+# github/gh-stack v0.1.0 (cmd/*.go). Explicit grammar keeps future verbs and
+# flags closed; e.g. --remote --help consumes a value, it does not request help.
+_STACK_FLAGS = {
+    'view': ('', '', 'json short', 's'),
+    'link': ('base remote', '', 'open', ''),
+    'push': ('remote', '', '', ''),
+    'sync': ('remote', '', 'prune', ''),
+    'submit': ('remote', '', 'auto open', ''),
+    'merge': ('merge-method', '', 'merge rebase squash yes', 'y'),
+    'rebase': ('remote', '', 'abort continue downstack upstack no-trunk preserve-dates committer-date-is-author-date', ''),
+    'modify': ('', '', 'abort continue', ''),
+    'init': ('base', 'b', '', ''),
+    'add': ('message', 'm', 'all update', 'Au'),
+    'unstack': ('', '', 'local', ''),
+    'alias': ('', '', 'remove', ''),
+    **{verb: ('', '', '', '') for verb in
+       ('checkout', 'bottom', 'down', 'switch', 'top', 'trunk', 'up', 'feedback', 'list', 'status')},
+}
+_STACK_FLAGS['delete'] = _STACK_FLAGS['unstack']
+
+
+class StackRefused(ValueError):
+    """A named stack refusal for the hook's plain-message boundary."""
+
+
+def stack_operations(args, cwd):
+    if not args: return []  # root help
+    verb, *tail = args
+    if verb in ('--help', '-h', '--version', '-v') and not tail: return []
+    if verb == 'help':
+        if not tail or len(tail) == 1 and tail[0] in _STACK_FLAGS: return []
+        verb = tail[0]
+    if verb not in _STACK_FLAGS:
+        # Escape control characters; never emit a raw shell-provided line.
+        raise StackRefused(f"Blocked: unknown gh stack subcommand {verb!r}. Use a supported, literal subcommand.")
+    if any('$' in arg or '`' in arg for arg in args):
+        raise StackRefused(f"Blocked: gh stack {verb} needs literal arguments so it can be checked safely.")
+    values, shorts, booleans, bool_shorts = _STACK_FLAGS[verb]
+    values, booleans = set(values.split()), set(booleans.split()) | {'help'}
+    bool_shorts += 'h'
+    truth, falsity = {'1', 't', 'T', 'TRUE', 'true', 'True'}, {'0', 'f', 'F', 'FALSE', 'false', 'False'}
+    flags, i = {}, 0
+    while i < len(tail):
+        arg = tail[i]; i += 1
+        if arg == '--': break
+        if arg.startswith('--'):
+            name, eq, value = arg[2:].partition('=')
+            if name in values:
+                if not eq:
+                    if i == len(tail): raise StackRefused(f"Blocked: gh stack {verb} is missing a value for --{name}.")
+                    value = tail[i]; i += 1
+                if name == 'remote' and value.startswith('-'):
+                    raise StackRefused(f"Blocked: gh stack {verb} needs a literal remote name, not a Git option.")
+            elif name in booleans and (not eq or value in truth | falsity):
+                flags[name] = not eq or value in truth
+            else:
+                raise StackRefused(f"Blocked: unknown gh stack {verb} option {arg!r}.")
+        elif arg.startswith('-') and len(arg) > 1:
+            cluster = arg[1:]
+            while cluster:
+                char, cluster = cluster[0], cluster[1:]
+                if char in shorts:
+                    if not cluster:
+                        if i == len(tail): raise StackRefused(f"Blocked: gh stack {verb} is missing a value for -{char}.")
+                        i += 1
+                    break
+                if char not in bool_shorts:
+                    raise StackRefused(f"Blocked: unknown gh stack {verb} option -{char!s}.")
+                value = True
+                if cluster.startswith('='):
+                    raw, cluster = cluster[1:], ''
+                    if raw not in truth | falsity: raise StackRefused(f"Blocked: invalid gh stack {verb} boolean option.")
+                    value = raw in truth
+                flags['help' if char == 'h' else char] = value
+    if flags.get('help'): return []
+    # push/submit/sync call git.Push(..., true, ...): implicit force-with-lease.
+    # Do not use the narrow own-branch lease exception: stack members and remote
+    # leases are resolved later by the extension, outside this inspection.
+    if verb in ('push', 'submit', 'sync'):
+        return [dict(class_='force', repo=cwd, refs=args, remote='', stack_command=verb)]
+    if verb in ('rebase', 'modify'):
+        return [dict(class_='rewrite', repo=cwd, refs=args, stack_command=verb)]
+    if verb == 'alias':
+        raise StackRefused("Blocked: gh stack alias installs or changes an exec wrapper the gate can't inspect. Use gh stack directly.")
+    if verb in ('feedback', 'merge'):
+        return [dict(class_='settings', repo=cwd, target=['stack', verb], stack_command=verb)]
+    # link uses git.Push(..., false, true); unstack/delete removes tracking and
+    # stack membership only, never branches. list/status are reserved read-only
+    # names per the lead ruling; v0.1.0 itself rejects those unsupported verbs.
+    return []
+
+
 def operations(args, cwd, literal_names=frozenset(), splits=lambda word: '$' in word or '`' in word):
     while args and (args[0] in ('-R', '--repo', '--hostname') or args[0].startswith(('--repo=', '--hostname='))):
         args = args[2:] if '=' not in args[0] else args[1:]
     if not args: return []
+    if args[:2] == ['extension', 'exec']:
+        if args[2:3] != ['stack']:
+            extension = args[2] if len(args) > 2 else '<missing>'
+            raise StackRefused(f"Blocked: unknown gh extension exec extension {extension!r}. Only stack has an inspected policy.")
+        return stack_operations(args[3:], cwd)
+    if args[0] == 'stack': return stack_operations(args[1:], cwd)
     if args[0] not in BUILTINS or '$' in args[0] or '`' in args[0]:
         raise ValueError('unresolved GitHub CLI alias/subcommand')
     if help_only(args) and not any(splits(arg) for arg in args):
