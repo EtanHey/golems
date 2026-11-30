@@ -5,6 +5,7 @@
 // Missing, stale or red = exit 1 (standards/ratchet.md rule 3: missing is FAIL, never SKIP).
 
 import { batchDeclaration } from './live-freshness.mjs';
+import { firstGuardedChange } from './guarded-set.mjs';
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -73,12 +74,13 @@ export function main(argv) {
       const declaration = batchDeclaration(pr.body);
       if (declaration) {
         if (pr.state !== 'open' || pr.head?.sha !== options.head) throw new Error('batch PR is not open at requested head');
+        if (!firstGuardedChange(options['base-ref'], options.head)) throw new Error('batch members must touch guarded paths');
+        const fetched = spawnSync('git', ['fetch', 'origin', 'master'], { encoding: 'utf8', timeout: 60000 });
+        if (fetched.status !== 0) throw new Error('cannot fetch origin/master for batch admission');
         const fresh = spawnSync('node', [fileURLToPath(new URL('./live-freshness.mjs', import.meta.url))], {
-          encoding: 'utf8', env: { ...process.env, RATCHET_PR_BASE: options['base-ref'], RATCHET_PR_HEAD: options.head },
+          encoding: 'utf8', env: { ...process.env, RATCHET_PR_BASE: options['base-ref'], RATCHET_PR_HEAD: options.head, RATCHET_BATCH_ADMISSION: '1', RATCHET_BATCH_PR: options.pr },
         });
         if (fresh.status !== 0) throw new Error(`batch admission failed: ${fresh.stdout} ${fresh.stderr}`);
-        if (!fresh.stdout.includes(`batch ${declaration.id}:`) && declaration.index !== 1)
-          throw new Error('a new batch must start with ordinal 1');
         console.log('ratchet golems-ratchet-mac: PASS: declared batch defers Mac rows to batch tip');
         return 0;
       }

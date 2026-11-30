@@ -18,9 +18,10 @@ Changed-source mapping:
   coverage and cannot close a batch. A changed tip refuses coverage.
 - `live-freshness.mjs`: default `Fresh` and bounded prior-receipt grace remain. Explicit batch
   admission has its own bounded interval, measured from member 1, not the latest merge.
-  An exact passing final-tip verdict plus matching coverage closes the batch. Before that,
+  A passing live verdict, matching coverage and exact-tip Mac PASS close the batch
+  (short closure additionally records a reason and the declared total). Before that,
   any member's failed verdict or a late receipt blocks PRs and scheduled freshness; only
-  candidates declaring the active id/total can use PR admission. No prior-receipt fallback
+  the next ordinal declaring the active id/total can use PR admission. No prior-receipt fallback
   runs after a batch failure. These additions are outside the existing `Fresh` operator.
 - `guarded-paths.sh`, `guarded-set.mjs`, hook pin/status, lease token and live-row producer
   are unchanged. Receipt coverage lists the merged PRs and SHAs, not branch heads.
@@ -29,3 +30,17 @@ The verification skill names sync commit `475763a465b9e8f12d9706b0ba7efdb71522e3
 That object was unavailable locally and origin returned `not our ref`; the historical
 sync-to-source diff could not be checked. Do not advance that sync pin or treat the TLC
 pass as batch-model coverage. The PR needs lead-routed design-conformance review.
+
+## Review round 1 corrections
+
+Admission now checks `candidate.index = merged member count + 1 <= total` BEFORE merge,
+and a closed/previously used id cannot start another batch. Totals are 2–4; every member
+must touch guarded paths. Merged declarations come from first-parent commit messages,
+not mutable PR bodies. Historical ids are read from those immutable messages.
+
+The batch wrapper runs the existing scratch-HOME Mac producer with `--install <tip>` and
+an explicit open lease. It publishes the resulting tip-bound Mac verdict; closure now
+requires that verdict plus passing live coverage. `--close-short <reason>` records the
+shortfall and reason, and runs the same checks at an incomplete batch's current tip.
+These batch transitions remain outside MergeReceipts; their admission, missing-Mac and
+short-recovery cases have fail-first tests. Default single-PR model actions remain intact.

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, resolve } from 'node:path';
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -60,7 +60,7 @@ try {
   const options = {};
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i += 2) {
-    if (!['--merged-pr', '--lease-pr', '--lease-repo', '--release-wait-min', '--no-sync-m1', '--batch'].includes(args[i]) || !args[i + 1]?.trim()) {
+    if (!['--merged-pr', '--lease-pr', '--lease-repo', '--release-wait-min', '--no-sync-m1', '--batch', '--close-short'].includes(args[i]) || !args[i + 1]?.trim()) {
       throw new Error('expected (--merged-pr N | --batch id) --lease-pr N [--lease-repo path] [--release-wait-min M] [--no-sync-m1 "<why>"]');
     }
     options[args[i]] = args[i + 1];
@@ -76,25 +76,32 @@ try {
   if ((options['--merged-pr'] && !/^[1-9]\d*$/.test(options['--merged-pr'])) || !/^[1-9]\d*$/.test(options['--lease-pr'] ?? '')) throw new Error('PR numbers must be positive integers');
   const releaseWaitMin = Number(options['--release-wait-min'] ?? 15);
   if (!/^\d+(\.\d+)?$/.test(options['--release-wait-min'] ?? '15') || !(releaseWaitMin > 0)) throw new Error('--release-wait-min must be a positive number of minutes');
+  if (options['--close-short'] && !options['--batch']) throw new Error('--close-short requires --batch');
   let batch, batchTools;
   const readBatch = () => {
     run('git', ['fetch', 'origin', 'master']);
-    const api = path => JSON.parse(run('gh', ['api', '--paginate', '--slurp', `repos/EtanHey/golems/${path}`])).flat();
+    const api = path => JSON.parse(run('gh', ['api', '--paginate', '--slurp', `repos/EtanHey/golems/${path}`])).flat()
+      .map(p => path.startsWith('commits/') && p.merged_at && p.base?.ref === 'master'
+        ? { ...p, body: run('git', ['show', '-s', '--format=%B', p.merge_commit_sha]) } : p);
     const guardedAt = ref => run('git', ['log', '--first-parent', '-1', '--format=%H', ref, '--',
       ...batchTools.guardedPrefixes(batchTools.manifestsAt([ref]))]);
     const head = guardedAt('origin/master');
     const tip = api(`commits/${head}/pulls`).find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === head);
     const d = batchTools.batchDeclaration(tip?.body);
-    if (!d || d.id !== options['--batch'] || d.index !== d.total) throw new Error('--batch must name the completed latest guarded batch');
+    if (!d || d.id !== options['--batch']) throw new Error('--batch must name the latest guarded batch');
+    if (d.index !== d.total && !options['--close-short']) throw new Error('incomplete batch: pass --close-short "<reason>" to close at its actual tip');
+    if (options['--close-short'] && d.index === d.total) throw new Error('--close-short requires an incomplete batch');
     const members = batchTools.loadBatchMembers(tip, guardedAt, api);
-    if (members.length !== d.total || members.some((p, i) => {
+    if (members.length !== d.index || members.some((p, i) => {
       const m = batchTools.batchDeclaration(p.body);
       return m?.id !== d.id || m.total !== d.total || m.index !== i + 1;
     })) throw new Error('inconsistent batch history');
-    return { tip, coverage: batchTools.batchCoverage(d.id, members) };
+    const coverage = batchTools.batchCoverage(d.id, members);
+    if (options['--close-short']) Object.assign(coverage, { close_short: options['--close-short'], declared_total: d.total });
+    return { tip, coverage };
   };
   if (options['--batch']) {
-    batchTools = { ...await import('./live-freshness.mjs'), ...await import('./guarded-set.mjs') };
+    batchTools = { ...await import('./live-freshness.mjs'), ...await import('./guarded-set.mjs'), ...await import('./table.mjs'), ...await import('./check-comment.mjs') };
     batch = readBatch();
     if (options['--merged-pr'] && String(batch.tip.number) !== options['--merged-pr']) throw new Error('--merged-pr is not the batch tip');
     options['--merged-pr'] = String(batch.tip.number);
@@ -113,6 +120,32 @@ try {
       && run('git', ['-C', tree.worktree, 'status', '--porcelain']) === '') { lease = { pr, tree }; break; }
   }
   if (!lease) throw new Error(`no valid lease: PR #${options['--lease-pr']} must be OPEN with a clean local worktree on its branch at its exact head`);
+  if (batch) {
+    // Reuse the real scratch-HOME producer at the immutable guarded tip, with our open PR only
+    // as its lease. --install/--no-post never misattributes this as a lease-head receipt.
+    const rows = batchTools.parseRows(JSON.parse(run('git', ['show', 'origin/master:scripts/ratchet/rows.json'])), { base: true });
+    const expectedReal = rows.rows.filter(r => r.runner === 'mac' && r.kind === 'real').length;
+    if (expectedReal < 1) throw new Error('batch tip has no real Mac rows');
+    mkdirSync(root + 'docs.local/batch-receipts', { recursive: true });
+    const evidence = mkdtempSync(root + 'docs.local/batch-receipts/run-');
+    writeFileSync(evidence + '/pr-body.md', batch.tip.body);
+    writeFileSync(evidence + '/coverage.json', JSON.stringify(batch.coverage, null, 2) + '\n');
+    const mac = spawnSync('bash', [root + 'scripts/ratchet/local-run.sh', '--pr', String(lease.pr.number),
+      '--install', batch.tip.merge_commit_sha, '--no-post', '--pr-body-file', evidence + '/pr-body.md'],
+      { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    writeFileSync(evidence + '/mac.log', (mac.stdout ?? '') + (mac.stderr ?? ''));
+    const marker = '<!-- ratchet-table: golems-ratchet-mac -->';
+    const start = (mac.stdout ?? '').indexOf(marker);
+    const body = start < 0 ? '' : mac.stdout.slice(start).trim();
+    const verdict = batchTools.checkVerdict({ comments: [{ user: { login: 'EtanHey' }, body }],
+      marker: 'golems-ratchet-mac', head: batch.tip.merge_commit_sha, expectedReal,
+      expectedReportOnly: batchTools.expectedReporting(rows, 'mac'), authors: ['EtanHey'], baseHasRows: true });
+    if (start >= 0) batchTools.upsertComment({ repo: 'EtanHey/golems', pr: batch.tip.number,
+      marker: 'golems-ratchet-mac', author: 'EtanHey', body });
+    if (mac.status !== 0 || !verdict.ok) throw new Error(`batch Mac rows failed (${outcome(mac)}): ${verdict.reason}; ${evidence}/mac.log`);
+    if (JSON.stringify(readBatch().coverage) !== JSON.stringify(batch.coverage)) throw new Error('batch moved during Mac rows');
+    console.log(`post-merge-live: batch Mac rows PASS at ${batch.tip.merge_commit_sha}; ${evidence}/mac.log`);
+  }
   run('bash', [root + 'scripts/hooks/install-hooks.sh', '--host', 'mbp', '--update', '--apply'], { stdio: 'inherit' });
   const hookStatus = spawnSync('bash', [root + 'scripts/hooks/install-hooks.sh', '--host', 'mbp', '--status'],
     { encoding: 'utf8', cwd: root });

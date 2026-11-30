@@ -7,14 +7,14 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkVerdict } from './check-comment.mjs';
 import { parseRows, findSticky, readVerdict, expectedReporting } from './table.mjs';
-import { guardedPrefixes, manifestsAt } from './guarded-set.mjs';
+import { guardedPrefixes, manifestsAt, firstGuardedChange } from './guarded-set.mjs';
 export const GRACE_MINUTES = 120;
 // Body declarations are deliberately literal and unique; malformed/duplicate lines fail closed.
 export function batchDeclaration(body = '') {
-  const lines = String(body ?? '').split('\n').filter(line => /^Batch:/i.test(line));
+  const lines = String(body ?? '').split('\n').filter(line => /^Batch:/.test(line));
   if (!lines.length) return null;
-  const match = lines.length === 1 && /^Batch: ([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}) ([1-4])\/([1-4])$/.exec(lines[0].trimEnd());
-  if (!match || +match[2] > +match[3]) throw new Error('invalid Batch declaration (expected Batch: id n/total, total <= 4)');
+  const match = lines.length === 1 && /^Batch: ([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}) ([1-4])\/([2-4])$/.exec(lines[0].trimEnd());
+  if (!match || +match[2] > +match[3]) throw new Error('invalid Batch declaration (expected Batch: id n/total, 2 <= total <= 4)');
   return { id: match[1], index: +match[2], total: +match[3] };
 }
 export const batchCoverage = (id, members) => ({ id, merges: members.map(p => ({ pr: p.number, head: p.merge_commit_sha })) });
@@ -42,7 +42,7 @@ export function loadBatchMembers(pr, guardedAt, api) {
   }
   return members;
 }
-export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads = [guardedHead], expectedReportOnly = [], now = Date.now(), prior, prScope = false, candidateBody = '', batchMembers = [] }) {
+export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads = [guardedHead], expectedReportOnly = [], now = Date.now(), prior, prScope = false, candidateBody = '', batchMembers = [], expectedMacReal = 0, expectedMacReportOnly = [], usedBatchIds = [], candidateGuarded = true }) {
   const pr = pulls.find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === guardedHead);
   if (!pr) return { ok: false, reason: 'latest guarded commit has no merged master PR' };
   if (!Number.isSafeInteger(expectedReal) || expectedReal < 1) return { ok: false, reason: 'master has no real live rows' };
@@ -54,6 +54,13 @@ export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal,
   };
   const result = validate(comments, allowedHeads);
   try {
+    const candidate = prScope ? batchDeclaration(candidateBody) : null;
+    if (candidate && !candidateGuarded) return { ok: false, reason: 'batch members must touch guarded paths' };
+    const admitNew = () => {
+      if (candidate && (candidate.index !== 1 || usedBatchIds.includes(candidate.id)))
+        return { ok: false, reason: 'new batch must start at 1 with an unused id' };
+      return result;
+    };
     const declaration = batchDeclaration(pr.body);
     if (declaration) {
       const fail = reason => ({ ok: false, reason: `batch ${declaration.id}: ${reason}` });
@@ -69,17 +76,27 @@ export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal,
       }
       const sticky = findSticky(comments, 'golems-ratchet-live', ['EtanHey']);
       if (readVerdict(sticky?.body ?? '', 'golems-ratchet-live')?.ok === false) failed = true;
+      if (readVerdict(findSticky(comments, 'golems-ratchet-mac', ['EtanHey'])?.body ?? '', 'golems-ratchet-mac')?.ok === false) failed = true;
       const coverage = batchReceipt(sticky?.body);
-      if (result.ok && declaration.index === declaration.total
-        && JSON.stringify(coverage) === JSON.stringify(batchCoverage(declaration.id, batchMembers))) return result;
+      const short = typeof coverage?.close_short === 'string' && coverage.close_short.trim().length > 0
+        && coverage.declared_total === declaration.total && declaration.index < declaration.total;
+      const covered = JSON.stringify(coverage && { id: coverage.id, merges: coverage.merges })
+        === JSON.stringify(batchCoverage(declaration.id, batchMembers));
+      const mac = expectedMacReal > 0 && checkVerdict({ comments, marker: 'golems-ratchet-mac', head: guardedHead,
+        expectedReal: expectedMacReal, expectedReportOnly: expectedMacReportOnly, now, authors: ['EtanHey'], baseHasRows: true }).ok;
+      if (result.ok && (declaration.index === declaration.total || short) && covered && mac) {
+        if (candidate?.id === declaration.id) return fail('closed batch id cannot be reused');
+        return admitNew();
+      }
       if (failed) return fail('failed receipt blocks everyone');
       const age = now - Date.parse(batchMembers[0].merged_at);
       if (!Number.isFinite(age) || age < 0 || age > GRACE_MINUTES * 60000) return fail('tip receipt overdue; blocks everyone');
-      const candidate = batchDeclaration(candidateBody);
-      if (!prScope || (candidate?.id === declaration.id && candidate.total === declaration.total))
+      if (!prScope || (candidate?.id === declaration.id && candidate.total === declaration.total
+        && candidate.index === batchMembers.length + 1 && candidate.index <= declaration.total))
         return { ok: true, batch: true, reason: `batch ${declaration.id}: ${batchMembers.length}/${declaration.total} guarded merges; tip receipt due within 120 min of first merge` };
-      return fail('only declared batch PRs may merge before the tip receipt');
+      return fail('only the next declared ordinal may merge before the tip receipt');
     }
+    if (result.ok) return admitNew();
   } catch (error) { return { ok: false, reason: error.message }; }
   if (result.ok) return result;
   if (prScope) return { ...result, reason: `${result.reason}; PR scope: no grace, nothing merges until PR #${pr.number}'s receipt passes: ${postMergeCommand(pr.number)}` };
@@ -119,17 +136,25 @@ export function main() {
     // master's rows are the base side: before this lands they may carry the previous parity policy.
     const rows = parseRows(JSON.parse(run('git', ['show', 'origin/master:scripts/ratchet/rows.json'])), { base: true });
     const expectedReal = rows.rows.filter(r => r.runner === 'live' && r.kind === 'real').length;
-    const api = path => JSON.parse(run('gh', ['api', '--paginate', '--slurp', `repos/EtanHey/golems/${path}`])).flat();
+    const api = path => JSON.parse(run('gh', ['api', '--paginate', '--slurp', `repos/EtanHey/golems/${path}`])).flat()
+      .map(p => path.startsWith('commits/') && p.merged_at && p.base?.ref === 'master'
+        ? { ...p, body: run('git', ['show', '-s', '--format=%B', p.merge_commit_sha]) } : p);
     const pulls = api(`commits/${guardedHead}/pulls`);
     const pr = pulls.find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === guardedHead);
     mergedPR = pr?.number;
     const comments = pr ? api(`issues/${pr.number}/comments`) : [];
     const allowedHeads = run('git', ['rev-list', '--first-parent', 'origin/master', `^${guardedHead}^`]).split('\n');
     const batchMembers = loadBatchMembers(pr ?? {}, guardedAt, api);
-    const candidateBody = prScope && batchMembers.length
-      ? (api(`commits/${process.env.RATCHET_PR_HEAD}/pulls`).find(p => p.head?.sha === process.env.RATCHET_PR_HEAD && p.state === 'open')?.body ?? '') : '';
+    const candidateBody = prScope && (batchMembers.length || process.env.RATCHET_BATCH_ADMISSION)
+      ? (api(`commits/${process.env.RATCHET_PR_HEAD}/pulls`).find(p => p.head?.sha === process.env.RATCHET_PR_HEAD && p.state === 'open'
+        && (!process.env.RATCHET_BATCH_PR || String(p.number) === process.env.RATCHET_BATCH_PR))?.body ?? '') : '';
+    const candidate = batchDeclaration(candidateBody);
+    const usedBatchIds = candidate ? run('git', ['log', '--first-parent', '--format=%B', 'origin/master'])
+      .split('\n').filter(l => l.startsWith('Batch:')).flatMap(l => { try { return [batchDeclaration(l)?.id]; } catch { return []; } }) : [];
+    const candidateGuarded = !candidate || Boolean(firstGuardedChange(process.env.RATCHET_PR_BASE, process.env.RATCHET_PR_HEAD));
+    const expectedMacReal = rows.rows.filter(r => r.runner === 'mac' && r.kind === 'real').length;
     let result = checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads,
-      expectedReportOnly: expectedReporting(rows, 'live'), prScope, batchMembers, candidateBody });
+      expectedReportOnly: expectedReporting(rows, 'live'), prScope, batchMembers, candidateBody, usedBatchIds, candidateGuarded, expectedMacReal, expectedMacReportOnly: expectedReporting(rows, 'mac') });
     const age = (Date.now() - Date.parse(pr?.merged_at)) / 60000;
     if (!batchMembers.length && !prScope && !result.ok && age >= 0 && age <= GRACE_MINUTES) {
       const previousHead = guardedAt(`${guardedHead}^1`);
