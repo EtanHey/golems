@@ -27,6 +27,29 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   move of the file to a path the list does not cover (`cp .env /dev/stdout`,
   `cp auth.json notes.txt`). Any command not known to be safe is refused when
   an operand resolves to a listed file.
+- **MCP configs.** `.mcp.json` in any folder, `~/.claude.json` and Claude's
+  `.claude.json.backup*` copies are listed names, so every shape above
+  applies to them: `cat`/`head`/`sed`/`grep`/`jq .` over them, `python3 -c`
+  code that opens them, `python3 -m json.tool`, the Read tool and content
+  Grep. Absolute paths, `$HOME/.claude.json`, other folders and symlinks to
+  them are covered (the link's real path is checked). Servers keep tokens
+  inline under `mcpServers.<name>.env` or `headers`, which is how a live
+  token reached transcripts 49 times in the 30 Nov 2026 leak review. Safe:
+  `jq '.mcpServers | keys' .mcp.json`, `ls`, `wc -c`, `.mcp.json.example`,
+  and the masked reader, which keeps server names, `command`, `args`, `type`
+  and `url` readable. A content Grep over a folder that holds a `.mcp.json`
+  is refused like one that holds a `.env`: pass a `glob` or a narrower path.
+- **Process command lines.** `ps` forms that print an argument column print
+  every key passed on a command line: `ps aux`, `ps -ef`, bare `ps`, `ps -A`,
+  `ps -p <pid>` (macOS's default format ends in the full command line),
+  `-o`/`--format` lists with `args`, `command` or `cmd`, `-O`, and any
+  default-format flag (`-f`, `-l`, `-j`, `-v`, `-u`, BSD `u`/`v`/`j`/`l`/`s`)
+  next to `-o`. Also `pgrep`/`pkill` with `-a`/`--list-full`, or `-l` with
+  `-f`, and `/proc/<pid>/cmdline`. Safe forms, which the refusal names:
+  `pgrep -x <name>` or `pgrep -f <pattern>` (pids only), `pgrep -l <name>`
+  without `-f`/`-a` (pid and name), `ps -axo pid,ppid,stat,etime,comm` (any
+  `-o` list without an argument column), and the masked listing
+  `python3 <reader> --ps [filter]`.
 - **Links and moves.** `ln`, `ln -s`, `cp -l`/`-s` of a listed file, and `mv`
   from or onto a listed path. The whole command is judged before any of it
   runs, so a link made in it is invisible to a later read: every name this
@@ -95,7 +118,30 @@ Exactly that argv: `python3 <reader> <files>`. Any interpreter option
 is not exempt. It prints the file's structure with every value replaced by
 `<redacted len=N sha=xxxxxxxx>` (JSON, YAML, env and TOML aware; unknown
 formats print key names only; comments are dropped). Equal values share a
-sha, so two files can be compared without showing either. The guard exempts
+sha, so two files can be compared without showing either.
+
+MCP configs stay auditable: inside any JSON `mcpServers` object, server
+names and plain fields (`command`, `args`, `type`, `url`, `cwd`, numbers)
+print as they are, while everything under `env` and `headers`, any field
+whose key names a credential (token, secret, password, api key, auth,
+cookie...), the value after a credential-named flag in `args`
+(`--access-token <value>`, `--api-key=<value>`), URL passwords and
+credential-named query values, Bearer values, and strings with a credential
+shape (`sk-`, `ghp_`, `sbp_`, `xox*-`, `AKIA`, JWTs, long random tokens) are
+redacted. A `.claude.json` prints only its non-empty `mcpServers` objects,
+keyed by path (`projects > /repo > mcpServers`); its other keys hold
+history and account data.
+
+```bash
+python3 ~/.claude/hooks/secret-read-guard/scripts/masked-read.py --ps [filter...]
+```
+
+prints `pid ppid command` for every process, with the same credential shapes
+redacted in each command line. Filters are case-insensitive substrings
+matched against the redacted line, so a filter can't probe a hidden value.
+Shapes are a heuristic: a key with no recognizable shape, passed positionally
+after a flag whose name doesn't say credential, still prints. Prefer the pid
+and name forms when they answer the question. The guard exempts
 exactly this file (by real path), not a look-alike. The refusal message names
 the reader's path.
 
@@ -104,8 +150,10 @@ the reader's path.
 `ls`, `stat`, `test -f`, `wc -c`, `shasum`, `chmod`, `grep -c`, `jq 'keys'`,
 `. file.env` / `source` with a script or binary after it (the sanctioned way
 to use a key), `env NAME=value cmd`,
-`cp x.env x.env.bak-<date>`, reading `.env.example`, and every command that
-names no listed file.
+`cp x.env x.env.bak-<date>`, reading `.env.example`, `jq '.mcpServers | keys'
+.mcp.json`, `pgrep -x`/`-f`/`-l` (without `-f` and `-l` together, and without
+`-a`), `ps -axo pid,ppid,stat,etime,comm`, and every command that names no
+listed file.
 
 ## Known limits
 
@@ -118,6 +166,12 @@ masked reader or a script file, and a pass as "no known shape matched", never
 as proof that nothing leaked.
 
 Specific gaps known today:
+
+- Other process viewers that print command lines (`pstree`, `htop`,
+  `procs`, `sysctl kern.procargs2`) are not parsed; `ps` and `pgrep` cover
+  the shapes seen in transcripts. The `ps` parser judges macOS and procps
+  spellings and fails closed on run-time input, but an exotic option spelling
+  it misreads can still pass.
 
 - Interpreter **scripts** (`python3 tool.py`) are not read; only their operands
   and inline code are checked. Languages with only file runners (`go run`)

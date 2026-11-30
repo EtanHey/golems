@@ -52,7 +52,8 @@ def deny(reason, text=None, rule="secret-read"):
         hint = masked_reader_hint()
     except Exception:
         hint = "Use the golems masked reader (secret-read-guard/scripts/masked-read.py) instead."
-    message = f"Blocked: {reason}. {hint}"
+    # A reason that already names the reader (the process-listing rule) needs no file hint.
+    message = f"Blocked: {reason}." if "masked-read.py" in reason else f"Blocked: {reason}. {hint}"
     print(json.dumps({"decision": "block", "reason": message, "hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": message}}))

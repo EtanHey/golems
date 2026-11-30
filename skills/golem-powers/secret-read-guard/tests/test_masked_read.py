@@ -68,3 +68,81 @@ def test_equal_values_share_a_sha_across_files(scratch):
 def test_missing_file_reports_without_crashing(scratch):
     proc = subprocess.run([sys.executable, str(READER), str(scratch / "nope.env")], capture_output=True, text=True)
     assert proc.returncode == 1 and "cannot read" in proc.stdout
+
+
+# Invented credential shapes for the readable MCP and --ps views.
+SHAPED = {
+    "sbp": "sbp_" + "0FAKESYNTH" * 4,
+    "jwt": "eyJFAKESYNTHhdr.eyJFAKESYNTHbody.FAKESYNTHsig",
+    "ghp": "ghp_" + "FAKESYNTH0" * 3,
+    "long": "FAKESYNTH" + "0a1b2c3d" * 4,
+}
+
+
+def test_mcp_config_keeps_servers_readable_and_masks_credentials(scratch):
+    config = {"mcpServers": {
+        "supabase": {"command": "npx",
+                     "args": ["-y", "@supabase/mcp-server-supabase@latest", "--read-only",
+                              "--access-token", SHAPED["sbp"], f"--api-key={TOKEN}"],
+                     "env": {"SUPABASE_URL": "https://example.invalid", "SUPABASE_KEY": SHAPED["jwt"]}},
+        "remote": {"type": "http", "url": f"https://mcp.example.invalid/sse/{SHAPED['long']}?apiKey={TOKEN}&v=2",
+                   "headers": {"Authorization": f"Bearer {SHAPED['ghp']}"}},
+        "db": {"command": "pg-mcp", "args": [f"postgres://admin:{TOKEN}@db.invalid:5432/app"],
+               "clientSecret": TOKEN, "timeout": 30}}}
+    path = scratch / ".mcp.json"
+    path.write_text(json.dumps(config))
+    out = read(path)
+    for value in [TOKEN, *SHAPED.values()]:
+        assert value not in out, value
+    for readable in ('"supabase"', '"remote"', '"db"', '"npx"', '"@supabase/mcp-server-supabase@latest"',
+                     '"--read-only"', '"--access-token"', '"--api-key=<redacted', '"pg-mcp"', '"http"',
+                     "https://mcp.example.invalid/sse/<redacted", "apiKey=<redacted", "&v=2",
+                     "postgres://admin:<redacted", "@db.invalid:5432/app", '"SUPABASE_URL"', '"timeout": 30'):
+        assert readable in out, (readable, out)
+    assert '"SUPABASE_URL": "<redacted' in out  # env values are redacted whatever they look like
+    assert tag(SHAPED["sbp"]) in out and tag(SHAPED["jwt"]) in out
+
+
+def test_claude_json_prints_only_mcp_servers(scratch):
+    data = {"numStartups": 7, "oauthAccount": {"emailAddress": "x@example.invalid"},
+            "mcpServers": {"hub": {"command": "hub-mcp", "env": {"HUB_TOKEN": TOKEN}}},
+            "projects": {"/w/repo": {"history": [{"display": f"pasted {TOKEN}"}], "mcpServers": {},
+                                     "allowedTools": []},
+                         "/w/other": {"mcpServers": {"local": {"command": "node", "args": ["server.js"]}}}}}
+    for name in (".claude.json", ".claude.json.backup.1700000000"):
+        path = scratch / name
+        path.write_text(json.dumps(data))
+        out = read(path)
+        assert TOKEN not in out and "example.invalid" not in out
+        assert '"history"' not in out and '"oauthAccount"' not in out and '"numStartups"' not in out
+        assert '"hub-mcp"' in out and '"server.js"' in out and "projects > /w/other > mcpServers" in out
+        assert "/w/repo" not in out  # an empty mcpServers is not listed
+
+
+def test_ps_listing_masks_credential_shapes(scratch):
+    marker = "masked-ps-marker-" + hashlib.sha256(str(scratch).encode()).hexdigest()[:10]
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", marker,
+                              "--token", TOKEN, f"--key={SHAPED['sbp']}", SHAPED["jwt"]])
+    try:
+        proc = subprocess.run([sys.executable, str(READER), "--ps", marker], capture_output=True, text=True,
+                              timeout=30)
+    finally:
+        child.kill()
+        child.wait()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = [line for line in proc.stdout.splitlines() if marker in line]
+    assert lines, proc.stdout
+    for value in [TOKEN, *SHAPED.values()]:
+        assert value not in proc.stdout, value
+    assert "--token <redacted" in lines[0] and str(child.pid) in lines[0]
+
+
+def test_ps_filter_cannot_probe_a_hidden_value(scratch):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--token", TOKEN])
+    try:
+        proc = subprocess.run([sys.executable, str(READER), "--ps", TOKEN], capture_output=True, text=True,
+                              timeout=30)
+    finally:
+        child.kill()
+        child.wait()
+    assert TOKEN not in proc.stdout and str(child.pid) not in proc.stdout.split("\n", 1)[-1]

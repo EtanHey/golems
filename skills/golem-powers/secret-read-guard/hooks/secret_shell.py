@@ -36,6 +36,26 @@ REASON_SEARCH = "it searches a folder that holds secret files and prints matchin
 REASON_SIZE = "the command is too large to check and names a secret location"
 REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
 REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
+REASON_ARGS = ("it would print whole process command lines, which carry any key passed as an argument ({what}). "
+               "Safe forms: pgrep -x <name> or pgrep -f <pattern> (pids only), pgrep -l <name> without -f/-a "
+               "(pid and name), ps -axo pid,ppid,stat,etime,comm (no args column), or the masked listing "
+               "python3 {reader} --ps [filter] (command lines with credential shapes redacted)")
+
+# ps keywords that print a process's arguments (BSD and procps spellings).
+PS_ARG_COLUMNS = frozenset(("args", "command", "cmd"))
+# Short options that take a value, per spelling. Dash form: macOS and procps;
+# BSD form (`ps axo pid,comm`): procps. A letter not listed is a flag.
+PS_DASH_VALUES = frozenset("oOpUuGgtMNCqs")
+PS_BSD_VALUES = frozenset("oOpUtk")
+# Flags that add a default format, which always includes the command column.
+PS_DASH_FORMATS = frozenset("fFjlvX")
+PS_BSD_FORMATS = frozenset("ujlsvX")
+PS_LONG_VALUES = frozenset(("sort", "pid", "ppid", "user", "User", "group", "Group", "cols", "columns", "width",
+                            "lines", "rows", "sid", "tty", "quick-pid", "format"))
+# pgrep/pkill short options that take a value (macOS and procps).
+PGREP_VALUES = frozenset("dFGgJMNPstUuOr")
+PGREP_LONG_VALUES = frozenset(("delimiter", "pgroup", "group", "parent", "session", "terminal", "euid", "uid",
+                               "pidfile", "older", "runstates", "ns", "nslist", "signal", "env", "cgroup"))
 
 SAFE = frozenset("""
 ls gls eza exa lsd tree stat gstat file wc du test [ [[ realpath grealpath readlink greadlink
@@ -985,6 +1005,10 @@ def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
                         return REASON_ENV.format(what="ps -E")
             elif re.fullmatch(r"[A-Za-z]+", word) and "e" in word and word == word.lower():
                 return REASON_ENV.format(what="ps " + word)
+        if _ps_prints_args(args):
+            return _args_reason("ps", args)
+    if cmd in ("pgrep", "pkill") and _pgrep_prints_args(args):
+        return _args_reason(cmd, args)
     if cmd == "launchctl":
         free = _free_words(args, ())
         if free and free[0] in ("print", "export", "dumpstate", "procinfo", "print-cache"):
@@ -1009,6 +1033,96 @@ def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
     if cmd == "compgen" and ("e" in letters or any(a == "export" for a in args)):
         return REASON_ENV.format(what=what)
     return None
+
+
+def _args_reason(cmd, args):
+    from secret_paths import MASKED_READER
+    what = " ".join([cmd] + [w if isinstance(w, str) else "<run-time input>" for w in args])
+    return REASON_ARGS.format(what=what[:120], reader=MASKED_READER)
+
+
+def _ps_prints_args(args):
+    """Would this ps print an argument column? Fail-closed: yes unless every
+    format is an explicit -o list with no args/command/cmd keyword and no flag
+    adds a default format (every default format ends in the command column,
+    which is the full command line on macOS)."""
+    formats, adds, i = [], False, 0
+    while i < len(args):
+        word = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else None
+        if not isinstance(word, str):
+            return True  # xargs or other run-time input could add any option
+        if word.startswith("--") and len(word) > 2:
+            name, eq, value = word[2:].partition("=")
+            if name in PS_LONG_VALUES and not eq:
+                value, i = nxt, i + 1
+            if name == "format":
+                formats.append(value)
+        elif word.startswith("-") and len(word) > 1:
+            letters, j = word[1:], 0
+            while j < len(letters):
+                char = letters[j]
+                if char in PS_DASH_VALUES:
+                    value = letters[j + 1:]
+                    if not value and isinstance(nxt, str) and not nxt.startswith("-"):
+                        value, i = nxt, i + 1
+                    elif not value and char in "oO":
+                        value, i = nxt, i + 1  # `-o -x` takes -x as the format
+                    if char in "oO":
+                        formats.append(value)
+                        adds = adds or char == "O"  # -O adds to the default format
+                    elif char == "u" and not value:
+                        adds = True  # macOS -u: user-oriented format, no value
+                    break
+                if char in PS_DASH_FORMATS:
+                    adds = True
+                j += 1
+        elif re.fullmatch(r"[A-Za-z]+", word):
+            for j, char in enumerate(word):  # BSD-style options: ps aux, ps axo pid,comm
+                if char in PS_BSD_VALUES:
+                    if not word[j + 1:]:
+                        if char in "oO":
+                            formats.append(nxt)
+                            adds = adds or char == "O"
+                        i += 1
+                    break
+                if char in PS_BSD_FORMATS:
+                    adds = True
+        i += 1
+    if adds or not formats:
+        return True
+    for spec in formats:
+        if not isinstance(spec, str) or not spec.strip() or re.search(r"[$`]", spec):
+            return True
+        for piece in re.split(r"[\s,]+", spec.strip()):
+            if piece.split("=", 1)[0].lower() in PS_ARG_COLUMNS:
+                return True
+    return False
+
+
+def _pgrep_prints_args(args):
+    """pgrep -a / --list-full, or -l with -f, prints each match's command line."""
+    flags, i = set(), 0
+    while i < len(args):
+        word = args[i]
+        if not isinstance(word, str):
+            return True
+        if word == "--":
+            break
+        if word.startswith("--") and len(word) > 2:
+            name, eq, _ = word[2:].partition("=")
+            flags.add({"list-full": "a", "list-name": "l", "full": "f"}.get(name, name))
+            if name in PGREP_LONG_VALUES and not eq:
+                i += 1
+        elif word.startswith("-") and len(word) > 1:
+            for j, char in enumerate(word[1:]):
+                if char in PGREP_VALUES:
+                    if not word[j + 2:]:
+                        i += 1
+                    break
+                flags.add(char)
+        i += 1
+    return "a" in flags or ("l" in flags and "f" in flags)
 
 
 def _judge_find(ctx, cmd, args, cwds, depth):
