@@ -1094,11 +1094,12 @@ def _ps_prints_args(args):
         elif re.fullmatch(r"[A-Za-z]+", word):
             for j, char in enumerate(word):  # BSD-style options: ps aux, ps axo pid,comm
                 if char in PS_BSD_VALUES:
-                    if not word[j + 1:]:
-                        if char in "oO":
-                            formats.append(nxt)
-                            adds = adds or char == "O"
-                        i += 1
+                    value = word[j + 1:]
+                    if not value:
+                        value, i = nxt, i + 1
+                    if char in "oO":
+                        formats.append(value)  # `ps axo pid,comm` and attached `oargs`
+                        adds = adds or char == "O"
                     break
                 if char in PS_BSD_FORMATS:
                     adds = True
@@ -1166,8 +1167,8 @@ def _judge_find(ctx, cmd, args, cwds, depth):
     return None
 
 
-# Hand-picked basenames kept from before the policy-derived proof
-# (SecretList.name_pattern_may_match); the derived proof covers every list entry.
+# Hand-picked basenames: a pattern matching one is refused without walking.
+# Everything else is decided by walking the real tree (_find_tree_is_clean).
 _SECRET_SAMPLES = (".env", "x.env", ".env.local", "auth.json", "settings.json", "settings.local.json",
                    "auth.json.bak-1", "x.env.bak-rotate-1", "cliproxyapi.conf", "environ", "config.yaml",
                    "claude-proxy-token")
@@ -1186,13 +1187,65 @@ def _find_cannot_reach_secrets(ctx, args, cwds):
     if not patterns:
         return False
     for pattern in patterns:
-        if ("$" in pattern or any(fnmatch.fnmatch(sample, pattern) for sample in _SECRET_SAMPLES)
-                or ctx.secrets.name_pattern_may_match(pattern)):
+        if ("$" in pattern or "[" in pattern or "\\" in pattern
+                or any(fnmatch.fnmatch(sample, pattern) for sample in _SECRET_SAMPLES)):
             return False
+        # A literal listed name (`-name .mcp.json`) is refused whether or not one exists yet.
+        if not re.search(r"[*?]", pattern) and ctx.secrets.is_secret(
+                os.path.join(os.sep, "find-name-probe", pattern), assume_exists=True):
+            return False
+    roots = []
     for start in starts or ["."]:
         paths = resolve(ctx, start, cwds)
         if paths is None or any(_search_hits_root(ctx, p) for p in paths):
             return False
+        roots.extend(paths)
+    return _find_tree_is_clean(ctx, roots, patterns)
+
+
+# Bounds for walking a find's start folders, like content Grep's enumeration;
+# inside the hook's 3 s policy deadline.
+_FIND_SECONDS = 1.5
+_FIND_ENTRIES = 200000
+
+
+def _find_tree_is_clean(ctx, roots, patterns):
+    """Does no file under the start folders both match a -name/-iname pattern
+    and hold a secret? A pattern can't be proved disjoint from the list in
+    the abstract (`.env.*` and the `.bak-*` backup suffix absorb any
+    extension, so `*.py` meets `.env.py`), so the real tree is checked:
+    case-folded matching, every depth, VCS folders included, symlinks judged
+    by their target and never descended. Over the time or entry bound, or on
+    an error, it fails closed. The tree can change between this check and
+    the run (the same race content Grep accepts)."""
+    import time
+    folded = [_canon(p) for p in patterns]
+    deadline = time.monotonic() + _FIND_SECONDS
+    count, pending = 0, []
+
+    def hit(path, name):
+        canon_name = _canon(name)
+        return (any(fnmatch.fnmatchcase(canon_name, p) for p in folded)
+                and ctx.secrets.is_secret(path, assume_exists=True))
+
+    for root in roots:
+        if os.path.isdir(root) and not os.path.islink(root):
+            pending.append(root)
+        elif hit(root, os.path.basename(os.path.normpath(root))):
+            return False
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > _FIND_ENTRIES or time.monotonic() >= deadline:
+                        return False
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    if hit(entry.path, entry.name):
+                        return False
+    except OSError:
+        return False
     return True
 
 

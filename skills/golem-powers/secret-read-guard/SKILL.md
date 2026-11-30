@@ -61,11 +61,16 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   file literally. Globs, `~`, `$HOME`, inherited environment variables,
   variables the command assigns itself (`F=x.md; cat "$F"`), `for f in a b`
   lists, `cd` targets, and `find -name '*.ts' -exec head {} +` (a name pattern
-  that can't match a listed file, outside secret folders) are resolved. That
-  find proof is built from the list itself: every listed name with its
-  wildcards filled and backup suffixes added, compared case-folded, plus the
-  pattern filled in (`db*` meets `*.env` as `db.env`); character classes fail
-  closed. So `find . -name .mcp.json -exec cat {} +` is refused.
+  that can't match a listed file, outside secret folders) are resolved. For
+  `find ... -exec <printer>`, a literal listed name (`-name .mcp.json`) is
+  refused outright; a wildcard filter is checked against the real tree: the
+  start folders are walked (every depth, case-folded matching, symlinks
+  judged by their target) and the command is refused if any matching file is
+  listed, so `-name '*.bak-review'` meets `.mcp.json.bak-review`. A pattern
+  can't be proved disjoint from the list in the abstract (`.env.*` and the
+  `.bak-*` backup suffix absorb any extension), which is why the tree is
+  walked. Over 1.5 s or 200,000 entries, character classes and escapes fail
+  closed.
 - **Commandless reads.** `$(< file)` substitutes the file's content and zsh
   pages a bare `< file`, so `echo $(< .env)`, `cat <<< $(< .mcp.json)` and
   `< ~/.claude.json` are judged like `cat`. Output-only redirects
@@ -152,7 +157,11 @@ python3 ~/.claude/hooks/secret-read-guard/scripts/masked-read.py --ps [filter...
 ```
 
 prints `pid ppid command` for every process, with the same credential shapes
-redacted in each command line. Filters are case-insensitive substrings
+redacted in each command line. A flattened command line has lost its argv
+boundaries, so from the first credential marker on (a dash-flag naming a
+credential, `NAME=` / `Name:` naming one, or `Bearer`/`Basic`) the rest of
+the line is redacted whole: a dash-leading, quoted or spaced value can't be
+told apart from the next argument. Filters are case-insensitive substrings
 matched against the redacted line, so a filter can't probe a hidden value.
 Shapes are a heuristic: a key with no recognizable shape, passed positionally
 after a flag whose name doesn't say credential, still prints. Prefer the pid
@@ -189,9 +198,10 @@ Specific gaps known today:
   spellings and fails closed on run-time input, but an exotic option spelling
   it misreads can still pass. It also over-refuses a few harmless forms
   (`ps -axo pid,comm -X`, `ps -axo pid,args -c`); use a plain `-o` list.
-- The find name proof treats two patterns that only overlap in the middle
-  (`*.ts` and `.env.*`, which share `.env.ts`) as disjoint, so
-  `find -name '*.ts' -exec cat {} +` would print a file named `.env.ts`.
+- The find walk sees the tree as it is when the hook runs; a file created
+  between the check and the run is not seen (the same race content Grep
+  has). A start folder too big to walk inside the bound is refused; name a
+  narrower folder.
 
 - Interpreter **scripts** (`python3 tool.py`) are not read; only their operands
   and inline code are checked. Languages with only file runners (`go run`)

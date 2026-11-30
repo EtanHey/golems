@@ -110,55 +110,6 @@ class SecretList:
                     return True
         return False
 
-    _BACKUP_SAMPLES = ("", ".bak", ".bak-1", ".bak.1", "~", ".orig", ".old", ".swp")
-
-    def name_samples(self) -> list[str]:
-        """Concrete basenames the policy protects, built from the data itself:
-        every name, json_env name and helper, plus each path entry's literal
-        basename (`environ`, `auth.json`), with wildcards filled and each
-        backup suffix appended. A path entry whose basename is a wildcard is
-        folder-scoped; find's start-folder check (roots) covers it."""
-        literal = [os.path.basename(p) for p in self.paths if not re.search(r"[*?\[]", os.path.basename(p))]
-        patterns = self.names + self.json_env_names + self.helpers + literal
-        out = []
-        for pattern in patterns:
-            for fill in ("x", ""):
-                base = re.sub(r"\[[^\]]*\]", "x", pattern).replace("*", fill).replace("?", "x")
-                if not base:
-                    continue
-                for suffix in self._BACKUP_SAMPLES:
-                    if base + suffix not in out:
-                        out.append(base + suffix)
-        return out
-
-    def listed_name(self, base: str) -> bool:
-        """Would a file with this basename be protected wherever it sits?"""
-        return self.name_mentioned(base) or self.json_env_name(base) or self.is_helper(base)
-
-    def name_pattern_may_match(self, pattern: str) -> bool:
-        """Could a `find -name/-iname` pattern match a protected basename?
-
-        Fails closed (True) on character classes and escapes. Otherwise True
-        when a policy sample matches the pattern (case-folded, as APFS is), or
-        when the pattern with its wildcards filled is itself a listed name
-        (`a*` meets `*.env` as `a.env`). Known gap: two patterns that only
-        overlap in the middle (`*.ts` and `.env.*`) count as disjoint."""
-        if any(ch in pattern for ch in "[]\\"):
-            return True
-        folded = canon(pattern)
-        if any(fnmatch.fnmatchcase(canon(s), folded) for s in self.name_samples()):
-            return True
-        suffixes = [p[1:] for p in self.names + self.json_env_names if p.startswith("*") and "*" not in p[1:]]
-        for fill in ("", "x"):
-            candidate = pattern.replace("*", fill).replace("?", "x")
-            if candidate and self.listed_name(candidate):
-                return True
-        if pattern.endswith("*"):
-            stem = pattern.rstrip("*").replace("*", "").replace("?", "x")
-            if any(self.listed_name(stem + suffix) for suffix in suffixes):
-                return True
-        return False
-
     def roots(self) -> list[str]:
         """Fixed directory prefixes of the absolute patterns (for recursive searches)."""
         out = []

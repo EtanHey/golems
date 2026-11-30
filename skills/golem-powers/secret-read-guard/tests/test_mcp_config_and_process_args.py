@@ -46,6 +46,9 @@ def world(monkeypatch):
             repo / "sub/.mcp.json": MCP_JSON,
             repo / "README.md": "hello\n",
             repo / ".env": "DB_PASSWORD=" + FAKE + "\n",
+            repo / ".mcp.json.bak-review": MCP_JSON,
+            repo / ".claude.json.backup.1700000000": CLAUDE_JSON,
+            repo / "db.env": "K=" + FAKE + "\n",
             home / ".claude.json": CLAUDE_JSON,
             home / ".claude/backups/.claude.json.backup.1700000000": CLAUDE_JSON,
         }
@@ -53,6 +56,8 @@ def world(monkeypatch):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         (repo / "linked-config").symlink_to(home / ".claude.json")
+        (repo / "links").mkdir()
+        (repo / "links/creds.txt").symlink_to(repo / ".env")
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("SECRET_READ_GUARD_LEDGER", str(base / "ledger.jsonl"))
         yield {"base": base, "home": home, "repo": repo}
@@ -245,6 +250,54 @@ def test_review_round1_safe_forms_still_run(world, command, codex):
     proc = run(bash(command, world["repo"]), codex=codex)
     assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
     assert verdict(proc) == "allow", (command, proc.stdout)
+
+
+# Codex review round 2 on #1434 (each allowed at 1f422d41): a wildcard filter
+# that meets a protected backup. find's proof now walks the real start folders.
+R2_DENY = [
+    "find . -name '*.bak-review' -exec cat {} +",
+    "find . -name '*.backup.1700000000' -exec cat {} +",
+    "find . -iname '*.BAK-REVIEW' -exec cat {} +",
+    "find . -name '*review' -exec head {} +",
+    "find links -name '*.txt' -exec cat {} +",  # a symlink to .env is judged by its target
+    "ps -axo pid,comm oargs",  # r2 non-blocking note: an attached BSD `o` value
+]
+R2_ALLOW = [
+    "find . -name '*.py' -exec cat {} +",
+    "find . -name '*.md' -exec cat {} +",
+    "find src -name '*.ts' -exec head -2 {} +",
+]
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", R2_DENY)
+def test_review_round2_find_filters_reaching_backups_are_refused(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == (0 if codex else 2), (command, proc.stdout, proc.stderr)
+    assert verdict(proc) == "deny", (command, proc.stdout)
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", R2_ALLOW)
+def test_review_round2_ordinary_find_filters_still_run(world, command, codex):
+    (world["repo"] / "src").mkdir(exist_ok=True)
+    (world["repo"] / "src/app.ts").write_text("export const x = 1\n")
+    (world["repo"] / "tool.py").write_text("print(1)\n")
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+    assert verdict(proc) == "allow", (command, proc.stdout)
+
+
+def test_review_round2_find_walk_fails_closed_past_its_bound(world, monkeypatch):
+    sys.path[:0] = [str(SKILL / "hooks"), str(ROOT / "skills/golem-powers/_shared")]
+    import secret_paths
+    import secret_shell
+    import shell_parse
+    ctx = secret_shell.Context(shell_parse, secret_paths.load(str(world["home"])), str(world["home"]))
+    monkeypatch.setattr(secret_shell, "_FIND_ENTRIES", 2)
+    assert secret_shell._find_tree_is_clean(ctx, [str(world["repo"])], ["*.py"]) is False
+    monkeypatch.setattr(secret_shell, "_FIND_ENTRIES", 200000)
+    assert secret_shell._find_tree_is_clean(ctx, [str(world["repo"] / "sub")], ["*.py"]) is True
 
 
 def test_content_grep_of_an_mcp_config_is_refused(world):

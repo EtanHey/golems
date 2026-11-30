@@ -80,6 +80,14 @@ ASSIGN_SECRET = re.compile(
     rf"{NOT_TAG}(?!(?:bearer|basic)\b)([^\s'\"]+)")
 FLAG_THEN_VALUE = re.compile(
     rf"(?i)((?<![^\s'\"])--?[A-Za-z0-9_.\-]*{SECRET_WORD}[A-Za-z0-9_.\-]*\s+)(['\"]?){NOT_TAG}(?!--)([^\s'\"]+)")
+# Flattened ps text has no argv boundaries: the first credential marker (a
+# dash-flag naming a credential, `NAME=`/`Name:` naming one, or an auth
+# scheme word) ends the readable part; everything after it is redacted.
+CMDLINE_MARKER = re.compile(
+    rf"(?i)(?<![^\s'\"])(?:"
+    rf"(-{{1,2}}[A-Za-z0-9_.\-]*{SECRET_WORD}[A-Za-z0-9_.\-]*)(\s*=\s*|\s+)"
+    rf"|([A-Za-z0-9_.\-]*{SECRET_WORD}[A-Za-z0-9_.\-]*)(\s*[=:]\s*)"
+    rf"|(bearer|basic)(\s+))")
 # One argv element that is itself `name=value` / `Name: value` with a credential
 # name: the argv boundary is known, so the WHOLE value, spaces included, goes.
 ARG_ASSIGN = re.compile(rf"(?is)^(-{{0,2}}[A-Za-z0-9_.\-]*{SECRET_WORD}[A-Za-z0-9_.\-]*\s*[=:]\s*)(.+)$")
@@ -100,6 +108,20 @@ def mask_text(text):
     text = ASSIGN_SECRET.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     text = FLAG_THEN_VALUE.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     return SHAPES.sub(lambda m: redact(m.group(0)), text)
+
+
+def mask_command_line(text):
+    """One flattened process command line: credential shapes redacted, and
+    from the first credential marker on, the rest of the line goes whole
+    (a dash-leading or quoted value, or one with spaces, can't be told apart
+    from the next argument once argv is flattened)."""
+    for match in CMDLINE_MARKER.finditer(text):
+        name = next(g for g in (match.group(1), match.group(3), match.group(5)) if g)
+        rest = text[match.end():]
+        if not rest.strip():
+            continue  # a credential flag with nothing after it
+        return mask_text(text[:match.start()]) + name + match.group(0)[len(name):] + redact(rest)
+    return mask_text(text)
 
 
 def _query_param(match):
@@ -349,7 +371,7 @@ def ps_listing(filters):
         pid, ppid, command = parts[0], parts[1], (parts[2] if len(parts) > 2 else "")
         if pid == str(os.getpid()):
             continue  # this listing's own argv holds the filter words
-        shown = f"{pid:>7} {ppid:>7} {mask_text(command)}"
+        shown = f"{pid:>7} {ppid:>7} {mask_command_line(command)}"
         if wanted and not any(f in shown.casefold() for f in wanted):
             continue
         print(shown)

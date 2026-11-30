@@ -1,6 +1,7 @@
 """masked-read.py prints structure, never a value. Invented tokens only."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -178,6 +179,43 @@ def test_ps_listing_masks_credential_shapes(scratch):
     for value in [TOKEN, *SHAPED.values(), "-FAKESYNTHpsdash", "Bearer q1"]:
         assert value not in proc.stdout, value
     assert "--token <redacted" in lines[0] and str(child.pid) in lines[0]
+
+
+# Codex review round 2 on #1434: flattened ps text printed these at 1f422d41.
+# A stub `ps` on PATH prints invented lines; the real reader CLI runs.
+R2_PS_LINES = {
+    "dash_value": ("worker r2-marker --api-key --FAKESYNTHdashdash", ["--FAKESYNTHdashdash"]),
+    "spaced_assignment": ("worker r2-marker --api-key=FAKESYNTHone FAKESYNTHtwo", ["FAKESYNTHone", "FAKESYNTHtwo"]),
+    "quoted_assignment": ('worker r2-marker --api-key="FAKESYNTHq1 FAKESYNTHq2"', ["FAKESYNTHq1", "FAKESYNTHq2"]),
+    "quoted_flag_value": ('worker r2-marker --password "FAKESYNTHp1 FAKESYNTHp2"', ["FAKESYNTHp1", "FAKESYNTHp2"]),
+    # The filter word sits before the credential: everything after it is redacted, filter text included.
+    "env_assignment": ("env r2-marker API_TOKEN=FAKESYNTHenv1 FAKESYNTHenv2 node", ["FAKESYNTHenv1", "FAKESYNTHenv2"]),
+    "header": ("curl r2-marker -H Authorization: Bearer ab1 FAKESYNTHh2", ["ab1", "FAKESYNTHh2"]),
+}
+
+
+def _stub_ps(scratch, lines):
+    bindir = scratch / "bin"
+    bindir.mkdir(exist_ok=True)
+    body = "\n".join(f"{123400 + i} 1 {line}" for i, line in enumerate(lines))
+    stub = bindir / "ps"
+    stub.write_text(f"#!/bin/sh\ncat <<'STUBEOF'\n{body}\nSTUBEOF\n")
+    stub.chmod(0o755)
+    return {**os.environ, "PATH": f"{bindir}:/usr/bin:/bin"}
+
+
+@pytest.mark.parametrize("name", sorted(R2_PS_LINES))
+def test_review_round2_ps_redacts_the_rest_after_a_credential_marker(scratch, name):
+    line, hidden = R2_PS_LINES[name]
+    env = _stub_ps(scratch, [line, "node server.js r2-marker --port 3000 --verbose"])
+    proc = subprocess.run([sys.executable, str(READER), "--ps", "r2-marker"], capture_output=True, text=True,
+                          timeout=30, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for value in hidden:
+        assert value not in proc.stdout, (name, value, proc.stdout)
+    assert "<redacted" in proc.stdout and "r2-marker" in proc.stdout
+    # A line with no credential marker stays fully readable.
+    assert "node server.js r2-marker --port 3000 --verbose" in proc.stdout
 
 
 def test_ps_filter_cannot_probe_a_hidden_value(scratch):
