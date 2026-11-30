@@ -119,10 +119,53 @@ def test_claude_json_prints_only_mcp_servers(scratch):
         assert "/w/repo" not in out  # an empty mcpServers is not listed
 
 
+# Codex review round 1 on #1434: each printed part of a value at c69529e8.
+R1_SERVERS = {
+    "dash_value": {"args": ["--api-key", "-FAKESYNTHdash"]},                      # P1-1
+    "spaced_assignment": {"args": ["--api-key=FAKESYNTHfirst FAKESYNTHsecond"]},  # P1-1
+    "spaced_header": {"args": ["--header", "Authorization: Bearer FAKESYNTHhdr FAKESYNTHtail"]},
+    "nested_in_env": {"env": {"mcpServers": {"n": {"command": "FAKESYNTHenvcmd"}}}},  # P2-2
+    "nested_in_headers": {"headers": {"mcpServers": {"n": {"args": ["FAKESYNTHhdrarg"]}}}},
+    "nested_in_credential": {"password": {"mcpServers": {"n": {"type": "FAKESYNTHpwtype"}}}},
+    "encoded_query": {"url": "https://example.invalid/mcp?api%5Fkey=FAKESYNTHenc&v=2"},  # P2-3
+    "short_bearer": {"args": ["Authorization: Bearer abc12"], "note": "Bearer xy9"},
+}
+R1_HIDDEN = ["FAKESYNTHdash", "FAKESYNTHfirst", "FAKESYNTHsecond", "FAKESYNTHhdr", "FAKESYNTHtail",
+             "FAKESYNTHenvcmd", "FAKESYNTHhdrarg", "FAKESYNTHpwtype", "FAKESYNTHenc", "abc12", "xy9"]
+
+
+@pytest.mark.parametrize("name", sorted(R1_SERVERS))
+def test_review_round1_values_are_redacted_whole(scratch, name):
+    path = scratch / ".mcp.json"
+    path.write_text(json.dumps({"mcpServers": {name: R1_SERVERS[name]}}))
+    out = read(path)
+    for value in R1_HIDDEN:
+        assert value not in out, (name, value, out)
+    assert f'"{name}"' in out
+
+
+def test_review_round1_readable_parts_survive(scratch):
+    path = scratch / ".mcp.json"
+    path.write_text(json.dumps({"mcpServers": R1_SERVERS}))
+    out = read(path)
+    for readable in ('"--api-key"', '"--api-key=<redacted', '"--header"', '"Authorization: <redacted',
+                     "https://example.invalid/mcp?api%5Fkey=<redacted", "&v=2", "Bearer <redacted"):
+        assert readable in out, (readable, out)
+
+
+def test_review_round1_claude_json_skips_servers_inside_secrets(scratch):
+    path = scratch / ".claude.json"
+    path.write_text(json.dumps({"projects": {"/w": {"env": {"mcpServers": {"n": {"command": "FAKESYNTHenvcmd"}}},
+                                                    "mcpServers": {"ok": {"command": "node"}}}}}))
+    out = read(path)
+    assert "FAKESYNTHenvcmd" not in out and '"node"' in out
+
+
 def test_ps_listing_masks_credential_shapes(scratch):
     marker = "masked-ps-marker-" + hashlib.sha256(str(scratch).encode()).hexdigest()[:10]
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", marker,
-                              "--token", TOKEN, f"--key={SHAPED['sbp']}", SHAPED["jwt"]])
+                              "--token", TOKEN, f"--key={SHAPED['sbp']}", SHAPED["jwt"],
+                              "--password", "-FAKESYNTHpsdash", "Authorization: Bearer q1"])
     try:
         proc = subprocess.run([sys.executable, str(READER), "--ps", marker], capture_output=True, text=True,
                               timeout=30)
@@ -132,7 +175,7 @@ def test_ps_listing_masks_credential_shapes(scratch):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = [line for line in proc.stdout.splitlines() if marker in line]
     assert lines, proc.stdout
-    for value in [TOKEN, *SHAPED.values()]:
+    for value in [TOKEN, *SHAPED.values(), "-FAKESYNTHpsdash", "Bearer q1"]:
         assert value not in proc.stdout, value
     assert "--token <redacted" in lines[0] and str(child.pid) in lines[0]
 

@@ -33,7 +33,8 @@ REASON_CODE = ("inline {lang} code here touches the environment or names a secre
                "code that needs a key belongs in a script file")
 REASON_COPY = "it copies a secret file to a place the secret list does not cover ({path})"
 REASON_SEARCH = "it searches a folder that holds secret files and prints matching lines ({path})"
-REASON_SIZE = "the command is too large to check and names a secret location"
+REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be checked and fails closed; "
+               "split it, or write long content to a file and pass it by path")
 REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
 REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
 REASON_ARGS = ("it would print whole process command lines, which carry any key passed as an argument ({what}). "
@@ -818,6 +819,17 @@ def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
         words.append(token)
         i += 1
     if not words:
+        # Commandless input: `$(< file)` substitutes the file's content, and
+        # zsh runs a bare `< file` through its pager. Output-only redirects
+        # (`> file`) read nothing and stay allowed.
+        for op, target in redirects:
+            if op.lstrip("0123456789") in ("<", "<>") and not target.lstrip("-").isdigit():
+                paths = resolve(ctx, target, cwds)
+                if paths is None:
+                    return REASON_DYNAMIC.format(word="< " + target), cwds, False
+                hit = _first_protected_path(ctx, paths, assume_exists=True)
+                if hit:
+                    return REASON_FILE.format(path=hit), cwds, False
         return None, cwds, False
     positions = parser._command_position_flags(words)
     for body, *_ in parser._shell_command_payloads(words, positions, [0] * len(words)):
@@ -1046,6 +1058,8 @@ def _ps_prints_args(args):
     format is an explicit -o list with no args/command/cmd keyword and no flag
     adds a default format (every default format ends in the command column,
     which is the full command line on macOS)."""
+    if list(args) == ["-L"]:
+        return False  # macOS: the keyword list; procps: threads with the comm-only default
     formats, adds, i = [], False, 0
     while i < len(args):
         word = args[i]
@@ -1095,7 +1109,8 @@ def _ps_prints_args(args):
         if not isinstance(spec, str) or not spec.strip() or re.search(r"[$`]", spec):
             return True
         for piece in re.split(r"[\s,]+", spec.strip()):
-            if piece.split("=", 1)[0].lower() in PS_ARG_COLUMNS:
+            # `args=HEADER` and procps' `args:WIDTH` both name the args column.
+            if re.split(r"[=:]", piece, maxsplit=1)[0].lower() in PS_ARG_COLUMNS:
                 return True
     return False
 
@@ -1111,7 +1126,11 @@ def _pgrep_prints_args(args):
             break
         if word.startswith("--") and len(word) > 2:
             name, eq, _ = word[2:].partition("=")
-            flags.add({"list-full": "a", "list-name": "l", "full": "f"}.get(name, name))
+            # getopt_long takes any unambiguous prefix: --list-f is --list-full.
+            for full, flag, shortest in (("list-full", "a", 6), ("list-name", "l", 6), ("full", "f", 2)):
+                if len(name) >= shortest and full.startswith(name):
+                    flags.add(flag)
+            flags.add(name)
             if name in PGREP_LONG_VALUES and not eq:
                 i += 1
         elif word.startswith("-") and len(word) > 1:
@@ -1147,7 +1166,8 @@ def _judge_find(ctx, cmd, args, cwds, depth):
     return None
 
 
-# Basenames the list can protect; a -name pattern matching none of them is bounded.
+# Hand-picked basenames kept from before the policy-derived proof
+# (SecretList.name_pattern_may_match); the derived proof covers every list entry.
 _SECRET_SAMPLES = (".env", "x.env", ".env.local", "auth.json", "settings.json", "settings.local.json",
                    "auth.json.bak-1", "x.env.bak-rotate-1", "cliproxyapi.conf", "environ", "config.yaml",
                    "claude-proxy-token")
@@ -1166,7 +1186,8 @@ def _find_cannot_reach_secrets(ctx, args, cwds):
     if not patterns:
         return False
     for pattern in patterns:
-        if "$" in pattern or any(fnmatch.fnmatch(sample, pattern) for sample in _SECRET_SAMPLES):
+        if ("$" in pattern or any(fnmatch.fnmatch(sample, pattern) for sample in _SECRET_SAMPLES)
+                or ctx.secrets.name_pattern_may_match(pattern)):
             return False
     for start in starts or ["."]:
         paths = resolve(ctx, start, cwds)

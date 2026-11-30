@@ -61,7 +61,18 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   file literally. Globs, `~`, `$HOME`, inherited environment variables,
   variables the command assigns itself (`F=x.md; cat "$F"`), `for f in a b`
   lists, `cd` targets, and `find -name '*.ts' -exec head {} +` (a name pattern
-  that can't match a listed file, outside secret folders) are resolved.
+  that can't match a listed file, outside secret folders) are resolved. That
+  find proof is built from the list itself: every listed name with its
+  wildcards filled and backup suffixes added, compared case-folded, plus the
+  pattern filled in (`db*` meets `*.env` as `db.env`); character classes fail
+  closed. So `find . -name .mcp.json -exec cat {} +` is refused.
+- **Commandless reads.** `$(< file)` substitutes the file's content and zsh
+  pages a bare `< file`, so `echo $(< .env)`, `cat <<< $(< .mcp.json)` and
+  `< ~/.claude.json` are judged like `cat`. Output-only redirects
+  (`> out.txt`) stay allowed.
+- **Anything over 32 KiB.** A command too large for the policy parser is
+  refused whatever it names (split it, or pass long content by file path);
+  git-guardian refuses those too.
 - **A recursive search into a secret folder** (`grep -r`, `rg`, content-mode
   Grep) that prints lines, including a symlink into that folder. Content-mode
   Grep over a directory enumerates with `rg --files --hidden --no-follow`,
@@ -124,11 +135,15 @@ MCP configs stay auditable: inside any JSON `mcpServers` object, server
 names and plain fields (`command`, `args`, `type`, `url`, `cwd`, numbers)
 print as they are, while everything under `env` and `headers`, any field
 whose key names a credential (token, secret, password, api key, auth,
-cookie...), the value after a credential-named flag in `args`
-(`--access-token <value>`, `--api-key=<value>`), URL passwords and
-credential-named query values, Bearer values, and strings with a credential
-shape (`sk-`, `ghp_`, `sbp_`, `xox*-`, `AKIA`, JWTs, long random tokens) are
-redacted. A `.claude.json` prints only its non-empty `mcpServers` objects,
+cookie...), the whole argv element after a credential-named flag in `args`
+(even one starting with `-`), the whole value of a credential-named
+`name=value` / `Name: value` element (spaces included), URL passwords,
+query values whose percent-decoded name names a credential (`api%5Fkey`),
+explicit `Bearer`/`Basic`/`Token` values at any length, and strings with a
+credential shape (`sk-`, `ghp_`, `sbp_`, `xox*-`, `AKIA`, JWTs, long random
+tokens) are redacted. Once inside `env`, `headers` or a credential-named key,
+every descendant is redacted; a `mcpServers` nested there never becomes
+readable. A `.claude.json` prints only its non-empty `mcpServers` objects,
 keyed by path (`projects > /repo > mcpServers`); its other keys hold
 history and account data.
 
@@ -141,8 +156,9 @@ redacted in each command line. Filters are case-insensitive substrings
 matched against the redacted line, so a filter can't probe a hidden value.
 Shapes are a heuristic: a key with no recognizable shape, passed positionally
 after a flag whose name doesn't say credential, still prints. Prefer the pid
-and name forms when they answer the question. The guard exempts
-exactly this file (by real path), not a look-alike. The refusal message names
+and name forms when they answer the question.
+
+The guard exempts exactly this file (by real path), not a look-alike. The refusal message names
 the reader's path.
 
 ## Allowed
@@ -171,7 +187,11 @@ Specific gaps known today:
   `procs`, `sysctl kern.procargs2`) are not parsed; `ps` and `pgrep` cover
   the shapes seen in transcripts. The `ps` parser judges macOS and procps
   spellings and fails closed on run-time input, but an exotic option spelling
-  it misreads can still pass.
+  it misreads can still pass. It also over-refuses a few harmless forms
+  (`ps -axo pid,comm -X`, `ps -axo pid,args -c`); use a plain `-o` list.
+- The find name proof treats two patterns that only overlap in the middle
+  (`*.ts` and `.env.*`, which share `.env.ts`) as disjoint, so
+  `find -name '*.ts' -exec cat {} +` would print a file named `.env.ts`.
 
 - Interpreter **scripts** (`python3 tool.py`) are not read; only their operands
   and inline code are checked. Languages with only file runners (`go run`)

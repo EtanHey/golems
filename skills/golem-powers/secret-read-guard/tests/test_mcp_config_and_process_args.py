@@ -45,6 +45,7 @@ def world(monkeypatch):
             repo / ".mcp.json.bak-1": MCP_JSON,
             repo / "sub/.mcp.json": MCP_JSON,
             repo / "README.md": "hello\n",
+            repo / ".env": "DB_PASSWORD=" + FAKE + "\n",
             home / ".claude.json": CLAUDE_JSON,
             home / ".claude/backups/.claude.json.backup.1700000000": CLAUDE_JSON,
         }
@@ -189,6 +190,61 @@ def test_read_tool_refuses_mcp_configs(world, path, expected):
     target = path.replace("~", str(world["home"]), 1) if path.startswith("~") else str(world["repo"] / path)
     proc = run({"tool_name": "Read", "tool_input": {"file_path": target}, "cwd": str(world["repo"])})
     assert verdict(proc) == expected, (path, proc.stdout)
+
+
+# Codex review round 1 on #1434 (each allowed at c69529e8).
+PAD = " " * 33000
+R1_DENY = [
+    # P1-4: find's "can't reach a secret" proof now comes from the policy names.
+    "find . -name .mcp.json -exec cat {} +",
+    "find . -name '.claude.json' -exec cat {} +",
+    "find . -iname '.MCP.JSON' -exec cat {} +",
+    "find . -name '.mcp.json.bak*' -exec cat {} +",
+    "find ~ -name '.claude.json.backup*' -exec head {} +",
+    "find . -name 'db*' -exec cat {} \\;",  # meets the `*.env` name as db.env
+    # P1-5: over the 32 KiB policy limit fails closed, whatever it names.
+    "cat .mcp.json" + PAD,
+    "ps aux" + PAD,
+    "cat .env" + PAD,
+    "echo hi" + PAD,
+    # P2-6: commandless read substitutions, new and old names.
+    "echo $(< .mcp.json)",
+    "cat <<< $(< .mcp.json)",
+    "echo $(< ~/.claude.json)",
+    "echo $(< .env)",
+    "X=$(< .env); echo ok",
+    "< .mcp.json",
+    "echo $(< \"$F\")",
+    # Non-blocking r1 notes, closed here: procps width syntax, getopt prefixes.
+    "ps -axo pid,args:100",
+    "ps -axo pid,command:100",
+    "pgrep --list-f node",
+    "pgrep -l --fu node",
+]
+R1_ALLOW = [
+    "ps -L",
+    "find . -name '*.ts' -exec head -2 {} +",
+    "find . -name '*.md' -exec cat {} +",
+    "echo $(< README.md)",
+    "> out.txt",
+]
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", R1_DENY, ids=lambda c: c[:60].strip() + (" +pad" if len(c) > 30000 else ""))
+def test_review_round1_shapes_are_refused(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == (0 if codex else 2), (command[:80], proc.stdout, proc.stderr)
+    assert verdict(proc) == "deny", (command[:80], proc.stdout)
+    assert FAKE not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", R1_ALLOW)
+def test_review_round1_safe_forms_still_run(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+    assert verdict(proc) == "allow", (command, proc.stdout)
 
 
 def test_content_grep_of_an_mcp_config_is_refused(world):

@@ -38,6 +38,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+import urllib.parse
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_CLAUDE_JSON_BYTES = 64 * 1024 * 1024  # ~/.claude.json carries long histories
@@ -70,13 +71,18 @@ NOT_TAG = r"(?!<redacted)"
 URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^/\s:@]*:)([^@/\s]+)(@)")
 URL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s'\"]+")
 URL_SEGMENT = re.compile(r"(?<=/)(?=[^/?#\s]*[0-9])(?=[^/?#\s]*[A-Za-z])[A-Za-z0-9_\-]{24,}(?=[/?#]|$)")
-QUERY_SECRET = re.compile(rf"(?i)([?&;][^=&#\s]*{SECRET_WORD}[^=&#\s]*=){NOT_TAG}([^&#\s'\"]+)")
-SCHEME = re.compile(r"(?i)\b(bearer|basic|token)(\s+)" + NOT_TAG + r"([A-Za-z0-9._~+/\-=]{8,})")
+# Every query parameter; its name is percent-decoded before it is judged (api%5Fkey is api_key).
+QUERY_PARAM = re.compile(r"([?&;])([^=&#\s'\"]*)=([^&#\s'\"]*)")
+# An explicit auth scheme: its value is a credential at any length.
+SCHEME = re.compile(r"(?i)\b(bearer|basic|token)(\s+)" + NOT_TAG + r"([^\s'\"]+)")
 ASSIGN_SECRET = re.compile(
     rf"(?i)((?<![^\s'\"(,=])-{{0,2}}[A-Za-z0-9_.\-]*{SECRET_WORD}[A-Za-z0-9_.\-]*\s*[=:]\s*)(['\"]?)"
     rf"{NOT_TAG}(?!(?:bearer|basic)\b)([^\s'\"]+)")
 FLAG_THEN_VALUE = re.compile(
-    rf"(?i)((?<![^\s'\"])--?[A-Za-z0-9_.\-]*{SECRET_WORD}[A-Za-z0-9_.\-]*\s+)(['\"]?){NOT_TAG}(?!-)([^\s'\"]+)")
+    rf"(?i)((?<![^\s'\"])--?[A-Za-z0-9_.\-]*{SECRET_WORD}[A-Za-z0-9_.\-]*\s+)(['\"]?){NOT_TAG}(?!--)([^\s'\"]+)")
+# One argv element that is itself `name=value` / `Name: value` with a credential
+# name: the argv boundary is known, so the WHOLE value, spaces included, goes.
+ARG_ASSIGN = re.compile(rf"(?is)^(-{{0,2}}[A-Za-z0-9_.\-]*{SECRET_WORD}[A-Za-z0-9_.\-]*\s*[=:]\s*)(.+)$")
 
 
 def redact(value):
@@ -88,7 +94,7 @@ def redact(value):
 def mask_text(text):
     """Redact credential shapes inside one readable string; keep the rest."""
     text = URL_USERINFO.sub(lambda m: m.group(1) + redact(m.group(2)) + m.group(3), text)
-    text = QUERY_SECRET.sub(lambda m: m.group(1) + redact(m.group(2)), text)
+    text = QUERY_PARAM.sub(_query_param, text)
     text = URL.sub(lambda m: URL_SEGMENT.sub(lambda s: redact(s.group(0)), m.group(0)), text)
     text = SCHEME.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     text = ASSIGN_SECRET.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
@@ -96,14 +102,44 @@ def mask_text(text):
     return SHAPES.sub(lambda m: redact(m.group(0)), text)
 
 
+def _query_param(match):
+    sep, name, value = match.groups()
+    if value and not value.startswith("<redacted") and SECRET_NAME.search(urllib.parse.unquote_plus(name)):
+        return f"{sep}{name}={redact(value)}"
+    return match.group(0)
+
+
 def _servers_key(key):
     return isinstance(key, str) and key.lower() == "mcpservers"
 
 
-def mask_json(value):
+def _secret_key(key):
+    return isinstance(key, str) and (key.lower() in ("env", "headers") or bool(SECRET_NAME.search(key)))
+
+
+def redact_all(value):
+    """Every leaf redacted, keys kept; never re-enters a readable view."""
     if isinstance(value, dict):
-        return {str(k): (mask_servers(v) if _servers_key(k) and isinstance(v, dict) else mask_json(v))
-                for k, v in value.items()}
+        return {str(k): redact_all(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_all(v) for v in value]
+    return redact(value)
+
+
+def mask_json(value):
+    """Default view: every value redacted. A `mcpServers` object reached only
+    through ordinary keys becomes the readable MCP view; anything under env,
+    headers or a credential-named key stays fully redacted."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if _secret_key(k):
+                out[str(k)] = redact_all(v)
+            elif _servers_key(k) and isinstance(v, dict):
+                out[str(k)] = mask_servers(v)
+            else:
+                out[str(k)] = mask_json(v)
+        return out
     if isinstance(value, list):
         return [mask_json(v) for v in value]
     return redact(value)
@@ -115,8 +151,8 @@ def mask_servers(servers):
 
 
 def mask_mcp(value, key=None):
-    if key is not None and (key.lower() in ("env", "headers") or SECRET_NAME.search(key)):
-        return mask_json(value)
+    if _secret_key(key):
+        return redact_all(value)
     if isinstance(value, dict):
         return {str(k): mask_mcp(v, str(k)) for k, v in value.items()}
     if isinstance(value, list):
@@ -132,7 +168,13 @@ def mask_args(args):
     out, hide_next = [], False
     for item in args:
         if isinstance(item, str):
-            out.append(redact(item) if hide_next and not item.startswith("-") else mask_text(item))
+            assign = ARG_ASSIGN.match(item)
+            if hide_next:
+                out.append(redact(item))  # whatever it starts with, even a dash
+            elif assign:
+                out.append(assign.group(1) + redact(assign.group(2)))
+            else:
+                out.append(mask_text(item))
             hide_next = bool(FLAG_SECRET.match(item))
         else:
             out.append(mask_mcp(item))
@@ -147,6 +189,8 @@ def mcp_only(value):
     def walk(node, path):
         if isinstance(node, dict):
             for k, v in node.items():
+                if _secret_key(k):
+                    continue  # never look for a readable view inside env/headers/credentials
                 if _servers_key(k) and isinstance(v, dict):
                     if v:
                         found[" > ".join(path + [str(k)])] = mask_servers(v)
