@@ -19,6 +19,12 @@ spec.loader.exec_module(guardian)
 
 RESET_HARD_MESSAGE = ('Blocked: this git command can destroy work (reset --hard). '
                       'Use a safe alternative, or ask the lead.')
+SYMREF_MESSAGE = (
+    'Blocked: git symbolic-ref can repoint HEAD or alias a checked-out branch without '
+    'updating the index or working tree, so a later commit can record an unintended tree. '
+    'Use git checkout -b <name> / git switch -c <name> for a new branch from HEAD, '
+    'git init -b <name> for a new repo, or git branch -M <name> to rename the current branch.'
+)
 
 
 def hook(command, cwd, home):
@@ -122,6 +128,33 @@ def test_moving_a_branch_that_is_not_checked_out_keeps_todays_behaviour(repo, co
 def test_reset_hard_is_unchanged(repo):
     home, root = repo
     assert hook('git reset --hard HEAD~1', root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+
+
+@pytest.mark.parametrize('command', [
+    'git symbolic-ref HEAD refs/heads/topic',
+    'git symbolic-ref -m rename HEAD refs/heads/topic',
+    'git -c alias.repoint=symbolic-ref repoint HEAD refs/heads/topic',
+    'git-symbolic-ref HEAD refs/heads/topic',
+    'git symbolic-ref HEAD "$UNKNOWN"',
+    'git -C "$UNKNOWN" symbolic-ref HEAD refs/heads/topic',
+])
+def test_symbolic_ref_refusal_names_command_and_safe_alternatives(repo, command):
+    home, root = repo
+    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': SYMREF_MESSAGE})
+
+
+def test_symbolic_ref_on_unborn_head_stays_refused(tmp_path):
+    root = tmp_path / 'unborn'
+    root.mkdir()
+    git(root, 'init', '-q', '-b', 'main')
+    assert hook('git symbolic-ref HEAD refs/heads/topic', root, tmp_path) == (
+        2, {'decision': 'block', 'reason': SYMREF_MESSAGE})
+
+
+@pytest.mark.parametrize('command', ['git symbolic-ref HEAD', 'git symbolic-ref -q HEAD'])
+def test_symbolic_ref_reads_stay_allowed(repo, command):
+    home, root = repo
+    assert hook(command, root, home) == (0, {})
 
 
 def test_unknown_directory_fails_closed(repo):
@@ -230,7 +263,8 @@ def test_symbolic_refs_cannot_hide_checked_out_branch(repo, command, existing):
         git(root, 'symbolic-ref', 'refs/remotes/local/alias', 'refs/heads/main')
     else:
         command = 'git symbolic-ref refs/remotes/local/alias refs/heads/main; ' + command
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    message = RESET_HARD_MESSAGE if existing else SYMREF_MESSAGE
+    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': message})
 
 
 @pytest.mark.parametrize('command', [
