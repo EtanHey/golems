@@ -72,6 +72,18 @@ test('registry requires explicit configuration with no default and stops on miss
   assert.match(text, /never read.*transcript.*payload/i);
 });
 
+test('secrets stay by file reference only in the skill and the relay workflow', () => {
+  for (const file of ['SKILL.md', 'workflows/ask.md']) {
+    const text = read(file).replace(/\s+/g, " ");
+    assert.match(text, /Secrets are passed by file reference only/, file);
+    assert.match(text, /never read secret contents into a transcript or put them in a payload/i, file);
+  }
+  const evals = JSON.parse(read('evals/evals.json'));
+  const entry = evals.find((e) => e.name === 'secret-by-reference');
+  assert.ok(entry, 'secret-by-reference eval');
+  assert.match(entry.description, /file reference only/);
+});
+
 test('public skill files contain no deployment identities, URLs or secret-file paths', () => {
   for (const file of ['SKILL.md', 'workflows/ask.md', 'workflows/create.md', 'evals/evals.json']) {
     const text = read(file).replace(/\s+/g, " ");
@@ -107,7 +119,7 @@ test('create frame and named eval cases cover registry and relay failures', () =
     assert.match(frame, new RegExp('`' + field + '`'));
   }
   const evals = JSON.parse(read('evals/evals.json'));
-  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry', 'no-pointer-needed']) {
+  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry', 'no-pointer-needed', 'secret-by-reference']) {
     assert.ok(evals.some((entry) => entry.name === name), name);
   }
 });

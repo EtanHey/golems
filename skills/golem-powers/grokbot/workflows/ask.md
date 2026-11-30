@@ -15,7 +15,9 @@
    no send.
 4. The orchestrator bot's poller reads the orc thread and inbox and wakes within
    about two minutes; no webhook pointer is needed. Do not call a webhook or
-   improvise any other request. The orchestrator bot relays to its arms.
+   improvise any other request. Secrets are passed by file reference only: never
+   read secret contents into a transcript or put them in a payload, including the
+   posted ask. The orchestrator bot relays to its arms.
 5. Mark ACTED only when the orchestrator bot answers in the thread, matching this
    item. A missing answer stays pending/UNKNOWN, never permission to post again;
    if nothing arrives well past the poll interval, ask orc to inspect the thread.

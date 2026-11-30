@@ -28,8 +28,9 @@ state. Per-bot fields: `name`, `role`, `specialties`, `reached_via`, `asks_we_se
 the frame and route metadata. Keep private values in that registry, never in
 public skill files, evals, PRs or logs.
 
-Never read secret contents into a transcript or put them in a payload. The relay
-route needs no endpoint, credentials or sending command, and this skill supplies none.
+Secrets are passed by file reference only: never read secret contents into a
+transcript or put them in a payload. The relay route needs no endpoint,
+credentials or sending command, and this skill supplies none.
 
 ## Relay through orc
 
