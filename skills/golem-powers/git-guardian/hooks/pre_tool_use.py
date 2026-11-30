@@ -499,6 +499,13 @@ def block(reason):
             operation = name
             break
     result_reason = f"Blocked: this git command can destroy work ({operation}). Use a safe alternative, or ask the lead."
+    if (reason or '').startswith('Dangerous command: git symbolic-ref can repoint HEAD'):
+        result_reason = (
+            'Blocked: git symbolic-ref can repoint HEAD or alias a checked-out branch without '
+            'updating the index or working tree, so a later commit can record an unintended tree. '
+            'Use git checkout -b <name> / git switch -c <name> for a new branch from HEAD, '
+            'git init -b <name> for a new repo, or git branch -M <name> to rename the current branch.'
+        )
     if 'temp root' in (reason or ''):
         result_reason += (' That path is a temporary root ($TMPDIR, /tmp or /var/folders/…/T); '
                           'deleting it breaks every process using it. '

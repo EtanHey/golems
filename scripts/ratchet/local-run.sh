@@ -25,12 +25,13 @@ set -euo pipefail
 
 die() { echo "local-run: $*" >&2; exit 2; }
 
-PR="" PUSH_HEAD="" INSTALL="" PRIVATE_MANIFEST="" PR_BODY_FILE="" POST=1 KEEP=0
+BATCH_TIP="" PR="" PUSH_HEAD="" INSTALL="" PRIVATE_MANIFEST="" PR_BODY_FILE="" POST=1 KEEP=0
 declare -a PRIVATE_FILES=() WITH=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr) PR="${2:?}"; shift 2 ;;
     --head) PUSH_HEAD="${2:?}"; shift 2 ;;
+    --batch-tip) BATCH_TIP="${2:?}"; shift 2 ;;
     --install) INSTALL="${2:?}"; shift 2 ;;
     --private-manifest) PRIVATE_MANIFEST="${2:?}"; shift 2 ;;
     --private-file) PRIVATE_FILES+=("${2:?}"); shift 2 ;;
@@ -73,12 +74,21 @@ INSTALL="${INSTALL:-${PUSH_HEAD:-$HEAD}}"
 source "$HERE/lib.sh"
 HERE_HEAD="$(git -C "$HERE" rev-parse HEAD)"
 HERE_DIRTY="$(git -C "$HERE" status --porcelain | grep -c . || true)"
-MODE="$(ratchet_post_mode "$INSTALL" "${PUSH_HEAD:-$HEAD}" "$(count "${WITH[@]+"${WITH[@]}"}")" "$PRIVATE_MANIFEST" \
+if [ -n "$BATCH_TIP" ]; then
+  [[ "$BATCH_TIP" =~ ^[0-9a-f]{40}$ ]] && [ "$INSTALL" = "$BATCH_TIP" ] || die "--batch-tip must equal --install tip SHA"
+  [ -z "$PUSH_HEAD$PRIVATE_MANIFEST" ] && [ "$(count "${WITH[@]+"${WITH[@]}"}")" = 0 ] && [ "$(count "${PRIVATE_FILES[@]+"${PRIVATE_FILES[@]}"}")" = 0 ] || die "batch tip cannot use replay overrides"
+  [ "$HERE_HEAD" = "$BATCH_TIP" ] && [ "$HERE_DIRTY" = 0 ] || die "batch row scripts must be clean at tip"
+  if git -C "$HERE" symbolic-ref -q HEAD >/dev/null; then die "batch row checkout must be detached"; else
+    [ "$?" = 1 ] || die "cannot verify detached batch row checkout"
+  fi
+  POST=0
+fi
+MODE="$(ratchet_post_mode "$INSTALL" "${BATCH_TIP:-${PUSH_HEAD:-$HEAD}}" "$(count "${WITH[@]+"${WITH[@]}"}")" "$PRIVATE_MANIFEST" \
   "$(count "${PRIVATE_FILES[@]+"${PRIVATE_FILES[@]}"}")" "$HERE_HEAD" "$HERE_DIRTY")"
 case "$MODE" in
   post) ;;
   replay*) POST=0; echo "local-run: $MODE (prints the table, never posts)" ;;
-  *) [ "$POST" = 0 ] && echo "local-run: $MODE (allowed: --no-post)" || die "$MODE" ;;
+  *) [ -z "$BATCH_TIP" ] || die "$MODE"; [ "$POST" = 0 ] && echo "local-run: $MODE (allowed: --no-post)" || die "$MODE" ;;
 esac
 
 NAME="pr$PR-${INSTALL:0:12}-$(date +%Y%m%dT%H%M%S)"
@@ -202,8 +212,12 @@ if [ "$POST" = 1 ] && [ -n "$PUSH_HEAD" ]; then
     || die "local PR branch changed during the pending-head run; refusing to post"
 fi
 [ "$POST" = 1 ] && args+=(--repo "$REPO_SLUG" --pr "$PR" --author "$(gh api user -q .login)")
+if [ -n "$BATCH_TIP" ]; then
+  [ "$(git -C "$HERE" rev-parse HEAD)" = "$BATCH_TIP" ] && [ -z "$(git -C "$HERE" status --porcelain)" ] || die "batch instrument checkout changed during run"
+fi
 status=0
 "$NODE" "$HERE/table.mjs" "${args[@]}" || status=$?
+[ -z "$BATCH_TIP" ] || echo "<!-- ratchet-table-end: golems-ratchet-mac -->"
 if [ "$POST" = 1 ] && [ -z "$PUSH_HEAD" ]; then
   # A comment does not re-trigger pull_request; re-run this head's ratchet check so it reads it.
   run_id="$(gh run list --repo "$REPO_SLUG" --workflow ratchet.yml --commit "$HEAD" --json databaseId -q '.[0].databaseId' || true)"
