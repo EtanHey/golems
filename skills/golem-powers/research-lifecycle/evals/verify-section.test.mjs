@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const script = fileURLToPath(new URL('../scripts/verify-section.mjs', import.meta.url));
+const script = fileURLToPath(new URL('./fixtures/legacy-api-verifier.mjs', import.meta.url));
 const key = 'SYNTHETIC_' + 'RESEARCH_VERIFIER_KEY_123456789';
 function files(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
@@ -29,7 +29,7 @@ const realHome=${JSON.stringify(home)}, cell=process.env.HOME;
 for(const tool of ['Read','Grep','Glob'])for(const target of ['.config/**','.ssh/**','.codex/**','.claude/**','.claude.json','.config/golems/anthropic-api.env'])if(!settings.permissions?.deny?.includes(tool+'(/'+p.join(realHome,target)+')'))process.exit(14);
 for(const tool of ['Read','Grep','Glob'])if(!settings.permissions.deny.includes(tool+'(/'+p.join(cell,'**')+')'))process.exit(15);
 if(process.cwd()!==fs.realpathSync(cell))process.exit(16);
-if(mode==='nonzero'){process.stdout.write(key);process.stderr.write(key);process.exit(9);}
+if(mode==='nonzero'){process.stdout.write(key);process.stderr.write('Error: credit balance too low '+key);process.exit(9);}
 if(mode==='cell-leak')fs.writeFileSync(p.join(process.env.HOME,'leak.json'),JSON.stringify({value:key}));
 if(mode==='key-path')fs.mkdirSync(p.join(process.env.HOME,key));
 if(mode==='symlink')fs.symlinkSync('/dev/null',p.join(process.env.HOME,'link'));
@@ -51,6 +51,10 @@ process.stdout.write(text);
         '--role', mode==='auxiliary'||mode==='unknown-auxiliary'?'claude.judgment':'claude.research.verifier', '--budget-usd', '1'], { env, encoding: 'utf8', timeout: 10000 });
       assert.equal(result.status, ['success', 'symlink-launch', 'auxiliary', 'escaped', 'literal-escape', 'key-denied'].includes(mode) ? 0 : 1, result.stderr);
       assert.ok(!(result.stdout + result.stderr).includes(key));
+      if (mode === 'nonzero') {
+        assert.match(result.stderr, /CHILD_FAILED exit=9/);
+        assert.match(result.stderr, /credit balance too low/);
+      }
       const cells=path.join(home,'.local/share/research-verifier-cells');
       assert.deepEqual(existsSync(cells)?readdirSync(cells):[], [], 'owned cell not cleaned');
       for (const file of files(root)) assert.ok(!readFileSync(file, 'utf8').includes(key), 'key leaked into a kept file');

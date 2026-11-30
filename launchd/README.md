@@ -52,3 +52,89 @@ succeeds. It waits for the old label to leave launchd before activating the new
 plist. On bootstrap failure it restores and reloads the previous definition,
 returns nonzero, and retains the backup for diagnosis. Wrappers are never
 replaced, so the old executable remains available throughout rollback.
+
+## Signed identity for an individual job
+
+`build-job-app.mjs` builds a separate native app for any launchd label. Unlike
+`named-program.mjs`, it stays alive while supervising the original program;
+the builder compiles the absolute target path into each signed binary. The native
+launcher never reads Info.plist to select a target, so editing that plist or
+copying the binary beside another plist cannot redirect it. It forwards arguments
+without a shell, inherits environment, cwd and stdio, relays TERM/INT/HUP to
+its immediate child, and returns its exit code or re-raises its terminating signal.
+It observes child exit with waitid(WNOWAIT), disables relay while the zombie
+still pins the pid, then reaps it; this avoids relaying to a reused pid.
+It does not manage the child's descendants or grant privacy permissions.
+
+Arguments after argv[0] come from the LaunchAgent plist and remain user-editable.
+Grant Full Disk Access, Accessibility or other privacy access only to an app
+whose compiled target is a dedicated, non-writable script or loader, with its
+containing directories protected against replacement. That loader must validate
+its arguments; it must not turn them into arbitrary commands or paths. The
+compiled path does not pin the target file's contents. NEVER grant privacy
+access to an app targeting a bare interpreter (bash, sh, python, bun, node, etc.).
+The builder refuses recognized interpreter names, including symlink targets,
+unless `--allow-interpreter` is passed; the override prints the same warning.
+A renamed copy of a shell cannot be detected by name. The dedicated, protected
+loader and its argument validation are the privacy boundary; the name check is
+only a guardrail. env, xargs and awk are also refused as command dispatchers.
+
+Build on the M4 with Command Line Tools and the Developer ID Application identity:
+
+```sh
+node launchd/build-job-app.mjs --label com.example.worker --name 'Example Worker' \
+  --program /absolute/path/to/original/program --out "$HOME/Applications/Golems Jobs" \
+  --sign 'Developer ID Application: Etan Heyman (PPN23G925Y)'
+# Optional: --icon /absolute/path/to/icon.png (or .icns).
+```
+
+The builder emits `<Name>.app`, a universal arm64/x86_64 launcher, a bundled
+icon (default: plain blue placeholder), LSUIElement=true and bundle id
+`<label>.app`. It signs with hardened runtime and verifies `codesign --verify
+--strict`. No entitlements are added. Existing apps are refused, including
+partial failed builds; choose a fresh output directory to rebuild and review
+before replacing an installed artifact. Compiler scratch is created next to the
+bundle in a unique `.job-build-*` directory and removed on success or failure.
+If cleanup also fails, both errors are reported and the original build error
+is preserved.
+This helper never activates jobs.
+An ad-hoc signature requires `--adhoc-for-test` instead of `--sign`; use it only
+in a synthetic output directory, never for an installed job.
+
+Copy the sealed app from the M4 to M1; keep the signing key on the M4. Preserve
+the bundle bytes, verify the signature after transport, and ensure its fixed
+program path exists on that host. Different absolute target paths require
+separate signed builds. Signing is not notarization: this helper does not
+notarize, staple, register with Launch Services or prove Gatekeeper acceptance.
+
+Lane adoption, after that job's app exists: replace `ProgramArguments[0]` with
+`/absolute/path/Example Worker.app/Contents/MacOS/JobLauncher` and append
+`"com.example.worker.app"` to `AssociatedBundleIdentifiers`, preserving existing
+associations without duplicating this id.
+Print the complete proposed plist with only those two fields changed:
+
+```sh
+node launchd/build-job-app.mjs --label com.example.worker --name 'Example Worker' \
+  --program /absolute/path/to/original/program --out "$HOME/Applications/Golems Jobs" \
+  --plist-patch /absolute/path/to/rendered.plist
+```
+
+Patch mode requires no signing flag. It verifies the existing app and matching
+target metadata (the runtime target is compiled into the binary); it never builds,
+signs or writes a plist. It refuses mismatched labels/targets and `Program` or
+`BundleProgram` overrides. All other plist values/types, remaining arguments,
+environment, schedules, cwd and logs survive; XML formatting may change. The
+job's owner reviews and installs the printed definition through its own guarded
+installer. If adopting an env-loader wrapper, keep that loader as the fixed
+target to retain its environment setup.
+
+Proof: `node --test launchd/build-job-app.test.mjs` builds an ad-hoc app under
+`docs.local/item17/`, exercises the actual native binary and checks sealing,
+arguments, env/cwd/stdin/stdout, exit status, signals and print-only patching.
+The suite removes its generated apps and scratch after each run. CI runs the
+refusal tests on Linux; native proof skips with a named reason off macOS or
+without CLT clang.
+The tests do not touch real LaunchAgents, installed apps or signing identities.
+System Settings rendering and attribution of spawned interpreters remain
+**UNPROVEN**, as do TCC consent, update persistence and installed launchd
+behavior on either Mac. A separate authorized rollout must test those surfaces.

@@ -2,7 +2,7 @@
 """Transcript-first debrief: <=12 cue windows / 24 initial stills, preserved evidence, length-aware budget.
 
 Default: extract the targeted stills and hand back so gatherers read them (no
-helper call here). --presort runs the visual-batch.py gather inline.
+helper call here). All image reading belongs to visible T3 children.
 """
 import argparse
 import importlib.util
@@ -93,7 +93,7 @@ def evidence_note(work, mode, status, selected, citations, presorted=True):
             item = readings.get(str(image), {})
             citation = citations.get(image.name)
             if not presorted and citation:
-                visual = f'visual: NOT YET VIEWED; open {image.name} yourself (no helper pre-sort)'
+                visual = f'visual: NOT YET VIEWED; send {image.name} as a T3 attachment'
             else:
                 visual = item.get('finding', '') if item.get('ok') else 'visual: NOT DETERMINED (budget/failed)'
             frame = 'Frame (tile 0, real PTS): '+citation if citation else 'Frame: NOT DETERMINED'
@@ -109,14 +109,8 @@ def main():
     parser.add_argument('--mode', choices=['debrief', 'review', 'gems'], default='debrief')
     parser.add_argument('--concurrency', type=int, default=3)
     parser.add_argument('--budget-seconds', type=float, help='Parent deadline override; default max(600, 24 * video minutes)')
-    parser.add_argument('--presort', action='store_true',
-                        help='Opt in to the visual-batch.py pre-sort; its text is a lead, not evidence')
-    parser.add_argument('--must-read', action='store_true', help='Opt in to budgeted narrated-pointer evidence in debrief/review/gems')
-    parser.add_argument('--helper', type=Path, help='Offline helper override (requires --presort)')
+    parser.add_argument('--must-read', action='store_true', help='Opt in to narrated-pointer evidence')
     args = parser.parse_args()
-    if args.helper and not args.presort:
-        parser.error('--helper requires --presort; the default route calls no helper')
-    args.helper = args.helper or HERE/'visual-gather.py'
     work = args.workdir.resolve()
     reserved = {'transcript.srt', 'transcript.txt', 'audio.wav', 'progress.txt', 'progress.json',
                 'plan.json', 'frames.tsv', 'debrief.md', 'timing.json', 'failure.txt'}
@@ -124,6 +118,11 @@ def main():
     if args.must_read:
         inputs |= {'.qa-mode', 'must-read.tsv', 'deixis-cues.tsv', 'deixis-budget.json',
                    'narration-status.json', 'no-narration.json', 'narrated-plan.json', 'cues.tsv'}
+    # A fresh plan creates only run/cost metadata before transcription. Never
+    # admit a visual directory already containing findings from an earlier pass.
+    planned = work/'visual'
+    if planned.is_dir() and {p.name for p in planned.iterdir()} <= {'run.json', 'cost-admission.json'}:
+        inputs.add('visual')
     if work.exists() and any(p.name not in inputs for p in work.iterdir()):
         parser.error('use a fresh empty workdir; prior evidence must survive')
     if (args.budget_seconds is not None and not 0 < args.budget_seconds < float('inf')) or args.concurrency < 1:
@@ -183,23 +182,8 @@ def main():
                 sheets.append(str(image))
                 citations[image.name] = f'{image.name}\t0\t{pts[1]}'
                 progress(prefix+f'extracted {len(sheets)}/{selected["frame_count"]} stills · ETA unknown')
-        if sheets and not args.presort:
-            status = 'STILLS_READY'  # gatherers read them next; no reserve, no helper
-        elif sheets:
-            # Reserve 205s: N1 drain exceeds launch budget by <=200s at timeout=90.
-            remaining = deadline-time.monotonic()-205
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired('visual reserve', args.budget_seconds)
-            spec = importlib.util.spec_from_file_location('batch', HERE/'visual-batch.py')
-            batch = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(batch)
-            progress(prefix+'visual 0/%s · ETA unknown' % len(sheets))
-            result = batch.run(argparse.Namespace(workdir=work, budget_seconds=remaining,
-                               concurrency=selected['concurrency'], timeout=90, helper=args.helper,
-                               transcript=work/'transcript.srt', frames_tsv=work/'frames.tsv',
-                               question='Describe visible slide/code/chart text and numbers. Do not infer claims from speech. Mark unknown details NOT DETERMINED.',
-                               progress_prefix=prefix), sheets)
-            status = 'COMPLETE' if result == 0 else json.loads((work/'visual/summary.json').read_text())['status']
+        if sheets:
+            status = 'STILLS_READY'  # Native T3 attachment readers own every image read.
         else:
             status = 'TRANSCRIPT_ONLY'
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -213,14 +197,14 @@ def main():
             selected = plan((work/'transcript.srt').read_text(), args.concurrency)
             atomic(work/'plan.json', json.dumps(selected, indent=2)+'\n')
         progress('compiling evidence note · ETA <5s')
-        evidence_note(work, args.mode, status, selected, citations, args.presort)
+        evidence_note(work, args.mode, status, selected, citations, False)
     elapsed = time.monotonic()-started
     if elapsed >= args.budget_seconds and status != 'BUDGET_EXCEEDED':
         status = 'BUDGET_EXCEEDED'
         if selected is not None:
-            evidence_note(work, args.mode, status, selected, citations, args.presort)
+            evidence_note(work, args.mode, status, selected, citations, False)
     progress(f'{status} · elapsed {elapsed:.3f}s · budget {args.budget_seconds:g}s')
-    atomic(work/'timing.json', json.dumps({'mode': args.mode, 'status': status, 'presort': args.presort,
+    atomic(work/'timing.json', json.dumps({'mode': args.mode, 'status': status, 'presort': False,
                  'wall_seconds': elapsed, 'budget_seconds': args.budget_seconds, 'phases': phases}, indent=2)+'\n')
     return 0 if status in ('COMPLETE', 'TRANSCRIPT_ONLY', 'STILLS_READY') else 2
 

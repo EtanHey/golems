@@ -33,6 +33,10 @@ class RealWriterTest(unittest.TestCase):
         (s.remote / '.golems/release.json').write_text(json.dumps(dict(commit=HEAD, version=VERSION)))
         for root in ('.claude/skills', '.agents/skills', '.golems/bin'):
             path = s.remote / root / 'fixture'; path.parent.mkdir(parents=True, exist_ok=True); path.write_text('remote bytes')
+        catalog = json.loads((self.source / 'skills/catalog.json').read_text())['roots']
+        for root, client in (('.claude/skills', 'claude'), ('.agents/skills', 'agents'), ('.codex/skills', 'agents')):
+            for name in catalog[client]:
+                (s.remote / root / name).symlink_to(self.source / 'skills/golem-powers' / name)
         for root in ('Applications', 'BrainLayer', 'audio'):
             path = s.remote / root / 'never-touch'; path.parent.mkdir(parents=True); path.write_text('preserve')
         self.state = s.remote / '.local/state/golems/install-receipts'
@@ -89,8 +93,11 @@ else: os.execv(""" + repr(os.sys.executable) + ', [' + repr(os.sys.executable) +
         self.assertTrue(all(row['path'].startswith(str(self.sync.remote) + '/') for row in r['install_source']['roots']))
         for row in r['install_source']['roots']:
             root = Path(row['path'])
+            # Path.rglob on CI's Python 3.11 does not descend into directory
+            # symlinks; include the catalog targets in this independent hash oracle.
+            files = [Path(directory) / name for directory, _, names in os.walk(root, followlinks=True) for name in names]
             lines = [str(p.relative_to(root)) + '\t' + hashlib.sha256(p.read_bytes()).hexdigest() + '\n'
-                     for p in sorted(root.rglob('*')) if p.is_file()]
+                     for p in files if p.is_file()]
             self.assertEqual(row['tree_sha256'], hashlib.sha256(''.join(sorted(lines)).encode()).hexdigest())
         roots = [row['path'] + '\t' + row['tree_sha256'] + '\n' for row in r['install_source']['roots']]
         self.assertEqual(r['installed']['content_sha256'], hashlib.sha256(''.join(sorted(roots)).encode()).hexdigest())
@@ -136,3 +143,20 @@ else: os.execv(""" + repr(os.sys.executable) + ', [' + repr(os.sys.executable) +
         before = self.tree()
         self.assertIn('m1-receipt: LIVE', self.hook())
         self.assert_receipt_only(before)
+
+    def test_missing_catalog_skill_prevents_live_release_receipt(self):
+        name = json.loads((self.source / 'skills/catalog.json').read_text())['roots']['agents'][0]
+        for root in ('.claude/skills', '.agents/skills', '.codex/skills'):
+            entry = self.sync.remote / root / name
+            if not entry.is_symlink():
+                continue
+            with self.subTest(root=root):
+                target = entry.readlink()
+                entry.unlink()
+                before = self.tree()
+                self.assertIn('m1-receipt: INSTALLED_NOT_ACTIVE', self.hook())
+                self.assert_receipt_only(before)
+                receipt = json.loads((self.state / 'golems/latest-skills-sync-release-channel.json').read_text())
+                self.assertEqual(receipt['verdict'], 'INSTALLED_NOT_ACTIVE')
+                self.assertIn('local: ' + root + '/' + name + ' missing', receipt['reasons'])
+                entry.symlink_to(target)

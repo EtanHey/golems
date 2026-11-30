@@ -29,7 +29,7 @@ if (name === 'gh') {
 else if (a[2] === 'status') { if (e.NO_LEASE || a[1].endsWith('dirty')) console.log(' M dirty'); }
 else process.exit(9);
 `;
-    for (const name of ['git', 'gh', 'bash']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
+    for (const name of ['git', 'gh', 'bash', 'python3']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
     writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'), "console.log('freshness PASS');");
     const run = (extra = {}, args = []) => spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
       { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH,
@@ -71,37 +71,116 @@ else process.exit(9);
 });
 
 
-test('post-merge wrapper blocks missing Codex trust before lease selection or receipts', () => {
+// One fake for gh, git and bash that logs every call. A valid lease exists (PR #7, clean worktree at its head)
+// unless NO_LEASE is set; LIVE_ROWS_EXIT and STICKY steer the live-rows run and the posted receipt.
+function sandbox(prefix) {
   mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
-  const dir = mkdtempSync(resolve('docs.local/l3-tests/post-merge-trust-'));
-  try {
-    mkdirSync(join(dir, 'scripts/ratchet'), { recursive: true });
-    mkdirSync(join(dir, 'bin'));
-    copyFileSync(resolve('scripts/ratchet/post-merge-live.mjs'), join(dir, 'scripts/ratchet/post-merge-live.mjs'));
-    const fake = `#!/usr/bin/env node
+  const dir = mkdtempSync(resolve('docs.local/l3-tests/' + prefix));
+  mkdirSync(join(dir, 'scripts/ratchet'), { recursive: true });
+  mkdirSync(join(dir, 'bin'));
+  copyFileSync(resolve('scripts/ratchet/post-merge-live.mjs'), join(dir, 'scripts/ratchet/post-merge-live.mjs'));
+  const fake = `#!/usr/bin/env node
 const fs = require('fs'), a = process.argv.slice(2), e = process.env;
 const name = require('path').basename(process.argv[1]);
 fs.appendFileSync(e.CALL_LOG, name + ' ' + a.join(' ') + '\\n');
-if (name === 'bash' && a[0].endsWith('install-hooks.sh')) {
-  if (a.includes('--status')) {
-    console.log('codex wiring=ok enabled=true registered=true source=true trust=' + e.HOOK_TRUST);
+if (name === 'bash') {
+  if (a[0].endsWith('install-hooks.sh') && a.includes('--status')) {
+    console.log('codex wiring=ok enabled=true registered=true source=true trust=' + (e.HOOK_TRUST || 'ok'));
     process.exit(1);
   }
-  process.exit(0);
+  if (a[0].endsWith('install-hooks.sh')) process.exit(0);
+  if (a[0].endsWith('live-rows.sh')) { if (e.STICKY_AFTER) require('fs').writeFileSync(e.CALL_LOG + '.posted', ''); process.exit(Number(e.LIVE_ROWS_EXIT || 0)); }
+  process.exit(8);
 }
-process.exit(9);
+if (name === 'gh' && a[0] === 'pr') console.log(JSON.stringify([{number:7,headRefName:'lease',headRefOid:'abc'}]));
+else if (name === 'gh' && a[0] === 'api') { const fs = require('fs'); if (e.GH_FAIL_FIRST && !fs.existsSync(e.CALL_LOG + '.looked')) { fs.writeFileSync(e.CALL_LOG + '.looked', ''); process.exit(1); } const s = e.STICKY_AFTER && require('fs').existsSync(e.CALL_LOG + '.posted') ? e.STICKY_AFTER : e.STICKY; console.log(JSON.stringify([s ? [JSON.parse(s)] : []])); }
+else if (name === 'gh' && a[0] === 'release') {
+  if (e.RELEASE === 'stall') setInterval(() => {}, 1e6);
+  else if (e.RELEASE === 'ready') console.log(JSON.stringify({ isDraft: false, assets: ['golems-' + a[2].slice(1) + '.tar.gz', 'MANIFEST.json', 'SHA256SUMS'].map(name => ({ name, state: 'uploaded' })) }));
+  else { console.error('release not found'); process.exit(1); }
+}
+else if (name === 'python3') {
+  if (a[0] === '-B' && a[1].endsWith('scripts/ratchet/sync-m1.py') && a[2] === '--check-authorization' && e.M1_AUTH === 'valid') process.exit(0);
+  console.error('M1 sync not authorized (Etan #32)'); process.exit(1);
+}
+else if (a[0] === 'worktree') process.stdout.write('worktree /lease\\0HEAD abc\\0branch refs/heads/lease\\0\\0');
+else if (a.includes('--git-common-dir')) console.log('.git');
+else if (a[2] === 'rev-parse' && a[1].endsWith('/.worktrees/hooks-live')) console.log('c0ffee1' + '0'.repeat(33));
+else if (a[2] === 'show' && a.includes('--format=%ct')) console.log('1795910399');
+else if (a[2] === 'rev-parse') console.log('abc');
+else if (a[2] === 'status') { if (e.NO_LEASE) console.log(' M dirty'); }
+else process.exit(9);
 `;
-    for (const name of ['bash', 'gh', 'git']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
-    const log = join(dir, 'calls');
-    const run = (trust, args = ['--lease-pr', '7']) => spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
-      { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH, CALL_LOG: log, HOOK_TRUST: trust } });
-    // A missing --lease-pr fails before ANY side effect: no hook update, no status probe, no gh.
-    writeFileSync(log, '');
-    const unpinned = run('missing', []);
+  for (const name of ['bash', 'gh', 'git', 'python3']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
+  writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'),
+    `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.CALL_LOG, 'freshness\\n'); console.log('live-tier freshness abc12345: FAIL: receipt ok:false'); process.exit(1);`);
+  writeFileSync(join(dir, 'scripts/ratchet/prune-runs.mjs'),
+    `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.CALL_LOG, 'prune ' + process.argv.slice(2).join(' ') + '\\n'); console.log('Apply: 0/0 entries');`);
+  const log = join(dir, 'calls');
+  const run = (env = {}, args = ['--lease-pr', '7']) => {
+    writeFileSync(log, ''); rmSync(log + '.posted', { force: true }); rmSync(log + '.looked', { force: true });
+    const r = spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
+      { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH, CALL_LOG: log, ...env } });
+    return { ...r, calls: readFileSync(log, 'utf8') };
+  };
+  return { dir, run };
+}
+
+test('post-merge wrapper changes nothing on the machine without a valid lease', () => {
+  const { dir, run } = sandbox('post-merge-nolease-');
+  try {
+    for (const [env, args] of [[{ NO_LEASE: '1' }, ['--lease-pr', '7']], [{}, ['--lease-pr', '8']], [{}, ['--lease-pr', '7', '--lease-repo', '/elsewhere']]]) {
+      const r = run(env, args);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('no valid lease');
+      expect(r.calls).toContain('gh pr list');
+      expect(r.calls).not.toContain('install-hooks.sh');
+      expect(r.calls).not.toContain('live-rows.sh');
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post-merge wrapper reports a failed live-rows run: receipt URL, freshness, prune, exit non-zero', () => {
+  const { dir, run } = sandbox('post-merge-rowsfail-');
+  try {
+    const url = 'https://example.invalid/receipt';
+    const sticky = updated => JSON.stringify({ user: { login: 'EtanHey' }, body: '<!-- ratchet-table: golems-ratchet-live -->', html_url: url, updated_at: updated });
+    // Rows failed after posting (#1366, 2026-11-26): the URL is printed, freshness and prune still run.
+    const posted = run({ LIVE_ROWS_EXIT: '1', STICKY: sticky('2026-11-26T08:42:00Z'), STICKY_AFTER: sticky('2026-11-26T08:53:54Z') });
+    expect(posted.status).toBe(1);
+    expect(posted.stdout).toContain('receipt posted: ' + url + '\nlive-tier freshness abc12345: FAIL');
+    expect(posted.calls).toContain('freshness\nprune --apply\n');
+    expect(posted.stderr).toContain('post-merge-live: live rows FAILED (exit 1); receipt posted: ' + url
+      + '; freshness: live-tier freshness abc12345: FAIL: receipt ok:false');
+    expect(posted.stderr).not.toContain('null');
+    // Rows died before posting: an older sticky is not this run's receipt, and none at all says so.
+    // Codex r1: an unchanged sticky updated seconds ago (a prior run's, or clock skew) is still not this run's receipt.
+    const stale = run({ LIVE_ROWS_EXIT: '2', STICKY: sticky(new Date().toISOString()) });
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toContain('live rows FAILED (exit 2); no receipt posted by this run (last receipt ' + url);
+    expect(stale.calls).toContain('prune --apply');
+    // Codex r2: a failed pre-run lookup must not crash; it says it cannot tell and still shows the URL.
+    const unknown = run({ LIVE_ROWS_EXIT: '1', GH_FAIL_FIRST: '1', STICKY: sticky('2026-11-26T08:53:54Z') });
+    expect(unknown.status).toBe(1);
+    expect(unknown.stderr).toContain('live rows FAILED (exit 1); receipt ' + url + ' (cannot tell if this run posted it: pre-run lookup failed)');
+    expect(unknown.stderr).not.toContain('TypeError');
+    const none = run({ LIVE_ROWS_EXIT: '2' });
+    expect(none.status).toBe(1);
+    expect(none.stderr).toContain('live rows FAILED (exit 2); no receipt posted; freshness:');
+    expect(none.stderr).not.toContain('null');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('post-merge wrapper blocks missing Codex trust after the lease and before receipts', () => {
+  const { dir, run } = sandbox('post-merge-trust-');
+  try {
+    // A missing --lease-pr fails before ANY tool call: no gh, no hook update, no status probe.
+    const unpinned = run({ HOOK_TRUST: 'missing' }, []);
     expect(unpinned.status).toBe(1);
     expect(unpinned.stderr).toContain('--lease-pr is required');
-    expect(readFileSync(log, 'utf8')).toBe('');
-    const missing = run('missing');
+    expect(unpinned.calls).toBe('');
+    const missing = run({ HOOK_TRUST: 'missing' });
     expect(missing.status).toBe(3);
     expect(missing.stdout).toBe([
       'post-merge-live: BLOCKED — Codex hook trust missing (new or changed hook definitions).',
@@ -110,13 +189,93 @@ process.exit(9);
       "No receipt posted, so live-freshness's grace window still applies.",
       '',
     ].join('\n'));
-    const calls = readFileSync(log, 'utf8').trim().split('\n');
-    expect(calls).toHaveLength(2);
-    expect(calls[0]).toEndWith('--host mbp --update --apply');
-    expect(calls[1]).toEndWith('--host mbp --status');
+    const calls = missing.calls.trim().split('\n');
+    // The lease is found and validated (read-only) before the hook install, the only side effect, runs.
+    expect(calls[0]).toStartWith('gh pr list');
+    expect(calls).toHaveLength(6);
+    expect(calls[4]).toEndWith('install-hooks.sh --host mbp --update --apply');
+    expect(calls[5]).toEndWith('install-hooks.sh --host mbp --status');
+    expect(missing.calls).not.toContain('live-rows.sh');
     // Even a failed status probe continues when it does not report missing trust.
-    writeFileSync(log, '');
-    expect(run('ok').status).toBe(1);
-    expect(readFileSync(log, 'utf8')).toContain('gh pr list');
+    // (The sandbox's freshness always FAILs, so a clean rows run still exits 1, after prune.)
+    const ok = run({ HOOK_TRUST: 'ok', STICKY: JSON.stringify({ user: { login: 'EtanHey' }, body: '<!-- ratchet-table: golems-ratchet-live -->', html_url: 'https://example.invalid/r' }) });
+    expect(ok.status).toBe(1);
+    expect(ok.stdout).toContain('https://example.invalid/r\nlive-tier freshness abc12345: FAIL');
+    expect(ok.stderr).toContain('post-merge-live: freshness failed (exit 1)');
+    expect(ok.calls).toContain('prune --apply');
+    expect(ok.calls).toContain('live-rows.sh --merged-pr 42 --lease-pr 7 --lease-repo /lease');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Brief golemsgreen-w8 (supersedes closed #1397): after the hook install, post-merge-live asks sync-m1.py whether
+// Etan #32 authorizes the M1 sync, waits (bounded) for the LIVE_HEAD release, then requests the sync from live-rows.
+const LIVE_TAG = 'v2026.11.28-c0ffee1'; // UTC date of 1795910399 (23:59:59Z; already the 29th in Israel)
+const rowsCall = calls => calls.split('\n').find(line => line.includes('live-rows.sh')) ?? '';
+
+test('post-merge wrapper requests the authorized M1 sync after the release wait', () => {
+  const { dir, run } = sandbox('post-merge-sync-');
+  try {
+    const r = run({ M1_AUTH: 'valid', RELEASE: 'ready' });
+    const calls = r.calls.trim().split('\n');
+    expect(rowsCall(r.calls)).toEndWith('live-rows.sh --merged-pr 42 --lease-pr 7 --lease-repo /lease --sync-m1');
+    const at = text => calls.findIndex(line => line.includes(text));
+    expect(at('install-hooks.sh --host mbp --status')).toBeGreaterThan(at('install-hooks.sh --host mbp --update --apply'));
+    expect(at('sync-m1.py --check-authorization')).toBeGreaterThan(at('install-hooks.sh --host mbp --status'));
+    expect(at('gh release view ' + LIVE_TAG + ' --repo EtanHey/golems')).toBeGreaterThan(at('sync-m1.py --check-authorization'));
+    expect(at('live-rows.sh')).toBeGreaterThan(at('gh release view'));
+    expect(r.stdout).toContain(`post-merge-live: release ${LIVE_TAG} published for c0ffee10`);
+    expect(r.stdout).not.toContain('not authorized');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post-merge wrapper keeps the read-only path and says so without the #32 authorization', () => {
+  const { dir, run } = sandbox('post-merge-noauth-');
+  try {
+    const r = run({ RELEASE: 'ready' });
+    expect(r.calls).toContain('sync-m1.py --check-authorization');
+    expect(rowsCall(r.calls)).toEndWith('live-rows.sh --merged-pr 42 --lease-pr 7 --lease-repo /lease');
+    expect(r.calls).not.toContain('gh release view');
+    expect(r.stdout).toContain('M1 sync not authorized (Etan #32): parity may fail after a skill-touching merge\n');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post-merge wrapper stops before the rows when the LIVE_HEAD release never appears', () => {
+  const { dir, run } = sandbox('post-merge-norelease-');
+  try {
+    const r = run({ M1_AUTH: 'valid', RELEASE: 'missing' }, ['--lease-pr', '7', '--release-wait-min', '0.02']);
+    expect(r.status).toBe(1);
+    expect(r.calls).toContain('gh release view ' + LIVE_TAG);
+    expect(r.calls).not.toContain('live-rows.sh');
+    expect(r.stdout).toContain(`waiting up to 0.02 min for release ${LIVE_TAG}`);
+    expect(r.stderr).toContain(`post-merge-live: release ${LIVE_TAG} for c0ffee10 not published after 0.02 min (last check: gh release view failed (exit 1): release not found)`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post-merge wrapper bounds a stalled gh release view by the wait deadline', () => {
+  const { dir, run } = sandbox('post-merge-stall-');
+  try {
+    const started = Date.now();
+    const r = run({ M1_AUTH: 'valid', RELEASE: 'stall' }, ['--lease-pr', '7', '--release-wait-min', '0.05']);
+    const elapsed = Date.now() - started;
+    expect(r.status).toBe(1);
+    expect(r.calls).not.toContain('live-rows.sh');
+    expect(r.stderr).toContain(`release ${LIVE_TAG} for c0ffee10 not published after 0.05 min (last check: gh release view did not answer before the deadline`);
+    expect(elapsed).toBeLessThan(15_000); // 3 s deadline; an unbounded gh call would hang until the test timeout
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30_000);
+
+test('post-merge wrapper passes an explicit --no-sync-m1 opt-out through with its reason', () => {
+  const { dir, run } = sandbox('post-merge-optout-');
+  try {
+    const r = run({ M1_AUTH: 'valid', RELEASE: 'ready' }, ['--lease-pr', '7', '--no-sync-m1', 'synced by hand after #1358']);
+    expect(rowsCall(r.calls)).toEndWith('live-rows.sh --merged-pr 42 --lease-pr 7 --lease-repo /lease --no-sync-m1');
+    expect(r.calls).not.toContain('sync-m1.py');
+    expect(r.calls).not.toContain('gh release view');
+    expect(r.stdout).toContain('post-merge-live: M1 sync skipped (--no-sync-m1): synced by hand after #1358\n');
+    for (const bad of [['--no-sync-m1', ' '], ['--release-wait-min', '0'], ['--release-wait-min', 'soon']]) {
+      const refused = run({}, ['--lease-pr', '7', ...bad]);
+      expect(refused.status).toBe(1);
+      expect(refused.calls).toBe('');
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

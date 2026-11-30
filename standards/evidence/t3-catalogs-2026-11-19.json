@@ -1,0 +1,40 @@
+{
+  "captured": "2026-11-19",
+  "source": "T3 orchestrator_capabilities on each Mac. Ids and option names only; refresh by re-running it and editing this file.",
+  "macs": {
+    "M1": {
+      "antigravity": {
+        "gemini-4-neon": ["thinking_level"],
+        "gemini-4-argon": ["thinking_level"],
+        "gemini-4-hydrogen": ["thinking_level"],
+        "gemini-3.8-flash": ["thinking_level"],
+        "claude-opus-5-5": ["thinking_level"],
+        "claude-sonnet-5-5": ["thinking_level"],
+        "gpt-oss-120b-medium": ["thinking_level"]
+      },
+      "claudeAgent": {
+        "claude-opus-5-5": ["effort", "ultracode", "fastMode"],
+        "claude-sonnet-5-5": ["effort", "ultracode"],
+        "claude-haiku-5-5": ["effort", "ultracode"],
+        "claude-fable-5-2": ["effort", "ultracode"]
+      }
+    },
+    "M4": {
+      "antigravity": {
+        "gemini-4-neon": ["thought_level"],
+        "gemini-4-argon": ["thought_level"],
+        "gemini-4-hydrogen": ["thought_level"],
+        "gemini-pro-orchestrator-neon": ["thought_level"],
+        "gemini-pro-orchestrator-g1-pro": ["thought_level"]
+      }
+    }
+  },
+  "rechecked": {
+    "2026-11-24": {
+      "source": "orchestrator_capabilities search 'neon' on each Mac, for the gemini.judgment role",
+      "M1": "antigravity lists gemini-4-neon with option thinking_level, but the instance cannot run a child: 'Antigravity 1.4.5 predates the Antigravity CLI and no longer works with this T3 Code release.' gemini-pro-orchestrator-neon is not listed. The agy CLI on the M1 lists gemini-4-neon-{low,medium,high,xhigh} and gemini-pro-orchestrator-neon.",
+      "M4": "antigravity lists gemini-4-neon and gemini-pro-orchestrator-neon, both with option thought_level; the instance can run a child.",
+      "cursor": "both Macs' cursor instance also lists gemini-4-neon (options contextWindow, reasoning_effort). Not a route: Cursor stays Auto-only (/agent-routing)."
+    }
+  }
+}

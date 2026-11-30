@@ -1,13 +1,109 @@
 # Worktree cleanup safety
 
 `worktree-gc.sh --apply` removes only clean, merged, idle, unused one-level
-`<main>/.worktrees/<name>` worktrees. Open PR branches, live process/cmux cwd,
+`<main>/.worktrees/<name>` worktrees, same-repository registered
+`~/Gits/<repo>-worktrees/<name>` worktrees (when the main is `~/Gits/<repo>`),
+and proven-finished trees under
+`~/.t3/worktrees` (including registered nested descendants). Open PR branches, live process/cmux cwd,
 locked trees, hooks-live, nested Git repositories and reflog-only commits are kept.
 `--repo` must name a Git toplevel; `--path` selects one registered linked tree.
+Every in-scope tree, including ordinary `.worktrees` candidates, requires a
+successful T3 binding lookup. A missing/unreadable database, missing schema or
+failed probe is KEEP-undetermined; an unsettled or active binding is KEEP-live,
+even when archived. Malformed non-string/invalid path rows are skipped with a
+reason in the run log so they cannot disable other bindings. State-probe reason
+cells carry short categories; full probe details stay in the run log.
+
+Every mode (`--dry-run`, `--prune-plan`, `--apply`, T3) makes the same freshness
+decision, so a report never says REMOVE for a tree apply would keep. A tree is
+KEEP-active while its newest of creation (the admin dir's `commondir`, written
+once by `git worktree add`) or HEAD/index/COMMIT_EDITMSG/`logs/HEAD` activity is
+inside `--idle-hours` (default 6). A tree created under 1 hour ago is KEEP-active
+even with `--idle-hours 0`, with or without `--path`: a worker's minutes-old,
+commit-less lane looks exactly like a clean merged tree, and nothing in Git can
+tell them apart. Unreadable times are KEEP-undetermined. Apply re-checks
+freshness after archiving, just before removal. To retire your own lane inside
+its first hour, use `git worktree remove` (never `--force`).
+
+Sibling admission requires a direct child listed by that main repository's Git
+worktree census and a matching Git common directory. Unregistered entries,
+clones and foreign-repository registrations are reported KEEP-out-of-scope
+in the owner queue (`latest.json`/`latest.md` on a full sweep, `last-run.*` on
+scoped runs), with owner repo, path, size when measurable, and reason. These
+sibling exclusions are reported immediately, without the stale-work age filter.
+Symlinked roots/entries are refused. The same ancestry, open-PR, T3 binding,
+index, idle, liveness, archive and removal-lock guards apply. `--path` supports
+these siblings but still refuses the main checkout and paths through symlinks.
+Sibling identity is rechecked after archival before `git worktree remove`.
+The default sweep remains a dry run; only `--apply` removes trees. Nightly
+wrapper admission and scheduling are unchanged.
 
 `--dry-run` reports merge eligibility. `--prune-plan` also checks the nightly
-idle/live/nested-repository guards and emits REMOVE without archiving or deleting.
+live/nested-repository guards and emits REMOVE without archiving or deleting.
 A REMOVE plan still requires successful archive verification before deletion.
+
+T3 removal additionally requires a bound settled thread (archival alone is insufficient)
+and a positively proven merged or closed branch PR, no active or
+pending run/session/request/turn/background task, no scheduled work or T3 project
+root inside the candidate, and no pinned/recovery-held binding. Missing state,
+schema or bindings means KEEP-undetermined. Canonical paths match aliases in the
+read-only T3 database. Thread updates and all filesystem entries (ignored notes
+and output included), plus Git admin activity, must be at least 24 hours old;
+`--idle-hours 0` cannot waive this minimum. A complete user-wide open-file snapshot
+must prove no descriptor, cwd or mapped file inside the candidate. Partial or
+failed probes keep it. These T3 proofs run again after archival, before removal.
+
+Open PRs are fetched once per repository with `gh pr list --state open --json
+headRefName,number --limit 500`. A full 500-row response is incomplete and keeps
+unknown candidates. T3 candidates require a branch-specific merged/closed PR
+query even when HEAD is on the default branch. Other trees only need a per-branch
+merged-head query when ahead of base; a branch name alone never proves the local HEAD was merged. Closed PRs
+whose HEAD is absent from the default branch and merged PR heads remain kept to
+protect unmerged commits. Lookup failures affect only candidates needing that
+proof, and reports retain stderr categories (rate-limit, authentication,
+forbidden, not-found, network, gh-failed), without raw stderr. Any tree with a branch is kept if the open snapshot fails,
+including HEADs already on the default branch; known open PRs are always kept. No repository-wide merged PR crawl is performed.
+
+## First run on each Mac: list only, then wait for orc
+
+The first run on **each** Mac must use `--prune-plan`. Do not enable an automatic
+apply schedule or run `--apply` before orc answers the posted plan for that Mac.
+Approval of one host does not authorize the other. The lead runs, from the reviewed
+checkout on that host:
+
+```bash
+hostname
+git rev-parse HEAD
+scripts/worktree-gc.sh --prune-plan
+```
+
+The command prints `List-only plan TSV: <absolute-path>` and writes that unique
+`docs.local/worktree-gc-<timestamp>-<pid>.log.plan.tsv`. Post the TSV itself (or its
+readable local artifact link), host identity, source SHA, command, timestamps and
+exit status to the lead's storage collab for orc. **Wait for orc's answer.** Do not
+infer approval from a successful exit, REMOVE rows, silence or elapsed time. A
+partial run or any unknown inventory must be disclosed, never treated as complete.
+Keep the dated per-host plan and answer together as the first-run receipt.
+
+The TSV has one row per registered linked candidate, including KEEP and tool-managed
+rows (the main checkout is protected and excluded). Columns are `repo`, `path`,
+`branch`, `verdict`, `reason`, `size_bytes` (allocated `du -sk` size converted to
+bytes), `notes_to_archive_json` and `inventory_status`. Notes inventory uses the
+same ignored-path/cache classification as the actual archiver and lists relative
+paths, including ignored notes inside directories. It does not copy or hash file
+contents. TSV fields escape backslash, tab, newline and carriage return as in the
+archive receipt; unescape a cell before decoding its JSON. Size failures show
+`UNKNOWN`; failed notes inventories show JSON `null` and `notes-unknown`. Incomplete
+inventory downgrades a TSV REMOVE to KEEP-undetermined. Review the TSV as the
+list-only approval artifact, not the earlier console eligibility messages.
+
+Prune-plan does run `git fetch --prune`, updating remote-tracking refs. It also
+runs the idle/live/nested guards and writes logs, reports and the TSV:
+it never archives notes, takes the removal lock or calls worktree removal. Real
+archive hashes and RECEIPT.tsv are produced only on a later approved apply, before
+each removal. A plan is not an archive receipt or a promise that apply will remove
+anything; all runtime guards still apply. Existing `--dry-run` remains a less
+complete eligibility report and is not the first-run approval artifact.
 
 Ignored data is archived under the main checkout's `docs.local/worktree-archive/`.
 Only ignored caches at known locations are disposable. Every docs.local subtree
@@ -29,7 +125,7 @@ scans run without the heavy-suite lock. Each apply archive/removal takes
 `~/.local/state/golems/heavy-suite.lock` (`GOLEMS_HEAVY_LOCK`) exclusively and
 nonblocking, retaining exclusion from suite slots without blocking their queue
 for a whole sweep. A held suite lock produces a durable `KEEP-busy` row, even
-for a young worktree, and leaves its archive/removal for the next run. Failure to
+under `--idle-hours 0`, and leaves its archive/removal for the next run. Failure to
 open/acquire the lock keeps the candidate undetermined. Only the removal parent
 holds the descriptor; archive/git children cannot retain it. Dry runs and prune
 plans never acquire it. The original whole-sweep exclusion (ccb66f4d) avoided
@@ -59,13 +155,13 @@ its path, including on refusal.
 
 The default completed-run reports now live in the pin's `docs.local/worktree-gc/latest.{json,md}`
 (unless `WORKTREE_GC_REPORT_DIR` overrides that location).
-Refused nights are visible only in the launchd log (`StandardErrorPath`),
+Refused nights are visible in the launchd log (`StandardErrorPath`),
 rendered as `@GOLEMS_ROOT@/docs.local/worktree-gc-launchd.log`; they do not update
 `latest.*`. Inspect that log to detect a pin that keeps refusing.
 Verification can still race a concurrent `install-hooks --update`; the installer
 does not take the nightly lock.
 
-Tests build repositories outside any Git tree and guard every GC invocation against
+Tests build independent repositories (optionally under worktree-local docs.local) and guard every GC invocation against
 leaving the fixture root. Never probe `--apply` on a real repository. Installation
 and launchd loading belong to the lead after review and merge.
 
@@ -121,3 +217,58 @@ host runs are proved.
 
 The report-only condition changes merge gating, not the creation floor or any
 permission to delete. Real GC, activation and installation remain lead-owned.
+
+### List-run proof snapshots
+
+Read-only runs capture live skill/hook symlink targets once. An independent
+startup cwd-only lsof view retains the 90% process-coverage rule for ordinary
+liveness checks. A separate strict full open-file snapshot serves T3 proofs;
+its failure is categorized as `open-file-snapshot-unavailable`. They read the T3 database in one read transaction,
+retaining only bound threads, project roots, enabled schedules, and unfinished
+state for bound threads in a compact run-local database beside the log. Missing
+or failed proof inputs keep affected candidates undetermined; a failed full-file
+capture does not replace the independent cwd view. Probe diagnostics stay in the run log. A validated census
+with no linked worktrees skips remote lookups because there are no candidate
+verdicts to prove. Prune plans reuse the initial remote refresh per repository;
+its network commands have a 45-second deadline and fail closed on timeout.
+Apply retains fresh remote rechecks before removal. Per-run database, open-file
+and symlink snapshots are removed on exit; plan tables and audit logs remain.
+
+These snapshots describe the plan's observation time. `--apply` clears snapshot
+inputs and retains the fresh per-candidate and post-archive removal proofs.
+A plan is not permission to remove a tree using stale observations.
+### Nightly release pins and notifications
+
+The nightly wrapper also accepts the active `~/.golems/current` release under
+`~/.golems/releases`. It verifies the installed receipt's full commit, version
+and manifest hash, every manifest file's checksum and mode, and refuses symlinks
+or unmanifested files in scripts. The main checkout's fetched origin/master must
+contain that commit, which must include the archiver safety floor
+`c2fb389974ebc18df088a28e08f011220edd2b8f`. Worktree pin checks remain in place.
+This verifies installed integrity, not independent publisher authentication.
+
+Every admitted run captures a dated plan followed by apply output in
+`~/.local/state/golems/worktree-gc/nightly-*.log` (override with
+`GOLEMS_WORKTREE_GC_RECEIPT_DIR`). Apply repeats its own safety checks.
+Set `GOLEMS_WORKTREE_GC_NOTIFY` to a private inbox path in the installed plist
+to opt in. One small O_APPEND write reports the removal count and receipt path
+when anything was removed; raw failures other than 0 or 3 append one ALARM,
+including refused pins and timeouts. Zero-removal successful nights stay silent.
+The inbox parent must already exist. Notification write errors are logged.
+
+Release rows are also checked against the claimed commit's Git blobs and modes
+in the main checkout. The generated release package.json must equal the
+release builder's runtime dependency projection of that commit's package.json.
+Stray `__pycache__/*.pyc` files are refused, including manually generated bytecode;
+they require investigation and cleanup before the next run. The wrapper prevents
+its own Python processes from generating bytecode. All GC logs, journals and
+reports go to the main checkout's docs.local, including for release pins.
+
+On a release-only host without the hooks-live symlink, configure the installed
+plist's ProgramArguments wrapper and WorkingDirectory under `~/.golems/current`,
+and set `GOLEMS_WORKTREE_GC_PIN_ROOT` to that absolute current path in its
+EnvironmentVariables. The override warning is intentional. The default hooks-live
+symlink to current also works. The notification inbox may itself be a symlink.
+Plan exit 3 means completed with KEEP-unpushed and still proceeds to apply.
+TERM, INT and HUP are forwarded to the supervisor, which kills the GC process
+group and reaps it before releasing the lock and emitting the alarm.

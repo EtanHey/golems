@@ -220,6 +220,16 @@
       "timeout_s": 180
     },
     {
+      "id": "ruleset-strict",
+      "metric": "master ruleset 23948189 active with strict (up-to-date) required checks incl. ratchet; bypass_actors is hidden from GITHUB_TOKEN, so live row ruleset-tight checks it",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "command": "node scripts/ci/ruleset-tight.mjs --visible",
+      "timeout_s": 60
+    },
+    {
       "id": "installed-skill-parity",
       "metric": "installed skill name/hash/exec-bit sets and recorded release.json versions identical on both Macs (install kind/target and regular skill-root markers ignored; required readability and disclosed invalid entries retained), and per configured Claude config dir the enabledPlugins true-key sets identical (missing/malformed settings.json fails) [WARN-only until I5 merges and M1 run 2 succeeds, hard backstop 2026-11-09, then blocking again]",
       "kind": "real",
@@ -233,6 +243,16 @@
       "fix_fixture": "004e25a1af0fc78f712c28fa1b209b29895bb66ea771a052785c62d8e1385752",
       "command": "python3 -B scripts/ratchet/installed-skills.py",
       "timeout_s": 90
+    },
+    {
+      "id": "ruleset-tight",
+      "metric": "master ruleset 23948189 has no bypass actors, is active, and has strict required checks incl. ratchet (lead admin token; post-merge, lead-run)",
+      "kind": "unit",
+      "runner": "live",
+      "direction": "pass",
+      "ceiling": true,
+      "command": "node scripts/ci/ruleset-tight.mjs",
+      "timeout_s": 60
     },
     {
       "id": "disk-free-floor",
@@ -263,6 +283,40 @@
       "bug_fixture": "2f4a3f8e232ae908bc6a0516b102001b8d946e3c4c9726f3b07251ca027f7688",
       "fix_fixture": "5b01f0ceda336433b74a74283513a30913967fe2cf9a7f6d1ea124f3a4ef9cda",
       "command": "node scripts/ratchet/mac/ratchet-runs-size.mjs"
+    },
+    {
+      "id": "owner-catalog-skill-links",
+      "metric": "Synthetic owner catalog links: real parity CLI fails before linking and passes after; incomplete receipts refuse LIVE",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "feada902ad35eee1f73a28a45d8ae138003685b0",
+      "fix_sha": "814e2407e22ae83d9b7bc9b11dee4d558808b312",
+      "command": "node --test scripts/tests/catalog-skill-links.test.mjs",
+      "timeout_s": 90
+    },
+    {
+      "id": "qa-video-symlink-plan",
+      "metric": "real plan CLI resolves model roles through installed skill and entrypoint symlinks in scratch HOME",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "5fbe9299244e364eb5433dac2351c481113b40f0",
+      "fix_sha": "cc44c2d4",
+      "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_symlink_plan.py"
+    },
+    {
+      "id": "qa-video-tile-noun",
+      "metric": "real visual-batch CLI recovers bare tile nouns, rejects malformed tile punctuation, and preserves executed base verdicts on T-shaped cases",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "016d044a199a67df2a1e424140b3ae554f712a13",
+      "fix_sha": "56cfb0e5042b6c0178ae9d097b1f4ade81464195",
+      "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_tile_noun.py"
     }
   ]
 }

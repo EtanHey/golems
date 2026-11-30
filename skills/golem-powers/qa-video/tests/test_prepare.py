@@ -1,6 +1,7 @@
 """Real ffmpeg media preparation; whisper output is deterministic in tests."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -127,18 +128,13 @@ def test_skill_owns_iterative_loop():
         assert 'own shell' in text
         assert 'never open a terminal pane' in text.lower()
         assert 'video-qa' in text
-        assert 'qa-video-runner' in text and 'video-gems' in text
-        assert 'claude-image-helper.py' in text or 'tool-free Claude' in text
+        if relative != 'workflows/process.md':
+            assert 'qa-video-runner' in text and 'video-gems' in text
         assert 'explicitly' in text and 'visible Gemini worker' in text
         assert 'never read images' not in text.lower() and 'for every sheet/frame' not in text
-        if relative == 'workflows/gems.md':
-            # Exhaustive gems keeps its reader fan-out (out of the 2026-11-12 QA split's scope).
-            assert 'reads the images itself' in text and 'a lead, never evidence' in text
-        else:
-            # 2026-11-12 (Etan via orc): gatherers read the frames; one Opus judge judges their text.
-            assert 'reads the images itself' not in text and 'a lead, never evidence' not in text
-            assert 'claude-image-helper.py' in text and 'TOOLING FAILURE' in text
-            assert 'spot-check' in text.lower() and 'Never fall back to' in text
+        assert 'delegate_task' in text and 't3_thread_send_attachments' in text
+        assert 'TOOLING FAILURE' in text and 'NEEDS_READERS' in text
+        assert 'spot-check' in text.lower()
         assert 'run-step.sh' in text and '.log' in text and '.pid' in text and '.exit' in text
         assert 'run_command' in text and 'view_file' in text
         assert 'pending confirmation' not in text
@@ -158,7 +154,7 @@ def test_one_judge_child_gatherers_read_the_frames():
                  'default.sh plan', 'read the frames yourself'):
         assert term in head, term
     for term in ('where the recording lives', 'Never copy the recording', 'environmentId',
-                 'claude-image-helper.py', 'resolved claude.subagent.cheap model',
+                 'claude-image-helper.py', 'claude.subagent.cheap',
                  'providerInstanceId: "claudeAgent"', 'fastMode: false', 'Never `t3_thread_launch`',
                  'TOOLING FAILURE', 'missing measurement', 'scripts/crop.sh',
                  'gatherers never form a verdict', 'no single runner', 'NEEDS_READERS'):
@@ -168,7 +164,7 @@ def test_one_judge_child_gatherers_read_the_frames():
     assert 'Agent(qa-video-runner)' not in skill
     for f in ('workflows/process.md', 'workflows/gems.md'):
         assert 'Agent(qa-video-runner)' not in (root/f).read_text(), f
-    assert 'Not the default /qa-video route' in (root/'agents/qa-video-runner.md').read_text()
+    assert 'default judge is a visible' in (root/'agents/qa-video-runner.md').read_text()
 
 
 def test_qa_pipeline_agent_contract():
@@ -181,16 +177,20 @@ def test_qa_pipeline_agent_contract():
     assert '\ntools: Bash, Write, Read\n' in agent
     assert 'never read images' not in agent.lower()
     assert 'Read the images yourself' not in agent and 'a lead, never evidence' not in agent
-    assert 'Gatherers read the images' in agent and 'NEEDS_READERS' in agent
+    assert 't3_thread_send_attachments' in agent and 'NEEDS_READERS' in agent
     assert 'never claim coverage nobody read' in agent
+    for term in ['Never launch model inference in a shell', 'reader-policy.py', '10 fps',
+                 'no QA verdict', 'named values', 'negative gatherer claims']:
+        assert term in agent, term
     for text in [agent] + [(root/f).read_text() for f in ('workflows/process.md', 'workflows/gems.md')]:
-        assert 'STILLS_READY' in text and '--presort' in text, 'debrief default is helper-free; pre-sort is opt-in'
+        assert 'STILLS_READY' in text
+        assert re.search(r'\b(?:never|do not) use --presort in any mode\b', text, re.I), 'presort must be prohibited'
     for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
         assert 'wall-clock AND image-context budget' in text
     process = (root/'workflows/process.md').read_text()
     assert 'stays a confirmed FAIL' in process and 'can never earn a full-coverage PASS' in process
-    assert 'visual-gather.py' in agent and 'NOT DETERMINED' in agent
-    assert 'Agent tool' in agent and 're-densify' in agent.lower()
+    assert 'delegate_task' in agent and 'NOT DETERMINED' in agent
+    assert 'NEEDS_READERS' in agent and 're-densify' in agent.lower()
     for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
         for term in ('crop.sh', 'inspected.sh', 'coverage-count.sh', 'source-fps.sh', 'pts_s',
                      'TOOLING FAILURE', 'Narration / user says', 'Screen shows', 'slowed, narrated repro'):
@@ -204,7 +204,6 @@ def test_qa_pipeline_agent_contract():
     for text in [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
         assert cols in text and '`source=crop`' in text and 'window_N-f_*.png' in text and 'interval-<t>s.png' in text
         assert '5–20 allowed' not in text and 'up to 20 fps' not in text
-    import re
     for f in ('SKILL.md', 'workflows/process.md', 'workflows/gems.md', 'agents/qa-video-runner.md'):
         text = (root/f).read_text()
         for name in set(re.findall(r'(?<![\w-]/)scripts/([\w.-]+\.(?:sh|py))', text)):
@@ -248,46 +247,36 @@ def test_plan_prints_the_selected_modes_route(tmp_path):
         out = plan(mode)
         assert out.returncode == 0, out.stderr
         assert f'debrief.py" "/f/clip.mp4" --workdir "{tmp_path / "work"}" --mode {mode}' in out.stdout
-        assert '<=12 moments' in out.stdout and 'moment-*.jpg' in out.stdout
+        assert '<=12 moments' in out.stdout and 'moment-NN-start.jpg' in out.stdout
         assert 'one still' not in out.stdout and 'midpoint' in out.stdout
         assert 'containing transcript segment plus preceding three' in out.stdout
         assert 'moment-NN-start.jpg' in out.stdout and 'moment-NN-midpoint.jpg' in out.stdout
-        assert '<=24 stills' in out.stdout and 'two batches' in out.stdout
+        assert '<=24 stills' in out.stdout and 'visible T3 child' in out.stdout
         for sweep in ('coverage.sh', 'scene-cues.sh', 'dense-windows.sh'):
             assert sweep not in out.stdout, (mode, sweep)
     for out in (qa, plan('debrief')):
-        assert 'claude-image-helper.py' in out.stdout and 'TOOLING FAILURE' in out.stdout
-        assert '300 s per gatherer call' in out.stdout and 'PARTIAL' in out.stdout
-        assert 'timeoutMs:300000' in out.stdout and 'task_cancel' in out.stdout and 't3_thread_wait' in out.stdout
-        assert 'A fully stalled stage still yields PARTIAL at the deadline' in out.stdout
+        assert 't3_thread_send_attachments' in out.stdout and 'TOOLING FAILURE' in out.stdout
+        assert 'remaining call/stage/parent deadline' in out.stdout and 'PARTIAL' in out.stdout
+        assert '45000 ms' in out.stdout and 'cancel' in out.stdout and 't3_thread_wait' in out.stdout
+        assert 'Zero valid reads: STOP with "no frames were read" and no QA verdict' in out.stdout
     assert plan('gems').returncode == 2
 
 
 def test_exhaustive_debrief_review_never_ends_in_a_self_reader():
-    # R70-1: process.md sends rigorous/silent debrief/review to gems.md § Visual-first exhaustive, whose
-    # no-dispatch fallback read every frame itself.
-    root = SCRIPT.parents[1]
-    gems = (root/'workflows/gems.md').read_text()
-    head = gems.split('## Visual-first exhaustive')[0]
-    for term in ('Debrief/review, including the exhaustive override', 'never the runner', 'tool-free Claude image reader',
-                 'visual-batch.py', 'NEEDS_READERS', 'TOOLING FAILURE', 'It never reads the\nframes itself',
-                 '**pure gems only**'):
-        assert term in head, term
-    exhaustive = gems.split('## Visual-first exhaustive')[1].split('## Steps')[0]
-    assert 'debrief/review seats\n   run `visual-batch.py`, else NEEDS_READERS / TOOLING FAILURE' in exhaustive
-    assert 'gems only: or read them in the no-dispatch fallback' in exhaustive
-    skill = (root/'SKILL.md').read_text()
-    assert 'Wait budgets' in skill and 'never block the QA on one slow child' in skill
+    gems=(SCRIPT.parents[1]/'workflows/gems.md').read_text()
+    for required in ['visible T3 delegate_task','t3_thread_send_attachments',
+                     'Without dispatch anywhere, stop','no\nsingle-reader or shell inference fallback',
+                     'fresh visible children','NEEDS_READERS','unread IDs']:
+        assert required in gems,required
+    assert 'or read them in the no-dispatch fallback' not in gems
+    skill = (SCRIPT.parents[1]/'SKILL.md').read_text()
     assert 'not a\nguarantee of reader accuracy' in skill and 'not a misread' not in skill
 
 
 def test_wait_budget_is_a_bounded_wait_not_a_wake():
-    # R70B-1: "cancel on the first wake past the deadline" gave a stalled stage no wake at all.
-    skill = (SCRIPT.parents[1]/'SKILL.md').read_text()
-    budget = skill.split('**Wait budgets')[1].split('**The judge judges.**')[0]
-    for term in ('bounded wait that always\nreturns', '`mode: "wait"`, `timeoutMs: 300000`', '`task_cancel`',
-                 '`t3_thread_wait({threadId: <childThreadId>, timeoutMs: <remaining>})`', 'earliest of the call, stage and parent deadlines',
-                 '`Monitor` with `timeout_ms`', 'clamps every call to its absolute deadline',
-                 'A fully stalled stage still produces PARTIAL at its deadline', 'NOT DETERMINED', 'dated addendum'):
-        assert term in budget, term
+    skill=(SCRIPT.parents[1]/'SKILL.md').read_text()
+    for required in ['Each call/stage/parent deadline','supported bounded calls',
+                     'cancel\nan expired owned child','NOT DETERMINED','dated addendum',
+                     'Zero valid reads means TOOLING FAILURE']:
+        assert required in skill,required
     assert 'first wake past' not in skill

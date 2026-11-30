@@ -1,0 +1,23 @@
+{
+  "first": 2.42,
+  "second": 8.64,
+  "panels": {
+    "hiddenInert": true,
+    "hiddenTab": -1,
+    "shownInert": false,
+    "shownTab": 0
+  },
+  "clamped": {
+    "t": 9.360042,
+    "to": 7,
+    "dur": 0.09999999999999964
+  },
+  "end": 7,
+  "missing": [
+    {
+      "scene": 0,
+      "phrase": "not in the actual words",
+      "nth": 0
+    }
+  ]
+}

@@ -1,26 +1,49 @@
 # Ratchet run evidence retention
 
-`node scripts/ratchet/prune-runs.mjs` defaults to a dry-run against the main
-checkout's `docs.local/ratchet-runs`, including when invoked from a worktree.
-`--apply` removes the printed candidates. `GOLEMS_RATCHET_RUNS_KEEP` defaults to
-3 distinct SHAs per lane, retaining the newest timestamped run for each SHA.
-Names follow `<lane>-<7..40 hex SHA>-<YYYYMMDDTHHMMSS>[fraction][Z]` (up to six fractional digits).
+`node scripts/ratchet/prune-runs.mjs` defaults to LIST (also `--dry-run`).
+The run directory is the main checkout's `docs.local/ratchet-runs`, resolved
+from the script's git common directory, regardless of caller cwd.
+Columns: path / PR / state / age in days / allocated bytes / reason / action.
+GOLEMS_RATCHET_RUNS_KEEP is ignored with a warning; PR retention is fixed.
 
-Open PR bodies, issue comments, review comments and review summaries protect
-named directories and cited SHAs. A failed GitHub read stops pruning. Unknown
-names remain listed and kept; symlinks stop the operation. Files or directories
-modified within two hours remain protected, including writes below a run root.
-The apply step checks identity, timestamps and sizes again before each removal.
-Allocated bytes are reported in decimal GB; APFS snapshots may delay reclamation.
+Keep the newest three runs per OPEN PR (runs, not distinct SHAs). For a merged
+or closed PR keep its newest run for fourteen days after closure, then none.
+The non-PR lane allowlist contains only `m1-procedure`: keep its newest three
+runs, subject to complete citation evidence. Every other non-PR lane stays
+unknown and KEEP, including PR-shaped aliases. Files are never candidates.
 
-`post-merge-live.sh` invokes `--apply` after posting its live receipt (master's code, after a merge). It must never run from `local-run.sh` or anything else the pre-push hook executes from a candidate branch: on 2026-11-02 that let an unmerged branch prune (43 old `pr*` receipt dirs, 0.029 GB).
-For the M1 procedure owner (skill-creator): invoke the same command from the
-golems checkout at the end of each procedure run. Procedure files are owned by
-skill-creator and are deliberately unchanged here. The first real apply needs
-lead coordination; this change's verification uses only a real dry-run and
-isolated test directories.
+PR names without Z use local writer time; m1-procedure names without Z use
+UTC, matching the procedure writer. Explicit Z always means UTC. Invalid or
+future timestamps KEEP and take no retention slot. A present
+`~/.golems/m1-procedure.lock` keeps the lane and aborts apply of any planned
+lane candidate; the lock is rechecked immediately before each removal.
 
-The Mac `ratchet-runs-size` row reports allocated size with a 10 GB ceiling,
-overridable via `GOLEMS_RATCHET_RUNS_MAX_GB`. It remains report-only pending
-successful retention on both Macs. The disk free floor remains unchanged.
-The lead must sequence merge and refresh open guarded PRs for the added row.
+Citations and descendant writes within two hours always protect runs.
+PR bodies, issue comments, review comments and summaries protect named paths
+and SHA prefixes (head/producer); a 64-hex receipt hash alone does not pin.
+For PR-only corpora the existing relevant/open PR fetch remains unchanged.
+Only when an allowlisted non-PR run DIRECTORY exists, collect bodies from
+all PRs, repo-wide issue comments and review comments, plus paginated
+GraphQL PR review summaries. Run-shaped files do not trigger this path.
+
+The non-PR path uses four gh invocations, with pagination within each:
+pulls, issues/comments, pulls/comments, and GraphQL pullRequests/reviews.
+For 1,201 PRs at 100/page that is 13 + I + C + 13 HTTP pages, where I and C
+are repository issue/review-comment pages. With the review's I=22, C=1
+snapshot this is about 49 requests, rather than ~3,616. This is a page-count
+estimate, not a live timing or quota receipt. Tests assert four invocations
+for 1,201 PRs. GraphQL totals and unique PR identities must match REST;
+empty/short/duplicate/incomplete lists, GraphQL errors or truncated inner
+review connections make all non-PR runs KEEP. No per-PR review calls occur
+on this path. Any failed REST page or gh error aborts before mutation.
+
+`--apply` explicitly removes candidates. It validates every candidate first,
+then rechecks identity, size, latest descendant mtime, recency and procedure
+lock immediately before each removal. Symlinks or filesystem errors stop
+immediately. This is not an atomic snapshot or writer lock; stop writers
+before applying. APFS snapshots can delay physical reclamation.
+
+No real LIST or apply has run for this follow-up. The lead's M4 child owns
+the first real LIST for orc. Mac rows and the final fix verification are
+lead-routed. No new nightly wiring is introduced. Existing post-merge-live.sh
+invocation remains; never invoke apply from a candidate pre-push/local-run.sh.
