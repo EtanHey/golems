@@ -144,8 +144,23 @@ included) plus `ARCHIVED.md` as the local pointer, and the proof is the live nam
 parent verify, the pack-bound source manifest and finalize's byte-identical per-entry re-hash.
 
 Scope is `~/Gits/*/docs.local/**` only; protected names (handoffs, collab, plans, briefs, reports,
-scratch, ...) are refused. Until a brainlayer release ships it on the installed CLI, run it from a
-brainlayer checkout: `PYTHONPATH=<checkout>/src <brainlayer venv python> -c "from brainlayer.cli import app; app()" drive-archive ...`.
+scratch, ...) are refused. The installed CLI (brainlayer 1.6.17) does not have `drive-archive`;
+until a release ships it, run it from a brainlayer checkout at or after `7de5f4e8`:
+`PYTHONPATH=<checkout>/src <brainlayer venv python> -c "from brainlayer.cli import app; app()" drive-archive ...`.
+
+**Hold rules (pack and finalize).** Both call orchestrator drive-offload's `holds()` (one hold
+list, called, never copied): set `BRAINLAYER_DRIVE_ARCHIVE_HOLDS_PLANNER` to
+`<orchestrator checkout>/scripts/drive-offload/planner.mjs` and have `node` on PATH (or name it in
+`BRAINLAYER_DRIVE_ARCHIVE_NODE`), and set `BRAINLAYER_DRIVE_ARCHIVE_HOLDS_PROTECT` to the protect
+file the offload runs use (it has no built-in default). A missing node or planner, or a failed run,
+refuses both steps; a held folder refuses; held entries and symlinks are never packed, uploaded or
+removed, and stay listed in the manifest and stub. finalize asks again before removing anything.
+
+**Live references (finalize).** Before removing anything, finalize searches `~/.golems`,
+`~/.config`, `~/Library/LaunchAgents`, `~/.claude`, `~/.codex` and the tracked files of every
+`~/Gits` checkout for the folder's path (about 8.5 minutes on the M4). A named file stays in place
+(it is still in the archive); a reference to the folder itself, an unreadable directory or a failed
+git command refuses. Full rules: brainlayer `docs/drive-archive.md`.
 
 ### 1. Decide: ephemeral or forever?
 

@@ -190,13 +190,21 @@ the checkout invocation: [archive-procedure.md](references/archive-procedure.md#
   its parent (or a new folder around it) to move it. If scanning that covers it is proven
   separately, its CLI path is `upload` + `verify` only (pack and finalize take only a packed
   directory), and removing the local file is a separately authorized cleanup.
+- **Setup.** The installed CLI (brainlayer 1.6.17) lacks `drive-archive`; until a release ships it,
+  run it from a brainlayer checkout at or after `7de5f4e8`. pack and finalize call orchestrator
+  drive-offload's `holds()`, so they need `node` and `BRAINLAYER_DRIVE_ARCHIVE_HOLDS_PLANNER` set to
+  `<orchestrator checkout>/scripts/drive-offload/planner.mjs` (plus
+  `BRAINLAYER_DRIVE_ARCHIVE_HOLDS_PROTECT` for the offload protect file; it has no default).
+  Without the planner both refuse. Held entries and symlinks stay in place; a held folder refuses.
 
 1. `drive-archive pack` → `<folder>.tar.zst` + listing + sha256 beside the folder, and a source
    manifest bound to the pack. It refuses anything changed in the last 14 days.
 2. `drive-archive upload` → `06_ARCHIVE/<area>/<topic>/<YYYY-MM-DD>`, resumable.
 3. `drive-archive verify` → live name, size, md5, not trashed, parent.
 4. `drive-archive finalize` is this route's verified deletion step and never runs without a
-   same-session `verify` that passed. It does a live re-verify, removes each archived entry only
+   same-session `verify` that passed. It runs a live-reference scan first (about 8.5 minutes on
+   the M4): a file a config, LaunchAgent or tracked file names stays in place, and a reference to
+   the folder itself refuses. It does a live re-verify, removes each archived entry only
    after a byte-identical re-hash against the source manifest, and leaves `ARCHIVED.md`.
    Outcomes: ok (archived entries and the local archive are gone); REFUSED, exit 2, nothing removed
    (for example the folder changed after pack, caught before the live check); PARTIAL, exit 1:
