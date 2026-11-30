@@ -6,6 +6,8 @@ import os
 import re
 import shlex
 
+from . import shell_scope
+
 # ── pkill/killall argument-order folding ────────────────────────────────────────
 # BSD getopt stops at the first non-option operand, so `pkill -f 'x' -P 1` folds `-P`
 # and `1` INTO the pattern — it is exactly `pkill -f 'x|-P|1'`, i.e. SIGTERM to every
@@ -197,11 +199,7 @@ def _dangerous_non_rm_in_words(
     if _find_cache is None:
         _find_cache = {}
     assignment_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.DOTALL)
-    while (
-        position < len(words)
-        and words[position].lower() in api['_SHELL_CONTROL_PREFIXES']
-    ):
-        position += 1
+    position = api['_control_prefix_end'](words, position)
     while position < len(words) and assignment_re.match(words[position]):
         position += 1
     if position >= len(words):
@@ -376,14 +374,19 @@ def _dangerous_git_reason(command: str, *, api: dict, _depth: int = 0) -> str | 
             return _dangerous_non_rm_in_words(api, command.split(), _depth=_depth)
 
     segment: list[str] = []
+    earlier, parens = None, ""
     for token, is_operator in tokens + [(";", True)]:
         if is_operator and (all(char in ";&|()\n" for char in token)
                             or token.startswith((")$", ")`"))):
-            reason = _dangerous_non_rm_in_words(
-                api, segment, _depth=_depth, _find_cache={}
-            )
+            # A function definition does not run its body; a call is inspected
+            # through the executed-payload path.
+            reason = None if shell_scope.function_body(earlier, parens, segment) else (
+                _dangerous_non_rm_in_words(api, segment, _depth=_depth, _find_cache={}))
             if reason:
                 return reason
+            if segment:
+                earlier, parens = (segment, None, token), ""
+            parens += "".join(char for char in token if char in "()")
             segment = []
         else:
             segment.append(token)

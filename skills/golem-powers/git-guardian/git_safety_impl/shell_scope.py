@@ -1,4 +1,4 @@
-"""Shell scope for the rm scanner: cwd across subshells and pipelines.
+"""Shell scope for the rm and git scanners: cwd, subshells and function bodies.
 
 The scanner follows `cd` through a command line. A cd it cannot follow makes
 the shell's directory unknown (`UNKNOWN`, the empty string), which is distinct
@@ -65,3 +65,17 @@ def detached(operator_before, operator_after):
     """
     return (operator_before in {"|", "|&"} or operator_after in {"|", "|&", "&"}
             or ")" in (operator_before or ""))
+
+
+def function_body(previous, parens, words):
+    """Whether `words` open the body of a function definition (`name() {`).
+
+    A definition does not run its body, so its commands are not inspected
+    here; a later call is inspected through the executed-payload path. A zsh
+    anonymous function (`() { ... }`) has no name and runs at once.
+    """
+    if previous is None or parens != "()" or not words or words[0] != "{":
+        return False
+    name_words, _before, after = previous
+    return after == "(" and (len(name_words) == 1
+                             or (len(name_words) == 2 and name_words[0] == "function"))

@@ -136,9 +136,9 @@ def test_hook_process_cwd_is_not_the_shell_cwd():
 # ~/.config (or HOME's parent). The unknown cwd must survive sh -c, bash -c and
 # eval. A cd that may not move the outer shell (in a subshell, command
 # substitution, pipeline, background job or case arm; an echo operand; a cd
-# with too many arguments) must not repair it. {here} is the hook's process
-# cwd: an ordinary deep directory where the rm would be allowed if the cd
-# counted.
+# with too many arguments) must not repair it, and a brace-group cd is not
+# followed. {here} is the hook's process cwd: an ordinary deep directory where
+# the rm would be allowed if the cd counted.
 @pytest.mark.parametrize('template', [
     pytest.param("cd; sh -c 'rm -r .config'", id='sh-c'),
     pytest.param("cd; bash -c 'rm -r .config'", id='bash-c'),
@@ -157,6 +157,8 @@ def test_hook_process_cwd_is_not_the_shell_cwd():
     pytest.param('cd; case x in y) cd {here};; esac; rm -r .config', id='case-arm-cd'),
     pytest.param('cd; echo $(true) cd {here}; rm -r .config', id='cd-as-echo-operand'),
     pytest.param('cd; cd {here} extra; rm -r .config', id='cd-too-many-arguments'),
+    pytest.param('cd {here}; {{ cd /; }}; rm -r child', id='brace-group-cd'),
+    pytest.param('cd {here}; f() {{ cd; }}; f; rm -r .config', id='function-body-cd'),
     pytest.param('cd "$unresolved_dir"; rmdir child', id='rmdir-unresolved'),
 ])
 def test_unknown_cwd_survives_nested_and_subshell_cd(template):

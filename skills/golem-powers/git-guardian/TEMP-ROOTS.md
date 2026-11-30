@@ -58,5 +58,16 @@ command in the current shell. So does a cd straight after a `)` (a case arm, or
 an operand as in `echo $(true) cd /x`) and a cd with an extra operand, which
 fails with too many arguments. rmdir's temp-root check refuses a relative target
 when the cwd is unknown. Moving segment splitting into `shell_scope.py` puts rm.py
-at 1065 lines (ceiling 1078). `hooks/tests/test_temp_roots.py` has 18 fail-first
+at 1057 lines (ceiling 1078). `hooks/tests/test_temp_roots.py` has 20 fail-first
 deny shapes and 15 recovery controls.
+
+## Brace groups and coproc
+
+`{` and `coproc` (including bash's `coproc NAME { ... }`) are shell control
+prefixes, so the command after them is inspected: `{ rm -rf ~/; }` and
+`{ git reset --hard; }` are now denied like the bare commands (both were allowed
+on master). A function definition (`name() { ... }`, `function name() { ... }`)
+does not run its body, so its commands stay uninspected, as #460 requires; a
+call is inspected through the executed-payload path. A cd in a brace group or a
+function body leaves the cwd unknown. `hooks/tests/test_control_prefixes.py`
+holds the deny shapes and the definition controls.

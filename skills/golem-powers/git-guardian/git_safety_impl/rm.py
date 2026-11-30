@@ -554,11 +554,7 @@ def _rm_reason_in_words(
         _find_cache = {}
     if _created_paths is None:
         _created_paths = []
-    while (
-        position < len(words)
-        and words[position].lower() in api["_SHELL_CONTROL_PREFIXES"]
-    ):
-        position += 1
+    position = api["_control_prefix_end"](words, position)
     if position >= len(words):
         return None
     command_name = os.path.basename(words[position]).lower()
@@ -951,19 +947,13 @@ def is_dangerous_rm(
 
     allow_ignored_directory = _rm_allows_ignored_directory(segments)
     subshells = []
-    for (words, operator_before, operator_after), parens in zip(segments, scopes):
+    for index, ((words, operator_before, operator_after), parens) in enumerate(zip(segments, scopes)):
         current, previous = shell_scope.enter(parens, subshells, current, previous)
         variables.update(PWD=current, OLDPWD=previous)
         argument_variables = dict(variables)
         local_variables = dict(variables)
-        position = 0
-        control_prefix_seen = False
-        while (
-            position < len(words)
-            and words[position].lower() in api["_SHELL_CONTROL_PREFIXES"]
-        ):
-            control_prefix_seen = True
-            position += 1
+        position = api["_control_prefix_end"](words, 0)
+        control_prefix_seen = position > 0
         assignments = []
         while position < len(words):
             assignment = assignment_re.match(words[position])
@@ -1047,6 +1037,8 @@ def is_dangerous_rm(
             else:
                 current = ""
             continue
+        if shell_scope.function_body(segments[index - 1] if index else None, parens, words):
+            continue  # not run here; a cd in it already left the cwd unknown above
 
         reason = _rm_reason_in_words(
             api,
