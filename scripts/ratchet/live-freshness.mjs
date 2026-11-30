@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // CI watches the lead-run tier: latest guarded merge on master needs its live PASS receipt.
 // AIDEV-NOTE: PR scope (RATCHET_PR_BASE/RATCHET_PR_HEAD, the PR-time ratchet row) is the merge gate: no non-guarded
-// exemption and no grace, so no PR merges while the latest guarded master merge lacks its receipt (golems #1348/#1357,
+// exemption and no implicit grace (explicit declared batches are bounded below), so no PR merges while the latest guarded master merge lacks its receipt (golems #1348/#1357,
 // docs/architecture/merge-gate.md). Grace stays only for master pushes and the hourly alert.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,40 @@ import { checkVerdict } from './check-comment.mjs';
 import { parseRows, findSticky, readVerdict, expectedReporting } from './table.mjs';
 import { guardedPrefixes, manifestsAt } from './guarded-set.mjs';
 export const GRACE_MINUTES = 120;
-export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads = [guardedHead], expectedReportOnly = [], now = Date.now(), prior, prScope = false }) {
+// Body declarations are deliberately literal and unique; malformed/duplicate lines fail closed.
+export function batchDeclaration(body = '') {
+  const lines = String(body ?? '').split('\n').filter(line => /^Batch:/i.test(line));
+  if (!lines.length) return null;
+  const match = lines.length === 1 && /^Batch: ([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}) ([1-4])\/([1-4])$/.exec(lines[0].trimEnd());
+  if (!match || +match[2] > +match[3]) throw new Error('invalid Batch declaration (expected Batch: id n/total, total <= 4)');
+  return { id: match[1], index: +match[2], total: +match[3] };
+}
+export const batchCoverage = (id, members) => ({ id, merges: members.map(p => ({ pr: p.number, head: p.merge_commit_sha })) });
+export function batchReceipt(body) {
+  const lines = String(body ?? '').split('\n').filter(l => l.startsWith('<!-- ratchet-batch: '));
+  try { return lines.length === 1 ? JSON.parse(lines[0].slice(20, -4)) : null; } catch { return null; }
+}
+// The history comes from first-parent guarded commits, never from a PR search ordered by update time.
+export function loadBatchMembers(pr, guardedAt, api) {
+  const declaration = batchDeclaration(pr.body);
+  if (!declaration) return [];
+  const members = [{ ...pr, comments: api(`issues/${pr.number}/comments`) }];
+  let head = pr.merge_commit_sha;
+  for (let index = declaration.index - 1; index > 0; index--) {
+    head = guardedAt(`${head}^1`);
+    const previous = api(`commits/${head}/pulls`).find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === head);
+    if (!previous) throw new Error('batch guarded history has no merged master PR');
+    members.unshift({ ...previous, comments: api(`issues/${previous.number}/comments`) });
+  }
+  // Reject reuse/overflow immediately preceding ordinal 1 (including a relabeled fifth merge).
+  head = guardedAt(`${head}^1`);
+  if (head) {
+    const previous = api(`commits/${head}/pulls`).find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === head);
+    if (batchDeclaration(previous?.body)?.id === declaration.id) throw new Error('batch id reused or more than four guarded merges');
+  }
+  return members;
+}
+export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads = [guardedHead], expectedReportOnly = [], now = Date.now(), prior, prScope = false, candidateBody = '', batchMembers = [] }) {
   const pr = pulls.find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === guardedHead);
   if (!pr) return { ok: false, reason: 'latest guarded commit has no merged master PR' };
   if (!Number.isSafeInteger(expectedReal) || expectedReal < 1) return { ok: false, reason: 'master has no real live rows' };
@@ -20,6 +53,34 @@ export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal,
       expectedReal, expectedReportOnly, now, authors: ['EtanHey'], baseHasRows: true });
   };
   const result = validate(comments, allowedHeads);
+  try {
+    const declaration = batchDeclaration(pr.body);
+    if (declaration) {
+      const fail = reason => ({ ok: false, reason: `batch ${declaration.id}: ${reason}` });
+      if (!batchMembers.length || batchMembers.length > 4 || batchMembers.length !== declaration.index
+        || batchMembers.at(-1).merge_commit_sha !== guardedHead) return fail('invalid guarded merge history');
+      let failed = false;
+      for (let i = 0; i < batchMembers.length; i++) {
+        const member = batchMembers[i], d = batchDeclaration(member.body);
+        if (!d || d.id !== declaration.id || d.total !== declaration.total || d.index !== i + 1
+          || !member.merged_at || member.base?.ref !== 'master') return fail('inconsistent guarded merge declarations');
+        const verdict = readVerdict(findSticky(member.comments ?? [], 'golems-ratchet-live', ['EtanHey'])?.body ?? '', 'golems-ratchet-live');
+        if (verdict?.ok === false) failed = true;
+      }
+      const sticky = findSticky(comments, 'golems-ratchet-live', ['EtanHey']);
+      if (readVerdict(sticky?.body ?? '', 'golems-ratchet-live')?.ok === false) failed = true;
+      const coverage = batchReceipt(sticky?.body);
+      if (result.ok && declaration.index === declaration.total
+        && JSON.stringify(coverage) === JSON.stringify(batchCoverage(declaration.id, batchMembers))) return result;
+      if (failed) return fail('failed receipt blocks everyone');
+      const age = now - Date.parse(batchMembers[0].merged_at);
+      if (!Number.isFinite(age) || age < 0 || age > GRACE_MINUTES * 60000) return fail('tip receipt overdue; blocks everyone');
+      const candidate = batchDeclaration(candidateBody);
+      if (!prScope || (candidate?.id === declaration.id && candidate.total === declaration.total))
+        return { ok: true, batch: true, reason: `batch ${declaration.id}: ${batchMembers.length}/${declaration.total} guarded merges; tip receipt due within 120 min of first merge` };
+      return fail('only declared batch PRs may merge before the tip receipt');
+    }
+  } catch (error) { return { ok: false, reason: error.message }; }
   if (result.ok) return result;
   if (prScope) return { ...result, reason: `${result.reason}; PR scope: no grace, nothing merges until PR #${pr.number}'s receipt passes: ${postMergeCommand(pr.number)}` };
   const age = (now - Date.parse(pr.merged_at)) / 60000;
@@ -46,7 +107,7 @@ export function main() {
   let mergedPR;
   const recovery = () => console.error(`Lead: one command: ${postMergeCommand(mergedPR ?? '$RATCHET_GUARDED_MERGED_PR')}\nor manually: ${recoveryCommand(mergedPR ?? '$RATCHET_GUARDED_MERGED_PR', process.env.RATCHET_LEASE_PR)}`);
   try {
-    // PR scope gates every PR, guarded or not, with no grace: the merge gate. Master pushes and schedules keep grace.
+    // PR scope gates every PR, guarded or not; only declared batches get bounded grace: the merge gate. Master pushes and schedules keep grace.
     const prScope = Boolean(process.env.RATCHET_PR_BASE || process.env.RATCHET_PR_HEAD);
     if (prScope && (!process.env.RATCHET_PR_BASE || !process.env.RATCHET_PR_HEAD)) throw new Error('incomplete PR scope');
     // The same guarded set as guarded-paths.sh (guarded-set.mjs: static + hook-loaded dirs, from master's manifest).
@@ -64,9 +125,13 @@ export function main() {
     mergedPR = pr?.number;
     const comments = pr ? api(`issues/${pr.number}/comments`) : [];
     const allowedHeads = run('git', ['rev-list', '--first-parent', 'origin/master', `^${guardedHead}^`]).split('\n');
-    let result = checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads, expectedReportOnly: expectedReporting(rows, 'live'), prScope });
+    const batchMembers = loadBatchMembers(pr ?? {}, guardedAt, api);
+    const candidateBody = prScope && batchMembers.length
+      ? (api(`commits/${process.env.RATCHET_PR_HEAD}/pulls`).find(p => p.head?.sha === process.env.RATCHET_PR_HEAD && p.state === 'open')?.body ?? '') : '';
+    let result = checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads,
+      expectedReportOnly: expectedReporting(rows, 'live'), prScope, batchMembers, candidateBody });
     const age = (Date.now() - Date.parse(pr?.merged_at)) / 60000;
-    if (!prScope && !result.ok && age >= 0 && age <= GRACE_MINUTES) {
+    if (!batchMembers.length && !prScope && !result.ok && age >= 0 && age <= GRACE_MINUTES) {
       const previousHead = guardedAt(`${guardedHead}^1`);
       if (previousHead) {
         const previousPulls = api(`commits/${previousHead}/pulls`);

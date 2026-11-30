@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { parse } from 'yaml';
-import { checkLiveFreshness, recoveryCommand, postMergeCommand } from '../ratchet/live-freshness.mjs';
+import { checkLiveFreshness, recoveryCommand, postMergeCommand, batchDeclaration } from '../ratchet/live-freshness.mjs';
 import { evaluate } from '../ratchet/table.mjs';
 mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
@@ -232,3 +232,63 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
     expect(workflow.on.pull_request_target).toBeUndefined();
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }, 30_000);
+
+// Synthetic guarded history, oldest first. No network or live install.
+function batchFixture(count = 3) {
+  const now = Date.parse('2026-11-30T00:00:00Z');
+  const members = Array.from({ length: count }, (_, i) => ({
+    number: 100 + i, body: `Batch: morning ${i + 1}/3`, base: { ref: 'master' },
+    merged_at: new Date(now - 60 * 60000 + i * 60000).toISOString(),
+    merge_commit_sha: String(i + 1).repeat(40), comments: [],
+  }));
+  const tip = members.at(-1);
+  const extra = { guardedHead: tip.merge_commit_sha, pulls: [tip], comments: [], expectedReal: 2,
+    prScope: true, now, candidateBody: 'Batch: morning 3/3', batchMembers: members };
+  const receipt = (ok = true) => ({ ...pass, body: pass.body.replace(sha, tip.merge_commit_sha).replace('"ok":true', `"ok":${ok}`)
+    + '\n<!-- ratchet-batch: ' + JSON.stringify({ id: 'morning', merges: members.map(p => ({ pr: p.number, head: p.merge_commit_sha })) }) + ' -->' });
+  return { extra, members, receipt };
+}
+test('batch: three declared merges stay green before the tip receipt (fail-first)', () => {
+  const { extra } = batchFixture();
+  expect(checkLiveFreshness(extra).ok).toBe(true);
+  expect(checkLiveFreshness(extra).batch).toBe(true);
+});
+test('batch: fifth merge and invalid declarations fail closed for everyone', () => {
+  const { extra } = batchFixture(5);
+  expect(checkLiveFreshness(extra).ok).toBe(false);
+  for (const candidateBody of ['', 'Batch: other 3/3']) expect(checkLiveFreshness({ ...batchFixture().extra, candidateBody }).ok).toBe(false);
+});
+test('batch: deadline is first merge plus two hours, for every PR and schedule', () => {
+  const { extra } = batchFixture();
+  for (const prScope of [false, true]) for (const candidateBody of ['', extra.candidateBody]) {
+    expect(checkLiveFreshness({ ...extra, now: extra.now + 60 * 60000 + 1, prScope, candidateBody }).ok).toBe(false);
+  }
+  expect(checkLiveFreshness({ ...extra, now: extra.now + 60 * 60000 }).ok).toBe(true);
+});
+test('batch: failed receipt goes red for everyone; passing bound tip receipt clears batch', () => {
+  const { extra, members, receipt } = batchFixture();
+  members[0].comments = [receipt(false)];
+  expect(checkLiveFreshness({ ...extra, prScope: false }).ok).toBe(false);
+  expect(checkLiveFreshness({ ...extra, comments: [receipt()], prScope: false }).ok).toBe(true);
+  members[0].comments = [];
+  for (const prScope of [false, true]) {
+    expect(checkLiveFreshness({ ...extra, comments: [receipt(false)], prScope }).ok).toBe(false);
+    expect(checkLiveFreshness({ ...extra, comments: [receipt()], candidateBody: '', now: extra.now + 200 * 60000, prScope }).ok).toBe(true);
+  }
+  expect(checkLiveFreshness({ ...extra, comments: [pass] }).ok).toBe(true); // stale PASS cannot close the batch, but declared grace remains
+});
+
+test('batch declarations reject overflow, duplicates and malformed totals', () => {
+  expect(batchDeclaration('description only')).toBeNull();
+  expect(batchDeclaration('Batch: good 1/4')).toEqual({ id: 'good', index: 1, total: 4 });
+  for (const body of ['Batch: bad 5/5', 'Batch: bad 3/2', 'Batch: bad 1/0', 'Batch: bad 1/3\nBatch: bad 1/3', 'batch: bad 1/3'])
+    expect(() => batchDeclaration(body)).toThrow();
+});
+test('batch receipt must cover the completed tip exactly; absent or forged coverage cannot clear overdue batch', () => {
+  const { extra, receipt } = batchFixture();
+  const now = extra.now + 200 * 60000;
+  for (const body of [receipt().body.split('\n').slice(0, 2).join('\n'), receipt().body.replace('"pr":100', '"pr":999')])
+    expect(checkLiveFreshness({ ...extra, now, comments: [{ ...pass, body }] }).ok).toBe(false);
+  const incomplete = batchFixture(2);
+  expect(checkLiveFreshness({ ...incomplete.extra, now, comments: [incomplete.receipt()] }).ok).toBe(false);
+});

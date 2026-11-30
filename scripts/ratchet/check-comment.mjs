@@ -4,6 +4,7 @@
 // Only explicitly configured disk/parity report-only rows may carry bounded warnings.
 // Missing, stale or red = exit 1 (standards/ratchet.md rule 3: missing is FAIL, never SKIP).
 
+import { batchDeclaration } from './live-freshness.mjs';
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -61,6 +62,27 @@ export function main(argv) {
   } catch (error) {
     process.stderr.write(`ratchet: ${error.message}\n`);
     return 2;
+  }
+  // Explicit batches defer Mac rows to their completed tip. Reuse freshness as the admission
+  // gate; a body line alone cannot bypass a failed/late batch or an unrelated pending receipt.
+  if (options.marker === 'golems-ratchet-mac') {
+    try {
+      const lookup = spawnSync('gh', ['api', `repos/${options.repo}/pulls/${options.pr}`], { encoding: 'utf8' });
+      if (lookup.status !== 0) throw new Error('cannot read batch declaration');
+      const pr = JSON.parse(lookup.stdout);
+      const declaration = batchDeclaration(pr.body);
+      if (declaration) {
+        if (pr.state !== 'open' || pr.head?.sha !== options.head) throw new Error('batch PR is not open at requested head');
+        const fresh = spawnSync('node', [fileURLToPath(new URL('./live-freshness.mjs', import.meta.url))], {
+          encoding: 'utf8', env: { ...process.env, RATCHET_PR_BASE: options['base-ref'], RATCHET_PR_HEAD: options.head },
+        });
+        if (fresh.status !== 0) throw new Error(`batch admission failed: ${fresh.stdout} ${fresh.stderr}`);
+        if (!fresh.stdout.includes(`batch ${declaration.id}:`) && declaration.index !== 1)
+          throw new Error('a new batch must start with ordinal 1');
+        console.log('ratchet golems-ratchet-mac: PASS: declared batch defers Mac rows to batch tip');
+        return 0;
+      }
+    } catch (error) { console.error(`ratchet: ${error.message}`); return 1; }
   }
   let rows;
   let baseHasRows;

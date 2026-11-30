@@ -400,3 +400,32 @@ brain_store("New file: {path} ({lines} lines). Purpose: {why}. Key decisions: {l
 Future sessions query this instead of opening files to understand design choices.
 
 ---
+
+### Declared guarded batches (optional)
+
+The single-PR receipt path above stays the default. Under orc's 2026-11-30 02:12 ruling,
+up to four reviewed guarded PRs may merge back to back on green hosted checks. Declare the
+same unique batch id and total in each PR body, on its own line, before merging:
+
+```text
+Batch: morning-hooks 1/3
+```
+
+Use 2/3 and 3/3 on the next two PRs. Merge in that order without interleaving other guarded
+work. Once golems #1399's stack guard fix lands, open new batches as a real stack. The lead
+still owns reviews and exact-head merge checks. Only PRs declaring this batch receive the
+pending-receipt exception; undeclared PRs retain the existing gate.
+
+Run the Mac rows once at the batch tip and dispatch one post-merge live run from the root:
+
+```bash
+scripts/ratchet/post-merge-live.sh --batch morning-hooks --lease-pr <your open PR>
+```
+
+This resolves the latest guarded merge, requires the entire declared batch to have merged,
+and records the covered PR numbers and merge SHAs on its live receipt. The lease rules above
+still apply. Finish within two hours of the FIRST guarded merge, not the most recent one.
+A fifth merge, inconsistent declarations, a failed receipt, or an overdue tip receipt blocks
+everyone. A passing tip receipt with matching coverage restores normal freshness. Do not start
+another batch until this one closes, and never reuse its id. A receipt run changing its batch
+tip refuses coverage; stop and report it. A nonzero wrapper exit remains a stop.
