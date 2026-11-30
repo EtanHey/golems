@@ -13,8 +13,10 @@ For a standalone published dashboard, use `/html-dashboard`; keep its delivery w
 For an explainer, narrated walkthrough or interactive teaching scene, follow
 [workflows/explainer.md](workflows/explainer.md): start from the template, generate the audio
 plugin job, call audio-dashboard:adash narrate, embed real word timings, and run the transition
-and overflow/contrast audits. Keep the existing contracts below; that workflow defines the
-short spoken-caption exception for teaching scenes.
+and overflow/contrast audits. Narration is a real conversation written by Opus (never Haiku),
+6 to 14 turns per card: every fact the listener needs is said aloud, and card text holds only
+short pointers. Keep the existing contracts below; that workflow defines the spoken-conversation
+exception for teaching scenes.
 
 ## Choose the encoding
 

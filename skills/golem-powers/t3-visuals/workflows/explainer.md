@@ -2,8 +2,8 @@
 
 Use this workflow for an explainer, narrated walkthrough or interactive teaching scene in T3.
 Keep the parent skill's accessibility, action buttons, honest evidence and compact-label contracts.
-Spoken teaching and a short caption are the explainer exception to the no-prose-block rule; keep
-long receipts inside the inspector. Do not turn ordinary charts into narrated presentations.
+Spoken conversation and a short caption are the explainer exception to the no-prose-block rule;
+keep long receipts and the transcript inside the inspector. Do not turn ordinary charts into narrated presentations.
 
 ## Start with a story and a real source
 
@@ -14,12 +14,24 @@ facts into public examples or PRs. Reserve the last scene for the decision, viab
 one-line trade-offs, with the recommendation marked. If an owner action is real, give it the exact
 copy button or destination link required by the parent skill. The sample's decision is illustrative.
 
-Narration cadence: **long + verdict**. Write one long fact sentence of **14 to 20 words**
-carrying a time or a number, then a **3 to 6 word verdict**. Pauses only at topic changes: do not
-insert a silent gap after every caption or a padding sentence to satisfy another format's length.
-Put the important word last; say numbers naturally, and keep exact figures on screen.
-`make-spec.mjs` checks word counts and common numeric/time expressions; manually check meaning,
-sentence boundaries and number spellings outside its small English lexicon.
+Narration is a **real conversation**. Write each topic as a conversation written by Opus (never
+Haiku): the asker asks, the expert explains in full sentences, then the asker brings a deeper
+follow-up and the expert gives a deeper answer. Each card holds **6 to 14 turns per card**, opening
+with the asker and ending on the expert. Record the writing model in the story's `writtenBy`.
+
+- Every fact the listener needs is said aloud. Card text is only short pointers: a link, a chart,
+  or a checklist of things only the owner can do. Exact figures and receipts go in `detail`.
+- The first time a lane term appears, say what it is, in the same turn.
+- Put a comma after an opening time phrase (On Tuesday evening, ...). Use no quotation marks in
+  spoken text. Say sorting instead of triage.
+- Say numbers naturally and keep exact figures on screen or in `detail`. Do not pad a turn to
+  reach a length; the plugin's clip budgets (short asker questions, expert answers up to its
+  limit) are checked by `adash check`.
+
+`make-spec.mjs` runs light checks only: the turn count, asker/expert order, full-sentence expert
+turns, the Opus author, quotation marks, triage, the time-phrase comma and short label/caption
+pointers. Check meaning, term definitions and natural speech yourself; `adash check` owns the real
+listen lint.
 
 ## Generate, then call the audio plugin
 
@@ -29,7 +41,8 @@ Let `ADASH` below be the installed plugin's `bin/adash.mjs`, resolved from that 
 let `SKILL` be this t3-visuals directory, and `WORK` your durable work directory (never /tmp).
 Supply the voice-specific positive pitch ceiling used by its take checks; the generator
 requires it because adash check alone does not catch a missing provider option.
-Choose an installed expert voice profile; do not edit shared voice settings or read credentials.
+Choose two installed voice profiles, one for the asker and one for the expert, each with its own
+pitch ceiling; do not edit shared voice settings or read credentials.
 Start with a fresh author folder: this generator replaces `adash init`. If init has already run,
 inspect and explicitly remove its unrelated sample cards first. The generator refuses every
 card-directory entry outside the new ORDER.json scene set before writing metadata; it never
@@ -37,7 +50,8 @@ silently deletes old content. Keep only sourced, ordered cards, then run `adash 
 
 ```sh
 node "$ADASH" doctor --json
-node "$SKILL/scripts/make-spec.mjs" "$WORK/story.json" "$WORK/author" <profile> <pitch-ceiling-hz>
+node "$SKILL/scripts/make-spec.mjs" "$WORK/story.json" "$WORK/author" \
+  <expert-profile> <expert-pitch-ceiling-hz> <asker-profile> <asker-pitch-ceiling-hz>
 node "$ADASH" check "$WORK/author"
 # Have the lead route the plugin-required cross-vendor fact check of source and cards here.
 node "$ADASH" narrate "$WORK/author"
@@ -47,12 +61,15 @@ node "$SKILL/scripts/embed.mjs" "$WORK/story.json" "$WORK/publish" "$WORK/explai
 ```
 
 The synth-job generator emits the plugin's author-folder job (ORDER, voices and cards), not a
-second audio engine. Concise scenes use intro clips to avoid padding. Adash owns voice selection,
+second audio engine. Each card's turns become its clips in order (asker as the plugin's host voice,
+expert as its expert voice); the first card is the section intro the plugin requires. The embed
+step joins a scene's passed turn clips into one track and shifts each turn's word timings by the
+measured length of the turns before it. Adash owns voice selection,
 real synthesis, Whisper alignment, take checks, cache/resume and listen gates. A busy daemon is
 WAIT: respect the plugin's queue and retry instructions, never substitute fake audio. Preserve
 failed/accepted/unchecked receipts. The embed step refuses any unpassed clip and ambiguous token
 alignment. Whisper can normalize spoken currency to digit tokens; use the plugin's logged wording-change
-mechanism when that causes a mismatch, then keep your story fact/verdict text identical to the
+mechanism when that causes a mismatch, then keep each story turn identical to its
 passed clip script before embedding. Do not bless a kept-best failure. Inspect transcript, first/last words and numbers; rephrase or fix pronunciation via a
 work-local overlay and narrate again when needed. Never silence a gate to get a finished file.
 
@@ -63,7 +80,7 @@ a terse `caption` field, sticky controls, keyboard seeking, transcript inspector
 hover/focus tips. Use `const {K,cue}=tracksFor(scene)` then `K(track,cue("spoken phrase",nth),to,dur)`.
 `nth` is zero-based. Phrase lookup uses real aligned words; failures enter `missing`, which the
 audit refuses. Motion ends are clamped within the clip. Hidden panels get `inert` and
-`tabIndex=-1` from the same opacity value. Keep captions, verdict and options until the next
+`tabIndex=-1` from the same opacity value. Keep captions and options until the next
 spoken cue replaces them; never blank them on scene load. The optional `whatIf` hook starts
 empty: configure real branch start/stop handlers, then enter/back saves and restores the story
 position. `embed.mjs` optionally accepts a custom template path after its output path and
@@ -95,7 +112,7 @@ It checks overflow and overlap at motion midpoints too; contrast is scored only 
 `__explainer.busy(scene,time)` is false, including reduced-motion settled states. Decorative odometer strips or packet glyphs
 need a scoped clipping-aware checker extension, never a blanket overlap exemption.
 The transition audit wraps actual browser paint calls during unmuted real playback. It
-fingerprints every visible stage slot (including caption, verdict, options, opacity, transform
+fingerprints every visible stage slot (including caption, options, opacity, transform
 and geometry) immediately before/after the scene handoff and on the next animation frame.
 The expected rule is exact DOM continuity before the next spoken cue. A real boundary snap
 fails; pure state-function equality is insufficient. Missing phrase cues also fail. It then

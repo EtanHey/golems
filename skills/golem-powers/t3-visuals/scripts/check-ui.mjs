@@ -1,12 +1,12 @@
 import { writeFileSync } from 'node:fs';
 import { openPage } from './browser.mjs';
 const [,,file,report]=process.argv;const session=await openPage(file);const {page,errors}=session;
-const receipt={kind:'sampled-browser-layout',samples:0,contrastSamples:0,minContrast:Infinity,failures:[],limitations:'Samples scene start, first word, animation midpoint/end, verdict and clip end; screenshots and human inspection still required. Images, gradients and pseudo-element text are refused for manual contrast review.'};
+const receipt={kind:'sampled-browser-layout',samples:0,contrastSamples:0,minContrast:Infinity,failures:[],limitations:'Samples scene start, first word, animation midpoint/end, each turn start and clip end; screenshots and human inspection still required. Images, gradients and pseudo-element text are refused for manual contrast review.'};
 try{
  for(const width of [390,728,1100])for(const colorScheme of ['light','dark'])for(const reducedMotion of ['no-preference','reduce']){
   await page.setViewportSize({width,height:900});await page.emulateMedia({colorScheme,reducedMotion});
-  const clips=await page.evaluate(()=>__explainer.clips.map(c=>({duration:c.duration,cue:c.words[0].start,verdict:c.verdictStart})));
-  for(let i=0;i<clips.length;i++)for(const t of [...new Set([0,clips[i].cue+.001,clips[i].cue+.225,clips[i].cue+.45,clips[i].verdict,clips[i].duration])]){
+  const clips=await page.evaluate(()=>__explainer.clips.map(c=>({duration:c.duration,cue:c.words[0].start,turns:c.turnStarts})));
+  for(let i=0;i<clips.length;i++)for(const t of [...new Set([0,clips[i].cue+.001,clips[i].cue+.225,clips[i].cue+.45,...clips[i].turns,clips[i].duration])]){
    await page.evaluate(([i,t])=>__explainer.seek(i,t),[i,t]);
    const scoreContrast=await page.evaluate(([i,t])=>!__explainer.busy(i,t),[i,t]);
    const r=await page.evaluate(scoreContrast=>{

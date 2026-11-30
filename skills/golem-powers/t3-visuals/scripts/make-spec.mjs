@@ -1,39 +1,75 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+// AIDEV-NOTE: narration is a real asker/expert conversation (6–14 turns per card), written by Opus.
+// These are light checks only; audio-dashboard's `adash check` owns the real listen lint.
+const SPEAKERS = ['asker', 'expert'];
+const WEEKDAY = '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)';
+const PART = '(?:morning|afternoon|evening|night)';
+// An opening time phrase must be followed by a comma: "On Tuesday evening, ...", "At 7 pm, ...".
+const TIME_OPENER = new RegExp(`^(?:(?:on|by|last|next|this)\\s+${WEEKDAY}(?:\\s+${PART})?|${WEEKDAY}(?:\\s+${PART})?|yesterday|tomorrow|at\\s+(?:noon|midnight|\\d{1,2}(?::\\d{2})?(?:\\s*[ap]\\.?m\\.?)?)|(?:in|after|within)\\s+(?:\\S+\\s+)?(?:seconds?|minutes?|hours?|days?|weeks?))\\b`, 'i');
+// A time word used as the subject ("Yesterday was quiet") is not an opening phrase.
+const SUBJECT_VERB = /^\s*(?:is|was|were|will|has|had|looks|looked|seems|seemed|felt|feels)\b/i;
+const QUOTES = /["“”„«»‘]|(?:^|[\s(])'/;
+const words = (text) => text.trim().split(/\s+/).filter(Boolean).length;
+function checkSpoken(where, text) {
+  if (QUOTES.test(text)) throw Error(`${where}: no quotation marks in spoken text`);
+  if (/\btriag/i.test(text)) throw Error(`${where}: say sorting instead of triage`);
+  for (const sentence of text.trim().split(/(?<=[.!?])\s+/)) {
+    const m = TIME_OPENER.exec(sentence);
+    if (m && sentence[m[0].length] !== ',' && !SUBJECT_VERB.test(sentence.slice(m[0].length))) throw Error(`${where}: put a comma after the opening time phrase "${m[0]}"`);
+  }
+}
 export function validate(story) {
   if (!/^[a-z][a-z0-9-]*$/.test(story.id) || !story.title || !story.source || !story.scenes?.length) throw Error('story metadata missing');
+  if (typeof story.writtenBy !== 'string' || !/opus/i.test(story.writtenBy) || /haiku/i.test(story.writtenBy)) throw Error('writtenBy must name the Opus model that wrote the conversation, never Haiku');
   const ids = new Set();
   for (const s of story.scenes) {
     if (!/^[a-z][a-z0-9-]*$/.test(s.id) || ids.has(s.id)) throw Error('invalid/duplicate scene id');
     ids.add(s.id);
-    if (/[.!?]\s+\S/.test(s.fact.trim()) || /[.!?]\s+\S/.test(s.verdict.trim())) throw Error(`${s.id}: fact and verdict must each be one sentence`);
-    const n = s.fact.trim().split(/\s+/).length, v = s.verdict.trim().split(/\s+/).length;
-    if (n < 14 || n > 20 || v < 3 || v > 6) throw Error(`${s.id}: long + verdict word counts ${n}/${v}`);
-    if (!/\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|percent|seconds?|minutes?|hours?)\b/i.test(s.fact)) throw Error(`${s.id}: fact needs a number or time`);
+    if ('fact' in s || 'verdict' in s) throw Error(`${s.id}: fact + verdict is retired; write the scene as conversation turns`);
+    if (!Array.isArray(s.turns) || s.turns.length < 6 || s.turns.length > 14) throw Error(`${s.id}: write 6 to 14 conversation turns per card`);
+    s.turns.forEach((t, i) => {
+      const keys = t && typeof t === 'object' ? Object.keys(t) : [];
+      if (keys.length !== 1 || !SPEAKERS.includes(keys[0]) || typeof t[keys[0]] !== 'string' || !t[keys[0]].trim()) throw Error(`${s.id} turn ${i + 1}: one {asker|expert: text} entry`);
+      if (keys[0] !== SPEAKERS[i % 2]) throw Error(`${s.id} turn ${i + 1}: the asker opens and speakers alternate`);
+      if (keys[0] === 'expert' && !/[.!?]$/.test(t.expert.trim())) throw Error(`${s.id} turn ${i + 1}: the expert explains in full sentences`);
+      checkSpoken(`${s.id} turn ${i + 1}`, t[keys[0]]);
+    });
+    if (s.turns.length % 2) throw Error(`${s.id}: end on the expert's deeper answer`);
     if (!s.label || !s.detail || !Number.isFinite(s.value)) throw Error(`${s.id}: visual fields missing`);
+    // Card text is only short pointers; every fact the listener needs is said aloud.
+    if (words(s.label) > 6 || (s.caption && words(s.caption) > 8)) throw Error(`${s.id}: label and caption are short pointers (at most 6 and 8 words)`);
   }
   return story;
 }
-export function makeSpec(story, out, profile, pitchCeilingHz) {
+export function makeSpec(story, out, voices) {
   validate(story);
-  if (!profile) throw Error('pass an installed NarrationLayer profile, never a guessed voice');
-  if (!Number.isFinite(pitchCeilingHz) || pitchCeilingHz <= 0) throw Error('pass a positive voice-specific pitchCeilingHz');
+  for (const who of SPEAKERS) {
+    if (!voices?.[who]?.profile) throw Error(`pass an installed NarrationLayer profile for the ${who}, never a guessed voice`);
+    const pitch = voices[who].pitchCeilingHz;
+    if (!Number.isFinite(pitch) || pitch <= 0) throw Error(`pass a positive voice-specific pitchCeilingHz for the ${who}`);
+  }
   mkdirSync(join(out, 'cards'), { recursive:true });
   const allowed = new Set(story.scenes.map(s=>s.id+'.md'));
   const extras = readdirSync(join(out,'cards')).filter(name=>!allowed.has(name));
   if (extras.length) throw Error('Unordered card files: '+extras.join(', ')+'. Use a fresh author folder or explicitly remove reviewed scaffold files.');
   const order = { dashboardId:story.id, title:story.title, cardsDir:'cards', sections:[{sectionKey:'story',title:story.title,cards:story.scenes.map(s=>s.id)}] };
   writeFileSync(join(out,'ORDER.json'), JSON.stringify(order,null,2));
-  writeFileSync(join(out,'voices.json'), JSON.stringify({expert:{provider:'narrationlayer',profile,pitchCeilingHz,role:'expert',maxWords:30}},null,2));
-  for (const s of story.scenes) {
-    // Intro clips admit the concise 17–26 word cadence without padding to answer-clip length.
-    writeFileSync(join(out,'cards',s.id+'.md'), `cardKey: ${s.id}\ntitle: ${JSON.stringify(s.label)}\nresponse: intro\nclips:\n  - expert: ${JSON.stringify(s.fact+' '+s.verdict)}\ntext:\n  - ${JSON.stringify(s.label)}\ndetails:\n  - ${JSON.stringify(s.detail)}\n<!--\nSources: ${story.source.replaceAll('<','&lt;').replaceAll('>','&gt;')}\n-->\n`);
-  }
+  // Plugin clip budgets: host questions at most 15 words, expert answers at most 65.
+  writeFileSync(join(out,'voices.json'), JSON.stringify({
+    asker:{provider:'narrationlayer',profile:voices.asker.profile,pitchCeilingHz:voices.asker.pitchCeilingHz,role:'host',maxWords:15},
+    expert:{provider:'narrationlayer',profile:voices.expert.profile,pitchCeilingHz:voices.expert.pitchCeilingHz,role:'expert',maxWords:65},
+  },null,2));
+  story.scenes.forEach((s, i) => {
+    // adash requires an intro card first in each section; later cards carry no listener response.
+    const clips = s.turns.map(t => { const [who, text] = Object.entries(t)[0]; return `  - ${who}: ${JSON.stringify(text)}`; }).join('\n');
+    writeFileSync(join(out,'cards',s.id+'.md'), `cardKey: ${s.id}\ntitle: ${JSON.stringify(s.label)}\nresponse: ${i ? 'none' : 'intro'}\nclips:\n${clips}\ntext:\n  - ${JSON.stringify(s.label)}\ndetails:\n  - ${JSON.stringify(s.detail)}\n<!--\nSources: ${story.source.replaceAll('<','&lt;').replaceAll('>','&gt;')}\n-->\n`);
+  });
   writeFileSync(join(out,'story.json'), JSON.stringify(story,null,2));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [, ,input,out,profile,pitch] = process.argv;
-  makeSpec(JSON.parse(readFileSync(input,'utf8')),resolve(out),profile,Number(pitch));
+  const [, ,input,out,expertProfile,expertPitch,askerProfile,askerPitch] = process.argv;
+  makeSpec(JSON.parse(readFileSync(input,'utf8')),resolve(out),{expert:{profile:expertProfile,pitchCeilingHz:Number(expertPitch)},asker:{profile:askerProfile,pitchCeilingHz:Number(askerPitch)}});
   console.log(`Author folder: ${resolve(out)}; next: adash check, cross-vendor fact check, adash narrate`);
 }
