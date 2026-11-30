@@ -946,9 +946,11 @@ def is_dangerous_rm(
     assignment_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
     allow_ignored_directory = _rm_allows_ignored_directory(segments)
-    subshells = []
+    subshells, case_at = [], shell_scope.case_start(segments)
     for index, ((words, operator_before, operator_after), parens) in enumerate(zip(segments, scopes)):
-        current, previous = shell_scope.enter(parens, subshells, current, previous)
+        protected_cwd = shell_scope.add_anchor(protected_cwd, current)  # before a case or ( can hide it
+        current, previous = shell_scope.enter(parens, subshells, current, previous,
+                                              after_case=case_at is not None and index >= case_at)
         variables.update(PWD=current, OLDPWD=previous)
         argument_variables = dict(variables)
         local_variables = dict(variables)
@@ -1034,6 +1036,8 @@ def is_dangerous_rm(
                     if os.path.isabs(expanded)
                     else os.path.join(current, expanded)
                 )
+                if not (os.path.isdir(current) and os.access(current, os.X_OK)):
+                    current = ""  # a failed cd leaves the shell where it was: unknown, never the target
             else:
                 current = ""
             continue

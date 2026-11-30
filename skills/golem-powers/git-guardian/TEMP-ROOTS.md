@@ -71,3 +71,19 @@ does not run its body, so its commands stay uninspected, as #460 requires; a
 call is inspected through the executed-payload path. A cd in a brace group or a
 function body leaves the cwd unknown. `hooks/tests/test_control_prefixes.py`
 holds the deny shapes and the definition controls.
+
+## Final round (lead-accepted)
+
+A case pattern's `)` (and its optional `(`) is not a subshell paren, so it used
+to restore an enclosing subshell's saved cwd: `cd SAFE; (cd; case x in x) :;;
+esac; rm -r .config)` was judged at SAFE. Any case statement (a `case` word with
+an `esac` word at or after it) now makes the cwd unknown for the rest of the
+command. A cd or pushd whose target is not an existing, enterable directory when
+the hook runs fails in the shell, so it makes the cwd unknown instead of
+inventing the target. Accepted over-refusals, each pinned by an expected-deny
+test: `mkdir -p X && cd X && rm -r child`, and a relative rm after any case
+statement. Every cwd the scan has known stays a protected anchor
+(`shell_scope.add_anchor`), so going unknown never drops a repo the shell may
+still be in: `cd REPO; cd missing; rm -rf REPO-PARENT` stays refused. The
+pristine delta `mined-004` (`cd /outside && rm -rf child`) records the new
+reason text; that command is blocked either way. rm.py is 1061 lines (ceiling 1078).

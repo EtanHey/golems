@@ -693,6 +693,15 @@
     "reason": "Temp-root API refusal is now specific instead of the generic breadth reason; refusal and probe exit 0 unchanged."
   },
   {
+    "authority": "golems#1375",
+    "candidate_sha256": {
+      "darwin": "fbd021f0713abdaee6ad046925121d57f0e897092669bc35cd8aab4e28fb3df5",
+      "linux": "fbd021f0713abdaee6ad046925121d57f0e897092669bc35cd8aab4e28fb3df5"
+    },
+    "case": "mined-004",
+    "reason": "A cd to a directory that does not exist now leaves the cwd unknown, so the rm reason becomes 'rm target cannot be resolved safely: child' instead of the 2-component breadth reason; the block decision is unchanged."
+  },
+  {
     "authority": "golems#501",
     "candidate_sha256": {
       "darwin": "4c9aa451a893d636c35a42ca12fae358eacb44143ef45fc345cc7933d051d56f",

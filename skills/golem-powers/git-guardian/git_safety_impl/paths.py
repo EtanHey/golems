@@ -7,6 +7,8 @@ import re
 import subprocess
 import time
 
+from .shell_scope import anchors
+
 _SHELL_VAR_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 _REGENERABLE_BUILD_DIRS = frozenset({
     '.build', '.build.noindex', 'build', 'dist', 'node_modules', '.next',
@@ -255,7 +257,7 @@ def _protected_root_reason(resolved, physical, home, cwd, protected_cwd, *,
             return "rm targeting agent configuration root or its ancestor"
         if directory_target and _same_path(os.path.dirname(physical), config):
             return "rm targeting agent configuration directory"
-    for anchor in (protected_cwd, cwd):
+    for anchor in (*anchors(protected_cwd), cwd):
         if not anchor:
             continue
         active_repo = outermost_repo_root_fn(os.path.realpath(anchor))

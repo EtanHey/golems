@@ -38,12 +38,46 @@ def split_segments(tokens):
     return segments, scopes
 
 
-def enter(parens, stack, current, previous):
+def anchors(protected):
+    """The protected cwd anchors, given as one path or a tuple of paths."""
+    return protected if isinstance(protected, tuple) else (protected,)
+
+
+def add_anchor(protected, path):
+    """Keep every cwd the scan has known as a protected anchor.
+
+    After a cd the scan cannot follow, the shell may still be in any cwd it
+    held, so the repo-ancestor and checkout-move refusals keep using them.
+    """
+    if not path or path in anchors(protected):
+        return protected
+    return (*anchors(protected), path)
+
+
+def case_start(segments):
+    """Index of the first segment that opens a case statement, or None.
+
+    A case pattern's `)` (and its optional `(`) is not a subshell paren, so
+    from there on the paren pairing cannot be trusted: a pattern `)` would
+    restore an enclosing subshell's saved cwd. A segment counts when it holds
+    the word `case` and an `esac` word appears at or after it (bash refuses an
+    unterminated case, so it never runs). Quoted text may also count; that
+    only makes the cwd unknown.
+    """
+    for index, (words, _before, _after) in enumerate(segments):
+        if "case" in words and any("esac" in later for later, _b, _a in segments[index:]):
+            return index
+    return None
+
+
+def enter(parens, stack, current, previous, *, after_case=False):
     """Apply the subshell opens and closes seen before a segment.
 
     `(` saves the cwd and `)` restores it, so a subshell's cd never leaks out.
-    An unmatched `)` (a case pattern, or one this scan cannot pair) leaves the
-    cwd unknown rather than trusting whatever an inner cd left behind.
+    An unmatched `)` (one this scan cannot pair) leaves the cwd unknown rather
+    than trusting whatever an inner cd left behind. At and after a case
+    statement (`after_case`) the cwd is always unknown, for the rest of the
+    command.
     """
     for paren in parens:
         if paren == "(":
@@ -52,7 +86,7 @@ def enter(parens, stack, current, previous):
             current, previous = stack.pop()
         else:
             current = UNKNOWN
-    return current, previous
+    return (UNKNOWN if after_case else current), previous
 
 
 def detached(operator_before, operator_after):

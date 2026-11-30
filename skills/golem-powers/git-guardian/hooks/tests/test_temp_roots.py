@@ -29,6 +29,7 @@ def isolated_temp_root(tmp_path, monkeypatch):
     # lands on the process cwd's parent is no longer refused by accident.
     process_cwd = tmp_path / 'gate-runs' / 'run-id'
     process_cwd.mkdir(parents=True)
+    (process_cwd / 'sub').mkdir()  # a real directory, so a relative `cd sub` succeeds
     monkeypatch.chdir(process_cwd)
 
 
@@ -184,9 +185,44 @@ def test_unknown_cwd_survives_nested_and_subshell_cd(template):
     pytest.param('cd {here}; rmdir child', id='rmdir-known'),
     pytest.param('cd {here} >/dev/null; rm -r child', id='abs-cd-redirected'),
     pytest.param('cd {here} && rm -r child', id='abs-cd-and-chain'),
+    pytest.param('cd {here}; cd sub; rm -r child', id='known-relative-cd-to-existing-dir'),
 ])
 def test_recovered_cwd_still_allows_child_cleanup(template):
     assert run(template.format(here=Path.cwd()))[0] == 0
+
+
+# Final round. {here} is SAFE: an existing ordinary deep directory. Each rm
+# really runs at HOME, so it targets ~/.config.
+# (1) A case pattern's `)` is not a subshell close: it must not restore the
+#     enclosing subshell's saved cwd. Any case statement makes the cwd unknown
+#     for the rest of the command.
+# (2) A cd to a directory that does not exist fails and leaves the shell where
+#     it was, so it must make the cwd unknown, never the target.
+@pytest.mark.parametrize('template', [
+    pytest.param('cd {here}; (cd; case x in x) :;; esac; rm -r .config)', id='case-pattern-in-subshell'),
+    pytest.param('cd {here}; ( (cd; case x in x) :;; esac; rm -r .config) )', id='case-pattern-nested-subshell'),
+    pytest.param('cd {here}; (cd; case x in x) (true);; esac; rm -r .config)', id='case-arm-subshell-in-subshell'),
+    pytest.param('cd {here}; (cd; case x in x) :;; esac; cd sub; rm -r .config)', id='case-then-relative-cd'),
+    pytest.param("cd {here}; (cd; case x in x) :;; esac; sh -c 'rm -r .config')", id='case-then-sh-c'),
+    pytest.param('cd {here}; (cd; case x in (x) :;; esac; rm -r .config)', id='case-optional-open-paren'),
+    pytest.param('cd {here}; (cd; case x in x) :;; y) :;; esac; rm -r .config)', id='case-two-patterns'),
+    pytest.param('cd; cd {here}/does-not-exist; rm -r .config', id='missing-abs-cd'),
+    pytest.param('cd; cd {here}/does-not-exist && rm -r .config', id='missing-abs-cd-and-chain'),
+    pytest.param('cd; cd -- {here}/does-not-exist; rm -r .config', id='missing-abs-cd-double-dash'),
+    pytest.param('cd; pushd {here}/does-not-exist; rm -r .config', id='missing-abs-pushd'),
+    pytest.param('cd; (cd {here}/does-not-exist; rm -r .config)', id='missing-abs-cd-in-subshell'),
+    pytest.param("cd; sh -c 'cd {here}/does-not-exist; rm -r .config'", id='missing-abs-cd-in-sh-c'),
+    pytest.param('cd {here}/does-not-exist; cd sub; rm -r .config', id='missing-then-relative-cd'),
+    # Accepted over-refusal (lead ruling, final round): the guard checks the
+    # filesystem when the hook runs, before mkdir creates the directory, so a
+    # cd into a directory made earlier in the same command is unknown.
+    pytest.param('mkdir -p {here}/new && cd {here}/new && rm -r child', id='tradeoff-mkdir-then-cd'),
+    # Accepted over-refusal: any case statement makes the cwd unknown for the
+    # rest of the command, even with no subshell involved.
+    pytest.param('cd {here}; case x in x) :;; esac; rm -r child', id='tradeoff-case-then-child'),
+])
+def test_case_pattern_and_failed_cd_leave_cwd_unknown(template):
+    assert run(template.format(here=Path.cwd()))[0] == 2
 
 
 @pytest.mark.parametrize('command', [

@@ -3,6 +3,7 @@ import os
 import re
 
 from .paths import _expand_tilde, _within, _outermost_repo_root, _created_target_reason, _contains_repo_root
+from .shell_scope import anchors
 
 
 def literal_trash_syntax(command):
@@ -74,7 +75,7 @@ def trash_move(api, args, sources, destination, cwd, variables, protected_cwd, c
         # including the initial anchor retained across cd and shell wrappers.
         if not os.path.lexists(source):
             return False, refusal
-        for anchor in (protected_cwd, cwd):
+        for anchor in (*anchors(protected_cwd), cwd):
             if not anchor:
                 continue
             root = _outermost_repo_root(os.path.realpath(anchor))
