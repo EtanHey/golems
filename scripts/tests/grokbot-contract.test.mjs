@@ -72,6 +72,34 @@ test('registry requires explicit configuration with no default and stops on miss
   assert.match(text, /never read.*transcript.*payload/i);
 });
 
+// A line that starts with an orc fleet heading would wake the bot if copied into the inbox.
+const headingStart = /^[ \t>]*#{3}[ \t]*@?orc[ \t]*(?:->|→|=>|⟶)/;
+
+test('the wake heading format is described in words, never written as a heading line', () => {
+  for (const file of ['SKILL.md', 'workflows/ask.md']) {
+    const text = read(file).replace(/\s+/g, " ");
+    assert.match(text, /starts with the fleet heading/i, file);
+    assert.match(text, /three hashes, the word orc, the arrow, the orchestrator bot's handle .*with an at sign, a dash, the time, then a one-line ask/i, file);
+    assert.match(text, /Only orc writes (that|the) heading line/, file);
+    assert.match(text, /Naming the bot in prose does not wake it/, file);
+  }
+  const files = execFileSync('git', ['ls-files', '--', prefix], gitOptions).trim().split('\n');
+  for (const file of files) {
+    const text = read(file.slice(prefix.length));
+    const lines = text.split('\n');
+    if (file.endsWith('.json')) {
+      JSON.stringify(JSON.parse(text), (key, value) => {
+        if (typeof value === 'string') lines.push(...value.split('\n'));
+        return value;
+      });
+    }
+    for (const line of lines) assert.doesNotMatch(line, headingStart, `${file}: a line starts with an orc fleet heading`);
+  }
+  for (const line of readFileSync(new URL('scripts/tests/grokbot-contract.test.mjs', repoRoot), 'utf8').split('\n')) {
+    assert.doesNotMatch(line, headingStart, 'contract test: a line starts with an orc fleet heading');
+  }
+});
+
 test('secrets stay by file reference only in the skill and the relay workflow', () => {
   for (const file of ['SKILL.md', 'workflows/ask.md']) {
     const text = read(file).replace(/\s+/g, " ");
@@ -119,7 +147,7 @@ test('create frame and named eval cases cover registry and relay failures', () =
     assert.match(frame, new RegExp('`' + field + '`'));
   }
   const evals = JSON.parse(read('evals/evals.json'));
-  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry', 'no-pointer-needed', 'secret-by-reference']) {
+  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry', 'no-pointer-needed', 'secret-by-reference', 'heading-wakes-not-prose']) {
     assert.ok(evals.some((entry) => entry.name === name), name);
   }
 });

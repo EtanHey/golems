@@ -26,7 +26,9 @@ The registry holds the orchestrator bot, its arms, route references and verifica
 state. Per-bot fields: `name`, `role`, `specialties`, `reached_via`, `asks_we_send`,
 `output`, `status`, `last_verified`, `notes`. See [create](workflows/create.md) for
 the frame and route metadata. Keep private values in that registry, never in
-public skill files, evals, PRs or logs.
+public skill files, evals, PRs or logs. Never write the wake heading as a line
+in any public file, example, eval or test: copied into the inbox, it would wake
+the bot.
 
 Secrets are passed by file reference only: never read secret contents into a
 transcript or put them in a payload. The relay route needs no endpoint,
@@ -35,12 +37,17 @@ credentials or sending command, and this skill supplies none.
 ## Relay through orc
 
 Every ask goes through the orchestrator bot named in the registry. Only orc sends.
-A lead posts its request to orc; it never writes to the bot or calls a webhook itself.
+A lead posts its full ask to orc; it never writes the heading line, writes to the
+bot or calls a webhook itself.
 
 1. Orc writes the full ask in the orc thread or the orc inbox, addressed to the
-   orchestrator bot: “To <orchestrator bot>, please relay to <bot>: <full ask>.”
+   orchestrator bot, as one line that starts with the fleet heading: three
+   hashes, the word orc, the arrow, the orchestrator bot's handle from the
+   registry with an at sign, a dash, the time, then a one-line ask such as
+   please relay to <bot>: <full ask>. Only orc writes that heading line.
+   Naming the bot in prose does not wake it.
 2. The orchestrator bot's poller reads the orc thread and inbox and wakes within
-   about two minutes; no webhook pointer is needed.
+   about two minutes on that heading line; no webhook pointer is needed.
 3. The orchestrator bot relays to its arms and answers in the thread.
 
 Mark ACTED only when the orchestrator bot answers in the thread. The posted ask,

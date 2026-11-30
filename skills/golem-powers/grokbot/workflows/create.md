@@ -12,7 +12,7 @@ template. It does not create a bot, authorize a routine, or send a request.
 - Expected output: <format and scope>
 - Where it lands: <private output destination and orc thread/item>
 - How we know it acted: <orchestrator bot answer in the thread matching this item>
-- Entry route: <orchestrator bot from registry; lead posts to orc; orc writes the addressed ask in the orc thread or inbox>
+- Entry route: <orchestrator bot from registry; lead posts to orc; orc writes the heading line addressed to it in the orc thread or inbox>
 
 ## Private registry fields to add or update
 

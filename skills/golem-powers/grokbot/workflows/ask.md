@@ -8,13 +8,17 @@
    item's private notes and orc thread for an existing relay. If already posted or
    sent, inspect its status; no repeat sends, including after a timeout.
    If send state is uncertain, record UNKNOWN and ask orc to inspect it.
-3. A lead posts its draft to orc. Only orc sends. Orc writes the full ask in the
-   orc thread or the orc inbox, addressed to the orchestrator bot: “To
-   <orchestrator bot>, please relay to <target bot>: <single read-only ask and
-   expected output>.” Record its thread/item reference privately; no post means
-   no send.
+3. A lead posts its full ask to orc. Only orc sends. Orc writes the full ask in
+   the orc thread or the orc inbox, addressed to the orchestrator bot, as one
+   line that starts with the fleet heading: three hashes, the word orc, the
+   arrow, the orchestrator bot's handle from the registry with an at sign, a
+   dash, the time, then a one-line ask such as please relay to <target bot>:
+   <single read-only ask and expected output>. Only orc writes that heading
+   line. Naming the bot in prose does not wake it. Never write the heading as a
+   line in a draft, example, eval or test. Record its thread/item reference
+   privately; no heading line means no send.
 4. The orchestrator bot's poller reads the orc thread and inbox and wakes within
-   about two minutes; no webhook pointer is needed. Do not call a webhook or
+   about two minutes on that heading line; no webhook pointer is needed. Do not call a webhook or
    improvise any other request. Secrets are passed by file reference only: never
    read secret contents into a transcript or put them in a payload, including the
    posted ask. The orchestrator bot relays to its arms.
