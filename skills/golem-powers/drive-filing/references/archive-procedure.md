@@ -144,8 +144,8 @@ included) plus `ARCHIVED.md` as the local pointer, and the proof is the live nam
 parent verify, the pack-bound source manifest and finalize's byte-identical per-entry re-hash.
 
 Scope is `~/Gits/*/docs.local/**` only; protected names (handoffs, collab, plans, briefs, reports,
-scratch, ...) are refused. The installed CLI (brainlayer 1.6.17) does not have `drive-archive`;
-until a release ships it, run it from a brainlayer checkout at or after `7de5f4e8`:
+scratch, ...) are refused. No released brainlayer CLI has `drive-archive` yet (1.6.17 and older
+lack it); until one does, run it from a brainlayer checkout at or after `7de5f4e8`:
 `PYTHONPATH=<checkout>/src <brainlayer venv python> -c "from brainlayer.cli import app; app()" drive-archive ...`.
 
 **Hold rules (pack and finalize).** Both call orchestrator drive-offload's `holds()` (one hold

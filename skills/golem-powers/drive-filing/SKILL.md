@@ -190,7 +190,7 @@ the checkout invocation: [archive-procedure.md](references/archive-procedure.md#
   its parent (or a new folder around it) to move it. If scanning that covers it is proven
   separately, its CLI path is `upload` + `verify` only (pack and finalize take only a packed
   directory), and removing the local file is a separately authorized cleanup.
-- **Setup.** The installed CLI (brainlayer 1.6.17) lacks `drive-archive`; until a release ships it,
+- **Setup.** No released brainlayer CLI has `drive-archive` yet (1.6.17 and older lack it); until one does,
   run it from a brainlayer checkout at or after `7de5f4e8`. pack and finalize call orchestrator
   drive-offload's `holds()`, so they need `node` and `BRAINLAYER_DRIVE_ARCHIVE_HOLDS_PLANNER` set to
   `<orchestrator checkout>/scripts/drive-offload/planner.mjs` (plus
