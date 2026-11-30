@@ -19,7 +19,7 @@
 // ~/.gemini/config/skills entry, create
 // ~/.gemini/config/skills/<name> -> ../../../.agents/skills/<name>. Never overwrites an
 // existing entry; skipped when ~/.gemini/config is missing. Reports linked=N.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { installVendorSkills } from "./vendor-skills.mjs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -86,7 +86,54 @@ function lexists(entry) {
   }
 }
 
-export function linkMissing({ home, sourceReal, apply }) {
+export function linkOwnerCatalog({ home, source, apply = false, pin, checkout }) {
+  if (!apply && pin && checkout !== pin) {
+    console.warn(`catalog skills: checkout HEAD=${checkout ?? "unavailable"} hooks-live pin=${pin}; WARNING new skills link from the checkout`);
+  }
+  return linkMissing({ home, sourceReal: realpathSync(path.join(source, "skills/golem-powers")), apply,
+    catalog: JSON.parse(readFileSync(path.join(source, "skills/catalog.json"), "utf8")) });
+}
+
+export function linkMissing({ home, sourceReal, apply, catalog }) {
+  // Owner-checkout mode is catalog-scoped. Preflight the whole set before any
+  // writes; symlinkSync itself is exclusive if an entry appears after preflight.
+  if (catalog) {
+    if (catalog.schema !== 1 || !catalog.roots ||
+        Object.keys(catalog.roots).sort().join() !== "agents,claude") throw Error("invalid skills catalog");
+    const pending = [];
+    for (const [root, client] of [[".claude/skills", "claude"], [".agents/skills", "agents"], [".codex/skills", "agents"]]) {
+      const names = catalog.roots[client];
+      if (!Array.isArray(names) || !names.length || new Set(names).size !== names.length) throw Error(`invalid ${client} catalog`);
+      const directory = path.join(home, root);
+      if (lexists(directory) && (!lstatSync(directory).isDirectory()) &&
+          !(root === ".codex/skills" && existsSync(directory) &&
+            realpathSync(directory) === realpathSync(path.join(home, ".agents/skills")))) {
+        throw Error(`${root}: existing root is not an owned directory`);
+      }
+      for (const name of names) {
+        if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(name) || name === "synced") throw Error(`invalid catalog skill: ${name}`);
+        const target = path.join(sourceReal, name), entry = path.join(directory, name);
+        if (!existsSync(path.join(target, "SKILL.md"))) throw Error(`${name}: catalog source SKILL.md missing`);
+        if (lexists(entry)) {
+          if (!lstatSync(entry).isSymbolicLink() || !existsSync(entry) || realpathSync(entry) !== realpathSync(target)) {
+            throw Error(`${root}/${name}: existing entry conflicts with owner checkout`);
+          }
+        } else {
+          if (root === ".codex/skills" && existsSync(directory) && existsSync(path.join(home, ".agents/skills")) &&
+              realpathSync(directory) === realpathSync(path.join(home, ".agents/skills"))) continue;
+          pending.push({ entry, target: root === ".codex/skills" ? path.join(home, ".agents/skills", name) : target });
+        }
+      }
+    }
+    let linked = 0;
+    for (const { entry, target } of pending) {
+      // A shared .codex -> .agents root observes the link just created above.
+      if (existsSync(entry) && lstatSync(entry).isSymbolicLink() && realpathSync(entry) === realpathSync(target)) continue;
+      linked++;
+      if (apply) { mkdirSync(path.dirname(entry), { recursive: true }); symlinkSync(target, entry); }
+    }
+    return { linked };
+  }
   const staleRoot = path.join(home, ".golems", "skills");
   const geminiHome = path.join(home, path.dirname(GEMINI_SKILLS_ROOT));
   if (!existsSync(geminiHome)) return { missing: true };

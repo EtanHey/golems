@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded concurrent visual reads; progress and findings survive partial runs."""
+"""Legacy explicit-helper evaluation harness; never the qa-video dispatch route."""
 import argparse
 import importlib.util
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -495,11 +495,13 @@ def main():
     parser.add_argument('--timeout', type=float, default=90)
     parser.add_argument('--progress-prefix', default='', help='Parent phase context for progress.txt')
     parser.add_argument('--model', help='Already resolved concrete model ID')
-    parser.add_argument('--helper', type=Path, default=Path(__file__).with_name('claude-image-helper.py'),
-                        help='Default: tool-free Claude reader; visual-gather.py is explicit Gemini only')
+    parser.add_argument('--helper', type=Path, default=None,
+                        help='Legacy eval only: explicit helper requires an orchestrator reason; QA uses T3 attachments')
     visual.transcript.add_arguments(parser)
     parser.add_argument('sheets', nargs='*', type=Path)
     args = parser.parse_args()
+    if args.helper is None:
+        parser.error('NEEDS_READERS: use delegate_task with attachments; legacy eval requires explicit --helper')
     if not (0 < args.drain_seconds < float('inf') and args.concurrency > 0 and 0 < args.budget_seconds < float('inf') and 0 < args.timeout <= visual.MAX_TIMEOUT):
         parser.error(f'positive concurrency/budget/drain and timeout <={visual.MAX_TIMEOUT:g} required')
     if bool(args.index) == bool(args.sheets):
