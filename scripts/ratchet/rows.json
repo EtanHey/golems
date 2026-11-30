@@ -295,6 +295,17 @@
       "fix_sha": "814e2407e22ae83d9b7bc9b11dee4d558808b312",
       "command": "node --test scripts/tests/catalog-skill-links.test.mjs",
       "timeout_s": 90
+    },
+    {
+      "id": "qa-video-symlink-plan",
+      "metric": "real plan CLI resolves model roles through installed skill and entrypoint symlinks in scratch HOME",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "5fbe9299244e364eb5433dac2351c481113b40f0",
+      "fix_sha": "cc44c2d4",
+      "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_symlink_plan.py"
     }
   ]
 }
