@@ -225,7 +225,8 @@ JSON
     launch 'testrepoCursor -s -w "$WT" task'
     [ "$status" -ne 0 ]
     [ ! -s "$CALLS" ]
-    [[ "$output" == *"T3 delegate_task"* ]] || false
+    [[ "$output" == *"Cursor is retired"* ]] || false
+    [[ "$output" == *"/agent-routing"* ]] || false
     [[ "$output" != *"CURSOR_PWD="* ]] || false
     [[ "$output" != *"[worktree-bootstrap]"* ]] || false
 }

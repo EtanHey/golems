@@ -121,7 +121,7 @@ test('canonical recipe static behavior and active examples use the guard', () =>
   const behavior = JSON.parse(readFileSync(new URL('../evals/evals.json', import.meta.url), 'utf8')).evals.find(c => c.id === 105);
   assert.ok(behavior.assertions.length && behavior.expected_output.includes('PENDING'));
   for (const term of ['PENDING', 'startFromOrigin', 'delegate_task', 't3-mixed-harness', 'remote', 'preflight']) assert.ok(recipe.includes(term), term);
-  for (const path of ['../SKILL.md', '../references/t3-native.md', '../../large-plan/SKILL.md', '../../large-plan/adapters/codex.md', '../../large-plan/adapters/cursor.md', '../../large-plan/adapters/capabilities.yaml', '../../repogolem/SKILL.md', '../../cmux-agents/adapters/codex.md']) {
+  for (const path of ['../SKILL.md', '../references/t3-native.md', '../../large-plan/SKILL.md', '../../large-plan/adapters/codex.md', '../../large-plan/adapters/capabilities.yaml', '../../repogolem/SKILL.md', '../../cmux-agents/adapters/codex.md']) {
     const text = readFileSync(new URL(path, import.meta.url), 'utf8'); assert.ok(text.includes('worktree-launch.md'), path);
     assert.doesNotMatch(text, /git worktree add[^\n]*\b(?:main|master)\b/);
   }
