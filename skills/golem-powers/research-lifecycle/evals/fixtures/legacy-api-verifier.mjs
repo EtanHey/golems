@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Retired research launcher: offline regression fixture only. Caller: ../verify-section.test.mjs.
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -41,7 +42,7 @@ async function verifySection({ promptFile, out, role, budgetUsd, timeoutMs = 900
   if (![promptFile, out, role].every(v => typeof v === 'string' && v && !hasKey(v, key))) fail('INVALID_ARGUMENTS');
   if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) fail('BUDGET_REQUIRED');
   let resolveModelRole;
-  try { ({ resolveModelRole } = await import('../../../../scripts/model-roles.mjs')); }
+  try { ({ resolveModelRole } = await import('../../../../../scripts/model-roles.mjs')); }
   catch { fail('GOLEMS_CHECKOUT_REQUIRED'); }
   const model = resolveModelRole(role);
   if (!model.startsWith('claude-')) fail('CLAUDE_ROLE_REQUIRED');
@@ -66,9 +67,18 @@ async function verifySection({ promptFile, out, role, budgetUsd, timeoutMs = 900
       '--max-budget-usd', String(budgetUsd), '--output-format', 'json', '--verbose', '-p', prompt];
     const raw = await new Promise((resolve, reject) => {
       const child = execFile('claude', args, { env, cwd: cell, detached: true,
-        timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
+        timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
         try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') return reject(new Error('CHILD_REAP_FAILED')); }
-        if (error) return reject(new Error('CHILD_FAILED'));
+        if (error) {
+          // Preserve the cause, never the command (it includes the prompt) or stdout.
+          const safe = String(redact(decoded(String(stderr ?? '')), key))
+            .replace(/(?:sk-[\w-]+|Bearer\s+\S+)/gi, '[REDACTED_CREDENTIAL]')
+            .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+          const line = safe.split(/\r?\n/).find(line => /error|credit|billing|auth|denied|failed/i.test(line)) ?? safe.split(/\r?\n/).find(Boolean) ?? '(no stderr)';
+          const failure = new Error('CHILD_FAILED');
+          failure.verifierCode = `CHILD_FAILED exit=${error.code ?? 'UNKNOWN'} signal=${error.signal ?? 'none'} stderr=${line.slice(0, 500)}`;
+          return reject(failure);
+        }
         resolve(stdout);
       });
     });
@@ -91,7 +101,7 @@ async function verifySection({ promptFile, out, role, budgetUsd, timeoutMs = 900
       tool_results: events.filter(e => e?.type === 'user').flatMap(e => (Array.isArray(e.message?.content) ? e.message.content : []).filter(c => c.type === 'tool_result')), result }, key);
     if (hasKey(JSON.stringify(record), key)) fail('OUTPUT_SECRET_LEAK');
   } catch (error) { failure = error; }
-  try { await rm(cell, { recursive: true, force: true }); } catch { failure = new Error('CELL_CLEANUP_FAILED'); }
+  try { await rm(cell, { recursive: true, force: true }); } catch { failure = Object.assign(new Error('CELL_CLEANUP_FAILED'), { verifierCode: (failure?.verifierCode ? failure.verifierCode + '; ' : '') + 'CELL_CLEANUP_FAILED' }); }
   if (failure) throw failure;
   // Raw output and credentials never enter the report tree. Replace only with sanitized JSON.
   const destination = path.resolve(out);
@@ -112,7 +122,7 @@ if (process.argv[1] && await realpath(process.argv[1]).catch(() => null) === fil
     }
     await verifySection({ promptFile: flags.get('--prompt-file'), out: flags.get('--out'), role: flags.get('--role'), budgetUsd: Number(flags.get('--budget-usd')) });
   } catch (error) {
-    // No child stderr, exception paths, command arguments or raw output cross this boundary.
+    // Only sanitized child failure metadata crosses this boundary; never command/raw output.
     console.error('research verifier failed: ' + (error.verifierCode ?? 'EXECUTION_OR_CLEANUP'));
     process.exitCode = 1;
   }
