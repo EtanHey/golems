@@ -34,6 +34,7 @@ import { checkPublishedDesign, writeDesignReport } from "../src/design-preservat
 import { readTakeChecks, rejectedTakeChecks } from "../src/take-checks.mjs";
 import { renderV4 } from "../vendor/agent-html/lib/render-v4.mjs";
 import { loadPronunciationRules } from "../vendor/narrationlayer/pronunciation-config.ts";
+import { resolveHomeDir } from "../vendor/narrationlayer/src/home-dirs.ts";
 import { deriveSpeechAliases, prepareSpeechChannels, assertSupportedScript } from "../src/spoken-form.mjs";
 import {
   analyzeAcousticArtifacts,
@@ -260,7 +261,8 @@ async function main() {
 
   const jobId = safePathId(spec.id || "audio-dashboard-job", "spec.id");
   const jobDir = path.resolve(
-    expandHome(args.jobDir || path.join(os.homedir(), ".narrationlayer", "jobs", jobId)),
+    // Same default as the engine and synth-segments: ~/.spokenlayer, or ~/.narrationlayer while only that exists.
+    expandHome(args.jobDir || path.join(resolveHomeDir("data"), "jobs", jobId)),
   );
   const outPath = path.resolve(expandHome(args.out || spec.outputPath || ""));
   if (!args.out && !spec.outputPath) fail("no output path: pass --out or set spec.outputPath");
@@ -516,9 +518,9 @@ async function main() {
   } else {
     html = renderV4({
       id: spec.id,
-      title: spec.title || "Audio Dashboard",
+      title: spec.title || "Spoken Dashboard",
       kicker: spec.kicker || "Story Mode · V4",
-      heading: spec.heading || spec.title || "Audio Dashboard",
+      heading: spec.heading || spec.title || "Spoken Dashboard",
       subtitle: spec.subtitle || undefined,
       railLabel: spec.railLabel || undefined,
       visibility: spec.visibility || "public",

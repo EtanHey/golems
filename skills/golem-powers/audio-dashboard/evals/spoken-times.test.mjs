@@ -42,6 +42,7 @@ function buildDashboard(root, display) {
   const build = new URL("../scripts/build-dashboard.mjs", import.meta.url).pathname;
   const env = { ...process.env };
   delete env.NARRATIONLAYER_PRONUNCIATION_FILE;
+  delete env.SPOKENLAYER_PRONUNCIATION_FILE;
   const result = spawnSync(process.execPath, cell.command(build, ["--spec", specPath, "--job-dir", root, "--first-build", "Isolated fixture"]).slice(1), { encoding: "utf8", env });
   return { result, outputPath };
 }

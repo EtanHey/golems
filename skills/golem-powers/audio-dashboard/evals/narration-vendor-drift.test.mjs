@@ -697,6 +697,7 @@ test("refresh CLI flags must be paired and reject unknown arguments", async () =
 test("CLI stamp-only mode keeps the remaining runner-bridge debt rejected", () => {
   const env = { ...process.env };
   delete env.NARRATIONLAYER_UPSTREAM;
+  delete env.SPOKENLAYER_UPSTREAM;
   const result = spawnSync("bun", [cliPath], { cwd: skillRoot, encoding: "utf8", env });
   expect(result.status).toBe(1);
   const records = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
@@ -722,6 +723,7 @@ test("CLI stamp-only mode keeps the remaining runner-bridge debt rejected", () =
 test("CLI treats an exported non-checkout with every mapped file as upstream unavailable", async () => {
   const invalidRoot = mkdtempSync(path.join(tmpdir(), "narration-vendor-invalid-upstream-"));
   const env = { ...process.env, NARRATIONLAYER_UPSTREAM: invalidRoot };
+  delete env.SPOKENLAYER_UPSTREAM;
   try {
     const current = JSON.parse(readFileSync(stampPath, "utf8"));
     for (const pair of current.pairs) {
@@ -753,6 +755,7 @@ test("CLI rejects a missing mapped file in a real NarrationLayer checkout as dri
   const checkout = mkdtempSync(path.join(tmpdir(), "narration-vendor-missing-pair-"));
   initNarrationGit(checkout);
   const env = { ...process.env, NARRATIONLAYER_UPSTREAM: checkout };
+  delete env.SPOKENLAYER_UPSTREAM;
   try {
     const result = spawnSync("bun", [cliPath], { cwd: skillRoot, encoding: "utf8", env });
     expect(result.status).toBe(1);

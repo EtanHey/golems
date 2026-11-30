@@ -207,6 +207,7 @@ function buildDashboard(spec, jobDir, name = spec.id, extraEnv = {}, options = {
   const fixtureBin = writeFixtureFfprobe(root);
   const invocationEnv = { ...process.env };
   delete invocationEnv.NARRATIONLAYER_PRONUNCIATION_FILE;
+  delete invocationEnv.SPOKENLAYER_PRONUNCIATION_FILE;
   Object.assign(invocationEnv, extraEnv);
   const pronunciationRules = loadPronunciationRules({ env: invocationEnv });
   const specPath = path.join(root, "job.json");

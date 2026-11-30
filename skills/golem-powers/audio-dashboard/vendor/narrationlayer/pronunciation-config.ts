@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readEnv } from "./src/core/env.js";
 import type { TermRule } from "./text-normalize.js";
 
 export interface PronunciationLoadOptions {
@@ -119,14 +120,15 @@ export function parsePronunciationYaml(content: string, sourcePath = "pronunciat
 export function loadPronunciationRules(options: PronunciationLoadOptions = {}): TermRule[] {
   const environment = options.env ?? process.env;
   const paths = [path.resolve(expandHome(options.defaultPath ?? DEFAULT_PRONUNCIATION_PATH))];
-  const overlayValue = environment.NARRATIONLAYER_PRONUNCIATION_FILE;
+  // SPOKENLAYER_PRONUNCIATION_FILE wins when set; NARRATIONLAYER_PRONUNCIATION_FILE is the deprecated fallback.
+  const overlayValue = readEnv("PRONUNCIATION_FILE", environment);
   if (overlayValue !== undefined) {
     const configuredPaths = overlayValue
       .split(path.delimiter)
       .map((value) => value.trim())
       .filter(Boolean);
     if (configuredPaths.length === 0) {
-      throw new Error("NARRATIONLAYER_PRONUNCIATION_FILE must contain at least one path");
+      throw new Error("SPOKENLAYER_PRONUNCIATION_FILE (or NARRATIONLAYER_PRONUNCIATION_FILE) must contain at least one path");
     }
     for (const configuredPath of configuredPaths) {
       paths.push(path.resolve(expandHome(configuredPath)));

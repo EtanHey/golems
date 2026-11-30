@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+import { resolveHomeDir } from "../vendor/narrationlayer/src/home-dirs.ts";
 
 export const TAKE_CACHE_RECEIPT_VERSION = 1;
 
@@ -13,7 +14,8 @@ function receiptFor(segment, status, extra = {}) {
 
 export function purgeRejectedTakeCaches({ artifacts = [], rejectedSegments = [], cacheDir } = {}) {
   const artifactById = new Map(artifacts.map((artifact) => [String(artifact.id), artifact]));
-  const resolvedCacheDir = path.resolve(cacheDir ?? path.join(os.homedir(), ".narrationlayer", "tts-cache"));
+  // Same default as the vendored runner: ~/.spokenlayer/tts-cache, or ~/.narrationlayer/tts-cache while only that exists.
+  const resolvedCacheDir = path.resolve(cacheDir ?? path.join(resolveHomeDir("data"), "tts-cache"));
   const receipts = [];
   const rejectionBySegment = new Map();
   for (const rejection of rejectedSegments) {

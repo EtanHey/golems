@@ -3,7 +3,10 @@ name: audio-dashboard
 description: "Build audio narration dashboards. Triggers: STT-after-TTS exact word-timing, real word-click-seek read-along dashboard, AfterCode workflow, Lakebed delivery."
 ---
 
-# Audio Dashboard
+# Spoken Dashboard
+
+The `audio-dashboard` skill. SpokenLayer was formerly NarrationLayer: every `SPOKENLAYER_*` name below also
+works under its old `NARRATIONLAYER_*` spelling, and the vendored engine keeps its `vendor/narrationlayer/` path.
 
 ## Building a dashboard?
 
@@ -19,17 +22,17 @@ New hosted publication follows the audio-dashboard repo/plugin's
 `/audio-dashboard:adash` skill (`adash validate <folder>`, then authenticated
 `adash publish <folder>` after deployment/ingress proof). The `agent-html` paths
 below are vendored renderer/provenance references, not a publisher MCP dependency.
-Keep the existing pages and host running. The NarrationLayer handoff below is the
+Keep the existing pages and host running. The SpokenLayer handoff below is the
 legacy Lakebed delivery route; do not use the retired publisher MCP.
 
 ## Ownership and delivery
 
 skill-creator owns this skill, templates and BUILD gates. For legacy Lakebed
-delivery, NarrationLayer owns the app, relay/media server, account answer sync
+delivery, SpokenLayer owns the app, relay/media server, account answer sync
 and UploadThing, and is the only Lakebed publisher. Builders never deploy a dashboard shell themselves. Audio may use
 CDN/relay or tailnet media fallback (8447); tailnet may host redirects, not the shell.
 Audio delivery follows the html-dashboard Lakebed/allowedEmails standard through
-NarrationLayer; see [publish contract v2](references/publish-contract-v2.md).
+SpokenLayer; see [publish contract v2](references/publish-contract-v2.md).
 
 **Proof images in this repo are mock only.** golems is public. Every proof screenshot, diff image, GIF or video
 committed under `evals/proof/` (or anywhere else in golems as proof) is rendered from a synthetic fixture such as
@@ -43,11 +46,11 @@ modified since its private, golems is public and should have mock/censored versi
 This is the one canonical golem-powers skill for audio narration dashboards, and
 it is **self-contained and transferable**: the whole engine is vendored under
 `vendor/` and driven by skill-local scripts under `scripts/`. Runtime/build paths
-do NOT clone or reach into `$NARRATIONLAYER_ROOT`, `$AGENT_HTML_ROOT`, or
+do NOT clone or reach into `$SPOKENLAYER_ROOT`, `$AGENT_HTML_ROOT`, or
 `$SKILL_CREATOR_ROOT`; the opt-in maintenance lint reads only the checkout named
-explicitly by `NARRATIONLAYER_UPSTREAM`.
+explicitly by `SPOKENLAYER_UPSTREAM`.
 The only external requirements are machine-local binaries/daemon (verified by
-`scripts/bootstrap.mjs`) and the NarrationLayer Lakebed publish handoff.
+`scripts/bootstrap.mjs`) and the SpokenLayer Lakebed publish handoff.
 
 The invariant: never ship read-along timing from WPM math, line duration, fake
 words, placeholder recap text, or old GolemPlaylist generators. A correct
@@ -60,9 +63,9 @@ word-click seek to the clicked timestamp.
 Use this for:
 - AfterCode read-along dashboards.
 - Narration dashboards that need exact word highlights or word-click seeking.
-- Regenerating a broken audio dashboard that drifted, restarted, or showed
+- Regenerating a broken spoken dashboard that drifted, restarted, or showed
   placeholder/meta transcript text.
-- Delivering an audio dashboard on Lakebed through NarrationLayer.
+- Delivering a spoken dashboard on Lakebed through SpokenLayer.
 
 Do not use this for listen-only podcasts with no teleprompter requirement.
 
@@ -263,7 +266,7 @@ The debt refresh command below reconciles declared debts. For a full upstream
 version bump, use the explicit-commit dependency-closure copier first:
 
 ```bash
-NARRATIONLAYER_UPSTREAM=/path/to/narrationlayer bun scripts/revendor-narration.mjs <commit>
+SPOKENLAYER_UPSTREAM=/path/to/spokenlayer bun scripts/revendor-narration.mjs <commit>
 ```
 
 It copies committed runtime modules byte-for-byte, preserving upstream layering
@@ -298,8 +301,8 @@ this skill dir):
    BYO-audio: a scene may set `audioWav` to an existing real speech WAV to skip
    TTS (no daemon needed) and still get real STT timing.
    When using voice profile names in `reference`, set
-   `NARRATIONLAYER_PROFILES_FILE` to the machine-local profiles YAML, or set
-   `NARRATIONLAYER_ROOT` so the vendored runner can find profiles. Long
+   `SPOKENLAYER_PROFILES_FILE` to the machine-local profiles YAML, or set
+   `SPOKENLAYER_ROOT` so the vendored runner can find profiles. Long
    synth/render runs must run inside a persistent session or detached daemon, not
    a backgrounded shell job that dies with the terminal.
    If the acoustic or onset-energy gate flags a TTS segment, re-roll only that
@@ -358,8 +361,8 @@ this skill dir):
    `<output-basename>.publish-handoff.json` and its media manifest. The outcome is
    **READY_FOR_HOSTED_PUBLISH**, never delivery PASS. The handoff carries the
    source directory, persisted answerKeys and inline mediaManifest; see the contract.
-6. **Hosted delivery (NarrationLayer only)** — hand off those files, the built
-   HTML, BUILD receipts, job and media. NarrationLayer stages the real account
+6. **Hosted delivery (SpokenLayer only)** — hand off those files, the built
+   HTML, BUILD receipts, job and media. SpokenLayer stages the real account
    provider, proves a disposable note round trip, promotes that same candidate,
    and returns `<output-basename>.delivery.json`. Run
    `bun scripts/validate-evidence.mjs --spec <job.json> --delivery <receipt.json>`.
@@ -393,7 +396,8 @@ heteronyms:
 
 The format matches `~/.voicelayer/pronunciation.yaml`: a top-level category with
 indented `term: "pronunciation"` entries. To add or replace per-install terms,
-set `NARRATIONLAYER_PRONUNCIATION_FILE` to one or more path-delimited YAML files.
+set `SPOKENLAYER_PRONUNCIATION_FILE` (old name: `NARRATIONLAYER_PRONUNCIATION_FILE`) to one or more
+path-delimited YAML files.
 The shipped file loads first and later files override earlier entries
 case-insensitively. A configured file that is missing, malformed, or empty fails
 synthesis loudly.
@@ -451,7 +455,7 @@ bun scripts/audio-dashboard-generator.mjs --workflow aftercode --dry-run
 ```
 
 Run it in a persistent session after setting the machine-local environment (for
-example `NARRATIONLAYER_PROFILES_FILE` and qwen3 daemon token), and only when bun, whisper CLI,
+example `SPOKENLAYER_PROFILES_FILE` and qwen3 daemon token), and only when bun, whisper CLI,
 the qwen3 daemon, and the
 job spec are ready:
 
@@ -564,13 +568,13 @@ silently falls back to estimated timing or system TTS.
 - `ffmpeg` + `ffprobe` — transcode / duration (`brew install ffmpeg`)
 - `whisper-cli` — STT word timings (`brew install whisper-cpp`)
 - a whisper model — e.g. `~/.cache/whisper/ggml-large-v3-turbo.bin` (or set
-  `NARRATIONLAYER_WHISPER_MODEL`)
+  `SPOKENLAYER_WHISPER_MODEL`)
 
 **TTS-only (required only to synthesize NEW audio; BYO-audio needs none):**
 - a reachable qwen3 TTS daemon (default `http://127.0.0.1:8880`)
 - the daemon auth token (`~/.voicelayer/daemon.secret`)
-- voice profiles — set `NARRATIONLAYER_PROFILES_FILE` (a `profiles.local.yaml`) or
-  `NARRATIONLAYER_ROOT`, OR pass a direct `.wav` `reference` (no profiles needed).
+- voice profiles — set `SPOKENLAYER_PROFILES_FILE` (a `profiles.local.yaml`; old name
+  `NARRATIONLAYER_PROFILES_FILE`) or `SPOKENLAYER_ROOT`, OR pass a direct `.wav` `reference` (no profiles needed).
   Voice profiles + their reference clones are inherently machine-local and are NOT
   vendored.
 
@@ -614,7 +618,7 @@ Before calling a dashboard done, verify these conditions (enforced by
   segment or reload the audio).
 - The visible transcript is the real script/transcript, not placeholder text.
 - The durable output path is a repo `docs.local/dashboards/*.html` file.
-- Delivery requires the NarrationLayer Lakebed receipt, approved local origin,
+- Delivery requires the SpokenLayer Lakebed receipt, approved local origin,
   matching id/source hash and authenticated note round-trip proof.
 
 ## Preserve the published design
@@ -629,7 +633,7 @@ to carry `design.firstInLineage: { reason, approvedBy }`: nonblank one-line reas
 and a named approver (never UNRECORDED). Missing/invalid approval rejects with
 FIRST_IN_LINEAGE_UNAPPROVED. Per-invocation `--first-build <reason>`
 alone is insufficient; it must accompany that approval. The handoff carries
-`design.firstInLineage` for NarrationLayer to validate. Even with approval,
+`design.firstInLineage` for SpokenLayer to validate. Even with approval,
 an accepted registry entry or `previousPublished` refuses DESIGN_LINEAGE_RESET_REFUSED.
 On another machine or after registry loss, copy the accepted served predecessor
 and set `designPreservation: { previousPublished: "served-copy.html" }`; absence
@@ -637,7 +641,7 @@ rejects without an approved initial-lineage declaration. Old series-keyed histor
 must be migrated the same way. Without a lineage record, previousPublished wins
 over legacy series history. With an accepted lineage head, that head is used; a
 conflicting supplied previousPublished rejects DESIGN_PREDECESSOR_CONFLICT.
-NarrationLayer owns the authoritative deliveries.json;
+SpokenLayer owns the authoritative deliveries.json;
 the publisher must independently refuse FIRST_IN_LINEAGE for an already delivered lineage.
 A waiver needs `redesign: { reason, approvedBy, invariants: ["LAYOUT"], from: "previous sha256" }`;
 blank or UNRECORDED approval rejects. Only fired codes may be listed, never on a
@@ -847,7 +851,7 @@ hosted delivery or authenticated account-sync proof.
 
 ## Transfer & Update (getting this skill to another machine)
 
-This skill travels as **files only** — do NOT clone `narrationlayer` / `agent-html`
+This skill travels as **files only** — do NOT clone `spokenlayer` / `agent-html`
 / `skill-creator` onto the target machine. Use the golems skill-sync path (NOT
 `/sync-to-mac`, which is for the notarized Layers app):
 
@@ -868,15 +872,19 @@ This skill travels as **files only** — do NOT clone `narrationlayer` / `agent-
    (`bun test evals/audio-dashboard.test.mjs`). Because the engine is vendored,
    updating the skill = updating these files; there is no separate engine repo to
    keep in sync. Re-vendor from source only when the upstream
-   `narrationlayer`/`agent-html` engine changes and you deliberately pull it in.
+   `spokenlayer`/`agent-html` engine changes and you deliberately pull it in.
 
-   NarrationLayer maintenance is governed by the schema-v1 paired-hash manifest
+   SpokenLayer maintenance is governed by the schema-v1 paired-hash manifest
    at `vendor/narrationlayer/VENDOR-VERSION`. Run the two-way comparison against
    an explicit checkout before and after any synchronization:
 
    ```bash
-   NARRATIONLAYER_UPSTREAM=/path/to/narrationlayer bun scripts/lint-narration-vendor-drift.mjs
+   SPOKENLAYER_UPSTREAM=/path/to/spokenlayer bun scripts/lint-narration-vendor-drift.mjs
    ```
+
+   The stamp's `upstream.repository` stays `EtanHey/narrationlayer` while that is the GitHub name. The lint and
+   copier treat a checkout cloned as `EtanHey/spokenlayer` as the same repository, and the next re-vendor from
+   such a checkout records the new name.
 
    Resolve stamped debts only from a clean committed upstream.
    The refresh command checks every required source marker, runs each debt's
@@ -886,7 +894,7 @@ This skill travels as **files only** — do NOT clone `narrationlayer` / `agent-
    Manifest `testCommand` entries and whole debt-pair blessing form a reviewed-manifest trust boundary: same-PR review must verify the command and every byte riding inside the declared pair before resolution.
 
    ```bash
-   NARRATIONLAYER_UPSTREAM=/path/to/narrationlayer bun scripts/lint-narration-vendor-drift.mjs --refresh-stamp --resolve-open-debt
+   SPOKENLAYER_UPSTREAM=/path/to/spokenlayer bun scripts/lint-narration-vendor-drift.mjs --refresh-stamp --resolve-open-debt
    ```
 
    Upstream-first closures also require the selected vendor files to be committed;
@@ -900,7 +908,7 @@ This skill travels as **files only** — do NOT clone `narrationlayer` / `agent-
    That is deliberately loud evidence that only vendored hashes were checked;
    never report it as a full upstream comparison. The separate agent-html
    `cinema.js` provenance debt remains on its existing ledger and is not covered
-   by this NarrationLayer stamp.
+   by this SpokenLayer stamp.
 
 ## Supersedes
 
@@ -914,7 +922,7 @@ following *classes* of prior artifact (do not resurrect them):
 - **External one-off synth/render scripts** the vendored engine now replaces:
   `aftercode-tonight-synth.ts`, `regen-*-real-word-timings.ts`, and
   `build-aftercode-tonight.mjs`.
-- Podcast/card/research dashboards that are not read-along, narrationlayer forks,
+- Podcast/card/research dashboards that are not read-along, SpokenLayer forks,
   and VoiceBar player UIs — out of scope.
 
 The exhaustive per-file list of superseded artifacts (episode-specific) lives in

@@ -4,15 +4,23 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { readEnv } from '../vendor/narrationlayer/src/core/env.ts';
+import { readOriginRepository, stampRepositoryName, upstreamRepositoryIdentity } from '../src/narration-vendor-drift.mjs';
 const root = path.resolve(import.meta.dir, '..');
-const upstream = process.env.NARRATIONLAYER_UPSTREAM;
+// SPOKENLAYER_UPSTREAM wins when set; NARRATIONLAYER_UPSTREAM is the deprecated fallback.
+const upstream = readEnv('UPSTREAM');
 const revision = process.argv[2];
-if (!upstream || !revision) throw new Error('NARRATIONLAYER_UPSTREAM and explicit commit required');
+if (!upstream || !revision) throw new Error('SPOKENLAYER_UPSTREAM (or NARRATIONLAYER_UPSTREAM) and explicit commit required');
 const git = (...args) => execFileSync('git', ['-C', upstream, ...args], { encoding: 'utf8' }).trimEnd();
 const commit = git('rev-parse', `${revision}^{commit}`);
 const stampPath = path.join(root, 'vendor/narrationlayer/VENDOR-VERSION');
 const stamp = JSON.parse(readFileSync(stampPath, 'utf8'));
 const pairs = new Map(stamp.pairs.map(pair => [pair.sourcePath, pair]));
+// A clone made before or after the GitHub rename is the same upstream; any other repository is refused.
+const origin = readOriginRepository(upstream);
+if (upstreamRepositoryIdentity(origin) !== upstreamRepositoryIdentity(stamp.upstream.repository)) {
+  throw new Error(`upstream origin ${origin} is not ${stamp.upstream.repository}`);
+}
 const seen = new Set();
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const write = (file, bytes) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, bytes); };
@@ -40,7 +48,7 @@ function copy(source) {
     const actual = path.join(root, pairs.get(target).vendorPath);
     const expected = path.resolve(root, path.dirname(pair.vendorPath), specifier.replace(/\.js$/, '.ts'));
     if (expected !== actual) {
-      // Keep the existing skill-owned profile lookup bridge (NARRATIONLAYER_ROOT).
+      // Keep the existing skill-owned profile lookup bridge (SPOKENLAYER_ROOT, falling back to NARRATIONLAYER_ROOT).
       if (expected === path.join(root, 'vendor/src/profiles.ts') && existsSync(expected)) continue;
       let relative = path.relative(path.dirname(expected), actual).replace(/\.ts$/, '.js');
       if (!relative.startsWith('.')) relative = `./${relative}`;
@@ -55,6 +63,7 @@ const internalBridges = readdirSync(path.join(root, 'vendor/narrationlayer'), { 
 stamp.skillBridgeHashes = Object.fromEntries([...bridges, ...internalBridges].map(file => [file, sha(readFileSync(path.join(root, file)))]));
 stamp.vendorSideFirst.find(debt => debt.id === 'SKILL_REPO_FREE_RUNNER_BRIDGES').skillPaths = [...bridges, 'scripts/local-tts.mjs'];
 stamp.pairs = [...pairs.values()];
+stamp.upstream.repository = stampRepositoryName(stamp.upstream.repository, origin);
 stamp.upstream.commit = commit;
 stamp.upstream.committedAt = git('show', '-s', '--format=%cI', commit);
 stamp.vendorDate = new Date().toISOString().slice(0, 10);

@@ -16,7 +16,7 @@ test("drift CLI detects an edited text bridge in a temporary skill copy", () => 
       cpSync(new URL(`../${directory}`, import.meta.url), path.join(skill, directory), { recursive: true });
     }
     const bridge = "vendor/narrationlayer/text/transcription-equivalence.ts";
-    const env = { ...process.env, NARRATIONLAYER_UPSTREAM: "" };
+    const env = { ...process.env, SPOKENLAYER_UPSTREAM: "", NARRATIONLAYER_UPSTREAM: "" };
     const lint = () => {
       const result = spawnSync(process.execPath, [path.join(skill, "scripts/lint-narration-vendor-drift.mjs")],
         { encoding: "utf8", env, timeout: 10000 });

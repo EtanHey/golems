@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { deliveryOrigins, handoffPath, sha256 } from "../src/hosted-delivery.mjs";
 import { spawnSync } from "node:child_process";
 import { writePublishHandoff } from "../src/prepare-hosted.mjs";
+import { resolveHomeDir } from "../vendor/narrationlayer/src/home-dirs.ts";
 import { designReportPath, recordPublishedDesign } from "../src/design-history.mjs";
 import { checkPublishedDesign, writeDesignReport } from "../src/design-preservation.mjs";
 import { validateAudioDashboardEvidence, formatReport } from "../src/audio-dashboard-evidence.mjs";
@@ -72,7 +73,7 @@ else if (existsSync(buildReceiptsPath(outPath))) {
     segmentsDir = path.resolve(path.dirname(outPath), receipts.segmentsDir);
   }
 }
-segmentsDir ||= path.join(os.homedir(), ".narrationlayer", "jobs", jobId, "segments");
+segmentsDir ||= path.join(resolveHomeDir("data"), "jobs", jobId, "segments");
 const matchedScenes = spec.scenes.filter(s => {
   const dir = path.join(segmentsDir, s.id);
   return existsSync(dir) && statSync(dir).isDirectory();

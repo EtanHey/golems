@@ -12,7 +12,7 @@ function manifestRecord(metric, evidence, runbook) {
     gate: GATE,
     verdict: "REJECTED",
     pairId: "manifest",
-    sourcePath: "<env:NARRATIONLAYER_UPSTREAM>",
+    sourcePath: "<env:SPOKENLAYER_UPSTREAM>",
     vendorPath: "vendor/narrationlayer/VENDOR-VERSION",
     target: "vendor/narrationlayer/VENDOR-VERSION",
     metric,
@@ -51,6 +51,33 @@ function normalizeRepository(value) {
     ?.replace(/^\/+|\/+$/g, "")
     .replace(/\.git$/i, "");
   return slug?.toLowerCase();
+}
+
+// NarrationLayer is now SpokenLayer. GitHub keeps the old repository name resolving through a redirect, so a
+// checkout cloned under either name is the same upstream. Comparisons use the old name as the identity; the
+// stamp keeps its spelling until a refresh or re-vendor reads a checkout cloned under the new name.
+const UPSTREAM_RENAMES = new Map([["etanhey/narrationlayer", "EtanHey/spokenlayer"]]);
+
+export function upstreamRepositoryIdentity(value) {
+  const slug = normalizeRepository(value);
+  if (!slug) return undefined;
+  for (const [legacy, current] of UPSTREAM_RENAMES) {
+    if (slug === current.toLowerCase()) return legacy;
+  }
+  return slug;
+}
+
+/** The repository name a stamp should record after reading a checkout whose origin is `observed`. */
+export function stampRepositoryName(stamped, observed) {
+  const observedSlug = normalizeRepository(observed);
+  for (const [legacy, current] of UPSTREAM_RENAMES) {
+    if (observedSlug === current.toLowerCase() && upstreamRepositoryIdentity(stamped) === legacy) return current;
+  }
+  return stamped;
+}
+
+export function readOriginRepository(upstreamRoot) {
+  return normalizeRepository(runGit(upstreamRoot, ["remote", "get-url", "origin"]));
 }
 
 function isSafeRelativePath(value, requiredPrefix) {
@@ -186,7 +213,7 @@ async function defaultInspectUpstream(upstreamRoot) {
     head: runGit(upstreamRoot, ["rev-parse", "HEAD"]),
     committedAt: runGit(upstreamRoot, ["show", "-s", "--format=%cI", "HEAD"]),
     dirty: runGit(upstreamRoot, ["status", "--porcelain", "--untracked-files=all"]),
-    repository: normalizeRepository(runGit(upstreamRoot, ["remote", "get-url", "origin"])),
+    repository: readOriginRepository(upstreamRoot),
   };
 }
 
@@ -195,8 +222,8 @@ export async function isExpectedUpstreamCheckout(upstreamRoot, stamp) {
   try {
     const inspected = await defaultInspectUpstream(upstreamRoot);
     return (
-      normalizeRepository(inspected.repository) ===
-      normalizeRepository(stamp?.upstream?.repository)
+      upstreamRepositoryIdentity(inspected.repository) ===
+      upstreamRepositoryIdentity(stamp?.upstream?.repository)
     );
   } catch {
     return false;
@@ -255,7 +282,10 @@ export async function refreshVendorStamp({
   if (!isNonEmptyString(inspected?.committedAt)) throw new Error("upstream commit date is unavailable");
   const expectedRepository = normalizeRepository(stamp?.upstream?.repository);
   const inspectedRepository = normalizeRepository(inspected?.repository);
-  if (!expectedRepository || inspectedRepository !== expectedRepository) {
+  if (
+    !expectedRepository ||
+    upstreamRepositoryIdentity(inspectedRepository) !== upstreamRepositoryIdentity(expectedRepository)
+  ) {
     throw new Error(
       `upstream repository mismatch: expected ${expectedRepository ?? "invalid stamp repository"}, observed ${inspectedRepository ?? "unrecognized origin"}`,
     );
@@ -330,6 +360,7 @@ export async function refreshVendorStamp({
   }
 
   nextStamp.vendorDate = vendorDate;
+  nextStamp.upstream.repository = stampRepositoryName(nextStamp.upstream.repository, inspected.repository);
   nextStamp.upstream.commit = inspected.head;
   nextStamp.upstream.committedAt = inspected.committedAt;
   nextStamp.pairs = await Promise.all(
@@ -449,14 +480,14 @@ export function classifyVendorDrift(stamp, observed, { upstreamAvailable = true 
       gate: GATE,
       verdict: "DEGRADED",
       pairId: "manifest",
-      sourcePath: "<env:NARRATIONLAYER_UPSTREAM>",
+      sourcePath: "<env:SPOKENLAYER_UPSTREAM>",
       vendorPath: "vendor/narrationlayer/VENDOR-VERSION",
       target: "vendor/narrationlayer/VENDOR-VERSION",
       metric: "UPSTREAM_UNAVAILABLE",
       value: "stamp-only",
       threshold: "full-upstream-comparison",
-      evidence: "NARRATIONLAYER_UPSTREAM is unset or unavailable; validating stamped vendor hashes only.",
-      runbook: "Set NARRATIONLAYER_UPSTREAM to a readable narrationlayer checkout for the full two-way comparison.",
+      evidence: "SPOKENLAYER_UPSTREAM (or the old NARRATIONLAYER_UPSTREAM) is unset or unavailable; validating stamped vendor hashes only.",
+      runbook: "Set SPOKENLAYER_UPSTREAM to a readable SpokenLayer (formerly NarrationLayer) checkout for the full two-way comparison.",
     });
   }
 

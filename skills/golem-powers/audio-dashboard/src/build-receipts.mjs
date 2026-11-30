@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { readEnv } from "../vendor/narrationlayer/src/core/env.ts";
 import { parseVendorStamp } from "./narration-vendor-drift.mjs";
 
 export const BUILD_RECEIPTS_VERSION = 1;
@@ -41,8 +42,10 @@ export function readNarrationVendorStamp(skillRoot) {
 }
 
 export function resolveWhisperModelBasename() {
-  if (process.env.NARRATIONLAYER_WHISPER_MODEL) {
-    return portableIdentifier(process.env.NARRATIONLAYER_WHISPER_MODEL, "unknown");
+  // SPOKENLAYER_WHISPER_MODEL wins when set; NARRATIONLAYER_WHISPER_MODEL is the deprecated fallback.
+  const configuredModel = readEnv("WHISPER_MODEL");
+  if (configuredModel) {
+    return portableIdentifier(configuredModel, "unknown");
   }
   const home = process.env.HOME;
   const candidates = home

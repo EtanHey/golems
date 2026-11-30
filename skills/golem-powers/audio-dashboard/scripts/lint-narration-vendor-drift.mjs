@@ -12,6 +12,7 @@ import {
   parseVendorStamp,
   refreshVendorStamp,
 } from "../src/narration-vendor-drift.mjs";
+import { readEnv } from "../vendor/narrationlayer/src/core/env.ts";
 
 const skillRoot = path.resolve(import.meta.dir, "..");
 const stampPath = path.join(skillRoot, "vendor", "narrationlayer", "VENDOR-VERSION");
@@ -43,7 +44,8 @@ if (!parsed.ok) {
   process.exit(1);
 }
 
-const configuredUpstream = process.env.NARRATIONLAYER_UPSTREAM?.trim();
+// SPOKENLAYER_UPSTREAM wins when set; NARRATIONLAYER_UPSTREAM is the deprecated fallback.
+const configuredUpstream = readEnv("UPSTREAM")?.trim();
 const upstreamRoot = configuredUpstream ? path.resolve(configuredUpstream) : undefined;
 const upstreamAvailable = Boolean(
   upstreamRoot && (await isExpectedUpstreamCheckout(upstreamRoot, parsed.stamp)),
@@ -56,14 +58,14 @@ if (cliArgs.refreshStamp) {
       gate: "NARRATION_VENDOR_DRIFT",
       verdict: "REJECTED",
       pairId: "manifest",
-      sourcePath: "<env:NARRATIONLAYER_UPSTREAM>",
+      sourcePath: "<env:SPOKENLAYER_UPSTREAM>",
       vendorPath: "vendor/narrationlayer/VENDOR-VERSION",
       target: "vendor/narrationlayer/VENDOR-VERSION",
       metric: "STAMP_REFRESH_REJECTED",
       value: "upstream unavailable, stamp-only",
       threshold: "clean committed upstream checkout",
       evidence: "The manifest was not changed because refresh requires full upstream verification.",
-      runbook: "Set NARRATIONLAYER_UPSTREAM to the clean synchronized checkout, then rerun both refresh flags.",
+      runbook: "Set SPOKENLAYER_UPSTREAM to the clean synchronized checkout, then rerun both refresh flags.",
     });
   } else {
     try {
@@ -79,7 +81,7 @@ if (cliArgs.refreshStamp) {
         gate: "NARRATION_VENDOR_DRIFT",
         verdict: "PASS",
         pairId: "manifest",
-        sourcePath: "<env:NARRATIONLAYER_UPSTREAM>",
+        sourcePath: "<env:SPOKENLAYER_UPSTREAM>",
         vendorPath: "vendor/narrationlayer/VENDOR-VERSION",
         target: "vendor/narrationlayer/VENDOR-VERSION",
         metric: "STAMP_REFRESHED",
@@ -93,7 +95,7 @@ if (cliArgs.refreshStamp) {
         gate: "NARRATION_VENDOR_DRIFT",
         verdict: "REJECTED",
         pairId: "manifest",
-        sourcePath: "<env:NARRATIONLAYER_UPSTREAM>",
+        sourcePath: "<env:SPOKENLAYER_UPSTREAM>",
         vendorPath: "vendor/narrationlayer/VENDOR-VERSION",
         target: "vendor/narrationlayer/VENDOR-VERSION",
         metric: "STAMP_REFRESH_REJECTED",
@@ -122,7 +124,7 @@ process.stdout.write(
     gate: "NARRATION_VENDOR_DRIFT",
     verdict,
     pairId: "summary",
-    sourcePath: "<env:NARRATIONLAYER_UPSTREAM>",
+    sourcePath: "<env:SPOKENLAYER_UPSTREAM>",
     vendorPath: "vendor/narrationlayer",
     target: "vendor/narrationlayer",
     metric: "SUMMARY",

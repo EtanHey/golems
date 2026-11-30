@@ -39,6 +39,8 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 
+import { readEnv } from "../vendor/narrationlayer/src/core/env.ts";
+import { resolveHomeDir } from "../vendor/narrationlayer/src/home-dirs.ts";
 import { runWhisperCliWordTimings } from "../vendor/narrationlayer/word-timings.ts";
 import { normalizeWordTimingsForScript } from "../vendor/narrationlayer/word-timing-repair.ts";
 import { deriveSpeechAliases, assertSupportedScript } from "../src/spoken-form.mjs";
@@ -115,10 +117,12 @@ function runTts(scene, wavPath, { noCache = false } = {}) {
   const ref = scene.reference ?? scene.profile;
   if (!ref) fail(`scene ${scene.id}: no audioWav and no reference/profile — cannot synthesize`);
   const directWavReference = /\.wav$/i.test(String(ref));
-  if (!directWavReference && !process.env.NARRATIONLAYER_PROFILES_FILE && !process.env.NARRATIONLAYER_ROOT) {
+  // SPOKENLAYER_* wins when set; the NARRATIONLAYER_* names are the deprecated fallback.
+  if (!directWavReference && !readEnv("PROFILES_FILE") && !readEnv("ROOT")) {
     fail(
-      `scene ${scene.id}: reference "${ref}" looks like a voice profile, but NARRATIONLAYER_PROFILES_FILE is unset. ` +
-        "Set NARRATIONLAYER_PROFILES_FILE to profiles.local.yaml, set NARRATIONLAYER_ROOT, or pass a direct .wav reference.",
+      `scene ${scene.id}: reference "${ref}" looks like a voice profile, but SPOKENLAYER_PROFILES_FILE is unset. ` +
+        "Set SPOKENLAYER_PROFILES_FILE to profiles.local.yaml, set SPOKENLAYER_ROOT, or pass a direct .wav reference " +
+        "(the old NARRATIONLAYER_* names still work).",
     );
   }
   const runnerArgs = [
@@ -136,7 +140,7 @@ function runTts(scene, wavPath, { noCache = false } = {}) {
     // The vendored runner is fail-closed: a down daemon / missing profile /
     // missing clone exits nonzero. We propagate LOUD — never fall back to
     // estimated timing or system TTS.
-    fail(`TTS synth failed for scene ${scene.id} (exit ${r.status}). The vendored local-tts-runner is fail-closed: check the configured qwen3 daemon, the voice profile/clone, and NARRATIONLAYER_PROFILES_FILE. Run scripts/bootstrap.mjs to diagnose.`);
+    fail(`TTS synth failed for scene ${scene.id} (exit ${r.status}). The vendored local-tts-runner is fail-closed: check the configured qwen3 daemon, the voice profile/clone, and SPOKENLAYER_PROFILES_FILE (or NARRATIONLAYER_PROFILES_FILE). Run scripts/bootstrap.mjs to diagnose.`);
   }
 }
 
@@ -160,7 +164,8 @@ async function main() {
 
   const jobId = safePathId(spec.id || "audio-dashboard-job", "spec.id");
   const jobDir = path.resolve(
-    expandHome(args.jobDir || path.join(os.homedir(), ".narrationlayer", "jobs", jobId)),
+    // Same default as the engine: ~/.spokenlayer, or ~/.narrationlayer while only that folder exists.
+    expandHome(args.jobDir || path.join(resolveHomeDir("data"), "jobs", jobId)),
   );
   mkdirSync(jobDir, { recursive: true });
 

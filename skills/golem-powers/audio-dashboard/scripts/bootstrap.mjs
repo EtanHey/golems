@@ -19,7 +19,8 @@
  *   via scene.audioWav needs none of these):
  *     - a reachable qwen3 TTS daemon (default http://127.0.0.1:8880)
  *     - the daemon auth token file (default ~/.voicelayer/daemon.secret)
- *     - voice profiles (NARRATIONLAYER_PROFILES_FILE / NARRATIONLAYER_ROOT /
+ *     - voice profiles (SPOKENLAYER_PROFILES_FILE / SPOKENLAYER_ROOT, or the old
+ *       NARRATIONLAYER_* names, which still work /
  *       a direct .wav reference passed to the runner)
  *
  * NEVER silently fall back to estimated timing or system TTS — that is the whole
@@ -32,6 +33,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+
+import { readEnv } from "../vendor/narrationlayer/src/core/env.ts";
 
 function expandHome(v) {
   if (v === "~") return os.homedir();
@@ -78,7 +81,7 @@ if (!whisper) {
 record("whisper-cli", Boolean(whisper), whisper || "not found", "brew install whisper-cpp");
 
 const modelCandidates = [
-  process.env.NARRATIONLAYER_WHISPER_MODEL,
+  readEnv("WHISPER_MODEL"),
   "~/.cache/whisper/ggml-large-v3-turbo.bin",
   "~/.cache/whisper/ggml-large-v3-turbo-q5_0.bin",
   "~/.cache/whisper/ggml-base.en.bin",
@@ -89,7 +92,7 @@ record(
   "whisper-model",
   Boolean(model),
   model || "not found",
-  "download a ggml model to ~/.cache/whisper/ (e.g. ggml-large-v3-turbo.bin) or set NARRATIONLAYER_WHISPER_MODEL",
+  "download a ggml model to ~/.cache/whisper/ (e.g. ggml-large-v3-turbo.bin) or set SPOKENLAYER_WHISPER_MODEL",
 );
 
 // --- TTS-only deps ---
@@ -106,19 +109,21 @@ try {
 } catch {
   daemonOk = false;
 }
-record("tts-daemon", daemonOk, `${DAEMON_URL} — ${daemonDetail}`, "start the qwen3 voice daemon on :8880 (narrationlayer/voicelayer)", "tts");
+record("tts-daemon", daemonOk, `${DAEMON_URL} — ${daemonDetail}`, "start the qwen3 voice daemon on :8880 (spokenlayer/voicelayer)", "tts");
 
 const tokenPath = path.resolve(expandHome("~/.voicelayer/daemon.secret"));
 const tokenOk = existsSync(tokenPath) && readFileSync(tokenPath, "utf8").trim().length > 0;
 record("tts-auth-token", tokenOk, tokenOk ? tokenPath : `${tokenPath} (missing/empty)`, "create ~/.voicelayer/daemon.secret with the daemon Bearer token", "tts");
 
-const profilesEnv = process.env.NARRATIONLAYER_PROFILES_FILE;
-const nlRoot = process.env.NARRATIONLAYER_ROOT;
-const profilesHint = "set NARRATIONLAYER_PROFILES_FILE to a profiles.local.yaml, OR pass a direct .wav --reference (no profiles needed)";
+// SPOKENLAYER_* wins when set; the NARRATIONLAYER_* names are the deprecated fallback.
+const envName = (name) => (process.env[`SPOKENLAYER_${name}`] !== undefined ? `SPOKENLAYER_${name}` : `NARRATIONLAYER_${name}`);
+const profilesEnv = readEnv("PROFILES_FILE");
+const nlRoot = readEnv("ROOT");
+const profilesHint = "set SPOKENLAYER_PROFILES_FILE (or the old NARRATIONLAYER_PROFILES_FILE) to a profiles.local.yaml, OR pass a direct .wav --reference (no profiles needed)";
 const profilesDetail = profilesEnv
-  ? `NARRATIONLAYER_PROFILES_FILE=${profilesEnv}`
+  ? `${envName("PROFILES_FILE")}=${profilesEnv}`
   : nlRoot
-    ? `NARRATIONLAYER_ROOT=${nlRoot}`
+    ? `${envName("ROOT")}=${nlRoot}`
     : "unset (direct-.wav reference still works)";
 record("tts-voice-profiles", Boolean(profilesEnv || nlRoot), profilesDetail, profilesHint, "tts");
 

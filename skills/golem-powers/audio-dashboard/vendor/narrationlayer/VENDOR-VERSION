@@ -1,26 +1,26 @@
 {
   "schemaVersion": 1,
   "vendor": "narrationlayer",
-  "vendorDate": "2026-11-29",
+  "vendorDate": "2026-11-30",
   "upstream": {
     "repository": "EtanHey/narrationlayer",
-    "commit": "18eb1b17f63cabd11b0ca92eae6dc3fb60175e09",
-    "committedAt": "2026-11-29T06:11:07+02:00"
+    "commit": "b8fe10e609c7a142d9c45e6c58ee0ade3d2ced22",
+    "committedAt": "2026-12-01T01:25:00+02:00"
   },
   "pairs": [
     {
       "id": "local-tts-runner",
       "vendorPath": "vendor/narrationlayer/local-tts-runner.ts",
       "sourcePath": "bin/local-tts-runner.ts",
-      "vendorSha256": "f405e430aae8b89361b3d399189060685238eec6eacdb731f8549464c55f1fec",
-      "sourceSha256": "f405e430aae8b89361b3d399189060685238eec6eacdb731f8549464c55f1fec"
+      "vendorSha256": "85bc0641ea976d11653fd7bdb771cbbeeac12769344e694bf056809a3eed3449",
+      "sourceSha256": "85bc0641ea976d11653fd7bdb771cbbeeac12769344e694bf056809a3eed3449"
     },
     {
       "id": "profiles",
       "vendorPath": "vendor/narrationlayer/profiles.ts",
       "sourcePath": "src/profiles.ts",
-      "vendorSha256": "9ec2ea47fac22b688287c68b1f963d6c9ab92db173b7e8f240d5d4d18173d5d5",
-      "sourceSha256": "9ec2ea47fac22b688287c68b1f963d6c9ab92db173b7e8f240d5d4d18173d5d5"
+      "vendorSha256": "4ccf9e155187ba41b97343db5b1ac2aebb5c1401de491b7f95d44f054bb939b0",
+      "sourceSha256": "4ccf9e155187ba41b97343db5b1ac2aebb5c1401de491b7f95d44f054bb939b0"
     },
     {
       "id": "schema",
@@ -47,8 +47,8 @@
       "id": "word-timings",
       "vendorPath": "vendor/narrationlayer/word-timings.ts",
       "sourcePath": "src/word-timings.ts",
-      "vendorSha256": "f29b92816cddacb7fbc4cbce0b5872f90f188a071c2420f8cc1453a6792e93f3",
-      "sourceSha256": "f29b92816cddacb7fbc4cbce0b5872f90f188a071c2420f8cc1453a6792e93f3"
+      "vendorSha256": "3f3e0b203111d0185eaf4c7cff606a2f5974082ad594f1c7f51b38bd4e34f77e",
+      "sourceSha256": "3f3e0b203111d0185eaf4c7cff606a2f5974082ad594f1c7f51b38bd4e34f77e"
     },
     {
       "id": "profile-renderer-types",
@@ -189,6 +189,20 @@
       "vendorPath": "vendor/narrationlayer/src/quality/check-take.ts",
       "sourceSha256": "6c62201a35e25ad676934d472757598bf8c092cefc013716bc7eb4642e7d331a",
       "vendorSha256": "6c62201a35e25ad676934d472757598bf8c092cefc013716bc7eb4642e7d331a"
+    },
+    {
+      "id": "src-home-dirs",
+      "sourcePath": "src/home-dirs.ts",
+      "vendorPath": "vendor/narrationlayer/src/home-dirs.ts",
+      "sourceSha256": "1bfd19d76904f9af2ced8faab43e6c0f40b522c01903f176c43ff42eab61d926",
+      "vendorSha256": "1bfd19d76904f9af2ced8faab43e6c0f40b522c01903f176c43ff42eab61d926"
+    },
+    {
+      "id": "src-core-env",
+      "sourcePath": "src/core/env.ts",
+      "vendorPath": "vendor/narrationlayer/src/core/env.ts",
+      "sourceSha256": "afebc4b1be7e284133f025238cc0fb3287bc8fc595953563c0722c66678e3be5",
+      "vendorSha256": "afebc4b1be7e284133f025238cc0fb3287bc8fc595953563c0722c66678e3be5"
     }
   ],
   "intentionalAdaptations": [
@@ -359,9 +373,9 @@
       "id": "SKILL_REPO_FREE_RUNNER_BRIDGES",
       "pairId": "local-tts-runner",
       "status": "open",
-      "aidevNote": "OPEN skill-side adaptation: runner bytes equal NL master; vendor/src bridges preserve upstream relative import paths and NARRATIONLAYER_ROOT lookup. scripts/local-tts.mjs loads pronunciation overlays in the callback. These files are skill-owned, not claimed upstream; NL needs equivalent portable profile-root and configurable pronunciation support.",
+      "aidevNote": "OPEN skill-side adaptation: runner bytes equal NL master; vendor/src bridges preserve upstream relative import paths and the SPOKENLAYER_ROOT lookup (NARRATIONLAYER_ROOT fallback). scripts/local-tts.mjs loads pronunciation overlays in the callback. These files are skill-owned, not claimed upstream; NL needs equivalent portable profile-root and configurable pronunciation support.",
       "requiredUpstreamPatterns": [
-        "process.env.NARRATIONLAYER_ROOT",
+        "readEnv(\"ROOT\")",
         "loadPronunciationRules()"
       ],
       "testCommand": [
@@ -372,6 +386,7 @@
       "skillPaths": [
         "vendor/src/profiles.ts",
         "vendor/src/text-normalize.ts",
+        "vendor/src/home-dirs.ts",
         "vendor/src/plan/breathing.ts",
         "vendor/src/audio/ffmpeg-args.ts",
         "vendor/src/pipelines/local-tts/failure.ts",
@@ -421,18 +436,20 @@
     }
   ],
   "pendingRevendor": {
-    "sourceCommit": "18eb1b17f63cabd11b0ca92eae6dc3fb60175e09",
+    "sourceCommit": "b8fe10e609c7a142d9c45e6c58ee0ade3d2ced22",
     "status": "refreshed-with-open-debt",
     "aidevNote": "Exact committed runtime dependency closure; existing type-only shims and repo-free profile/pronunciation bridge debt retained. Historical debt resolutions remain historical."
   },
   "skillBridgeHashes": {
-    "vendor/src/profiles.ts": "b23dc98ab8dec55b323ee57c441372f9b28822cd12be2831031ca466aa64fc46",
+    "vendor/src/profiles.ts": "65a3b43d6eb44acc9dc2a291d493e7f7486d5c2f6b9f5753c3f497cffbada0f9",
     "vendor/src/text-normalize.ts": "6e5492d8ca2a95d136e2afc260f0a09170343add2283e3bba4466b64c2b4ff6c",
+    "vendor/src/home-dirs.ts": "db04edd1b80280cb28b1e14cff29ff5cfc7cf40f3352d8637e98f3ce291ca9f3",
     "vendor/src/plan/breathing.ts": "335a590a6ec29003d44d9e9cc6049ffad679c8fbee2fc0bcc9df2bcc169bb6e7",
     "vendor/src/audio/ffmpeg-args.ts": "ad38d83ff1d843b6ac04c9c5aa1b581f002901fc64586b8095ad26e667f3c590",
     "vendor/src/pipelines/local-tts/failure.ts": "67d069f184172e83e415b10816596e62e17b002c73b379ea20d4dd5e307ddcf2",
     "vendor/src/pipelines/local-tts/index.ts": "351e751ec34f5fd51919e47683f67b2e406e34a635178b8ff10f5bb89c1652aa",
     "vendor/src/pipelines/local-tts/take-cache.ts": "07cea09d830e89c76dbdb1388e1145ec021b38a3726fb63456b3a6ed91f47f72",
+    "vendor/narrationlayer/core/env.ts": "78362d0385948aa04f8a505b12d1150452c014858a96ec1993552ae6f097da05",
     "vendor/narrationlayer/text/transcription-equivalence.ts": "1604aef1540deb6b0b49e1e64f478ed5b7b353e81d70149412cd4d4735610d9a",
     "vendor/narrationlayer/src/text-normalize.ts": "4738e04ecfb21c05e46e7b2e8fe4c02c281fd82e3949fa97e1c0d2b7e81638da",
     "vendor/narrationlayer/src/word-timings.ts": "bf9c297de7d15af9fc5f596b7bdbebefb6ee2dbe0710ebe3733b2d82bfa67828"
