@@ -24,6 +24,7 @@ from .update_ref_stdin import ANY_REF, NO_DEREF, visible_targets, with_raw_comma
 
 # Reads as reset --hard in the hook's operation names; never says "local branch".
 REASON = "Dangerous command: moving a checked-out branch is the same as git reset --hard"
+SYMREF_REASON = "Dangerous command: git symbolic-ref can repoint HEAD or alias a checked-out branch"
 # The hook adds its own sentence for this case; keep the "update-ref --stdin input" needle.
 STDIN_UNSEEN_REASON = (REASON + "; the update-ref --stdin input is not in the command, "
                        "so the guard cannot tell which branches it moves")
@@ -264,6 +265,10 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
             return REASON
         if expanded:
             family, arguments = expanded[0], expanded[1:]
+    # Keep symbolic-ref distinct all the way to the hook's user-facing refusal.
+    # Retain the unborn-HEAD refusal: this read-only snapshot cannot establish
+    # that HEAD stays unborn after earlier commands in the submitted shell run.
+    reason = SYMREF_REASON if family == "symbolic-ref" else REASON
     literal_targets = _targets(family, arguments)
     if (family == "branch" and _listing_requested(arguments) and not literal_targets
             and not any("$" in word or "`" in word for word in arguments)
@@ -281,7 +286,7 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
             if any(char in word for char in "$`*?[]{}\\"):
                 word, complete = api["_expand_known_vars"](word, variables)
                 if not complete or not word or any(char.isspace() or char in "$`*?[]{}\\" for char in word):
-                    return REASON
+                    return reason
             resolved.append(word)
         arguments = resolved
     targets = _targets(family, arguments)
@@ -304,16 +309,16 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
     if targets is not None:
         targets = targets + list(literal_targets)
     if any(git_environment.get(name) for name in ("GIT_DIR", "GIT_WORK_TREE")):
-        return REASON
+        return reason
     if not directory or not os.path.isdir(directory):
-        return REASON  # cannot tell which branch is checked out there
+        return reason  # cannot tell which branch is checked out there
     state = _checked_out(directory)
     if state is None:
-        return REASON
+        return reason
     branches, current = state
     if targets is None or ANY_REF in targets:
         if branches or current is not None:
-            return REASON if targets is not None else STDIN_UNSEEN_REASON
+            return reason if targets is not None else STDIN_UNSEEN_REASON
         return None
     for target in targets:
         literal_target = target in literal_targets
@@ -323,13 +328,13 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
         # The shell parser preserves unresolved expansions in operand spelling.
         # Do not compare them as if they were literal branch/ref names.
         if not literal_target and any(char in target for char in "$`*?[]{}\\"):
-            return REASON
+            return reason
         if not no_deref:
             target = _resolved_ref(directory, target)
             if target is None:
-                return REASON
+                return reason
         if target == "HEAD" and current is not None:
-            return REASON
+            return reason
         if target in branches:
-            return REASON
+            return reason
     return None
