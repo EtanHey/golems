@@ -69,13 +69,13 @@ describe("command construction", () => {
       target: "m1",
       targetRepo: "$HOME/Gits/golems",
       installRoot: "$HOME/.claude/skills",
-      skillPath: "skills/golem-powers/audio-dashboard",
+      skillPath: "skills/golem-powers/pr-loop",
     });
 
-    expect(commands.archive).toBe("git archive origin/master -- skills/golem-powers/audio-dashboard");
+    expect(commands.archive).toBe("git archive origin/master -- skills/golem-powers/pr-loop");
     expect(commands.remote).toContain('repo="$HOME/Gits/golems"');
-    expect(commands.remote).toContain('installed="$HOME/.claude/skills/audio-dashboard"');
-    expect(commands.remote).toContain('backup="$HOME/audio-dashboard-bak-$ts"');
+    expect(commands.remote).toContain('installed="$HOME/.claude/skills/pr-loop"');
+    expect(commands.remote).toContain('backup="$HOME/pr-loop-bak-$ts"');
     expect(commands.remote).toContain('mv "$dest" "$backup"');
     expect(commands.remote).toContain('tar -xf - -C "$repo"');
     expect(commands.remote).toContain('ln -sfn "$dest" "$installed"');
@@ -84,8 +84,8 @@ describe("command construction", () => {
   });
 
   test("builds deterministic file-list and SHA-256 manifest command", () => {
-    const command = buildManifestCommand("$HOME/Gits/golems/skills/golem-powers/audio-dashboard");
-    expect(command).toContain('cd "$HOME/Gits/golems/skills/golem-powers/audio-dashboard"');
+    const command = buildManifestCommand("$HOME/Gits/golems/skills/golem-powers/pr-loop");
+    expect(command).toContain('cd "$HOME/Gits/golems/skills/golem-powers/pr-loop"');
     expect(command).toContain("find . -type f -print0 | sort -z | while");
     expect(command).toContain("shasum -a 256");
   });
@@ -96,15 +96,15 @@ describe("command construction", () => {
       target: "m1",
       installRoot: "$HOME/.golems/skills",
       linkRoot: "$HOME/.claude/skills",
-      skillPath: "skills/golem-powers/audio-dashboard",
+      skillPath: "skills/golem-powers/pr-loop",
     });
 
     expect(commands.archive).toContain("git archive");
     expect(commands.archive).toContain("origin/master");
-    expect(commands.archive).toContain("skills/golem-powers/audio-dashboard");
+    expect(commands.archive).toContain("skills/golem-powers/pr-loop");
     expect(commands.archive).toContain(".golems-source-commit");
-    expect(commands.remote).toContain('dest="$HOME/.golems/skills/audio-dashboard"');
-    expect(commands.remote).toContain('link="$HOME/.claude/skills/audio-dashboard"');
+    expect(commands.remote).toContain('dest="$HOME/.golems/skills/pr-loop"');
+    expect(commands.remote).toContain('link="$HOME/.claude/skills/pr-loop"');
     expect(commands.remote).toContain('test -f "$stage/.golems-source-commit"');
     expect(commands.remote).toContain('mv "$stage" "$dest"');
     expect(commands.remote).toContain('ln -s "$dest" "$link"');
@@ -113,11 +113,11 @@ describe("command construction", () => {
   });
 
   test.each([
-    [{ sourceRef: "origin/master;touch-pwn", target: "m1", installRoot: "$HOME/.golems/skills", linkRoot: "$HOME/.claude/skills", skillPath: "skills/golem-powers/audio-dashboard" }, "source"],
-    [{ sourceRef: "origin/master", target: "m1;touch-pwn", installRoot: "$HOME/.golems/skills", linkRoot: "$HOME/.claude/skills", skillPath: "skills/golem-powers/audio-dashboard" }, "SSH"],
+    [{ sourceRef: "origin/master;touch-pwn", target: "m1", installRoot: "$HOME/.golems/skills", linkRoot: "$HOME/.claude/skills", skillPath: "skills/golem-powers/pr-loop" }, "source"],
+    [{ sourceRef: "origin/master", target: "m1;touch-pwn", installRoot: "$HOME/.golems/skills", linkRoot: "$HOME/.claude/skills", skillPath: "skills/golem-powers/pr-loop" }, "SSH"],
     [{ sourceRef: "origin/master", target: "m1", installRoot: "$HOME/.golems/skills", linkRoot: "$HOME/.claude/skills", skillPath: "skills/golem-powers/audio dashboard" }, "skill"],
-    [{ sourceRef: "origin/master", target: "m1", installRoot: "$HOME/.golems/skills/../escape", linkRoot: "$HOME/.claude/skills", skillPath: "skills/golem-powers/audio-dashboard" }, "path"],
-    [{ sourceRef: "origin/master", target: "m1", installRoot: "$HOME/.golems/skills", linkRoot: "/tmp/skills", skillPath: "skills/golem-powers/audio-dashboard" }, "path"],
+    [{ sourceRef: "origin/master", target: "m1", installRoot: "$HOME/.golems/skills/../escape", linkRoot: "$HOME/.claude/skills", skillPath: "skills/golem-powers/pr-loop" }, "path"],
+    [{ sourceRef: "origin/master", target: "m1", installRoot: "$HOME/.golems/skills", linkRoot: "/tmp/skills", skillPath: "skills/golem-powers/pr-loop" }, "path"],
   ])("rejects unsafe standalone-install input %#", (input) => {
     expect(() => buildStandaloneSkillInstallCommands(input)).toThrow();
   });
@@ -128,7 +128,7 @@ describe("command construction", () => {
       target: "m1",
       targetRepo: "$HOME/Gits/../escape",
       installRoot: "$HOME/.claude/skills",
-      skillPath: "skills/golem-powers/audio-dashboard",
+      skillPath: "skills/golem-powers/pr-loop",
     })).toThrow();
     expect(() => buildManifestCommand("$HOME/Gits/golems/../../etc")).toThrow();
   });
@@ -293,7 +293,7 @@ describe("profile safety", () => {
         repoPath: "$HOME/Gits/golems",
         installRoot: "$HOME/.claude/skills",
         keepList: ["$HOME/Gits/golems"],
-        skills: [{ path: "skills/golem-powers/audio-dashboard", keyFiles: ["SKILL.md"] }],
+        skills: [{ path: "skills/golem-powers/pr-loop", keyFiles: ["SKILL.md"] }],
         hostEnvCheckers: [],
         runtimeChecks: [],
       },
@@ -327,7 +327,7 @@ describe("profile safety", () => {
       installRoot: "$HOME/.golems/skills",
       linkRoot: "$HOME/.claude/skills",
       legacyCheckoutRoot: "$HOME/Gits/golems",
-      include: ["audio-dashboard"],
+      include: ["pr-loop"],
       verifyCommands: ["true"],
     };
     duplicate.targets.m1.hostEnvCheckers.push({
@@ -362,22 +362,6 @@ describe("profile safety", () => {
     expect(runtime.checkCommand).toContain('"choices"');
   });
 
-  test("production audio-dashboard host-tool checks resolve the non-interactive SSH PATH", () => {
-    const production = JSON.parse(readFileSync(join(here, "../sync/reconcile-profile.json"), "utf8"));
-    const target = production.targets.m1;
-    const pathPrefix = 'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; ';
-    const hardDeps = target.hostEnvCheckers.find((item) => item.id === "audio-dashboard-hard-deps");
-    const tts = target.runtimeChecks.find((item) => item.id === "audio-dashboard-tts-8880");
-
-    expect(target.standaloneSkills.verifyCommands[0]).toStartWith(pathPrefix);
-    expect(hardDeps.checkCommand).toStartWith(pathPrefix);
-    expect(hardDeps.provisionCommand).toStartWith(pathPrefix);
-    expect(hardDeps.verifyCommand).toStartWith(pathPrefix);
-    expect(tts.checkCommand).toStartWith(pathPrefix);
-    expect(hardDeps.provisionCommand).toContain("brew install bun");
-    expect(hardDeps.provisionCommand).not.toContain("bun.sh/install");
-  });
-
   test("production profile packages all canonical skills and guards every checkout retirement", () => {
     const production = JSON.parse(readFileSync(join(here, "../sync/reconcile-profile.json"), "utf8"));
     expect(validateProfile(production)).toBe(production);
@@ -402,7 +386,6 @@ describe("profile safety", () => {
     });
     expect(target.retire.map((component) => component.name)).toEqual([
       "aftercode",
-      "narrationlayer",
       "ralph",
       "golems",
     ]);
@@ -438,8 +421,8 @@ describe("CLI mode", () => {
     expect(receipt.skills[0].commands.pipeline).toContain("git archive origin/master");
     expect(receipt.hostEnv[0]).toMatchObject({ id: "fixture-dep", status: "planned" });
     expect(receipt.skillsInstall).toMatchObject({ id: "skills-install", status: "planned" });
-    expect(receipt.skillsInstall.skills[0]).toMatchObject({ name: "audio-dashboard", status: "planned" });
-    expect(receipt.skillsInstall.skills[0].commands.pipeline).toContain("$HOME/.golems/skills/audio-dashboard");
+    expect(receipt.skillsInstall.skills[0]).toMatchObject({ name: "pr-loop", status: "planned" });
+    expect(receipt.skillsInstall.skills[0].commands.pipeline).toContain("$HOME/.golems/skills/pr-loop");
     expect(receipt.ralphtools).toMatchObject({ id: "ralphtools-install", status: "planned" });
     expect(receipt.rewires[0]).toMatchObject({ id: "narration-config", status: "planned" });
     expect(receipt.retire[0]).toMatchObject({
@@ -464,14 +447,14 @@ describe("receipt drift summary", () => {
 
   test("retains found-and-fixed evidence separately from remaining drift", () => {
     expect(summarizeDrift({
-      skills: [{ name: "audio-dashboard", status: "synced" }],
+      skills: [{ name: "pr-loop", status: "synced" }],
       hostEnv: [{ id: "mlx", status: "provisioned" }],
       runtime: [{ id: "tts", status: "ok" }],
       fix: true,
     })).toEqual({
       status: "clean",
       found: [
-        ["skill", "audio-dashboard", "synced"],
+        ["skill", "pr-loop", "synced"],
         ["host-env", "mlx", "provisioned"],
       ],
       remaining: [],

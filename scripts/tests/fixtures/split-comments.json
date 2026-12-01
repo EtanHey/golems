@@ -11443,28 +11443,6 @@
       "3667bb6922c0f881f5357826a9130fcce94a7144915ea65dfa472e65ae3b2049": 1,
       "4f42995fdc2e573bc8bc51d10cf40cd436bda8478b7138310cc9e2ac15a4f5e5": 1
     },
-    "skills/golem-powers/audio-dashboard/evals/audio-dashboard-test-parts/cases01.mjs": {},
-    "skills/golem-powers/audio-dashboard/evals/audio-dashboard-test-parts/cases02.mjs": {},
-    "skills/golem-powers/audio-dashboard/evals/audio-dashboard-test-parts/cases03.mjs": {},
-    "skills/golem-powers/audio-dashboard/evals/audio-dashboard-test-parts/cases04.mjs": {
-      "159d0b141856d2f056b658d254fb36805ce27fc3fd7d9e5ed5573e31645be767": 1,
-      "5461840b4a764347ab707e9a31e31b4be9635735387e913e716788bfb7f573c2": 1,
-      "8c38f3bd4c5596acc13843b443d6849b1ec31d230a0cf2a38f03c54343712d9e": 1,
-      "8e91954f5daeaafea30ee0bf81f20955e56453b6e3d96826dbb716199297c7af": 1,
-      "b6b4de3229acef808103427cac55b11e2e466b6b5231baeed57d4971f8dccb0d": 1,
-      "c05a0ee190544b62bf24311be82f52a7f2a9f8805e49ccfc0a41c1fe3e2044d5": 1
-    },
-    "skills/golem-powers/audio-dashboard/evals/audio-dashboard-test-parts/common.mjs": {
-      "1118aaa659e066a4eabc65fde2006fc02a2c9696d4b9a0b379c08832c0f6fe6e": 1,
-      "4397de72baa194458cfdaa51d1bda002f6c648d6fd6ce9b78ef90cb9259ec9c1": 1,
-      "4713ccdd3b8ca3677054f14892cfe888239a4cf824fd7aaf2d5e1e81dd9b450b": 1,
-      "863294b014ee8e25f851da386638aadac69de9cb2fad7833b48e1eded59875cd": 1,
-      "a447aa83f892f251088668cb13a76c9483568dc04fca6b7ab109ae7ddf799947": 1,
-      "d1e57f07c05dcd3cc765e93a63ff14218a6e9e48b9d548f455a62b5b4dde0148": 1
-    },
-    "skills/golem-powers/audio-dashboard/evals/audio-dashboard.test.mjs": {
-      "70161f6ad696e5ad8422447bc9b3228d6d66bb4eb22a37c9aad70a6d3707c06e": 1
-    },
     "skills/golem-powers/codex-workflows/tests/_test_codex_workflows_parts/__init__.py": {},
     "skills/golem-powers/codex-workflows/tests/_test_codex_workflows_parts/cases01.py": {},
     "skills/golem-powers/codex-workflows/tests/_test_codex_workflows_parts/cases02.py": {},

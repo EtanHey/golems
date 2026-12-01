@@ -12,8 +12,8 @@
       "keepList": ["$HOME/Gits/golems"],
       "skills": [
         {
-          "path": "skills/golem-powers/audio-dashboard",
-          "keyFiles": ["SKILL.md", "scripts/bootstrap.mjs"]
+          "path": "skills/golem-powers/pr-loop",
+          "keyFiles": ["SKILL.md", "scripts/visual-proof-check.mjs"]
         }
       ],
       "hostEnvCheckers": [
@@ -37,8 +37,8 @@
         "installRoot": "$HOME/.golems/skills",
         "linkRoot": "$HOME/.claude/skills",
         "legacyCheckoutRoot": "$HOME/Gits/golems",
-        "include": ["audio-dashboard"],
-        "verifyCommands": ["test -x $HOME/.golems/skills/audio-dashboard/scripts/bootstrap.mjs"]
+        "include": ["pr-loop"],
+        "verifyCommands": ["test -f $HOME/.golems/skills/pr-loop/SKILL.md"]
       },
       "ralphtools": {
         "id": "ralphtools-install",
