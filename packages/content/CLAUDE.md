@@ -6,6 +6,8 @@
 
 ContentGolem handles **all content creation and publishing**: visual content (animations, images, data viz), LinkedIn posts, Soltome publishing, ghostwriting, and content strategy. All visual output is brand-aware via per-project `brand.json` configs.
 
+**UI work** (Remotion compositions, any visual surface): invoke BOTH design skills, `frontend-design:frontend-design` and `emil-design-eng`, at session start, say so in your first message, and give the PR a `## Design skills` section saying where each shaped a choice. `scripts/ci/ui-skills-check.mjs` refuses a UI PR without it, in golems CI and in `merge-preflight`.
+
 ---
 
 ## BrainBar Stub Warnings

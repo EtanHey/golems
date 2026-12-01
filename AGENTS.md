@@ -25,8 +25,6 @@ bun run test             # Package suite (bun test ./packages), as CI runs it
 
 CI runs on PRs into any base branch, so a stacked PR gets the full suite (semantic mutants: input-changing PRs + nightly).
 
-**UI work** (dashboard pieces: golems-tui, Remotion content, dashboard templates): invoke BOTH design skills, `frontend-design:frontend-design` and `emil-design-eng`, at session start, say so in your first message, and give the PR a `## Design skills` section saying where each shaped a choice. `scripts/ci/ui-skills-check.mjs` refuses a UI PR without it, in CI and in `merge-preflight`.
-
 ## Worktree-Isolated Agents
 
 Agents declaring `isolation: worktree` in `.claude/agents/*.md` get their own git
