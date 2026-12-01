@@ -11,7 +11,7 @@
   "icons": {
     "voicebar": { "app": "/Applications/VoiceBar.app" },
     "brainbar": { "app": "/Applications/BrainBar.app" },
-    "golems": { "repo": ".github/assets/golems-mascot.svg", "note": "Needs a square PNG rendering before a golems job is adopted; the tool refuses SVG." }
+    "golems": { "repo": "launchd/golems-mascot.png", "note": "256 px square render of .github/assets/golems-mascot.svg via launchd/golems-mascot-square.svg (see README)." }
   },
   "privacyValues": {
     "none-found": "Its script was scanned on the M4 (Dec 2026) and touches no privacy-protected location.",
@@ -19,18 +19,18 @@
     "needs-loader": "It reaches a privacy-protected surface. Before any grant, its app must target a dedicated, protected loader instead of a bare interpreter (later PR). Grant nothing to the interpreter app."
   },
   "jobs": [
-    { "label": "com.etan.audio-tunnel-proxy", "name": "Audio Tunnel Proxy", "owner": "orchestrator", "icon": "default", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic; adopt in a quiet window." },
-    { "label": "com.etan.narrationlayer-dashboard-probe", "name": "NarrationLayer Dashboard Probe", "owner": "narrationlayer", "icon": "default", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "none-found" },
-    { "label": "com.etan.narrationlayer-media", "name": "NarrationLayer Media Server", "owner": "narrationlayer", "icon": "default", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic." },
-    { "label": "com.etan.tailnet-dashboard-sync", "name": "Tailnet Dashboard Sync", "owner": "orchestrator", "icon": "default", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "not-scanned" },
-    { "label": "com.etan.tailnet-dashboards", "name": "Tailnet Dashboards", "owner": "orchestrator", "icon": "default", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic." },
-    { "label": "com.etanhey.brainlayer-health-relay", "name": "BrainLayer Health Relay", "owner": "brainlayer", "icon": "brainbar", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "none-found" },
-    { "label": "com.golems.ecosystem-health", "name": "Golems Ecosystem Health", "owner": "orchestrator", "icon": "default", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "none-found", "note": "golems namespace, orchestrator script." },
-    { "label": "com.golems.storage-cleanup", "name": "Golems Storage Cleanup", "owner": "golems", "icon": "golems", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "none-found", "note": "Installed but not loaded on the M4." },
-    { "label": "com.golems.tts-daemon", "name": "VoiceLayer Speech Daemon", "owner": "voicelayer", "icon": "voicebar", "hosts": ["m4", "m1"], "adopted": [], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic (TTS)." },
-    { "label": "com.mcplayer.brainlayer-proxy", "name": "MCPlayer BrainLayer Proxy", "owner": "mcplayer", "icon": "default", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic; installed but not loaded on the M4." },
-    { "label": "com.mcplayer.bus", "name": "MCPlayer Bus", "owner": "mcplayer", "icon": "default", "hosts": ["m4"], "adopted": [], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic; installed but not loaded on the M4." },
-    { "label": "com.tokenlayer.jev", "name": "TokenLayer Jev", "owner": "tokenlayer", "icon": "default", "hosts": ["m4", "m1"], "adopted": [], "interpreter": true, "privacy": "none-found" },
+    { "label": "com.etan.audio-tunnel-proxy", "name": "Audio Tunnel Proxy", "owner": "orchestrator", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic; adopt in a quiet window. M4: adopted 2026-12-01 03:01 IST, port back within 1 s." },
+    { "label": "com.etan.narrationlayer-dashboard-probe", "name": "NarrationLayer Dashboard Probe", "owner": "narrationlayer", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "none-found" },
+    { "label": "com.etan.narrationlayer-media", "name": "NarrationLayer Media Server", "owner": "narrationlayer", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic." },
+    { "label": "com.etan.tailnet-dashboard-sync", "name": "Tailnet Dashboard Sync", "owner": "orchestrator", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "not-scanned", "note": "Runs every 60 s; adopt between runs so the reload does not cut a sync short." },
+    { "label": "com.etan.tailnet-dashboards", "name": "Tailnet Dashboards", "owner": "orchestrator", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic." },
+    { "label": "com.etanhey.brainlayer-health-relay", "name": "BrainLayer Health Relay", "owner": "brainlayer", "icon": "brainbar", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "none-found" },
+    { "label": "com.golems.ecosystem-health", "name": "Golems Ecosystem Health", "owner": "orchestrator", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "none-found", "note": "golems namespace, orchestrator script." },
+    { "label": "com.golems.storage-cleanup", "name": "Golems Storage Cleanup", "owner": "golems", "icon": "golems", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "none-found", "note": "Installed but not loaded on the M4; plist adopted and left unloaded." },
+    { "label": "com.golems.tts-daemon", "name": "VoiceLayer Speech Daemon", "owner": "voicelayer", "icon": "voicebar", "hosts": ["m4", "m1"], "adopted": ["m4"], "interpreter": true, "privacy": "not-scanned", "note": "On demand (no KeepAlive or RunAtLoad). On the M4 the live TTS server on 127.0.0.1:8880 is started by VoiceBar itself, not by this job." },
+    { "label": "com.mcplayer.brainlayer-proxy", "name": "MCPlayer BrainLayer Proxy", "owner": "mcplayer", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic when loaded; installed but not loaded on the M4, so the plist was adopted and left unloaded." },
+    { "label": "com.mcplayer.bus", "name": "MCPlayer Bus", "owner": "mcplayer", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "not-scanned", "note": "Serves live traffic when loaded; installed but not loaded on the M4, so the plist was adopted and left unloaded." },
+    { "label": "com.tokenlayer.jev", "name": "TokenLayer Jev", "owner": "tokenlayer", "icon": "default", "hosts": ["m4", "m1"], "adopted": ["m4"], "interpreter": true, "privacy": "none-found" },
     { "label": "com.tokenlayer.usage", "name": "TokenLayer Usage", "owner": "tokenlayer", "icon": "default", "hosts": ["m4"], "adopted": ["m4"], "interpreter": true, "privacy": "none-found", "note": "First adopted job: periodic, telemetry only." },
     { "label": "com.voicelayer.f5-to-f18-hidutil", "name": "VoiceLayer F5 Key Remap", "owner": "voicelayer", "icon": "voicebar", "hosts": ["m4", "m1"], "adopted": [], "interpreter": true, "privacy": "needs-loader", "note": "Its script runs osascript (Automation)." },
     { "label": "com.voicelayer.recordings-backup", "name": "VoiceLayer Recordings Backup", "owner": "voicelayer", "icon": "voicebar", "hosts": ["m4", "m1"], "adopted": [], "interpreter": true, "privacy": "needs-loader", "note": "Writes to iCloud Drive." },

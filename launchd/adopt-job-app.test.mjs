@@ -9,14 +9,31 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, 'adopt-job-app.mjs');
 const manifestFile = path.join(here, 'job-apps.json');
 
-test('checked-in manifest: 16 jobs, valid, only com.tokenlayer.usage adopted, no private paths', async () => {
+test('checked-in manifest: 16 jobs, valid, every M4 job but the needs-loader ones adopted, no private paths', async () => {
   const { validateManifest } = await import('./adopt-job-app.mjs');
   const text = readFileSync(manifestFile, 'utf8');
   const manifest = validateManifest(JSON.parse(text));
   assert.equal(manifest.jobs.length, 16);
-  assert.deepEqual(manifest.jobs.filter(j => j.adopted.length).map(j => [j.label, j.adopted]), [['com.tokenlayer.usage', ['m4']]]);
+  // Step 2 (Dec 2026): every M4 job that needs no loader is adopted on the M4; nothing on the M1 yet.
+  const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
+  assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
+  assert.deepEqual(manifest.jobs.filter(j => j.privacy !== 'needs-loader').map(j => [j.label, j.adopted]),
+    manifest.jobs.filter(j => j.privacy !== 'needs-loader').map(j => [j.label, ['m4']]));
   assert.doesNotMatch(text, /\/Users\/|\/home\//);
-  for (const job of manifest.jobs.filter(j => j.privacy === 'needs-loader')) assert.ok(job.note, `${job.label} says why`);
+  for (const job of loader) assert.ok(job.note, `${job.label} says why`);
+});
+
+test('checked-in manifest: repo icons are square PNG/ICNS files that exist', () => {
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  for (const [name, icon] of Object.entries(manifest.icons).filter(([, i]) => i.repo)) {
+    const file = path.resolve(here, '..', icon.repo);
+    assert.match(file, /\.(png|icns)$/i, `${name}: the adopt tool refuses anything but PNG/ICNS`);
+    const png = readFileSync(file);
+    if (/\.png$/i.test(file)) {
+      assert.equal(png.toString('ascii', 1, 4), 'PNG', `${name}: real PNG bytes`);
+      assert.equal(png.readUInt32BE(16), png.readUInt32BE(20), `${name}: square (the builder scales to 128x128)`);
+    }
+  }
 });
 
 const nativeReason = process.platform !== 'darwin' ? 'macOS plutil/codesign required'

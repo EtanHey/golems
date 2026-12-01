@@ -176,8 +176,20 @@ changes nothing and says so. A job that was not loaded stays unloaded. A label a
 different bytes (an unsigned or edited app, a mismatched app, a missing
 association) is refused, and so is an existing app built for another program.
 Rollback keeps the replaced plist beside the backups and leaves the app installed.
-Icons come from the owner's app (VoiceBar, BrainBar) or the builder default; the
-golems mascot is SVG and needs a square PNG before a golems job is adopted.
+Icons come from the owner's app (VoiceBar, BrainBar), read from its installed
+bundle at build time, or the builder default. Golems jobs use
+`launchd/golems-mascot.png`, a 256 px square render of the README mascot. Its
+source, `launchd/golems-mascot-square.svg`, crops the mascot to a square and pins
+Menlo with `xml:space="preserve"` so the block art lines up. To regenerate it:
+`rsvg-convert -w 256 -h 256 launchd/golems-mascot-square.svg -o launchd/golems-mascot.png`.
+
+Rolling it out, one label at a time: run `--dry-run`, adopt, then check that job's
+own health signal before starting the next. For a periodic job, look for exit 0
+after one `launchctl kickstart` and a fresh output file. For a service, check that
+its port answers on localhost again. Adopt a job that runs every minute in the gap
+between runs, so the reload doesn't cut a run short. A job that is installed but
+not loaded gets its plist adopted and stays unloaded. On the M4 every job except
+the three `needs-loader` ones was adopted this way (Dec 2026).
 
 Every job in the manifest runs a bare runtime today, so its app is built with
 `--allow-interpreter`: fine for the name and icon, and never for a privacy
@@ -202,6 +214,7 @@ The suite removes its generated apps and scratch after each run. CI runs the
 refusal tests on Linux; native proof skips with a named reason off macOS or
 without CLT clang.
 The tests do not touch real LaunchAgents, installed apps or signing identities.
-System Settings rendering and attribution of spawned interpreters remain
-**UNPROVEN**, as do TCC consent, update persistence and installed launchd
-behavior on either Mac. A separate authorized rollout must test those surfaces.
+The M4 rollout (Dec 2026) showed named rows in Login Items and showed that each
+adopted job kept running under launchd. Still **UNPROVEN**: attribution of
+spawned interpreters, TCC consent, persistence across updates, and anything on
+the M1.
