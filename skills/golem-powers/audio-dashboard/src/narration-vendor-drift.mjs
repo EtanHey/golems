@@ -43,28 +43,66 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+// `owner/repo`, optionally ending in `.git`. Lowercased, without `.git`.
+function slugFromPath(value) {
+  const match = /^([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(value);
+  if (!match || match[2] === "" || match[2].startsWith(".")) return undefined;
+  return `${match[1]}/${match[2]}`.toLowerCase();
+}
+
+/**
+ * The `owner/repo` slug of a GitHub remote, or undefined. Only three forms are accepted, with the host exactly
+ * github.com: `https://github.com/<owner>/<repo>[.git]`, `ssh://git@github.com/<owner>/<repo>[.git]` and
+ * `git@github.com:<owner>/<repo>[.git]`. Other hosts, lookalike hosts, userinfo tricks, ports, extra path
+ * segments, dot segments, encodings, queries and fragments are all refused.
+ */
+export function parseGitHubRemote(value) {
+  const raw = String(value ?? "").trim();
+  // Characters a URL parser would silently rewrite or drop are refused before parsing.
+  if (!raw || /[\s\\%?#]/.test(raw) || /\/\.{1,2}(?:\/|$)/.test(raw)) return undefined;
+  const scp = /^git@github\.com:([^/:@]+\/[^/:@]+)$/i.exec(raw);
+  if (scp) return slugFromPath(scp[1]);
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  const userOk = url.protocol === "https:" ? url.username === "" : url.protocol === "ssh:" && url.username === "git";
+  if (!userOk || url.password !== "" || url.port !== "" || url.search !== "" || url.hash !== "") return undefined;
+  if (url.hostname.toLowerCase() !== "github.com") return undefined;
+  // The authority as written must be exactly github.com (or git@github.com): no hidden userinfo or port.
+  const authority = raw.slice(raw.indexOf("//") + 2).split("/")[0].toLowerCase();
+  if (authority !== (url.protocol === "ssh:" ? "git@github.com" : "github.com")) return undefined;
+  return slugFromPath(url.pathname.slice(1));
+}
+
+// A stamp names its repository as a bare `owner/repo`; a checkout's origin is a remote URL.
 function normalizeRepository(value) {
-  const raw = String(value ?? "").trim().replace(/\/+$/, "").replace(/\.git$/i, "");
-  if (!raw) return undefined;
-  const hosted = raw.match(/(?:^|@|:\/\/)(?:[^/@]+@)?github\.com[:/]([^\s]+)$/i);
-  const slug = (hosted?.[1] ?? (/^[^/\s]+\/[^/\s]+$/.test(raw) ? raw : undefined))
-    ?.replace(/^\/+|\/+$/g, "")
-    .replace(/\.git$/i, "");
-  return slug?.toLowerCase();
+  const raw = String(value ?? "").trim();
+  return slugFromPath(raw) ?? parseGitHubRemote(raw);
 }
 
 // NarrationLayer is now SpokenLayer. GitHub keeps the old repository name resolving through a redirect, so a
 // checkout cloned under either name is the same upstream. Comparisons use the old name as the identity; the
-// stamp keeps its spelling until a refresh or re-vendor reads a checkout cloned under the new name.
+// stamp keeps its spelling until a refresh or re-vendor reads a checkout cloned under the new name. These two
+// repositories are the only upstreams the stamp may name.
 const UPSTREAM_RENAMES = new Map([["etanhey/narrationlayer", "EtanHey/spokenlayer"]]);
 
+/** The upstream's identity (its old name) for either of its two names, or undefined for anything else. */
 export function upstreamRepositoryIdentity(value) {
   const slug = normalizeRepository(value);
   if (!slug) return undefined;
   for (const [legacy, current] of UPSTREAM_RENAMES) {
-    if (slug === current.toLowerCase()) return legacy;
+    if (slug === legacy || slug === current.toLowerCase()) return legacy;
   }
-  return slug;
+  return undefined;
+}
+
+/** True only when both name the one permitted upstream (under either of its names). */
+export function sameUpstreamRepository(a, b) {
+  const identity = upstreamRepositoryIdentity(a);
+  return identity !== undefined && identity === upstreamRepositoryIdentity(b);
 }
 
 /** The repository name a stamp should record after reading a checkout whose origin is `observed`. */
@@ -76,8 +114,9 @@ export function stampRepositoryName(stamped, observed) {
   return stamped;
 }
 
+// An origin is a remote: a bare `owner/repo` there would be a local path, so only the strict remote forms count.
 export function readOriginRepository(upstreamRoot) {
-  return normalizeRepository(runGit(upstreamRoot, ["remote", "get-url", "origin"]));
+  return parseGitHubRemote(runGit(upstreamRoot, ["remote", "get-url", "origin"]));
 }
 
 function isSafeRelativePath(value, requiredPrefix) {
@@ -221,10 +260,7 @@ export async function isExpectedUpstreamCheckout(upstreamRoot, stamp) {
   if (!isNonEmptyString(upstreamRoot)) return false;
   try {
     const inspected = await defaultInspectUpstream(upstreamRoot);
-    return (
-      upstreamRepositoryIdentity(inspected.repository) ===
-      upstreamRepositoryIdentity(stamp?.upstream?.repository)
-    );
+    return sameUpstreamRepository(inspected.repository, stamp?.upstream?.repository);
   } catch {
     return false;
   }
@@ -282,10 +318,7 @@ export async function refreshVendorStamp({
   if (!isNonEmptyString(inspected?.committedAt)) throw new Error("upstream commit date is unavailable");
   const expectedRepository = normalizeRepository(stamp?.upstream?.repository);
   const inspectedRepository = normalizeRepository(inspected?.repository);
-  if (
-    !expectedRepository ||
-    upstreamRepositoryIdentity(inspectedRepository) !== upstreamRepositoryIdentity(expectedRepository)
-  ) {
+  if (!expectedRepository || !sameUpstreamRepository(inspectedRepository, expectedRepository)) {
     throw new Error(
       `upstream repository mismatch: expected ${expectedRepository ?? "invalid stamp repository"}, observed ${inspectedRepository ?? "unrecognized origin"}`,
     );

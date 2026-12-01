@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -242,4 +242,98 @@ test("the skill's visible name is Spoken Dashboard; its id and vendor path are u
   expect(readFileSync(path.join(skillRoot, "scripts/build-dashboard.mjs"), "utf8")).toContain('"Spoken Dashboard"');
   expect(JSON.parse(readFileSync(stampPath, "utf8"))).toMatchObject({ vendor: "narrationlayer",
     upstream: { repository: "EtanHey/narrationlayer" } });
+});
+
+// Codex r1 [P2]: an embedded "@github.com/" in a path was read as a GitHub remote, so a lookalike origin passed
+// the copier and lint repository gates. Only three remote forms, host exactly github.com, and the upstream's two
+// names are accepted now.
+const ACCEPTED_ORIGINS = [
+  "https://github.com/EtanHey/narrationlayer.git",
+  "https://github.com/EtanHey/narrationlayer",
+  "https://github.com/EtanHey/spokenlayer.git",
+  "https://GitHub.com/etanhey/SpokenLayer",
+  "ssh://git@github.com/EtanHey/spokenlayer.git",
+  "ssh://git@github.com/EtanHey/narrationlayer",
+  "git@github.com:EtanHey/narrationlayer.git",
+  "git@github.com:EtanHey/spokenlayer",
+];
+const REFUSED_ORIGINS = [
+  "https://evil.example/@github.com/EtanHey/spokenlayer.git", // the reviewer's lookalike
+  "https://evil.example/github.com/EtanHey/spokenlayer.git",
+  "https://github.com.evil.example/EtanHey/spokenlayer.git",
+  "https://github.com@evil.example/EtanHey/spokenlayer.git",
+  "https://git@github.com/EtanHey/spokenlayer.git", // userinfo on https
+  "https://git:@github.com/EtanHey/spokenlayer.git", // user and empty password
+  "https://github.com:8443/EtanHey/spokenlayer.git",
+  "http://github.com/EtanHey/spokenlayer.git",
+  "https://github.com/EtanHey/spokenlayer/extra.git",
+  "https://github.com/mirror/EtanHey/spokenlayer.git",
+  "https://github.com/EtanHey/spokenlayer.git/",
+  "https://github.com/EtanHey/x/../spokenlayer.git",
+  "https://github.com/EtanHey/spokenlayer.git?ref=main",
+  "https://github.com/EtanHey/spokenlayer.git#main",
+  "https://github.com/EtanHey/%73pokenlayer.git",
+  "ssh://git@github.com:22/EtanHey/spokenlayer.git",
+  "ssh://git:@github.com/EtanHey/spokenlayer.git", // ssh with a password part
+  "ssh://:@github.com/EtanHey/spokenlayer.git", // ssh without the git user
+  "git@evil.example:github.com/EtanHey/spokenlayer.git",
+  "git@github.com:EtanHey/spokenlayer/extra.git",
+  "https://github.com/EtanHey/other.git",
+  "https://github.com/EvilHey/spokenlayer.git",
+  "EtanHey/spokenlayer",
+];
+
+test("the repository gate accepts only the three github.com remote forms of the upstream's two names", async () => {
+  const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+  const checkout = gitCheckout(ACCEPTED_ORIGINS[0]);
+  try {
+    const verdicts = {};
+    for (const origin of [...ACCEPTED_ORIGINS, ...REFUSED_ORIGINS]) {
+      expect(spawnSync("git", ["remote", "set-url", "origin", origin], { cwd: checkout }).status).toBe(0);
+      verdicts[origin] = await isExpectedUpstreamCheckout(checkout, stamp);
+    }
+    expect(verdicts).toEqual(Object.fromEntries([
+      ...ACCEPTED_ORIGINS.map((origin) => [origin, true]),
+      ...REFUSED_ORIGINS.map((origin) => [origin, false]),
+    ]));
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+test("the lint and the copier refuse the lookalike origin; a real one gets past the gate", () => {
+  const root = tempRoot("lookalike");
+  try {
+    const skill = path.join(root, "skill");
+    for (const directory of ["vendor", "src", "scripts"]) {
+      cpSync(path.join(skillRoot, directory), path.join(skill, directory), { recursive: true });
+    }
+    const stampBefore = readFileSync(path.join(skill, "vendor/narrationlayer/VENDOR-VERSION"), "utf8");
+    const run = (origin) => {
+      const upstream = gitCheckout(origin);
+      try {
+        const env = cleanEnv({ SPOKENLAYER_UPSTREAM: upstream });
+        const lint = spawnSync(process.execPath, [path.join(skill, "scripts/lint-narration-vendor-drift.mjs")],
+          { encoding: "utf8", env, timeout: 20000 });
+        const copier = spawnSync(process.execPath, [path.join(skill, "scripts/revendor-narration.mjs"), "HEAD"],
+          { encoding: "utf8", env, timeout: 20000 });
+        const records = lint.stdout.trim().split("\n").map((line) => JSON.parse(line));
+        return { unavailable: records.some((row) => row.metric === "UPSTREAM_UNAVAILABLE"), copier };
+      } finally {
+        rmSync(upstream, { recursive: true, force: true });
+      }
+    };
+    const lookalike = run("https://evil.example/@github.com/EtanHey/spokenlayer.git");
+    expect(lookalike.unavailable).toBe(true);
+    expect(lookalike.copier.status).not.toBe(0);
+    expect(lookalike.copier.stderr).toContain("is not EtanHey/narrationlayer");
+    expect(readFileSync(path.join(skill, "vendor/narrationlayer/VENDOR-VERSION"), "utf8")).toBe(stampBefore);
+    // Control: the real name passes the gate (the empty fixture then fails later, at its first missing source).
+    const real = run("git@github.com:EtanHey/spokenlayer.git");
+    expect(real.unavailable).toBe(false);
+    expect(real.copier.stderr).not.toContain("is not EtanHey/narrationlayer");
+    expect(readFileSync(path.join(skill, "vendor/narrationlayer/VENDOR-VERSION"), "utf8")).toBe(stampBefore);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { readEnv } from '../vendor/narrationlayer/src/core/env.ts';
-import { readOriginRepository, stampRepositoryName, upstreamRepositoryIdentity } from '../src/narration-vendor-drift.mjs';
+import { readOriginRepository, sameUpstreamRepository, stampRepositoryName } from '../src/narration-vendor-drift.mjs';
 const root = path.resolve(import.meta.dir, '..');
 // SPOKENLAYER_UPSTREAM wins when set; NARRATIONLAYER_UPSTREAM is the deprecated fallback.
 const upstream = readEnv('UPSTREAM');
@@ -18,8 +18,8 @@ const stamp = JSON.parse(readFileSync(stampPath, 'utf8'));
 const pairs = new Map(stamp.pairs.map(pair => [pair.sourcePath, pair]));
 // A clone made before or after the GitHub rename is the same upstream; any other repository is refused.
 const origin = readOriginRepository(upstream);
-if (upstreamRepositoryIdentity(origin) !== upstreamRepositoryIdentity(stamp.upstream.repository)) {
-  throw new Error(`upstream origin ${origin} is not ${stamp.upstream.repository}`);
+if (!sameUpstreamRepository(origin, stamp.upstream.repository)) {
+  throw new Error(`upstream origin ${origin ?? "(not an accepted github.com remote)"} is not ${stamp.upstream.repository}`);
 }
 const seen = new Set();
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
