@@ -50,6 +50,18 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: node scripts/ci/pr-loop-record.mjs
 
+      # A PR touching UI files must name both design skills (pr-loop § Design skills).
+      # merge-preflight runs the same checker on every repo's merge gate. PR text stays in env.
+      - name: Validate design skills
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          printf '%s' "${PR_BODY:-}" > "$RUNNER_TEMP/ui-skills-body.md" &&
+          node scripts/ci/ui-skills-check.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+          --body-file "$RUNNER_TEMP/ui-skills-body.md"
+
       - name: Validate visual proof
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -61,18 +73,6 @@ jobs:
           PR_CHANGED_FILES=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
           export PR_CHANGED_FILES
           node skills/golem-powers/pr-loop/scripts/visual-proof-check.mjs
-
-      # A PR touching UI files must name both design skills (pr-loop § Design skills).
-      # merge-preflight runs the same checker on every repo's merge gate.
-      - name: Validate design skills
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          printf '%s' "${PR_BODY:-}" > "$RUNNER_TEMP/ui-skills-body.md"
-          node scripts/ci/ui-skills-check.mjs --base "$BASE_SHA" --head "$HEAD_SHA" --body-file "$RUNNER_TEMP/ui-skills-body.md"
 
   ratchet:
     name: ratchet
