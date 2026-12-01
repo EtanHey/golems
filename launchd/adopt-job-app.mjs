@@ -362,12 +362,31 @@ function repointedPlist(c, launcher) {
   if (!associations.includes(c.id)) text = command('/usr/bin/plutil', ['-replace', 'AssociatedBundleIdentifiers', '-json', JSON.stringify([...associations, c.id]), '-o', '-', '--', '-'], { input: text });
   return text;
 }
-/** Unregister an old app and move it under retiredDir (kept for --rollback); a former folder left empty is removed. */
+/**
+ * Unregister an old app, archive it under retiredDir (`ditto` zip, kept for --rollback) and remove the bundle; a former
+ * folder left empty is removed. The bundle must go: Login Items keeps a file reference to the app that follows a
+ * rename or move, so a retained copy (even renamed to a non-bundle name) kept the job's row on the old copy, shown as
+ * "<old name>.<stamp>" with a default or folder icon. With the copy gone the row resolves to the new app (M4, Dec 2026).
+ */
+const RETIRED = '.zip';
+function removeBundle(app, id) {
+  // Only this job's JobLauncher bundle, verified, file by file (never a recursive force delete).
+  const info = readAppInfo(app);
+  if (info?.id !== id || !existsSync(path.join(app, LAUNCHER_TAIL.slice(1)))) throw Error(`refusing to remove ${app}: not the job app ${id}`);
+  const walk = dir => {
+    for (const name of readdirSync(dir)) { const f = path.join(dir, name); if (lstatSync(f).isDirectory()) walk(f); else unlinkSync(f); }
+    rmdirSync(dir);
+  };
+  walk(app);
+}
 function retire(c, app, log) {
   spawnSync(c.lsregister, ['-u', app], { stdio: 'ignore' });
+  privateBackupsDir(c); // the archive sits next to nothing launchd or Spotlight reads
   mkdirSync(c.retiredDir, { recursive: true, mode: 0o700 });
-  const target = path.join(c.retiredDir, `${path.basename(app, '.app')}.${stamp()}.app`);
-  renameSync(app, target);
+  const target = path.join(c.retiredDir, `${path.basename(app, '.app')}.${stamp()}${RETIRED}`);
+  command('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, target]);
+  if (!lstatSync(target).size) throw Error(`archive ${target} is empty; ${app} left in place`);
+  removeBundle(app, c.id);
   log(`retired ${app} -> ${target}`);
   const dir = path.dirname(app);
   if (c.formerAppsDirs.includes(dir) && !readdirSync(dir).length) { rmdirSync(dir); log(`removed empty ${dir}`); }
@@ -422,6 +441,7 @@ function relocateLocked(c, options, log) {
     } finally { unlinkSync(candidate); }
   }
   for (const stray of strays) retire(c, stray, log);
+  if (strays.length) registerApp(c); // the new app is again the only registered bundle for this id
   log(`relocated ${c.job.label}`);
   return state;
 }
@@ -444,13 +464,15 @@ function rollbackLocked(c, options, log) {
   const target = readJob(newest).args[0];
   const oldApp = target.endsWith(LAUNCHER_TAIL) ? target.slice(0, -LAUNCHER_TAIL.length) : undefined;
   const retired = oldApp && !existsSync(oldApp) && existsSync(c.retiredDir)
-    ? readdirSync(c.retiredDir).filter(f => f.startsWith(`${path.basename(oldApp, '.app')}.`) && f.endsWith('.app')).sort().at(-1) : undefined;
+    ? readdirSync(c.retiredDir).filter(f => f.startsWith(`${path.basename(oldApp, '.app')}.`) && f.endsWith(RETIRED)).sort().at(-1) : undefined;
   if (oldApp && !existsSync(oldApp) && !retired) throw Error(`${newest} runs ${oldApp}, which is gone and not in ${c.retiredDir}`);
   if (retired) log(`restore app: ${path.join(c.retiredDir, retired)} -> ${oldApp}`);
   if (options['dry-run']) { log('dry run: would save the current plist, restore that backup and reload'); return newest; }
   if (retired) {
     mkdirSync(path.dirname(oldApp), { recursive: true });
-    renameSync(path.join(c.retiredDir, retired), oldApp);
+    command('/usr/bin/ditto', ['-x', '-k', path.join(c.retiredDir, retired), path.dirname(oldApp)]);
+    if (!existsSync(oldApp)) throw Error(`${retired} did not restore ${oldApp}`);
+    unlinkSync(path.join(c.retiredDir, retired));
     command(c.lsregister, ['-f', oldApp]);
   }
   const replaced = saveCopy(c, 'replaced', readFileSync(c.plist));

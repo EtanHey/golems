@@ -230,10 +230,9 @@ test('relocate: new app at appsDir with the manifest name, plist re-pointed and 
   assert.equal(existsSync(o.former), false, 'the emptied former folder is removed');
   const retired = readdirSync(retiredDir(t));
   assert.equal(retired.length, 1);
-  assert.match(retired[0], /^Example Old Name\..*\.app$/);
-  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', path.join(retiredDir(t), retired[0])]).status, 0, 'the retired app is moved, not altered');
+  assert.match(retired[0], /^Example Old Name\..*\.zip$/, 'archived, not kept as a bundle Login Items could follow');
   const calls = t.log();
-  assert.deepEqual(calls.map(l => l.split(' ').slice(0, 2).join(' ')), ['lsregister -f', 'bootout gui/' + process.getuid() + '/' + LABEL, 'bootstrap gui/' + process.getuid(), 'lsregister -u']);
+  assert.deepEqual(calls.map(l => l.split(' ').slice(0, 2).join(' ')), ['lsregister -f', 'bootout gui/' + process.getuid() + '/' + LABEL, 'bootstrap gui/' + process.getuid(), 'lsregister -u', 'lsregister -f'], 'the new app is re-registered after the old one is retired');
   assert.ok(t.isLoaded());
 
   const again = t.run(['--relocate', '--adhoc-for-test']);
