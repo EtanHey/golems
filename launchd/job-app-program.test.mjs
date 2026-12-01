@@ -27,6 +27,16 @@ test('validator: another repo\'s installer means the job stays deferred here', (
   assert.throws(() => validateManifest(base([job({ owner_installer: ' ' })])), /owner_installer must name/);
 });
 
+test('every golems installer builds its app through job-app-program, so the manifest appsDir (Jobs.noindex) is the default', () => {
+  const manifest = JSON.parse(readFileSync(path.join(here, 'job-apps.json'), 'utf8'));
+  assert.equal(manifest.appsDir, '~/Library/Application Support/Golems/Jobs.noindex');
+  for (const installer of ['launchd/install-job.sh', 'launchd/install.sh', 'launchd/install-design-skill-updates.mjs', 'scripts/install-google-drive-oauth-guard.mjs']) {
+    const source = readFileSync(path.resolve(here, '..', installer), 'utf8');
+    assert.match(source, /job-app-program\.mjs/, `${installer} builds through job-app-program`);
+    assert.doesNotMatch(source, /Applications\/Golems|Golems Jobs(?!\/backups)/, `${installer} names no apps folder of its own`);
+  }
+});
+
 test('the synthetic-HOME wrapper route runs no native plist command (portable, also on Linux CI)', () => {
   mkdirSync(path.resolve(here, '../docs.local/job-app-program-test'), { recursive: true });
   const dir = mkdtempSync(path.resolve(here, '../docs.local/job-app-program-test/portable-'));

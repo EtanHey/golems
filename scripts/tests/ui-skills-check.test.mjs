@@ -1,0 +1,305 @@
+// Fail-first tests for scripts/ci/ui-skills-check.mjs: a UI diff must name both design skills.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
+
+const CHECKER = resolve('scripts/ci/ui-skills-check.mjs');
+const FRONTEND = '- `frontend-design:frontend-design`: set the Panel.tsx type scale to 14/20 px and the two-column desktop layout.';
+const EMIL = '- `emil-design-eng`: shaped the copy button press state in Panel.tsx and its 150ms ease-out exit.';
+const BOTH = `## Summary\nNew panel.\n\n## Design skills\n${FRONTEND}\n${EMIL}\n\n## Tests\nran them\n`;
+const UI = ['site/components/Panel.tsx'];
+// Real BrainBar file names whose names do not say "View" (review r1 P1); sources trimmed to their UI markers.
+const SWIFTUI_SOURCE = 'import SwiftUI\n\nstruct BrainBarDriveRetentionLink: View {\n    var body: some View { Text("Retention") }\n}\n';
+const TOKENS_SOURCE = 'import AppKit\n\nenum BrainBarDesignTokens {\n    static let accent = NSColor(srgbRed: 1, green: 0.5, blue: 0, alpha: 1)\n}\n';
+const MODEL_SOURCE = 'import Foundation\n\nstruct DriveRetentionPolicy: Codable {\n    var days: Int\n}\n';
+
+function check(body, files = UI, contents) {
+  return spawnSync(process.execPath, [CHECKER, '--json-stdin'], { input: JSON.stringify({ body, files, contents }), encoding: 'utf8' });
+}
+
+test('UI diff without the section fails and names what is missing', () => {
+  const result = check('## Summary\nNew panel.\n');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /missing a "## Design skills" section/);
+  assert.match(result.stderr, /site\/components\/Panel\.tsx/);
+});
+
+test('UI diff with only one skill fails, naming the missing one', () => {
+  for (const [line, missing] of [[EMIL, 'frontend-design:frontend-design'], [FRONTEND, 'emil-design-eng']]) {
+    const result = check(`## Design skills\n${line}\n`);
+    assert.equal(result.status, 1, line);
+    assert.ok(result.stderr.includes(`\`${missing}\``), result.stderr);
+  }
+});
+
+test('both skills named without a where sentence fails', () => {
+  const empties = [
+    '## Design skills\n- `frontend-design:frontend-design`\n- `emil-design-eng`\n',
+    '## Design skills\n- `frontend-design:frontend-design`: used\n- `emil-design-eng`: loaded\n',
+    '## Design skills\n- `frontend-design:frontend-design`: <where it shaped a choice>\n- `emil-design-eng`: <where it shaped a choice>\n',
+    '## Design skills\n- `frontend-design:frontend-design`: TODO fill in where this shaped Panel.tsx\n' + EMIL + '\n',
+    'Loaded frontend-design:frontend-design and emil-design-eng for the panel layout and the button states.\n',
+  ];
+  for (const body of empties) {
+    const result = check(body);
+    assert.equal(result.status, 1, body);
+    assert.match(result.stderr, /UI skills missing:/);
+  }
+});
+
+test('review r1 P2-3: boilerplate, unfilled plain-language templates and non-use lines fail', () => {
+  const generic = [
+    'Used this skill to shape a choice.',
+    'Describe where this skill shaped a choice.',
+    '[where this skill shaped a concrete choice]',
+    'I did not load either skill today.',
+    'one two three four five six',
+    'Applied the skill carefully across the whole change set.',
+    'The skill was not used for this change at all, Panel.tsx only.',
+  ];
+  for (const where of generic) {
+    for (const body of [`## Design skills\n- frontend-design: ${where}\n${EMIL}\n`, `## Design skills\n${FRONTEND}\n- emil-design-eng: ${where}\n`]) {
+      const result = check(body);
+      assert.equal(result.status, 1, `${where} :: ${result.stdout}`);
+      assert.match(result.stderr, /UI skills missing: the (?:frontend-design:frontend-design|emil-design-eng) bullet/);
+    }
+  }
+});
+
+test('a where sentence passes with a changed UI file or a concrete value as its reference', () => {
+  const cases = [
+    'kept the hero spacing at 24px with a 1.25 type ratio across breakpoints.',
+    'chose a cubic-bezier(0.2, 0, 0, 1) curve for the drawer slide on open.',
+    'moved the accent colour to #1a73e8 so links pass contrast in dark mode.',
+    'reworked site/components/Panel.tsx so its header no longer wraps on phones.',
+    'decided not to animate the Panel toggle at all, keeping it instant for keyboard users.',
+  ];
+  for (const where of cases) {
+    const body = `## Design skills\n- frontend-design: ${where}\n- emil-design-eng: ${where}\n`;
+    assert.equal(check(body).status, 0, where);
+  }
+  // A capitalised component stem counts without its extension; a lower-case stem needs the extension.
+  const files = ['brain-bar/Sources/BrainBar/BrainBarSettingsView.swift', 'app/page.tsx'];
+  const stem = '## Design skills\n- frontend-design: grouped the BrainBarSettingsView rows by task instead of by source.\n' +
+    '- emil-design-eng: gave the BrainBarSettingsView toggles an instant state change with no easing.\n';
+  assert.equal(check(stem, files).status, 0);
+  const lower = '## Design skills\n- frontend-design: tightened the page header and the hero copy for the launch.\n' +
+    '- emil-design-eng: tightened the page header and the hero copy for the launch.\n';
+  assert.equal(check(lower, ['app/page.tsx']).status, 1);
+});
+
+test('both skills with where sentences pass', () => {
+  const result = check(BOTH);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /both design skills named/);
+  assert.match(result.stdout, /a reviewer still judges/);
+});
+
+test('accepted shape variants: no backticks, dash separator, * bullets, Codex frontend-design route', () => {
+  const body = '## Design skills\n* frontend-design — set the Panel.tsx type scale to 14/20 px and the desktop layout.\n' +
+    '- emil-design-eng - shaped the copy button press state with a 150ms ease-out exit.\n';
+  assert.equal(check(body).status, 0);
+});
+
+test('unfilled template comments, code fences and other sections do not count', () => {
+  assert.equal(check(`<!--\n${BOTH}\n-->`).status, 1);
+  assert.equal(check('```md\n' + BOTH + '```\n').status, 1);
+  // Bullets after the next level-2 heading belong to that section, not to Design skills.
+  assert.equal(check(`## Design skills\n${FRONTEND}\n\n## Notes\n${EMIL}\n`).status, 1);
+  // A level-3 sub-heading stays inside the section.
+  assert.equal(check(`## Design skills\n### Holistic\n${FRONTEND}\n### Interaction\n${EMIL}\n`).status, 0);
+});
+
+test('non-UI diffs pass without the section', () => {
+  for (const files of [[], ['scripts/ci/pr-loop-record.mjs'], ['README.md', 'skills/golem-powers/pr-loop/SKILL.md']]) {
+    const result = check('', files);
+    assert.equal(result.status, 0, files.join(','));
+    assert.match(result.stdout, /not a UI diff/);
+  }
+});
+
+test('UI path list: what counts and what never counts', async () => {
+  const { classifyPath } = await import(CHECKER);
+  const ui = ['src/App.tsx', 'x/Button.jsx', 'a/b.vue', 'a/b.svelte', 'styles/main.css', 'a/theme.scss', 'docs/index.html',
+    'brain-bar/Sources/BrainBar/BrainBarSettingsView.swift', 'brain-bar/Sources/BrainBar/BrainBarDriveAuthViews.swift',
+    'flow-bar/Sources/VoiceBarUI/AudioLevelMonitor.swift', 'audio-dashboard/app/src/main.ts', 'site/app/page.ts',
+    'src/dashboard/server-view.ts', 'packages/x/components/icon.svg', 'web/routes.ts', 'brain-bar/Sources/BrainBar/Views/Components/Dot.swift',
+    // review r1 P2-2: MDX pages, styling config, stories and the Storybook preview.
+    'src/pages/index.mdx', 'site/app/docs/intro.mdx', 'tailwind.config.ts', 'apps/web/tailwind.config.cjs', 'postcss.config.mjs',
+    'src/Button.stories.tsx', '.storybook/preview.ts', '.storybook/main.js'];
+  const notUi = ['bun.lock', 'site/package-lock.json', 'app/yarn.lock', 'pnpm-lock.yaml', 'flow-bar/Package.resolved',
+    'site/dist/app.css', 'site/.next/page.html', 'node_modules/x/a.tsx', 'site/components/app.min.css', 'site/app/main.css.map',
+    'site/components/Button.test.tsx', 'site/components/__tests__/a.tsx', 'skills/x/evals/fixtures/card.html',
+    'skills/x/vendor/agent-html/t.html', 'site/components/README.md', 'scripts/ci/check.mjs',
+    'src/types.generated.ts', 'site/app/env.d.ts',
+    // Negative controls for P2-2: prose docs and story test data stay out.
+    'docs/guide.mdx', 'content/docs/getting-started.mdx', 'CHANGELOG.md', 'src/Button.stories.test.tsx', 'src/stories/fixtures/data.json',
+    'flow-bar/Tests/VoiceBarUITests/NotchTabMotionTests.swift', 'brain-bar/Tests/BrainBarTests/RetentionTests.swift'];
+  for (const path of ui) assert.equal(classifyPath(path), 'ui', path);
+  for (const path of notUi) assert.equal(classifyPath(path), 'not-ui', path);
+  // A .swift file that the path rules cannot decide is decided by its source.
+  for (const path of ['brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift', 'brain-bar/Sources/BrainBar/DesignTokens.swift',
+    'brain-bar/Sources/BrainBar/Store.swift']) assert.equal(classifyPath(path), 'source', path);
+});
+
+test('review r1 P1: a SwiftUI view not named *View.swift is a UI file; an empty body fails', () => {
+  const path = 'brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift';
+  const result = check('Adds retention.', [path], { [path]: SWIFTUI_SOURCE });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /BrainBarDriveRetention\.swift/);
+  const tokens = 'brain-bar/Sources/BrainBar/DesignTokens.swift';
+  assert.equal(check('', [tokens], { [tokens]: TOKENS_SOURCE }).status, 1);
+  const model = 'brain-bar/Sources/BrainBar/DriveRetentionPolicy.swift';
+  assert.equal(check('', [model], { [model]: MODEL_SOURCE }).status, 0);
+  // No source supplied for an undecided Swift file is bad input, never a silent pass.
+  assert.equal(check('', [path]).status, 2);
+  const listed = spawnSync(process.execPath, [CHECKER, '--needs-content'],
+    { input: JSON.stringify({ files: [path, 'site/components/Panel.tsx', 'scripts/a.mjs'] }), encoding: 'utf8' });
+  assert.equal(listed.status, 0);
+  assert.deepEqual(JSON.parse(listed.stdout), [{ path, sides: ['head', 'base'] }]);
+});
+
+test('review r2: a modified Swift file is decided by both sides; losing its last view is a UI change', async () => {
+  const path = 'brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift';
+  // Head lost the view, base had it: UI on either side makes it a UI file.
+  assert.equal(check('', [path], { [path]: [MODEL_SOURCE, SWIFTUI_SOURCE] }).status, 1);
+  assert.equal(check('', [path], { [path]: [MODEL_SOURCE, MODEL_SOURCE] }).status, 0);
+  assert.equal(check('', [path], { [path]: [] }).status, 2);
+  const old = 'brain-bar/Sources/BrainBar/OldRetention.swift';
+  const rows = [{ filename: path, status: 'modified' }, { filename: 'a/Added.swift', status: 'added' },
+    { filename: 'a/Gone.swift', status: 'removed' }, { filename: 'a/New.swift', previous_filename: old, status: 'renamed' }];
+  const listed = spawnSync(process.execPath, [CHECKER, '--needs-content'],
+    { input: JSON.stringify({ files: [path, 'a/Added.swift', 'a/Gone.swift', 'a/New.swift', old], rows }), encoding: 'utf8' });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), [
+    { path, sides: ['head', 'base'] }, { path: 'a/Added.swift', sides: ['head'] }, { path: 'a/Gone.swift', sides: ['base'] },
+    { path: 'a/New.swift', sides: ['head'] }, { path: old, sides: ['base'] }]);
+});
+
+test('git mode: base...head diff decides, body from a file; deletions and Swift sources count', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'ui-skills-'));
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null',
+      '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  try {
+    git('init', '-q');
+    mkdirSync(join(repo, 'site/components'), { recursive: true });
+    mkdirSync(join(repo, 'brain-bar'), { recursive: true });
+    writeFileSync(join(repo, 'site/components/Panel.tsx'), 'export {}\n');
+    writeFileSync(join(repo, 'notes.txt'), 'a\n');
+    writeFileSync(join(repo, 'brain-bar/Mixed.swift'), SWIFTUI_SOURCE);
+    git('add', '.'); git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+    // Review r2: a branch where Mixed.swift survives but loses its last view.
+    git('checkout', '-q', '-b', 'lost-view');
+    writeFileSync(join(repo, 'brain-bar/Mixed.swift'), MODEL_SOURCE);
+    git('commit', '-qam', 'drop the view, keep the model');
+    const lostHead = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-');
+    writeFileSync(join(repo, 'notes.txt'), 'b\n');
+    writeFileSync(join(repo, 'brain-bar/Store.swift'), MODEL_SOURCE);
+    git('add', '.'); git('commit', '-qm', 'docs and a model');
+    const quietHead = git('rev-parse', 'HEAD');
+    writeFileSync(join(repo, 'brain-bar/BrainBarDriveRetention.swift'), SWIFTUI_SOURCE);
+    git('add', '.'); git('commit', '-qm', 'swiftui view');
+    const swiftHead = git('rev-parse', 'HEAD');
+    git('rm', '-q', 'site/components/Panel.tsx'); git('commit', '-qm', 'remove panel');
+    const uiHead = git('rev-parse', 'HEAD');
+    const empty = join(repo, 'empty.md');
+    const both = join(repo, 'both.md');
+    writeFileSync(empty, 'no section\n');
+    writeFileSync(both, BOTH.replaceAll('Panel.tsx', 'BrainBarDriveRetention.swift'));
+    const run = (head, file) => spawnSync(process.execPath, [CHECKER, '--base', base, '--head', head, '--body-file', file], { cwd: repo, encoding: 'utf8' });
+    assert.equal(run(quietHead, empty).status, 0);
+    assert.equal(run(lostHead, empty).status, 1, run(lostHead, empty).stdout);
+    assert.equal(run(swiftHead, empty).status, 1);
+    assert.equal(run(uiHead, empty).status, 1);
+    assert.equal(run(uiHead, both).status, 0, run(uiHead, both).stderr);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// A stand-in `gh` on PATH: serves a PR view, its file rows and file sources from a JSON spec.
+function prMode(spec) {
+  const dir = mkdtempSync(join(tmpdir(), 'ui-skills-gh-'));
+  try {
+    writeFileSync(join(dir, 'spec.json'), JSON.stringify(spec));
+    // Never process.exit() after writing: on Linux a piped stdout is flushed asynchronously and
+    // exit() drops the tail (CI saw 681 of 3001 rows). Set exitCode and let the process drain.
+    writeFileSync(join(dir, 'gh'), `#!${process.execPath}
+const spec = JSON.parse(require('fs').readFileSync(${JSON.stringify(join(dir, 'spec.json'))}, 'utf8'));
+const args = process.argv.slice(2);
+const endpoint = args.find(a => a.startsWith('repos/')) ?? '';
+if (args[0] === 'pr') {
+  process.stdout.write(JSON.stringify(spec.view));
+} else if (endpoint.includes('/pulls/')) {
+  process.stdout.write(spec.rows.map(row => JSON.stringify(row) + '\\n').join(''));
+} else {
+  const [rawPath, ref] = endpoint.split('/contents/')[1].split('?ref=');
+  const source = spec.sources[decodeURIComponent(rawPath)];
+  const text = source !== null && typeof source === 'object' ? source[ref] : source; // {ref: text} per side
+  if (typeof text === 'string') {
+    process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(text).toString('base64') }));
+  } else {
+    process.stderr.write('Not Found\\n');
+    process.exitCode = 1;
+  }
+}
+`);
+    chmodSync(join(dir, 'gh'), 0o755);
+    return spawnSync(process.execPath, [CHECKER, '--repo', 'owner/repo', '--pr', '1', '--head', 'a'.repeat(40)],
+      { env: { ...process.env, PATH: dir + delimiter + process.env.PATH }, encoding: 'utf8' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('review r1 P2-4: PR mode counts current names only, needs a valid count, fails closed at the cap', () => {
+  const view = { headRefOid: 'a'.repeat(40), baseRefOid: 'b'.repeat(40), body: '', changedFiles: 3001 };
+  const rows = Array.from({ length: 3000 }, (_, i) => ({ filename: `src/file${i}.py`, status: 'modified' }));
+  rows[0] = { filename: 'src/file0.py', previous_filename: 'src/old-name.py', status: 'renamed' };
+  const capped = prMode({ view, rows, sources: {} });
+  assert.equal(capped.status, 2, capped.stdout);
+  assert.match(capped.stderr, /file list incomplete \(3000 of 3001; GitHub lists at most 3000\)/);
+  for (const changedFiles of [undefined, -1, '3', 2.5]) {
+    const result = prMode({ view: { ...view, changedFiles }, rows: rows.slice(0, 3), sources: {} });
+    assert.equal(result.status, 2, String(changedFiles));
+    assert.match(result.stderr, /changedFiles count missing or invalid/);
+  }
+  const complete = prMode({ view: { ...view, changedFiles: 3 }, rows: rows.slice(0, 3), sources: {} });
+  assert.equal(complete.status, 0, complete.stderr);
+});
+
+test('PR mode reads an undecided Swift file at head, a deleted one at base', () => {
+  const view = { headRefOid: 'a'.repeat(40), baseRefOid: 'b'.repeat(40), body: '', changedFiles: 1 };
+  const path = 'brain-bar/Sources/BrainBar/BrainBarMaintenanceRetry.swift';
+  const ui = prMode({ view, rows: [{ filename: path, status: 'modified' }], sources: { [path]: SWIFTUI_SOURCE } });
+  assert.equal(ui.status, 1, ui.stderr);
+  const quiet = prMode({ view, rows: [{ filename: path, status: 'modified' }], sources: { [path]: MODEL_SOURCE } });
+  assert.equal(quiet.status, 0, quiet.stderr);
+  const unreadable = prMode({ view, rows: [{ filename: path, status: 'modified' }], sources: {} });
+  assert.equal(unreadable.status, 2);
+  // Review r2: the head side lost the view, the base side had it.
+  const lost = prMode({ view, rows: [{ filename: path, status: 'modified' }],
+    sources: { [path]: { [view.headRefOid]: MODEL_SOURCE, [view.baseRefOid]: SWIFTUI_SOURCE } } });
+  assert.equal(lost.status, 1, lost.stderr);
+  const baseMissing = prMode({ view, rows: [{ filename: path, status: 'modified' }],
+    sources: { [path]: { [view.headRefOid]: MODEL_SOURCE } } });
+  assert.equal(baseMissing.status, 2);
+  assert.match(baseMissing.stderr, /base source/);
+  const added = prMode({ view, rows: [{ filename: path, status: 'added' }], sources: { [path]: { [view.headRefOid]: MODEL_SOURCE } } });
+  assert.equal(added.status, 0, added.stderr);
+});
+
+test('bad input exits 2, never 0', () => {
+  assert.equal(spawnSync(process.execPath, [CHECKER], { encoding: 'utf8' }).status, 2);
+  assert.equal(spawnSync(process.execPath, [CHECKER, '--json-stdin'], { input: 'not json', encoding: 'utf8' }).status, 2);
+  assert.equal(spawnSync(process.execPath, [CHECKER, '--json-stdin'], { input: '{"body":"","files":"a.tsx"}', encoding: 'utf8' }).status, 2);
+});

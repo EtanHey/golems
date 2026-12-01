@@ -118,6 +118,26 @@ test("installer pins gh/git and emits a system-first noninteractive environment"
   }
 });
 
+// Portable (Linux CI too): the raw rendered candidate goes to job-app-program.mjs before it is linted, so the
+// signed app's fixed target is NODE_BIN itself, never a wrapper.
+test("installer hands the raw rendered candidate to job-app-program.mjs before the lint", async () => {
+  const { install } = await import("../../launchd/install-design-skill-updates.mjs"), f = fixture(), order = [];
+  const seen = [];
+  const program = (file, opts) => { seen.push({ file, home: opts.env.HOME, text: readFileSync(file, "utf8") }); order.push("program"); return "wrapper"; };
+  install({ home: f.state, nodeBin: process.execPath, ghBin: process.execPath, gitBin: process.execPath, host: f.host, program, run: (bin, args) => { order.push(path.basename(bin) + " " + args[0]); return ""; } });
+  expect(seen).toHaveLength(1);
+  expect(seen[0].file.endsWith("com.golems.design-skill-updates.plist.candidate")).toBe(true);
+  expect(seen[0].home).toBe(f.state);
+  expect(seen[0].text).toMatch(new RegExp(`<key>ProgramArguments</key><array><string>${process.execPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</string>`));
+  expect(order.slice(0, 2)).toEqual(["program", "plutil -lint"]);
+});
+
+test("a synthetic HOME keeps the named wrapper through the default job-app route", async () => {
+  const { install } = await import("../../launchd/install-design-skill-updates.mjs"), f = fixture();
+  const result = install({ home: f.state, nodeBin: process.execPath, ghBin: process.execPath, gitBin: process.execPath, host: f.host, run: () => "" });
+  expect(readFileSync(result.plist, "utf8")).toContain(`<string>${path.join(f.state, ".local/lib/golems/Golems Design Skill Updates")}</string>`);
+});
+
 test("failures log ERROR and propagate to the CLI's nonzero exit", async () => {
   const { update } = await import("../design-skill-updates.mjs"), f = fixture({ fail: true });
   await expect(update(f)).rejects.toThrow("simulated command failure");
