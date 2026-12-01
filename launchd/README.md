@@ -254,9 +254,20 @@ A hand patch of such a job would be reverted by that installer's next run, so:
   own installers. They hand the raw rendered plist to `job-app-program.mjs` the same
   way, so `NODE_BIN` is the app's fixed target. Both were converted on the M4 this
   way (Dec 2026).
-- Any other owner (brainlayer, cmuxlayer, jobRadarCoach, voicelayer): the job must
-  be `deferred` until that repo's installer emits the launcher itself. The
-  validator enforces this.
+- Any other owner (brainlayer, cmuxlayer, jobRadarCoach, voicelayer): the job stays
+  `deferred` until that repo's installer emits the launcher itself. A wired
+  installer is recorded with `installer_emits_app: true` and invokes
+  `node "$GOLEMS_ROOT/launchd/job-app-program.mjs" CANDIDATE.plist --owner REPO`.
+  The owner must match both `owner` and the prefix of `owner_installer`. The
+  validator accepts the explicit opt-in; unmarked external installers still
+  require deferral. Wrong owners, deferred jobs, synthetic HOME and unavailable
+  host apps fail without changing the candidate. External installers retain
+  their original plist and print one warning if Golems is missing, old or fails.
+  Hand adoption (including `--relocate`) is refused for external installer jobs;
+  use their owner installer. Rollback remains available. The five wired jobs
+  keep empty `adopted` lists until the owner reviews, merges and reinstalls.
+  VoiceLayer's `needs-loader` flags remain: naming an interpreter app grants no
+  privacy permission.
 
 A job with `"deferred": "<reason>"` in the manifest is refused, even with
 `--dry-run`, until the reason is resolved and the field removed; `--rollback`

@@ -84,10 +84,11 @@ export function validateManifest(manifest) {
     if (typeof job.interpreter !== 'boolean' || !PRIVACY.includes(job.privacy)) fail(`interpreter/privacy missing for ${job.label}`);
     if (job.deferred !== undefined && (typeof job.deferred !== 'string' || !job.deferred.trim() || job.adopted.length)) fail(`deferred must be a reason, with no adopted hosts, for ${job.label}`);
     // owner_installer: the installer that renders this plist. "golems <path>" means a golems installer emits the
-    // app itself (job-app-program.mjs); any other owner must emit it in its own repo, so the job stays deferred here.
+    // app itself (job-app-program.mjs); another repo opts in after wiring its installer with --owner.
+    if (job.installer_emits_app !== undefined && (job.installer_emits_app !== true || typeof job.owner_installer !== 'string' || !job.owner_installer.startsWith(`${job.owner} `))) fail(`installer_emits_app must be true with a matching owner_installer for ${job.label}`);
     if (job.owner_installer !== undefined) {
       if (typeof job.owner_installer !== 'string' || !job.owner_installer.trim()) fail(`owner_installer must name the installer for ${job.label}`);
-      if (!job.owner_installer.startsWith('golems ') && job.deferred === undefined) fail(`${job.label} is installed by ${job.owner_installer}; defer it until that installer emits the launcher`);
+      if (!job.owner_installer.startsWith('golems ') && !job.installer_emits_app && job.deferred === undefined) fail(`${job.label} is installed by ${job.owner_installer}; defer it until that installer emits the launcher`);
     }
   }
   if (new Set(manifest.jobs.map(j => j.name)).size !== manifest.jobs.length) fail('names must be unique (one app per job)');
@@ -130,8 +131,8 @@ export function context(options, env = process.env) {
   if (job.deferred && !options.rollback) throw Error(`${job.label} is deferred: ${job.deferred}`);
   // A hand-patched plist would be reverted by the next install; the installer adopts it instead.
   // --relocate only moves an adopted job to the manifest's appsDir, name and icon: the same bytes the installer emits.
-  if (job.owner_installer?.startsWith('golems ') && !options.rollback && !options.installer && !options.relocate) {
-    throw Error(`${job.label} is installed by ${job.owner_installer.slice('golems '.length)}; reinstall it through that installer, which emits the app itself`);
+  if (job.owner_installer && !options.rollback && !options.installer && !(options.relocate && job.owner_installer.startsWith('golems '))) {
+    throw Error(`${job.label} is installed by ${job.owner_installer.replace(/^golems /, '')}; reinstall it through that installer, which emits the app itself`);
   }
   let host = options.host;
   if (!host) {

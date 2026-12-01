@@ -1,8 +1,9 @@
-// Installer step for golems-rendered LaunchAgents: a job listed in job-apps.json with a golems
+// Installer step for owner-rendered LaunchAgents: a job listed in job-apps.json with a golems
 // owner_installer gets its own signed, named app (build-job-app.mjs) as ProgramArguments[0] plus its
 // AssociatedBundleIdentifiers entry, so Login Items shows "<Name>" with an icon instead of an `exec`
-// tile. Every other job keeps the named sh wrapper (named-program.mjs).
-//   node launchd/job-app-program.mjs RENDERED.plist
+// tile. External installers opt in with installer_emits_app and --owner; failures leave their candidate
+// untouched. Other golems jobs keep the named sh wrapper (named-program.mjs).
+//   node launchd/job-app-program.mjs RENDERED.plist [--owner REPO]
 // AIDEV-NOTE: installers call this INSTEAD of named-program.mjs on the freshly rendered candidate, so the
 // app's fixed target is the original program (never the sh wrapper, which would hide an interpreter from
 // build-job-app's name check). Hand-adopting these jobs with adopt-job-app.mjs is refused: the next
@@ -38,19 +39,30 @@ function localHost(manifest) {
  * Patch the rendered candidate plist in place. Returns 'app' or 'wrapper'.
  * The app path runs only for the account's own HOME (launchd's gui domain belongs to the account);
  * a synthetic HOME falls back to the wrapper unless a test passes adhocForTest.
+ * Explicit owner calls throw on that route so the owning installer retains its original plist.
  */
-export function programForInstall(file, { env = process.env, host, accountHome = os.userInfo().homedir, adhocForTest = false, log = m => console.error(m) } = {}) {
+export function programForInstall(file, { env = process.env, host, owner, accountHome = os.userInfo().homedir, adhocForTest = false, log = m => console.error(m) } = {}) {
   const home = env.HOME;
   const manifest = loadManifest(env.JOB_APPS_MANIFEST || undefined);
   const text = readFileSync(file, 'utf8');
   const job = manifest.jobs.find(j => j.label === portableLabel(text));
+  if (owner !== undefined) {
+    if (owner !== job?.owner || !job?.owner_installer?.startsWith(`${owner} `) || !(golemsInstalled(job) || job.installer_emits_app === true)) {
+      throw Error(`${owner} is not an enabled installer owner for ${portableLabel(text)}`);
+    }
+    if (job.deferred) throw Error(`${job.label} is deferred: ${job.deferred}`);
+  } else if (job?.installer_emits_app && !golemsInstalled(job)) {
+    throw Error(`${job.label} requires --owner ${job.owner}`);
+  }
   const wrapper = reason => {
+    // External installers own their fallback. A failed app conversion must never publish a golems wrapper.
+    if (owner !== undefined) throw Error(reason || `${job.label} has no installer app`);
     if (reason) log(`job app: ${reason}; keeping the named wrapper`);
     writeFileSync(file, nameProgram(text, home));
     return 'wrapper';
   };
   // Every decision that can end on the wrapper comes before the first native command (Codex r1 of #1439).
-  if (!golemsInstalled(job)) return wrapper();
+  if (!golemsInstalled(job) && !(owner !== undefined && job.installer_emits_app)) return wrapper();
   if (adhocForTest && home === accountHome) throw Error('adhocForTest needs a synthetic HOME; installed jobs use the Developer ID identity');
   if (!adhocForTest && home !== accountHome) return wrapper(`${job.label} skipped (HOME is not the account home)`);
   if (process.platform !== 'darwin') throw Error('macOS required for a job app');
@@ -74,8 +86,8 @@ export function programForInstall(file, { env = process.env, host, accountHome =
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [file] = process.argv.slice(2);
-    if (!file || process.argv.length !== 3) throw Error('usage: node job-app-program.mjs RENDERED.plist');
-    programForInstall(path.resolve(file));
+    const [file, flag, owner] = process.argv.slice(2);
+    if (!file || !(process.argv.length === 3 || (process.argv.length === 5 && flag === '--owner' && owner))) throw Error('usage: node job-app-program.mjs RENDERED.plist [--owner REPO]');
+    programForInstall(path.resolve(file), { owner });
   } catch (error) { console.error(`job-app-program: ${error.message}`); process.exitCode = 1; }
 }
