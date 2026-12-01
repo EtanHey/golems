@@ -57,7 +57,8 @@ for plist in "${PLISTS[@]}"; do
     echo "  Installing $plist..."
     candidate="$LAUNCH_AGENTS/$plist.candidate"
     "$SCRIPT_DIR/render-plist.sh" "$SCRIPT_DIR/$plist" "$candidate"
-    "$NODE_BIN" "$SCRIPT_DIR/named-program.mjs" "$candidate"
+    # A job-apps.json job owned by this installer gets its signed app; the rest keep the named wrapper.
+    "$NODE_BIN" "$SCRIPT_DIR/job-app-program.mjs" "$candidate"
     plutil -lint "$candidate"
     unload_label "$label"
     mv "$candidate" "$LAUNCH_AGENTS/$plist"
