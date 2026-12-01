@@ -189,7 +189,13 @@ after one `launchctl kickstart` and a fresh output file. For a service, check th
 its port answers on localhost again. Adopt a job that runs every minute in the gap
 between runs, so the reload doesn't cut a run short. A job that is installed but
 not loaded gets its plist adopted and stays unloaded. On the M4 every job except
-the three `needs-loader` ones was adopted this way (Dec 2026).
+the three `needs-loader` ones and one deferred job was adopted this way (Dec 2026).
+
+A job with `"deferred": "<reason>"` in the manifest is refused, even with
+`--dry-run`, until the reason is resolved and the field removed; `--rollback`
+still works. `com.tokenlayer.ship` is deferred: after the 29 Nov reboot it
+re-shipped duplicate rows, so it is not reloaded until a restart is shown not to
+re-ship.
 
 Every job in the manifest runs a bare runtime today, so its app is built with
 `--allow-interpreter`: fine for the name and icon, and never for a privacy
