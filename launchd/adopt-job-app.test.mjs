@@ -17,19 +17,36 @@ test('checked-in manifest: 27 jobs, valid, every M4 job adopted except needs-loa
   // Step 2 (Dec 2026): every M4 job that needs no loader and is not deferred is adopted on the M4; nothing on the M1 yet.
   const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
   assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
-  // Step 2b: jobs another repo's installer renders wait for that installer; two golems installers are not wired yet.
+  // Step 2b: jobs another repo's installer renders wait for that installer.
   assert.deepEqual(manifest.jobs.filter(j => j.deferred).map(j => j.label), [
-    'com.brainlayer.daemon', 'com.brainlayer.maintenance', 'com.cmuxlayer.resource-guard', 'com.golems.design-skill-updates',
-    'com.golems.google-drive-oauth-guard', 'com.jobradarcoach.local-analysis', 'com.tokenlayer.ship',
-    'com.voicelayer.f5-to-f18-hidutil', 'com.voicelayer.recordings-backup',
+    'com.brainlayer.daemon', 'com.brainlayer.maintenance', 'com.cmuxlayer.resource-guard', 'com.jobradarcoach.local-analysis',
+    'com.tokenlayer.ship', 'com.voicelayer.f5-to-f18-hidutil', 'com.voicelayer.recordings-backup',
   ]);
   for (const job of manifest.jobs.filter(j => j.owner_installer && !j.owner_installer.startsWith('golems '))) assert.ok(job.deferred, `${job.label} waits for ${job.owner_installer}`);
   assert.deepEqual(manifest.jobs.filter(j => j.owner_installer?.startsWith('golems ') && !j.deferred).map(j => j.label),
-    ['com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
+    ['com.golems.design-skill-updates', 'com.golems.google-drive-oauth-guard', 'com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
+  // Relocation (Dec 2026): out of the Apps view and Spotlight, a real icon each, names that differ early.
+  assert.equal(manifest.appsDir, '~/Library/Application Support/Golems/Jobs.noindex');
+  assert.deepEqual(manifest.formerAppsDirs, ['~/Applications/Golems Jobs']);
+  assert.ok(manifest.jobs.every(j => j.icon !== 'default'));
+  assert.ok(manifest.jobs.every(j => /^\S.* \([A-Za-z]+\)$/.test(j.name)), 'names read "<Purpose> (<Owner>)"');
   const rest = manifest.jobs.filter(j => j.privacy !== 'needs-loader' && !j.deferred);
   assert.deepEqual(rest.map(j => [j.label, j.adopted]), rest.map(j => [j.label, ['m4']]));
   assert.doesNotMatch(text, /\/Users\/|\/home\//);
   for (const job of loader) assert.ok(job.note, `${job.label} says why`);
+});
+
+test('validator: apps outside ~/Applications in a .noindex folder, a real icon each, names that differ in 14 characters', async () => {
+  const { validateManifest } = await import('./adopt-job-app.mjs');
+  const base = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  const variant = change => { const m = structuredClone(base); change(m); return () => validateManifest(m); };
+  assert.doesNotThrow(variant(() => {}));
+  assert.throws(variant(m => { m.appsDir = '~/Applications/Golems Jobs'; }), /must not be inside ~\/Applications/);
+  assert.throws(variant(m => { m.appsDir = '~/Library/Application Support/Golems/Jobs'; }), /\.noindex folder/);
+  assert.throws(variant(m => { m.formerAppsDirs = [m.appsDir]; }), /formerAppsDirs/);
+  assert.throws(variant(m => { m.jobs[3].icon = 'default'; }), /needs a real icon/);
+  assert.throws(variant(m => { m.jobs.find(j => j.label === 'com.golems.stream-watcher').name = 'Stream Guard (Golems) 2'; }), /first 14 characters: "Stream Guard \(Golems\)"/);
+  assert.throws(variant(m => { m.jobs[0].name = 'golems stream guard'; m.jobs[1].name = 'Golems Stream Watcher'; }), /first 14 characters/, 'case-insensitive');
 });
 
 test('checked-in manifest: repo icons are square PNG/ICNS files that exist', () => {
@@ -105,9 +122,10 @@ esac
   writeFileSync(lsregister, `#!/bin/sh\necho "lsregister $*" >> '${calls}'\n`, { mode: 0o755 });
   const manifest = path.join(home, 'job-apps.json');
   writeFileSync(manifest, JSON.stringify({
-    schema: 1, appsDir: '~/Applications/Golems Jobs', backupsDir: '~/Library/Application Support/Golems Jobs/backups',
-    signingIdentity: 'unused', hosts: { test: { localHostName: 'none' } }, icons: {},
-    jobs: [{ label: LABEL, name: 'Example Adopt', owner: 'golems', icon: 'default', hosts: ['test'], adopted: [], interpreter: false, privacy: 'none-found' }],
+    schema: 1, appsDir: '~/Library/Application Support/Golems/Jobs.noindex', formerAppsDirs: ['~/Applications/Golems Jobs'],
+    backupsDir: '~/Library/Application Support/Golems Jobs/backups',
+    signingIdentity: 'unused', hosts: { test: { localHostName: 'none' } }, icons: { golems: { repo: 'launchd/golems-mascot.png' } },
+    jobs: [{ label: LABEL, name: 'Example Adopt', owner: 'golems', icon: 'golems', hosts: ['test'], adopted: [], interpreter: false, privacy: 'none-found' }],
   }));
   const plist = path.join(agents, `${LABEL}.plist`);
   const original = { Label: LABEL, ProgramArguments: [program, 'a & b'], EnvironmentVariables: { KEEP: 'yes' }, StartInterval: 60, AssociatedBundleIdentifiers: ['old'] };
@@ -116,7 +134,7 @@ esac
   const originalBytes = readFileSync(plist);
   const env = { ...process.env, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LAUNCHCTL: launchctl, JOB_APPS_LSREGISTER: lsregister };
   const run = (args, extra = {}) => spawnSync(process.execPath, [cli, LABEL, '--host', 'test', ...args], { encoding: 'utf8', env: { ...env, ...extra } });
-  const app = path.join(home, 'Applications/Golems Jobs/Example Adopt.app');
+  const app = path.join(home, 'Library/Application Support/Golems/Jobs.noindex/Example Adopt.app');
   const backups = path.join(home, 'Library/Application Support/Golems Jobs/backups');
   const listBackups = kind => existsSync(backups) ? readdirSync(backups).filter(f => f.endsWith(`.${kind}.plist`)) : [];
   const read = file => JSON.parse(spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' }).stdout);
@@ -175,6 +193,80 @@ test('adopt patches only argv[0] and the association, backs up, reloads; idempot
   assert.equal(reuse.status, 0, reuse.stderr);
   assert.match(reuse.stdout, /state: reuse-app/);
   assert.equal(t.read(t.plist).ProgramArguments[0], t.launcher);
+});
+
+/** An adoption from before the relocation: an app in the former apps folder under an older name, plist pointing at it. */
+function oldLayout(t) {
+  const former = path.join(t.home, 'Applications/Golems Jobs');
+  const builder = path.join(here, 'build-job-app.mjs');
+  const build = spawnSync(process.execPath, [builder, '--label', LABEL, '--name', 'Example Old Name', '--program', t.program, '--out', former, '--adhoc-for-test'], { encoding: 'utf8' });
+  assert.equal(build.status, 0, build.stderr);
+  const patched = spawnSync(process.execPath, [builder, '--label', LABEL, '--name', 'Example Old Name', '--program', t.program, '--out', former, '--plist-patch', t.plist], { encoding: 'utf8' });
+  assert.equal(patched.status, 0, patched.stderr);
+  writeFileSync(t.plist, patched.stdout);
+  const oldApp = path.join(former, 'Example Old Name.app');
+  return { former, oldApp, oldLauncher: path.join(oldApp, 'Contents/MacOS/JobLauncher'), oldBytes: readFileSync(t.plist) };
+}
+const retiredDir = t => path.join(t.home, 'Library/Application Support/Golems/Jobs.noindex/retired');
+
+test('relocate: new app at appsDir with the manifest name, plist re-pointed and reloaded, old app retired, former folder removed; idempotent; rollback brings the old app back', { skip: nativeReason, timeout: 90000 }, () => {
+  const t = setup();
+  const o = oldLayout(t);
+  const plain = t.run(['--adhoc-for-test']);
+  assert.equal(plain.status, 1);
+  assert.match(plain.stderr, /former apps folder .*use --relocate/, 'a plain adopt points at --relocate');
+  const dry = t.run(['--relocate', '--dry-run', '--adhoc-for-test']);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /state: build/);
+  assert.equal(existsSync(t.app), false);
+  assert.deepEqual(readFileSync(t.plist), o.oldBytes, 'dry run writes nothing');
+
+  const r = t.run(['--relocate', '--adhoc-for-test']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', t.app]).status, 0);
+  assert.equal(t.read(path.join(t.app, 'Contents/Info.plist')).CFBundleName, 'Example Adopt', 'rebuilt under the manifest name');
+  assert.deepEqual(t.read(t.plist), { ...t.original, ProgramArguments: [t.launcher, 'a & b'], AssociatedBundleIdentifiers: ['old', `${LABEL}.app`] }, 'only argv[0] moved');
+  assert.equal(existsSync(o.oldApp), false);
+  assert.equal(existsSync(o.former), false, 'the emptied former folder is removed');
+  const retired = readdirSync(retiredDir(t));
+  assert.equal(retired.length, 1);
+  assert.match(retired[0], /^Example Old Name\..*\.app$/);
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', path.join(retiredDir(t), retired[0])]).status, 0, 'the retired app is moved, not altered');
+  const calls = t.log();
+  assert.deepEqual(calls.map(l => l.split(' ').slice(0, 2).join(' ')), ['lsregister -f', 'bootout gui/' + process.getuid() + '/' + LABEL, 'bootstrap gui/' + process.getuid(), 'lsregister -u']);
+  assert.ok(t.isLoaded());
+
+  const again = t.run(['--relocate', '--adhoc-for-test']);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /state: already-relocated/);
+  assert.equal(t.listBackups('backup').length, 1, 'no second swap');
+
+  const back = t.run(['--rollback']);
+  assert.equal(back.status, 0, back.stderr);
+  assert.deepEqual(readFileSync(t.plist), o.oldBytes, 'old plist restored');
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', o.oldApp]).status, 0, 'old app back in place, signature intact');
+  assert.deepEqual(readdirSync(retiredDir(t)), []);
+  assert.ok(t.isLoaded());
+});
+
+test('relocate: a failed reload restores the old plist, keeps the old app where it was and exits nonzero', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const o = oldLayout(t);
+  const r = t.run(['--relocate', '--adhoc-for-test'], { FAKE_HIDE_MATCH: 'Jobs.noindex' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /previous definition restored and reloaded/);
+  assert.deepEqual(readFileSync(t.plist), o.oldBytes);
+  assert.ok(existsSync(o.oldLauncher), 'old app not retired');
+  assert.equal(existsSync(retiredDir(t)), false);
+  assert.ok(t.isLoaded());
+});
+
+test('relocate refuses a job not running one of its own apps outside appsDir', { skip: nativeReason, timeout: 30000 }, () => {
+  const t = setup();
+  const r = t.run(['--relocate', '--adhoc-for-test']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /adopt it instead/);
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
 });
 
 test('failed bootstrap restores the backup, reloads it and exits nonzero', { skip: nativeReason, timeout: 60000 }, () => {

@@ -15,10 +15,10 @@ const nativeReason = process.platform !== 'darwin' ? 'macOS plutil/codesign requ
   : spawnSync('/usr/bin/xcrun', ['--find', 'clang']).status !== 0 ? 'Command Line Tools clang missing' : false;
 
 const base = (jobs) => ({
-  schema: 1, appsDir: '~/Applications/Golems Jobs', backupsDir: '~/Library/Application Support/Golems Jobs/backups',
-  signingIdentity: 'unused', hosts: { test: { localHostName: 'none' } }, icons: {}, jobs,
+  schema: 1, appsDir: '~/Library/Application Support/Golems/Jobs.noindex', backupsDir: '~/Library/Application Support/Golems Jobs/backups',
+  signingIdentity: 'unused', hosts: { test: { localHostName: 'none' } }, icons: { golems: { repo: 'launchd/golems-mascot.png' } }, jobs,
 });
-const job = (extra = {}) => ({ label: 'com.golems.stream-watcher', name: 'Golems Stream Watcher', owner: 'golems', icon: 'default', hosts: ['test'], adopted: [], interpreter: false, privacy: 'not-scanned', ...extra });
+const job = (extra = {}) => ({ label: 'com.golems.stream-watcher', name: 'Golems Stream Watcher', owner: 'golems', icon: 'golems', hosts: ['test'], adopted: [], interpreter: false, privacy: 'not-scanned', ...extra });
 
 test('validator: another repo\'s installer means the job stays deferred here', () => {
   assert.throws(() => validateManifest(base([job({ owner_installer: 'brainlayer scripts/launchd/install.sh' })])), /defer it until that installer emits the launcher/);
@@ -75,7 +75,7 @@ function setup(jobs) {
     return file;
   };
   const read = file => JSON.parse(spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' }).stdout);
-  const app = path.join(home, 'Applications/Golems Jobs/Golems Stream Watcher.app');
+  const app = path.join(home, 'Library/Application Support/Golems/Jobs.noindex/Golems Stream Watcher.app');
   return { home, env, program, render, read, app, calls, launcher: path.join(app, 'Contents/MacOS/JobLauncher') };
 }
 
