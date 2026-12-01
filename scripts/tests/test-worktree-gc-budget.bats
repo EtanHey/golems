@@ -54,7 +54,8 @@ make_dirty() {
   [[ "$output" == *"PARTIAL: "*"/6, resumes at $repo/.worktrees/"* ]] || false
   [[ "$output" != *"TIMEOUT"* ]] || false
   [ -f "$(cursor)" ]
-  [ "$(stat -f %Lp "$(cursor)" 2>/dev/null || stat -c %a "$(cursor)")" = 600 ]
+  # Portable mode read: GNU `stat -f` is filesystem status, not a format flag.
+  [ "$(python3 -c 'import os,stat,sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$(cursor)")" = 600 ]
   [ -d "$free1" ] && [ -d "$free2" ]
 
   run nightly --idle-hours 0 --repo "$repo"
