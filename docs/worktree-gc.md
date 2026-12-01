@@ -111,13 +111,53 @@ and every non-cache ignored ancestor protects all descendants. RECEIPT.tsv escap
 backslash, tab, newline and carriage return. Special files are skipped and recorded
 as `special`; FIFOs are never opened. A durable REMOVING row precedes deletion.
 
-Exit codes: 0 = completed; 3 = completed with KEEP-unpushed; 2 = invalid input
+Exit codes: 0 = completed; 3 = completed with KEEP-unpushed; 4 = PARTIAL (a
+budgeted run reached its deadline; see below); 2 = invalid input
 or any per-repository failure. Each per-repo failure, including crashes with exit
 1 or 7, is logged as an ERROR row with its original exit code and reason, and the
 sweep continues with the next repository. The final exit is 2 if any repo failed;
 2 outranks 3 even when another repo has KEEP-unpushed. The nightly wrapper maps
 only 3 to success and preserves other failures. Shutdown signals and timeout kill
 the prune process group before releasing the nightly instance lock.
+
+### Nightly budget, PARTIAL and the resume cursor
+
+The nightly finishes inside its time limit (`WORKTREE_GC_NIGHTLY_TIMEOUT`, default
+3600 s) by budgeting rather than relying on the kill. Its soft budget
+(`WORKTREE_GC_NIGHTLY_BUDGET`, default three quarters of the timeout, never more than
+the timeout) is split: the list-only `--prune-plan` must stop by the first third, and
+`--apply` by the end. Each pass gets its deadline as `WORKTREE_GC_DEADLINE`. A budgeted
+pass judges linked worktrees in sorted repository/path order. Before it starts each
+worktree it checks the deadline. Once the deadline has passed it finishes the
+worktree it is on, starts no new one, and logs
+`PARTIAL: <done>/<total>, resumes at <worktree>` (`<repo>` when it stopped between
+repositories). It then exits **4 = PARTIAL**. Every pass judges at least one worktree,
+so each night makes progress.
+
+Only `--apply` writes the resume cursor: an owner-only file (mode 0600, directory 0700)
+at `~/.local/state/golems/worktree-gc/cursor` (`WORKTREE_GC_CURSOR_FILE` overrides it),
+never under `docs.local`. The next night's passes start at the cursor, so the tail of a
+large fleet is never starved behind trees judged every night. A pass that reaches the
+last worktree completes the cycle: it exits 0 or 3 and apply deletes the cursor, so the
+following night starts a new cycle. The plan pass reads the cursor but never moves it.
+`--path` runs and runs without a deadline are unbudgeted and ignore the cursor.
+
+PARTIAL changes no safety rule. The skipped worktrees are simply judged on a later
+night, with every KEEP classification, the heavy-suite lock around archive/removal, the
+single-instance lock and the pin checks unchanged. The nightly wrapper accepts 4 from
+either pass. It exits 4, so launchd's last exit tells a resumable night apart from a
+timeout. The notifier treats 4 as a non-alarm result: it writes
+`worktree-gc partial removed=<n> receipt=<path>` when something was removed, and nothing
+otherwise. The hard timeout (124, alarmed) stays as a backstop. It now means a single
+worktree outran the whole remaining limit, which needs a look.
+
+Apply's first pass reads one run-start snapshot of the `~/.agents`, `~/.codex`,
+`~/.claude/{skills,hooks}` and `~/.golems` symlink targets, as `--dry-run` and
+`--prune-plan` already did. Walking them live took 2-8 s per worktree on a Mac whose
+`~/.codex` holds about 223,000 entries, and that alone outran the hour. The live-symlink
+guard just before archive/removal still walks live, so a link made after the snapshot
+keeps its worktree. `WORKTREE_GC_TIMING=<file>` appends per-helper-call and
+per-worktree millisecond timings to `<file>` for measuring a slow night.
 
 Nightly holds `~/.local/state/golems/worktree-gc.lock` for single-instance
 protection (`GOLEMS_WORKTREE_GC_LOCK` overrides it). Fetch, PR, status and live-cwd

@@ -32,6 +32,7 @@
     "test-wired-hook-shared-parser.bats",
     "test-worktree-bootstrap.bats",
     "test-worktree-gc-astra.bats",
+    "test-worktree-gc-budget.bats",
     "test-worktree-gc-fresh.bats",
     "test-worktree-gc-lock.bats",
     "test-worktree-gc-nightly-r2.bats",

@@ -14,6 +14,13 @@ source "$SCRIPT_DIR/lib/worktree-git-env.sh"
 # Owner queue: docs.local/worktree-gc/latest.{json,md}; age is reporting only.
 # Every scan, including scoped/partial failures, rewrites latest and last-run atomically.
 # PR/fetch failures retain exit 0 (KEEP); processing errors exit 2, unpushed exits 3.
+# Budgeted runs (WORKTREE_GC_DEADLINE=<epoch seconds>, set by the nightly wrapper; ignored
+# with --path) walk worktrees in sorted repo/path order from the resume cursor
+# (WORKTREE_GC_CURSOR_FILE, default ~/.local/state/golems/worktree-gc/cursor). Once the
+# deadline passes they start no new worktree, log `PARTIAL: <done>/<total>, resumes at <path>`
+# and exit 4. Every run processes at least one worktree. Only --apply writes the cursor, and
+# a run that reaches the last worktree deletes it. Exit 2 outranks 4, and 4 outranks 3.
+# WORKTREE_GC_TIMING=<file> appends per-step and per-worktree millisecond timings to <file>.
 # Test adapters: WORKTREE_GC_T3_DB, WORKTREE_GC_REPORT_DIR, WORKTREE_GC_PINS_FILE.
 # WORKTREE_GC_T3_ROOTS adds newline-separated managed roots (canonicalized).
 
@@ -357,6 +364,10 @@ locked_removal() (
 
 archive_and_remove() {
   local worktree_path="$1" branch_display="$2" head_sha="$3" removed_detail
+  # AIDEV-NOTE: the first-pass classification may read the run-start symlink
+  # snapshot (it costs seconds per call to walk ~/.codex live). The guard just
+  # before removal never does: this runs in a subshell, so the unset stays local.
+  unset WORKTREE_GC_SYMLINK_SNAPSHOT
   if ! archive_ignored "$worktree_path" "$head_sha"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
       "KEEP-undetermined" "${archive_detail:-ignored-data archive failed}"
@@ -728,6 +739,56 @@ process_worktree_block() {
     "REMOVE" "eligible; report only; clean and fully represented by $base_ref"
 }
 
+timed_worktree_block() {
+  if [[ -z "$gc_timing" || -z "$block_worktree" ]]; then
+    process_worktree_block
+    return
+  fi
+  local start
+  start="$(gc_now_ms)"
+  process_worktree_block
+  printf 'worktree %s ms %s\n' "$(( $(gc_now_ms) - start ))" "$block_worktree" >> "$gc_timing"
+}
+
+deadline_passed() {
+  (( $(date +%s) >= gc_deadline ))
+}
+
+# Budgeted sweeps judge linked worktrees in path order so the resume cursor names
+# a stable position. Paths before the cursor in the cursor's repo were judged by an
+# earlier run of this cycle. Once one worktree is done, a passed deadline stops the
+# sweep before the next one starts; the current worktree always finishes.
+process_census_budgeted() {
+  local -a paths=() branches=() locks=()
+  local line n=-1 idx entry order
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *) n=$((n + 1)); paths[n]="${line#worktree }"; branches[n]=""; locks[n]="" ;;
+      branch\ *) branches[n]="${line#branch }" ;;
+      locked) locks[n]="locked" ;;
+      locked\ *) locks[n]="${line#locked }" ;;
+    esac
+  done <<< "$census"
+  # Entry 0 is the main checkout, which is never a candidate.
+  order="$(for ((idx = 1; idx <= n; idx++)); do printf '%s\t%d\n' "${paths[idx]}" "$idx"; done | sort)"
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    idx="${entry##*$'\t'}"
+    block_worktree="${paths[idx]}"
+    if [[ "$repo_root" == "$cursor_repo" && "$block_worktree" < "$cursor_path" ]]; then
+      continue
+    fi
+    if (( budget_done > 0 )) && deadline_passed; then
+      budget_stop="$block_worktree"
+      return 0
+    fi
+    block_branch="${branches[idx]}"
+    block_locked="${locks[idx]}"
+    timed_worktree_block
+    budget_done=$((budget_done + 1))
+  done <<< "$order"
+}
+
 process_repo() {
   local requested_repo="$1"
   local census
@@ -773,9 +834,13 @@ process_repo() {
   block_worktree=""
   block_branch=""
   block_locked=""
+  if [[ "$budgeted" -eq 1 ]]; then
+    process_census_budgeted
+    return 0
+  fi
   while IFS= read -r line; do
     if [[ -z "$line" ]]; then
-      process_worktree_block
+      timed_worktree_block
       block_worktree=""
       block_branch=""
       block_locked=""
@@ -789,7 +854,7 @@ process_repo() {
       locked\ *) block_locked="${line#locked }" ;;
     esac
   done <<< "$census"
-  process_worktree_block
+  timed_worktree_block
   # AIDEV-NOTE: never `git worktree prune` here (#703 R1 M1): it drops the
   # registration of a KEEP worktree that is only temporarily away, orphaning
   # its commits. `git worktree remove` already deletes its own admin entry.
@@ -868,6 +933,69 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/lib/portable-stat.sh"
 idle_seconds=$((idle_hours * 3600))
 FRESH_FLOOR_SECONDS=3600
+
+# Debug timing: one line per helper call and per worktree, appended to the named file.
+gc_timing="${WORKTREE_GC_TIMING:-}"
+if [[ -n "$gc_timing" ]]; then
+  gc_now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+  gc_timed() {
+    local start rc=0 label="$1" arg skip=0
+    if [[ "$1" == python3 ]]; then
+      label="python3 ${2##*/} ${3:-}"
+    else
+      for arg in "${@:2}"; do
+        if (( skip )); then skip=0; continue; fi
+        case "$arg" in
+          -C|-c) skip=1 ;;
+          -*) ;;
+          *) label="$1 $arg"; break ;;
+        esac
+      done
+    fi
+    start="$(gc_now_ms)"
+    command "$@" || rc=$?
+    printf 'step %s ms %s\n' "$(( $(gc_now_ms) - start ))" "$label" >> "$gc_timing"
+    return "$rc"
+  }
+  python3() { gc_timed python3 "$@"; }
+  git() { gc_timed git "$@"; }
+  gh() { gc_timed gh "$@"; }
+fi
+
+# Budget and resume cursor (see the header). --path judges one tree and never budgets.
+budgeted=0
+gc_deadline=""
+cursor_file="${WORKTREE_GC_CURSOR_FILE:-$HOME/.local/state/golems/worktree-gc/cursor}"
+cursor_repo=""
+cursor_path=""
+budget_done=0
+budget_stop=""
+budget_stop_repo=""
+if [[ -n "${WORKTREE_GC_DEADLINE:-}" && -z "$only_worktree" ]]; then
+  if [[ ! "$WORKTREE_GC_DEADLINE" =~ ^[0-9]+$ ]]; then
+    printf 'Invalid WORKTREE_GC_DEADLINE: %s\n' "$WORKTREE_GC_DEADLINE" >&2
+    exit 2
+  fi
+  budgeted=1
+  gc_deadline="$WORKTREE_GC_DEADLINE"
+  if [[ -f "$cursor_file" ]]; then
+    { IFS= read -r cursor_version; IFS= read -r cursor_repo; IFS= read -r cursor_path; } < "$cursor_file" || true
+    if [[ "${cursor_version:-}" != worktree-gc-cursor-v1 || "$cursor_repo" != /* ]]; then
+      printf 'Ignoring unreadable resume cursor %s; starting a new cycle\n' "$cursor_file"
+      cursor_repo=""
+      cursor_path=""
+    fi
+  fi
+fi
+
+write_cursor() {
+  local dir stage
+  dir="$(dirname "$cursor_file")"
+  mkdir -p "$dir" && chmod 700 "$dir" || return 1
+  stage="$cursor_file.$$"
+  (umask 077 && printf 'worktree-gc-cursor-v1\n%s\n%s\n' "$1" "$2" > "$stage") &&
+    mv -f "$stage" "$cursor_file"
+}
 LOG_DIR="${WORKTREE_GC_LOG_DIR:-$SCRIPT_DIR/../docs.local}"
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/worktree-gc-$(date '+%Y%m%d-%H%M%S')-$$.log"
@@ -886,11 +1014,12 @@ if [[ -z "$explicit_repo" && -z "$only_worktree" && "$prune_plan" -eq 0 ]]; then
 fi
 finish_run() {
   local rc=$?
-  rm -f "$LOG_FILE.repo-state" "$LOG_FILE.repo-stderr" "$REPORT_JOURNAL.gh-stderr" ||
+  rm -f "$LOG_FILE.repo-state" "$LOG_FILE.repo-stderr" "$REPORT_JOURNAL.gh-stderr" \
+    "$LOG_FILE.symlinks.json" ||
     printf 'scratch cleanup failed\n' >> "$LOG_FILE"
   if [[ "$apply" -eq 0 ]]; then
     rm -f "$LOG_FILE.t3.sqlite" "$LOG_FILE.t3.sqlite.pending."* \
-      "$LOG_FILE.files.json" "$LOG_FILE.symlinks.json" ||
+      "$LOG_FILE.files.json" ||
       printf 'snapshot cleanup failed\n' >> "$LOG_FILE"
   fi
   if ! python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" finish "$REPORT_JOURNAL" "$REPORT_DIR" "$rc" "$publish_report"; then
@@ -939,12 +1068,48 @@ if [[ "$apply" -eq 0 ]]; then
   live_snapshot_rc=0
   refresh_live_cwds || live_snapshot_rc=$?
   live_snapshot_loaded=1
+else
+  # AIDEV-NOTE: walking ~/.codex live took 2-8 s per worktree on the M4 (223k
+  # entries at depth 3), which timed out the nightly. Apply's first pass reads one
+  # run-start snapshot; archive_and_remove unsets it, so the guard just before
+  # removal is always live. A failed snapshot falls back to live walks.
+  export WORKTREE_GC_SYMLINK_SNAPSHOT="$LOG_FILE.symlinks.json"
+  python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" symlinks "$WORKTREE_GC_SYMLINK_SNAPSHOT" >> "$LOG_FILE" 2>&1 ||
+    unset WORKTREE_GC_SYMLINK_SNAPSHOT
 fi
 t3_roots="$(python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" roots)"
 found_unpushed=0
 repo_error=0
+budget_total=0
+if [[ "$budgeted" -eq 1 ]]; then
+  cursor_live=0
+  for repo in "${repos[@]}"; do
+    linked="$(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed 1d | wc -l)" || linked=0
+    budget_total=$((budget_total + linked))
+    [[ -z "$cursor_repo" || "$(canonical_path "$repo")" < "$cursor_repo" ]] || cursor_live=1
+  done
+  # A cursor past every remaining repository (one was deleted) starts a new cycle now.
+  if [[ -n "$cursor_repo" && "$cursor_live" -eq 0 ]]; then
+    printf 'Resume cursor %s is past every repository; starting a new cycle\n' "$cursor_repo" | tee -a "$LOG_FILE"
+    cursor_repo=""
+    cursor_path=""
+  fi
+  if [[ -n "$cursor_repo" ]]; then
+    printf 'Resuming budgeted cycle at %s %s\n' "$cursor_repo" "${cursor_path:-(start)}" | tee -a "$LOG_FILE"
+  fi
+fi
 for repo in "${repos[@]}"; do
   repo_name="$(basename "$repo")"
+  if [[ "$budgeted" -eq 1 ]]; then
+    repo_key="$(canonical_path "$repo")"
+    # Repositories before the cursor were judged earlier in this cycle.
+    [[ -z "$cursor_repo" || ! "$repo_key" < "$cursor_repo" ]] || continue
+    if (( budget_done > 0 )) && deadline_passed; then
+      budget_stop_repo="$repo_key"
+      budget_stop=""
+      break
+    fi
+  fi
   # Do not put process_repo in an if/||: Bash would disable errexit inside
   # every removal gate. A subshell keeps it enabled and isolates repo state.
   repo_state="$LOG_FILE.repo-state"
@@ -952,12 +1117,12 @@ for repo in "${repos[@]}"; do
   set +e
   (
     set -e
-    trap 'printf "%s %s\n" "$found_unpushed" "$only_seen" > "$repo_state"' EXIT
+    trap 'printf "%s %s %s\n%s\n%s\n" "$found_unpushed" "$only_seen" "$budget_done" "${repo_root:-}" "$budget_stop" > "$repo_state"' EXIT
     process_repo "$repo"
   ) 2> "$repo_stderr"
   repo_rc=$?
   set -e
-  read -r found_unpushed only_seen < "$repo_state"
+  { read -r found_unpushed only_seen budget_done; IFS= read -r state_repo_root; IFS= read -r budget_stop; } < "$repo_state"
   cat "$repo_stderr" >&2
   if [[ "$repo_rc" -ne 0 ]]; then
     repo_error=2
@@ -968,7 +1133,31 @@ for repo in "${repos[@]}"; do
       "$(basename "$repo")" "$repo" "-" ERROR "$reason" ||
       printf 'ERROR report row failed: %s\n' "$repo" | tee -a "$LOG_FILE" >&2
   fi
+  if [[ -n "$budget_stop" ]]; then
+    budget_stop_repo="$state_repo_root"
+    break
+  fi
 done
+
+if [[ "$budgeted" -eq 1 ]]; then
+  if [[ -n "${budget_stop_repo:-}" ]]; then
+    printf 'PARTIAL: %s/%s, resumes at %s\n' "$budget_done" "$budget_total" "${budget_stop:-$budget_stop_repo}" |
+      tee -a "$LOG_FILE"
+    if [[ "$apply" -eq 1 ]]; then
+      if ! write_cursor "$budget_stop_repo" "$budget_stop"; then
+        printf 'ERROR cannot write resume cursor %s\n' "$cursor_file" | tee -a "$LOG_FILE" >&2
+        exit 2
+      fi
+    else
+      printf 'List-only plan: resume cursor unchanged\n' | tee -a "$LOG_FILE"
+    fi
+    [[ "$repo_error" -eq 0 ]] || exit "$repo_error"
+    exit 4
+  elif [[ "$apply" -eq 1 ]]; then
+    # The cycle reached the last worktree; the next run starts a new cycle.
+    rm -f "$cursor_file"
+  fi
+fi
 
 [[ "$repo_error" -eq 0 ]] || exit "$repo_error"
 
