@@ -77,7 +77,7 @@ Attach the screenshot + `/never-fabricate` verification receipt before merge.
 For dashboard publishing, follow the **audio-dashboard** repo/plugin's
 `/audio-dashboard:adash` route: `adash validate <folder>`, then authenticated
 `adash publish <folder>` after its deployment/ingress proof. For narrated builds,
-follow `/audio-dashboard` creation steps and its publish handoff; do not substitute
+follow `audio-dashboard:adash` from author folder to publish; do not substitute
 a raw HTML upload for the required dashboard folder. The retired publisher MCP is
 no longer wired into repoGolem. Existing pages and their host remain in place.
 The Lakebed/allowedEmails standard still applies to the legacy Lakebed handoff.

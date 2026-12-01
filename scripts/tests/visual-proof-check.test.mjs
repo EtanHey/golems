@@ -30,7 +30,7 @@ test('placeholders, ignored paths and code fences are not proof', () => {
   assert.equal(run('```md\n' + body + '\n```').status, 1);
 });
 test('all committed surface globs trigger', () => {
-  for (const path of ['packages/content/src/remotion/components/FadeIn.tsx', 'packages/content/remotion/src/Root.tsx', 'skills/golem-powers/html-dashboard/templates/template.html', 'skills/golem-powers/audio-dashboard/templates/decision-flow/shell.html'])
+  for (const path of ['packages/content/src/remotion/components/FadeIn.tsx', 'packages/content/remotion/src/Root.tsx', 'skills/golem-powers/html-dashboard/templates/template.html'])
     assert.equal(run('', '[]', path).status, 1, path);
 });
 test('proof outside the section and malformed label data fail', () => {

@@ -14,9 +14,7 @@
         "installRoot": "$HOME/.golems/skills",
         "linkRoot": "$HOME/.claude/skills",
         "legacyCheckoutRoot": "$HOME/Gits/golems",
-        "verifyCommands": [
-          "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.golems/skills/audio-dashboard\" && bun scripts/bootstrap.mjs --json"
-        ]
+        "verifyCommands": []
       },
       "ralphtools": {
         "id": "ralphtools-install",
@@ -34,11 +32,11 @@
       ],
       "hostEnvCheckers": [
         {
-          "id": "audio-dashboard-hard-deps",
-          "checkCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.golems/skills/audio-dashboard\" && NARRATIONLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun scripts/bootstrap.mjs --json --require-tts",
+          "id": "spokenlayer-hard-deps",
+          "checkCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; set -euo pipefail; for c in bun ffmpeg ffprobe whisper-cli; do command -v \"$c\" >/dev/null 2>&1 || { echo \"missing $c\"; exit 1; }; done; test -f \"$HOME/.cache/whisper/ggml-large-v3-turbo.bin\" || { echo 'missing whisper model'; exit 1; }; test -f \"$HOME/.voicelayer/profiles.local.yaml\" || { echo 'missing ~/.voicelayer/profiles.local.yaml'; exit 1; }; cd \"$HOME/Gits/narrationlayer\" && SPOKENLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun src/cli.ts doctor >/dev/null",
           "provisionCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; set -euo pipefail; test -x /opt/homebrew/bin/bun || { echo 'missing bun -> brew install bun'; brew install bun; }; command -v ffmpeg >/dev/null 2>&1 || { echo 'missing ffmpeg -> brew install ffmpeg'; brew install ffmpeg; }; command -v ffprobe >/dev/null 2>&1 || { echo 'missing ffprobe -> brew install ffmpeg (ships ffprobe)'; brew install ffmpeg; }; command -v whisper-cli >/dev/null 2>&1 || { echo 'missing whisper-cli -> brew install whisper-cpp'; brew install whisper-cpp; }; model=\"$HOME/.cache/whisper/ggml-large-v3-turbo.bin\"; if [ ! -f \"$model\" ]; then echo 'missing whisper-model -> download a ggml model to ~/.cache/whisper/ (e.g. ggml-large-v3-turbo.bin) or set NARRATIONLAYER_WHISPER_MODEL'; mkdir -p \"$(dirname \"$model\")\"; curl -fL --retry 3 -o \"$model\" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin; fi",
-          "verifyCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.golems/skills/audio-dashboard\" && NARRATIONLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun scripts/bootstrap.mjs --json --require-tts",
-          "installHint": "Run the standalone bootstrap JSON report and follow each exact hint; public hard deps may be auto-provisioned, but machine-local profiles and media are never bundled by this reconciler."
+          "verifyCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; set -euo pipefail; for c in bun ffmpeg ffprobe whisper-cli; do command -v \"$c\" >/dev/null 2>&1 || { echo \"missing $c\"; exit 1; }; done; test -f \"$HOME/.cache/whisper/ggml-large-v3-turbo.bin\" || { echo 'missing whisper model'; exit 1; }; test -f \"$HOME/.voicelayer/profiles.local.yaml\" || { echo 'missing ~/.voicelayer/profiles.local.yaml'; exit 1; }; cd \"$HOME/Gits/narrationlayer\" && SPOKENLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun src/cli.ts doctor >/dev/null",
+          "installHint": "Public hard deps (bun, ffmpeg, whisper-cli, the whisper model) may be auto-provisioned; the profiles file, reference clips and the SpokenLayer checkout at ~/Gits/narrationlayer are machine-local and never bundled by this reconciler."
         },
         {
           "id": "voicelayer-stt-polish",
@@ -50,9 +48,9 @@
       ],
       "runtimeChecks": [
         {
-          "id": "audio-dashboard-tts-8880",
-          "checkCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.golems/skills/audio-dashboard\" && NARRATIONLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun scripts/bootstrap.mjs --json --require-tts",
-          "installHint": "start the qwen3 voice daemon on :8880 and verify ~/.voicelayer/daemon.secret plus the locally configured profile reference"
+          "id": "spokenlayer-tts-8880",
+          "checkCommand": "set -euo pipefail; test -s \"$HOME/.voicelayer/daemon.secret\" || { echo 'missing ~/.voicelayer/daemon.secret'; exit 1; }; printf 'Authorization: Bearer %s\\n' \"$(cat \"$HOME/.voicelayer/daemon.secret\")\" | curl -fsS --max-time 10 -H @- http://127.0.0.1:8880/health | grep -q '\"status\":\"ok\"'",
+          "installHint": "start the qwen3 voice daemon on :8880 (VoiceBar) and verify ~/.voicelayer/daemon.secret; /health must answer status ok (the model loads lazily on first use)"
         },
         {
           "id": "voicelayer-stt-polish-8080",
@@ -63,21 +61,16 @@
       "gitInventory": {
         "id": "gits-end-state",
         "root": "$HOME/Gits",
-        "allow": ["artifact-uprising-audit", "mimir", "mimir.wt"],
-        "required": ["artifact-uprising-audit", "mimir"]
+        "allow": ["artifact-uprising-audit", "mimir", "mimir.wt", "narrationlayer"],
+        "required": ["artifact-uprising-audit", "mimir", "narrationlayer"]
       },
       "retireGitRoot": "$HOME/Gits",
       "retireBackupRoot": "$HOME/.golems/backups",
       "retire": [
         {
           "name": "aftercode",
-          "replacement": "$HOME/.golems/skills/audio-dashboard AfterCode workflow",
+          "replacement": "audio-dashboard plugin (skill adash, EtanHey/audio-dashboard)",
           "requiresGreen": ["skills-install"]
-        },
-        {
-          "name": "narrationlayer",
-          "replacement": "$HOME/.golems/skills/audio-dashboard vendored engine and $HOME/.voicelayer/profiles.local.yaml",
-          "requiresGreen": ["skills-install", "narration-config", "audio-dashboard-hard-deps", "audio-dashboard-tts-8880"]
         },
         {
           "name": "ralph",
@@ -87,7 +80,7 @@
         {
           "name": "golems",
           "replacement": "$HOME/.golems/skills real content with $HOME/.claude/skills links",
-          "requiresGreen": ["skills-install", "ralphtools-install", "narration-config", "audio-dashboard-hard-deps", "audio-dashboard-tts-8880"]
+          "requiresGreen": ["skills-install", "ralphtools-install", "narration-config", "spokenlayer-hard-deps", "spokenlayer-tts-8880"]
         }
       ]
     }
