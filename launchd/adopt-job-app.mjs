@@ -180,7 +180,16 @@ function readAppInfo(app) {
   if (!existsSync(app)) return undefined;
   const verified = spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status === 0;
   const info = JSON.parse(command('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', path.join(app, 'Contents/Info.plist')]));
-  return { verified, id: info.CFBundleIdentifier, name: info.CFBundleName, program: info.JobLauncherProgram };
+  return { verified, id: info.CFBundleIdentifier, name: info.CFBundleName, program: info.JobLauncherProgram, targetHost: info.JobLauncherTargetHost };
+}
+
+/**
+ * A --for-host app (built on another Mac) records the host it was built for in its sealed Info.plist; it is never
+ * reused, registered or restored on any other host. Apps built for their own host record nothing.
+ */
+const hostFits = (info, host) => info?.targetHost === undefined || info.targetHost === host;
+function assertHostFits(c, app, info = readAppInfo(app)) {
+  if (!hostFits(info, c.host)) throw Error(`${app} was built for host ${info.targetHost}, not ${c.host}; refusing to use it`);
 }
 
 /** Decide what adoption would do. Pure reads; refuses anything it cannot reconcile. */
@@ -188,7 +197,7 @@ export function planAdoption(c) {
   const current = readJob(c.plist);
   if (current.label !== c.job.label) throw Error(`${c.plist}: Label is ${current.label}`);
   const app = appInfo(c);
-  const matches = program => app && app.verified && app.id === c.id && app.name === c.job.name && app.program === program;
+  const matches = program => app && app.verified && app.id === c.id && app.name === c.job.name && app.program === program && hostFits(app, c.host);
   const argv0 = current.args[0];
   if (argv0 === c.launcher) {
     if (app && matches(app.program) && current.associations.includes(c.id)) return { state: 'already-adopted', current, program: app.program };
@@ -196,7 +205,10 @@ export function planAdoption(c) {
   }
   if (argv0.startsWith(c.appsDir + path.sep)) throw Error(`${c.job.label} already points at another job app: ${argv0}`);
   if (c.formerAppsDirs?.some(dir => argv0.startsWith(dir + path.sep))) throw Error(`${c.job.label} runs a job app in a former apps folder (${argv0}); use --relocate`);
-  if (app && !matches(argv0)) throw Error(`existing ${c.app} differs (signature, identifier, name or program); refusing to reuse or replace it`);
+  if (app && !matches(argv0)) throw Error(`existing ${c.app} differs (signature, identifier, name, program or target host); refusing to reuse or replace it`);
+  // A copied app's target was never checked on this Mac: refuse before any registration or plist change, dry run included.
+  try { accessSync(argv0, constants.X_OK); if (!lstatSync(realpathSync(argv0)).isFile()) throw Error('not a file'); }
+  catch { throw Error(`${c.job.label}: program ${argv0} is not an existing executable file on this host; refusing`); }
   return { state: app ? 'reuse-app' : 'build', current, program: argv0 };
 }
 
@@ -397,14 +409,17 @@ function strayApps(c) {
   }
   return found;
 }
-/** A complete, signed JobLauncher bundle of this job: a real directory (no symlink) with an executable launcher. */
-function verifiedJobApp(app, id) {
+/**
+ * A complete, signed JobLauncher bundle of this job: a real directory (no symlink) with an executable launcher.
+ * With `host`, it must also fit that host (hostFits); retirement passes none, so a wrong-host copy can still be retired.
+ */
+function verifiedJobApp(app, id, host) {
   const st = lstatOrUndefined(app);
   if (!st?.isDirectory()) return false;
   const launcher = path.join(app, LAUNCHER_TAIL.slice(1));
   try { accessSync(launcher, constants.X_OK); } catch { return false; }
   const info = (() => { try { return readAppInfo(app); } catch { return undefined; } })();
-  return Boolean(info?.verified && info.id === id && info.program);
+  return Boolean(info?.verified && info.id === id && info.program && (host === undefined || hostFits(info, host)));
 }
 /** Re-point ProgramArguments[0] only (the bundle id, so the association, is unchanged). */
 function repointedPlist(c, launcher) {
@@ -430,11 +445,12 @@ function removeBundle(c, app) {
   assertNoSymlinks(c.home, app);
   if (!verifiedJobApp(app, c.id)) throw Error(`refusing to remove ${app}: not a complete, signed job app ${c.id}`);
   if (realpathSync(app) !== path.join(realpathSync(dir), path.basename(app)) || (existsSync(c.app) && realpathSync(app) === realpathSync(c.app))) throw Error(`refusing to remove ${app}: it resolves to another bundle`);
-  const walk = d => {
-    for (const name of readdirSync(d)) { const f = path.join(d, name); const st = lstatSync(f); if (st.isDirectory() && !st.isSymbolicLink()) walk(f); else unlinkSync(f); }
-    rmdirSync(d);
-  };
-  walk(app);
+  removeTree(app);
+}
+/** Remove a folder file by file, never following a symlink (never a recursive force delete). */
+function removeTree(d) {
+  for (const name of readdirSync(d)) { const f = path.join(d, name); const st = lstatSync(f); if (st.isDirectory() && !st.isSymbolicLink()) removeTree(f); else unlinkSync(f); }
+  rmdirSync(d);
 }
 function retire(c, app, log) {
   if (!verifiedJobApp(app, c.id)) throw Error(`refusing to retire ${app}: not a complete, signed job app ${c.id}`);
@@ -466,11 +482,16 @@ function relocateLocked(c, options, log) {
   let program, state;
   if (argv0 === c.launcher) {
     if (!app?.verified || app.id !== c.id || app.name !== c.job.name || !current.associations.includes(c.id)) throw Error(`${c.job.label} points at ${c.launcher} with different bytes; reconcile by hand`);
+    assertHostFits(c, c.app, app);
     state = 'already-relocated'; program = app.program;
   } else {
     const oldApp = argv0.endsWith(LAUNCHER_TAIL) ? argv0.slice(0, -LAUNCHER_TAIL.length) : undefined;
     if (!oldApp || !strays.includes(oldApp)) throw Error(`${c.job.label} does not run one of its job apps outside ${c.appsDir} (${argv0}); adopt it instead`);
-    program = readAppInfo(oldApp).program;
+    const source = readAppInfo(oldApp);
+    // The source's program is what a rebuild would embed: a source built for another host is refused too.
+    assertHostFits(c, oldApp, source);
+    program = source.program;
+    if (app) assertHostFits(c, c.app, app);
     if (app && !(app.verified && app.id === c.id && app.name === c.job.name && app.program === program)) throw Error(`existing ${c.app} differs (signature, identifier, name or program); refusing to reuse or replace it`);
     state = app ? 'reuse-app' : 'build';
   }
@@ -524,6 +545,8 @@ function rollbackLocked(c, options, log) {
   const target = readJob(newest).args[0];
   const oldApp = target.endsWith(LAUNCHER_TAIL) ? target.slice(0, -LAUNCHER_TAIL.length) : undefined;
   let restore;
+  // An intact old app built for another host is refused outright (never moved aside or replaced from an archive).
+  if (oldApp && verifiedJobApp(oldApp, c.id)) assertHostFits(c, oldApp);
   if (oldApp && !verifiedJobApp(oldApp, c.id)) {
     if (![...c.formerAppsDirs, c.appsDir].includes(path.dirname(oldApp))) throw Error(`${newest} runs ${oldApp}, outside the apps folders; not restoring it`);
     const archive = existsSync(c.retiredDir)
@@ -531,22 +554,29 @@ function rollbackLocked(c, options, log) {
     if (!archive) throw Error(`${newest} runs ${oldApp}, which is ${lstatOrUndefined(oldApp) ? 'incomplete' : 'gone'} and has no archive in ${c.retiredDir}; nothing changed`);
     restore = { archive: path.join(c.retiredDir, archive), partial: Boolean(lstatOrUndefined(oldApp)) };
     log(`restore app: ${restore.archive} -> ${oldApp}${restore.partial ? ' (the incomplete copy is moved aside first)' : ''}`);
+    // Verify the archived copy (signature, id and target host) while planning, in a private scratch folder, so a dry
+    // run refuses exactly as the real run does (Codex r2 of #1450). A refusal or a dry run removes the scratch copy.
+    restore.staging = path.join(c.retiredDir, `.restore-${randomBytes(4).toString('hex')}`);
+    mkdirSync(restore.staging, { mode: 0o700 });
+    const fits = (() => {
+      try { command('/usr/bin/ditto', ['-x', '-k', restore.archive, restore.staging]); return verifiedJobApp(path.join(restore.staging, path.basename(oldApp)), c.id, c.host); }
+      catch { return false; }
+    })();
+    if (!fits || options['dry-run']) removeTree(restore.staging);
+    if (!fits) throw Error(`${restore.archive} does not hold a complete, signed ${c.id} for host ${c.host}; nothing changed`);
   } else if (!oldApp) {
     try { accessSync(target, constants.X_OK); } catch { throw Error(`${newest} runs ${target}, which is not an executable file; nothing changed`); }
   }
   if (options['dry-run']) { log('dry run: would save the current plist, restore that backup and reload'); return newest; }
   if (restore) {
-    const staging = path.join(c.retiredDir, `.restore-${randomBytes(4).toString('hex')}`);
-    mkdirSync(staging, { mode: 0o700 });
-    command('/usr/bin/ditto', ['-x', '-k', restore.archive, staging]);
+    const { staging } = restore;
     const staged = path.join(staging, path.basename(oldApp));
-    if (!verifiedJobApp(staged, c.id)) throw Error(`${restore.archive} does not hold a complete, signed ${c.id}; staged at ${staging}, nothing else changed`);
     assertNoSymlinks(c.home, path.dirname(oldApp));
     mkdirSync(path.dirname(oldApp), { recursive: true });
     if (restore.partial) renameSync(oldApp, path.join(c.retiredDir, `${path.basename(oldApp, '.app')}.${stamp()}.partial`));
     renameSync(staged, oldApp);
     rmdirSync(staging);
-    if (!verifiedJobApp(oldApp, c.id)) throw Error(`restored ${oldApp} does not verify; archive kept at ${restore.archive}`);
+    if (!verifiedJobApp(oldApp, c.id, c.host)) throw Error(`restored ${oldApp} does not verify; archive kept at ${restore.archive}`);
     unlinkSync(restore.archive);
     command(c.lsregister, ['-f', oldApp]);
   }

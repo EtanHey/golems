@@ -598,3 +598,135 @@ test('a deferred job is refused before anything changes, dry run included', { sk
   writeFileSync(manifestPath, JSON.stringify(manifest));
   assert.match(t.run(['--dry-run']).stderr, /deferred must be a reason, with no adopted hosts/);
 });
+
+// A --for-host app built on another Mac and copied here: reuse it only when its embedded target exists, is executable,
+// equals the plist's ProgramArguments[0] and was built for this host (with signature, label and name already checked).
+function copiedForHostApp(t, program, host = 'test') {
+  const r = spawnSync(process.execPath, [path.join(here, 'build-job-app.mjs'), '--label', LABEL, '--name', 'Example Adopt', '--program', program,
+    '--out', path.dirname(t.app), '--for-host', host, '--adhoc-for-test'], { encoding: 'utf8', env: { ...process.env, JOB_APPS_MANIFEST: t.manifest } });
+  assert.equal(r.status, 0, r.stderr);
+}
+const untouched = (t, r, reason) => {
+  assert.notEqual(r.status, 0); assert.match(r.stderr, reason);
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+  assert.deepEqual((existsSync(t.calls) ? t.log() : []).filter(l => /bootout|bootstrap|lsregister/.test(l)), [], 'no reload, no registration');
+};
+test('copied --for-host app: adopted by reuse when its target exists and matches', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  copiedForHostApp(t, t.program);
+  const r = t.run(['--adhoc-for-test']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /state: reuse-app/);
+  assert.deepEqual(t.read(t.plist).ProgramArguments, [t.launcher, 'a & b']);
+});
+test('copied --for-host app: refuses a target that differs from ProgramArguments[0]', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  copiedForHostApp(t, t.other);
+  for (const args of [['--adhoc-for-test'], ['--dry-run']]) untouched(t, t.run(args), /existing .*Example Adopt\.app differs/);
+});
+test('copied --for-host app: refuses a missing or non-executable target, dry run included', { skip: nativeReason, timeout: 60000 }, () => {
+  for (const make of [() => {}, file => writeFileSync(file, '#!/bin/sh\n', { mode: 0o644 })]) {
+    const t = setup();
+    const target = path.join(t.home, 'remote/bin/worker');
+    mkdirSync(path.dirname(target), { recursive: true }); make(target);
+    copiedForHostApp(t, target);
+    writeFileSync(t.plist, JSON.stringify({ ...t.original, ProgramArguments: [target, 'a & b'] }));
+    spawnSync('/usr/bin/plutil', ['-convert', 'xml1', t.plist]);
+    t.originalBytes = readFileSync(t.plist);
+    for (const args of [['--adhoc-for-test'], ['--dry-run']]) untouched(t, t.run(args), /is not an existing executable file on this host/);
+  }
+});
+test('copied --for-host app: refuses an app built for another host', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const manifest = JSON.parse(readFileSync(t.manifest, 'utf8'));
+  manifest.hosts.elsewhere = { localHostName: 'none-2' }; manifest.jobs[0].hosts.push('elsewhere');
+  writeFileSync(t.manifest, JSON.stringify(manifest));
+  copiedForHostApp(t, t.program, 'elsewhere');
+  untouched(t, t.run(['--adhoc-for-test']), /differs \(signature, identifier, name, program or target host\)/);
+});
+
+// Codex r1 of #1450: every relocation and rollback path that would reuse, register or restore an app applies the same
+// host check as adoption, before the dry-run return and before any registration, plist write or retirement.
+function withElsewhereHost(t) {
+  const manifest = JSON.parse(readFileSync(t.manifest, 'utf8'));
+  manifest.hosts.elsewhere = { localHostName: 'none-2' }; manifest.jobs[0].hosts.push('elsewhere');
+  writeFileSync(t.manifest, JSON.stringify(manifest));
+}
+function setArgv0(t, argv0, associations = ['old']) {
+  writeFileSync(t.plist, JSON.stringify({ ...t.original, ProgramArguments: [argv0, 'a & b'], AssociatedBundleIdentifiers: associations }));
+  spawnSync('/usr/bin/plutil', ['-convert', 'xml1', t.plist]);
+  return readFileSync(t.plist);
+}
+const wrongHost = /was built for host elsewhere, not test; refusing to use it/;
+function refusedUntouched(t, args, bytes, apps) {
+  const r = t.run(args);
+  assert.notEqual(r.status, 0, r.stdout); assert.match(r.stderr, wrongHost);
+  assert.deepEqual(readFileSync(t.plist), bytes, 'plist unchanged');
+  for (const app of apps) assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0, `${app} still in place`);
+  assert.deepEqual((existsSync(t.calls) ? t.log() : []).filter(l => /bootout|bootstrap|lsregister/.test(l)), [], 'no reload, no registration');
+  assert.deepEqual(existsSync(retiredDir(t)) ? readdirSync(retiredDir(t)) : [], [], 'nothing retired');
+}
+test('relocate refuses to reuse an app at appsDir built for another host (dry run included)', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup(); withElsewhereHost(t);
+  const o = oldLayout(t);
+  copiedForHostApp(t, t.program, 'elsewhere');
+  for (const args of [['--relocate', '--dry-run', '--adhoc-for-test'], ['--relocate', '--adhoc-for-test']]) refusedUntouched(t, args, o.oldBytes, [o.oldApp, t.app]);
+});
+test('relocate refuses a source app built for another host before rebuilding from it', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup(); withElsewhereHost(t);
+  const former = path.join(t.home, 'Applications/Golems Jobs');
+  const built = spawnSync(process.execPath, [path.join(here, 'build-job-app.mjs'), '--label', LABEL, '--name', 'Example Adopt', '--program', t.program,
+    '--out', former, '--for-host', 'elsewhere', '--adhoc-for-test'], { encoding: 'utf8', env: { ...process.env, JOB_APPS_MANIFEST: t.manifest } });
+  assert.equal(built.status, 0, built.stderr);
+  const oldApp = path.join(former, 'Example Adopt.app');
+  const bytes = setArgv0(t, path.join(oldApp, 'Contents/MacOS/JobLauncher'), ['old', `${LABEL}.app`]);
+  for (const args of [['--relocate', '--dry-run', '--adhoc-for-test'], ['--relocate', '--adhoc-for-test']]) refusedUntouched(t, args, bytes, [oldApp]);
+  assert.equal(existsSync(t.app), false, 'nothing built');
+});
+test('relocate refuses an already-relocated job whose app was built for another host', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup(); withElsewhereHost(t);
+  copiedForHostApp(t, t.program, 'elsewhere');
+  const bytes = setArgv0(t, t.launcher, ['old', `${LABEL}.app`]);
+  for (const args of [['--relocate', '--dry-run', '--adhoc-for-test'], ['--relocate', '--adhoc-for-test']]) refusedUntouched(t, args, bytes, [t.app]);
+});
+test('rollback refuses to restore a definition whose intact app was built for another host', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup(); withElsewhereHost(t);
+  copiedForHostApp(t, t.program, 'elsewhere');
+  const backup = path.join(t.backups, `${LABEL}.20261201T000000000Z.backup.plist`);
+  mkdirSync(t.backups, { recursive: true });
+  writeFileSync(backup, JSON.stringify({ ...t.original, ProgramArguments: [t.launcher, 'a & b'] }));
+  spawnSync('/usr/bin/plutil', ['-convert', 'xml1', backup]);
+  for (const args of [['--rollback', '--dry-run'], ['--rollback']]) refusedUntouched(t, args, t.originalBytes, [t.app]);
+});
+
+// Codex r2 of #1450: an archive-backed rollback verifies the archived copy's host while planning, so the dry run
+// refuses a wrong-host archive exactly as the real run does, and neither run restores, retires or registers anything.
+for (const shape of ['absent', 'partial']) {
+  test(`rollback refuses a wrong-host archive for a ${shape} old app, dry run included`, { skip: nativeReason, timeout: 60000 }, () => {
+    const t = setup(); withElsewhereHost(t);
+    const former = path.join(t.home, 'Applications/Golems Jobs');
+    const built = spawnSync(process.execPath, [path.join(here, 'build-job-app.mjs'), '--label', LABEL, '--name', 'Example Adopt', '--program', t.program,
+      '--out', former, '--for-host', 'elsewhere', '--adhoc-for-test'], { encoding: 'utf8', env: { ...process.env, JOB_APPS_MANIFEST: t.manifest } });
+    assert.equal(built.status, 0, built.stderr);
+    const oldApp = path.join(former, 'Example Adopt.app');
+    const launcher = path.join(oldApp, 'Contents/MacOS/JobLauncher');
+    mkdirSync(retiredDir(t), { recursive: true });
+    const archiveName = 'Example Adopt.20261201T000000000Z.zip';
+    assert.equal(spawnSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', oldApp, path.join(retiredDir(t), archiveName)]).status, 0);
+    if (shape === 'absent') cleanup(oldApp); else unlinkSync(launcher);
+    const backup = path.join(t.backups, `${LABEL}.20261201T000000000Z.backup.plist`);
+    mkdirSync(t.backups, { recursive: true });
+    writeFileSync(backup, JSON.stringify({ ...t.original, ProgramArguments: [launcher, 'a & b'] }));
+    spawnSync('/usr/bin/plutil', ['-convert', 'xml1', backup]);
+    for (const args of [['--rollback', '--dry-run'], ['--rollback']]) {
+      const r = t.run(args);
+      assert.notEqual(r.status, 0, r.stdout);
+      assert.match(r.stderr, /does not hold a complete, signed com\.example\.adopt\.app for host test; nothing changed/);
+      assert.deepEqual(readFileSync(t.plist), t.originalBytes, 'plist unchanged');
+      assert.deepEqual(readdirSync(retiredDir(t)), [archiveName], 'archive kept; no scratch, partial or restored copy left');
+      assert.equal(existsSync(oldApp), shape === 'partial', 'old app neither restored nor moved aside');
+      assert.equal(existsSync(launcher), false);
+      assert.deepEqual((existsSync(t.calls) ? t.log() : []).filter(l => /bootout|bootstrap|lsregister/.test(l)), [], 'no reload, no registration');
+    }
+  });
+}
