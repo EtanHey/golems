@@ -45,6 +45,8 @@ test('external owner CLI refuses wrong owners, missing opt-in and synthetic HOME
   for (const [extra, args, reason] of [
     [{}, [], /requires --owner brainlayer/],
     [{}, ['--owner', 'voicelayer'], /not an enabled installer owner/],
+    [{}, ['--owner', 'BrainLayer'], /not an enabled installer owner/],
+    [{ privacy: 'needs-loader' }, ['--owner', 'brainlayer'], /protected loader/],
     [{ installer_emits_app: undefined, deferred: 'installer not wired' }, ['--owner', 'brainlayer'], /not an enabled installer owner/],
     [{ deferred: 'owner hold' }, ['--owner', 'brainlayer'], /deferred: owner hold/],
     [{}, ['--owner', 'brainlayer'], /HOME is not the account home/],
@@ -64,6 +66,17 @@ test('external owner CLI refuses wrong owners, missing opt-in and synthetic HOME
     assert.throws(() => context({ label, host: 'test', ...options }, env), /reinstall it through that installer/);
   }
   assert.doesNotThrow(() => context({ label, host: 'test', rollback: true }, env));
+});
+
+test('VoiceLayer privacy-sensitive jobs stay deferred until a protected loader exists', () => {
+  const manifest = JSON.parse(readFileSync(path.join(here, 'job-apps.json'), 'utf8'));
+  for (const label of ['com.voicelayer.f5-to-f18-hidutil', 'com.voicelayer.recordings-backup']) {
+    const entry = manifest.jobs.find(j => j.label === label);
+    assert.equal(entry.privacy, 'needs-loader');
+    assert.match(entry.deferred ?? '', /protected loader/);
+    assert.equal(entry.installer_emits_app, undefined);
+    assert.deepEqual(entry.adopted, []);
+  }
 });
 
 test('every golems installer builds its app through job-app-program, so the manifest appsDir (Jobs.noindex) is the default', () => {
@@ -168,6 +181,16 @@ for (const owner of ['brainlayer', 'voicelayer', 'jobRadarCoach']) {
     assert.equal(programForInstall(t.render(), opts), 'app');
   });
 }
+
+test('an explicit owner on an unlisted host refuses without changing the candidate or writing an app', { skip: nativeReason }, () => {
+  const t = setup([job({ owner: 'brainlayer', owner_installer: 'brainlayer installer', installer_emits_app: true })]);
+  const file = t.render(), before = readFileSync(file);
+  assert.throws(() => programForInstall(file, { env: t.env, owner: 'brainlayer', host: 'unlisted', accountHome: '/nonexistent-account', adhocForTest: true }), /no app for host unlisted/);
+  assert.deepEqual(readFileSync(file), before);
+  assert.equal(existsSync(t.app), false);
+  assert.equal(existsSync(t.calls), false);
+  assert.equal(existsSync(path.join(t.home, '.local/lib/golems')), false);
+});
 
 test('jobs the manifest does not give to a golems installer keep the named wrapper', { skip: nativeReason, timeout: 60000 }, () => {
   for (const jobs of [[], [job({ owner_installer: 'brainlayer x', deferred: 'owner installer must emit the launcher' })], [job()]]) {

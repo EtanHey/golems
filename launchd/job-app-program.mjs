@@ -51,6 +51,7 @@ export function programForInstall(file, { env = process.env, host, owner, accoun
       throw Error(`${owner} is not an enabled installer owner for ${portableLabel(text)}`);
     }
     if (job.deferred) throw Error(`${job.label} is deferred: ${job.deferred}`);
+    if (job.privacy === 'needs-loader') throw Error(`${job.label} requires a protected loader before owner app installation`);
   } else if (job?.installer_emits_app && !golemsInstalled(job)) {
     throw Error(`${job.label} requires --owner ${job.owner}`);
   }
