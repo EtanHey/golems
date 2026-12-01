@@ -142,6 +142,8 @@ Fixes #N
 - [ ] Tests pass
 - [ ] Manual verification done
 
+<!-- UI PR (touches UI files)? Add the "## Design skills" section: see "Design skills template" below. -->
+
 Loop-record: implementer=<vendor/model/effort> reviewer=<vendor/model|none> rounds=<inner>/<remote> defects=<n> role=<lead|worker>
 
 ## Bot policy
@@ -228,3 +230,54 @@ E2E screenshot diffs: [diffs](https://github.com/OWNER/REPO/blob/HEAD_SHA/artifa
 
 If applicable, replace the GIF line with exactly:
 `GIF: none: no animation or interaction changed`.
+
+## Design skills template
+
+A builder that builds or changes UI invokes BOTH design skills, `frontend-design:frontend-design`
+and `emil-design-eng`, at the start of its session and says so in its first message. The PR body
+shows where each one shaped a choice. A PR whose diff touches UI files ships only with this section:
+`scripts/ci/ui-skills-check.mjs` checks it in golems CI and in `merge-preflight` on every repo, so a
+UI PR without it is NOT READY.
+
+```markdown
+## Design skills
+- `frontend-design:frontend-design`: <where it shaped a choice, for example: set the Panel.tsx type scale to 14/20 px and the two-column desktop layout>
+- `emil-design-eng`: <where it shaped a choice, for example: gave the copy button in Panel.tsx a 150ms ease-out press and exit>
+```
+
+Accepted shape, exactly:
+- A level-2 heading `## Design skills`. The section runs to the next `#` or `##` heading.
+- One bullet per skill (`-` or `*`). The skill name may be in backticks and is followed by `:` or a
+  spaced dash, then a sentence of at least 6 words saying where the skill shaped a choice. A Codex
+  builder may write `frontend-design`, which is its route to the same skill.
+- Each sentence names something a reviewer can check: a changed UI file (its path or file name; a
+  capitalised component name such as `BrainBarDriveRetention` may drop the extension), or a concrete
+  value (`150ms`, `8px`, `1.5rem`, `cubic-bezier(...)`, `ease-out`, `#1a1a1a`, `oklch(...)`).
+- Refused: a bare mention, a placeholder (`<...>`, `[...]`, TODO, TBD), a sentence that says the skill
+  was not used, a generic line with no file or value, and anything inside an HTML comment or a code fence.
+- The check proves the section's shape and that each line points at something real. It cannot prove a
+  skill was loaded at session start or that it caused the choice: the reviewer still judges that.
+
+UI files:
+- `.tsx .jsx .vue .svelte .astro .css .scss .sass .less .html .htm`, including `*.stories.*`.
+- `tailwind.config.*` and `postcss.config.*` anywhere, and everything under `.storybook/`.
+- Any file under a directory named `app`, `site`, `web`, `ui`, `components`, `views`, `pages`,
+  `screens` or `dashboard` (an `.mdx` file counts only here: a page, not prose docs).
+- Swift: files named `*View.swift` or `*Views.swift` or under a directory whose name ends in `UI` count
+  by path. Any other `.swift` file is decided by its source: `import SwiftUI` or `import UIKit`, a
+  `: View` conformance, `some View`, or an AppKit/UIKit view, window, colour or font type
+  (`NSHostingView`, `NSViewRepresentable`, `NSColor`, `UIViewController`, ...). A modified file is
+  read on BOTH sides and counts if either side is UI, so removing the last view from a surviving file
+  is a UI change. An added file is read at head, a deleted one at base, and a renamed one under its new
+  name at head and its old name at base. merge-preflight and `--repo/--pr` read from GitHub (base = the
+  PR's base tip); git mode reads from git (base = the merge base). An unreadable side fails closed.
+- Deleted or renamed-away paths count.
+
+Never UI: lock files, generated or vendored output (`dist/`, `build/`, `.next/`, `vendor/`, `*.min.*`,
+`*.map`, `*.d.ts`, `*.generated.*`), tests and fixtures (`*.test.*`, `*.spec.*`, `*Tests.swift`, `test/`,
+`tests/`, `__tests__/`, any `*Tests/` directory, `fixtures/`, `evals/`), and prose docs (`.md`, `.txt`,
+`.rst`, and `.mdx` outside the directories above). The lists live at the top of the checker; the
+checker's tests pin them.
+
+Run it before opening the PR: `node <golems>/scripts/ci/ui-skills-check.mjs --base origin/<base> --head HEAD --body-file <body file>`.
+It exits 0 (pass or not a UI diff), 1 (names what is missing) or 2 (bad input).
