@@ -1,0 +1,341 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const cli = path.join(here, 'adopt-job-app.mjs');
+const manifestFile = path.join(here, 'job-apps.json');
+
+test('checked-in manifest: 16 jobs, valid, only com.tokenlayer.usage adopted, no private paths', async () => {
+  const { validateManifest } = await import('./adopt-job-app.mjs');
+  const text = readFileSync(manifestFile, 'utf8');
+  const manifest = validateManifest(JSON.parse(text));
+  assert.equal(manifest.jobs.length, 16);
+  assert.deepEqual(manifest.jobs.filter(j => j.adopted.length).map(j => [j.label, j.adopted]), [['com.tokenlayer.usage', ['m4']]]);
+  assert.doesNotMatch(text, /\/Users\/|\/home\//);
+  for (const job of manifest.jobs.filter(j => j.privacy === 'needs-loader')) assert.ok(job.note, `${job.label} says why`);
+});
+
+const nativeReason = process.platform !== 'darwin' ? 'macOS plutil/codesign required'
+  : spawnSync('/usr/bin/xcrun', ['--find', 'clang']).status !== 0 ? 'Command Line Tools clang missing' : false;
+
+const scratch = path.resolve(here, '../docs.local/job-apps-test');
+let root;
+function cleanup(dir) {
+  for (const name of readdirSync(dir)) {
+    const file = path.join(dir, name);
+    if (lstatSync(file).isDirectory()) cleanup(file); else unlinkSync(file);
+  }
+  rmdirSync(dir);
+}
+after(() => { if (root) cleanup(root); });
+
+const LABEL = 'com.example.adopt';
+function setup() {
+  mkdirSync(scratch, { recursive: true });
+  root ??= mkdtempSync(path.join(scratch, 'proof-'));
+  const home = mkdtempSync(path.join(root, 'home-'));
+  const agents = path.join(home, 'Library/LaunchAgents'); mkdirSync(agents, { recursive: true });
+  const bin = path.join(home, 'bin'); mkdirSync(bin);
+  const program = path.join(bin, 'job program'); writeFileSync(program, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const other = path.join(bin, 'other'); writeFileSync(other, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // Fake launchctl: a state file of loaded labels plus a call log. Deterministic faults:
+  //   FAKE_FAIL_LAUNCHER     bootstrap exits 5 for a plist containing JobLauncher
+  //   FAKE_LOCK_AGENTS       bootout makes LaunchAgents read-only, so the next write fails
+  //   FAKE_HIDE_MATCH=s      bootstrap of a plist containing s exits 0 but never lists the label
+  //   FAKE_LIST_FAIL_MATCH=s bootstrap of a plist containing s makes the next list exit 1
+  //   FAKE_LIST_FAIL_AFTER_BOOTOUT  bootout succeeds, then the next list exits 1 (state unknown)
+  //   FAKE_STICKY_MATCH=s    bootstrap of a plist containing s exits 5 and every later list exits 1
+  //   FAKE_REWRITE_MATCH=s + FAKE_REWRITE_FROM=f  bootstrap of a plist containing s: another
+  //                          installer copies f over it, then bootstrap exits 5
+  //   FAKE_REWRITE_ON_BOOTOUT=f  bootout: another installer copies f over the installed plist
+  const state = path.join(home, 'loaded'); writeFileSync(state, `${LABEL}\n`);
+  const calls = path.join(home, 'calls');
+  const listFail = path.join(home, 'list-fail-once');
+  const sticky = path.join(home, 'list-fail-sticky');
+  const launchctl = path.join(bin, 'launchctl');
+  writeFileSync(launchctl, `#!/bin/bash
+echo "$*" >> '${calls}'
+case "$1" in
+  list) if [ -e '${sticky}' ]; then exit 1; fi
+    if [ -e '${listFail}' ]; then rm '${listFail}'; exit 1; fi
+    printf 'PID\\tStatus\\tLabel\\n'; while read -r l; do [ -z "$l" ] || printf -- '-\\t0\\t%s\\n' "$l"; done < '${state}' ;;
+  bootout) l="\${2##*/}"; grep -vxF "$l" '${state}' > '${state}.n' || true; mv '${state}.n' '${state}'
+    if [ -n "$FAKE_LOCK_AGENTS" ]; then chmod 555 '${agents}'; fi
+    if [ -n "$FAKE_LIST_FAIL_AFTER_BOOTOUT" ]; then : > '${listFail}'; fi
+    if [ -n "$FAKE_REWRITE_ON_BOOTOUT" ]; then cp "$FAKE_REWRITE_ON_BOOTOUT" '${agents}/${LABEL}.plist'; fi ;;
+  bootstrap) if [ -n "$FAKE_FAIL_LAUNCHER" ] && grep -q JobLauncher "$3"; then exit 5; fi
+    if [ -n "$FAKE_HIDE_MATCH" ] && grep -qF "$FAKE_HIDE_MATCH" "$3"; then exit 0; fi
+    if [ -n "$FAKE_STICKY_MATCH" ] && grep -qF "$FAKE_STICKY_MATCH" "$3"; then : > '${sticky}'; exit 5; fi
+    if [ -n "$FAKE_REWRITE_MATCH" ] && grep -qF "$FAKE_REWRITE_MATCH" "$3"; then cp "$FAKE_REWRITE_FROM" "$3"; exit 5; fi
+    if [ -n "$FAKE_LIST_FAIL_MATCH" ] && grep -qF "$FAKE_LIST_FAIL_MATCH" "$3"; then : > '${listFail}'; fi
+    /usr/bin/plutil -extract Label raw -o - "$3" >> '${state}'; echo >> '${state}' ;;
+esac
+`, { mode: 0o755 });
+  const lsregister = path.join(bin, 'lsregister');
+  writeFileSync(lsregister, `#!/bin/sh\necho "lsregister $*" >> '${calls}'\n`, { mode: 0o755 });
+  const manifest = path.join(home, 'job-apps.json');
+  writeFileSync(manifest, JSON.stringify({
+    schema: 1, appsDir: '~/Applications/Golems Jobs', backupsDir: '~/Library/Application Support/Golems Jobs/backups',
+    signingIdentity: 'unused', hosts: { test: { localHostName: 'none' } }, icons: {},
+    jobs: [{ label: LABEL, name: 'Example Adopt', owner: 'golems', icon: 'default', hosts: ['test'], adopted: [], interpreter: false, privacy: 'none-found' }],
+  }));
+  const plist = path.join(agents, `${LABEL}.plist`);
+  const original = { Label: LABEL, ProgramArguments: [program, 'a & b'], EnvironmentVariables: { KEEP: 'yes' }, StartInterval: 60, AssociatedBundleIdentifiers: ['old'] };
+  writeFileSync(plist, JSON.stringify(original));
+  spawnSync('/usr/bin/plutil', ['-convert', 'xml1', plist]);
+  const originalBytes = readFileSync(plist);
+  const env = { ...process.env, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LAUNCHCTL: launchctl, JOB_APPS_LSREGISTER: lsregister };
+  const run = (args, extra = {}) => spawnSync(process.execPath, [cli, LABEL, '--host', 'test', ...args], { encoding: 'utf8', env: { ...env, ...extra } });
+  const app = path.join(home, 'Applications/Golems Jobs/Example Adopt.app');
+  const backups = path.join(home, 'Library/Application Support/Golems Jobs/backups');
+  const listBackups = kind => existsSync(backups) ? readdirSync(backups).filter(f => f.endsWith(`.${kind}.plist`)) : [];
+  const read = file => JSON.parse(spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' }).stdout);
+  const log = () => readFileSync(calls, 'utf8').split('\n').filter(l => l && l !== 'list');
+  const isLoaded = () => readFileSync(state, 'utf8').split('\n').includes(LABEL);
+  const mode = file => lstatSync(file).mode & 0o777;
+  const stray = () => readdirSync(agents).filter(f => f.includes('.staged-'));
+  const clearSticky = () => { if (existsSync(sticky)) unlinkSync(sticky); };
+  const newer = path.join(home, 'newer.plist');
+  writeFileSync(newer, JSON.stringify({ ...original, StartInterval: 999 }));
+  spawnSync('/usr/bin/plutil', ['-convert', 'xml1', newer]);
+  return { home, agents, clearSticky, newer, program, other, plist, original, originalBytes, run, app, listBackups, read, log, calls, isLoaded, mode, stray, launcher: path.join(app, 'Contents/MacOS/JobLauncher'), backups };
+}
+
+test('dry run writes nothing', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const r = t.run(['--dry-run', '--adhoc-for-test']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /state: build/);
+  assert.match(r.stdout, /ProgramArguments\[0\]: .*job program -> .*Example Adopt\.app\/Contents\/MacOS\/JobLauncher/);
+  assert.match(r.stdout, /dry run: would build/);
+  assert.equal(existsSync(t.app), false);
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+  assert.deepEqual(t.listBackups('backup'), []);
+  assert.equal(existsSync(t.calls) ? t.log().length : 0, 0, 'no launchctl changes or lsregister');
+});
+
+test('adopt patches only argv[0] and the association, backs up, reloads; idempotent; rollback restores; re-adopt reuses the app', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const r = t.run(['--adhoc-for-test']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', t.app]).status, 0);
+  assert.deepEqual(t.read(t.plist), { ...t.original, ProgramArguments: [t.launcher, 'a & b'], AssociatedBundleIdentifiers: ['old', `${LABEL}.app`] });
+  const [backup] = t.listBackups('backup');
+  assert.ok(backup, 'backup written');
+  assert.deepEqual(readFileSync(path.join(t.backups, backup)), t.originalBytes);
+  assert.deepEqual(t.listBackups('candidate'), [], 'candidate cleaned up');
+  const calls = t.log();
+  assert.deepEqual(calls.map(l => l.split(' ')[0]), ['lsregister', 'bootout', 'bootstrap']);
+  assert.match(calls[0], /lsregister -f .*Example Adopt\.app$/);
+  assert.ok(t.isLoaded());
+
+  const again = t.run(['--adhoc-for-test']);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /already adopted/);
+  assert.equal(t.listBackups('backup').length, 1, 'no new backup');
+
+  const back = t.run(['--rollback']);
+  assert.equal(back.status, 0, back.stderr);
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+  assert.equal(t.listBackups('replaced').length, 1, 'adopted plist kept, not deleted');
+  assert.ok(existsSync(t.app), 'rollback leaves the app installed');
+  assert.ok(t.isLoaded());
+
+  const reuse = t.run(['--adhoc-for-test']);
+  assert.equal(reuse.status, 0, reuse.stderr);
+  assert.match(reuse.stdout, /state: reuse-app/);
+  assert.equal(t.read(t.plist).ProgramArguments[0], t.launcher);
+});
+
+test('failed bootstrap restores the backup, reloads it and exits nonzero', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const r = t.run(['--adhoc-for-test'], { FAKE_FAIL_LAUNCHER: '1' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /bootstrap failed for com\.example\.adopt; previous definition restored and reloaded/);
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+  assert.ok(t.isLoaded(), 'previous definition loaded again');
+  assert.equal(t.listBackups('backup').length, 1, 'backup retained for diagnosis');
+});
+
+test('a private 0600 plist stays 0600 through adopt and rollback; backups are private', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  chmodSync(t.plist, 0o600);
+  const r = t.run(['--adhoc-for-test']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(t.mode(t.plist).toString(8), '600', 'adopted plist keeps 0600');
+  assert.equal(t.mode(t.backups).toString(8), '700');
+  for (const f of t.listBackups('backup')) assert.equal(t.mode(path.join(t.backups, f)).toString(8), '600');
+  assert.equal(t.run(['--rollback']).status, 0);
+  assert.equal(t.mode(t.plist).toString(8), '600', 'rolled-back plist keeps 0600');
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+});
+
+test('every failure after bootout restores and reloads the previous definition (adopt)', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const [name, env, reason] of [
+    ['write failure', { FAKE_LOCK_AGENTS: '1' }, /EACCES|permission denied/i],
+    ['bootstrapped but not listed', { FAKE_HIDE_MATCH: 'JobLauncher' }, /bootstrapped but is not listed/],
+    ['listing fails after bootstrap', { FAKE_LIST_FAIL_MATCH: 'JobLauncher' }, /launchctl list: exit 1/],
+  ]) {
+    const t = setup();
+    const r = t.run(['--adhoc-for-test'], env);
+    chmodSync(t.agents, 0o755);
+    assert.notEqual(r.status, 0, name);
+    assert.match(r.stderr, reason, name);
+    assert.match(r.stderr, /previous definition restored and reloaded/, name);
+    assert.deepEqual(readFileSync(t.plist), t.originalBytes, `${name}: original bytes`);
+    assert.ok(t.isLoaded(), `${name}: previous job loaded again`);
+    assert.deepEqual(t.stray(), [], `${name}: no staged files left`);
+  }
+});
+
+test('every failure after bootout restores and reloads the previous definition (rollback)', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const [name, env, reason] of [
+    ['write failure', { FAKE_LOCK_AGENTS: '1' }, /EACCES|permission denied/i],
+    ['bootstrapped but not listed', { FAKE_HIDE_MATCH: 'job program' }, /bootstrapped but is not listed/],
+    ['listing fails after bootstrap', { FAKE_LIST_FAIL_MATCH: 'job program' }, /launchctl list: exit 1/],
+  ]) {
+    const t = setup();
+    assert.equal(t.run(['--adhoc-for-test']).status, 0);
+    const adopted = readFileSync(t.plist);
+    const r = t.run(['--rollback'], env);
+    chmodSync(t.agents, 0o755);
+    assert.notEqual(r.status, 0, name);
+    assert.match(r.stderr, reason, name);
+    assert.match(r.stderr, /previous definition restored and reloaded/, name);
+    assert.deepEqual(readFileSync(t.plist), adopted, `${name}: adopted bytes back`);
+    assert.ok(t.isLoaded(), `${name}: adopted job loaded again`);
+  }
+});
+
+test('a failed recovery reports both errors; rollback refuses an unsafe current plist', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const r = t.run(['--adhoc-for-test'], { FAKE_HIDE_MATCH: '<key>Label</key>' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /bootstrapped but is not listed; recovery problems: verify: the restored job is not listed; backup kept at /);
+
+  const u = setup();
+  assert.equal(u.run(['--adhoc-for-test']).status, 0);
+  spawnSync('/usr/bin/plutil', ['-insert', 'Program', '-string', '/bin/echo', u.plist]);
+  const before = readFileSync(u.plist);
+  const refused = u.run(['--rollback']);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /Program overrides ProgramArguments/);
+  assert.deepEqual(readFileSync(u.plist), before);
+  assert.equal(u.listBackups('replaced').length, 0);
+});
+
+// Each round-2 case runs in adopt mode and in rollback mode. In rollback mode the job starts
+// adopted, `old` is the adopted bytes and `match` selects the restored (original) plist.
+function bothModes(name, fn) {
+  test(name, { skip: nativeReason, timeout: 120000 }, () => {
+    // ADOPT_TEST_MODES=adopt|rollback runs one leg alone (fail-first evidence per mode).
+    const only = process.env.ADOPT_TEST_MODES;
+    for (const rollback of [false, true].filter(r => !only || only === (r ? 'rollback' : 'adopt'))) {
+      const t = setup();
+      if (rollback) assert.equal(t.run(['--adhoc-for-test']).status, 0);
+      const old = readFileSync(t.plist);
+      const run = env => { const r = t.run(rollback ? ['--rollback'] : ['--adhoc-for-test'], env); chmodSync(t.agents, 0o755); return r; };
+      fn({ t, old, run, rollback, mode: rollback ? 'rollback' : 'adopt', match: rollback ? 'job program' : 'JobLauncher' });
+    }
+  });
+}
+const aclLines = file => spawnSync('/bin/ls', ['-led', file], { encoding: 'utf8' }).stdout.split('\n').slice(1).filter(l => /^\s*\d+:/.test(l));
+
+bothModes('a failed listing right after bootout means unknown state: the previous job is restored and reloaded', ({ t, old, run, mode }) => {
+  const r = run({ FAKE_LIST_FAIL_AFTER_BOOTOUT: '1' });
+  assert.notEqual(r.status, 0, mode);
+  assert.match(r.stderr, /launchctl list: exit 1; previous definition restored and reloaded/, mode);
+  assert.deepEqual(readFileSync(t.plist), old, mode);
+  assert.ok(t.isLoaded(), `${mode}: previous job loaded`);
+});
+
+bothModes('bootstrap fails AND every recovery listing fails: bytes are still restored and the bootstrap attempted', ({ t, old, run, mode, match }) => {
+  const r = run({ FAKE_STICKY_MATCH: match });
+  t.clearSticky();
+  assert.notEqual(r.status, 0, mode);
+  assert.match(r.stderr, /bootstrap failed for com\.example\.adopt; recovery problems: list: launchctl list: exit 1; verify: launchctl list: exit 1; backup kept at /, mode);
+  assert.deepEqual(readFileSync(t.plist), old, `${mode}: previous bytes restored`);
+  assert.ok(t.isLoaded(), `${mode}: restored plist bootstrapped`);
+});
+
+bothModes('a newer plist written during a failed bootstrap is left in place and reported, never overwritten', ({ t, run, mode, match }) => {
+  const newer = readFileSync(t.newer);
+  const r = run({ FAKE_REWRITE_MATCH: match, FAKE_REWRITE_FROM: t.newer });
+  assert.notEqual(r.status, 0, mode);
+  assert.match(r.stderr, /conflict: .* changed during this run; the newer file was left in place; previous definition kept at .*\.plist/, mode);
+  assert.deepEqual(readFileSync(t.plist), newer, `${mode}: newer file kept`);
+});
+
+bothModes('a newer plist written before the swap stops the swap; the newer file stays', ({ t, run, mode }) => {
+  const newer = readFileSync(t.newer);
+  const r = run({ FAKE_REWRITE_ON_BOOTOUT: t.newer });
+  assert.notEqual(r.status, 0, mode);
+  assert.match(r.stderr, /conflict: .* changed during this run; the newer file was left in place; previous definition kept at .*; com\.example\.adopt is not loaded/, mode);
+  assert.deepEqual(readFileSync(t.plist), newer, `${mode}: newer file kept`);
+  assert.deepEqual(t.stray(), [], `${mode}: no staged file left`);
+});
+
+bothModes('an inheritable ACL on LaunchAgents or the backups folder never reaches a written plist', ({ t, run, mode }) => {
+  const backupsAcl = existsSync(t.backups) ? t.backups : undefined;
+  for (const dir of [t.agents, backupsAcl].filter(Boolean)) {
+    assert.equal(spawnSync('/bin/chmod', ['+a', 'everyone allow read,file_inherit', dir]).status, 0);
+  }
+  const r = run({});
+  assert.equal(r.status, 0, `${mode}: ${r.stderr}`);
+  assert.deepEqual(aclLines(t.plist), [], `${mode}: installed plist has no ACL`);
+  assert.deepEqual(aclLines(t.backups), [], `${mode}: backups folder ACL stripped`);
+  for (const f of readdirSync(t.backups)) assert.deepEqual(aclLines(path.join(t.backups, f)), [], `${mode}: ${f} has no ACL`);
+  spawnSync('/bin/chmod', ['-N', t.agents]);
+});
+
+bothModes('a held per-label lock refuses a second run before anything changes', ({ t, old, run, mode }) => {
+  mkdirSync(t.backups, { recursive: true });
+  const lock = path.join(t.backups, 'com.example.adopt.lock');
+  writeFileSync(lock, '1\n');
+  const r = run({});
+  assert.notEqual(r.status, 0, mode);
+  assert.match(r.stderr, /another run holds .*com\.example\.adopt\.lock/, mode);
+  assert.deepEqual(readFileSync(t.plist), old, mode);
+  assert.ok(existsSync(lock), `${mode}: someone else's lock is not removed`);
+  unlinkSync(lock);
+  assert.equal(run({}).status, 0, `${mode}: runs once the lock is released`);
+  assert.equal(existsSync(lock), false, `${mode}: own lock released`);
+});
+
+test('refuses differing bytes: tampered adopted app, or an existing app for another program', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  assert.equal(t.run(['--adhoc-for-test']).status, 0);
+  const adopted = readFileSync(t.plist);
+  writeFileSync(path.join(t.app, 'Contents/Resources/JobIcon.icns'), 'tampered');
+  const tampered = t.run(['--adhoc-for-test']);
+  assert.notEqual(tampered.status, 0);
+  assert.match(tampered.stderr, /already adopted with different bytes/);
+  assert.deepEqual(readFileSync(t.plist), adopted);
+
+  const u = setup();
+  assert.equal(u.run(['--adhoc-for-test']).status, 0);
+  assert.equal(u.run(['--rollback']).status, 0);
+  const pointedElsewhere = { ...u.original, ProgramArguments: [u.other, 'a & b'] };
+  writeFileSync(u.plist, JSON.stringify(pointedElsewhere));
+  const before = readFileSync(u.plist);
+  const differs = u.run(['--adhoc-for-test']);
+  assert.notEqual(differs.status, 0);
+  assert.match(differs.stderr, /existing .*Example Adopt\.app differs/);
+  assert.deepEqual(readFileSync(u.plist), before);
+});
+
+test('refuses unknown labels, unlisted hosts, rollback without a backup and ad-hoc with the real HOME', { skip: nativeReason, timeout: 30000 }, () => {
+  const t = setup();
+  const env = { ...process.env, HOME: t.home, JOB_APPS_MANIFEST: path.join(t.home, 'job-apps.json') };
+  const unknown = spawnSync(process.execPath, [cli, 'com.example.absent', '--host', 'test'], { encoding: 'utf8', env });
+  assert.match(unknown.stderr, /not in the job-apps manifest/);
+  assert.match(t.run(['--host', 'm1']).stderr, /not listed for host m1/);
+  assert.match(t.run(['--rollback']).stderr, /no backup/);
+  const real = spawnSync(process.execPath, [cli, LABEL, '--host', 'test', '--adhoc-for-test'], { encoding: 'utf8', env: { ...env, HOME: process.env.HOME } });
+  assert.notEqual(real.status, 0);
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+});
