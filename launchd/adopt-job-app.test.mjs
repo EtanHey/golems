@@ -1,7 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -49,6 +49,15 @@ test('validator: apps outside ~/Applications in a .noindex folder, a real icon e
   assert.throws(variant(m => { m.jobs[3].icon = 'default'; }), /needs a real icon/);
   assert.throws(variant(m => { m.jobs.find(j => j.label === 'com.golems.stream-watcher').name = 'Stream Guard (Golems) 2'; }), /first 14 characters: "Stream Guard \(Golems\)"/);
   assert.throws(variant(m => { m.jobs[0].name = 'golems stream guard'; m.jobs[1].name = 'Golems Stream Watcher'; }), /first 14 characters/, 'case-insensitive');
+  // Codex r1 of #1441: judge the effective path, not the spelling.
+  assert.throws(variant(m => { m.appsDir = '~/Library/../Applications/Jobs.noindex'; }), /must not be inside ~\/Applications/, 'normalized');
+  assert.throws(variant(m => { m.appsDir = '~/Library/Gone.noindex/../Indexed'; }), /\.noindex folder/, 'a discarded .noindex component does not count');
+  assert.throws(variant(m => { m.appsDir = '~/applications/Jobs.noindex'; }), /must not be inside ~\/Applications/, 'case-insensitive like APFS');
+  assert.throws(variant(m => { m.appsDir = '~/../elsewhere/Jobs.noindex'; }), /stay inside ~/);
+  assert.throws(variant(m => { m.appsDir = '/opt/Jobs.noindex'; }), /~-relative/, 'absolute control');
+  assert.doesNotThrow(variant(m => { m.appsDir = '~/Library/Application Support/Golems/Jobs.noindex/'; }), 'trailing-slash control');
+  // P3: a defined icons.default does not re-enable the builder's plain tile.
+  assert.throws(variant(m => { m.icons.default = { repo: 'launchd/job-icon.png' }; m.jobs[3].icon = 'default'; }), /needs a real icon/);
 });
 
 test('checked-in manifest: repo icons are square PNG/ICNS files that exist', () => {
@@ -148,7 +157,7 @@ esac
   const newer = path.join(home, 'newer.plist');
   writeFileSync(newer, JSON.stringify({ ...original, StartInterval: 999 }));
   spawnSync('/usr/bin/plutil', ['-convert', 'xml1', newer]);
-  return { home, agents, clearSticky, newer, program, other, plist, original, originalBytes, run, app, listBackups, read, log, calls, isLoaded, mode, stray, launcher: path.join(app, 'Contents/MacOS/JobLauncher'), backups };
+  return { manifest, home, agents, clearSticky, newer, program, other, plist, original, originalBytes, run, app, listBackups, read, log, calls, isLoaded, mode, stray, launcher: path.join(app, 'Contents/MacOS/JobLauncher'), backups };
 }
 
 test('dry run writes nothing', { skip: nativeReason, timeout: 60000 }, () => {
@@ -260,6 +269,116 @@ test('relocate: a failed reload restores the old plist, keeps the old app where 
   assert.ok(existsSync(o.oldLauncher), 'old app not retired');
   assert.equal(existsSync(retiredDir(t)), false);
   assert.ok(t.isLoaded());
+});
+
+/** A relocated job, then something placed in the recreated former folder. */
+function relocated(t) {
+  const o = oldLayout(t);
+  const r = t.run(['--relocate', '--adhoc-for-test']);
+  assert.equal(r.status, 0, r.stderr);
+  mkdirSync(o.former, { recursive: true });
+  return o;
+}
+const appIntact = t => spawnSync('/usr/bin/codesign', ['--verify', '--strict', t.app]).status === 0 && existsSync(t.launcher);
+
+test('relocate refuses a former-folder Alias.app symlinked to the active app, and never touches the active app (Codex r1 P1)', { skip: nativeReason, timeout: 90000 }, () => {
+  const t = setup();
+  const o = relocated(t);
+  const alias = path.join(o.former, 'Alias.app');
+  symlinkSync(t.app, alias);
+  const r = t.run(['--relocate', '--adhoc-for-test']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Alias\.app is a symlink/);
+  assert.ok(appIntact(t), 'the active app keeps every file and its signature');
+  assert.ok(lstatSync(alias).isSymbolicLink(), 'the alias itself is left for a human');
+});
+
+test('relocate refuses a former-folder symlink to an app outside the approved folders, and a symlinked former folder (Codex r1 P1)', { skip: nativeReason, timeout: 90000 }, () => {
+  const t = setup();
+  const o = relocated(t);
+  const outsideDir = path.join(t.home, 'elsewhere');
+  const built = spawnSync(process.execPath, [path.join(here, 'build-job-app.mjs'), '--label', LABEL, '--name', 'Outside', '--program', t.program, '--out', outsideDir, '--adhoc-for-test'], { encoding: 'utf8' });
+  assert.equal(built.status, 0, built.stderr);
+  const outsideLauncher = path.join(outsideDir, 'Outside.app/Contents/MacOS/JobLauncher');
+  symlinkSync(path.join(outsideDir, 'Outside.app'), path.join(o.former, 'Outside.app'));
+  const r = t.run(['--relocate', '--adhoc-for-test']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Outside\.app is a symlink/);
+  assert.ok(existsSync(outsideLauncher), 'the outside app is untouched');
+  // The former folder itself a symlink to a folder holding a real app of this job.
+  unlinkSync(path.join(o.former, 'Outside.app'));
+  rmdirSync(o.former);
+  symlinkSync(outsideDir, o.former);
+  const r2 = t.run(['--relocate', '--adhoc-for-test']);
+  assert.equal(r2.status, 1);
+  assert.match(r2.stderr, /is a symlink/);
+  assert.ok(existsSync(outsideLauncher) && appIntact(t));
+});
+
+/** Relocate while removal of the old bundle fails midway (read-only Resources): the old app is left partial. */
+function partialRetire(t) {
+  const o = oldLayout(t);
+  const resources = path.join(o.oldApp, 'Contents/Resources');
+  chmodSync(resources, 0o555);
+  const r = t.run(['--relocate', '--adhoc-for-test']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /EACCES/);
+  assert.ok(existsSync(o.oldApp) && !existsSync(o.oldLauncher), 'old app left partial: launcher already removed');
+  assert.ok(appIntact(t) && t.isLoaded(), 'the job keeps running the new app');
+  const [archive] = readdirSync(retiredDir(t)).filter(f => f.endsWith('.zip'));
+  assert.ok(archive, 'the old app was archived before removal began');
+  return { ...o, archive: path.join(retiredDir(t), archive), resources };
+}
+// Restore write permission on whatever read-only directory the partial copy left, so cleanup can remove it.
+function unlockPartials(t, o) {
+  const dirs = [o.resources, ...(existsSync(retiredDir(t)) ? readdirSync(retiredDir(t)).filter(f => f.endsWith('.partial')).map(f => path.join(retiredDir(t), f, 'Contents/Resources')) : [])];
+  for (const dir of dirs) if (existsSync(dir)) chmodSync(dir, 0o755);
+}
+
+test('rollback after a partial retirement restores the old app from its archive before switching the plist (Codex r1 P2)', { skip: nativeReason, timeout: 90000 }, () => {
+  const t = setup();
+  const o = partialRetire(t);
+  try {
+    const back = t.run(['--rollback']);
+    assert.equal(back.status, 0, back.stderr);
+    assert.match(back.stdout, /incomplete copy is moved aside/);
+    assert.deepEqual(readFileSync(t.plist), o.oldBytes, 'old plist restored');
+    assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', o.oldApp]).status, 0, 'restored app complete and signed');
+    assert.ok(existsSync(o.oldLauncher));
+    assert.equal(existsSync(o.archive), false, 'archive discarded only after the restored app verified');
+    assert.equal(readdirSync(retiredDir(t)).filter(f => f.endsWith('.partial')).length, 1, 'the partial copy is kept aside, not deleted');
+    assert.ok(t.isLoaded());
+  } finally { unlockPartials(t, o); }
+});
+
+test('rollback refuses a partial old app with no archive and leaves the working definition loaded (Codex r1 P2)', { skip: nativeReason, timeout: 90000 }, () => {
+  const t = setup();
+  const o = partialRetire(t);
+  try {
+    unlinkSync(o.archive);
+    const current = readFileSync(t.plist);
+    const back = t.run(['--rollback']);
+    assert.equal(back.status, 1);
+    assert.match(back.stderr, /incomplete and has no archive/);
+    assert.deepEqual(readFileSync(t.plist), current, 'plist untouched');
+    assert.equal(t.read(t.plist).ProgramArguments[0], t.launcher);
+    assert.ok(appIntact(t) && t.isLoaded());
+  } finally { unlockPartials(t, o); }
+});
+
+test('context refuses an apps folder whose canonical path breaks the policy (a symlinked Jobs.noindex into ~/Applications)', { skip: nativeReason, timeout: 30000 }, () => {
+  const t = setup();
+  mkdirSync(path.join(t.home, 'Applications/Indexed'), { recursive: true });
+  mkdirSync(path.join(t.home, 'Library'), { recursive: true });
+  symlinkSync(path.join(t.home, 'Applications/Indexed'), path.join(t.home, 'Library/Jobs.noindex'));
+  const manifest = JSON.parse(readFileSync(t.manifest, 'utf8'));
+  manifest.appsDir = '~/Library/Jobs.noindex';
+  const variantFile = path.join(t.home, 'symlinked-apps.json');
+  writeFileSync(variantFile, JSON.stringify(manifest));
+  const r = t.run(['--dry-run', '--adhoc-for-test'], { JOB_APPS_MANIFEST: variantFile });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /must not be inside ~\/Applications/);
+  assert.equal(existsSync(path.join(t.home, 'Applications/Indexed/Example Adopt.app')), false);
 });
 
 test('relocate refuses a job not running one of its own apps outside appsDir', { skip: nativeReason, timeout: 30000 }, () => {

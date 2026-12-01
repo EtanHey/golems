@@ -206,8 +206,18 @@ It builds the app there (or reuses one that matches), then re-points
 adoption, and reloads. Only after that succeeds does it unregister this job's apps
 found in `formerAppsDirs` (or at `appsDir` under an older name) and move them to
 `appsDir/retired/`. A former folder left empty is removed. If the reload fails, the
-old plist is restored and the old app is never touched. `--rollback` after a
-relocation moves the retired app back before it restores the plist. For a job that
+old plist is restored and the old app is never touched. Retirement refuses, before anything changes, any symlink on the way: a symlinked
+`.app` entry, or a symlinked folder from `~` down. It also refuses any path that
+resolves to the active app. It removes only a complete, signed bundle of this job,
+directly inside an apps folder, and never follows a symlink. `--rollback` checks
+the definition it restores before touching the plist. If the old app is missing,
+or was left partial by a removal that failed midway, rollback extracts its archive
+into a staging folder. It verifies the staged copy, moves any partial copy aside
+to `retired/*.partial`, and puts the staged copy in place. The archive is
+discarded only after that copy verifies. Without an archive it refuses and leaves
+the working definition loaded. The `appsDir` checks apply to the normalized,
+case-insensitive path in the manifest and again to the canonical path on the host,
+so `..`, `~/applications` or a symlinked `Jobs.noindex` cannot get around them. For a job that
 a golems installer owns, rerunning that installer builds the app at `appsDir`;
 `--relocate` then only retires the old one. The M1 had no converted jobs at the
 time of the move, so the new default covers it.
