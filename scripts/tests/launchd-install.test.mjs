@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 // Retired jobs are booted out and their plists removed on install and uninstall (the agent-browser
@@ -20,7 +21,7 @@ function runInstaller({ loaded = false, failBootstrap = "", failBootout = false,
   mkdirSync(bin);
   mkdirSync(agents, { recursive: true });
   // The OAuth helper invokes /bin/launchctl directly: never execute it in this fixture.
-  writeFileSync(join(bin, "node"), '#!/bin/bash\nif [[ $1 == *named-program.mjs ]]; then exec "$REAL_NODE" "$@"; fi\nprintf "%s\\n" "$2" >> "$NODE_LOG"\n', { mode: 0o755 });
+  writeFileSync(join(bin, "node"), '#!/bin/bash\nif [[ $1 == *named-program.mjs || $1 == *job-app-program.mjs ]]; then exec "$REAL_NODE" "$@"; fi\nprintf "%s\\n" "$2" >> "$NODE_LOG"\n', { mode: 0o755 });
   // This fixture tests lifecycle ordering on every OS. Native plist validation
   // is covered by the separate macOS rendering tests, not this command stub.
   writeFileSync(join(bin, "plutil"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$PLUTIL_LOG"\n[[ "$1" == -lint && -f "$2" ]]\n', { mode: 0o755 });
@@ -67,9 +68,14 @@ fi
         REAL_NODE: Bun.which("node"), LAUNCHCTL_LOG: log, NODE_LOG: join(scratch, "node.log"), PLUTIL_LOG: join(scratch, "plutil.log"),
         LOADED: loaded ? "1" : "0", PREFIX_ONLY: prefixOnly ? "1" : "0", FAIL_BOOTSTRAP: failBootstrap || "no-such-label",
         FAIL_BOOTOUT: failBootout ? "1" : "0", UNLOAD_DELAY: String(unloadDelay),
+        // Native plist/signing commands fail as on the Linux runner, on every OS: the synthetic-HOME
+        // wrapper route must never need them (Codex r1 of #1439).
+        NODE_OPTIONS: `--import=${pathToFileURL(join(repoRoot, "scripts/tests/lib/no-native-plist.mjs")).href}`,
+        NO_NATIVE_LOG: join(scratch, "native.log"),
       },
       stdout: "pipe", stderr: "pipe",
     });
+    expect(existsSync(join(scratch, "native.log")) ? readFileSync(join(scratch, "native.log"), "utf8") : "", "no native plist call on the wrapper route").toBe("");
     check({
       result, agents,
       calls: readFileSync(log, "utf8").trim().split("\n"),

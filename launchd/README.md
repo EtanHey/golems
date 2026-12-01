@@ -176,12 +176,57 @@ changes nothing and says so. A job that was not loaded stays unloaded. A label a
 different bytes (an unsigned or edited app, a mismatched app, a missing
 association) is refused, and so is an existing app built for another program.
 Rollback keeps the replaced plist beside the backups and leaves the app installed.
-Icons come from the owner's app (VoiceBar, BrainBar) or the builder default; the
-golems mascot is SVG and needs a square PNG before a golems job is adopted.
+Icons come from the owner's app (VoiceBar, BrainBar), read from its installed
+bundle at build time, or the builder default. Golems jobs use
+`launchd/golems-mascot.png`, a 256 px square render of the README mascot. Its
+source, `launchd/golems-mascot-square.svg`, crops the mascot to a square and pins
+Menlo with `xml:space="preserve"` so the block art lines up. To regenerate it:
+`rsvg-convert -w 256 -h 256 launchd/golems-mascot-square.svg -o launchd/golems-mascot.png`.
 
-Every job in the manifest runs a bare runtime today, so its app is built with
+Rolling it out, one label at a time: run `--dry-run`, adopt, then check that job's
+own health signal before starting the next. For a periodic job, look for exit 0
+after one `launchctl kickstart` and a fresh output file. For a service, check that
+its port answers on localhost again. Adopt a job that runs every minute in the gap
+between runs, so the reload doesn't cut a run short. A job that is installed but
+not loaded gets its plist adopted and stays unloaded. On the M4 every job without
+an owner installer was adopted this way (Dec 2026), except the `needs-loader` ones
+and the deferred `com.tokenlayer.ship`.
+
+### Jobs an installer renders
+
+`owner_installer` in the manifest names the installer that renders a job's plist.
+A hand patch of such a job would be reverted by that installer's next run, so:
+
+- `"golems <installer>"`: the golems installer emits the app itself. `install-job.sh`
+  and `install.sh` call `job-app-program.mjs` instead of `named-program.mjs` on the
+  rendered candidate. For a manifest job listed for this host, it builds or reuses
+  the signed app with the original program (never the sh wrapper) as its fixed
+  target, then patches `ProgramArguments[0]` and `AssociatedBundleIdentifiers`.
+  Every other job keeps its named wrapper. `adopt-job-app.mjs` refuses these jobs,
+  except `--rollback`. An installer run with a HOME other than the account's keeps
+  the wrapper, so the installer tests never sign. That wrapper route runs no
+  macOS-only command (the Label is read from the XML), so the installer lifecycle
+  suite runs on Linux; `scripts/tests/lib/no-native-plist.mjs` makes those commands
+  fail in that suite on every OS to keep it so. On the M4 (Dec 2026) Golems Stream
+  Watcher, Golems Stream Guard and Golems Worktree Cleanup were converted this way,
+  from a worktree with `GOLEMS_ROOT=$HOME/Gits/golems` so the rendered paths match
+  the root checkout's. Design Skill Updates and the Drive OAuth Guard have their own
+  installers, which still write the wrapper; they are deferred until those
+  installers call `job-app-program.mjs`.
+- Any other owner (brainlayer, cmuxlayer, jobRadarCoach, voicelayer): the job must
+  be `deferred` until that repo's installer emits the launcher itself. The
+  validator enforces this.
+
+A job with `"deferred": "<reason>"` in the manifest is refused, even with
+`--dry-run`, until the reason is resolved and the field removed; `--rollback`
+still works. `com.tokenlayer.ship` is deferred: after the 29 Nov reboot it
+re-shipped duplicate rows, so it is not reloaded until a restart is shown not to
+re-ship.
+
+A job marked `"interpreter": true` runs a bare runtime, so its app is built with
 `--allow-interpreter`: fine for the name and icon, and never for a privacy
-grant. Jobs marked `needs-loader` reach a protected surface (iCloud Drive,
+grant. `"interpreter": false` jobs target a script or binary, which is still no
+protected loader. Jobs marked `needs-loader` reach a protected surface (iCloud Drive,
 Apple Events) and must first get a dedicated, protected loader as their target.
 
 System Settings caches background items: after a rollback the pane can keep
@@ -195,6 +240,10 @@ mode: write failure, hidden or failing listings after bootout and after
 bootstrap, a double failure, newer plists written mid-run, inheritable ACLs, a
 held lock and a 0600 plist. `ADOPT_TEST_MODES=adopt|rollback` runs one mode's legs.
 
+Proof: `node --test launchd/job-app-program.test.mjs` runs the installer step
+against a synthetic HOME with ad-hoc signing: the patch, app reuse on reinstall,
+the wrapper fallbacks, the synthetic-HOME refusal and the ownership refusals.
+
 Proof: `node --test launchd/build-job-app.test.mjs` builds an ad-hoc app under
 `docs.local/item17/`, exercises the actual native binary and checks sealing,
 arguments, env/cwd/stdin/stdout, exit status, signals and print-only patching.
@@ -202,6 +251,7 @@ The suite removes its generated apps and scratch after each run. CI runs the
 refusal tests on Linux; native proof skips with a named reason off macOS or
 without CLT clang.
 The tests do not touch real LaunchAgents, installed apps or signing identities.
-System Settings rendering and attribution of spawned interpreters remain
-**UNPROVEN**, as do TCC consent, update persistence and installed launchd
-behavior on either Mac. A separate authorized rollout must test those surfaces.
+The M4 rollout (Dec 2026) showed named rows in Login Items and showed that each
+adopted job kept running under launchd. Still **UNPROVEN**: attribution of
+spawned interpreters, TCC consent, persistence across updates, and anything on
+the M1.

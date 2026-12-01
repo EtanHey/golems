@@ -1,0 +1,142 @@
+// Installer step (job-app-program.mjs): golems installers emit the signed app themselves, and a hand
+// adoption of an installer-owned job is refused. Synthetic HOME, ad-hoc signing, fake lsregister;
+// nothing touches real LaunchAgents, installed apps or signing identities.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { validateManifest } from './adopt-job-app.mjs';
+import { programForInstall } from './job-app-program.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const nativeReason = process.platform !== 'darwin' ? 'macOS plutil/codesign required'
+  : spawnSync('/usr/bin/xcrun', ['--find', 'clang']).status !== 0 ? 'Command Line Tools clang missing' : false;
+
+const base = (jobs) => ({
+  schema: 1, appsDir: '~/Applications/Golems Jobs', backupsDir: '~/Library/Application Support/Golems Jobs/backups',
+  signingIdentity: 'unused', hosts: { test: { localHostName: 'none' } }, icons: {}, jobs,
+});
+const job = (extra = {}) => ({ label: 'com.golems.stream-watcher', name: 'Golems Stream Watcher', owner: 'golems', icon: 'default', hosts: ['test'], adopted: [], interpreter: false, privacy: 'not-scanned', ...extra });
+
+test('validator: another repo\'s installer means the job stays deferred here', () => {
+  assert.throws(() => validateManifest(base([job({ owner_installer: 'brainlayer scripts/launchd/install.sh' })])), /defer it until that installer emits the launcher/);
+  assert.doesNotThrow(() => validateManifest(base([job({ owner_installer: 'brainlayer scripts/launchd/install.sh', deferred: 'owner installer must emit the launcher' })])));
+  assert.doesNotThrow(() => validateManifest(base([job({ owner_installer: 'golems launchd/install-job.sh' })])));
+  assert.throws(() => validateManifest(base([job({ owner_installer: ' ' })])), /owner_installer must name/);
+});
+
+test('the synthetic-HOME wrapper route runs no native plist command (portable, also on Linux CI)', () => {
+  mkdirSync(path.resolve(here, '../docs.local/job-app-program-test'), { recursive: true });
+  const dir = mkdtempSync(path.resolve(here, '../docs.local/job-app-program-test/portable-'));
+  try {
+    const home = path.join(dir, 'home'); mkdirSync(home);
+    const file = path.join(dir, 'com.golems.worktree-gc.plist.candidate');
+    // Hand-written XML: rendering it needs no plutil either.
+    writeFileSync(file, '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.golems.worktree-gc</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/bash</string>\n\t\t<string>/x/worktree-gc-nightly.sh</string>\n\t</array>\n</dict>\n</plist>\n');
+    const log = path.join(dir, 'native.log');
+    const preload = pathToFileURL(path.resolve(here, '../scripts/tests/lib/no-native-plist.mjs')).href;
+    // The checked-in manifest gives this label to a golems installer, so only the HOME gate keeps it on the wrapper.
+    const r = spawnSync(process.execPath, ['--import', preload, path.join(here, 'job-app-program.mjs'), file], { encoding: 'utf8', env: { ...process.env, HOME: home, NO_NATIVE_LOG: log } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /com\.golems\.worktree-gc skipped \(HOME is not the account home\)/);
+    assert.equal(existsSync(log) ? readFileSync(log, 'utf8') : '', '', 'no native plist command was attempted');
+    assert.match(readFileSync(file, 'utf8'), /<string>[^<]*\/\.local\/lib\/golems\/Golems Worktree Cleanup<\/string>/);
+  } finally { cleanup(dir); }
+});
+
+const scratch = path.resolve(here, '../docs.local/job-app-program-test');
+let root;
+function cleanup(dir) {
+  for (const name of readdirSync(dir)) {
+    const file = path.join(dir, name);
+    if (lstatSync(file).isDirectory()) cleanup(file); else unlinkSync(file);
+  }
+  rmdirSync(dir);
+}
+after(() => { if (root) cleanup(root); });
+
+function setup(jobs) {
+  mkdirSync(scratch, { recursive: true });
+  root ??= mkdtempSync(path.join(scratch, 'proof-'));
+  const home = mkdtempSync(path.join(root, 'home-'));
+  const bin = path.join(home, 'bin'); mkdirSync(bin);
+  const program = path.join(bin, 'stream watcher.sh'); writeFileSync(program, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const calls = path.join(home, 'calls');
+  const lsregister = path.join(bin, 'lsregister'); writeFileSync(lsregister, `#!/bin/sh\necho "lsregister $*" >> '${calls}'\n`, { mode: 0o755 });
+  const manifest = path.join(home, 'job-apps.json'); writeFileSync(manifest, JSON.stringify(base(jobs)));
+  const env = { ...process.env, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LSREGISTER: lsregister };
+  let renders = 0;
+  const render = (label = 'com.golems.stream-watcher') => {
+    const file = path.join(home, `${label}.${++renders}.candidate.plist`);
+    writeFileSync(file, JSON.stringify({ Label: label, ProgramArguments: [program, 'theo', 'best'], KeepAlive: true, EnvironmentVariables: { KEEP: 'yes' } }));
+    spawnSync('/usr/bin/plutil', ['-convert', 'xml1', file]);
+    return file;
+  };
+  const read = file => JSON.parse(spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' }).stdout);
+  const app = path.join(home, 'Applications/Golems Jobs/Golems Stream Watcher.app');
+  return { home, env, program, render, read, app, calls, launcher: path.join(app, 'Contents/MacOS/JobLauncher') };
+}
+
+test('a golems-installed job gets its app as argv[0] plus the association; a second install reuses the app', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup([job({ owner_installer: 'golems launchd/install-job.sh' })]);
+  const logs = [];
+  const opts = { env: t.env, host: 'test', accountHome: '/nonexistent-account', adhocForTest: true, log: m => logs.push(m) };
+  const first = t.render();
+  assert.equal(programForInstall(first, opts), 'app');
+  const patched = t.read(first);
+  assert.deepEqual(patched.ProgramArguments, [t.launcher, 'theo', 'best'], 'only argv[0] changes');
+  assert.deepEqual(patched.AssociatedBundleIdentifiers, ['com.golems.stream-watcher.app']);
+  assert.deepEqual(patched.EnvironmentVariables, { KEEP: 'yes' });
+  assert.equal(patched.KeepAlive, true);
+  const info = t.read(path.join(t.app, 'Contents/Info.plist'));
+  assert.equal(info.JobLauncherProgram, t.program, 'the app targets the original program, never a wrapper');
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', t.app]).status, 0);
+  // The launcher really runs the original program with the plist's arguments.
+  assert.equal(spawnSync(t.launcher, ['theo']).status, 0);
+  assert.equal(existsSync(path.join(t.home, '.local/lib/golems')), false, 'no sh wrapper written');
+  const second = t.render();
+  assert.equal(programForInstall(second, opts), 'app');
+  assert.deepEqual(readFileSync(second), readFileSync(first), 'reinstall renders the same bytes');
+  assert.match(logs.at(-1), /reused/);
+  assert.equal(readFileSync(t.calls, 'utf8').trim().split('\n').length, 2, 'lsregister -f on each install');
+  // An already-patched candidate is refused rather than double-wrapped.
+  assert.throws(() => programForInstall(second, opts), /render from source/);
+});
+
+test('jobs the manifest does not give to a golems installer keep the named wrapper', { skip: nativeReason, timeout: 60000 }, () => {
+  for (const jobs of [[], [job({ owner_installer: 'brainlayer x', deferred: 'owner installer must emit the launcher' })], [job()]]) {
+    const t = setup(jobs);
+    const file = t.render();
+    assert.equal(programForInstall(file, { env: t.env, host: 'test', accountHome: '/nonexistent-account', adhocForTest: true, log: () => {} }), 'wrapper');
+    assert.equal(t.read(file).ProgramArguments[0], path.join(t.home, '.local/lib/golems/Golems Stream Watcher'));
+    assert.equal(existsSync(t.app), false);
+  }
+});
+
+test('a synthetic HOME without the test flag, or an unlisted host, keeps the wrapper (installer tests never sign)', { skip: nativeReason, timeout: 60000 }, () => {
+  for (const [host, adhocForTest, reason] of [['test', false, /HOME is not the account home/], ['m1', true, /no app for host m1/]]) {
+    const t = setup([job({ owner_installer: 'golems launchd/install-job.sh' })]);
+    const logs = [];
+    const file = t.render();
+    assert.equal(programForInstall(file, { env: t.env, host, accountHome: '/nonexistent-account', adhocForTest, log: m => logs.push(m) }), 'wrapper');
+    assert.match(logs.join('\n'), reason);
+    assert.equal(existsSync(t.app), false);
+  }
+  const t = setup([job({ owner_installer: 'golems launchd/install-job.sh' })]);
+  assert.throws(() => programForInstall(t.render(), { env: t.env, host: 'test', accountHome: t.home, adhocForTest: true }), /synthetic HOME/);
+});
+
+test('adopt-job-app refuses to hand-patch a golems-installed job (the next install would revert it); rollback still runs', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup([job({ owner_installer: 'golems launchd/install-job.sh' })]);
+  const agents = path.join(t.home, 'Library/LaunchAgents'); mkdirSync(agents, { recursive: true });
+  writeFileSync(path.join(agents, 'com.golems.stream-watcher.plist'), readFileSync(t.render()));
+  const cli = path.join(here, 'adopt-job-app.mjs');
+  const run = args => spawnSync(process.execPath, [cli, 'com.golems.stream-watcher', '--host', 'test', ...args], { encoding: 'utf8', env: t.env });
+  const r = run(['--dry-run', '--adhoc-for-test']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /installed by launchd\/install-job\.sh; reinstall it through that installer/);
+  const rb = run(['--rollback', '--dry-run']);
+  assert.match(rb.stderr, /no backup/, 'rollback is not refused for ownership');
+});
