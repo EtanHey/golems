@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateManifest } from './adopt-job-app.mjs';
 import { programForInstall } from './job-app-program.mjs';
 
@@ -25,6 +25,25 @@ test('validator: another repo\'s installer means the job stays deferred here', (
   assert.doesNotThrow(() => validateManifest(base([job({ owner_installer: 'brainlayer scripts/launchd/install.sh', deferred: 'owner installer must emit the launcher' })])));
   assert.doesNotThrow(() => validateManifest(base([job({ owner_installer: 'golems launchd/install-job.sh' })])));
   assert.throws(() => validateManifest(base([job({ owner_installer: ' ' })])), /owner_installer must name/);
+});
+
+test('the synthetic-HOME wrapper route runs no native plist command (portable, also on Linux CI)', () => {
+  mkdirSync(path.resolve(here, '../docs.local/job-app-program-test'), { recursive: true });
+  const dir = mkdtempSync(path.resolve(here, '../docs.local/job-app-program-test/portable-'));
+  try {
+    const home = path.join(dir, 'home'); mkdirSync(home);
+    const file = path.join(dir, 'com.golems.worktree-gc.plist.candidate');
+    // Hand-written XML: rendering it needs no plutil either.
+    writeFileSync(file, '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.golems.worktree-gc</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/bash</string>\n\t\t<string>/x/worktree-gc-nightly.sh</string>\n\t</array>\n</dict>\n</plist>\n');
+    const log = path.join(dir, 'native.log');
+    const preload = pathToFileURL(path.resolve(here, '../scripts/tests/lib/no-native-plist.mjs')).href;
+    // The checked-in manifest gives this label to a golems installer, so only the HOME gate keeps it on the wrapper.
+    const r = spawnSync(process.execPath, ['--import', preload, path.join(here, 'job-app-program.mjs'), file], { encoding: 'utf8', env: { ...process.env, HOME: home, NO_NATIVE_LOG: log } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /com\.golems\.worktree-gc skipped \(HOME is not the account home\)/);
+    assert.equal(existsSync(log) ? readFileSync(log, 'utf8') : '', '', 'no native plist command was attempted');
+    assert.match(readFileSync(file, 'utf8'), /<string>[^<]*\/\.local\/lib\/golems\/Golems Worktree Cleanup<\/string>/);
+  } finally { cleanup(dir); }
 });
 
 const scratch = path.resolve(here, '../docs.local/job-app-program-test');

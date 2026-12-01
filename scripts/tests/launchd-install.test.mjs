@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 // Retired jobs are booted out and their plists removed on install and uninstall (the agent-browser
@@ -67,9 +68,14 @@ fi
         REAL_NODE: Bun.which("node"), LAUNCHCTL_LOG: log, NODE_LOG: join(scratch, "node.log"), PLUTIL_LOG: join(scratch, "plutil.log"),
         LOADED: loaded ? "1" : "0", PREFIX_ONLY: prefixOnly ? "1" : "0", FAIL_BOOTSTRAP: failBootstrap || "no-such-label",
         FAIL_BOOTOUT: failBootout ? "1" : "0", UNLOAD_DELAY: String(unloadDelay),
+        // Native plist/signing commands fail as on the Linux runner, on every OS: the synthetic-HOME
+        // wrapper route must never need them (Codex r1 of #1439).
+        NODE_OPTIONS: `--import=${pathToFileURL(join(repoRoot, "scripts/tests/lib/no-native-plist.mjs")).href}`,
+        NO_NATIVE_LOG: join(scratch, "native.log"),
       },
       stdout: "pipe", stderr: "pipe",
     });
+    expect(existsSync(join(scratch, "native.log")) ? readFileSync(join(scratch, "native.log"), "utf8") : "", "no native plist call on the wrapper route").toBe("");
     check({
       result, agents,
       calls: readFileSync(log, "utf8").trim().split("\n"),

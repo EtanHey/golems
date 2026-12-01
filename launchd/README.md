@@ -204,7 +204,10 @@ A hand patch of such a job would be reverted by that installer's next run, so:
   target, then patches `ProgramArguments[0]` and `AssociatedBundleIdentifiers`.
   Every other job keeps its named wrapper. `adopt-job-app.mjs` refuses these jobs,
   except `--rollback`. An installer run with a HOME other than the account's keeps
-  the wrapper, so the installer tests never sign. On the M4 (Dec 2026) Golems Stream
+  the wrapper, so the installer tests never sign. That wrapper route runs no
+  macOS-only command (the Label is read from the XML), so the installer lifecycle
+  suite runs on Linux; `scripts/tests/lib/no-native-plist.mjs` makes those commands
+  fail in that suite on every OS to keep it so. On the M4 (Dec 2026) Golems Stream
   Watcher, Golems Stream Guard and Golems Worktree Cleanup were converted this way,
   from a worktree with `GOLEMS_ROOT=$HOME/Gits/golems` so the rendered paths match
   the root checkout's. Design Skill Updates and the Drive OAuth Guard have their own
