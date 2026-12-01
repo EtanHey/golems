@@ -213,7 +213,8 @@ A hand patch of such a job would be reverted by that installer's next run, so:
   the root checkout's. Design Skill Updates (`install-design-skill-updates.mjs`) and
   the Drive OAuth Guard (`scripts/install-google-drive-oauth-guard.mjs`) have their
   own installers. They hand the raw rendered plist to `job-app-program.mjs` the same
-  way, so `NODE_BIN` is the app's fixed target.
+  way, so `NODE_BIN` is the app's fixed target. Both were converted on the M4 this
+  way (Dec 2026).
 - Any other owner (brainlayer, cmuxlayer, jobRadarCoach, voicelayer): the job must
   be `deferred` until that repo's installer emits the launcher itself. The
   validator enforces this.
