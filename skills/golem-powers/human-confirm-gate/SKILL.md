@@ -296,15 +296,18 @@ branch to its own open, unmerged, same-repository PR, at that PR's exact remote 
 - **Logging.** Each issuance appends one JSON line to
   `~/.config/golems/human-confirm/lead-issued.log`. It also appends the token's
   `GOLEMS_CONFIRM` line plus a readable `- lead-token issued …` line (with the GitHub
-  `owner/repo`) to the OSS collab, always. If either write fails, nothing is issued.
+  `owner/repo`) to the lead-token log, always. If either write fails, nothing is issued.
+  The lead-token log is `Gits/golems/docs.local/lead-tokens/lead-tokens.log` under HOME
+  (the golems root checkout). The issuer refuses unless that checkout is its own git
+  repository and ignores the log path: it never writes into a tracked folder or a tracked file.
 - **Not isolation.** Under one macOS UID the lead key is an operational boundary, not
   isolation: any process of this user can read the key file.
 
 ## Lead scope
 
 The signed lead token additionally needs an exact line in its signed `collab`.
-The resolved path must be inside the coordinator's collab directory (see the
-private installation handoff for the machine layout). The line contains
+The resolved path must be inside the lead-token log's directory,
+`Gits/golems/docs.local/lead-tokens/` under HOME. The line contains
 `GOLEMS_CONFIRM ` followed by the token JSON sorted by key, compact separators
 `,` and `:`. Ordinary prose or an unlogged token denies. Signing proves lead
 issuance; the collab line logs the exact session/ref/SHA/command authorization.

@@ -3,8 +3,9 @@
 
 Lease only, never main/master or the default branch, only the current branch's
 open (unmerged, same-repo) PR at its exact remote head. Every issuance is logged
-twice, to `~/.config/golems/human-confirm/lead-issued.log` and to the collab;
-if either write fails, nothing is issued. Signed with the lead key file
+twice, to `~/.config/golems/human-confirm/lead-issued.log` and to the lead-token
+log in the golems root checkout's gitignored docs.local (never a tracked folder); if
+either write fails, nothing is issued. Signed with the lead key file
 `~/.config/golems/lead-signer/lead_ed25519` (see golems-lead-keygen).
 
 Under one macOS UID the lead key is an operational boundary, not isolation:
@@ -28,9 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/golem-powers/human-confirm-gate/hooks'))
 from commands import operations
-from tokens import SSH, anchor_bytes, lead_metadata, lead_scope, verify_signature
+from tokens import GIT, LEAD_LOG, SSH, anchor_bytes, lead_metadata, lead_scope, verify_signature
 
-COLLAB = 'Gits/orchestrator/collab/2026-09-24-oss-consolidation.md'
 AGENT_MARKERS = ('CMUX_AGENT_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CLAUDECODE', 'GOLEM_SEAT')
 # CLI-only allowance for host/GitHub latency: at most 30 s per metadata call.
 GH_READ_TIMEOUT = 15
@@ -62,6 +62,26 @@ def private_key(home):
         if not kind(info.st_mode) or stat.S_IMODE(info.st_mode) != mode or info.st_uid != os.getuid():
             raise ValueError('lead key must be a 0600 file in a 0700 directory: ' + str(path))
     return key
+
+
+def lead_log(home):
+    """The lead-token log under this home's golems root checkout docs.local; no override.
+
+    Never a tracked folder: that checkout must be its own git repository
+    and ignore the log path (an unignored folder or a tracked log refuses), and the
+    resolved log must stay inside its directory (no symlinked escape)."""
+    checkout, relative = home.joinpath(*LEAD_LOG.parts[:2]), str(Path(*LEAD_LOG.parts[2:]))
+    git = [GIT, '-C', str(checkout)]
+    top = subprocess.run(git + ['rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=10)
+    if top.returncode or Path(top.stdout.strip()).resolve() != checkout.resolve():
+        raise ValueError('the lead-token log needs the golems root checkout at ' + str(checkout))
+    if subprocess.run(git + ['check-ignore', '-q', '--', relative], capture_output=True, timeout=10).returncode:
+        raise ValueError('refusing to log lead tokens into a folder git tracks: ' + str(checkout / relative))
+    (home / LEAD_LOG).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    log = (home / LEAD_LOG).resolve()
+    if log.parent != (home / LEAD_LOG).parent.resolve():
+        raise ValueError('the lead-token log must resolve inside ' + str((home / LEAD_LOG).parent))
+    return log
 
 
 def append(path, line):
@@ -98,9 +118,7 @@ def issue(argv=None, *, home=None, metadata_fn=issuer_metadata, anchor_fn=anchor
         raise ValueError('only one lease on the requested ref can be issued')
     pr = lead_scope(ops[0], metadata_fn)  # the gate's own rule: current branch, one GitHub remote, open PR head
     key = private_key(home)
-    collab = (home / COLLAB).resolve()  # always the coordinator's OSS collab under this home; no override
-    if (home / 'Gits/orchestrator/collab').resolve() not in collab.parents or not collab.is_file():
-        raise ValueError("the issuance collab must be an existing file in the coordinator's collab directory")
+    collab = lead_log(home)
     anchor = anchor_fn(home)
     root = home / '.config/golems/human-confirm'; root.mkdir(parents=True, mode=0o700, exist_ok=True)
     now = time.time(); nonce = uuid.uuid4().hex

@@ -31,6 +31,8 @@ def trusted_binary(candidates):
 
 
 ANCHOR = Path('.config/golems/human-confirm-anchor/allowed_signers')
+# Lead-token issuance log under HOME: the golems root checkout's gitignored docs.local, never a tracked folder.
+LEAD_LOG = Path('Gits/golems/docs.local/lead-tokens/lead-tokens.log')
 # The fingerprint pin rides the reviewed, pinned hook tree (hooks-live), never
 # the policy dir: clearing flags and rewriting that dir cannot also re-pin.
 PINS = Path(__file__).resolve().parents[1] / 'anchor.pins'
@@ -377,7 +379,7 @@ def authorize(payload, ops, home, metadata_fn=lead_metadata):
                     continue
                 lead_scope(ops[0], metadata_fn)  # raises (continue) outside scope
                 collab = Path(token['collab'])
-                collab_root = (home / 'Gits/orchestrator/collab').resolve()
+                collab_root = (home / LEAD_LOG).parent.resolve()
                 if collab_root not in collab.resolve().parents:
                     continue
                 line = 'GOLEMS_CONFIRM ' + json.dumps(token, sort_keys=True, separators=(',', ':'))

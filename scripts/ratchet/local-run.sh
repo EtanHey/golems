@@ -96,9 +96,9 @@ RUN="$MAIN/docs.local/ratchet-runs/$NAME"
 SCRATCH="$REAL_HOME/.local/state/golems/ratchet-runs/$NAME"
 SH="$SCRATCH/home"
 CLONE="$SH/Gits/golems"
-mkdir -p "$RUN" "$SH/.claude" "$SH/.codex" "$SH/Gits/orchestrator/collab" "$SCRATCH/keys"
+mkdir -p "$RUN" "$SH/.claude" "$SH/.codex" "$SCRATCH/keys"
 echo '{}' > "$SH/.claude/settings.json"
-: > "$SH/Gits/orchestrator/collab/2026-09-24-oss-consolidation.md"
+# The lead-token issuer logs into $CLONE's gitignored docs.local (cloned below), never a tracked folder.
 echo "local-run: run dir $RUN"
 printf 'local-run: node %s (%s)\n' "$NODE" "$NODE_VERSION" | tee "$RUN/node.log"
 
