@@ -202,6 +202,13 @@ class LeadIssuer(Fixture, unittest.TestCase):
         subprocess.run(['git', '-C', str(checkout), 'add', '-f', str(self.collab)], check=True)
         (checkout / '.gitignore').write_text('docs.local/\n')  # ignored folder, but the log itself is tracked
         self.assertIsNotNone(self.refused())
+        # The caller's git environment cannot make the tracked log look ignored. GIT_DIR would also
+        # fail the branch scope check, so the scope rule is stubbed open to reach the log check.
+        other = self.home / 'other-repo'; subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        for name, env in {'alternate index': dict(GIT_INDEX_FILE=str(self.home / 'empty-index')),
+                          'other repository': dict(GIT_DIR=str(other / '.git'))}.items():
+            with self.subTest(name), patch.dict(os.environ, env), patch.object(self.issuer, 'lead_scope', lambda op, fn: dict(self.pr)):
+                self.assertIsNotNone(self.refused())
         shutil.rmtree(checkout / '.git')  # not its own checkout: never fall back to an enclosing repository
         self.assertIsNotNone(self.refused())
         self.assertEqual((self.store(), self.collab.read_text()), (issued, logged))

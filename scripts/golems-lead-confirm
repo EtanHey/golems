@@ -71,11 +71,15 @@ def lead_log(home):
     and ignore the log path (an unignored folder or a tracked log refuses), and the
     resolved log must stay inside its directory (no symlinked escape)."""
     checkout, relative = home.joinpath(*LEAD_LOG.parts[:2]), str(Path(*LEAD_LOG.parts[2:]))
-    git = [GIT, '-C', str(checkout)]
-    top = subprocess.run(git + ['rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=10)
+    # Only the checkout decides: no caller GIT_* override (an alternate index or GIT_DIR could make a
+    # tracked log look ignored), no global/system config and no global excludes file.
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    git = [GIT, '-C', str(checkout), '-c', 'core.excludesFile=' + os.devnull]
+    top = subprocess.run(git + ['rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=10, env=env)
     if top.returncode or Path(top.stdout.strip()).resolve() != checkout.resolve():
         raise ValueError('the lead-token log needs the golems root checkout at ' + str(checkout))
-    if subprocess.run(git + ['check-ignore', '-q', '--', relative], capture_output=True, timeout=10).returncode:
+    if subprocess.run(git + ['check-ignore', '-q', '--', relative], capture_output=True, timeout=10, env=env).returncode:
         raise ValueError('refusing to log lead tokens into a folder git tracks: ' + str(checkout / relative))
     (home / LEAD_LOG).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     log = (home / LEAD_LOG).resolve()
