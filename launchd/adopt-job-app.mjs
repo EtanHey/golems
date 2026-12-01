@@ -2,9 +2,10 @@
 // so Login Items shows "<Name>" with an icon instead of a bare runtime.
 //   node launchd/adopt-job-app.mjs <label> [--dry-run] [--host m4|m1] [--sign IDENTITY]
 //   node launchd/adopt-job-app.mjs <label> --rollback [--dry-run] [--host m4|m1]
+//   node launchd/adopt-job-app.mjs <label> --relocate [--dry-run] [--host m4|m1]   (move onto appsDir/name/icon)
 // Test seams: HOME, JOB_APPS_MANIFEST, JOB_APPS_LAUNCHCTL, JOB_APPS_LSREGISTER;
 // --adhoc-for-test is refused unless HOME is synthetic.
-import { chmodSync, closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
@@ -17,6 +18,35 @@ const repoRoot = path.resolve(here, '..');
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 const PRIVACY = ['none-found', 'not-scanned', 'needs-loader'];
 const LABEL = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+export const NAME_PREFIX = 14;
+/**
+ * The apps folder must not be (inside) an Applications folder, which the Apps view lists, and must sit in a `.noindex`
+ * folder, which Spotlight skips. Case-insensitive, like the default APFS volume. `home` is `~` for the manifest form.
+ */
+export function assertAppsDirPolicy(dir, home) {
+  const lower = dir.toLowerCase();
+  for (const apps of [`${home}/applications`, '/applications']) {
+    if (lower === apps.toLowerCase() || lower.startsWith(`${apps.toLowerCase()}/`)) throw Error(`appsDir must not be inside ${apps === '/applications' ? '/Applications' : '~/Applications'} (the Apps view lists it): ${dir}`);
+  }
+  if (!dir.split('/').some(part => part.toLowerCase().endsWith('.noindex'))) throw Error(`appsDir must sit in a .noindex folder (Spotlight indexes app bundles elsewhere): ${dir}`);
+}
+/** Canonical form of a path that may not exist yet: realpath of its deepest existing ancestor plus the rest. */
+function canonical(target) {
+  const rest = [];
+  let probe = path.resolve(target);
+  while (!existsSync(probe)) { rest.unshift(path.basename(probe)); probe = path.dirname(probe); }
+  return path.join(realpathSync(probe), ...rest);
+}
+/** Refuse a path any component of which (from `home` down) is a symlink. */
+function assertNoSymlinks(home, target) {
+  let probe = home;
+  for (const part of path.relative(home, target).split(path.sep).filter(Boolean)) {
+    probe = path.join(probe, part);
+    if (lstatOrUndefined(probe)?.isSymbolicLink()) throw Error(`refusing ${target}: ${probe} is a symlink`);
+  }
+}
+function lstatOrUndefined(file) { try { return lstatSync(file); } catch { return undefined; } }
+const LAUNCHER_TAIL = '/Contents/MacOS/JobLauncher';
 
 function command(program, args, options = {}) {
   const result = spawnSync(program, args, { encoding: 'utf8', ...options });
@@ -32,6 +62,14 @@ export function validateManifest(manifest) {
   const fail = message => { throw Error(`job-apps manifest: ${message}`); };
   if (manifest?.schema !== 1 || !Array.isArray(manifest.jobs)) fail('schema 1 with a jobs array required');
   for (const key of ['appsDir', 'backupsDir']) if (!manifest[key]?.startsWith('~/')) fail(`${key} must be ~-relative`);
+  // macOS lists every app under an Applications folder in its Apps view, and Spotlight indexes app bundles
+  // elsewhere in the home folder too (tested on macOS 27, Dec 2026); a `.noindex` folder keeps them out of both.
+  // Judge the effective path: normalized (no `..` tricks), case-insensitive (APFS default); context() repeats the
+  // check on the canonical path once symlinks can be resolved on this host.
+  const appsDir = path.posix.normalize(manifest.appsDir).replace(/(.)\/+$/, '$1');
+  if (!appsDir.startsWith('~/') || appsDir.split('/').includes('..')) fail('appsDir must stay inside ~ after normalizing');
+  try { assertAppsDirPolicy(appsDir, '~'); } catch (error) { fail(error.message); }
+  if (manifest.formerAppsDirs !== undefined && (!Array.isArray(manifest.formerAppsDirs) || manifest.formerAppsDirs.some(d => typeof d !== 'string' || !d.startsWith('~/') || d === manifest.appsDir))) fail('formerAppsDirs must be ~-relative and differ from appsDir');
   const hosts = Object.keys(manifest.hosts ?? {});
   const seen = new Set();
   for (const job of manifest.jobs) {
@@ -39,7 +77,8 @@ export function validateManifest(manifest) {
     seen.add(job.label);
     if (!job.name?.trim() || /[/:\x00-\x1f]/.test(job.name)) fail(`bad name for ${job.label}`);
     if (!job.owner) fail(`owner missing for ${job.label}`);
-    if (job.icon !== 'default' && !manifest.icons?.[job.icon]) fail(`unknown icon ${job.icon} for ${job.label}`);
+    // The builder's plain default tile reads as "no icon" in Login Items: every job names a real one.
+    if (job.icon === 'default' || !manifest.icons?.[job.icon]) fail(`${job.label} needs a real icon from icons (not "${job.icon}")`);
     if (!Array.isArray(job.hosts) || !job.hosts.length || job.hosts.some(h => !hosts.includes(h))) fail(`bad hosts for ${job.label}`);
     if (!Array.isArray(job.adopted) || job.adopted.some(h => !job.hosts.includes(h))) fail(`adopted must be a subset of hosts for ${job.label}`);
     if (typeof job.interpreter !== 'boolean' || !PRIVACY.includes(job.privacy)) fail(`interpreter/privacy missing for ${job.label}`);
@@ -52,6 +91,13 @@ export function validateManifest(manifest) {
     }
   }
   if (new Set(manifest.jobs.map(j => j.name)).size !== manifest.jobs.length) fail('names must be unique (one app per job)');
+  // Narrow views truncate after about 14 characters ("Golems Stream…" was two jobs): the start must tell them apart.
+  const prefixes = new Map();
+  for (const job of manifest.jobs) {
+    const prefix = job.name.slice(0, NAME_PREFIX).toLowerCase();
+    if (prefixes.has(prefix)) fail(`names must differ in their first ${NAME_PREFIX} characters: "${prefixes.get(prefix)}" and "${job.name}"`);
+    prefixes.set(prefix, job.name);
+  }
   return manifest;
 }
 
@@ -61,14 +107,15 @@ export function loadManifest(file = process.env.JOB_APPS_MANIFEST || path.join(h
 
 function parse(argv) {
   const options = { label: argv[0] };
-  if (!LABEL.test(options.label ?? '')) throw Error('usage: adopt-job-app.mjs <label> [--dry-run] [--rollback] [--host NAME] [--sign IDENTITY]');
+  if (!LABEL.test(options.label ?? '')) throw Error('usage: adopt-job-app.mjs <label> [--dry-run] [--rollback|--relocate] [--host NAME] [--sign IDENTITY]');
   for (let i = 1; i < argv.length; i++) {
     const key = argv[i];
-    if (['--dry-run', '--rollback', '--adhoc-for-test'].includes(key)) { options[key.slice(2)] = true; continue; }
+    if (['--dry-run', '--rollback', '--relocate', '--adhoc-for-test'].includes(key)) { options[key.slice(2)] = true; continue; }
     if (!['--host', '--sign'].includes(key) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw Error(`invalid option or missing value: ${key}`);
     options[key.slice(2)] = argv[++i];
   }
   if (options['adhoc-for-test'] && options.sign) throw Error('use either --sign or --adhoc-for-test');
+  if (options.rollback && options.relocate) throw Error('use either --rollback or --relocate');
   return options;
 }
 
@@ -82,7 +129,8 @@ export function context(options, env = process.env) {
   // A deferred job must not be reloaded; rollback stays available.
   if (job.deferred && !options.rollback) throw Error(`${job.label} is deferred: ${job.deferred}`);
   // A hand-patched plist would be reverted by the next install; the installer adopts it instead.
-  if (job.owner_installer?.startsWith('golems ') && !options.rollback && !options.installer) {
+  // --relocate only moves an adopted job to the manifest's appsDir, name and icon: the same bytes the installer emits.
+  if (job.owner_installer?.startsWith('golems ') && !options.rollback && !options.installer && !options.relocate) {
     throw Error(`${job.label} is installed by ${job.owner_installer.slice('golems '.length)}; reinstall it through that installer, which emits the app itself`);
   }
   let host = options.host;
@@ -92,10 +140,15 @@ export function context(options, env = process.env) {
     if (!host) throw Error(`unknown host ${local}; pass --host`);
   }
   if (!job.hosts.includes(host)) throw Error(`${job.label} is not listed for host ${host}`);
-  const appsDir = tilde(manifest.appsDir, home);
+  const appsDir = path.normalize(tilde(manifest.appsDir, home)).replace(/(.)\/+$/, '$1');
+  // The manifest form passed validation; the effective folder on this host must too (a symlinked Jobs.noindex
+  // pointing into ~/Applications, say).
+  assertAppsDirPolicy(canonical(appsDir), realpathSync(home));
   const app = path.join(appsDir, `${job.name}.app`);
   return {
     home, host, job, manifest, appsDir, app,
+    formerAppsDirs: (manifest.formerAppsDirs ?? []).map(d => tilde(d, home)),
+    retiredDir: path.join(appsDir, 'retired'),
     launcher: path.join(app, 'Contents/MacOS/JobLauncher'),
     id: `${job.label}.app`,
     plist: path.join(home, 'Library/LaunchAgents', `${job.label}.plist`),
@@ -121,10 +174,11 @@ function readJob(file) {
   return { label: get('Label', 'raw'), args, associations: get('AssociatedBundleIdentifiers') ?? [] };
 }
 
-function appInfo(c) {
-  if (!existsSync(c.app)) return undefined;
-  const verified = spawnSync('/usr/bin/codesign', ['--verify', '--strict', c.app]).status === 0;
-  const info = JSON.parse(command('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', path.join(c.app, 'Contents/Info.plist')]));
+function appInfo(c) { return readAppInfo(c.app); }
+function readAppInfo(app) {
+  if (!existsSync(app)) return undefined;
+  const verified = spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status === 0;
+  const info = JSON.parse(command('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', path.join(app, 'Contents/Info.plist')]));
   return { verified, id: info.CFBundleIdentifier, name: info.CFBundleName, program: info.JobLauncherProgram };
 }
 
@@ -140,6 +194,7 @@ export function planAdoption(c) {
     throw Error(`${c.job.label} is already adopted with different bytes (app unsigned, mismatched or association missing); run --rollback and reconcile by hand`);
   }
   if (argv0.startsWith(c.appsDir + path.sep)) throw Error(`${c.job.label} already points at another job app: ${argv0}`);
+  if (c.formerAppsDirs?.some(dir => argv0.startsWith(dir + path.sep))) throw Error(`${c.job.label} runs a job app in a former apps folder (${argv0}); use --relocate`);
   if (app && !matches(argv0)) throw Error(`existing ${c.app} differs (signature, identifier, name or program); refusing to reuse or replace it`);
   return { state: app ? 'reuse-app' : 'build', current, program: argv0 };
 }
@@ -319,6 +374,135 @@ function adoptLocked(c, options, log) {
   return plan;
 }
 
+/**
+ * This job's apps outside its manifest location: in a former apps folder, or at appsDir under an older name.
+ * Anything symlinked (a folder on the way, or an `.app` entry itself) is refused before anything changes: a symlinked
+ * `Alias.app` pointing at the active app would otherwise be archived and its target's contents deleted (Codex r1).
+ */
+function strayApps(c) {
+  const found = [];
+  const active = existsSync(c.app) ? realpathSync(c.app) : undefined;
+  for (const dir of [...c.formerAppsDirs, c.appsDir]) {
+    if (!lstatOrUndefined(dir)) continue;
+    assertNoSymlinks(c.home, dir);
+    for (const name of readdirSync(dir).filter(n => n.endsWith('.app')).sort()) {
+      const app = path.join(dir, name);
+      if (app === c.app) continue;
+      if (lstatSync(app).isSymbolicLink()) throw Error(`refusing to relocate ${c.job.label}: ${app} is a symlink (remove it by hand first)`);
+      if (readAppInfo(app)?.id !== c.id) continue;
+      if (realpathSync(app) !== path.join(realpathSync(dir), name) || realpathSync(app) === active) throw Error(`refusing to retire ${app}: it is not a plain bundle in ${dir}`);
+      found.push(app);
+    }
+  }
+  return found;
+}
+/** A complete, signed JobLauncher bundle of this job: a real directory (no symlink) with an executable launcher. */
+function verifiedJobApp(app, id) {
+  const st = lstatOrUndefined(app);
+  if (!st?.isDirectory()) return false;
+  const launcher = path.join(app, LAUNCHER_TAIL.slice(1));
+  try { accessSync(launcher, constants.X_OK); } catch { return false; }
+  const info = (() => { try { return readAppInfo(app); } catch { return undefined; } })();
+  return Boolean(info?.verified && info.id === id && info.program);
+}
+/** Re-point ProgramArguments[0] only (the bundle id, so the association, is unchanged). */
+function repointedPlist(c, launcher) {
+  let text = command('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', c.plist]);
+  // `-replace ProgramArguments.0` inserts into an array instead of replacing: replace the whole array.
+  const { args, associations } = readJob(c.plist);
+  text = command('/usr/bin/plutil', ['-replace', 'ProgramArguments', '-json', JSON.stringify([launcher, ...args.slice(1)]), '-o', '-', '--', '-'], { input: text });
+  if (!associations.includes(c.id)) text = command('/usr/bin/plutil', ['-replace', 'AssociatedBundleIdentifiers', '-json', JSON.stringify([...associations, c.id]), '-o', '-', '--', '-'], { input: text });
+  return text;
+}
+/**
+ * Unregister an old app, archive it under retiredDir (`ditto` zip, kept for --rollback) and remove the bundle; a former
+ * folder left empty is removed. The bundle must go: Login Items keeps a file reference to the app that follows a
+ * rename or move, so a retained copy (even renamed to a non-bundle name) kept the job's row on the old copy, shown as
+ * "<old name>.<stamp>" with a default or folder icon. With the copy gone the row resolves to the new app (M4, Dec 2026).
+ */
+const RETIRED = '.zip';
+function removeBundle(c, app) {
+  // Only this job's verified JobLauncher bundle, a real directory directly in an approved folder that is not the
+  // active app; file by file, never following a symlink (never a recursive force delete).
+  const dir = path.dirname(app);
+  if (![...c.formerAppsDirs, c.appsDir].includes(dir)) throw Error(`refusing to remove ${app}: outside the apps folders`);
+  assertNoSymlinks(c.home, app);
+  if (!verifiedJobApp(app, c.id)) throw Error(`refusing to remove ${app}: not a complete, signed job app ${c.id}`);
+  if (realpathSync(app) !== path.join(realpathSync(dir), path.basename(app)) || (existsSync(c.app) && realpathSync(app) === realpathSync(c.app))) throw Error(`refusing to remove ${app}: it resolves to another bundle`);
+  const walk = d => {
+    for (const name of readdirSync(d)) { const f = path.join(d, name); const st = lstatSync(f); if (st.isDirectory() && !st.isSymbolicLink()) walk(f); else unlinkSync(f); }
+    rmdirSync(d);
+  };
+  walk(app);
+}
+function retire(c, app, log) {
+  if (!verifiedJobApp(app, c.id)) throw Error(`refusing to retire ${app}: not a complete, signed job app ${c.id}`);
+  spawnSync(c.lsregister, ['-u', app], { stdio: 'ignore' });
+  privateBackupsDir(c); // the archive sits next to nothing launchd or Spotlight reads
+  mkdirSync(c.retiredDir, { recursive: true, mode: 0o700 });
+  const target = path.join(c.retiredDir, `${path.basename(app, '.app')}.${stamp()}${RETIRED}`);
+  command('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, target]);
+  if (!lstatSync(target).size) throw Error(`archive ${target} is empty; ${app} left in place`);
+  removeBundle(c, app);
+  log(`retired ${app} -> ${target}`);
+  const dir = path.dirname(app);
+  if (c.formerAppsDirs.includes(dir) && !readdirSync(dir).length) { rmdirSync(dir); log(`removed empty ${dir}`); }
+}
+
+/**
+ * Move an adopted job onto the manifest's appsDir, name and icon: build (or reuse) the app there, re-point the
+ * plist inside the same backup/lock/recovery transaction as adopt, reload, then retire the old app.
+ */
+export function relocate(c, options, log = console.log) {
+  return options['dry-run'] ? relocateLocked(c, options, log) : withLock(c, () => relocateLocked(c, options, log));
+}
+function relocateLocked(c, options, log) {
+  const current = readJob(c.plist);
+  if (current.label !== c.job.label) throw Error(`${c.plist}: Label is ${current.label}`);
+  const argv0 = current.args[0];
+  const app = appInfo(c);
+  const strays = strayApps(c);
+  let program, state;
+  if (argv0 === c.launcher) {
+    if (!app?.verified || app.id !== c.id || app.name !== c.job.name || !current.associations.includes(c.id)) throw Error(`${c.job.label} points at ${c.launcher} with different bytes; reconcile by hand`);
+    state = 'already-relocated'; program = app.program;
+  } else {
+    const oldApp = argv0.endsWith(LAUNCHER_TAIL) ? argv0.slice(0, -LAUNCHER_TAIL.length) : undefined;
+    if (!oldApp || !strays.includes(oldApp)) throw Error(`${c.job.label} does not run one of its job apps outside ${c.appsDir} (${argv0}); adopt it instead`);
+    program = readAppInfo(oldApp).program;
+    if (app && !(app.verified && app.id === c.id && app.name === c.job.name && app.program === program)) throw Error(`existing ${c.app} differs (signature, identifier, name or program); refusing to reuse or replace it`);
+    state = app ? 'reuse-app' : 'build';
+  }
+  const icon = state === 'build' ? iconFile(c) : undefined;
+  log(`relocate ${c.job.label}  host: ${c.host}  state: ${state}`);
+  log(`app: ${c.app}  icon: ${icon ?? (state === 'build' ? 'builder default' : 'kept')}  program: ${program}`);
+  if (state !== 'already-relocated') log(`ProgramArguments[0]: ${argv0} -> ${c.launcher}`);
+  log(`retire: ${strays.length ? strays.join(', ') : 'nothing'}`);
+  if (options['dry-run']) { log('dry run: would build, register, back up, re-point, reload and retire'); return state; }
+  if (state === 'build') {
+    mkdirSync(c.appsDir, { recursive: true });
+    const sign = options['adhoc-for-test'] ? ['--adhoc-for-test'] : ['--sign', options.sign ?? c.manifest.signingIdentity];
+    log(buildJobApp([...builderArgs(c, program), ...(icon ? ['--icon', icon] : []), ...sign]).trim());
+  }
+  registerApp(c);
+  if (state !== 'already-relocated') {
+    const start = readFileSync(c.plist);
+    const patched = repointedPlist(c, c.launcher);
+    const backup = saveCopy(c, 'backup', start);
+    log(`backup: ${backup}`);
+    const candidate = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}.candidate.plist`);
+    writePrivate(candidate, patched);
+    try {
+      command('/usr/bin/plutil', ['-lint', candidate]);
+      swapAndReload(c, candidate, backup, log); // on failure the old plist and old app are both still in place
+    } finally { unlinkSync(candidate); }
+  }
+  for (const stray of strays) retire(c, stray, log);
+  if (strays.length) registerApp(c); // the new app is again the only registered bundle for this id
+  log(`relocated ${c.job.label}`);
+  return state;
+}
+
 /** Restore the newest backup; the replaced plist is kept beside it, never deleted. */
 export function rollback(c, options, log = console.log) {
   return options['dry-run'] ? rollbackLocked(c, options, log) : withLock(c, () => rollbackLocked(c, options, log));
@@ -333,7 +517,38 @@ function rollbackLocked(c, options, log) {
   // Same guard as adoption: a regular plist for this label, no Program/BundleProgram override.
   if (readJob(c.plist).label !== c.job.label) throw Error(`${c.plist}: Label is not ${c.job.label}`);
   log(`rollback ${c.job.label}: restore ${newest}`);
+  // The restored definition must have a working program BEFORE any plist change. After --relocate the backup points
+  // at the old app, which was retired (or, if its removal failed midway, left partial): restore it from its archive
+  // through a staging copy that is verified before it replaces anything or the archive is discarded (Codex r1).
+  const target = readJob(newest).args[0];
+  const oldApp = target.endsWith(LAUNCHER_TAIL) ? target.slice(0, -LAUNCHER_TAIL.length) : undefined;
+  let restore;
+  if (oldApp && !verifiedJobApp(oldApp, c.id)) {
+    if (![...c.formerAppsDirs, c.appsDir].includes(path.dirname(oldApp))) throw Error(`${newest} runs ${oldApp}, outside the apps folders; not restoring it`);
+    const archive = existsSync(c.retiredDir)
+      ? readdirSync(c.retiredDir).filter(f => f.startsWith(`${path.basename(oldApp, '.app')}.`) && f.endsWith(RETIRED)).sort().at(-1) : undefined;
+    if (!archive) throw Error(`${newest} runs ${oldApp}, which is ${lstatOrUndefined(oldApp) ? 'incomplete' : 'gone'} and has no archive in ${c.retiredDir}; nothing changed`);
+    restore = { archive: path.join(c.retiredDir, archive), partial: Boolean(lstatOrUndefined(oldApp)) };
+    log(`restore app: ${restore.archive} -> ${oldApp}${restore.partial ? ' (the incomplete copy is moved aside first)' : ''}`);
+  } else if (!oldApp) {
+    try { accessSync(target, constants.X_OK); } catch { throw Error(`${newest} runs ${target}, which is not an executable file; nothing changed`); }
+  }
   if (options['dry-run']) { log('dry run: would save the current plist, restore that backup and reload'); return newest; }
+  if (restore) {
+    const staging = path.join(c.retiredDir, `.restore-${randomBytes(4).toString('hex')}`);
+    mkdirSync(staging, { mode: 0o700 });
+    command('/usr/bin/ditto', ['-x', '-k', restore.archive, staging]);
+    const staged = path.join(staging, path.basename(oldApp));
+    if (!verifiedJobApp(staged, c.id)) throw Error(`${restore.archive} does not hold a complete, signed ${c.id}; staged at ${staging}, nothing else changed`);
+    assertNoSymlinks(c.home, path.dirname(oldApp));
+    mkdirSync(path.dirname(oldApp), { recursive: true });
+    if (restore.partial) renameSync(oldApp, path.join(c.retiredDir, `${path.basename(oldApp, '.app')}.${stamp()}.partial`));
+    renameSync(staged, oldApp);
+    rmdirSync(staging);
+    if (!verifiedJobApp(oldApp, c.id)) throw Error(`restored ${oldApp} does not verify; archive kept at ${restore.archive}`);
+    unlinkSync(restore.archive);
+    command(c.lsregister, ['-f', oldApp]);
+  }
   const replaced = saveCopy(c, 'replaced', readFileSync(c.plist));
   log(`current plist kept at ${replaced}; app left installed at ${c.app}`);
   swapAndReload(c, newest, replaced, log);
@@ -346,6 +561,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (process.platform !== 'darwin') throw Error('macOS required');
     const options = parse(process.argv.slice(2));
     const c = context(options);
-    (options.rollback ? rollback : adopt)(c, options);
+    (options.rollback ? rollback : options.relocate ? relocate : adopt)(c, options);
   } catch (error) { console.error(`adopt-job-app: ${error.message}`); process.exitCode = 1; }
 }
