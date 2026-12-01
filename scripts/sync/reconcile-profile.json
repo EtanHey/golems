@@ -61,8 +61,8 @@
       "gitInventory": {
         "id": "gits-end-state",
         "root": "$HOME/Gits",
-        "allow": ["artifact-uprising-audit", "mimir", "mimir.wt"],
-        "required": ["artifact-uprising-audit", "mimir"]
+        "allow": ["artifact-uprising-audit", "mimir", "mimir.wt", "narrationlayer"],
+        "required": ["artifact-uprising-audit", "mimir", "narrationlayer"]
       },
       "retireGitRoot": "$HOME/Gits",
       "retireBackupRoot": "$HOME/.golems/backups",

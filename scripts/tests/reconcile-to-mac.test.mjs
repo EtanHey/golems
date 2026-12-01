@@ -381,8 +381,8 @@ describe("profile safety", () => {
     expect(target.gitInventory).toEqual({
       id: "gits-end-state",
       root: "$HOME/Gits",
-      allow: ["artifact-uprising-audit", "mimir", "mimir.wt"],
-      required: ["artifact-uprising-audit", "mimir"],
+      allow: ["artifact-uprising-audit", "mimir", "mimir.wt", "narrationlayer"],
+      required: ["artifact-uprising-audit", "mimir", "narrationlayer"],
     });
     expect(target.retire.map((component) => component.name)).toEqual([
       "aftercode",
