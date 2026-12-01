@@ -8,6 +8,14 @@
 # fsmonitor, ...) can keep the lock after the run. The run is time-limited
 # (WORKTREE_GC_NIGHTLY_TIMEOUT seconds, default 3600): on expiry the child's process group is
 # killed and the exit is 124. A completed run exits 0 even when it KEEPs unpushed worktrees.
+# The hard timeout is only a backstop. Each pass gets a soft deadline inside the budget
+# (WORKTREE_GC_NIGHTLY_BUDGET seconds, default three quarters of the timeout; the list-only
+# --prune-plan gets its first third, --apply the rest). A pass that reaches its deadline
+# finishes the worktree it is on, starts no new one, logs `PARTIAL: <done>/<total>, resumes at
+# <worktree>` and exits 4. Apply saves a resume cursor (owner-only, under
+# ~/.local/state/golems/worktree-gc/), and the next night continues from it, so the tail of a
+# large fleet is never starved. Exit 4 is PARTIAL: an expected, resumable result that the
+# notifier does not alarm on. 124 now means one worktree outran the whole backstop.
 # Extra arguments pass through to worktree-gc.sh --apply.
 set -uo pipefail
 # Release scripts must stay identical to their verified manifest after execution.
@@ -26,14 +34,16 @@ import os,sys,re
 path,rc,receipt=sys.argv[1:]; rc=int(rc)
 count=0
 # A raw failure always alarms, even if capture never opened or was truncated.
-if rc in (0,3) and receipt != 'unavailable':
+# 4 = PARTIAL: the budget ended the night early and a resume cursor carries on. Not an alarm.
+if rc in (0,3,4) and receipt != 'unavailable':
     try:
         with open(receipt, errors='replace') as f:
             count=sum(bool(re.search(r' · dirty=[01] · ahead=[0-9]+ · REMOVED · ', line)) for line in f)
     except OSError:
         rc=2; receipt='unreadable'
-line = (f'ALARM worktree-gc exit={rc} receipt={receipt}\n' if rc not in (0,3)
-        else f'worktree-gc removed={count} receipt={receipt}\n' if count else '')
+partial = 'partial ' if rc == 4 else ''
+line = (f'ALARM worktree-gc exit={rc} receipt={receipt}\n' if rc not in (0,3,4)
+        else f'worktree-gc {partial}removed={count} receipt={receipt}\n' if count else '')
 if line:
     data=line.encode()
     if len(data)>4096: raise ValueError('notification too long')
@@ -198,6 +208,13 @@ for ((i=0; i<${#args[@]}; i++)); do
   fi
 done
 [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "worktree-gc-nightly: invalid timeout" >&2; exit 2; }
+default_budget=$((LIMIT * 3 / 4))
+(( default_budget > 0 )) || default_budget=1
+BUDGET="${WORKTREE_GC_NIGHTLY_BUDGET:-$default_budget}"
+if [[ ! "$BUDGET" =~ ^[1-9][0-9]*$ ]] || (( BUDGET > LIMIT )); then
+  echo "worktree-gc-nightly: invalid budget (must be a positive number of seconds, at most the timeout)" >&2
+  exit 2
+fi
 
 if ! mkdir -p "$(dirname "$LOCK")" 2>/dev/null; then
   echo "worktree-gc-nightly: SKIP cannot create the lock dir for $LOCK; next night retries" >&2
@@ -226,6 +243,7 @@ forward_signal() {
 trap 'forward_signal TERM 143' TERM
 trap 'forward_signal INT 130' INT
 trap 'forward_signal HUP 129' HUP
+started="$(date +%s)"
 # Capture the actual apply rows and raw exit; KEEP-only 3 is normalized below.
 perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
   my ($lock, $limit, @cmd) = @ARGV;
@@ -273,16 +291,17 @@ perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
   alarm 0;
   my $rc = WIFEXITED($?) ? WEXITSTATUS($?) : 128 + WTERMSIG($?);
   flock($fh, LOCK_UN);
-  # 3 = completed with KEEP-unpushed. A runtime crash (1) remains a failure.
-  print STDERR "worktree-gc-nightly: FAILED gc exit $rc\n" if $rc && $rc != 3;
+  # 3 = completed with KEEP-unpushed; 4 = PARTIAL (budget reached, cursor saved).
+  # A runtime crash (1) remains a failure.
+  print STDERR "worktree-gc-nightly: FAILED gc exit $rc\n" if $rc && $rc != 3 && $rc != 4;
   exit $rc;
 ' "$LOCK" "$LIMIT" /bin/bash -c '
-  script=$1; shift
-  /bin/bash "$script" --prune-plan "$@"
+  script=$1 plan_deadline=$2 apply_deadline=$3; shift 3
+  WORKTREE_GC_DEADLINE=$plan_deadline /bin/bash "$script" --prune-plan "$@"
   plan_rc=$?
-  [[ "$plan_rc" == 0 || "$plan_rc" == 3 ]] || exit "$plan_rc"
-  exec /bin/bash "$script" --apply "$@"
-' nightly "$GC_SCRIPT" "$@" > "$NIGHTLY_RECEIPT" 2>&1 &
+  [[ "$plan_rc" == 0 || "$plan_rc" == 3 || "$plan_rc" == 4 ]] || exit "$plan_rc"
+  WORKTREE_GC_DEADLINE=$apply_deadline exec /bin/bash "$script" --apply "$@"
+' nightly "$GC_SCRIPT" "$((started + BUDGET / 3))" "$((started + BUDGET))" "$@" > "$NIGHTLY_RECEIPT" 2>&1 &
 supervisor_pid=$!
 if [[ -n "$pending_signal" ]]; then
   forward_signal "${pending_signal%:*}" "${pending_signal#*:}"
@@ -290,5 +309,6 @@ fi
 wait "$supervisor_pid"
 rc=$?
 cat "$NIGHTLY_RECEIPT"
+# 3 becomes 0. 4 (PARTIAL) stays 4, so launchd's last exit tells a resumable night from a timeout.
 [[ "$rc" != 3 ]] || rc=0
 exit "$rc"
