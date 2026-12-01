@@ -210,9 +210,11 @@ A hand patch of such a job would be reverted by that installer's next run, so:
   fail in that suite on every OS to keep it so. On the M4 (Dec 2026) Golems Stream
   Watcher, Golems Stream Guard and Golems Worktree Cleanup were converted this way,
   from a worktree with `GOLEMS_ROOT=$HOME/Gits/golems` so the rendered paths match
-  the root checkout's. Design Skill Updates and the Drive OAuth Guard have their own
-  installers, which still write the wrapper; they are deferred until those
-  installers call `job-app-program.mjs`.
+  the root checkout's. Design Skill Updates (`install-design-skill-updates.mjs`) and
+  the Drive OAuth Guard (`scripts/install-google-drive-oauth-guard.mjs`) have their
+  own installers. They hand the raw rendered plist to `job-app-program.mjs` the same
+  way, so `NODE_BIN` is the app's fixed target. Both were converted on the M4 this
+  way (Dec 2026).
 - Any other owner (brainlayer, cmuxlayer, jobRadarCoach, voicelayer): the job must
   be `deferred` until that repo's installer emits the launcher itself. The
   validator enforces this.

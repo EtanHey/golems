@@ -9,6 +9,9 @@ on:
       - 'skills/vendor/**'
       - 'scripts/design-skill-updates.mjs'
       - 'scripts/tests/design-skill-updates.test.mjs'
+      - 'launchd/install-design-skill-updates.mjs'
+      - 'launchd/job-app-program.mjs'
+      - 'launchd/job-apps.json'
       - 'skills/golem-powers/golem-install/scripts/*vendor*'
       - 'skills/golem-powers/golem-install/scripts/repoint-skills*'
 permissions:

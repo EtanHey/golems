@@ -17,15 +17,16 @@ test('checked-in manifest: 27 jobs, valid, every M4 job adopted except needs-loa
   // Step 2 (Dec 2026): every M4 job that needs no loader and is not deferred is adopted on the M4; nothing on the M1 yet.
   const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
   assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
-  // Step 2b: jobs another repo's installer renders wait for that installer; two golems installers are not wired yet.
+  // Step 2b: jobs another repo's installer renders wait for that installer. Step 2c: every golems installer is
+  // wired, so no golems-installed job is deferred.
   assert.deepEqual(manifest.jobs.filter(j => j.deferred).map(j => j.label), [
-    'com.brainlayer.daemon', 'com.brainlayer.maintenance', 'com.cmuxlayer.resource-guard', 'com.golems.design-skill-updates',
-    'com.golems.google-drive-oauth-guard', 'com.jobradarcoach.local-analysis', 'com.tokenlayer.ship',
+    'com.brainlayer.daemon', 'com.brainlayer.maintenance', 'com.cmuxlayer.resource-guard',
+    'com.jobradarcoach.local-analysis', 'com.tokenlayer.ship',
     'com.voicelayer.f5-to-f18-hidutil', 'com.voicelayer.recordings-backup',
   ]);
   for (const job of manifest.jobs.filter(j => j.owner_installer && !j.owner_installer.startsWith('golems '))) assert.ok(job.deferred, `${job.label} waits for ${job.owner_installer}`);
   assert.deepEqual(manifest.jobs.filter(j => j.owner_installer?.startsWith('golems ') && !j.deferred).map(j => j.label),
-    ['com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
+    ['com.golems.design-skill-updates', 'com.golems.google-drive-oauth-guard', 'com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
   const rest = manifest.jobs.filter(j => j.privacy !== 'needs-loader' && !j.deferred);
   assert.deepEqual(rest.map(j => [j.label, j.adopted]), rest.map(j => [j.label, ['m4']]));
   assert.doesNotMatch(text, /\/Users\/|\/home\//);

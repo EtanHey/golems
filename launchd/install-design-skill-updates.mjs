@@ -1,4 +1,4 @@
-import { nameProgram } from "./named-program.mjs";
+import { programForInstall } from "./job-app-program.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -22,7 +22,7 @@ function resolveTool(name) {
   }
   throw Error(`missing executable in trusted tool directories: ${name}`);
 }
-export function install({ home = homedir(), nodeBin = existsSync("/opt/homebrew/bin/node") ? "/opt/homebrew/bin/node" : process.execPath, ghBin = resolveTool("gh"), gitBin = resolveTool("git"), host = readHost, run = command } = {}) {
+export function install({ home = homedir(), nodeBin = existsSync("/opt/homebrew/bin/node") ? "/opt/homebrew/bin/node" : process.execPath, ghBin = resolveTool("gh"), gitBin = resolveTool("git"), host = readHost, run = command, program = programForInstall } = {}) {
   const h = host();
   if (h.platform !== "darwin" || h.machine !== "MacBook Pro" || /\bM1\b/.test(h.chip ?? "")) throw Error("MBP only; refusing this host");
   for (const bin of [nodeBin, ghBin, gitBin]) {
@@ -43,7 +43,10 @@ export function install({ home = homedir(), nodeBin = existsSync("/opt/homebrew/
   const values = { NODE_BIN: nodeBin, GH_BIN: ghBin, GIT_BIN: gitBin, RUNNER: runner, HOME: home, STATE: state, PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" };
   const text = readFileSync(path.join(root, "launchd", label + ".plist"), "utf8").replace(/@([A-Z_]+)@/g, (_, key) => xml(values[key]));
   mkdirSync(path.dirname(plist), { recursive: true });
-  writeFileSync(plist + ".candidate", nameProgram(text, home), { mode: 0o600 });
+  // AIDEV-NOTE: the raw rendered candidate goes to job-app-program.mjs, so the signed app's fixed target is
+  // NODE_BIN itself (never a wrapper). The account's own HOME gets the app; a synthetic HOME keeps the wrapper.
+  writeFileSync(plist + ".candidate", text, { mode: 0o600 });
+  program(plist + ".candidate", { env: { ...process.env, HOME: home } });
   run("/usr/bin/plutil", ["-lint", plist + ".candidate"]);
   if (prior) copyFileSync(plist, plist + `.backup-${Date.now()}`);
   renameSync(plist + ".candidate", plist);

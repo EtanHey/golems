@@ -11,12 +11,12 @@ test('named-program import is included for every release-shipped caller', () => 
   expect(shipped(helper)).toBe(true);
   // The launchd entrypoints are checkout tools, not release entrypoints. Their
   // new local dependencies must exist there; only fleet-jobs ships to clients.
-  for (const caller of ['scripts/hooks/fleet-jobs.mjs', 'scripts/install-google-drive-oauth-guard.mjs', 'launchd/install-stalker-morning-digest.sh', 'launchd/install-design-skill-updates.mjs', 'launchd/job-app-program.mjs']) {
+  for (const caller of ['scripts/hooks/fleet-jobs.mjs', 'launchd/install-stalker-morning-digest.sh', 'launchd/job-app-program.mjs']) {
     expect(readFileSync(join(root, caller), 'utf8')).toContain('named-program.mjs');
     expect(shipped(caller)).toBe(caller === 'scripts/hooks/fleet-jobs.mjs');
   }
-  // install-job.sh and install.sh reach the wrapper through job-app-program.mjs (checkout-only, like them).
-  for (const caller of ['launchd/install-job.sh', 'launchd/install.sh']) {
+  // These installers reach the wrapper through job-app-program.mjs (checkout-only, like them).
+  for (const caller of ['launchd/install-job.sh', 'launchd/install.sh', 'scripts/install-google-drive-oauth-guard.mjs', 'launchd/install-design-skill-updates.mjs']) {
     expect(readFileSync(join(root, caller), 'utf8')).toContain('job-app-program.mjs');
     expect(shipped(caller)).toBe(false);
   }
