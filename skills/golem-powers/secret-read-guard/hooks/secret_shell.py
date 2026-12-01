@@ -33,9 +33,30 @@ REASON_CODE = ("inline {lang} code here touches the environment or names a secre
                "code that needs a key belongs in a script file")
 REASON_COPY = "it copies a secret file to a place the secret list does not cover ({path})"
 REASON_SEARCH = "it searches a folder that holds secret files and prints matching lines ({path})"
-REASON_SIZE = "the command is too large to check and names a secret location"
+REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be checked and fails closed; "
+               "split it, or write long content to a file and pass it by path")
 REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
 REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
+REASON_ARGS = ("it would print whole process command lines, which carry any key passed as an argument ({what}). "
+               "Safe forms: pgrep -x <name> or pgrep -f <pattern> (pids only), pgrep -l <name> without -f/-a "
+               "(pid and name), ps -axo pid,ppid,stat,etime,comm (no args column), or the masked listing "
+               "python3 {reader} --ps [filter] (command lines with credential shapes redacted)")
+
+# ps keywords that print a process's arguments (BSD and procps spellings).
+PS_ARG_COLUMNS = frozenset(("args", "command", "cmd"))
+# Short options that take a value, per spelling. Dash form: macOS and procps;
+# BSD form (`ps axo pid,comm`): procps. A letter not listed is a flag.
+PS_DASH_VALUES = frozenset("oOpUuGgtMNCqs")
+PS_BSD_VALUES = frozenset("oOpUtk")
+# Flags that add a default format, which always includes the command column.
+PS_DASH_FORMATS = frozenset("fFjlvX")
+PS_BSD_FORMATS = frozenset("ujlsvX")
+PS_LONG_VALUES = frozenset(("sort", "pid", "ppid", "user", "User", "group", "Group", "cols", "columns", "width",
+                            "lines", "rows", "sid", "tty", "quick-pid", "format"))
+# pgrep/pkill short options that take a value (macOS and procps).
+PGREP_VALUES = frozenset("dFGgJMNPstUuOr")
+PGREP_LONG_VALUES = frozenset(("delimiter", "pgroup", "group", "parent", "session", "terminal", "euid", "uid",
+                               "pidfile", "older", "runstates", "ns", "nslist", "signal", "env", "cgroup"))
 
 SAFE = frozenset("""
 ls gls eza exa lsd tree stat gstat file wc du test [ [[ realpath grealpath readlink greadlink
@@ -798,6 +819,17 @@ def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
         words.append(token)
         i += 1
     if not words:
+        # Commandless input: `$(< file)` substitutes the file's content, and
+        # zsh runs a bare `< file` through its pager. Output-only redirects
+        # (`> file`) read nothing and stay allowed.
+        for op, target in redirects:
+            if op.lstrip("0123456789") in ("<", "<>") and not target.lstrip("-").isdigit():
+                paths = resolve(ctx, target, cwds)
+                if paths is None:
+                    return REASON_DYNAMIC.format(word="< " + target), cwds, False
+                hit = _first_protected_path(ctx, paths, assume_exists=True)
+                if hit:
+                    return REASON_FILE.format(path=hit), cwds, False
         return None, cwds, False
     positions = parser._command_position_flags(words)
     for body, *_ in parser._shell_command_payloads(words, positions, [0] * len(words)):
@@ -985,6 +1017,10 @@ def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
                         return REASON_ENV.format(what="ps -E")
             elif re.fullmatch(r"[A-Za-z]+", word) and "e" in word and word == word.lower():
                 return REASON_ENV.format(what="ps " + word)
+        if _ps_prints_args(args):
+            return _args_reason("ps", args)
+    if cmd in ("pgrep", "pkill") and _pgrep_prints_args(args):
+        return _args_reason(cmd, args)
     if cmd == "launchctl":
         free = _free_words(args, ())
         if free and free[0] in ("print", "export", "dumpstate", "procinfo", "print-cache"):
@@ -1011,6 +1047,104 @@ def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
     return None
 
 
+def _args_reason(cmd, args):
+    from secret_paths import MASKED_READER
+    what = " ".join([cmd] + [w if isinstance(w, str) else "<run-time input>" for w in args])
+    return REASON_ARGS.format(what=what[:120], reader=MASKED_READER)
+
+
+def _ps_prints_args(args):
+    """Would this ps print an argument column? Fail-closed: yes unless every
+    format is an explicit -o list with no args/command/cmd keyword and no flag
+    adds a default format (every default format ends in the command column,
+    which is the full command line on macOS)."""
+    if list(args) == ["-L"]:
+        return False  # macOS: the keyword list; procps: threads with the comm-only default
+    formats, adds, i = [], False, 0
+    while i < len(args):
+        word = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else None
+        if not isinstance(word, str):
+            return True  # xargs or other run-time input could add any option
+        if word.startswith("--") and len(word) > 2:
+            name, eq, value = word[2:].partition("=")
+            if name in PS_LONG_VALUES and not eq:
+                value, i = nxt, i + 1
+            if name == "format":
+                formats.append(value)
+        elif word.startswith("-") and len(word) > 1:
+            letters, j = word[1:], 0
+            while j < len(letters):
+                char = letters[j]
+                if char in PS_DASH_VALUES:
+                    value = letters[j + 1:]
+                    if not value and isinstance(nxt, str) and not nxt.startswith("-"):
+                        value, i = nxt, i + 1
+                    elif not value and char in "oO":
+                        value, i = nxt, i + 1  # `-o -x` takes -x as the format
+                    if char in "oO":
+                        formats.append(value)
+                        adds = adds or char == "O"  # -O adds to the default format
+                    elif char == "u" and not value:
+                        adds = True  # macOS -u: user-oriented format, no value
+                    break
+                if char in PS_DASH_FORMATS:
+                    adds = True
+                j += 1
+        elif re.fullmatch(r"[A-Za-z]+", word):
+            for j, char in enumerate(word):  # BSD-style options: ps aux, ps axo pid,comm
+                if char in PS_BSD_VALUES:
+                    value = word[j + 1:]
+                    if not value:
+                        value, i = nxt, i + 1
+                    if char in "oO":
+                        formats.append(value)  # `ps axo pid,comm` and attached `oargs`
+                        adds = adds or char == "O"
+                    break
+                if char in PS_BSD_FORMATS:
+                    adds = True
+        i += 1
+    if adds or not formats:
+        return True
+    for spec in formats:
+        if not isinstance(spec, str) or not spec.strip() or re.search(r"[$`]", spec):
+            return True
+        for piece in re.split(r"[\s,]+", spec.strip()):
+            # `args=HEADER` and procps' `args:WIDTH` both name the args column.
+            if re.split(r"[=:]", piece, maxsplit=1)[0].lower() in PS_ARG_COLUMNS:
+                return True
+    return False
+
+
+def _pgrep_prints_args(args):
+    """pgrep -a / --list-full, or -l with -f, prints each match's command line."""
+    flags, i = set(), 0
+    while i < len(args):
+        word = args[i]
+        if not isinstance(word, str):
+            return True
+        if word == "--":
+            break
+        if word.startswith("--") and len(word) > 2:
+            name, eq, _ = word[2:].partition("=")
+            # getopt_long takes any unambiguous prefix: --list-f is --list-full.
+            for full, flag, shortest in (("list-full", "a", 6), ("list-name", "l", 6), ("full", "f", 2)):
+                if len(name) >= shortest and full.startswith(name):
+                    flags.add(flag)
+            flags.add(name)
+            if name in PGREP_LONG_VALUES and not eq:
+                i += 1
+        elif word.startswith("-") and len(word) > 1:
+            for j, char in enumerate(word[1:]):
+                if char in PGREP_VALUES:
+                    if not word[j + 2:]:
+                        i += 1
+                    break
+                flags.add(char)
+        i += 1
+    return "a" in flags or ("l" in flags and "f" in flags)
+
+
 def _judge_find(ctx, cmd, args, cwds, depth):
     """find -exec / fd -x run a command over names known only at run time."""
     exec_opts = ("-exec", "-execdir", "-ok", "-okdir") if cmd == "find" else ("-x", "--exec", "-X", "--exec-batch")
@@ -1033,7 +1167,8 @@ def _judge_find(ctx, cmd, args, cwds, depth):
     return None
 
 
-# Basenames the list can protect; a -name pattern matching none of them is bounded.
+# Hand-picked basenames: a pattern matching one is refused without walking.
+# Everything else is decided by walking the real tree (_find_tree_is_clean).
 _SECRET_SAMPLES = (".env", "x.env", ".env.local", "auth.json", "settings.json", "settings.local.json",
                    "auth.json.bak-1", "x.env.bak-rotate-1", "cliproxyapi.conf", "environ", "config.yaml",
                    "claude-proxy-token")
@@ -1052,12 +1187,65 @@ def _find_cannot_reach_secrets(ctx, args, cwds):
     if not patterns:
         return False
     for pattern in patterns:
-        if "$" in pattern or any(fnmatch.fnmatch(sample, pattern) for sample in _SECRET_SAMPLES):
+        if ("$" in pattern or "[" in pattern or "\\" in pattern
+                or any(fnmatch.fnmatch(sample, pattern) for sample in _SECRET_SAMPLES)):
             return False
+        # A literal listed name (`-name .mcp.json`) is refused whether or not one exists yet.
+        if not re.search(r"[*?]", pattern) and ctx.secrets.is_secret(
+                os.path.join(os.sep, "find-name-probe", pattern), assume_exists=True):
+            return False
+    roots = []
     for start in starts or ["."]:
         paths = resolve(ctx, start, cwds)
         if paths is None or any(_search_hits_root(ctx, p) for p in paths):
             return False
+        roots.extend(paths)
+    return _find_tree_is_clean(ctx, roots, patterns)
+
+
+# Bounds for walking a find's start folders, like content Grep's enumeration;
+# inside the hook's 3 s policy deadline.
+_FIND_SECONDS = 1.5
+_FIND_ENTRIES = 200000
+
+
+def _find_tree_is_clean(ctx, roots, patterns):
+    """Does no file under the start folders both match a -name/-iname pattern
+    and hold a secret? A pattern can't be proved disjoint from the list in
+    the abstract (`.env.*` and the `.bak-*` backup suffix absorb any
+    extension, so `*.py` meets `.env.py`), so the real tree is checked:
+    case-folded matching, every depth, VCS folders included, symlinks judged
+    by their target and never descended. Over the time or entry bound, or on
+    an error, it fails closed. The tree can change between this check and
+    the run (the same race content Grep accepts)."""
+    import time
+    folded = [_canon(p) for p in patterns]
+    deadline = time.monotonic() + _FIND_SECONDS
+    count, pending = 0, []
+
+    def hit(path, name):
+        canon_name = _canon(name)
+        return (any(fnmatch.fnmatchcase(canon_name, p) for p in folded)
+                and ctx.secrets.is_secret(path, assume_exists=True))
+
+    for root in roots:
+        if os.path.isdir(root) and not os.path.islink(root):
+            pending.append(root)
+        elif hit(root, os.path.basename(os.path.normpath(root))):
+            return False
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > _FIND_ENTRIES or time.monotonic() >= deadline:
+                        return False
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    if hit(entry.path, entry.name):
+                        return False
+    except OSError:
+        return False
     return True
 
 

@@ -52,7 +52,8 @@ def deny(reason, text=None, rule="secret-read"):
         hint = masked_reader_hint()
     except Exception:
         hint = "Use the golems masked reader (secret-read-guard/scripts/masked-read.py) instead."
-    message = f"Blocked: {reason}. {hint}"
+    # A reason that already names the reader (the process-listing rule) needs no file hint.
+    message = f"Blocked: {reason}." if "masked-read.py" in reason else f"Blocked: {reason}. {hint}"
     print(json.dumps({"decision": "block", "reason": message, "hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": message}}))
@@ -65,11 +66,10 @@ def judge_bash(command, cwd, secrets, home):
     import secret_shell
     ctx = secret_shell.Context(shell_parse, secrets, home)
     if shell_parse.policy_command_size_reason(command):
-        lowered = command.lower()
-        keywords = ["auth.json", ".env", "settings", ".cli-proxy-api", "cliproxyapi", "tokenlayer",
-                    ".config/golems", "t3-eval-homes", "environ", "security", "printenv", "launchctl",
-                    *secrets.helpers]
-        return secret_shell.REASON_SIZE if any(k in lowered for k in keywords) else None
+        # Fail closed: a keyword precheck can't cover name-based, process and
+        # env rules soundly (a padded `ps aux` names no file). git-guardian
+        # already refuses over-limit commands, so this costs nothing new.
+        return secret_shell.REASON_SIZE
     with shell_parse.policy_evaluation_deadline():
         return secret_shell.judge(ctx, command, [cwd])
 
