@@ -50,7 +50,7 @@ class Gate(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
         self.sha = 'a' * 40
         self.command = f'git push --force-with-lease=refs/heads/topic:{self.sha} origin HEAD:refs/heads/topic'
-        self.collab = self.home / 'Gits/orchestrator/collab/fixture.md'
+        self.collab = self.home / 'Gits/golems/docs.local/lead-tokens/fixture.md'
         self.collab.parent.mkdir(parents=True)
 
     def commit_pins(self, text):
