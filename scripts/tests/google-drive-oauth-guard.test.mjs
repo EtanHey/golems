@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -178,6 +178,26 @@ test("installer deploys tracked source and a rendered RunAtLoad plist", async ()
     result.stdout,
     new RegExp(`launchctl bootstrap gui/${process.getuid()} .*${LABEL}\\.plist`),
   );
+});
+
+// Portable (Linux CI too): the installer hands the raw rendered plist to job-app-program.mjs, which keeps
+// the named wrapper for a synthetic HOME without running any macOS-only plist or signing command.
+test("installer routes the rendered plist through job-app-program.mjs; a synthetic HOME keeps the wrapper with no native command", async () => {
+  const home = await mkdtemp(join(tmpdir(), "gdrive-guard-jobapp-"));
+  const vendorDir = await makeVendorFixture(home);
+  const nativeLog = join(home, "native.log");
+  const preload = pathToFileURL(join(REPO_ROOT, "scripts/tests/lib/no-native-plist.mjs")).href;
+  const result = await run(process.execPath, [
+    "--import", preload, INSTALLER, "install", "--home", home, "--vendor-dir", vendorDir,
+    "--node-bin", process.execPath, "--skip-launchctl",
+  ], { env: { ...process.env, NO_NATIVE_LOG: nativeLog } });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stderr, new RegExp(`job app: ${LABEL.replaceAll(".", "\\.")} skipped \\(HOME is not the account home\\)`));
+  await assert.rejects(access(nativeLog), { code: "ENOENT" }, "no native plist or signing command was attempted");
+  const plistPath = join(home, `Library/LaunchAgents/${LABEL}.plist`);
+  const plist = await readFile(plistPath, "utf8");
+  assert.ok(plist.includes(`<string>${join(home, ".local/lib/golems/Golems Drive OAuth Guard")}</string>`), plist);
+  await assert.rejects(access(`${plistPath}.candidate`), { code: "ENOENT" }, "the candidate is removed");
 });
 
 test("uninstall removes only the installed plist and stable runtime copy", async () => {

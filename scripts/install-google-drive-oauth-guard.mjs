@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { nameProgram } from "../launchd/named-program.mjs";
+import { programForInstall } from "../launchd/job-app-program.mjs";
 
 import { spawn } from "node:child_process";
 import {
@@ -99,6 +99,19 @@ async function atomicWrite(destination, content, mode) {
     await rename(temporary, destination);
   } finally {
     await rm(temporary, { force: true });
+  }
+}
+
+// AIDEV-NOTE: the raw rendered plist goes to job-app-program.mjs, so the signed app's fixed target is
+// NODE_BIN itself (never a wrapper). The account's own HOME gets the app; a synthetic HOME (tests) or
+// a non-macOS host keeps the named wrapper.
+async function programPlist(text, home, candidate) {
+  try {
+    await writeFile(candidate, text, { mode: 0o600 });
+    programForInstall(candidate, { env: { ...process.env, HOME: home } });
+    return await readFile(candidate, "utf8");
+  } finally {
+    await rm(candidate, { force: true });
   }
 }
 
@@ -208,13 +221,13 @@ async function install(options, paths) {
   await rm(paths.legacyRuntimePath, { force: true });
   await atomicWrite(
     paths.plistPath,
-    nameProgram(renderTemplate(template, {
+    await programPlist(renderTemplate(template, {
       "@HOME@": options.home,
       "@LOG_DIR@": paths.logDir,
       "@NODE_BIN@": options.nodeBin,
       "@RUNTIME_PATH@": paths.runtimePath,
       "@VENDOR_DIR@": options.vendorDir,
-    }), options.home),
+    }), options.home, `${paths.plistPath}.candidate`),
     0o644,
   );
 
