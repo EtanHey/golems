@@ -206,15 +206,25 @@ function prMode(spec) {
   const dir = mkdtempSync(join(tmpdir(), 'ui-skills-gh-'));
   try {
     writeFileSync(join(dir, 'spec.json'), JSON.stringify(spec));
+    // Never process.exit() after writing: on Linux a piped stdout is flushed asynchronously and
+    // exit() drops the tail (CI saw 681 of 3001 rows). Set exitCode and let the process drain.
     writeFileSync(join(dir, 'gh'), `#!${process.execPath}
 const spec = JSON.parse(require('fs').readFileSync(${JSON.stringify(join(dir, 'spec.json'))}, 'utf8'));
 const args = process.argv.slice(2);
-if (args[0] === 'pr') { process.stdout.write(JSON.stringify(spec.view)); process.exit(0); }
-const endpoint = args.find(a => a.startsWith('repos/'));
-if (endpoint.includes('/pulls/')) { for (const row of spec.rows) console.log(JSON.stringify(row)); process.exit(0); }
-const path = decodeURIComponent(endpoint.split('/contents/')[1].split('?')[0]);
-if (!(path in spec.sources)) { console.error('Not Found'); process.exit(1); }
-process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(spec.sources[path]).toString('base64') }));
+const endpoint = args.find(a => a.startsWith('repos/')) ?? '';
+if (args[0] === 'pr') {
+  process.stdout.write(JSON.stringify(spec.view));
+} else if (endpoint.includes('/pulls/')) {
+  process.stdout.write(spec.rows.map(row => JSON.stringify(row) + '\\n').join(''));
+} else {
+  const path = decodeURIComponent(endpoint.split('/contents/')[1].split('?')[0]);
+  if (path in spec.sources) {
+    process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(spec.sources[path]).toString('base64') }));
+  } else {
+    process.stderr.write('Not Found\\n');
+    process.exitCode = 1;
+  }
+}
 `);
     chmodSync(join(dir, 'gh'), 0o755);
     return spawnSync(process.execPath, [CHECKER, '--repo', 'owner/repo', '--pr', '1', '--head', 'a'.repeat(40)],
