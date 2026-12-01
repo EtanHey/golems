@@ -698,3 +698,35 @@ test('rollback refuses to restore a definition whose intact app was built for an
   spawnSync('/usr/bin/plutil', ['-convert', 'xml1', backup]);
   for (const args of [['--rollback', '--dry-run'], ['--rollback']]) refusedUntouched(t, args, t.originalBytes, [t.app]);
 });
+
+// Codex r2 of #1450: an archive-backed rollback verifies the archived copy's host while planning, so the dry run
+// refuses a wrong-host archive exactly as the real run does, and neither run restores, retires or registers anything.
+for (const shape of ['absent', 'partial']) {
+  test(`rollback refuses a wrong-host archive for a ${shape} old app, dry run included`, { skip: nativeReason, timeout: 60000 }, () => {
+    const t = setup(); withElsewhereHost(t);
+    const former = path.join(t.home, 'Applications/Golems Jobs');
+    const built = spawnSync(process.execPath, [path.join(here, 'build-job-app.mjs'), '--label', LABEL, '--name', 'Example Adopt', '--program', t.program,
+      '--out', former, '--for-host', 'elsewhere', '--adhoc-for-test'], { encoding: 'utf8', env: { ...process.env, JOB_APPS_MANIFEST: t.manifest } });
+    assert.equal(built.status, 0, built.stderr);
+    const oldApp = path.join(former, 'Example Adopt.app');
+    const launcher = path.join(oldApp, 'Contents/MacOS/JobLauncher');
+    mkdirSync(retiredDir(t), { recursive: true });
+    const archiveName = 'Example Adopt.20261201T000000000Z.zip';
+    assert.equal(spawnSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', oldApp, path.join(retiredDir(t), archiveName)]).status, 0);
+    if (shape === 'absent') cleanup(oldApp); else unlinkSync(launcher);
+    const backup = path.join(t.backups, `${LABEL}.20261201T000000000Z.backup.plist`);
+    mkdirSync(t.backups, { recursive: true });
+    writeFileSync(backup, JSON.stringify({ ...t.original, ProgramArguments: [launcher, 'a & b'] }));
+    spawnSync('/usr/bin/plutil', ['-convert', 'xml1', backup]);
+    for (const args of [['--rollback', '--dry-run'], ['--rollback']]) {
+      const r = t.run(args);
+      assert.notEqual(r.status, 0, r.stdout);
+      assert.match(r.stderr, /does not hold a complete, signed com\.example\.adopt\.app for host test; nothing changed/);
+      assert.deepEqual(readFileSync(t.plist), t.originalBytes, 'plist unchanged');
+      assert.deepEqual(readdirSync(retiredDir(t)), [archiveName], 'archive kept; no scratch, partial or restored copy left');
+      assert.equal(existsSync(oldApp), shape === 'partial', 'old app neither restored nor moved aside');
+      assert.equal(existsSync(launcher), false);
+      assert.deepEqual((existsSync(t.calls) ? t.log() : []).filter(l => /bootout|bootstrap|lsregister/.test(l)), [], 'no reload, no registration');
+    }
+  });
+}

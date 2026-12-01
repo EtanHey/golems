@@ -445,11 +445,12 @@ function removeBundle(c, app) {
   assertNoSymlinks(c.home, app);
   if (!verifiedJobApp(app, c.id)) throw Error(`refusing to remove ${app}: not a complete, signed job app ${c.id}`);
   if (realpathSync(app) !== path.join(realpathSync(dir), path.basename(app)) || (existsSync(c.app) && realpathSync(app) === realpathSync(c.app))) throw Error(`refusing to remove ${app}: it resolves to another bundle`);
-  const walk = d => {
-    for (const name of readdirSync(d)) { const f = path.join(d, name); const st = lstatSync(f); if (st.isDirectory() && !st.isSymbolicLink()) walk(f); else unlinkSync(f); }
-    rmdirSync(d);
-  };
-  walk(app);
+  removeTree(app);
+}
+/** Remove a folder file by file, never following a symlink (never a recursive force delete). */
+function removeTree(d) {
+  for (const name of readdirSync(d)) { const f = path.join(d, name); const st = lstatSync(f); if (st.isDirectory() && !st.isSymbolicLink()) removeTree(f); else unlinkSync(f); }
+  rmdirSync(d);
 }
 function retire(c, app, log) {
   if (!verifiedJobApp(app, c.id)) throw Error(`refusing to retire ${app}: not a complete, signed job app ${c.id}`);
@@ -553,16 +554,23 @@ function rollbackLocked(c, options, log) {
     if (!archive) throw Error(`${newest} runs ${oldApp}, which is ${lstatOrUndefined(oldApp) ? 'incomplete' : 'gone'} and has no archive in ${c.retiredDir}; nothing changed`);
     restore = { archive: path.join(c.retiredDir, archive), partial: Boolean(lstatOrUndefined(oldApp)) };
     log(`restore app: ${restore.archive} -> ${oldApp}${restore.partial ? ' (the incomplete copy is moved aside first)' : ''}`);
+    // Verify the archived copy (signature, id and target host) while planning, in a private scratch folder, so a dry
+    // run refuses exactly as the real run does (Codex r2 of #1450). A refusal or a dry run removes the scratch copy.
+    restore.staging = path.join(c.retiredDir, `.restore-${randomBytes(4).toString('hex')}`);
+    mkdirSync(restore.staging, { mode: 0o700 });
+    const fits = (() => {
+      try { command('/usr/bin/ditto', ['-x', '-k', restore.archive, restore.staging]); return verifiedJobApp(path.join(restore.staging, path.basename(oldApp)), c.id, c.host); }
+      catch { return false; }
+    })();
+    if (!fits || options['dry-run']) removeTree(restore.staging);
+    if (!fits) throw Error(`${restore.archive} does not hold a complete, signed ${c.id} for host ${c.host}; nothing changed`);
   } else if (!oldApp) {
     try { accessSync(target, constants.X_OK); } catch { throw Error(`${newest} runs ${target}, which is not an executable file; nothing changed`); }
   }
   if (options['dry-run']) { log('dry run: would save the current plist, restore that backup and reload'); return newest; }
   if (restore) {
-    const staging = path.join(c.retiredDir, `.restore-${randomBytes(4).toString('hex')}`);
-    mkdirSync(staging, { mode: 0o700 });
-    command('/usr/bin/ditto', ['-x', '-k', restore.archive, staging]);
+    const { staging } = restore;
     const staged = path.join(staging, path.basename(oldApp));
-    if (!verifiedJobApp(staged, c.id, c.host)) throw Error(`${restore.archive} does not hold a complete, signed ${c.id} for host ${c.host}; staged at ${staging}, nothing else changed`);
     assertNoSymlinks(c.home, path.dirname(oldApp));
     mkdirSync(path.dirname(oldApp), { recursive: true });
     if (restore.partial) renameSync(oldApp, path.join(c.retiredDir, `${path.basename(oldApp, '.app')}.${stamp()}.partial`));
