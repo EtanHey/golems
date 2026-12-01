@@ -28,12 +28,15 @@ def load(path, name):
     return module
 
 
-def golems_log(home):
-    """A fixture golems root checkout that ignores docs.local/, like the real one; returns the log path (not created)."""
+def golems_log(home, text):
+    """A fixture golems root checkout that ignores docs.local/, like the real one, with the log created
+    holding `text`, as the old fixture created the collab file: suites built on it unlink or replace it."""
     checkout = home / 'Gits/golems'
     subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
     (checkout / '.gitignore').write_text('docs.local/\n')
-    return checkout / 'docs.local/lead-tokens/lead-tokens.log'
+    log = checkout / 'docs.local/lead-tokens/lead-tokens.log'
+    log.parent.mkdir(parents=True, exist_ok=True); log.write_text(text)
+    return log
 
 
 class Fixture:
@@ -56,7 +59,7 @@ class Fixture:
         self.key.chmod(0o600)
         self.anchor = ('lead ' + self.key.with_suffix('.pub').read_text()).encode()
         # The issuer always logs to the golems checkout's docs.local under its home: a fixture checkout here.
-        self.collab = golems_log(self.home)
+        self.collab = golems_log(self.home, '# fixture collab\n')
         self.pr = dict(number=7, state='OPEN', mergedAt=None, isCrossRepository=False, headRefName='topic', headRefOid=SHA)
         self.default = 'develop'
         self.targets = []  # every repository gh was asked about
@@ -184,12 +187,26 @@ class LeadIssuer(Fixture, unittest.TestCase):
         self.signer.chmod(0o700); self.key.chmod(0o644)
         self.assertIsNotNone(self.refused())
         self.key.chmod(0o600)
-        self.collab.parent.mkdir(parents=True)
         outside = self.home / 'elsewhere.md'; outside.write_text('')
-        self.collab.symlink_to(outside)
+        self.collab.unlink(); self.collab.symlink_to(outside)
         self.assertIsNotNone(self.refused())  # the log must resolve inside the log directory
         self.assertEqual(outside.read_text(), '')
         self.assertEqual(self.store(), [])
+
+    def test_fixture_log_exists_and_a_symlinked_log_refuses(self):
+        """Suites built on this fixture mutate the log in place: unlink it and point it outside."""
+        self.assertEqual(self.collab.read_text(), '# fixture collab\n')
+        outside = self.home / 'outside.md'; outside.write_text('')
+        self.collab.unlink(); self.collab.symlink_to(outside)
+        self.assertIsNotNone(self.refused())
+        self.assertEqual((outside.read_text(), self.store()), ('', []))
+
+    def test_an_absent_log_is_created_in_the_ignored_folder(self):
+        """In production the log may not exist yet: the issuer creates it (0600) and logs the token."""
+        shutil.rmtree(self.collab.parent)
+        path = self.issue()
+        self.assertEqual(stat.S_IMODE(self.collab.stat().st_mode), 0o600)
+        self.assertIn('"nonce":"' + json.loads(path.read_text())['nonce'] + '"', self.collab.read_text())
 
     def test_never_logs_into_a_folder_git_tracks(self):
         """The lead-token log stays out of git: a tracked folder, a tracked file or no coordinator checkout refuses."""
@@ -215,7 +232,6 @@ class LeadIssuer(Fixture, unittest.TestCase):
 
     def test_no_collab_override(self):
         """GOLEMS_LEAD_COLLAB is not honoured: issuances always reach the lead-token log."""
-        self.collab.parent.mkdir(parents=True)
         other = self.collab.with_name('other.md'); other.write_text('')
         with patch.dict(os.environ, GOLEMS_LEAD_COLLAB=str(other)):
             self.issue()
@@ -228,7 +244,7 @@ class LeadIssuer(Fixture, unittest.TestCase):
         self.assertIsNotNone(self.refused())
         self.assertEqual(self.store(), ['lead-issued.log'])
         (root / 'lead-issued.log').rmdir()
-        self.collab.parent.mkdir(parents=True, exist_ok=True); self.collab.write_text(''); self.collab.chmod(0o400)
+        self.collab.chmod(0o400)
         self.assertIsNotNone(self.refused())
         self.assertNotIn('.json', ''.join(self.store()))
 
@@ -312,7 +328,7 @@ class LeadTokenThroughTheGate(unittest.TestCase):
         subprocess.run(git + ['remote', 'add', 'origin', 'git@github.com:o/r.git'], check=True)
         signer = self.home / '.config/golems/lead-signer'; signer.mkdir(parents=True); signer.chmod(0o700)
         shutil.copy(self.lead_key, signer / 'lead_ed25519'); (signer / 'lead_ed25519').chmod(0o600)
-        self.collab = golems_log(self.home)
+        self.collab = golems_log(self.home, '')
         self.issuer = load(ISSUER, 'lead_issuer_gate')
         self.pr = dict(number=7, state='OPEN', mergedAt=None, isCrossRepository=False, headRefName='topic', headRefOid=self.sha)
 
