@@ -54,6 +54,7 @@
     "scripts/lib/worktree-gc-t3.py",
     "scripts/lib/worktree-gc-state.py",
     "scripts/lib/worktree-gc-plan.py",
+    "scripts/lib/marketplace-backup-gc.py",
     "scripts/lib/worktree-census-core.ts",
     "scripts/lib/worktree-gc-prs.sh",
     "scripts/lib/worktree-gc-remote.py",
