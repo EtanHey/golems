@@ -243,19 +243,23 @@ PY
   mkdir -p "$(MP)"
   for h in 3 4 5; do backup "marketplace-backup-${h}h" "$h"; done
   backup marketplace-backup-6h 6
-  for n in $(seq 30); do printf 'x\n' > "$(MP)/marketplace-backup-6h/f$n"; done
+  for n in $(seq 50); do printf 'x\n' > "$(MP)/marketplace-backup-6h/f$n"; done
   age "$(MP)/marketplace-backup-6h" 6
   start=$(date +%s)
+  # A 6 s whole-second deadline leaves well over the 2 s the open-file check needs even when
+  # `date +%s` truncates almost a second and the interpreter is slow to start (CI saw a 3 s
+  # deadline fall under the floor). Deleting all 50 files would take at least 10 s.
   run_patched '
 real_unlink = os.unlink
 def slow(*a, **k):
     time.sleep(0.2)
     return real_unlink(*a, **k)
 os.unlink = slow
-' --deadline "$((start + 3))"
+' --deadline "$((start + 6))"
   elapsed=$(( $(date +%s) - start ))
+  echo "elapsed $elapsed; $output"
   [ "$status" -eq 0 ]
-  (( elapsed < 5 )) || { echo "elapsed $elapsed"; false; }
+  (( elapsed < 9 ))
   [ -d "$(MP)/marketplace-backup-6h" ]
   [[ "$output" == *'deadline reached inside marketplace-backup-6h; put it back'* ]] || false
   [ -z "$(ls -A "$(MP)" | grep '^\.gc-quarantine-' || true)" ]
