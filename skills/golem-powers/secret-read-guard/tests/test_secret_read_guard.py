@@ -249,8 +249,9 @@ ALLOW = [
     ("echo ~/.codex/auth.json", "repo"),
     ("echo $HOME $PATH", "repo"),
     ("env FOO=1 node -v", "repo"),
-    ("ps aux", "repo"),
-    ("ps -ef", "repo"),
+    # `ps aux` / `ps -ef` print whole command lines: refused since the 30 Nov
+    # leak review (test_mcp_config_and_process_args.py); the comm-only form runs.
+    ("ps -axo pid,ppid,stat,etime,comm", "repo"),
     ("security find-generic-password -s golems.cliproxy.client-token", "repo"),
     ("launchctl list", "repo"),
     ("python3 -c \"print(1+1)\"", "repo"),
