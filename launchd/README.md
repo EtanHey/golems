@@ -107,6 +107,29 @@ program path exists on that host. Different absolute target paths require
 separate signed builds. Signing is not notarization: this helper does not
 notarize, staple, register with Launch Services or prove Gatekeeper acceptance.
 
+When the program exists only on the other Mac (the M1 has no signing identity),
+build on the M4 with `--for-host <host>`: a build-only mode that never registers,
+adopts or loads anything. It takes the literal absolute path from that host's
+plist (no `..`, no `//` or trailing slash; no symlink resolution and no check that
+it exists here), requires a manifest job listed for that host under its manifest
+name (not deferred, not installer-owned, not needing a protected loader), embeds
+the path, signs as usual, and records the host in Info.plist as
+`JobLauncherTargetHost` (sealed by the signature). A manifest `interpreter` job
+needs `--allow-interpreter` whatever the file name, since the real target cannot
+be resolved here; the no-privacy-grant rule above applies unchanged.
+
+```sh
+node launchd/build-job-app.mjs --for-host m1 --label com.example.worker --name 'Example Worker' \
+  --program /literal/path/on/m1/program --out "$HOME/Library/Application Support/Golems/Jobs.noindex/.m1-staging" \
+  --sign 'Developer ID Application: Etan Heyman (PPN23G925Y)'
+```
+
+On the target Mac, place the copied app at its manifest location and run
+`adopt-job-app.mjs <label> --host <host>`. It reuses the app only when the
+signature, bundle id, name and target host match and the embedded target equals
+the plist's `ProgramArguments[0]` and is an existing executable file there; it
+refuses otherwise before registering or changing anything, dry run included.
+
 Lane adoption, after that job's app exists: replace `ProgramArguments[0]` with
 `/absolute/path/Example Worker.app/Contents/MacOS/JobLauncher` and append
 `"com.example.worker.app"` to `AssociatedBundleIdentifiers`, preserving existing

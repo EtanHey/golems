@@ -180,7 +180,7 @@ function readAppInfo(app) {
   if (!existsSync(app)) return undefined;
   const verified = spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status === 0;
   const info = JSON.parse(command('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', path.join(app, 'Contents/Info.plist')]));
-  return { verified, id: info.CFBundleIdentifier, name: info.CFBundleName, program: info.JobLauncherProgram };
+  return { verified, id: info.CFBundleIdentifier, name: info.CFBundleName, program: info.JobLauncherProgram, targetHost: info.JobLauncherTargetHost };
 }
 
 /** Decide what adoption would do. Pure reads; refuses anything it cannot reconcile. */
@@ -188,7 +188,8 @@ export function planAdoption(c) {
   const current = readJob(c.plist);
   if (current.label !== c.job.label) throw Error(`${c.plist}: Label is ${current.label}`);
   const app = appInfo(c);
-  const matches = program => app && app.verified && app.id === c.id && app.name === c.job.name && app.program === program;
+  // A --for-host app (built on another Mac) records the host it was built for; it is never reused elsewhere.
+  const matches = program => app && app.verified && app.id === c.id && app.name === c.job.name && app.program === program && (app.targetHost === undefined || app.targetHost === c.host);
   const argv0 = current.args[0];
   if (argv0 === c.launcher) {
     if (app && matches(app.program) && current.associations.includes(c.id)) return { state: 'already-adopted', current, program: app.program };
@@ -196,7 +197,10 @@ export function planAdoption(c) {
   }
   if (argv0.startsWith(c.appsDir + path.sep)) throw Error(`${c.job.label} already points at another job app: ${argv0}`);
   if (c.formerAppsDirs?.some(dir => argv0.startsWith(dir + path.sep))) throw Error(`${c.job.label} runs a job app in a former apps folder (${argv0}); use --relocate`);
-  if (app && !matches(argv0)) throw Error(`existing ${c.app} differs (signature, identifier, name or program); refusing to reuse or replace it`);
+  if (app && !matches(argv0)) throw Error(`existing ${c.app} differs (signature, identifier, name, program or target host); refusing to reuse or replace it`);
+  // A copied app's target was never checked on this Mac: refuse before any registration or plist change, dry run included.
+  try { accessSync(argv0, constants.X_OK); if (!lstatSync(realpathSync(argv0)).isFile()) throw Error('not a file'); }
+  catch { throw Error(`${c.job.label}: program ${argv0} is not an existing executable file on this host; refusing`); }
   return { state: app ? 'reuse-app' : 'build', current, program: argv0 };
 }
 

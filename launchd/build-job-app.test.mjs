@@ -171,3 +171,83 @@ test('cleanup failure preserves and reports the original build error', async () 
     assert.throws(() => withBuildCleanup('unused', () => 'built', () => { throw secondary; }), error => error === secondary);
   } finally { console.error = saved; }
 });
+
+// --for-host: build-only for another Mac whose program path does not exist here (synthetic paths only).
+const hostManifest = path.join(root, 'for-host-manifest.json');
+const hostJob = { label: 'com.example.remote', name: 'Remote Job (Example)', owner: 'example', icon: 'golems', hosts: ['m4', 'm1'], adopted: [], interpreter: true, privacy: 'not-scanned' };
+writeFileSync(hostManifest, JSON.stringify({
+  schema: 1, appsDir: '~/Library/Application Support/Golems/Jobs.noindex', backupsDir: '~/Library/Application Support/Golems Jobs/backups',
+  signingIdentity: 'unused', hosts: { m4: { localHostName: 'a' }, m1: { localHostName: 'b' } }, icons: { golems: { repo: 'launchd/golems-mascot.png' } },
+  jobs: [
+    hostJob,
+    { ...hostJob, label: 'com.example.m4only', name: 'M4 Only (Example)', hosts: ['m4'] },
+    { ...hostJob, label: 'com.example.deferred', name: 'Deferred (Example)', deferred: 'not yet' },
+    { ...hostJob, label: 'com.example.installer', name: 'Installer (Example)', owner: 'golems', owner_installer: 'golems launchd/install.sh' },
+    { ...hostJob, label: 'com.example.loader', name: 'Loader (Example)', privacy: 'needs-loader' },
+    { ...hostJob, label: 'com.example.plain', name: 'Plain (Example)', interpreter: false },
+  ],
+}));
+const absentTarget = '/opt/remote-example/.example/venv/bin/python';
+const runForHost = args => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, JOB_APPS_MANIFEST: hostManifest } });
+const forHost = (out, extra = {}) => {
+  const o = { '--label': hostJob.label, '--name': hostJob.name, '--program': absentTarget, '--out': out, '--for-host': 'm1', ...extra };
+  return [...Object.entries(o).filter(([, v]) => v !== null).flat(), '--adhoc-for-test', '--allow-interpreter'];
+};
+test('--for-host builds a program path absent on this Mac, embeds it and records the target host; never adopts', { skip: nativeReason, timeout: 30000 }, () => {
+  assert.equal(existsSync(absentTarget), false, 'synthetic target must be absent here');
+  const dir = path.join(root, 'for-host');
+  // Default mode still refuses the same path.
+  const local = runForHost(forHost(dir, { '--for-host': null }));
+  assert.notEqual(local.status, 0); assert.match(local.stderr, /program must be an existing executable file/);
+  const built = runForHost(forHost(dir));
+  assert.equal(built.status, 0, built.stderr);
+  assert.match(built.stderr, /WARNING: bare interpreter/);
+  assert.match(built.stdout, /Target host: m1 \(Info\.plist JobLauncherTargetHost\)/);
+  assert.match(built.stdout, /Build only: copy the sealed app to m1/);
+  assert.doesNotMatch(built.stdout, /Adoption: ProgramArguments/);
+  const app = path.join(dir, `${hostJob.name}.app`);
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
+  const info = plist(path.join(app, 'Contents/Info.plist'));
+  assert.equal(info.CFBundleIdentifier, 'com.example.remote.app');
+  assert.equal(info.JobLauncherProgram, absentTarget);
+  assert.equal(info.JobLauncherTargetHost, 'm1');
+  const strings = spawnSync('/usr/bin/strings', ['-a', path.join(app, 'Contents/MacOS/JobLauncher')], { encoding: 'utf8' }).stdout;
+  assert.equal(strings.split('\n').filter(s => s === absentTarget).length, 2, 'compiled into both architectures');
+  assert.equal(readdirSync(dir).some(name => name.startsWith('.job-build-')), false);
+});
+test('a default build records no target host', { skip: nativeReason, timeout: 30000 }, () => {
+  const dir = path.join(root, 'default-no-host');
+  const built = run([...base, '--out', dir, '--adhoc-for-test']);
+  assert.equal(built.status, 0, built.stderr);
+  assert.equal(Object.hasOwn(plist(path.join(dir, 'Test & Job.app/Contents/Info.plist')), 'JobLauncherTargetHost'), false);
+  assert.match(built.stdout, /^Bundle identifier: com\.example\.job\.app\nAdoption: /);
+});
+for (const [name, extra, reason] of [
+  ['relative path', { '--program': 'venv/bin/python' }, /literal absolute path/],
+  ['.. component', { '--program': '/opt/remote-example/../other/bin/python' }, /literal absolute path/],
+  ['double slash', { '--program': '/opt/remote-example//bin/python' }, /literal absolute path/],
+  ['trailing slash', { '--program': '/opt/remote-example/bin/' }, /literal absolute path/],
+  ['unknown host', { '--for-host': 'm9' }, /m9 is not a manifest host/],
+  ['job not listed for the host', { '--label': 'com.example.m4only', '--name': 'M4 Only (Example)' }, /not listed for host m1/],
+  ['label outside the manifest', { '--label': 'com.example.absent' }, /not in the job-apps manifest/],
+  ['name differing from the manifest', { '--name': 'Other Name' }, /must be the manifest name/],
+  ['deferred job', { '--label': 'com.example.deferred', '--name': 'Deferred (Example)' }, /is deferred: not yet/],
+  ['installer-owned job', { '--label': 'com.example.installer', '--name': 'Installer (Example)' }, /emits its app itself/],
+  ['job needing a protected loader', { '--label': 'com.example.loader', '--name': 'Loader (Example)' }, /protected loader first/],
+  ['plist patch', { '--plist-patch': '/opt/remote-example/job.plist' }, /--for-host builds only/],
+]) test(`--for-host refuses ${name}`, () => {
+  const dir = path.join(root, `refused-${name.replace(/\W+/g, '-')}`);
+  const result = runForHost(forHost(dir, extra));
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, reason);
+  assert.equal(existsSync(dir), false, 'nothing created');
+});
+test('--for-host needs --allow-interpreter for a manifest interpreter job even when its name hides it', () => {
+  const dir = path.join(root, 'for-host-hidden-interpreter');
+  const args = forHost(dir, { '--program': '/opt/remote-example/bin/dedicated-name' }).filter(a => a !== '--allow-interpreter');
+  const result = runForHost(args);
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /bare interpreter target requires --allow-interpreter/);
+  const plain = runForHost(forHost(dir, { '--label': 'com.example.plain', '--name': 'Plain (Example)', '--program': '/opt/remote-example/bin/python3' }).filter(a => a !== '--allow-interpreter'));
+  assert.notEqual(plain.status, 0); assert.match(plain.stderr, /bare interpreter/, 'an interpreter name is still caught');
+  assert.equal(existsSync(dir), false);
+});

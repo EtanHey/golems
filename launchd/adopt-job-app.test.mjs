@@ -598,3 +598,49 @@ test('a deferred job is refused before anything changes, dry run included', { sk
   writeFileSync(manifestPath, JSON.stringify(manifest));
   assert.match(t.run(['--dry-run']).stderr, /deferred must be a reason, with no adopted hosts/);
 });
+
+// A --for-host app built on another Mac and copied here: reuse it only when its embedded target exists, is executable,
+// equals the plist's ProgramArguments[0] and was built for this host (with signature, label and name already checked).
+function copiedForHostApp(t, program, host = 'test') {
+  const r = spawnSync(process.execPath, [path.join(here, 'build-job-app.mjs'), '--label', LABEL, '--name', 'Example Adopt', '--program', program,
+    '--out', path.dirname(t.app), '--for-host', host, '--adhoc-for-test'], { encoding: 'utf8', env: { ...process.env, JOB_APPS_MANIFEST: t.manifest } });
+  assert.equal(r.status, 0, r.stderr);
+}
+const untouched = (t, r, reason) => {
+  assert.notEqual(r.status, 0); assert.match(r.stderr, reason);
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+  assert.deepEqual((existsSync(t.calls) ? t.log() : []).filter(l => /bootout|bootstrap|lsregister/.test(l)), [], 'no reload, no registration');
+};
+test('copied --for-host app: adopted by reuse when its target exists and matches', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  copiedForHostApp(t, t.program);
+  const r = t.run(['--adhoc-for-test']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /state: reuse-app/);
+  assert.deepEqual(t.read(t.plist).ProgramArguments, [t.launcher, 'a & b']);
+});
+test('copied --for-host app: refuses a target that differs from ProgramArguments[0]', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  copiedForHostApp(t, t.other);
+  for (const args of [['--adhoc-for-test'], ['--dry-run']]) untouched(t, t.run(args), /existing .*Example Adopt\.app differs/);
+});
+test('copied --for-host app: refuses a missing or non-executable target, dry run included', { skip: nativeReason, timeout: 60000 }, () => {
+  for (const make of [() => {}, file => writeFileSync(file, '#!/bin/sh\n', { mode: 0o644 })]) {
+    const t = setup();
+    const target = path.join(t.home, 'remote/bin/worker');
+    mkdirSync(path.dirname(target), { recursive: true }); make(target);
+    copiedForHostApp(t, target);
+    writeFileSync(t.plist, JSON.stringify({ ...t.original, ProgramArguments: [target, 'a & b'] }));
+    spawnSync('/usr/bin/plutil', ['-convert', 'xml1', t.plist]);
+    t.originalBytes = readFileSync(t.plist);
+    for (const args of [['--adhoc-for-test'], ['--dry-run']]) untouched(t, t.run(args), /is not an existing executable file on this host/);
+  }
+});
+test('copied --for-host app: refuses an app built for another host', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const manifest = JSON.parse(readFileSync(t.manifest, 'utf8'));
+  manifest.hosts.elsewhere = { localHostName: 'none-2' }; manifest.jobs[0].hosts.push('elsewhere');
+  writeFileSync(t.manifest, JSON.stringify(manifest));
+  copiedForHostApp(t, t.program, 'elsewhere');
+  untouched(t, t.run(['--adhoc-for-test']), /differs \(signature, identifier, name, program or target host\)/);
+});

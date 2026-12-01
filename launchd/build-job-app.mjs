@@ -2,6 +2,8 @@ import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, realpathS
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// Cyclic import (adopt-job-app imports buildJobApp): safe because each side only calls the other at run time.
+import { loadManifest } from './adopt-job-app.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 function command(program, args, options = {}) {
@@ -19,16 +21,31 @@ function parse(args) {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (['--adhoc-for-test', '--allow-interpreter'].includes(key)) { options[key] = true; continue; }
-    if (!['--label', '--name', '--program', '--icon', '--out', '--sign', '--plist-patch'].includes(key) || !args[i + 1] || args[i + 1].startsWith('--')) throw Error(`invalid option or missing value: ${key}`);
+    if (!['--label', '--name', '--program', '--icon', '--out', '--sign', '--plist-patch', '--for-host'].includes(key) || !args[i + 1] || args[i + 1].startsWith('--')) throw Error(`invalid option or missing value: ${key}`);
     options[key] = args[++i];
   }
   if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(options['--label'] ?? '')) throw Error('label must be a reverse-DNS identifier');
   if (!options['--name']?.trim() || /[/\x00-\x1f:]/.test(options['--name']) || ['.', '..'].includes(options['--name'])) throw Error('invalid name');
-  options['--program'] = absolute(options['--program'], 'program');
-  try { accessSync(options['--program'], constants.X_OK); if (!statSync(options['--program']).isFile()) throw Error('not a file'); }
-  catch { throw Error('program must be an existing executable file'); }
   const interpreter = value => /^(?:ba|z|k|da|a|c|tc)?sh$|^(?:python(?:\d+(?:\.\d+)*)?|bun|node(?:js)?|pypy\d*|perl|ruby|php|lua|deno|fish|osascript|env|xargs|awk)$/i.test(path.basename(value));
-  if (interpreter(options['--program']) || interpreter(realpathSync(options['--program']))) {
+  let isInterpreter;
+  if (options['--for-host']) {
+    // Build-only for another Mac: the program lives there, so nothing about it can be checked here. Take the literal
+    // path exactly as that host's plist spells it; the target host's adopter checks it exists before adopting.
+    const program = options['--program'];
+    if (!program || !path.isAbsolute(program) || /[\x00-\x1f]/.test(program) || path.posix.normalize(program) !== program || program.endsWith('/') || program.split('/').includes('..')) {
+      throw Error('--for-host program must be a literal absolute path (no .., no // or trailing slash, no control characters)');
+    }
+    if (options['--plist-patch']) throw Error('--for-host builds only; adopt on the target host with adopt-job-app.mjs');
+    const job = forHostJob(options);
+    // No realpath on this Mac: trust the manifest's interpreter flag as well as the name.
+    isInterpreter = job.interpreter || interpreter(program);
+  } else {
+    options['--program'] = absolute(options['--program'], 'program');
+    try { accessSync(options['--program'], constants.X_OK); if (!statSync(options['--program']).isFile()) throw Error('not a file'); }
+    catch { throw Error('program must be an existing executable file'); }
+    isInterpreter = interpreter(options['--program']) || interpreter(realpathSync(options['--program']));
+  }
+  if (isInterpreter) {
     if (!options['--allow-interpreter']) throw Error('bare interpreter target requires --allow-interpreter');
     console.error('WARNING: bare interpreter; arguments remain caller-controlled. NEVER grant this app Full Disk Access, Accessibility or other privacy access.');
   }
@@ -42,6 +59,20 @@ function parse(args) {
     if (!/\.(png|icns)$/i.test(options['--icon']) || !statSync(options['--icon']).isFile()) throw Error('icon must be a PNG or ICNS file');
   }
   return options;
+}
+/** The manifest job a --for-host build is for; refuses any job that host's adopter would refuse to hand-adopt. */
+function forHostJob(options) {
+  const host = options['--for-host'];
+  const manifest = loadManifest();
+  if (!Object.hasOwn(manifest.hosts, host)) throw Error(`--for-host ${host} is not a manifest host`);
+  const job = manifest.jobs.find(j => j.label === options['--label']);
+  if (!job) throw Error(`${options['--label']} is not in the job-apps manifest`);
+  if (!job.hosts.includes(host)) throw Error(`${job.label} is not listed for host ${host}`);
+  if (job.name !== options['--name']) throw Error(`--name must be the manifest name: ${job.name}`);
+  if (job.deferred) throw Error(`${job.label} is deferred: ${job.deferred}`);
+  if (job.owner_installer) throw Error(`${job.label} is installed by ${job.owner_installer}, which emits its app itself`);
+  if (job.privacy === 'needs-loader') throw Error(`${job.label} requires a protected loader first`);
+  return job;
 }
 function readPlist(file) {
   // Native plist conversion preserves types (dates/data included), unlike a JSON roundtrip.
@@ -91,7 +122,7 @@ export function buildJobApp(args) {
     const source = path.join(build, 'JobLauncher.c');
     writeFileSync(source, `static const char target[] = "${literal}";\n${readFileSync(path.join(here, 'JobLauncher.c'), 'utf8')}`);
     command('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', '-O2', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0', source, '-o', launcher], { env: { ...process.env, TMPDIR: build } });
-    const fields = { CFBundleIdentifier: id, CFBundleName: o['--name'], CFBundleDisplayName: o['--name'], CFBundleExecutable: 'JobLauncher', CFBundlePackageType: 'APPL', CFBundleVersion: '1', CFBundleShortVersionString: '1.0', CFBundleIconFile: 'JobIcon.icns', JobLauncherProgram: o['--program'], LSMinimumSystemVersion: '11.0' };
+    const fields = { CFBundleIdentifier: id, CFBundleName: o['--name'], CFBundleDisplayName: o['--name'], CFBundleExecutable: 'JobLauncher', CFBundlePackageType: 'APPL', CFBundleVersion: '1', CFBundleShortVersionString: '1.0', CFBundleIconFile: 'JobIcon.icns', JobLauncherProgram: o['--program'], ...(o['--for-host'] ? { JobLauncherTargetHost: o['--for-host'] } : {}), LSMinimumSystemVersion: '11.0' };
     writeFileSync(path.join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(fields).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}<key>LSUIElement</key><true/></dict></plist>\n`);
     const icon = path.join(resources, 'JobIcon.icns');
     if (o['--icon']?.toLowerCase().endsWith('.icns')) copyFileSync(o['--icon'], icon);
@@ -104,6 +135,7 @@ export function buildJobApp(args) {
     }
     command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], app]);
     command('/usr/bin/codesign', ['--verify', '--strict', app]);
+    if (o['--for-host']) return `Bundle identifier: ${id}\nTarget host: ${o['--for-host']} (Info.plist JobLauncherTargetHost); fixed target: ${JSON.stringify(o['--program'])}\nBuild only: copy the sealed app to ${o['--for-host']}, then run adopt-job-app.mjs ${o['--label']} --host ${o['--for-host']} there\n`;
     return `Bundle identifier: ${id}\nAdoption: ProgramArguments[0] := ${JSON.stringify(launcher)}; AssociatedBundleIdentifiers += ${JSON.stringify(id)}\n`;
   });
 }
