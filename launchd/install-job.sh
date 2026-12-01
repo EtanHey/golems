@@ -12,7 +12,8 @@ esac
 installed="$HOME/Library/LaunchAgents/$label.plist"
 candidate="$installed.candidate"
 "$script_dir/render-plist.sh" "$source_plist" "$candidate"
-"${NODE_BIN:-$(command -v node)}" "$script_dir/named-program.mjs" "$candidate"
+# A job-apps.json job owned by this installer gets its signed app; the rest keep the named wrapper.
+"${NODE_BIN:-$(command -v node)}" "$script_dir/job-app-program.mjs" "$candidate"
 plutil -lint "$candidate"
 # The wrapper helper never replaces an existing executable, so rollback needs
 # only the previous plist; its old executable remains byte-for-byte intact.

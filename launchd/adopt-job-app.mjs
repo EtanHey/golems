@@ -44,6 +44,12 @@ export function validateManifest(manifest) {
     if (!Array.isArray(job.adopted) || job.adopted.some(h => !job.hosts.includes(h))) fail(`adopted must be a subset of hosts for ${job.label}`);
     if (typeof job.interpreter !== 'boolean' || !PRIVACY.includes(job.privacy)) fail(`interpreter/privacy missing for ${job.label}`);
     if (job.deferred !== undefined && (typeof job.deferred !== 'string' || !job.deferred.trim() || job.adopted.length)) fail(`deferred must be a reason, with no adopted hosts, for ${job.label}`);
+    // owner_installer: the installer that renders this plist. "golems <path>" means a golems installer emits the
+    // app itself (job-app-program.mjs); any other owner must emit it in its own repo, so the job stays deferred here.
+    if (job.owner_installer !== undefined) {
+      if (typeof job.owner_installer !== 'string' || !job.owner_installer.trim()) fail(`owner_installer must name the installer for ${job.label}`);
+      if (!job.owner_installer.startsWith('golems ') && job.deferred === undefined) fail(`${job.label} is installed by ${job.owner_installer}; defer it until that installer emits the launcher`);
+    }
   }
   if (new Set(manifest.jobs.map(j => j.name)).size !== manifest.jobs.length) fail('names must be unique (one app per job)');
   return manifest;
@@ -66,7 +72,7 @@ function parse(argv) {
   return options;
 }
 
-function context(options, env = process.env) {
+export function context(options, env = process.env) {
   const home = env.HOME;
   if (!home || !path.isAbsolute(home) || path.resolve(home) !== home) throw Error('canonical absolute HOME required');
   if (options['adhoc-for-test'] && home === os.userInfo().homedir) throw Error('--adhoc-for-test needs a synthetic HOME; installed jobs use the Developer ID identity');
@@ -75,6 +81,10 @@ function context(options, env = process.env) {
   if (!job) throw Error(`${options.label} is not in the job-apps manifest`);
   // A deferred job must not be reloaded; rollback stays available.
   if (job.deferred && !options.rollback) throw Error(`${job.label} is deferred: ${job.deferred}`);
+  // A hand-patched plist would be reverted by the next install; the installer adopts it instead.
+  if (job.owner_installer?.startsWith('golems ') && !options.rollback && !options.installer) {
+    throw Error(`${job.label} is installed by ${job.owner_installer.slice('golems '.length)}; reinstall it through that installer, which emits the app itself`);
+  }
   let host = options.host;
   if (!host) {
     const local = command('/usr/sbin/scutil', ['--get', 'LocalHostName']).trim();
@@ -251,7 +261,7 @@ function swapAndReload(c, next, restore, log) {
   }
 }
 
-function iconFile(c) {
+export function iconFile(c) {
   if (c.job.icon === 'default') return undefined;
   const source = c.manifest.icons[c.job.icon];
   if (source.app) {
@@ -266,9 +276,11 @@ function iconFile(c) {
   return file;
 }
 
-function builderArgs(c, program) {
+export function builderArgs(c, program) {
   return ['--label', c.job.label, '--name', c.job.name, '--program', program, '--out', c.appsDir, ...(c.job.interpreter ? ['--allow-interpreter'] : [])];
 }
+
+export const registerApp = c => command(c.lsregister, ['-f', c.app]);
 
 export function adopt(c, options, log = console.log) {
   return options['dry-run'] ? adoptLocked(c, options, log) : withLock(c, () => adoptLocked(c, options, log));
@@ -292,7 +304,7 @@ function adoptLocked(c, options, log) {
     const sign = options['adhoc-for-test'] ? ['--adhoc-for-test'] : ['--sign', identity];
     log(buildJobApp([...builderArgs(c, plan.program), ...(icon ? ['--icon', icon] : []), ...sign]).trim());
   }
-  command(c.lsregister, ['-f', c.app]);
+  registerApp(c);
   const start = readFileSync(c.plist);
   const patched = buildJobApp([...builderArgs(c, plan.program), '--plist-patch', c.plist]);
   const backup = saveCopy(c, 'backup', start);
