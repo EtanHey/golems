@@ -14,9 +14,15 @@ Removal never works on a live name. A candidate must be eligible, with the same 
 inode, in the scan before and the scan after the open-file snapshot. It is then claimed by
 an atomic rename into a private 0700 quarantine inside marketplaces, and its identity and
 age are checked again. A mismatch is renamed back, or kept and logged. Deletion happens only
-inside the quarantine, through directory fds, and re-verifies the whole chain of directory
-identities from the quarantine down before every unlink and rmdir, so a subtree moved away
-mid-walk is never emptied.
+inside the quarantine, through directory fds. Every child directory opened must match the
+identity its parent's listing showed, and the chain of directory identities from the
+quarantine down is re-verified before every unlink and rmdir; a mismatch stops the tree.
+
+Known, accepted limit (lead ruling, PR #1453 r2): no lock is shared with Codex, so a process
+that renames a claimed tree back to its live name between the last verify and an unlink can
+still lose that one file. Codex restores a backup only during the activation that created it,
+and only backups older than 2 hours are claimed, so this needs Codex to touch a 2-hour-old
+backup, which its code never does. This is not a general guarantee against concurrent renames.
 
 Usage: marketplace-backup-gc.py <codex_home> --lock <file> [--min-age <s>] [--keep <n>]
        [--deadline <epoch s>] [--lsof <path>]
@@ -28,6 +34,7 @@ unless the arguments are invalid (2): this step must never fail the nightly.
 import argparse
 import fcntl
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -40,6 +47,9 @@ CLOEXEC = getattr(os, 'O_CLOEXEC', 0)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | CLOEXEC
 LSOF_TIMEOUT = 30.0
 LSOF_FLOOR = 2.0  # one listing takes ~0.25 s on the Macs; less budget than this skips it
+# lsof's documented FD column forms (a number, or a named descriptor such as cwd/txt/mem;
+# twd is macOS's per-thread cwd). Real listings on both Macs held only cwd, txt, twd, digits.
+FD_FORM = re.compile(rb'[0-9]+|cwd|twd|rtd|txt|ltx|mem|mmap|pd|tr|err|jld|m86|v86|DEL|NOFD|L[0-9]+|M[0-9a-f]+')
 FREED = [0]
 
 
@@ -120,22 +130,23 @@ def open_names(lock_path):
         return None, 'lsof output truncated'
     names, pid, own = set(), None, set()
     me = str(os.getpid()).encode()
+    # -F0pfn grammar: every field ends in NUL and every set in NL. A process set is exactly
+    # `p<digits>`; each file set after it is exactly `f<fd>` then `n<name>`. Anything else
+    # (another tag, a name without its fd, a file set before any process) is refused.
     for line in out[:-1].split(b'\n'):
-        # -F0: each field ends in NUL, each process/file set ends in NL.
         if not line.endswith(b'\0'):
             return None, 'malformed lsof output'
-        for field in line[:-1].split(b'\0'):
-            if not field:
-                return None, 'malformed lsof output'
-            kind, value = field[:1], field[1:]
-            if kind == b'p':
-                if not value.isdigit():
-                    return None, 'malformed lsof output'
-                pid = value
-            elif kind == b'n':
-                names.add(value)
-                if pid == me:
-                    own.add(value)
+        fields = line[:-1].split(b'\0')
+        if len(fields) == 1 and fields[0][:1] == b'p' and fields[0][1:].isdigit():
+            pid = fields[0][1:]
+        elif (len(fields) == 2 and pid is not None and fields[0][:1] == b'f'
+              and FD_FORM.fullmatch(fields[0][1:]) and fields[1][:1] == b'n'):
+            # A name may be empty (lsof prints `n` alone for some sockets and kqueues).
+            names.add(fields[1][1:])
+            if pid == me:
+                own.add(fields[1][1:])
+        else:
+            return None, 'malformed lsof output'
     # Completeness proof: this process and the lock file it holds open are both listed.
     if not {os.fsencode(lock_path), os.fsencode(os.path.realpath(lock_path))} & own:
         return None, 'own process or its lock file not listed'
@@ -175,7 +186,8 @@ def remove_tree(chain, parent_fd, name, expect=None):
         for child, info in listing:
             check_deadline()
             if stat.S_ISDIR(info.st_mode):
-                remove_tree(chain, fd, child)
+                # The child opened must be the one the listing showed.
+                remove_tree(chain, fd, child, expect=(info.st_dev, info.st_ino))
             else:
                 verify(chain)
                 os.unlink(child, dir_fd=fd)

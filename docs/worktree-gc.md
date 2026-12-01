@@ -178,10 +178,19 @@ are recomputed from the current listing). It is then claimed by an atomic rename
 private 0700 `.gc-quarantine-<pid>-<random>` directory inside `marketplaces`, and its identity
 and age are checked again. A mismatch is renamed back (or, when its name is taken again, kept
 in the quarantine) and logged. Deletion runs only inside the quarantine, through directory
-fds with `unlinkat`/`rmdir`. Before every unlink and rmdir it re-verifies the chain of
-directory identities from the quarantine down, so a subtree moved away mid-walk is left
-whole. A link inside a backup is unlinked and its target is untouched. The next run renames
-trees a killed run left in a quarantine back to their names and removes the empty quarantine.
+fds with `unlinkat`/`rmdir`. Every child directory it opens must have the device and inode its
+parent's listing showed, and before every unlink and rmdir it re-verifies the chain of
+directory identities from the quarantine down; a mismatch stops that tree and puts it back.
+A link inside a backup is unlinked and its target is untouched. The next run renames trees a
+killed run left in a quarantine back to their names and removes the empty quarantine.
+
+**Known, accepted limit** (lead ruling on #1453, review round 2). No lock is shared with
+Codex. A process that renames a claimed tree back to its live name between the last
+verification and an unlink can still lose that one file, because the open directory fd follows
+the tree. Codex restores a backup only during the activation that created it, and the cleaner
+claims only backups older than 2 hours. So this needs Codex to touch a 2-hour-old backup, which
+its code never does (root-cause analysis in openai/codex#32058). The checks above narrow the
+window; they are not a general guarantee against concurrent renames.
 
 A backup is skipped while any process holds a file open anywhere inside it. The check is one
 system-wide `lsof -n -P -F0pfn` listing per run (about a quarter of a second), parsed as
@@ -190,9 +199,13 @@ the tree as well as a process whose cwd is in it. A recursive `lsof +D` over hun
 clones would cost far more, and the top-level-only `+d` would miss open files in `.git/`.
 lsof escapes some bytes in names, so only names of plain printable ASCII (no space or
 backslash) are matched, and any other old backup is kept and counted in a log line. The
-listing must be complete: on both Macs (lsof 4.91) a full listing exits 0 with empty stderr,
-so a nonzero exit, any warning, malformed or truncated output, a timeout, or a listing that
-does not show this process holding its lock file removes nothing that night.
+listing must be well formed: on both Macs (lsof 4.91) a full listing exits 0 with empty stderr
+and holds only `p<pid>` process sets and `f<fd>`+`n<name>` file sets. A nonzero exit, any
+warning, truncated output, a timeout, any other field tag, a non-numeric pid, an fd outside
+lsof's documented forms, a file set without its process or a name without its fd, or a listing
+that does not show this process holding its lock file removes nothing that night. That lock
+proof shows the listing ran and saw this process. It cannot prove that a listing cut off
+cleanly at a set boundary is complete.
 
 The step runs before the worktree budget clock starts, under its own lock
 (`<GC lock>.marketplace-backups`), so a long worktree night or a timeout cannot starve it and

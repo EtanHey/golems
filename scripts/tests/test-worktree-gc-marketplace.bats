@@ -279,6 +279,57 @@ os.unlink = slow
   [ -d "$(MP)/marketplace-backup-6h" ]
 }
 
+@test "marketplace r2 P2: a valid lock proof does not excuse a malformed lsof listing" {
+  mkdir -p "$(MP)"
+  for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
+  sleep 60 < "$(MP)/marketplace-backup-6h/sub/file" >/dev/null 2>&1 3>&- &
+  holder=$!
+  lock="$TEST_ROOT/mp.lock"
+  # The reviewer's case: a valid own-pid/own-lock record, then an unknown tag. Exit 0, no stderr.
+  printf '#!/bin/bash\nprintf "p%%s\\0\\nf3\\0n%%s\\0\\nzINVALID\\0\\n" "$PPID" "%s"\n' "$lock" > "$TEST_ROOT/ztail-lsof"
+  # A name record with no fd record before it.
+  printf '#!/bin/bash\nprintf "p%%s\\0\\nn%%s\\0\\n" "$PPID" "%s"\n' "$lock" > "$TEST_ROOT/nofd-lsof"
+  # A file set before any process set.
+  printf '#!/bin/bash\nprintf "f3\\0n%%s\\0\\np%%s\\0\\nf3\\0n%%s\\0\\n" "%s" "$PPID" "%s"\n' "$lock" "$lock" > "$TEST_ROOT/orphan-lsof"
+  chmod +x "$TEST_ROOT"/*-lsof
+  # Check every fake on a fresh copy of the held tree, and report each one that was accepted.
+  accepted=""
+  for fake in ztail nofd orphan; do
+    [ -f "$(MP)/marketplace-backup-6h/sub/file" ] || { backup marketplace-backup-6h 6; kill "$holder"; sleep 60 < "$(MP)/marketplace-backup-6h/sub/file" >/dev/null 2>&1 3>&- & holder=$!; }
+    run_helper --lsof "$TEST_ROOT/$fake-lsof"
+    echo "$fake: $output"
+    [[ "$output" == *'removed=0 kept=4 '*'SKIP open-file check unavailable (malformed lsof output)'* && -f "$(MP)/marketplace-backup-6h/sub/file" ]] || accepted+=" $fake"
+  done
+  [ -z "$accepted" ] || { kill "$holder"; echo "accepted:$accepted"; false; }
+  # Control: the same proof without the bad record is accepted, and the held tree is skipped.
+  printf '#!/bin/bash\nprintf "p%%s\\0\\nf3\\0n%%s\\0\\n" "$PPID" "%s"\nlsof -n -P -F0pfn\n' "$lock" > "$TEST_ROOT/good-lsof"
+  chmod +x "$TEST_ROOT/good-lsof"
+  run_helper --lsof "$TEST_ROOT/good-lsof"
+  kill "$holder" 2>/dev/null || true
+  [[ "$output" == *'removed=0 kept=3 '*'skipped_open=1'* ]] || { echo "good: $output"; false; }
+}
+
+@test "marketplace r2 P1: a subfolder swapped before it is opened stops the tree" {
+  mkdir -p "$(MP)"
+  for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
+  run_patched '
+real_open = os.open
+def swap(name, *a, **k):
+    # Just before the helper opens sub, replace it with a fresh directory.
+    if name == "sub" and "dir_fd" in k and not os.path.exists(OUT):
+        os.rename("sub", OUT, src_dir_fd=k["dir_fd"])
+        os.mkdir("sub", dir_fd=k["dir_fd"])
+        f = real_open("sub/fresh", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=k["dir_fd"])
+        os.write(f, b"new"); os.close(f)
+    return real_open(name, *a, **k)
+os.open = swap
+'
+  [ "$status" -eq 0 ]
+  [ -f "$(MP)/marketplace-backup-6h/sub/fresh" ]
+  [ -f "$TEST_ROOT/out/file" ]
+  [[ "$output" == *'KEEP marketplace-backup-6h: changed while claimed; put it back'* ]] || false
+}
+
 @test "marketplace: a tree a killed run left in its quarantine is recovered" {
   mkdir -p "$(MP)"
   for n in 1 2 3; do backup "marketplace-backup-new$n" 0.1; done
