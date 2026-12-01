@@ -9,7 +9,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, 'adopt-job-app.mjs');
 const manifestFile = path.join(here, 'job-apps.json');
 
-test('checked-in manifest: 27 jobs, valid, every M4 job adopted except needs-loader and deferred, no private paths', async () => {
+test('checked-in manifest: 27 jobs, valid, installer-owned jobs await owner reinstall, no private paths', async () => {
   const { validateManifest } = await import('./adopt-job-app.mjs');
   const text = readFileSync(manifestFile, 'utf8');
   const manifest = validateManifest(JSON.parse(text));
@@ -17,14 +17,15 @@ test('checked-in manifest: 27 jobs, valid, every M4 job adopted except needs-loa
   // Step 2 (Dec 2026): every M4 job that needs no loader and is not deferred is adopted on the M4; nothing on the M1 yet.
   const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
   assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
-  // Step 2b: jobs another repo's installer renders wait for that installer. Step 2c: every golems installer is
-  // wired, so no golems-installed job is deferred.
+  // Three owner jobs await reinstall; both VoiceLayer jobs first need protected loaders.
   assert.deepEqual(manifest.jobs.filter(j => j.deferred).map(j => j.label), [
-    'com.brainlayer.daemon', 'com.brainlayer.maintenance', 'com.cmuxlayer.resource-guard',
-    'com.jobradarcoach.local-analysis', 'com.tokenlayer.ship',
+    'com.cmuxlayer.resource-guard', 'com.tokenlayer.ship',
     'com.voicelayer.f5-to-f18-hidutil', 'com.voicelayer.recordings-backup',
   ]);
-  for (const job of manifest.jobs.filter(j => j.owner_installer && !j.owner_installer.startsWith('golems '))) assert.ok(job.deferred, `${job.label} waits for ${job.owner_installer}`);
+  const external = manifest.jobs.filter(j => j.installer_emits_app);
+  assert.deepEqual(external.map(j => j.label), ['com.brainlayer.daemon', 'com.brainlayer.maintenance', 'com.jobradarcoach.local-analysis']);
+  for (const job of external) assert.deepEqual(job.adopted, [], `${job.label} still awaits owner reinstall`);
+  assert.equal(manifest.jobs.find(j => j.label === 'com.voicelayer.f5-to-f18-hidutil').owner_installer, 'voicelayer scripts/install-voicebar-f5-hidutil.sh');
   assert.deepEqual(manifest.jobs.filter(j => j.owner_installer?.startsWith('golems ') && !j.deferred).map(j => j.label),
     ['com.golems.design-skill-updates', 'com.golems.google-drive-oauth-guard', 'com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
   // Relocation (Dec 2026): out of the Apps view and Spotlight, a real icon each, names that differ early.
@@ -32,7 +33,7 @@ test('checked-in manifest: 27 jobs, valid, every M4 job adopted except needs-loa
   assert.deepEqual(manifest.formerAppsDirs, ['~/Applications/Golems Jobs']);
   assert.ok(manifest.jobs.every(j => j.icon !== 'default'));
   assert.ok(manifest.jobs.every(j => /^\S.* \([A-Za-z]+\)$/.test(j.name)), 'names read "<Purpose> (<Owner>)"');
-  const rest = manifest.jobs.filter(j => j.privacy !== 'needs-loader' && !j.deferred);
+  const rest = manifest.jobs.filter(j => j.privacy !== 'needs-loader' && !j.deferred && !j.installer_emits_app);
   assert.deepEqual(rest.map(j => [j.label, j.adopted]), rest.map(j => [j.label, ['m4']]));
   assert.doesNotMatch(text, /\/Users\/|\/home\//);
   for (const job of loader) assert.ok(job.note, `${job.label} says why`);
