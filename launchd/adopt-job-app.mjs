@@ -43,6 +43,7 @@ export function validateManifest(manifest) {
     if (!Array.isArray(job.hosts) || !job.hosts.length || job.hosts.some(h => !hosts.includes(h))) fail(`bad hosts for ${job.label}`);
     if (!Array.isArray(job.adopted) || job.adopted.some(h => !job.hosts.includes(h))) fail(`adopted must be a subset of hosts for ${job.label}`);
     if (typeof job.interpreter !== 'boolean' || !PRIVACY.includes(job.privacy)) fail(`interpreter/privacy missing for ${job.label}`);
+    if (job.deferred !== undefined && (typeof job.deferred !== 'string' || !job.deferred.trim() || job.adopted.length)) fail(`deferred must be a reason, with no adopted hosts, for ${job.label}`);
   }
   if (new Set(manifest.jobs.map(j => j.name)).size !== manifest.jobs.length) fail('names must be unique (one app per job)');
   return manifest;
@@ -72,6 +73,8 @@ function context(options, env = process.env) {
   const manifest = loadManifest(env.JOB_APPS_MANIFEST || undefined);
   const job = manifest.jobs.find(j => j.label === options.label);
   if (!job) throw Error(`${options.label} is not in the job-apps manifest`);
+  // A deferred job must not be reloaded; rollback stays available.
+  if (job.deferred && !options.rollback) throw Error(`${job.label} is deferred: ${job.deferred}`);
   let host = options.host;
   if (!host) {
     const local = command('/usr/sbin/scutil', ['--get', 'LocalHostName']).trim();

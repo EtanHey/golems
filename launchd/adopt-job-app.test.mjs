@@ -9,14 +9,32 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, 'adopt-job-app.mjs');
 const manifestFile = path.join(here, 'job-apps.json');
 
-test('checked-in manifest: 16 jobs, valid, only com.tokenlayer.usage adopted, no private paths', async () => {
+test('checked-in manifest: 18 jobs, valid, every M4 job adopted except needs-loader and deferred, no private paths', async () => {
   const { validateManifest } = await import('./adopt-job-app.mjs');
   const text = readFileSync(manifestFile, 'utf8');
   const manifest = validateManifest(JSON.parse(text));
-  assert.equal(manifest.jobs.length, 16);
-  assert.deepEqual(manifest.jobs.filter(j => j.adopted.length).map(j => [j.label, j.adopted]), [['com.tokenlayer.usage', ['m4']]]);
+  assert.equal(manifest.jobs.length, 18);
+  // Step 2 (Dec 2026): every M4 job that needs no loader and is not deferred is adopted on the M4; nothing on the M1 yet.
+  const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
+  assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
+  assert.deepEqual(manifest.jobs.filter(j => j.deferred).map(j => j.label), ['com.tokenlayer.ship'], 'ship waits until a reload is shown not to re-ship');
+  const rest = manifest.jobs.filter(j => j.privacy !== 'needs-loader' && !j.deferred);
+  assert.deepEqual(rest.map(j => [j.label, j.adopted]), rest.map(j => [j.label, ['m4']]));
   assert.doesNotMatch(text, /\/Users\/|\/home\//);
-  for (const job of manifest.jobs.filter(j => j.privacy === 'needs-loader')) assert.ok(job.note, `${job.label} says why`);
+  for (const job of loader) assert.ok(job.note, `${job.label} says why`);
+});
+
+test('checked-in manifest: repo icons are square PNG/ICNS files that exist', () => {
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  for (const [name, icon] of Object.entries(manifest.icons).filter(([, i]) => i.repo)) {
+    const file = path.resolve(here, '..', icon.repo);
+    assert.match(file, /\.(png|icns)$/i, `${name}: the adopt tool refuses anything but PNG/ICNS`);
+    const png = readFileSync(file);
+    if (/\.png$/i.test(file)) {
+      assert.equal(png.toString('ascii', 1, 4), 'PNG', `${name}: real PNG bytes`);
+      assert.equal(png.readUInt32BE(16), png.readUInt32BE(20), `${name}: square (the builder scales to 128x128)`);
+    }
+  }
 });
 
 const nativeReason = process.platform !== 'darwin' ? 'macOS plutil/codesign required'
@@ -338,4 +356,24 @@ test('refuses unknown labels, unlisted hosts, rollback without a backup and ad-h
   const real = spawnSync(process.execPath, [cli, LABEL, '--host', 'test', '--adhoc-for-test'], { encoding: 'utf8', env: { ...env, HOME: process.env.HOME } });
   assert.notEqual(real.status, 0);
   assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+});
+
+test('a deferred job is refused before anything changes, dry run included', { skip: nativeReason, timeout: 30000 }, () => {
+  const t = setup();
+  const manifestPath = path.join(t.home, 'job-apps.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.jobs[0].deferred = 'confirm a reload does not re-ship';
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  for (const args of [['--adhoc-for-test'], ['--dry-run']]) {
+    const r = t.run(args);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /is deferred: confirm a reload does not re-ship/);
+  }
+  assert.deepEqual(readFileSync(t.plist), t.originalBytes);
+  assert.ok(!existsSync(t.app), 'no app built');
+  assert.deepEqual((existsSync(t.calls) ? t.log() : []).filter(l => /bootout|bootstrap|lsregister/.test(l)), [], 'no reload, no registration');
+  // A deferred job cannot also claim an adopted host.
+  manifest.jobs[0].adopted = ['test'];
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.match(t.run(['--dry-run']).stderr, /deferred must be a reason, with no adopted hosts/);
 });
