@@ -35,6 +35,7 @@
     "test-worktree-gc-budget.bats",
     "test-worktree-gc-fresh.bats",
     "test-worktree-gc-lock.bats",
+    "test-worktree-gc-marketplace.bats",
     "test-worktree-gc-nightly-r2.bats",
     "test-worktree-gc-plan-r2.bats",
     "test-worktree-gc-r2.bats",

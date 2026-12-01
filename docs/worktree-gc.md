@@ -161,6 +161,33 @@ guard just before archive/removal still walks live, so a link made after the sna
 keeps its worktree. `WORKTREE_GC_TIMING=<file>` appends per-helper-call and
 per-worktree millisecond timings to `<file>` for measuring a slow night.
 
+### Codex marketplace backups
+
+Codex leaves `${CODEX_HOME:-~/.codex}/.tmp/marketplaces/marketplace-backup-<id>/` behind on
+every plugin-marketplace refresh, each a full clone (one M4 had 213 of them, 39 GiB). Before
+the worktree passes, the nightly runs `scripts/lib/marketplace-backup-gc.py`. It removes only
+direct children named `marketplace-backup-*` that are real directories, older than 2 hours by
+mtime, and never one of the newest 3. Symlinks, files, other names and everything else under
+the Codex home are left alone. `.tmp` and `marketplaces` are opened with `O_NOFOLLOW`, and
+removal walks each tree through directory fds with `unlinkat`/`rmdir`, never following a
+symlink (a link inside a backup is unlinked; its target is untouched).
+
+A backup is skipped while any process holds a file open anywhere inside it. The check is one
+system-wide `lsof -n -P -w -Fn` listing per run, matched by path prefix, so it covers files deep
+inside the tree as well as a process whose cwd is in it, in about a quarter of a second. A
+recursive `lsof +D` over hundreds of clones would cost far more, and the top-level-only `+d`
+would miss open files in `.git/`. The listing must include the helper's own process; if lsof
+is missing, times out or does not list it, the step removes nothing that night.
+
+The step runs before the worktree budget clock starts, under its own lock
+(`<GC lock>.marketplace-backups`) and its own deadline (`WORKTREE_GC_MARKETPLACE_BUDGET`,
+default 600 s), so a long worktree night or a timeout cannot starve it and it cannot eat the
+worktree budget. Backups it did not reach are left for the next night. It always exits 0 and
+writes one line to the nightly receipt:
+`marketplace-backups: removed=<n> kept=<n> freed=<GiB>GiB skipped_open=<n>`, plus a reason line
+for a skip, an error or a deadline stop. When it removed something, the notifier line carries it:
+`worktree-gc removed=<n> · marketplace-backups: removed=... receipt=<path>`.
+
 Nightly holds `~/.local/state/golems/worktree-gc.lock` for single-instance
 protection (`GOLEMS_WORKTREE_GC_LOCK` overrides it). Fetch, PR, status and live-cwd
 scans run without the heavy-suite lock. Each apply archive/removal takes

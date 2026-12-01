@@ -33,17 +33,21 @@ nightly_finish() {
 import os,sys,re
 path,rc,receipt=sys.argv[1:]; rc=int(rc)
 count=0
+backups=''
 # A raw failure always alarms, even if capture never opened or was truncated.
 # 4 = PARTIAL: the budget ended the night early and a resume cursor carries on. Not an alarm.
 if rc in (0,3,4) and receipt != 'unavailable':
     try:
         with open(receipt, errors='replace') as f:
-            count=sum(bool(re.search(r' · dirty=[01] · ahead=[0-9]+ · REMOVED · ', line)) for line in f)
+            for line in f:
+                count+=bool(re.search(r' · dirty=[01] · ahead=[0-9]+ · REMOVED · ', line))
+                m=re.fullmatch(r'marketplace-backups: removed=[1-9][0-9]* kept=[0-9]+ freed=[0-9.]+GiB skipped_open=[0-9]+\n?', line)
+                if m: backups=' · '+line.strip()
     except OSError:
         rc=2; receipt='unreadable'
 partial = 'partial ' if rc == 4 else ''
 line = (f'ALARM worktree-gc exit={rc} receipt={receipt}\n' if rc not in (0,3,4)
-        else f'worktree-gc {partial}removed={count} receipt={receipt}\n' if count else '')
+        else f'worktree-gc {partial}removed={count}{backups} receipt={receipt}\n' if count or backups else '')
 if line:
     data=line.encode()
     if len(data)>4096: raise ValueError('notification too long')
@@ -243,6 +247,19 @@ forward_signal() {
 trap 'forward_signal TERM 143' TERM
 trap 'forward_signal INT 130' INT
 trap 'forward_signal HUP 129' HUP
+# Codex marketplace backups run first, before the worktree budget clock starts, under their
+# own lock and deadline, so neither pass can starve the other. The step always exits 0.
+MP_BUDGET="${WORKTREE_GC_MARKETPLACE_BUDGET:-600}"
+[[ "$MP_BUDGET" =~ ^[1-9][0-9]*$ ]] || MP_BUDGET=600
+"$PYTHON" "$HERE/lib/marketplace-backup-gc.py" "${CODEX_HOME:-$HOME/.codex}" \
+  --lock "$LOCK.marketplace-backups" --deadline "$(($(date +%s) + MP_BUDGET))" \
+  >> "$NIGHTLY_RECEIPT" 2>&1 &
+supervisor_pid=$!
+if [[ -n "$pending_signal" ]]; then
+  forward_signal "${pending_signal%:*}" "${pending_signal#*:}"
+fi
+wait "$supervisor_pid" || echo "marketplace-backups: ERROR step exit $?" >> "$NIGHTLY_RECEIPT"
+supervisor_pid=
 started="$(date +%s)"
 # Capture the actual apply rows and raw exit; KEEP-only 3 is normalized below.
 perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
@@ -301,7 +318,7 @@ perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
   plan_rc=$?
   [[ "$plan_rc" == 0 || "$plan_rc" == 3 || "$plan_rc" == 4 ]] || exit "$plan_rc"
   WORKTREE_GC_DEADLINE=$apply_deadline exec /bin/bash "$script" --apply "$@"
-' nightly "$GC_SCRIPT" "$((started + BUDGET / 3))" "$((started + BUDGET))" "$@" > "$NIGHTLY_RECEIPT" 2>&1 &
+' nightly "$GC_SCRIPT" "$((started + BUDGET / 3))" "$((started + BUDGET))" "$@" >> "$NIGHTLY_RECEIPT" 2>&1 &
 supervisor_pid=$!
 if [[ -n "$pending_signal" ]]; then
   forward_signal "${pending_signal%:*}" "${pending_signal#*:}"

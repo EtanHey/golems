@@ -13,6 +13,8 @@ setup() {
   fi
   TEST_ROOT="$(mktemp -d "$fixture_parent/test.XXXXXXXX")"
   export HOME="$TEST_ROOT/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  # The nightly prunes Codex marketplace backups; never let it see an ambient Codex home.
+  export CODEX_HOME="$HOME/.codex"
   unset GOLEMS_WORKTREE_GC_PIN_ROOT GOLEMS_WORKTREE_GC_REEXEC
   mkdir -p "$HOME"
   export WORKTREE_GC_REPORT_DIR="$TEST_ROOT/report" WORKTREE_GC_T3_DB="$TEST_ROOT/t3.sqlite"
