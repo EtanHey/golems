@@ -32,6 +32,13 @@
       ],
       "hostEnvCheckers": [
         {
+          "id": "spokenlayer-hard-deps",
+          "checkCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; set -euo pipefail; for c in bun ffmpeg ffprobe whisper-cli; do command -v \"$c\" >/dev/null 2>&1 || { echo \"missing $c\"; exit 1; }; done; test -f \"$HOME/.cache/whisper/ggml-large-v3-turbo.bin\" || { echo 'missing whisper model'; exit 1; }; test -f \"$HOME/.voicelayer/profiles.local.yaml\" || { echo 'missing ~/.voicelayer/profiles.local.yaml'; exit 1; }; cd \"$HOME/Gits/narrationlayer\" && SPOKENLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun src/cli.ts doctor >/dev/null",
+          "provisionCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; set -euo pipefail; test -x /opt/homebrew/bin/bun || { echo 'missing bun -> brew install bun'; brew install bun; }; command -v ffmpeg >/dev/null 2>&1 || { echo 'missing ffmpeg -> brew install ffmpeg'; brew install ffmpeg; }; command -v ffprobe >/dev/null 2>&1 || { echo 'missing ffprobe -> brew install ffmpeg (ships ffprobe)'; brew install ffmpeg; }; command -v whisper-cli >/dev/null 2>&1 || { echo 'missing whisper-cli -> brew install whisper-cpp'; brew install whisper-cpp; }; model=\"$HOME/.cache/whisper/ggml-large-v3-turbo.bin\"; if [ ! -f \"$model\" ]; then echo 'missing whisper-model -> download a ggml model to ~/.cache/whisper/ (e.g. ggml-large-v3-turbo.bin) or set NARRATIONLAYER_WHISPER_MODEL'; mkdir -p \"$(dirname \"$model\")\"; curl -fL --retry 3 -o \"$model\" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin; fi",
+          "verifyCommand": "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; set -euo pipefail; for c in bun ffmpeg ffprobe whisper-cli; do command -v \"$c\" >/dev/null 2>&1 || { echo \"missing $c\"; exit 1; }; done; test -f \"$HOME/.cache/whisper/ggml-large-v3-turbo.bin\" || { echo 'missing whisper model'; exit 1; }; test -f \"$HOME/.voicelayer/profiles.local.yaml\" || { echo 'missing ~/.voicelayer/profiles.local.yaml'; exit 1; }; cd \"$HOME/Gits/narrationlayer\" && SPOKENLAYER_PROFILES_FILE=\"$HOME/.voicelayer/profiles.local.yaml\" bun src/cli.ts doctor >/dev/null",
+          "installHint": "Public hard deps (bun, ffmpeg, whisper-cli, the whisper model) may be auto-provisioned; the profiles file, reference clips and the SpokenLayer checkout at ~/Gits/narrationlayer are machine-local and never bundled by this reconciler."
+        },
+        {
           "id": "voicelayer-stt-polish",
           "checkCommand": "set -euo pipefail; test \"$(uname -m)\" = arm64 || { echo 'mlx-lm disabled: MLX requires arm64'; exit 3; }; test -x /opt/homebrew/bin/mlx_lm.server || { echo 'missing mlx_lm.server -> /opt/homebrew/bin/pip3.13 install --break-system-packages mlx-lm'; exit 1; }; test -d \"$HOME/.cache/huggingface/hub/models--mlx-community--Qwen3-4B-Instruct-2507-4bit\" || { echo 'missing model -> pull mlx-community/Qwen3-4B-Instruct-2507-4bit with huggingface_hub.snapshot_download'; exit 1; }",
           "provisionCommand": "set -euo pipefail; test \"$(uname -m)\" = arm64 || { echo 'mlx-lm disabled: MLX requires arm64'; exit 3; }; if [ ! -x /opt/homebrew/bin/mlx_lm.server ]; then /opt/homebrew/bin/pip3.13 install --break-system-packages mlx-lm; fi; if [ ! -d \"$HOME/.cache/huggingface/hub/models--mlx-community--Qwen3-4B-Instruct-2507-4bit\" ]; then /opt/homebrew/bin/python3.13 -c 'from huggingface_hub import snapshot_download; snapshot_download(\"mlx-community/Qwen3-4B-Instruct-2507-4bit\")'; fi",
@@ -40,6 +47,11 @@
         }
       ],
       "runtimeChecks": [
+        {
+          "id": "spokenlayer-tts-8880",
+          "checkCommand": "set -euo pipefail; test -s \"$HOME/.voicelayer/daemon.secret\" || { echo 'missing ~/.voicelayer/daemon.secret'; exit 1; }; printf 'Authorization: Bearer %s\\n' \"$(cat \"$HOME/.voicelayer/daemon.secret\")\" | curl -fsS --max-time 10 -H @- http://127.0.0.1:8880/health | grep -q '\"status\":\"ok\"'",
+          "installHint": "start the qwen3 voice daemon on :8880 (VoiceBar) and verify ~/.voicelayer/daemon.secret; /health must answer status ok (the model loads lazily on first use)"
+        },
         {
           "id": "voicelayer-stt-polish-8080",
           "checkCommand": "set -euo pipefail; curl -fsS --max-time 10 http://127.0.0.1:8080/v1/models | grep -q 'Qwen3-4B-Instruct-2507-4bit'; response=$(curl -fsS --max-time 45 http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' --data-binary '{\"model\":\"mlx-community/Qwen3-4B-Instruct-2507-4bit\",\"messages\":[{\"role\":\"user\",\"content\":\"Clean this transcript without changing meaning: um I I think this is is ready\"}],\"max_tokens\":64}'); printf '%s' \"$response\" | grep -q '\"choices\"'",
@@ -68,7 +80,7 @@
         {
           "name": "golems",
           "replacement": "$HOME/.golems/skills real content with $HOME/.claude/skills links",
-          "requiresGreen": ["skills-install", "ralphtools-install", "narration-config"]
+          "requiresGreen": ["skills-install", "ralphtools-install", "narration-config", "spokenlayer-hard-deps", "spokenlayer-tts-8880"]
         }
       ]
     }
