@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only exact-head required-check receipt; never merges or waits."""
 import argparse
+import base64
 import json
 import runpy
 import subprocess
@@ -8,26 +9,54 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
 # AIDEV-NOTE: UI PRs must name both design skills (pr-loop § Design skills); same checker as golems CI.
 UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
 
 
+def run_checker(flag, payload, deadline):
+    return subprocess.run(['node', str(UI_SKILLS_CHECK), flag], capture_output=True, text=True,
+                          input=json.dumps(payload), timeout=max(1, deadline - time.monotonic()))
+
+
+def read_source(repo, path, ref, deadline):
+    """A file's text at ref, through the contents API; None when it cannot be read."""
+    blob = watch['gh_json'](['api', f'repos/{repo}/contents/{quote(path)}?ref={ref}'],
+                            timeout=max(.001, deadline - time.monotonic()))
+    if not isinstance(blob, dict) or blob.get('encoding') != 'base64' or not isinstance(blob.get('content'), str):
+        return None
+    return base64.b64decode(blob['content']).decode('utf-8', 'replace')
+
+
 def ui_skills_gate(repo, pr, before, deadline):
-    """Run the shared UI design-skills checker over this PR's body and changed files."""
-    rows = watch['api_list'](f'repos/{repo}/pulls/{pr}/files?per_page=100', None, deadline)
-    files = sorted({name for row in rows for name in (row.get('filename'), row.get('previous_filename'))
-                    if isinstance(name, str) and name})
+    """Run the shared UI design-skills checker over this PR's body, changed files and Swift sources."""
+    rows = watch['api_list'](f'repos/{repo}/pulls/{pr}/files', None, deadline)
+    current = {row.get('filename') for row in rows if isinstance(row.get('filename'), str) and row.get('filename')}
     expected = before.get('changedFiles')
-    if not isinstance(expected, int) or len({row.get('filename') for row in rows}) < expected:
-        print(f'NOT-OK ui-skills: changed-file list incomplete ({len(rows)} of {expected})')
+    # Count current names only; previous names of renames help classification, never the count.
+    if not isinstance(expected, int) or isinstance(expected, bool) or expected < 0 or len(current) < expected:
+        print(f'NOT-OK ui-skills: changed-file list incomplete ({len(current)} of {expected})')
         return False
+    removed = {row.get('filename') for row in rows if row.get('status') == 'removed'}
+    files = sorted(current | {row.get('previous_filename') for row in rows
+                              if isinstance(row.get('previous_filename'), str) and row.get('previous_filename')})
     try:
-        proc = subprocess.run(['node', str(UI_SKILLS_CHECK), '--json-stdin'], capture_output=True, text=True,
-                              input=json.dumps(dict(body=before.get('body') or '', files=files)),
-                              timeout=max(1, deadline - time.monotonic()))
-    except (OSError, subprocess.TimeoutExpired) as error:
+        needed = run_checker('--needs-content', dict(files=files), deadline)
+        if needed.returncode:
+            print(f'NOT-OK ui-skills: checker did not run ({needed.stderr.strip()})')
+            return False
+        contents = {}
+        for path in json.loads(needed.stdout):
+            ref = before.get('headRefOid') if path in current and path not in removed else before.get('baseRefOid')
+            source = read_source(repo, path, ref, deadline) if isinstance(ref, str) and ref else None
+            if source is None:
+                print(f'NOT-OK ui-skills: could not read the source of {path} at {ref}')
+                return False
+            contents[path] = source
+        proc = run_checker('--json-stdin', dict(body=before.get('body') or '', files=files, contents=contents), deadline)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'NOT-OK ui-skills: checker did not run ({error})')
         return False
     for line in (proc.stdout + proc.stderr).splitlines():
@@ -39,7 +68,7 @@ def preflight(repo, pr, head):
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
     read = watch['gh_json']
-    fields = 'headRefOid,baseRefName,state,isDraft,mergeStateStatus,body,changedFiles'
+    fields = 'headRefOid,baseRefOid,baseRefName,state,isDraft,mergeStateStatus,body,changedFiles'
     def read_pr():
         return read(['pr', 'view', str(pr), '--json', fields], repo=repo,
                     timeout=max(.001, deadline - time.monotonic()))
@@ -70,6 +99,10 @@ def preflight(repo, pr, head):
     stable_fields = ('headRefOid', 'baseRefName', 'state', 'isDraft')
     if any(before.get(field) != after.get(field) for field in stable_fields):
         print('NOT READY: PR head/base/state/draft changed during reads')
+        ok = False
+    # The design-skills verdict used the first read's body; a body edited since is unchecked.
+    if before.get('body') != after.get('body'):
+        print('NOT READY: PR body changed during reads; rerun preflight')
         ok = False
     if not strict:
         print('admin not allowed: up-to-date not required')

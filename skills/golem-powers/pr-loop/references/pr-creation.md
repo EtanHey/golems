@@ -241,8 +241,8 @@ UI PR without it is NOT READY.
 
 ```markdown
 ## Design skills
-- `frontend-design:frontend-design`: <where it shaped a choice, for example the panel's type scale and two-column desktop layout>
-- `emil-design-eng`: <where it shaped a choice, for example the copy button's press state and the toast's exit timing>
+- `frontend-design:frontend-design`: <where it shaped a choice, for example: set the Panel.tsx type scale to 14/20 px and the two-column desktop layout>
+- `emil-design-eng`: <where it shaped a choice, for example: gave the copy button in Panel.tsx a 150ms ease-out press and exit>
 ```
 
 Accepted shape, exactly:
@@ -250,16 +250,32 @@ Accepted shape, exactly:
 - One bullet per skill (`-` or `*`). The skill name may be in backticks and is followed by `:` or a
   spaced dash, then a sentence of at least 6 words saying where the skill shaped a choice. A Codex
   builder may write `frontend-design`, which is its route to the same skill.
-- Refused: a bare mention, a placeholder (`<...>`, TODO, TBD, "used", "loaded"), and anything inside
-  an HTML comment or a code fence.
+- Each sentence names something a reviewer can check: a changed UI file (its path or file name; a
+  capitalised component name such as `BrainBarDriveRetention` may drop the extension), or a concrete
+  value (`150ms`, `8px`, `1.5rem`, `cubic-bezier(...)`, `ease-out`, `#1a1a1a`, `oklch(...)`).
+- Refused: a bare mention, a placeholder (`<...>`, `[...]`, TODO, TBD), a sentence that says the skill
+  was not used, a generic line with no file or value, and anything inside an HTML comment or a code fence.
+- The check proves the section's shape and that each line points at something real. It cannot prove a
+  skill was loaded at session start or that it caused the choice: the reviewer still judges that.
 
-UI files: `.tsx .jsx .vue .svelte .astro .css .scss .sass .less .html .htm`; SwiftUI files named
-`*View.swift` or `*Views.swift`, or under a directory whose name ends in `UI`; and any file under a
-directory named `app`, `site`, `web`, `ui`, `components`, `views`, `pages`, `screens` or `dashboard`.
-Deleted or renamed-away paths count. Never UI: lock files, generated or vendored output (`dist/`,
-`build/`, `.next/`, `vendor/`, `*.min.*`, `*.map`, `*.d.ts`, `*.generated.*`), tests and fixtures
-(`*.test.*`, `*.spec.*`, `*.stories.*`, `test/`, `tests/`, `__tests__/`, `fixtures/`, `evals/`), and docs
-(`.md`, `.mdx`, `.txt`, `.rst`). The list lives at the top of the checker; the checker's tests pin it.
+UI files:
+- `.tsx .jsx .vue .svelte .astro .css .scss .sass .less .html .htm`, including `*.stories.*`.
+- `tailwind.config.*` and `postcss.config.*` anywhere, and everything under `.storybook/`.
+- Any file under a directory named `app`, `site`, `web`, `ui`, `components`, `views`, `pages`,
+  `screens` or `dashboard` (an `.mdx` file counts only here: a page, not prose docs).
+- Swift: files named `*View.swift` or `*Views.swift` or under a directory whose name ends in `UI` count
+  by path. Any other `.swift` file is decided by its source: `import SwiftUI` or `import UIKit`, a
+  `: View` conformance, `some View`, or an AppKit/UIKit view, window, colour or font type
+  (`NSHostingView`, `NSViewRepresentable`, `NSColor`, `UIViewController`, ...). merge-preflight and the
+  `--repo/--pr` mode read that source from GitHub (at head, or at base for a deleted file); git mode
+  reads it from git.
+- Deleted or renamed-away paths count.
+
+Never UI: lock files, generated or vendored output (`dist/`, `build/`, `.next/`, `vendor/`, `*.min.*`,
+`*.map`, `*.d.ts`, `*.generated.*`), tests and fixtures (`*.test.*`, `*.spec.*`, `*Tests.swift`, `test/`,
+`tests/`, `__tests__/`, any `*Tests/` directory, `fixtures/`, `evals/`), and prose docs (`.md`, `.txt`,
+`.rst`, and `.mdx` outside the directories above). The lists live at the top of the checker; the
+checker's tests pin them.
 
 Run it before opening the PR: `node <golems>/scripts/ci/ui-skills-check.mjs --base origin/<base> --head HEAD --body-file <body file>`.
 It exits 0 (pass or not a UI diff), 1 (names what is missing) or 2 (bad input).

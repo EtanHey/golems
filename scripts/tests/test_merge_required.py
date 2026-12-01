@@ -245,26 +245,80 @@ class PolicyAndWorkflowTests(unittest.TestCase):
 class UiSkillsGateTests(unittest.TestCase):
     """A UI PR is NOT MERGE-READY unless its body names both design skills (pr-loop § Design skills)."""
     BOTH = ('## Design skills\n'
-            '- `frontend-design:frontend-design`: set the panel type scale and the two-column desktop layout.\n'
-            '- `emil-design-eng`: shaped the copy button press state and the toast exit timing.\n')
+            '- `frontend-design:frontend-design`: set the Panel.tsx type scale to 14/20 px and the desktop layout.\n'
+            '- `emil-design-eng`: shaped the copy button press state with a 150ms ease-out exit.\n')
+    # The real BrainBar file from review r1 P1: a SwiftUI view whose name does not say "View".
+    RETENTION = 'brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift'
+    SWIFTUI = 'import SwiftUI\n\nstruct BrainBarDriveRetentionLink: View {\n    var body: some View { Text("x") }\n}\n'
 
-    def gate(self, body, files, changed=None):
+    def gate(self, body, files, changed=None, sources=None, after_body=None, rows=None):
+        import base64
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
         preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
         head = 'a' * 40
-        pr = dict(headRefOid=head, changedFiles=len(files) if changed is None else changed, baseRefName='master',
-                  state='OPEN', isDraft=False, mergeStateStatus='CLEAN', body=body)
+        pr = dict(headRefOid=head, baseRefOid='b' * 40, changedFiles=len(files) if changed is None else changed,
+                  baseRefName='master', state='OPEN', isDraft=False, mergeStateStatus='CLEAN', body=body)
+        reads = iter([pr, pr if after_body is None else dict(pr, body=after_body)])
+        fetched = []
+
+        def gh_json(argv, *a, **kw):
+            if argv[0] == 'api':  # contents API for a Swift source the path rules cannot decide
+                fetched.append(argv[1])
+                path = argv[1].split('/contents/')[1].split('?')[0]
+                if path not in (sources or {}):
+                    return dict(message='Not Found')
+                return dict(encoding='base64', content=base64.b64encode(sources[path].encode()).decode())
+            return next(reads)
         out = StringIO()
         with patch.dict(preflight.__globals__['watch'], {
-                'gh_json': lambda *a, **kw: pr,
-                'api_list': lambda *a, **kw: [dict(filename=name) for name in files],
+                'gh_json': gh_json,
+                'api_list': lambda *a, **kw: rows if rows is not None else [dict(filename=name) for name in files],
                 'read_required_policy': lambda *a: ([('suite', None)], True),
                 'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion='success')]}), \
                 redirect_stdout(out):
             rc = preflight('owner/repo', 1, head)
+        self.fetched = fetched
         return rc, out.getvalue()
+
+    def test_real_swiftui_file_without_section_is_not_merge_ready(self):
+        """Review r1 P1: fails on 185f47ec, where the name-only rule returned MERGE-READY."""
+        rc, out = self.gate('', [self.RETENTION], sources={self.RETENTION: self.SWIFTUI})
+        self.assertEqual(rc, 1, out)
+        self.assertIn('UI skills missing: missing a "## Design skills" section', out)
+        self.assertEqual(self.fetched, [f'repos/owner/repo/contents/{self.RETENTION}?ref={"a" * 40}'])
+        rc, out = self.gate('', [self.RETENTION], sources={self.RETENTION: 'import Foundation\nstruct Policy {}\n'})
+        self.assertEqual(rc, 0, out)
+        rc, out = self.gate('', [self.RETENTION], sources={})
+        self.assertEqual(rc, 1)
+        self.assertIn('NOT-OK ui-skills: could not read the source of', out)
+
+    def test_deleted_swift_file_is_read_at_base(self):
+        rows = [dict(filename=self.RETENTION, status='removed')]
+        rc, out = self.gate('', [self.RETENTION], sources={self.RETENTION: self.SWIFTUI}, rows=rows)
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(self.fetched[0].endswith(f'?ref={"b" * 40}'), self.fetched)
+
+    def test_body_emptied_between_reads_is_not_merge_ready(self):
+        """Review r1 P2-5: the first read's body passes the gate, the final read's body is empty."""
+        rc, out = self.gate(self.BOTH, ['site/components/Panel.tsx'], after_body='')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('NOT READY: PR body changed during reads', out)
+
+    def test_boilerplate_body_is_not_merge_ready(self):
+        """Review r1 P2-3 through the real gate."""
+        body = ('## Design skills\n- frontend-design: Used this skill to shape a choice.\n'
+                '- emil-design-eng: Used this skill to shape a choice.\n')
+        rc, out = self.gate(body, ['src/App.tsx'])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('names nothing reviewable', out)
+
+    def test_count_ignores_previous_names(self):
+        rows = [dict(filename='scripts/a.py', previous_filename='scripts/old.py', status='renamed')]
+        rc, out = self.gate(self.BOTH, ['scripts/a.py'], changed=2, rows=rows)
+        self.assertEqual(rc, 1)
+        self.assertIn('changed-file list incomplete (1 of 2)', out)
 
     def test_ui_pr_without_section_is_not_merge_ready(self):
         rc, out = self.gate('Fixes the panel.', ['site/components/Panel.tsx'])
