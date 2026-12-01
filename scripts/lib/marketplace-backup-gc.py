@@ -3,100 +3,262 @@
 
 Codex leaves <codex_home>/.tmp/marketplaces/marketplace-backup-<id>/ behind on every
 marketplace refresh; each is a full clone. This removes only direct children of that
-directory that are real directories named marketplace-backup-*, older than --min-age
-seconds by mtime, never one of the --keep newest, and never one a running process has
-open. Nothing else under the Codex home is read or touched.
+directory that are real directories named marketplace-backup-<plain ASCII>, older than
+--min-age seconds by mtime, never one of the --keep newest, and never one a running
+process has open. Nothing else under the Codex home is read or touched.
 
-Every path step is opened with O_NOFOLLOW and every delete goes through a directory fd
-(unlinkat/rmdir with dir_fd), so no symlink is ever followed or removed through.
+Boundary: the resolved Codex home (it may itself be a symlink); `.tmp` and `marketplaces`
+are opened with O_NOFOLLOW, and so is every directory below them.
+
+Removal never works on a live name. A candidate must be eligible, with the same device and
+inode, in the scan before and the scan after the open-file snapshot. It is then claimed by
+an atomic rename into a private 0700 quarantine inside marketplaces, and its identity and
+age are checked again. A mismatch is renamed back, or kept and logged. Deletion happens only
+inside the quarantine, through directory fds, and re-verifies the whole chain of directory
+identities from the quarantine down before every unlink and rmdir, so a subtree moved away
+mid-walk is never emptied.
 
 Usage: marketplace-backup-gc.py <codex_home> --lock <file> [--min-age <s>] [--keep <n>]
        [--deadline <epoch s>] [--lsof <path>]
-Prints exactly one summary line:
+Prints one summary line:
   marketplace-backups: removed=<n> kept=<n> freed=<GiB>GiB skipped_open=<n>
-plus a reason line for a skip, an error, or a deadline stop. Always exits 0 unless the
-arguments are invalid (2): this step must never fail the nightly.
+plus a reason line for a skip, an error, a recovery or a deadline stop. Always exits 0
+unless the arguments are invalid (2): this step must never fail the nightly.
 """
 import argparse
 import fcntl
 import os
+import secrets
 import stat
 import subprocess
 import sys
 import time
 
 PREFIX = 'marketplace-backup-'
-DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
+QUARANTINE = '.gc-quarantine-'
+CLOEXEC = getattr(os, 'O_CLOEXEC', 0)
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | CLOEXEC
+LSOF_TIMEOUT = 30.0
+LSOF_FLOOR = 2.0  # one listing takes ~0.25 s on the Macs; less budget than this skips it
+FREED = [0]
+
+
+class Deadline(Exception):
+    pass
+
+
+class Moved(Exception):
+    pass
 
 
 def say(line):
     print(f'marketplace-backups: {line}', flush=True)
 
 
-def summary(removed=0, kept=0, freed=0, skipped_open=0):
-    say(f'removed={removed} kept={kept} freed={freed / 2**30:.2f}GiB skipped_open={skipped_open}')
+def summary(removed=0, kept=0, skipped_open=0):
+    say(f'removed={removed} kept={kept} freed={FREED[0] / 2**30:.2f}GiB skipped_open={skipped_open}')
 
 
-def open_paths():
-    """One system-wide lsof listing; returns the set of open names, or None if unproven."""
+def remaining():
+    return DEADLINE - time.monotonic() if DEADLINE is not None else float('inf')
+
+
+def check_deadline():
+    if remaining() <= 0:
+        raise Deadline()
+
+
+def plain(name):
+    """lsof prints these bytes verbatim, so a path prefix match is exact."""
+    return all(0x21 <= ord(c) <= 0x7e and c != '\\' for c in name)
+
+
+def scan(root_fd):
+    """{name: (mtime, dev, ino)} of real directories named PREFIX*."""
+    found = {}
+    with os.scandir(root_fd) as entries:
+        for entry in entries:
+            if entry.name.startswith(PREFIX):
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    found[entry.name] = (info.st_mtime, info.st_dev, info.st_ino)
+    return found
+
+
+def eligible(backups):
+    """Names past the newest --keep, old enough and lsof-matchable, with their identity."""
+    order = sorted(backups.items(), key=lambda kv: (kv[1][0], kv[0]), reverse=True)
+    now = time.time()
+    out, unmatched = {}, 0
+    for name, (mtime, dev, ino) in order[ARGS.keep:]:
+        if now - mtime < ARGS.min_age:
+            continue
+        if not plain(name):
+            unmatched += 1
+            continue
+        out[name] = (dev, ino)
+    return out, unmatched
+
+
+def open_names(lock_path):
+    """Every open file name, from one complete lsof snapshot, or (None, why)."""
+    budget = remaining()
+    if budget < LSOF_FLOOR:
+        return None, f'{budget:.1f}s left, less than the open-file check needs'
     try:
-        proc = subprocess.run([ARGS.lsof, '-n', '-P', '-w', '-Fn'], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+        proc = subprocess.run([ARGS.lsof, '-n', '-P', '-F0pfn'], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=min(LSOF_TIMEOUT, budget))
     except (OSError, subprocess.TimeoutExpired) as e:
-        return None, f'{type(e).__name__}'
-    lines = proc.stdout.decode('utf-8', 'surrogateescape').splitlines()
-    # The listing must include this very process: proof it ran and could see us.
-    if proc.returncode not in (0, 1) or f'p{os.getpid()}' not in lines:
-        return None, f'lsof exit {proc.returncode}, own process not listed'
-    return {line[1:] for line in lines if line.startswith('n')}, None
+        return None, type(e).__name__
+    # Measured on both Macs (lsof 4.91): a full listing exits 0 with empty stderr. Anything
+    # else (a nonzero exit, a warning) may mean files it could not see.
+    if proc.returncode != 0 or proc.stderr:
+        return None, f'lsof exit {proc.returncode}, {len(proc.stderr)} bytes of warnings'
+    out = proc.stdout
+    if not out.endswith(b'\n'):
+        return None, 'lsof output truncated'
+    names, pid, own = set(), None, set()
+    me = str(os.getpid()).encode()
+    for line in out[:-1].split(b'\n'):
+        # -F0: each field ends in NUL, each process/file set ends in NL.
+        if not line.endswith(b'\0'):
+            return None, 'malformed lsof output'
+        for field in line[:-1].split(b'\0'):
+            if not field:
+                return None, 'malformed lsof output'
+            kind, value = field[:1], field[1:]
+            if kind == b'p':
+                if not value.isdigit():
+                    return None, 'malformed lsof output'
+                pid = value
+            elif kind == b'n':
+                names.add(value)
+                if pid == me:
+                    own.add(value)
+    # Completeness proof: this process and the lock file it holds open are both listed.
+    if not {os.fsencode(lock_path), os.fsencode(os.path.realpath(lock_path))} & own:
+        return None, 'own process or its lock file not listed'
+    return names, None
 
 
-def held_children(names, roots):
-    """Direct children of any root that hold an open file anywhere beneath them."""
-    held = set()
+def held(names, roots):
+    found = set()
     for name in names:
         for root in roots:
-            if name.startswith(root + '/'):
-                held.add(name[len(root) + 1:].split('/', 1)[0])
-    return held
+            if name.startswith(root + b'/'):
+                found.add(os.fsdecode(name[len(root) + 1:].split(b'/', 1)[0]))
+    return found
 
 
-def remove_tree(parent_fd, name):
-    """Delete parent_fd/name without following any symlink. Returns bytes freed."""
-    freed = 0
+def verify(chain):
+    """Every (parent_fd, name, dev, ino) link still names the same directory."""
+    for parent_fd, name, dev, ino in chain:
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise Moved(name)
+        if not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != (dev, ino):
+            raise Moved(name)
+
+
+def remove_tree(chain, parent_fd, name, expect=None):
     fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
     try:
         st = os.fstat(fd)
-        freed += st.st_blocks * 512
+        if expect is not None and (st.st_dev, st.st_ino) != expect:
+            raise Moved(name)
+        chain = chain + [(parent_fd, name, st.st_dev, st.st_ino)]
+        verify(chain)
         with os.scandir(fd) as entries:
-            for entry in entries:
-                info = entry.stat(follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode):
-                    freed += remove_tree(fd, entry.name)
-                else:
-                    os.unlink(entry.name, dir_fd=fd)
-                    if info.st_nlink <= 1:
-                        freed += info.st_blocks * 512
+            listing = [(e.name, e.stat(follow_symlinks=False)) for e in entries]
+        for child, info in listing:
+            check_deadline()
+            if stat.S_ISDIR(info.st_mode):
+                remove_tree(chain, fd, child)
+            else:
+                verify(chain)
+                os.unlink(child, dir_fd=fd)
+                if info.st_nlink <= 1:
+                    FREED[0] += info.st_blocks * 512
+        verify(chain)
     finally:
         os.close(fd)
     os.rmdir(name, dir_fd=parent_fd)
-    return freed
+    FREED[0] += st.st_blocks * 512
+
+
+def put_back(q_fd, root_fd, name):
+    """Rename a claimed tree back to its name, unless that name is taken again."""
+    try:
+        os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        return False
+    except FileNotFoundError:
+        pass
+    try:
+        os.rename(name, name, src_dir_fd=q_fd, dst_dir_fd=root_fd)
+        return True
+    except OSError:
+        return False
+
+
+def recover(root_fd):
+    """Return trees a killed run left in its quarantine, then drop the empty quarantine."""
+    uid = os.geteuid()
+    with os.scandir(root_fd) as entries:
+        stale = [e.name for e in entries if e.name.startswith(QUARANTINE)]
+    for qname in stale:
+        try:
+            q_fd = os.open(qname, DIR_FLAGS, dir_fd=root_fd)
+        except OSError:
+            continue
+        try:
+            if os.fstat(q_fd).st_uid != uid:
+                continue
+            with os.scandir(q_fd) as entries:
+                children = [e.name for e in entries if e.is_dir(follow_symlinks=False)]
+            for child in children:
+                if child.startswith(PREFIX) and put_back(q_fd, root_fd, child):
+                    say(f'recovered {child} from {qname}')
+                else:
+                    say(f'left {child} in {qname}')
+        finally:
+            os.close(q_fd)
+        try:
+            os.rmdir(qname, dir_fd=root_fd)
+        except OSError:
+            pass
+
+
+def make_quarantine(root_fd):
+    for _ in range(3):
+        qname = f'{QUARANTINE}{os.getpid()}-{secrets.token_hex(4)}'
+        try:
+            os.mkdir(qname, 0o700, dir_fd=root_fd)
+        except FileExistsError:
+            continue
+        q_fd = os.open(qname, DIR_FLAGS, dir_fd=root_fd)
+        st = os.fstat(q_fd)
+        if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            os.close(q_fd)
+            raise OSError(f'quarantine {qname} is not private')
+        return qname, q_fd, (st.st_dev, st.st_ino)
+    raise OSError('cannot create a quarantine')
 
 
 def main():
     home = ARGS.codex_home
-    lock_fd = os.open(ARGS.lock, os.O_WRONLY | os.O_CREAT | getattr(os, 'O_CLOEXEC', 0), 0o600)
+    lock_fd = os.open(ARGS.lock, os.O_WRONLY | os.O_CREAT | CLOEXEC, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         summary()
         say('SKIP another run holds the lock')
         return
-    # The Codex home itself may be a symlink; .tmp and marketplaces may not.
     fds = []
     try:
         try:
-            fds.append(os.open(home, os.O_RDONLY | os.O_DIRECTORY))
+            fds.append(os.open(home, os.O_RDONLY | os.O_DIRECTORY | CLOEXEC))
             for part in ('.tmp', 'marketplaces'):
                 fds.append(os.open(part, DIR_FLAGS, dir_fd=fds[-1]))
         except FileNotFoundError:
@@ -104,48 +266,79 @@ def main():
             return
         except OSError as e:
             summary()
-            say(f'SKIP cannot open {home}/.tmp/marketplaces without following a symlink ({e.strerror})')
+            say(f'SKIP cannot open .tmp/marketplaces under the Codex home without following a symlink ({e.strerror})')
             return
         root_fd = fds[-1]
-        backups = []
-        with os.scandir(root_fd) as entries:
-            for entry in entries:
-                if not entry.name.startswith(PREFIX):
-                    continue
-                info = entry.stat(follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode):
-                    backups.append((info.st_mtime, entry.name))
-        backups.sort(reverse=True)
-        now = time.time()
-        candidates = [name for mtime, name in backups[ARGS.keep:] if now - mtime >= ARGS.min_age]
-        kept = len(backups) - len(candidates)
-        if not candidates:
-            summary(kept=kept)
-            return
-        names, why = open_paths()
-        if names is None:
-            summary(kept=len(backups))
-            say(f'SKIP open-file check unavailable ({why}); removed nothing')
+        recover(root_fd)
+        first = scan(root_fd)
+        before, unmatched = eligible(first)
+        if unmatched:
+            say(f'kept {unmatched} old backup(s) whose names lsof cannot match exactly')
+        if not before:
+            summary(kept=len(first))
             return
         logical = os.path.join(os.path.abspath(home), '.tmp', 'marketplaces')
-        held = held_children(names, {logical, os.path.realpath(logical)})
-        removed = freed = skipped = 0
-        for index, name in enumerate(candidates):
-            if ARGS.deadline and time.time() >= ARGS.deadline:
-                left = len(candidates) - index
-                kept += left
-                say(f'deadline reached; {left} left for the next night')
-                break
-            if name in held:
-                skipped += 1
-                continue
-            try:
-                freed += remove_tree(root_fd, name)
-                removed += 1
-            except OSError as e:
-                kept += 1
-                say(f'ERROR {name}: {e.strerror or e}')
-        summary(removed, kept, freed, skipped)
+        roots = {os.fsencode(logical), os.fsencode(os.path.realpath(logical))}
+        if not all(plain(os.fsdecode(r)) for r in roots):
+            summary(kept=len(first))
+            say('SKIP the marketplaces path is not plain ASCII, so lsof names cannot be matched exactly')
+            return
+        names, why = open_names(ARGS.lock)
+        if names is None:
+            summary(kept=len(first))
+            say(f'SKIP open-file check unavailable ({why}); removed nothing')
+            return
+        busy = held(names, roots)
+        # Recompute from the current listing: only what was eligible, with the same
+        # identity, on both sides of the snapshot may be claimed.
+        current = scan(root_fd)
+        after, _ = eligible(current)
+        total = len(current)
+        removed = skipped = 0
+        quarantine = None
+        try:
+            for name in sorted(before):
+                if after.get(name) != before[name]:
+                    continue
+                if name in busy:
+                    skipped += 1
+                    continue
+                try:
+                    check_deadline()
+                except Deadline:
+                    say('deadline reached; the rest are left for the next night')
+                    break
+                if quarantine is None:
+                    quarantine = make_quarantine(root_fd)
+                qname, q_fd, qid = quarantine
+                try:
+                    os.rename(name, name, src_dir_fd=root_fd, dst_dir_fd=q_fd)
+                except OSError as e:
+                    say(f'KEEP {name}: cannot claim it ({e.strerror})')
+                    continue
+                try:
+                    claimed = os.stat(name, dir_fd=q_fd, follow_symlinks=False)
+                    if ((claimed.st_dev, claimed.st_ino) != before[name]
+                            or time.time() - claimed.st_mtime < ARGS.min_age):
+                        raise Moved(name)
+                    remove_tree([(root_fd, qname, *qid)], q_fd, name, expect=before[name])
+                    removed += 1
+                except Deadline:
+                    back = put_back(q_fd, root_fd, name)
+                    say(f'deadline reached inside {name}; {"put it back" if back else "left it in " + qname}')
+                    break
+                except (Moved, OSError) as e:
+                    back = put_back(q_fd, root_fd, name)
+                    detail = e.strerror if isinstance(e, OSError) and e.strerror else 'changed while claimed'
+                    say(f'KEEP {name}: {detail}; {"put it back" if back else "left it in " + qname}')
+        finally:
+            if quarantine is not None:
+                os.close(quarantine[1])
+                try:
+                    os.rmdir(quarantine[0], dir_fd=root_fd)
+                except OSError:
+                    pass
+        summary(removed, total - removed - skipped, skipped)
     finally:
         for fd in reversed(fds):
             os.close(fd)
@@ -158,11 +351,13 @@ if __name__ == '__main__':
     parser.add_argument('--lock', required=True)
     parser.add_argument('--min-age', type=int, default=7200)
     parser.add_argument('--keep', type=int, default=3)
-    parser.add_argument('--deadline', type=int, default=0)
+    parser.add_argument('--deadline', type=int, default=0, help='epoch seconds; 0 = none')
     parser.add_argument('--lsof', default='lsof')
     ARGS = parser.parse_args()
     if ARGS.min_age < 0 or ARGS.keep < 0:
         parser.error('--min-age and --keep must be non-negative')
+    # Turn the wall-clock deadline into a monotonic one once, so clock jumps cannot stretch it.
+    DEADLINE = time.monotonic() + (ARGS.deadline - time.time()) if ARGS.deadline else None
     try:
         main()
     except Exception as e:  # never fail the nightly

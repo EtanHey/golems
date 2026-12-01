@@ -55,7 +55,9 @@ run_helper() {
   for kept in young 3h 4h held; do [ -d "$(MP)/marketplace-backup-$kept/sub" ]; done
   [ -L "$(MP)/marketplace-backup-link" ]
   [ "$(cat "$TEST_ROOT/outside/precious")" = 'keep me' ]
-  [ -d "$(MP)/marketplace-other" ] && [ -f "$(MP)/marketplace-backup-file" ] && [ -d "$CODEX_HOME/.tmp/unrelated" ]
+  [ -d "$(MP)/marketplace-other" ]
+  [ -f "$(MP)/marketplace-backup-file" ]
+  [ -d "$CODEX_HOME/.tmp/unrelated" ]
   # The receipt and the notifier carry the line when something was removed.
   receipt="$(ls "$HOME"/.local/state/golems/worktree-gc/nightly-*.log)"
   grep -q '^marketplace-backups: removed=3 kept=3 ' "$receipt"
@@ -84,7 +86,8 @@ run_helper() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"removed=1 kept=5 "* ]] || false
   [ ! -e "$(MP)/marketplace-backup-3h" ]
-  [ -d "$(MP)/marketplace-backup-1h" ] && [ -d "$(MP)/marketplace-backup-1h55m" ]
+  [ -d "$(MP)/marketplace-backup-1h" ]
+  [ -d "$(MP)/marketplace-backup-1h55m" ]
 }
 
 @test "marketplace: a quiet night stays silent in the notifier" {
@@ -105,8 +108,188 @@ run_helper() {
   [ -d "$(MP)/marketplace-backup-6h" ]
   printf '#!/bin/bash\necho p1\necho n/x\n' > "$TEST_ROOT/fake-lsof"; chmod +x "$TEST_ROOT/fake-lsof"
   run_helper --lsof "$TEST_ROOT/fake-lsof"
-  [[ "$output" == *'own process not listed'* ]] || false
+  [[ "$output" == *'malformed lsof output'* ]] || false
   [ -d "$(MP)/marketplace-backup-6h" ]
+}
+
+# run_patched <python patch> [helper args]: run the real helper in-process (runpy) after the
+# patch installs a synchronization hook. MP and OUT are available to the patch.
+run_patched() {
+  local patch="$1"; shift
+  run env PATCH="$patch" MP="$(MP)" OUT="$TEST_ROOT/out" python3 - "$REPO_ROOT/scripts/lib/marketplace-backup-gc.py" \
+    "$CODEX_HOME" --lock "$TEST_ROOT/mp.lock" "$@" <<'PY'
+import glob, os, runpy, subprocess, sys, time
+MP, OUT = os.environ['MP'], os.environ['OUT']
+exec(os.environ['PATCH'])
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name='__main__')
+except SystemExit:
+    pass
+PY
+}
+
+@test "marketplace r1 P1: a backup moved out of marketplaces mid-delete keeps every file" {
+  mkdir -p "$(MP)"
+  for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
+  run_patched '
+real_scandir = os.scandir
+target = os.lstat(os.path.join(MP, "marketplace-backup-6h")).st_ino
+def spy(p="."):
+    # As soon as the helper lists the opened tree, move that tree outside marketplaces.
+    if isinstance(p, int) and os.fstat(p).st_ino == target and not os.path.exists(OUT):
+        for c in [os.path.join(MP, "marketplace-backup-6h")] + glob.glob(os.path.join(MP, ".gc-quarantine-*", "marketplace-backup-6h")):
+            if os.path.isdir(c) and os.lstat(c).st_ino == target:
+                os.rename(c, OUT)
+                break
+    return real_scandir(p)
+os.scandir = spy
+'
+  [ "$status" -eq 0 ]
+  [ -f "$TEST_ROOT/out/sub/file" ]
+  [ -f "$TEST_ROOT/out/.git/HEAD" ]
+  [[ "$output" == *'KEEP marketplace-backup-6h'* ]] || false
+}
+
+@test "marketplace r1 P2: a fresh directory swapped in under a candidate's name is not deleted" {
+  mkdir -p "$(MP)"
+  for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
+  run_patched '
+real_run = subprocess.run
+def spy(cmd, *a, **k):
+    if cmd[0].endswith("lsof") and not os.path.exists(OUT):
+        t = os.path.join(MP, "marketplace-backup-6h")
+        os.rename(t, OUT); os.mkdir(t)
+        open(os.path.join(t, "fresh"), "w").write("new")
+    return real_run(cmd, *a, **k)
+subprocess.run = spy
+'
+  [ "$status" -eq 0 ]
+  [ -f "$(MP)/marketplace-backup-6h/fresh" ]
+  [ -f "$TEST_ROOT/out/sub/file" ]
+  [[ "$output" == *'removed=0 '* ]] || false
+}
+
+@test "marketplace r1 P2: a retained backup moved onto a candidate's name survives" {
+  mkdir -p "$(MP)"
+  backup marketplace-backup-young 0.5
+  for h in 3 4 5 6 7; do backup "marketplace-backup-${h}h" "$h"; done
+  run_patched '
+real_run = subprocess.run
+def spy(cmd, *a, **k):
+    if cmd[0].endswith("lsof") and not os.path.exists(OUT):
+        os.rename(os.path.join(MP, "marketplace-backup-7h"), OUT)
+        os.rename(os.path.join(MP, "marketplace-backup-young"), os.path.join(MP, "marketplace-backup-7h"))
+    return real_run(cmd, *a, **k)
+subprocess.run = spy
+'
+  [ "$status" -eq 0 ]
+  # The young tree now named 7h is one of the newest 3 in the fresh listing and stays;
+  # 5h and 6h were eligible, with the same identity, on both sides of the snapshot.
+  [ -f "$(MP)/marketplace-backup-7h/sub/file" ]
+  [ ! -e "$(MP)/marketplace-backup-5h" ]
+  [ ! -e "$(MP)/marketplace-backup-6h" ]
+  [[ "$output" == *'removed=2 kept=3 '* ]] || false
+}
+
+@test "marketplace r1 P3: held-open backups whose names lsof escapes are kept" {
+  mkdir -p "$(MP)"
+  for n in 1 2 3; do backup "marketplace-backup-new$n" 0.1; done
+  run python3 - "$(MP)" "$REPO_ROOT/scripts/lib/marketplace-backup-gc.py" "$CODEX_HOME" "$TEST_ROOT/mp.lock" <<'PY'
+import os, subprocess, sys, time
+mp, helper, home, lock = sys.argv[1:]
+names = ['marketplace-backup-old\nsecond', 'marketplace-backup-ctl\x01', 'marketplace-backup-back\\slash',
+         'marketplace-backup-sp ace', 'marketplace-backup-été']
+held = []
+for name in names:
+    d = os.path.join(mp, name); os.makedirs(os.path.join(d, 'sub'))
+    with open(os.path.join(d, 'sub', 'file'), 'w') as f: f.write('data')
+    t = time.time() - 5 * 3600; os.utime(d, (t, t))
+    held.append(open(os.path.join(d, 'sub', 'file')))
+out = subprocess.run([sys.executable, helper, home, '--lock', lock], capture_output=True, text=True).stdout
+print(out)
+missing = [n for n in names if not os.path.exists(os.path.join(mp, n, 'sub', 'file'))]
+print('MISSING', repr(missing))
+sys.exit(1 if missing else 0)
+PY
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'kept 5 old backup(s) whose names lsof cannot match exactly'* ]] || false
+}
+
+@test "marketplace r1 P4: a partial or warning lsof listing that includes the helper is refused" {
+  mkdir -p "$(MP)"
+  for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
+  sleep 60 < "$(MP)/marketplace-backup-6h/sub/file" >/dev/null 2>&1 3>&- &
+  holder=$!
+  # Exit 1 with only the helper's own pid.
+  printf '#!/bin/bash\nprintf "p%%s\\0\\n" "$PPID"\nexit 1\n' > "$TEST_ROOT/partial-lsof"
+  # Exit 0 with only the helper's own pid (no lock file, so not a complete listing).
+  printf '#!/bin/bash\nprintf "p%%s\\0\\n" "$PPID"\n' > "$TEST_ROOT/own-only-lsof"
+  # A full real listing plus a warning on stderr.
+  printf '#!/bin/bash\nlsof "$@"\necho "lsof: WARNING: can'"'"'t stat() nfs file system" >&2\n' > "$TEST_ROOT/warn-lsof"
+  # The reviewer's exact fixture: NL framing, the helper's own pid, exit 1.
+  printf '#!/bin/sh\nprintf "p%%s\\n" "$PPID"\nexit 1\n' > "$TEST_ROOT/nl-partial-lsof"
+  chmod +x "$TEST_ROOT"/*-lsof
+  for fake in nl-partial partial own-only warn; do
+    run_helper --lsof "$TEST_ROOT/$fake-lsof"
+    [[ "$output" == *'removed=0 kept=4 '*'SKIP open-file check unavailable'* ]] || { kill "$holder"; echo "$fake: $output"; false; }
+    [ -f "$(MP)/marketplace-backup-6h/sub/file" ] || { kill "$holder"; false; }
+  done
+  kill "$holder" 2>/dev/null || true
+}
+
+@test "marketplace r1 P5: one slow tree stops at the deadline and is put back whole-named" {
+  mkdir -p "$(MP)"
+  for h in 3 4 5; do backup "marketplace-backup-${h}h" "$h"; done
+  backup marketplace-backup-6h 6
+  for n in $(seq 30); do printf 'x\n' > "$(MP)/marketplace-backup-6h/f$n"; done
+  age "$(MP)/marketplace-backup-6h" 6
+  start=$(date +%s)
+  run_patched '
+real_unlink = os.unlink
+def slow(*a, **k):
+    time.sleep(0.2)
+    return real_unlink(*a, **k)
+os.unlink = slow
+' --deadline "$((start + 3))"
+  elapsed=$(( $(date +%s) - start ))
+  [ "$status" -eq 0 ]
+  (( elapsed < 5 )) || { echo "elapsed $elapsed"; false; }
+  [ -d "$(MP)/marketplace-backup-6h" ]
+  [[ "$output" == *'deadline reached inside marketplace-backup-6h; put it back'* ]] || false
+  [ -z "$(ls -A "$(MP)" | grep '^\.gc-quarantine-' || true)" ]
+}
+
+@test "marketplace r1 P5: a hung step is killed with its process group and the worktree pass still starts" {
+  mkdir -p "$(MP)"
+  for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
+  printf '#!/bin/bash\necho $$ > "%s/lsof.pid"\nexec sleep 30\n' "$TEST_ROOT" > "$TEST_ROOT/hang-lsof"
+  chmod +x "$TEST_ROOT/hang-lsof"
+  stub_gc "touch '$TEST_ROOT/gc-ran'"
+  start=$(date +%s)
+  run env WORKTREE_GC_MARKETPLACE_LSOF="$TEST_ROOT/hang-lsof" WORKTREE_GC_MARKETPLACE_HARD_TIMEOUT=2 \
+    bash "$NIGHTLY_PIN/scripts/worktree-gc-nightly.sh"
+  elapsed=$(( $(date +%s) - start ))
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'marketplace-backups: TIMEOUT after 2s; killing the step'* ]] || false
+  [ -f "$TEST_ROOT/gc-ran" ]
+  (( elapsed < 15 )) || { echo "elapsed $elapsed"; false; }
+  ! kill -0 "$(cat "$TEST_ROOT/lsof.pid")" 2>/dev/null
+  [ -d "$(MP)/marketplace-backup-6h" ]
+}
+
+@test "marketplace: a tree a killed run left in its quarantine is recovered" {
+  mkdir -p "$(MP)"
+  for n in 1 2 3; do backup "marketplace-backup-new$n" 0.1; done
+  q="$(MP)/.gc-quarantine-99999-abcd"; mkdir -m 700 "$q"
+  backup marketplace-backup-old 5
+  mv "$(MP)/marketplace-backup-old" "$q/"
+  run_helper
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'recovered marketplace-backup-old from .gc-quarantine-99999-abcd'* && "$output" == *'removed=1 kept=3 '* ]] || false
+  [ ! -e "$q" ]
+  [ ! -e "$(MP)/marketplace-backup-old" ]
 }
 
 @test "marketplace: a symlinked marketplaces dir is refused and its target untouched" {
@@ -125,7 +308,7 @@ run_helper() {
   for h in 3 4 5 6 7; do backup "marketplace-backup-${h}h" "$h"; done
   run_helper --deadline 1
   [ "$status" -eq 0 ]
-  [[ "$output" == *'deadline reached; 2 left for the next night'* && "$output" == *'removed=0 kept=5 '* ]] || false
+  [[ "$output" == *'less than the open-file check needs'* && "$output" == *'removed=0 kept=5 '* ]] || false
   [ -d "$(MP)/marketplace-backup-7h" ]
 }
 
