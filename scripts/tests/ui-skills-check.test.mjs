@@ -159,7 +159,24 @@ test('review r1 P1: a SwiftUI view not named *View.swift is a UI file; an empty 
   const listed = spawnSync(process.execPath, [CHECKER, '--needs-content'],
     { input: JSON.stringify({ files: [path, 'site/components/Panel.tsx', 'scripts/a.mjs'] }), encoding: 'utf8' });
   assert.equal(listed.status, 0);
-  assert.deepEqual(JSON.parse(listed.stdout), [path]);
+  assert.deepEqual(JSON.parse(listed.stdout), [{ path, sides: ['head', 'base'] }]);
+});
+
+test('review r2: a modified Swift file is decided by both sides; losing its last view is a UI change', async () => {
+  const path = 'brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift';
+  // Head lost the view, base had it: UI on either side makes it a UI file.
+  assert.equal(check('', [path], { [path]: [MODEL_SOURCE, SWIFTUI_SOURCE] }).status, 1);
+  assert.equal(check('', [path], { [path]: [MODEL_SOURCE, MODEL_SOURCE] }).status, 0);
+  assert.equal(check('', [path], { [path]: [] }).status, 2);
+  const old = 'brain-bar/Sources/BrainBar/OldRetention.swift';
+  const rows = [{ filename: path, status: 'modified' }, { filename: 'a/Added.swift', status: 'added' },
+    { filename: 'a/Gone.swift', status: 'removed' }, { filename: 'a/New.swift', previous_filename: old, status: 'renamed' }];
+  const listed = spawnSync(process.execPath, [CHECKER, '--needs-content'],
+    { input: JSON.stringify({ files: [path, 'a/Added.swift', 'a/Gone.swift', 'a/New.swift', old], rows }), encoding: 'utf8' });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), [
+    { path, sides: ['head', 'base'] }, { path: 'a/Added.swift', sides: ['head'] }, { path: 'a/Gone.swift', sides: ['base'] },
+    { path: 'a/New.swift', sides: ['head'] }, { path: old, sides: ['base'] }]);
 });
 
 test('git mode: base...head diff decides, body from a file; deletions and Swift sources count', () => {
@@ -176,8 +193,15 @@ test('git mode: base...head diff decides, body from a file; deletions and Swift 
     mkdirSync(join(repo, 'brain-bar'), { recursive: true });
     writeFileSync(join(repo, 'site/components/Panel.tsx'), 'export {}\n');
     writeFileSync(join(repo, 'notes.txt'), 'a\n');
+    writeFileSync(join(repo, 'brain-bar/Mixed.swift'), SWIFTUI_SOURCE);
     git('add', '.'); git('commit', '-qm', 'base');
     const base = git('rev-parse', 'HEAD');
+    // Review r2: a branch where Mixed.swift survives but loses its last view.
+    git('checkout', '-q', '-b', 'lost-view');
+    writeFileSync(join(repo, 'brain-bar/Mixed.swift'), MODEL_SOURCE);
+    git('commit', '-qam', 'drop the view, keep the model');
+    const lostHead = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-');
     writeFileSync(join(repo, 'notes.txt'), 'b\n');
     writeFileSync(join(repo, 'brain-bar/Store.swift'), MODEL_SOURCE);
     git('add', '.'); git('commit', '-qm', 'docs and a model');
@@ -193,6 +217,7 @@ test('git mode: base...head diff decides, body from a file; deletions and Swift 
     writeFileSync(both, BOTH.replaceAll('Panel.tsx', 'BrainBarDriveRetention.swift'));
     const run = (head, file) => spawnSync(process.execPath, [CHECKER, '--base', base, '--head', head, '--body-file', file], { cwd: repo, encoding: 'utf8' });
     assert.equal(run(quietHead, empty).status, 0);
+    assert.equal(run(lostHead, empty).status, 1, run(lostHead, empty).stdout);
     assert.equal(run(swiftHead, empty).status, 1);
     assert.equal(run(uiHead, empty).status, 1);
     assert.equal(run(uiHead, both).status, 0, run(uiHead, both).stderr);
@@ -217,9 +242,11 @@ if (args[0] === 'pr') {
 } else if (endpoint.includes('/pulls/')) {
   process.stdout.write(spec.rows.map(row => JSON.stringify(row) + '\\n').join(''));
 } else {
-  const path = decodeURIComponent(endpoint.split('/contents/')[1].split('?')[0]);
-  if (path in spec.sources) {
-    process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(spec.sources[path]).toString('base64') }));
+  const [rawPath, ref] = endpoint.split('/contents/')[1].split('?ref=');
+  const source = spec.sources[decodeURIComponent(rawPath)];
+  const text = source !== null && typeof source === 'object' ? source[ref] : source; // {ref: text} per side
+  if (typeof text === 'string') {
+    process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(text).toString('base64') }));
   } else {
     process.stderr.write('Not Found\\n');
     process.exitCode = 1;
@@ -259,6 +286,16 @@ test('PR mode reads an undecided Swift file at head, a deleted one at base', () 
   assert.equal(quiet.status, 0, quiet.stderr);
   const unreadable = prMode({ view, rows: [{ filename: path, status: 'modified' }], sources: {} });
   assert.equal(unreadable.status, 2);
+  // Review r2: the head side lost the view, the base side had it.
+  const lost = prMode({ view, rows: [{ filename: path, status: 'modified' }],
+    sources: { [path]: { [view.headRefOid]: MODEL_SOURCE, [view.baseRefOid]: SWIFTUI_SOURCE } } });
+  assert.equal(lost.status, 1, lost.stderr);
+  const baseMissing = prMode({ view, rows: [{ filename: path, status: 'modified' }],
+    sources: { [path]: { [view.headRefOid]: MODEL_SOURCE } } });
+  assert.equal(baseMissing.status, 2);
+  assert.match(baseMissing.stderr, /base source/);
+  const added = prMode({ view, rows: [{ filename: path, status: 'added' }], sources: { [path]: { [view.headRefOid]: MODEL_SOURCE } } });
+  assert.equal(added.status, 0, added.stderr);
 });
 
 test('bad input exits 2, never 0', () => {

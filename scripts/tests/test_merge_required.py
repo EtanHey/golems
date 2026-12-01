@@ -266,10 +266,13 @@ class UiSkillsGateTests(unittest.TestCase):
         def gh_json(argv, *a, **kw):
             if argv[0] == 'api':  # contents API for a Swift source the path rules cannot decide
                 fetched.append(argv[1])
-                path = argv[1].split('/contents/')[1].split('?')[0]
-                if path not in (sources or {}):
+                path, ref = argv[1].split('/contents/')[1].split('?ref=')
+                source = (sources or {}).get(path)
+                if isinstance(source, dict):  # {ref: text}: a different source on each side
+                    source = source.get(ref)
+                if source is None:
                     return dict(message='Not Found')
-                return dict(encoding='base64', content=base64.b64encode(sources[path].encode()).decode())
+                return dict(encoding='base64', content=base64.b64encode(source.encode()).decode())
             return next(reads)
         out = StringIO()
         with patch.dict(preflight.__globals__['watch'], {
@@ -287,18 +290,51 @@ class UiSkillsGateTests(unittest.TestCase):
         rc, out = self.gate('', [self.RETENTION], sources={self.RETENTION: self.SWIFTUI})
         self.assertEqual(rc, 1, out)
         self.assertIn('UI skills missing: missing a "## Design skills" section', out)
-        self.assertEqual(self.fetched, [f'repos/owner/repo/contents/{self.RETENTION}?ref={"a" * 40}'])
+        # No status on the row: both sides are read, never fewer.
+        self.assertEqual(self.fetched, [f'repos/owner/repo/contents/{self.RETENTION}?ref={"a" * 40}',
+                                        f'repos/owner/repo/contents/{self.RETENTION}?ref={"b" * 40}'])
         rc, out = self.gate('', [self.RETENTION], sources={self.RETENTION: 'import Foundation\nstruct Policy {}\n'})
         self.assertEqual(rc, 0, out)
         rc, out = self.gate('', [self.RETENTION], sources={})
         self.assertEqual(rc, 1)
-        self.assertIn('NOT-OK ui-skills: could not read the source of', out)
+        self.assertIn('NOT-OK ui-skills: could not read the head source of', out)
 
     def test_deleted_swift_file_is_read_at_base(self):
         rows = [dict(filename=self.RETENTION, status='removed')]
         rc, out = self.gate('', [self.RETENTION], sources={self.RETENTION: self.SWIFTUI}, rows=rows)
         self.assertEqual(rc, 1, out)
         self.assertTrue(self.fetched[0].endswith(f'?ref={"b" * 40}'), self.fetched)
+
+    def test_modified_swift_that_loses_its_last_view_is_not_merge_ready(self):
+        """Review r2 P2: fails on d38a3e73, which read only the head side and printed MERGE-READY."""
+        model = 'import Foundation\nstruct RetentionPolicy { var days: Int }\n'
+        rows = [dict(filename=self.RETENTION, status='modified')]
+        rc, out = self.gate('', [self.RETENTION], rows=rows,
+                            sources={self.RETENTION: {'a' * 40: model, 'b' * 40: self.SWIFTUI}})
+        self.assertEqual(rc, 1, out)
+        self.assertIn('UI skills missing: missing a "## Design skills" section', out)
+        self.assertEqual(len(self.fetched), 2, self.fetched)
+        # Controls: a model on both sides stays non-UI; an added model reads head only.
+        rc, out = self.gate('', [self.RETENTION], rows=rows, sources={self.RETENTION: model})
+        self.assertEqual(rc, 0, out)
+        rc, out = self.gate('', [self.RETENTION], rows=[dict(filename=self.RETENTION, status='added')],
+                            sources={self.RETENTION: {'a' * 40: model}})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.fetched, [f'repos/owner/repo/contents/{self.RETENTION}?ref={"a" * 40}'])
+        # A modified file whose base side cannot be read fails closed.
+        rc, out = self.gate('', [self.RETENTION], rows=rows, sources={self.RETENTION: {'a' * 40: model}})
+        self.assertEqual(rc, 1, out)
+        self.assertIn('could not read the base source of', out)
+
+    def test_renamed_swift_reads_new_name_at_head_and_old_name_at_base(self):
+        old = 'brain-bar/Sources/BrainBar/OldRetention.swift'
+        model = 'import Foundation\nstruct RetentionPolicy { var days: Int }\n'
+        rows = [dict(filename=self.RETENTION, previous_filename=old, status='renamed')]
+        rc, out = self.gate('', [self.RETENTION], rows=rows,
+                            sources={self.RETENTION: {'a' * 40: model}, old: {'b' * 40: self.SWIFTUI}})
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(sorted(self.fetched), sorted([f'repos/owner/repo/contents/{self.RETENTION}?ref={"a" * 40}',
+                                                       f'repos/owner/repo/contents/{old}?ref={"b" * 40}']))
 
     def test_body_emptied_between_reads_is_not_merge_ready(self):
         """Review r1 P2-5: the first read's body passes the gate, the final read's body is empty."""

@@ -266,9 +266,11 @@ UI files:
 - Swift: files named `*View.swift` or `*Views.swift` or under a directory whose name ends in `UI` count
   by path. Any other `.swift` file is decided by its source: `import SwiftUI` or `import UIKit`, a
   `: View` conformance, `some View`, or an AppKit/UIKit view, window, colour or font type
-  (`NSHostingView`, `NSViewRepresentable`, `NSColor`, `UIViewController`, ...). merge-preflight and the
-  `--repo/--pr` mode read that source from GitHub (at head, or at base for a deleted file); git mode
-  reads it from git.
+  (`NSHostingView`, `NSViewRepresentable`, `NSColor`, `UIViewController`, ...). A modified file is
+  read on BOTH sides and counts if either side is UI, so removing the last view from a surviving file
+  is a UI change. An added file is read at head, a deleted one at base, and a renamed one under its new
+  name at head and its old name at base. merge-preflight and `--repo/--pr` read from GitHub (base = the
+  PR's base tip); git mode reads from git (base = the merge base). An unreadable side fails closed.
 - Deleted or renamed-away paths count.
 
 Never UI: lock files, generated or vendored output (`dist/`, `build/`, `.next/`, `vendor/`, `*.min.*`,

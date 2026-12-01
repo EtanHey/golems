@@ -39,24 +39,29 @@ def ui_skills_gate(repo, pr, before, deadline):
     if not isinstance(expected, int) or isinstance(expected, bool) or expected < 0 or len(current) < expected:
         print(f'NOT-OK ui-skills: changed-file list incomplete ({len(current)} of {expected})')
         return False
-    removed = {row.get('filename') for row in rows if row.get('status') == 'removed'}
     files = sorted(current | {row.get('previous_filename') for row in rows
                               if isinstance(row.get('previous_filename'), str) and row.get('previous_filename')})
+    # The checker owns which sides decide each source-classified file (a modified file: head AND base).
+    statuses = [dict(filename=row['filename'], status=row.get('status')) for row in rows if row.get('filename') in current]
+    refs = dict(head=before.get('headRefOid'), base=before.get('baseRefOid'))
     try:
-        needed = run_checker('--needs-content', dict(files=files), deadline)
+        needed = run_checker('--needs-content', dict(files=files, rows=statuses), deadline)
         if needed.returncode:
             print(f'NOT-OK ui-skills: checker did not run ({needed.stderr.strip()})')
             return False
         contents = {}
-        for path in json.loads(needed.stdout):
-            ref = before.get('headRefOid') if path in current and path not in removed else before.get('baseRefOid')
-            source = read_source(repo, path, ref, deadline) if isinstance(ref, str) and ref else None
-            if source is None:
-                print(f'NOT-OK ui-skills: could not read the source of {path} at {ref}')
-                return False
-            contents[path] = source
+        for item in json.loads(needed.stdout):
+            path, sides = item['path'], item['sides']
+            contents[path] = []
+            for side in sides:
+                ref = refs.get(side)
+                source = read_source(repo, path, ref, deadline) if isinstance(ref, str) and ref else None
+                if source is None:
+                    print(f'NOT-OK ui-skills: could not read the {side} source of {path} at {ref}')
+                    return False
+                contents[path].append(source)
         proc = run_checker('--json-stdin', dict(body=before.get('body') or '', files=files, contents=contents), deadline)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         print(f'NOT-OK ui-skills: checker did not run ({error})')
         return False
     for line in (proc.stdout + proc.stderr).splitlines():

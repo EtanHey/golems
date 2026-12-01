@@ -11,8 +11,8 @@
 // Usage (exit 0 = pass or not a UI diff, 1 = UI diff missing the section, 2 = bad input):
 //   ui-skills-check.mjs --repo owner/repo --pr N [--head SHA]   # reads body, files, Swift sources through gh
 //   ui-skills-check.mjs --base REF --head REF --body-file FILE   # local git diff (run in the repo)
-//   ui-skills-check.mjs --json-stdin       # {"body": "...", "files": [...], "contents": {"path": "source"}}
-//   ui-skills-check.mjs --needs-content    # {"files": [...]} -> JSON list of paths whose source decides
+//   ui-skills-check.mjs --json-stdin       # {"body": "...", "files": [...], "contents": {"path": "source" | ["head", "base"]}}
+//   ui-skills-check.mjs --needs-content    # {"files": [...], "rows": [...]} -> [{"path", "sides": ["head"|"base"]}]
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -154,16 +154,28 @@ export function checkBody(body, uiFiles = []) {
   return problems;
 }
 
+// Which sides of the diff decide a source-classified file, by its PR file status. A modified file
+// needs BOTH: removing the last view from a file that survives is a UI change too (review r2).
+// Renamed/copied: the new name at head; the old name is its own entry, read at base.
+export function sourceSides(status, isCurrentName) {
+  if (!isCurrentName) return ['base'];
+  if (status === 'added' || status === 'renamed' || status === 'copied') return ['head'];
+  if (status === 'removed') return ['base'];
+  return ['head', 'base']; // modified, changed, unchanged or unknown: both, never fewer
+}
+
 // The whole decision: { ok, ui, uiFiles, problems }. A .swift file the path rules cannot decide
-// needs its source in `contents`; a missing source is bad input, never a silent pass.
+// needs its source in `contents` (one string, or one per side read); UI on any side makes it a
+// UI file. A missing source is bad input, never a silent pass.
 export function decide({ body, files, contents = {} }) {
   if (!Array.isArray(files) || files.some(file => typeof file !== 'string')) throw Error('files must be an array of paths');
   if (contents === null || typeof contents !== 'object' || Array.isArray(contents)) throw Error('contents must be an object');
   const uiFiles = files.filter(file => {
     const kind = classifyPath(file);
     if (kind !== 'source') return kind === 'ui';
-    if (typeof contents[file] !== 'string') throw Error(`no source supplied for ${file}`);
-    return isUiSource(contents[file]);
+    const sides = [contents[file]].flat();
+    if (!sides.length || sides.some(source => typeof source !== 'string')) throw Error(`no source supplied for ${file}`);
+    return sides.some(isUiSource);
   });
   if (!uiFiles.length) return { ok: true, ui: false, uiFiles, problems: [] };
   const problems = checkBody(body, uiFiles);
@@ -204,26 +216,38 @@ function readFromPr(repo, pr, head) {
   if (current.size < view.changedFiles) {
     throw Error(`file list incomplete (${current.size} of ${view.changedFiles}${view.changedFiles > 3000 ? '; GitHub lists at most 3000' : ''})`);
   }
-  const removed = new Set(rows.filter(row => row.status === 'removed').map(row => row.filename));
+  const status = new Map(rows.map(row => [row.filename, row.status]));
   const files = [...new Set([...current, ...rows.map(row => row.previous_filename).filter(Boolean)])];
+  const refs = { head: view.headRefOid, base: view.baseRefOid };
   const contents = {};
   for (const path of needsContent(files)) {
-    const ref = current.has(path) && !removed.has(path) ? view.headRefOid : view.baseRefOid;
-    const blob = JSON.parse(run('gh', ['api', `repos/${repo}/contents/${encodePath(path)}?ref=${ref}`]));
-    if (blob?.encoding !== 'base64' || typeof blob.content !== 'string') throw Error(`no readable source for ${path}`);
-    contents[path] = Buffer.from(blob.content, 'base64').toString('utf8');
+    // The base side is read at the PR's base tip; a modified file missing there fails closed.
+    contents[path] = sourceSides(status.get(path), current.has(path)).map(side => {
+      let blob;
+      try {
+        blob = JSON.parse(run('gh', ['api', `repos/${repo}/contents/${encodePath(path)}?ref=${refs[side]}`]));
+      } catch (error) {
+        throw Error(`no readable ${side} source for ${path} (${error.message})`);
+      }
+      if (blob?.encoding !== 'base64' || typeof blob.content !== 'string') throw Error(`no readable ${side} source for ${path}`);
+      return Buffer.from(blob.content, 'base64').toString('utf8');
+    });
   }
   return { body: view.body ?? '', files, contents };
 }
+
+const GIT_STATUS = { A: 'added', D: 'removed', M: 'modified' };
 
 function readFromGit(base, head, bodyFile) {
   const rows = run('git', ['diff', '--name-status', '--no-renames', `${base}...${head}`]).split('\n').filter(Boolean)
     .map(line => line.split('\t'));
   const files = rows.map(([, path]) => path);
-  const deleted = new Set(rows.filter(([status]) => status === 'D').map(([, path]) => path));
-  const mergeBase = run('git', ['merge-base', base, head]).trim();
+  const status = new Map(rows.map(([code, path]) => [path, GIT_STATUS[code[0]] ?? 'modified']));
+  const refs = { head, base: run('git', ['merge-base', base, head]).trim() };
   const contents = {};
-  for (const path of needsContent(files)) contents[path] = run('git', ['show', `${deleted.has(path) ? mergeBase : head}:${path}`]);
+  for (const path of needsContent(files)) {
+    contents[path] = sourceSides(status.get(path), true).map(side => run('git', ['show', `${refs[side]}:${path}`]));
+  }
   return { body: readFileSync(bodyFile, 'utf8'), files, contents };
 }
 
@@ -248,9 +272,14 @@ function readStdinJson() {
 function main(argv) {
   const opts = parseArgs(argv);
   if (opts['needs-content']) {
-    const { files } = readStdinJson();
+    // {files, rows?}: rows are the PR's REST file rows. Without rows every file counts as a
+    // current name of unknown status, so both sides are asked for.
+    const { files, rows } = readStdinJson();
     if (!Array.isArray(files) || files.some(file => typeof file !== 'string')) throw Error('files must be an array of paths');
-    console.log(JSON.stringify(needsContent(files)));
+    if (rows != null && (!Array.isArray(rows) || rows.some(row => typeof row?.filename !== 'string'))) throw Error('rows must be file rows');
+    const status = rows ? new Map(rows.map(row => [row.filename, row.status])) : null;
+    console.log(JSON.stringify(needsContent(files).map(path =>
+      ({ path, sides: sourceSides(status ? status.get(path) : undefined, status ? status.has(path) : true) }))));
     return 0;
   }
   let input;
