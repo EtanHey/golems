@@ -12,6 +12,7 @@ import {
   rename,
   rm,
   rmdir,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -140,27 +141,50 @@ function serviceMissing(result) {
   );
 }
 
+// AIDEV-NOTE: a `launchctl print` dump carries the job's environment (names and values). It is consumed
+// here and never echoed: not to stdout, and not into an error message (Codex r1 of #1440).
+const failureDetail = (args, result) =>
+  args[0] === "print" ? result.stderr.trim().split("\n")[0] : result.stderr.trim() || result.stdout.trim();
+
 async function loadedState(service) {
-  const result = await execute("/bin/launchctl", ["print", service]);
-  if (result.exitCode === 0) return result;
-  if (serviceMissing(result)) return null;
-  throw new Error(
-    `launchctl print ${service} failed (${result.exitCode}): ${
-      result.stderr.trim() || result.stdout.trim()
-    }`,
-  );
+  const args = ["print", service];
+  const result = await execute("/bin/launchctl", args);
+  if (result.exitCode === 0) return true;
+  if (serviceMissing(result)) return false;
+  throw new Error(`launchctl print ${service} failed (${result.exitCode}): ${failureDetail(args, result)}`);
 }
 
 async function requireLaunchctl(args) {
   const result = await execute("/bin/launchctl", args);
   if (result.exitCode !== 0) {
-    throw new Error(
-      `launchctl ${args.join(" ")} failed (${result.exitCode}): ${
-        result.stderr.trim() || result.stdout.trim()
-      }`,
-    );
+    throw new Error(`launchctl ${args.join(" ")} failed (${result.exitCode}): ${failureDetail(args, result)}`);
   }
   return result;
+}
+
+/** A fixed one-line summary of a `launchctl print` dump: label, state, pid and last exit, nothing else. */
+function serviceSummary(dump) {
+  // Top-level service fields sit one tab deep as `name = value`; environment entries are nested deeper as `NAME => value`.
+  const field = (name) => dump.match(new RegExp(`^\\t${name} = ([^\\n]*)$`, "m"))?.[1]?.trim();
+  const safe = (value, fallback) => (value && /^[\w ().:-]{1,40}$/.test(value) ? value : fallback);
+  return `loaded ${LABEL}: state=${safe(field("state"), "unknown")} pid=${safe(field("pid"), "-")} last exit=${safe(field("last exit code"), "unknown")}\n`;
+}
+
+/** The bytes and mode at `path`, or null when it does not exist. */
+async function snapshot(path) {
+  try {
+    const [bytes, info] = await Promise.all([readFile(path), stat(path)]);
+    return { bytes, mode: info.mode & 0o7777 };
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/** Put `saved` back at `path` (or remove what is there when nothing was saved). */
+async function putBack(path, saved) {
+  if (saved) await atomicWrite(path, saved.bytes, saved.mode);
+  else await rm(path, { force: true });
 }
 
 function renderTemplate(template, replacements) {
@@ -217,19 +241,46 @@ async function install(options, paths) {
   await mkdir(paths.logDir, { recursive: true, mode: 0o700 });
 
   const template = await readFile(PLIST_TEMPLATE, "utf8");
-  await atomicCopy(GUARD_SOURCE, paths.runtimePath, 0o555);
-  await rm(paths.legacyRuntimePath, { force: true });
-  await atomicWrite(
-    paths.plistPath,
-    await programPlist(renderTemplate(template, {
-      "@HOME@": options.home,
-      "@LOG_DIR@": paths.logDir,
-      "@NODE_BIN@": options.nodeBin,
-      "@RUNTIME_PATH@": paths.runtimePath,
-      "@VENDOR_DIR@": options.vendorDir,
-    }), options.home, `${paths.plistPath}.candidate`),
-    0o644,
-  );
+  // AIDEV-NOTE: build and sign the job app (job-app-program) BEFORE touching anything the installed job
+  // uses. A build or signing failure then leaves the old plist, runtime and legacy runtime as they were,
+  // with no launchctl call (Codex r1 of #1440).
+  const plist = await programPlist(renderTemplate(template, {
+    "@HOME@": options.home,
+    "@LOG_DIR@": paths.logDir,
+    "@NODE_BIN@": options.nodeBin,
+    "@RUNTIME_PATH@": paths.runtimePath,
+    "@VENDOR_DIR@": options.vendorDir,
+  }), options.home, `${paths.plistPath}.candidate`);
+
+  const saved = {
+    runtime: await snapshot(paths.runtimePath),
+    legacy: await snapshot(paths.legacyRuntimePath),
+    plist: await snapshot(paths.plistPath),
+  };
+  const wasLoaded = options.skipLaunchctl ? false : await loadedState(paths.service);
+  // Every later failure puts the previous files back and, if the job was loaded, loads it again.
+  const restore = async (primary) => {
+    const problems = [];
+    const step = async (name, fn) => { try { await fn(); } catch (error) { problems.push(`${name}: ${error.message}`); } };
+    await step("restore plist", () => putBack(paths.plistPath, saved.plist));
+    await step("restore runtime", () => putBack(paths.runtimePath, saved.runtime));
+    await step("restore legacy runtime", () => putBack(paths.legacyRuntimePath, saved.legacy));
+    if (wasLoaded && saved.plist) {
+      await step("reload previous job", async () => {
+        if (!(await loadedState(paths.service))) await requireLaunchctl(["bootstrap", paths.domain, paths.plistPath]);
+      });
+    }
+    const note = problems.length ? `; recovery problems: ${problems.join("; ")}` : "; previous files restored";
+    return new Error(`${primary.message}${note}`);
+  };
+
+  try {
+    await atomicCopy(GUARD_SOURCE, paths.runtimePath, 0o555);
+    await rm(paths.legacyRuntimePath, { force: true });
+    await atomicWrite(paths.plistPath, plist, 0o644);
+  } catch (error) {
+    throw await restore(error);
+  }
 
   process.stdout.write(`installed ${paths.runtimePath}\n`);
   process.stdout.write(`installed ${paths.plistPath}\n`);
@@ -240,13 +291,15 @@ async function install(options, paths) {
     return;
   }
 
-  if (await loadedState(paths.service)) {
-    await requireLaunchctl(["bootout", paths.service]);
+  try {
+    if (wasLoaded) await requireLaunchctl(["bootout", paths.service]);
+    await requireLaunchctl(["enable", paths.service]);
+    await requireLaunchctl(["bootstrap", paths.domain, paths.plistPath]);
+  } catch (error) {
+    throw await restore(error);
   }
-  await requireLaunchctl(["enable", paths.service]);
-  await requireLaunchctl(["bootstrap", paths.domain, paths.plistPath]);
   const proof = await requireLaunchctl(["print", paths.service]);
-  process.stdout.write(proof.stdout);
+  process.stdout.write(serviceSummary(proof.stdout));
 }
 
 async function uninstall(options, paths) {
