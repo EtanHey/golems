@@ -128,6 +128,34 @@ SHIM
   [ -f "$worktree/fixture.txt" ]
 }
 
+@test "budget: a prefix of empty repositories cannot starve a later worktree" {
+  # Review r1 of #1437: apply fetched every empty repository, and those fetches were not
+  # progress, so four slow empty repositories outran the limit every night with no cursor.
+  export REAL_GIT="$(command -v git)"
+  mkdir -p "$HOME/Gits" "$TEST_ROOT/bin"
+  for n in 1 2 3 4; do
+    mv "$(make_fixture_repo "empty-$n")" "$HOME/Gits/a-$n"
+  done
+  mv "$(make_fixture_repo z-target)" "$HOME/Gits/z-target"
+  free="$(add_branch_worktree "$HOME/Gits/z-target" z-free)"
+  cat > "$TEST_ROOT/bin/git" <<'SHIM'
+#!/bin/bash
+if [[ " $* " == *" fetch "* && " $* " == *"/Gits/a-"* ]]; then sleep 3; fi
+exec "$REAL_GIT" "$@"
+SHIM
+  chmod +x "$TEST_ROOT/bin/git"
+  export PATH="$TEST_ROOT/bin:$PATH" WORKTREE_GC_NIGHTLY_TIMEOUT=8 WORKTREE_GC_NIGHTLY_BUDGET=3
+  for night in 1 2; do
+    run nightly --idle-hours 0
+    printf 'night %s (exit %s):\n%s\n' "$night" "$status" "$output"
+    [[ "$status" -eq 0 || "$status" -eq 4 ]] || false
+    [[ "$output" != *"TIMEOUT"* ]] || false
+    [ -d "$free" ] || break
+  done
+  [ ! -e "$free" ]
+  [[ "$output" == *" · $free · z-free · "*"REMOVED"* ]] || false
+}
+
 @test "budget: the nightly treats PARTIAL (exit 4) as a non-alarm result" {
   stub="$TEST_ROOT/stub"
   printf '#!/bin/bash\n[[ "$*" != *--prune-plan* ]] || exit 4\nprintf "fixture · tree · branch · dirty=0 · ahead=0 · REMOVED · removed\\n"\nprintf "PARTIAL: 1/9, resumes at /fixture/tree\\n"\nexit 4\n' > "$stub"

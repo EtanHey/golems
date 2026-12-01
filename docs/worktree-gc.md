@@ -131,8 +131,10 @@ pass judges linked worktrees in sorted repository/path order. Before it starts e
 worktree it checks the deadline. Once the deadline has passed it finishes the
 worktree it is on, starts no new one, and logs
 `PARTIAL: <done>/<total>, resumes at <worktree>` (`<repo>` when it stopped between
-repositories). It then exits **4 = PARTIAL**. Every pass judges at least one worktree,
-so each night makes progress.
+repositories). It then exits **4 = PARTIAL**. A pass may stop only after it has finished at
+least one worktree or repository, so each night makes progress. Repositories with no linked
+worktree skip the fetch and open-PR lookup in `--apply` as well as `--prune-plan`. Before
+this, a prefix of empty repositories could outrun the whole limit before the first worktree.
 
 Only `--apply` writes the resume cursor: an owner-only file (mode 0600, directory 0700)
 at `~/.local/state/golems/worktree-gc/cursor` (`WORKTREE_GC_CURSOR_FILE` overrides it),
@@ -292,8 +294,9 @@ Every admitted run captures a dated plan followed by apply output in
 `GOLEMS_WORKTREE_GC_RECEIPT_DIR`). Apply repeats its own safety checks.
 Set `GOLEMS_WORKTREE_GC_NOTIFY` to a private inbox path in the installed plist
 to opt in. One small O_APPEND write reports the removal count and receipt path
-when anything was removed; raw failures other than 0 or 3 append one ALARM,
-including refused pins and timeouts. Zero-removal successful nights stay silent.
+when anything was removed (prefixed `partial` on a PARTIAL night); raw failures
+other than 0, 3 or 4 append one ALARM, including refused pins and timeouts.
+Zero-removal successful or PARTIAL nights stay silent.
 The inbox parent must already exist. Notification write errors are logged.
 
 Release rows are also checked against the claimed commit's Git blobs and modes

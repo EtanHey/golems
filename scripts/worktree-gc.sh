@@ -18,7 +18,8 @@ source "$SCRIPT_DIR/lib/worktree-git-env.sh"
 # with --path) walk worktrees in sorted repo/path order from the resume cursor
 # (WORKTREE_GC_CURSOR_FILE, default ~/.local/state/golems/worktree-gc/cursor). Once the
 # deadline passes they start no new worktree, log `PARTIAL: <done>/<total>, resumes at <path>`
-# and exit 4. Every run processes at least one worktree. Only --apply writes the cursor, and
+# and exit 4. Every run finishes at least one worktree or repository before it may stop, and
+# repositories with no linked worktree skip the remote and PR setup. Only --apply writes the cursor, and
 # a run that reaches the last worktree deletes it. Exit 2 outranks 4, and 4 outranks 3.
 # WORKTREE_GC_TIMING=<file> appends per-step and per-worktree millisecond timings to <file>.
 # Test adapters: WORKTREE_GC_T3_DB, WORKTREE_GC_REPORT_DIR, WORKTREE_GC_PINS_FILE.
@@ -778,7 +779,7 @@ process_census_budgeted() {
     if [[ "$repo_root" == "$cursor_repo" && "$block_worktree" < "$cursor_path" ]]; then
       continue
     fi
-    if (( budget_done > 0 )) && deadline_passed; then
+    if (( budget_done + budget_repos > 0 )) && deadline_passed; then
       budget_stop="$block_worktree"
       return 0
     fi
@@ -815,8 +816,10 @@ process_repo() {
     sibling_root="$repo_root-worktrees"
   fi
   report_sibling_exclusions
-  # No candidate means no plan verdict needs a remote proof.
-  if [[ "$prune_plan" -eq 1 && "$census_paths" == "$main_root" ]]; then
+  # No candidate means no plan or apply verdict needs a remote proof. Apply once
+  # fetched every empty repository too, and on a large fleet a prefix of empty
+  # repositories could outrun the whole nightly limit before the first worktree.
+  if [[ ( "$prune_plan" -eq 1 || "$apply" -eq 1 ) && "$census_paths" == "$main_root" ]]; then
     return 0
   fi
   load_open_prs
@@ -971,6 +974,7 @@ cursor_path=""
 budget_done=0
 budget_stop=""
 budget_stop_repo=""
+budget_repos=0
 if [[ -n "${WORKTREE_GC_DEADLINE:-}" && -z "$only_worktree" ]]; then
   if [[ ! "$WORKTREE_GC_DEADLINE" =~ ^[0-9]+$ ]]; then
     printf 'Invalid WORKTREE_GC_DEADLINE: %s\n' "$WORKTREE_GC_DEADLINE" >&2
@@ -1104,7 +1108,9 @@ for repo in "${repos[@]}"; do
     repo_key="$(canonical_path "$repo")"
     # Repositories before the cursor were judged earlier in this cycle.
     [[ -z "$cursor_repo" || ! "$repo_key" < "$cursor_repo" ]] || continue
-    if (( budget_done > 0 )) && deadline_passed; then
+    # A finished repository counts as progress, so even a prefix of repositories
+    # with no judged worktree can checkpoint at the next repository boundary.
+    if (( budget_done + budget_repos > 0 )) && deadline_passed; then
       budget_stop_repo="$repo_key"
       budget_stop=""
       break
@@ -1137,6 +1143,7 @@ for repo in "${repos[@]}"; do
     budget_stop_repo="$state_repo_root"
     break
   fi
+  budget_repos=$((budget_repos + 1))
 done
 
 if [[ "$budgeted" -eq 1 ]]; then
