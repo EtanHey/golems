@@ -231,6 +231,33 @@ E2E screenshot diffs: [diffs](https://github.com/OWNER/REPO/blob/HEAD_SHA/artifa
 If applicable, replace the GIF line with exactly:
 `GIF: none: no animation or interaction changed`.
 
+### Four-picture table
+
+Below the field lines, give each capture a bold title and a four-picture table. A
+capture is one viewport at one state, for example desktop light or 390 px dark.
+The desktop + 390 px rule stays: every PR has at least a desktop table and a
+390 px table, plus one table for each state the change is about. The field
+lines stay, because `visual-proof-check.mjs` reads only those lines. Link each
+field to the matching picture in the tables. `E2E screenshot diffs` links the
+diff pictures.
+
+```markdown
+**Desktop 1440×900 light: <what this capture shows>**
+
+| Before | After | Diff 0% | Diff tolerance (N%) |
+|---|---|---|---|
+| ![before](BEFORE_URL) | ![after](AFTER_URL) | ![diff 0%](DIFF0_URL) | ![diff N%](DIFFN_URL) |
+| [BASE_SHA](BASE_COMMIT_URL) | [HEAD_SHA](HEAD_COMMIT_URL) | BASE_SHA → HEAD_SHA | BASE_SHA → HEAD_SHA |
+```
+
+The second row names the commit behind each picture. Take before and after at the
+same viewport, theme and data, from separate checkouts of the two commits. Write
+the tolerance you used in the header. Make both diffs with ImageMagick:
+`magick compare -metric AE before.png after.png diff-0.png` marks every changed
+pixel, and `magick compare -metric AE -fuzz N% before.png after.png diff-N.png`
+ignores changes smaller than N%, so only real changes show. `compare` exits 1
+when the images differ; that is expected here and is not an error.
+
 ## Design skills template
 
 A builder that builds or changes UI invokes BOTH design skills, `frontend-design:frontend-design`
