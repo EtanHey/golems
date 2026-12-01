@@ -644,3 +644,57 @@ test('copied --for-host app: refuses an app built for another host', { skip: nat
   copiedForHostApp(t, t.program, 'elsewhere');
   untouched(t, t.run(['--adhoc-for-test']), /differs \(signature, identifier, name, program or target host\)/);
 });
+
+// Codex r1 of #1450: every relocation and rollback path that would reuse, register or restore an app applies the same
+// host check as adoption, before the dry-run return and before any registration, plist write or retirement.
+function withElsewhereHost(t) {
+  const manifest = JSON.parse(readFileSync(t.manifest, 'utf8'));
+  manifest.hosts.elsewhere = { localHostName: 'none-2' }; manifest.jobs[0].hosts.push('elsewhere');
+  writeFileSync(t.manifest, JSON.stringify(manifest));
+}
+function setArgv0(t, argv0, associations = ['old']) {
+  writeFileSync(t.plist, JSON.stringify({ ...t.original, ProgramArguments: [argv0, 'a & b'], AssociatedBundleIdentifiers: associations }));
+  spawnSync('/usr/bin/plutil', ['-convert', 'xml1', t.plist]);
+  return readFileSync(t.plist);
+}
+const wrongHost = /was built for host elsewhere, not test; refusing to use it/;
+function refusedUntouched(t, args, bytes, apps) {
+  const r = t.run(args);
+  assert.notEqual(r.status, 0, r.stdout); assert.match(r.stderr, wrongHost);
+  assert.deepEqual(readFileSync(t.plist), bytes, 'plist unchanged');
+  for (const app of apps) assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0, `${app} still in place`);
+  assert.deepEqual((existsSync(t.calls) ? t.log() : []).filter(l => /bootout|bootstrap|lsregister/.test(l)), [], 'no reload, no registration');
+  assert.deepEqual(existsSync(retiredDir(t)) ? readdirSync(retiredDir(t)) : [], [], 'nothing retired');
+}
+test('relocate refuses to reuse an app at appsDir built for another host (dry run included)', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup(); withElsewhereHost(t);
+  const o = oldLayout(t);
+  copiedForHostApp(t, t.program, 'elsewhere');
+  for (const args of [['--relocate', '--dry-run', '--adhoc-for-test'], ['--relocate', '--adhoc-for-test']]) refusedUntouched(t, args, o.oldBytes, [o.oldApp, t.app]);
+});
+test('relocate refuses a source app built for another host before rebuilding from it', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup(); withElsewhereHost(t);
+  const former = path.join(t.home, 'Applications/Golems Jobs');
+  const built = spawnSync(process.execPath, [path.join(here, 'build-job-app.mjs'), '--label', LABEL, '--name', 'Example Adopt', '--program', t.program,
+    '--out', former, '--for-host', 'elsewhere', '--adhoc-for-test'], { encoding: 'utf8', env: { ...process.env, JOB_APPS_MANIFEST: t.manifest } });
+  assert.equal(built.status, 0, built.stderr);
+  const oldApp = path.join(former, 'Example Adopt.app');
+  const bytes = setArgv0(t, path.join(oldApp, 'Contents/MacOS/JobLauncher'), ['old', `${LABEL}.app`]);
+  for (const args of [['--relocate', '--dry-run', '--adhoc-for-test'], ['--relocate', '--adhoc-for-test']]) refusedUntouched(t, args, bytes, [oldApp]);
+  assert.equal(existsSync(t.app), false, 'nothing built');
+});
+test('relocate refuses an already-relocated job whose app was built for another host', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup(); withElsewhereHost(t);
+  copiedForHostApp(t, t.program, 'elsewhere');
+  const bytes = setArgv0(t, t.launcher, ['old', `${LABEL}.app`]);
+  for (const args of [['--relocate', '--dry-run', '--adhoc-for-test'], ['--relocate', '--adhoc-for-test']]) refusedUntouched(t, args, bytes, [t.app]);
+});
+test('rollback refuses to restore a definition whose intact app was built for another host', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup(); withElsewhereHost(t);
+  copiedForHostApp(t, t.program, 'elsewhere');
+  const backup = path.join(t.backups, `${LABEL}.20261201T000000000Z.backup.plist`);
+  mkdirSync(t.backups, { recursive: true });
+  writeFileSync(backup, JSON.stringify({ ...t.original, ProgramArguments: [t.launcher, 'a & b'] }));
+  spawnSync('/usr/bin/plutil', ['-convert', 'xml1', backup]);
+  for (const args of [['--rollback', '--dry-run'], ['--rollback']]) refusedUntouched(t, args, t.originalBytes, [t.app]);
+});
