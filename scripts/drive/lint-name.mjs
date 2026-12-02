@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const kinds = new Set('report prompt result transcript recording audit plan review frame image notes receipt manifest data archive index dashboard summary eval log'.split(' '));
@@ -18,7 +19,7 @@ export function lintName(name) {
   if (!project || !parts.length || !kinds.has(kind)) return ['need project, topic and a documented artifact kind'];
   return [];
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const args = process.argv.slice(2), existing = args[0] === '--existing';
   if (existing) args.shift();
   if (!args.length || args.some(a => a.startsWith('--'))) { console.error('usage: lint-name.mjs [--existing] <basename>...'); process.exitCode = 2; }

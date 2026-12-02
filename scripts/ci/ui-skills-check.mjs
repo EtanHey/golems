@@ -14,7 +14,7 @@
 //   ui-skills-check.mjs --json-stdin       # {"body": "...", "files": [...], "contents": {"path": "source" | ["head", "base"]}}
 //   ui-skills-check.mjs --json-stdin --preflight  # also requires REST file rows and checks UI visual proof
 //   ui-skills-check.mjs --needs-content    # {"files": [...], "rows": [...]} -> [{"path", "sides": ["head"|"base"]}]
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { visualProof } from '../../skills/golem-powers/pr-loop/scripts/visual-proof-tables.mjs';
@@ -319,7 +319,7 @@ function main(argv) {
   return code;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (error) {

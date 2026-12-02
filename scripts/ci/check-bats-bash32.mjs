@@ -7,7 +7,7 @@
 // recognized. Quoted/evaluated snippets and a bare ) before [[ can produce
 // false positives; complex heredocs and generated shell are out of scope.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 // A closing token must be unquoted and separated from the expression.
@@ -61,7 +61,7 @@ export function assertions(source) {
   return findings;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0')
     .filter(path => path.endsWith('.bats') || /-parts\/.*\.bash$/.test(path));
   const findings = files.flatMap(path => assertions(readFileSync(path, 'utf8'))
