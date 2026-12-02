@@ -221,18 +221,34 @@ def test_load_max_wait_proceeds_loudly(monkeypatch, tmp_path, capsys):
     assert "PROCEEDING" in capsys.readouterr().err
 
 
-def test_lock_deadline_displays_holder_without_unlocking_it(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("identity", ["live", "reused", "legacy"])
+def test_lock_deadline_validates_holder_without_unlocking_it(monkeypatch, tmp_path, capsys, identity):
     import fcntl
     monkeypatch.setenv("HOME", str(tmp_path))
     lock = tmp_path / "override.lock"
+    module = load_module()
+    pid = os.getpid()
+    record = {"pid": pid, "executable": "fixture-suite", "started": 1}
+    if identity != "legacy":
+        record["pid_start"] = module.proc.start_token(pid) if identity == "live" else "v2:darwin:1.000001"
     with lock.with_name("override.slot0.lock").open('w+') as holder:
         fcntl.flock(holder, fcntl.LOCK_EX)
-        json.dump({'pid':12345,'executable':'fixture-suite','started':1},holder);holder.flush()
+        json.dump(record, holder)
+        holder.flush()
         monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(lock)); monkeypatch.setenv("GOLEMS_HEAVY_MAX_WAIT_SECONDS", "0")
-        assert load_module().main(["--", sys.executable, "-c", "pass"]) == 0
+        assert module.main(["--", sys.executable, "-c", "pass"]) == 0
         output = capsys.readouterr().err
-        assert "12345" in output and "fixture-suite" in output and "PROCEEDING" in output
-        assert json.loads(lock.with_name("override.slot0.lock").read_text())["pid"] == 12345
+        assert "PROCEEDING" in output
+        if identity == "live":
+            assert f"pid={pid} cmd=fixture-suite" in output
+        else:
+            assert "fixture-suite" not in output
+            status = "stale" if identity == "reused" else "unverified"
+            assert f"{status} owner record" in output
+        assert json.loads(lock.with_name("override.slot0.lock").read_text()) == record
+        with lock.with_name("override.slot0.lock").open("r+") as probe:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_missing_helper_one_liner_runs_suite(tmp_path):

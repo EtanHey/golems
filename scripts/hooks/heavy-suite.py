@@ -6,6 +6,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import fcntl
 import hashlib
 from itertools import islice
@@ -21,6 +22,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import heavy_queue
 import proc_identity as proc
 
 runtime_wait = Event().wait
@@ -92,61 +94,99 @@ def wait_for_memory(min_free_gb, poll_seconds, deadline):
         time.sleep(min(poll_seconds, deadline - now))
 
 
-def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, strict_load=False, strict_slot=False):
+def holder_status(fd):
+    record = read_record(fd)
+    if not record:
+        return "unverified owner"
+    if record.get("state") == "done":
+        return "stale owner record"
+    pid = record.get("pid")
+    status = heavy_queue.identity_status(pid, record.get("pid_start"))
+    if status != "live":
+        return f"{status} owner record"
+    return f"pid={pid} cmd={record.get('executable', '?')} started={record.get('started', '?')}"
+
+
+def try_slot(base, lease):
+    holders = []
+    with ExitStack() as legacy:
+        legacy_fd = legacy.enter_context(heavy_queue.open_fd(base, os.O_CREAT | os.O_RDWR))
+        try:
+            fcntl.flock(legacy_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None, None, [f"legacy: {holder_status(legacy_fd)}"]
+        for index in range(slot_count()):
+            path = base.with_name(f"{base.stem}.slot{index}{base.suffix}")
+            with ExitStack() as slot:
+                fd = slot.enter_context(heavy_queue.open_fd(path, os.O_CREAT | os.O_RDWR))
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    holders.append(f"slot={index}: {holder_status(fd)}")
+                else:
+                    lease.enter_context(legacy.pop_all())
+                    lease.enter_context(slot.pop_all())
+                    return fd, index, holders
+    return None, None, holders
+
+
+@contextmanager
+def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executable,
+                 strict_load=False, strict_slot=False):
     base = Path(os.environ.get("GOLEMS_HEAVY_LOCK") or Path.home() / ".local/state/golems/heavy-suite.lock")
     base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     next_notice = 0
-    while True:
-        wait_for_memory(min_free_gb, poll_seconds, deadline)
-        if max_load is not None:
-            try:
-                if strict_load:
-                    wait_for_load(max_load, poll_seconds, deadline, True)
-                else:
-                    wait_for_load(max_load, poll_seconds, deadline)
-            except OSError as error:
-                if strict_load:
-                    raise
-                notice(f"WARNING load unavailable ({error}); proceeding")
-            wait_for_memory(min_free_gb, poll_seconds, deadline)
-        holders, legacy_fd, selected = [], None, False
-        try:
-            legacy_fd = os.open(base, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            os.set_inheritable(legacy_fd, False)
-            try:
-                fcntl.flock(legacy_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                holder = read_record(legacy_fd)
-                holders.append(f"legacy pid={holder.get('pid', '?')} cmd={holder.get('executable', '?')}")
-            else:
-                for index in range(slot_count()):
-                    path = base.with_name(f"{base.stem}.slot{index}{base.suffix}")
-                    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = index = record = None
+    previous_owner = None
+    with ExitStack() as lease:
+        with heavy_queue.waiting(base.with_name(base.name + ".queue"), poll_seconds, deadline) as queue:
+            while True:
+                wait_for_memory(min_free_gb, poll_seconds, deadline)
+                if max_load is not None:
                     try:
-                        os.set_inheritable(fd, False)
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        selected = True
-                        return fd, index, legacy_fd
-                    except BlockingIOError:
-                        holder = read_record(fd)
-                        holders.append(f"slot={index} pid={holder.get('pid', '?')} cmd={holder.get('executable', '?')} started={holder.get('started', '?')}")
-                    finally:
-                        if not selected:
-                            os.close(fd)
-        finally:
-            if legacy_fd is not None and not selected:
-                os.close(legacy_fd)
-        now = time.monotonic()
-        summary = "; ".join(holders)
-        if now >= deadline:
-            if strict_slot:
-                raise ValueError("slot wait timed out; refusing START")
-            notice(f"WARNING PROCEEDING unqueued after max wait; holders {summary}")
-            return None, None, None
-        if now >= next_notice:
-            notice(f"WAIT waiting for holders {summary}")
-            next_notice = now + 30
-        time.sleep(min(poll_seconds, deadline - now))
+                        if strict_load:
+                            wait_for_load(max_load, poll_seconds, deadline, True)
+                        else:
+                            wait_for_load(max_load, poll_seconds, deadline)
+                    except OSError as error:
+                        if strict_load:
+                            raise
+                        notice(f"WARNING load unavailable ({error}); proceeding")
+                    wait_for_memory(min_free_gb, poll_seconds, deadline)
+
+                head = False
+                summary = "waiting for the FIFO guard"
+                with queue.locked(deadline=deadline) as locked:
+                    if locked:
+                        blocker = queue.blocking_ticket()
+                        if blocker is not None:
+                            summary = str(blocker)
+                        else:
+                            head = True
+                            fd, index, holders = try_slot(base, lease)
+                            summary = "; ".join(holders)
+                            if fd is not None:
+                                if read_record(fd).get("state") in ("running", "waiting-load"):
+                                    previous_owner = holder_status(fd)
+                                record = {"pid": queue.pid, "pid_start": queue.pid_start, "slot": index,
+                                          "state": "running", "started": time.time(), "executable": executable}
+                                write_record(fd, record)
+                                queue.leave()
+                                break
+
+                now = time.monotonic()
+                if now >= deadline:
+                    if strict_slot or not head:
+                        raise ValueError(f"slot wait timed out; refusing START ({summary})")
+                    notice(f"WARNING PROCEEDING unqueued after max wait; holders {summary}")
+                    break
+                if now >= next_notice:
+                    notice(f"WAIT {summary}")
+                    next_notice = now + 30
+                time.sleep(min(poll_seconds, deadline - now))
+        if previous_owner is not None:
+            notice(f"RECLAIMED previous record in slot={index} ({previous_owner})")
+        yield fd, index, record
 
 
 def write_record(fd, record):
@@ -543,7 +583,7 @@ def main(argv=None):
                 return 75
             notice(f"WARNING invalid {name}; running unqueued")
             return run()
-    deadline, fd, legacy_fd = time.monotonic() + args.max_wait_seconds, None, None
+    deadline = time.monotonic() + args.max_wait_seconds
     if args.lane_slots:
         import heavy_lane
         if args.limit_gb is None:
@@ -551,34 +591,34 @@ def main(argv=None):
             return 75
         return heavy_lane.run(args.lane, command, args.poll_seconds, deadline, run, notice)
     try:
-        try:
-            notice(f"QUEUED pid={os.getpid()}")
-            fd, index, legacy_fd = acquire_slot(args.poll_seconds, deadline, args.min_free_gb, args.max_load, strict_slot=args.limit_gb is not None)
-        except OSError as error:
-            if args.limit_gb is not None:
-                raise ValueError(f"lock unavailable; refusing START: {error}")
-            notice(f"WARNING lock unavailable ({error}); running unqueued")
-            wait_for_memory(args.min_free_gb, args.poll_seconds, deadline)
-        if fd is None:
-            return run()
-        if read_record(fd).get("state") in ("running", "waiting-load"):
-            notice("RECLAIMED stale owner record")
-        record = {"pid": os.getpid(), "slot": index, "state": "running", "started": time.time(), "executable": Path(command[0]).name}
-        write_record(fd, record)
-        result = run(index)
-        write_record(fd, {**record, "state": "done", "exit_code": result})
-        return result
+        with ExitStack() as lease:
+            try:
+                notice(f"QUEUED pid={os.getpid()}")
+                fd, index, record = lease.enter_context(acquire_slot(
+                    args.poll_seconds, deadline, args.min_free_gb, args.max_load,
+                    executable=Path(command[0]).name, strict_slot=args.limit_gb is not None))
+            except OSError as error:
+                if args.limit_gb is not None:
+                    raise ValueError(f"lock unavailable; refusing START: {error}") from error
+                notice(f"WARNING lock unavailable ({error}); running unqueued")
+                wait_for_memory(args.min_free_gb, args.poll_seconds, deadline)
+                return run()
+            result = run(index)
+            if fd is not None:
+                write_record(fd, {**record, "state": "done", "exit_code": result})
+            return result
     except ValueError as error:
         notice(str(error))
         return 75
-    finally:
-        if fd is not None:
-            os.close(fd)  # Parent-only ownership; SIGKILL also releases it. Never unlink.
-        if legacy_fd is not None:
-            os.close(legacy_fd)
+
+
+def exit_for_signal(signum, frame):
+    raise SystemExit(128 + signum)
 
 
 if __name__ == "__main__":
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, exit_for_signal)
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:

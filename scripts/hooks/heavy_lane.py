@@ -1,13 +1,16 @@
 """Interoperate with lane mkdir slots. Never reclaim a foreign directory."""
 from datetime import datetime, timezone
+import io
 import os
 from pathlib import Path
 import signal
 import shlex
+import stat
 import subprocess
 import time
 import uuid
 
+import heavy_queue
 import heavy_watchdog as watchdog
 
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -39,12 +42,30 @@ def read_owner(stream):
     return record
 
 
+def holder_status(path):
+    try:
+        with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
+            with heavy_queue.open_fd('owner', os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return 'unverified owner'
+                data = os.pread(fd, 4097, 0)
+        if len(data) > 4096:
+            return 'unverified owner'
+        record = read_owner(io.StringIO(data.decode()))
+        pid = int(record.get('pid', ''))
+        status = heavy_queue.identity_status(pid, record.get('pid_start'))
+        return f'pid={pid}' if status == 'live' else f'{status} owner'
+    except (OSError, ValueError):
+        return 'unverified owner'
+
+
 class LaneSlot:
     def __init__(self, lane, command, notice):
         self.lane, self.command, self.notice = lane, command, notice
         self.path = self.fd = self.identity = self.owner_identity = None
         self.record_written = False
         self.token = uuid.uuid4().hex
+        self.pid_start = None
         self.host = watchdog.lane_host()
         self.log = Path.home() / f'.{self.host}-heavy.log'
 
@@ -67,44 +88,74 @@ class LaneSlot:
         next_notice = 0
         if self.host != 'm4' or not gate.exists():
             self.log_message(f'{self.lane} pressure gate missing on this host; relying on lane slot alone {time.strftime("%H:%M")} pid={os.getpid()} host={self.host}')
-        while True:
-            go = True
-            if self.host == 'm4' and gate.exists():
-                try:
-                    # Bound even a broken gate that never returns. No slot held here.
-                    go = subprocess.run([str(gate), '--quiet'], timeout=max(.001, deadline-time.monotonic())).returncode == 0
-                except (OSError, subprocess.TimeoutExpired) as error:
-                    self.notice(f'WAIT pressure gate unavailable: {error}')
-                    go = False
-            if go:
-                for path in paths:
-                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
-                    try:
-                        try: path.mkdir(mode=0o700)
-                        except FileExistsError: continue
-                        self.path = path
-                        stat = path.lstat()
-                        self.identity = (stat.st_dev, stat.st_ino)
-                        self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-                        stat = os.fstat(self.fd)
-                        self.identity = (stat.st_dev, stat.st_ino)
-                        record = dict(lane=self.lane, worker=os.environ.get("GOLEMS_HEAVY_WORKER") or f"heavy-run:{os.getpid()}",
-                            start=datetime.now(timezone.utc).isoformat(), pid=os.getpid(), token=self.token, cmd=shlex.join(self.command))
-                        fd = os.open('owner', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
-                        stat = os.fstat(fd)
-                        self.owner_identity = (stat.st_dev, stat.st_ino)
-                        with os.fdopen(fd, 'w') as stream: write_owner(stream, record)
-                        self.record_written = True
+        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline) as queue:
+            self.pid_start = queue.pid_start
+            while True:
+                now = time.monotonic()
+                detail = 'waiting for the FIFO guard'
+                if self.pressure_ok(gate, deadline):
+                    with queue.locked(deadline=deadline) as locked:
+                        if locked:
+                            blocker = queue.blocking_ticket()
+                            if blocker is not None:
+                                detail = str(blocker)
+                            else:
+                                for path in paths:
+                                    if self.take(path):
+                                        queue.leave()
+                                        break
+                                else:
+                                    detail = 'lane slots occupied'
+                                    if now >= next_notice:
+                                        detail = '; '.join(f'{path.name}: {holder_status(path)}' for path in paths)
+                    if self.path is not None:
                         self.log_event('took')
-                        return path.name
-                    finally:
-                        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-            now = time.monotonic()
-            if now >= deadline: raise ValueError('lane slot/pressure wait timed out; refusing START')
-            if now >= next_notice:
-                self.notice('WAIT lane slots occupied or pressure gate not GO')
-                next_notice = now + 30
-            time.sleep(min(poll, deadline-now))
+                        return self.path.name
+                else:
+                    detail = 'pressure gate not GO'
+                now = time.monotonic()
+                if now >= next_notice:
+                    self.notice(f'WAIT {detail}')
+                    next_notice = now + 30
+                if now >= deadline:
+                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail})')
+                time.sleep(min(poll, deadline-now))
+
+    def pressure_ok(self, gate, deadline):
+        if self.host != 'm4' or not gate.exists():
+            return True
+        try:
+            return subprocess.run([str(gate), '--quiet'],
+                                  timeout=max(.001, deadline-time.monotonic())).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.notice(f'WAIT pressure gate unavailable: {error}')
+            return False
+
+    def take(self, path):
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+        try:
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                return False
+            self.path = path
+            info = path.lstat()
+            self.identity = (info.st_dev, info.st_ino)
+            self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            info = os.fstat(self.fd)
+            self.identity = (info.st_dev, info.st_ino)
+            record = dict(lane=self.lane, worker=os.environ.get("GOLEMS_HEAVY_WORKER") or f"heavy-run:{os.getpid()}",
+                          start=datetime.now(timezone.utc).isoformat(), pid=os.getpid(), token=self.token,
+                          cmd=shlex.join(self.command), pid_start=self.pid_start)
+            fd = os.open('owner', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
+            info = os.fstat(fd)
+            self.owner_identity = (info.st_dev, info.st_ino)
+            with os.fdopen(fd, 'w') as stream:
+                write_owner(stream, record)
+            self.record_written = True
+            return True
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
     def release(self):
         if self.path is None: return
@@ -120,7 +171,8 @@ class LaneSlot:
                     if (stat.st_dev, stat.st_ino) != self.owner_identity:
                         self.notice('WARNING lane owner replaced; refusing release'); return
                     record = read_owner(stream) if self.record_written else None
-                if self.record_written and (not isinstance(record, dict) or record.get('token') != self.token or record.get('pid') != str(os.getpid())):
+                if self.record_written and (record.get('token') != self.token or record.get('pid') != str(os.getpid())
+                                            or record.get('pid_start') != self.pid_start):
                     self.notice('WARNING foreign lane owner; refusing release'); return
                 os.unlink('owner', dir_fd=self.fd)
             self.path.rmdir()  # Never recursive: unknown files keep the directory in place.
