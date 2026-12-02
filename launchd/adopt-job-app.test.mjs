@@ -18,13 +18,16 @@ test('checked-in manifest: 26 active jobs, installer-owned jobs await owner rein
   // Step 2 (Dec 2026): every M4 job that needs no loader and is not deferred is adopted on the M4; nothing on the M1 yet.
   const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
   assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
-  // Three owner jobs await reinstall; both VoiceLayer jobs first need protected loaders.
+  // Owner jobs await reinstall; VoiceLayer recordings backup needs a protected loader.
   assert.deepEqual(manifest.jobs.filter(j => j.deferred).map(j => j.label), [
     'com.cmuxlayer.resource-guard', 'com.tokenlayer.ship',
-    'com.voicelayer.f5-to-f18-hidutil', 'com.voicelayer.recordings-backup',
+    'com.voicelayer.recordings-backup',
   ]);
   const external = manifest.jobs.filter(j => j.installer_emits_app);
-  assert.deepEqual(external.map(j => j.label), ['com.brainlayer.daemon', 'com.brainlayer.maintenance', 'com.jobradarcoach.local-analysis']);
+  assert.deepEqual(external.map(j => j.label), [
+    'com.brainlayer.daemon', 'com.brainlayer.maintenance', 'com.jobradarcoach.local-analysis',
+    'com.voicelayer.f5-to-f18-hidutil',
+  ]);
   for (const job of external) assert.deepEqual(job.adopted, [], `${job.label} still awaits owner reinstall`);
   assert.equal(manifest.jobs.find(j => j.label === 'com.voicelayer.f5-to-f18-hidutil').owner_installer, 'voicelayer scripts/install-voicebar-f5-hidutil.sh');
   assert.deepEqual(manifest.jobs.filter(j => j.owner_installer?.startsWith('golems ') && !j.deferred).map(j => j.label),
