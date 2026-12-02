@@ -246,8 +246,9 @@ Under `## Visual proof`, it looks for a bold caption starting with `Desktop` and
 one starting with `390 px`. Follow each caption with the table shown below.
 Use a numeric tolerance in the fourth header and an inline Markdown image or
 link in each cell of the first row. Use GitHub attachments or image files
-linked at a full commit SHA. The reviewer opens the artifacts and checks the
-captures, states and commit attribution.
+linked at a full commit SHA. Each table needs four distinct picture URLs. Use
+separate picture URLs for desktop and 390 px captures. The reviewer opens the
+artifacts and checks the captures, states and commit attribution.
 
 ```markdown
 **Desktop 1440×900 light: <what this capture shows>**
@@ -267,16 +268,20 @@ ignores changes smaller than N%, so only real changes show. `compare` exits 1
 when the images differ; that is expected here and is not an error.
 
 Merge preflight also checks added and removed hunk lines in those same UI paths.
-It looks for CSS `animation` and `transition` properties, JSX animation or
-transition props and drag, drop, scroll or gesture handlers, Swift `withAnimation`,
-common animation, gesture and scroll calls, and named SwiftUI, AppKit and UIKit
-gesture recognizers. It also asks for evidence when the patch omits changed lines.
+It looks for CSS `@keyframes` rules and `animation` and `transition` properties,
+JSX `animate`, `transition`, `whileTap`, `whileHover` and `drag` props, and drag,
+drop, scroll, gesture, pointer and touch handlers. It also checks Swift
+`withAnimation`, common animation, gesture and scroll calls, and named SwiftUI,
+AppKit and UIKit gesture recognizers. The heuristic reads changed lines, so an
+edit inside a keyframe with no matching line depends on reviewer inspection.
+Preflight also asks for evidence when the patch omits changed lines.
 For either case, put the recording under `## Visual proof` as an inline Markdown
 link on a `GIF:` or `Recording:` line. Preflight accepts GitHub attachments,
 direct GIF or video file URLs, and share links from Loom, YouTube, Vimeo or Google
 Drive. If the heuristic flagged a change that leaves motion and gestures intact,
 add `Gesture/transition: no gesture/transition change — <specific reason>` on its
-own line in the same section. The reviewer checks the explanation against the diff.
+own line in the same section. The specific reason must have at least six words.
+The reviewer checks the explanation against the diff.
 
 ## Design skills template
 

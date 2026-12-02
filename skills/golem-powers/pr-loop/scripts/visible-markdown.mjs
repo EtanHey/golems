@@ -3,9 +3,9 @@ export function visibleMarkdown(markdown) {
   let comment = false;
   let rawHtml = null;
   const visible = [];
-  for (const line of markdown.replace(/\r\n/g, '\n').split('\n')) {
+  for (const [index, line] of markdown.replace(/\r\n/g, '\n').split('\n').entries()) {
     if (rawHtml) {
-      if (new RegExp(`</${rawHtml}\\s*>`, 'i').test(line)) rawHtml = null;
+      if (new RegExp(`</${rawHtml.tag}\\s*>`, 'i').test(line)) rawHtml = null;
       visible.push('');
       continue;
     }
@@ -35,17 +35,18 @@ export function visibleMarkdown(markdown) {
     if (open) { fence = open[1]; clean = ''; }
     const html = clean.match(/<(pre|textarea|script|style)(?=[\s/>]|$)/i);
     if (html) {
-      rawHtml = html[1].toLowerCase();
-      if (new RegExp(`</${rawHtml}\\s*>`, 'i').test(clean.slice(html.index + html[0].length))) rawHtml = null;
+      rawHtml = { tag: html[1].toLowerCase(), line: index + 1 };
+      if (new RegExp(`</${rawHtml.tag}\\s*>`, 'i').test(clean.slice(html.index + html[0].length))) rawHtml = null;
       clean = '';
     } else if (/<\/?[a-z][a-z0-9-]*(?=[\s/>]|$)|<\?|<![A-Z\[]/i.test(clean)) {
       // Conservatively reject other raw HTML instead of approximating block parsing.
       // This also excludes inline HTML/images; proof must use visible Markdown links.
-      throw Error('raw HTML is unsupported in visual proof');
+      throw Error(`raw HTML is unsupported in visual proof (PR body line ${index + 1})`);
     }
     visible.push(clean);
   }
-  if (comment || fence || rawHtml) throw Error('unclosed Markdown comment, fence or raw HTML');
+  if (rawHtml) throw Error(`unclosed raw HTML in visual proof (PR body line ${rawHtml.line})`);
+  if (comment || fence) throw Error('unclosed Markdown comment or fence');
   // Preserve character positions: removing excluded text must never create a heading/link.
   const prose = visible.join('\n');
   let result = '';

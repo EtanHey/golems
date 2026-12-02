@@ -417,12 +417,47 @@ class UiSkillsGateTests(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('390 px four-picture table', out)
 
+    def test_four_picture_table_requires_distinct_artifact_urls(self):
+        desktop = self.table('Desktop 1440×900', 'desktop')
+        for name in ('after', 'diff0', 'diff2'):
+            desktop = desktop.replace(f'desktop-{name}.png', 'desktop-before.png')
+        body = self.BOTH + '\n## Visual proof\n' + desktop + self.table('390 px', 'mobile')
+        rc, out = self.gate(body, [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('desktop four-picture table: use four distinct picture URLs', out)
+
+    def test_desktop_pictures_cannot_be_reused_at_390_px(self):
+        for mobile in (
+            self.table('390 px', 'desktop'),
+            self.table('390 px', 'mobile').replace(
+                'mobile-after.png', 'desktop-before.png?raw=true#preview').replace('/blob/', '/raw/'),
+        ):
+            with self.subTest(mobile=mobile):
+                body = self.BOTH + '\n## Visual proof\n' + self.table('Desktop 1440×900', 'desktop') + mobile
+                rc, out = self.gate(body, [self.PANEL])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('desktop and 390 px tables must use separate picture URLs', out)
+
+    def test_wrong_heading_and_raw_html_report_where_to_fix_the_body(self):
+        wrong_heading = self.BOTH + self.proof().replace('## Visual proof', '## Screenshots')
+        rc, out = self.gate(wrong_heading, [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('## Visual proof', out)
+        self.assertIn('Desktop', out)
+        self.assertIn('390 px', out)
+        html = '<img src="picture.png">'
+        body = self.BOTH + self.proof() + '\n' + html + '\n'
+        rc, out = self.gate(body, [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f'PR body line {body.splitlines().index(html) + 1}', out)
+
     def test_gesture_change_needs_recording_or_reviewable_explanation(self):
         rows = [dict(filename=self.PANEL, additions=1, deletions=1,
                      patch='@@ -4 +4 @@\n-<div onDrag={before} />\n+<div onDrag={after} />')]
         body = self.BOTH + self.proof()
         for line in ('', '\nGIF: none: no animation or interaction changed',
                      '\nGesture/transition: no gesture/transition change — N/A',
+                     '\nGesture/transition: no gesture/transition change — renamed a handler variable only',
                      '\nGIF: [recording](https://example.com/placeholder.mp4)',
                      '\nGIF: [recording](https://github.com/owner/repo)',
                      f'\n<!-- GIF: [recording]({self.VIDEO}) -->'):
@@ -432,11 +467,23 @@ class UiSkillsGateTests(unittest.TestCase):
                 self.assertIn('recording', out)
         for line in (f'\nGIF: [panel drag recording]({self.VIDEO})',
                      '\nGIF: [panel drag recording](https://www.loom.com/share/abc123)',
-                     '\nGesture/transition: no gesture/transition change — renamed the handler variable; behavior stays the same'):
+                     '\nGesture/transition: no gesture/transition change — renamed the local drag handler variable'):
             with self.subTest(line=line):
                 rc, out = self.gate(body + line, [self.PANEL], rows=rows)
                 self.assertEqual(rc, 0, out)
                 self.assertIn('OK UI visual proof:', out)
+
+    def test_keyframes_and_pointer_touch_and_motion_props_require_recording(self):
+        for line in ('@keyframes fadeIn {', '<motion.div whileTap={{ scale: 1.2 }} />',
+                     '<motion.div whileHover={{ scale: 1.2 }} />', '<motion.div drag />',
+                     '<motion.div drag="x" />', '<div onPointerDownCapture={down} />',
+                     '<div onTouchStart={start} />'):
+            with self.subTest(line=line):
+                rows = [dict(filename=self.PANEL, additions=1, deletions=0,
+                             patch='@@ -0,0 +1 @@\n+' + line)]
+                rc, out = self.gate(self.BOTH + self.proof(), [self.PANEL], rows=rows)
+                self.assertEqual(rc, 1, out)
+                self.assertIn('recording', out)
 
     def test_motion_detection_reads_deleted_lines_and_ignores_context_and_non_ui_files(self):
         body = self.BOTH + self.proof()
