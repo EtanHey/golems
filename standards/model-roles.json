@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-11-24",
+  "updated": "2026-12-02",
   "swap_rule": "A model change = bench it with the skill-creator harness, then edit ONE line here. No skill/agent file names a role-owned model directly (drift lint).",
   "roles": {
     "claude.judgment": {
@@ -59,8 +59,9 @@
     "gemini.gather.text": {
       "model": "Gemini 3.8 Flash (High)",
       "launcher_tier": "flash-high",
-      "use_for": "doc/link/copy audits, inventories, doc fetch+quote, BrainLayer recall",
-      "never_for": "deletion decisions, implementing, reviewing",
+      "use_for": "only the three Antigravity uses (owner ruling 2026-12-01, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help",
+      "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design"],
+      "never_for": "review, build, council, lead, gather, recon, verifying, deciding (deletion decisions included); gathers go to the /agent-routing § Gathering route",
       "t3_delegate": {
         "provider": "antigravity",
         "models": [
@@ -74,8 +75,10 @@
     "gemini.gather.visual": {
       "model": "Gemini 3.8 Flash (High)",
       "launcher_tier": "flash-high",
-      "use_for": "frames, screenshots, OCR, video state changes, /qa-video",
-      "evidence": "2026-09-30 visual re-bench: 44/44 vs Pro-High 43/44 + fabricated timing",
+      "use_for": "only the three Antigravity uses (owner ruling 2026-12-01, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help",
+      "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design"],
+      "evidence": "history only, routes nothing: 2026-09-30 visual re-bench 44/44 vs Pro-High 43/44 + fabricated timing",
+      "never_for": "review, build, council, lead, gather, recon, verifying, deciding; frame and screenshot reads included (/qa-video uses visual-batch.py)",
       "t3_delegate": {
         "provider": "antigravity",
         "models": [
@@ -89,9 +92,10 @@
     "gemini.judgment": {
       "model": "Gemini 4 Neon (High)",
       "launcher_tier": "neon-high",
-      "use_for": "judgment tier beside claude.judgment, third vendor (Etan 2026-11-24, via orc): other-vendor review of Claude or Codex builds, holistic builds, the /plan-council R4 seat, a lead seat once its lead file carries the hard rules; deletion/test-edit decisions only as /agent-routing decision rule 2 allows",
-      "evidence": "ruling-based (Etan 2026-11-24, via orc); Neon-vs-Opus deletion-hazard and seeded-defect bench by skill-creator, 2026-11-24",
-      "never_for": "reviewing a Neon build, UX/UI taste review (the design skills are Claude-only), any brief without its hard rules (an Antigravity thread has no guard hooks)",
+      "use_for": "only the three Antigravity uses (owner ruling 2026-12-01, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help",
+      "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design"],
+      "evidence": "history only, routes nothing: Neon-vs-Opus deletion-hazard and seeded-defect bench by skill-creator, 2026-11-24",
+      "never_for": "review, build, council (no /plan-council seat), lead, gather, recon, verifying, deciding; any brief without its hard rules (an Antigravity thread has no guard hooks)",
       "t3_delegate": {
         "provider": "antigravity",
         "models": [
@@ -99,7 +103,7 @@
           "gemini-pro-orchestrator-neon"
         ],
         "thinking": "high",
-        "check": "Call orchestrator_capabilities first on the Mac you dispatch to, and confirm the antigravity instance can run a child (2026-11-24: the M1 instance was disabled, Antigravity 1.4.5 too old; the M4 offered both models). Use the first model in this list that Mac's catalog offers, at high thinking, under the option name that catalog gives (thought_level on the M4 and thinking_level on the M1 on 2026-11-24; never hard-code one). Follow the owner ruling 2026-11-24 on sub-agents and excluded models in /agent-routing § Neon judgment tier. Every brief carries the hard rules from /agent-routing § Neon judgment tier; they are audited from the thread's activity (BrainLayer calls included), not prevented."
+        "check": "Call orchestrator_capabilities first on the Mac you dispatch to, and confirm the antigravity instance can run a child (2026-11-24: the M1 instance was disabled, Antigravity 1.4.5 too old; the M4 offered both models). Use the first model in this list that Mac's catalog offers, at high thinking, under the option name that catalog gives (thought_level on the M4 and thinking_level on the M1 on 2026-11-24; never hard-code one). Dispatch only for the three uses in use_only (owner ruling 2026-12-01); Argon is excluded (owner ruling 2026-11-24). Every brief carries the hard rules from /agent-routing § Antigravity (Neon/Gemini); they are audited from the thread's activity (BrainLayer calls included), not prevented."
       }
     },
     "claude.research.verifier": {

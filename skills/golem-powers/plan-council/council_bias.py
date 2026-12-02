@@ -19,25 +19,24 @@ def _header_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", _plain(value).casefold())
 
 
-# AIDEV-NOTE: a council family is a MODEL family, not a vendor: opus, sol, fable and neon (the R4
-# Gemini 4 Neon seat, 2026-11-24). Fable stays its own declared family, so an Opus author's merge is
-# min(sol, fable, neon). A vendor name that spans two families ("claude": opus and fable) is refused.
+# AIDEV-NOTE: a council family is a MODEL family, not a vendor: opus, sol and fable, one per seat (R1-R3).
+# Fable stays its own declared family, so an Opus author's merge is min(sol, fable). A vendor name that
+# spans two families ("claude": opus and fable) is refused. The R4 Neon seat is vacant (owner ruling
+# 2026-12-01): a ballot signed by any Gemini model (gemini, neon, flash, ...) has no family and is refused.
 _AMBIGUOUS_AUTHOR = {"claude": ("opus", "fable"), "anthropic": ("opus", "fable")}
+_GEMINI = re.compile(r"\b(gemini|neon|antigravity)\b")
 
 
 def _family(value: str) -> str | None:
     lowered = value.casefold()
+    if _GEMINI.search(lowered):
+        return None
     if "fable" in lowered:
         return "fable"
     if "codex" in lowered or re.search(r"\bsol\b", lowered):
         return "sol"
     if "opus" in lowered:
         return "opus"
-    # Only Neon holds R4: the bare alias `gemini` as a whole signature field (the prescribed
-    # `— R4 · gemini · Antigravity`) or a name with the word `neon`. Flash, Argon, Hydrogen, Pro,
-    # Carbon, `gemini-4` and any unnamed future Gemini get no family (exit 2 in the CLI).
-    if re.search(r"\bneon\b", lowered) or "gemini" in (field.strip() for field in lowered.split("·")):
-        return "neon"
     return None
 
 
@@ -88,6 +87,9 @@ def parse_ballot(path: Path) -> dict:
     signature = _SIGNATURE.search(text)
     if not signature:
         raise ValueError(f"{path}: missing family signature")
+    if _GEMINI.search(signature.group(0).casefold()):
+        raise ValueError(f"{path}: signature has no recognized model family: the R4 Neon/Gemini seat is vacant "
+                         "(owner ruling 2026-12-01); the council has R1-R3 only")
     family = _family(signature.group(0))
     if not family:
         raise ValueError(f"{path}: signature has no recognized model family")
@@ -123,7 +125,7 @@ def analyze_ballots(paths, author_family: str) -> dict:
         families = " or ".join(_AMBIGUOUS_AUTHOR[requested])
         raise ValueError(
             f"author family {author_family!r} is a vendor with two council families ({families}); "
-            "pass the author's model family: opus, sol, fable or neon"
+            "pass the author's model family: opus, sol or fable"
         )
     author_family = _family(author_family) or requested
     if len({ballot["family"] for ballot in ballots}) != len(ballots):

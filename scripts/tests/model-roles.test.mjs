@@ -53,6 +53,24 @@ test('schema requires Gemini launcher tiers and retains generic allOf and not va
   assert.ok(validate({}, { allOf: [{ required: ['ok'] }] }).length);
   assert.ok(validate({ forbidden: true }, { not: { required: ['forbidden'] } }).length);
 });
+// AIDEV-NOTE: owner ruling 2026-12-01: Antigravity (Neon or any Gemini) has exactly three uses. Every gemini.* role
+// carries them in use_only and names the forbidden routes in never_for; the schema refuses a gemini role without them.
+const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design'];
+test('every Gemini role is restricted to the three Antigravity uses and never_for names review, build, council, lead, gather and recon', () => {
+  const gemini = Object.entries(config().roles).filter(([name]) => name.startsWith('gemini.'));
+  assert.deepEqual(gemini.map(([name]) => name).sort(), ['gemini.gather.text', 'gemini.gather.visual', 'gemini.judgment']);
+  for (const [name, role] of gemini) {
+    assert.deepEqual(role.use_only, ANTIGRAVITY_USES, `${name}: use_only`);
+    for (const word of ['review', 'build', 'council', 'lead', 'gather', 'recon']) assert.match(role.never_for, new RegExp(`\\b${word}\\b`), `${name}: never_for names ${word}`);
+    assert.doesNotMatch(role.use_for, /\b(review|R4|lead seat|holistic builds|audits|OCR)\b/, `${name}: use_for grants a forbidden route`);
+  }
+  for (const field of ['use_only', 'never_for']) {
+    const bad = config(); delete bad.roles['gemini.judgment'][field];
+    assert.ok(validate(bad, schema()).some(e => e.includes(field)), `schema requires ${field}`);
+  }
+  const bad = config(); bad.roles['gemini.judgment'].use_only = ['review'];
+  assert.ok(validate(bad, schema()).some(e => e.includes('use_only')), 'schema refuses a use outside the three');
+});
 test('resolver known, unknown, candidate and optional fields', () => {
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });
   const known = run('claude.judgment'); assert.equal(known.status, 0); assert.equal(known.stdout, 'claude-opus-5-5\n');
