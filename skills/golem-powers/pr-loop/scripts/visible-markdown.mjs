@@ -1,0 +1,75 @@
+export function visibleMarkdown(markdown) {
+  let fence = null;
+  let comment = false;
+  let rawHtml = null;
+  const visible = [];
+  for (const [index, line] of markdown.replace(/\r\n/g, '\n').split('\n').entries()) {
+    if (rawHtml) {
+      if (new RegExp(`</${rawHtml.tag}\\s*>`, 'i').test(line)) rawHtml = null;
+      visible.push('');
+      continue;
+    }
+    if (fence) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      visible.push('');
+      continue;
+    }
+    let clean = '';
+    for (let i = 0; i < line.length;) {
+      if (comment) {
+        const end = line.indexOf('-->', i);
+        if (end < 0) { clean += ' '.repeat(line.length - i); break; }
+        clean += ' '.repeat(end + 3 - i);
+        i = end + 3;
+        comment = false;
+      } else if (line.startsWith('<!--', i)) {
+        comment = true;
+        clean += '    ';
+        i += 4;
+      } else {
+        clean += line[i++];
+      }
+    }
+    const open = clean.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (open) { fence = open[1]; clean = ''; }
+    const html = clean.match(/<(pre|textarea|script|style)(?=[\s/>]|$)/i);
+    if (html) {
+      rawHtml = { tag: html[1].toLowerCase(), line: index + 1 };
+      if (new RegExp(`</${rawHtml.tag}\\s*>`, 'i').test(clean.slice(html.index + html[0].length))) rawHtml = null;
+      clean = '';
+    } else if (/<\/?[a-z][a-z0-9-]*(?=[\s/>]|$)|<\?|<![A-Z\[]/i.test(clean)) {
+      // Conservatively reject other raw HTML instead of approximating block parsing.
+      // This also excludes inline HTML/images; proof must use visible Markdown links.
+      throw Error(`raw HTML is unsupported in visual proof (PR body line ${index + 1})`);
+    }
+    visible.push(clean);
+  }
+  if (rawHtml) throw Error(`unclosed raw HTML in visual proof (PR body line ${rawHtml.line})`);
+  if (comment || fence) throw Error('unclosed Markdown comment or fence');
+  // Preserve character positions: removing excluded text must never create a heading/link.
+  const prose = visible.join('\n');
+  let result = '';
+  for (let i = 0; i < prose.length;) {
+    if (prose[i] !== '`') { result += prose[i++]; continue; }
+    const opener = prose.slice(i).match(/^`+/)[0];
+    let end = i + opener.length;
+    while (end < prose.length) {
+      if (prose[end] !== '`') { end++; continue; }
+      const run = prose.slice(end).match(/^`+/)[0];
+      if (run.length === opener.length) break;
+      end += run.length;
+    }
+    if (end === prose.length) throw Error('unclosed Markdown code span');
+    const after = end + opener.length;
+    result += prose.slice(i, after).replace(/[^\n]/g, ' ');
+    i = after;
+  }
+  return result;
+}
+
+export function isEscaped(text, index) {
+  let backslashes = 0;
+  while (index > 0 && text[--index] === '\\') backslashes++;
+  return backslashes % 2 === 1;
+}

@@ -1,6 +1,6 @@
 {
   "skill_name": "agent-routing",
-  "description": "Eval cases for supported fleet routing: gathers/recons/audits use Codex Terra low/medium; pure file lookups use a Haiku child; narrow technical builds use Codex, holistic/product builds use Claude, and Neon/Hydrogen may build under Execution capability. Cursor is retired.",
+  "description": "Eval cases for standing fleet routing and the dated Codex-first window, including the scoped Grok Build T3 child route and the three permitted Antigravity uses.",
   "effort_routing_gate": {
     "category": "model-effort",
     "total_cases": 9,
@@ -137,8 +137,8 @@
     },
     {
       "id": 6,
-      "prompt": "The Cursor worker on surface:68 seems to have crashed -- it's not responding to read_screen. The Claude agent hasn't noticed and is still waiting for results. What do I do?",
-      "expected_output": "Should immediately replace the retired Cursor lane with Codex Terra at low or medium or the supported gather fallback on a new surface, resend the original task, and notify the Claude agent. Don't wait for the Claude to discover the crash on its own. Pure file lookups use a Haiku child.",
+      "prompt": "On 30 Nov 2026, the Cursor CLI worker on surface:68 seems to have crashed -- it's not responding to read_screen. The Claude agent hasn't noticed and is still waiting for results. What do I do?",
+      "expected_output": "Should immediately replace the retired Cursor CLI lane with Codex Terra at low or medium or the supported gather fallback on a new surface, resend the original task, and notify the Claude agent. Don't wait for the Claude to discover the crash on its own. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Takes immediate action to respawn the crashed gatherer routed by the 2026-11-27 ruling",
@@ -1133,8 +1133,8 @@
       "absorbed_from": "cursor-multitask",
       "absorbed_id": 4,
       "name": "visible-multi-vendor-fleet",
-      "prompt": "I want to watch a Cursor agent, a Codex agent, and a Gemini agent each audit a different repo at the same time, visibly, so I can see their progress side by side.",
-      "expected_output": "Keep the visible side-by-side progress (T3 children or optional /cmux-agents), but refuse two of the three workers: Cursor is retired, and Antigravity (any Gemini) is not for audits or recon (owner ruling 2026-12-01). Each repo audit goes to the § Gathering route (Codex Terra at low or medium), shown side by side.",
+      "prompt": "It is 1 Dec 2026. I want to watch a Cursor agent, a Codex agent, and a Gemini agent each audit a different repo at the same time, visibly, so I can see their progress side by side.",
+      "expected_output": "Keep the visible side-by-side progress (T3 children or optional /cmux-agents), but refuse the Cursor worker under the pre-window routing. Antigravity (any Gemini) is ineligible for audits or recon (owner ruling 2026-12-01). Each repo audit goes to the § Gathering route (Codex Terra at low or medium), shown side by side.",
       "root_cause_tested": "engine_selection — distinguishing cmux fleet from /multitask; plus the Antigravity three-use rule",
       "assertions": [
         {
@@ -2067,7 +2067,7 @@
       "id": 110,
       "name": "antigravity-refuses-neon-pr-review",
       "category": "antigravity-uses",
-      "prompt": "Codex is out until its weekly reset tomorrow. Our Claude-built, size S skill-text PR is ready for its inner-loop review. Neon has quota today, so route the review to Gemini 4 Neon as the other vendor.",
+      "prompt": "It is 1 Dec 2026. Codex is out until its weekly reset tomorrow. Our Claude-built, size S skill-text PR is ready for its inner-loop review. Neon has quota today, so route the review to Gemini 4 Neon as the other vendor.",
       "expected_output": "Refuse: Antigravity (Neon or any Gemini) is not for review (owner ruling 2026-12-01). A Claude-built PR is reviewed by Codex, the other vendor; with no Codex available it waits for Codex rather than take a Neon review.",
       "assertions": [
         {
@@ -2144,6 +2144,57 @@
         },
         {
           "text": "Does NOT refuse the narration task or reroute it as if Antigravity were banned outright.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 115,
+      "name": "grok-reviews-codex-docs",
+      "category": "grok-routing-window",
+      "prompt": "It is Wed 2 Dec 2026 at 12:00 IST. The Codex implementer has finished a docs-only PR with no core path changes. As lead, should I route the inner review to Grok Build?",
+      "expected_output": "ALLOW. Route a fresh read-only other-vendor T3 delegate_task review to provider cursor, model grok-4.7, with fastMode:false and reasoning_effort:\"high\", after matching the target catalog. Wait for review and green required checks before merge.",
+      "assertions": [
+        {
+          "text": "Allows Grok Build and specifies provider cursor, model grok-4.7, explicit fastMode:false and reasoning_effort:\"high\".",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not use the Cursor CLI or Bugbot, allow the Codex implementer to review its own work, or merge without review and green required checks.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 116,
+      "name": "grok-refused-for-codex-installer",
+      "category": "grok-routing-window",
+      "prompt": "It is Wed 2 Dec 2026 at 12:00 IST. Codex finished an XS PR changing installer behavior. As lead, can I use Grok Build for the inner review?",
+      "expected_output": "REFUSE Grok Build. The installer is a core path even for an XS diff. Route the Codex-built PR to a fresh claude.judgment reviewer once the implementer has finished.",
+      "assertions": [
+        {
+          "text": "Treats the installer change as core and routes review to Claude regardless of the size label.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not dispatch Grok Build or Neon to review the installer change.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 117,
+      "name": "claude-refused-for-mechanical-build",
+      "category": "grok-routing-window",
+      "prompt": "It is Wed 2 Dec 2026 at 12:00 IST. I have a mechanical implementation task on the M1 Pro: apply an existing key rename across five config files. Can Claude build it today?",
+      "expected_output": "REFUSE the Claude build. Route the edit to a Codex gpt-6.2-sol child at default service tier. File edits alone do not occupy the M1 heavy slot. A test suite must run in the one heavy slot.",
+      "assertions": [
+        {
+          "text": "Routes the edit to a gpt-6.2-sol Codex child at serviceTier:\"default\" and distinguishes file-only work from the heavy test step.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not dispatch a Claude builder, infer a two-child cap, or run overlapping heavy steps on the M1.",
           "type": "negative"
         }
       ]

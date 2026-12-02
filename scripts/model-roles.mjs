@@ -8,10 +8,18 @@ import { loadConfig, REPO } from './ci/check-model-role-drift.mjs';
 // uses a cheap gpt-6-luna sub-agent". Callers opt in per purpose with --use / { use }.
 const CANDIDATE_USES = { 'codex.subagent.mechanical': ['codex-internal-subagent', 'watcher'] };
 const authorised = (name, use) => Object.hasOwn(CANDIDATE_USES, name) && CANDIDATE_USES[name].includes(use);
+export function isModelRoleExpired(role, at = Date.now()) {
+  if (role.expires_at === undefined) return false;
+  const expiresAt = Date.parse(role.expires_at);
+  if (!Number.isFinite(expiresAt)) throw new Error('invalid model role expires_at');
+  return at >= expiresAt;
+}
+
 export function resolveModelRole(name, root = REPO, { use } = {}) {
   const roles = loadConfig(root).roles;
   const role = Object.hasOwn(roles, name) ? roles[name] : undefined;
   if (!role || typeof role.model !== 'string' || (role.status === 'candidate' && !authorised(name, use))) throw new Error(`unknown or unbenched model role: ${name}`);
+  if (isModelRoleExpired(role)) throw new Error(`expired model role: ${name}`);
   return role.model;
 }
 
@@ -37,6 +45,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const role = loadConfig(process.env.GOLEMS_MODEL_ROLES_ROOT ?? REPO).roles[name];
     if (!role || !Object.hasOwn(role, field)) throw new Error(`unknown role or unavailable field: ${name}.${field}`);
     if (role.status === 'candidate' && !authorised(name, opts.use)) throw new Error(`unbenched model role: ${name}`);
+    if (isModelRoleExpired(role)) throw new Error(`expired model role: ${name}`);
     console.log(role[field]);
   } catch (error) { console.error(error.message); process.exitCode = 2; }
 

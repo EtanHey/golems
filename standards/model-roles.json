@@ -56,6 +56,22 @@
       "use_for": "rebases, CI polling, version bumps, file moves",
       "never_for": "judgment of any kind"
     },
+    "cursor.grok": {
+      "model": "grok-4.7",
+      "use_for": "Grok Build T3 sub-agents under the temporary routing window in /agent-routing",
+      "use_only": ["gather-recon", "mechanical-edits", "non-core-pr-review"],
+      "never_for": "core PR review, same-vendor review, lead or council seats, security scans, work outside use_only",
+      "gate": "T3 child work only during the temporary routing window; see /agent-routing.",
+      "expires_at": "2026-12-04T19:00:00.000Z",
+      "t3_delegate": {
+        "provider": "cursor",
+        "options": {
+          "fastMode": false,
+          "reasoning_effort": "high"
+        },
+        "check": "Use the T3 child route only. Confirm the exact model and options in the target Mac's catalog. Fast mode defaults on; pass false explicitly. Other Cursor models are ineligible."
+      }
+    },
     "gemini.gather.text": {
       "model": "Gemini 3.8 Flash (High)",
       "launcher_tier": "flash-high",

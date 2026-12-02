@@ -34,7 +34,7 @@ artifact, not worker narration or a DONE marker.
 
 ## Incident Lessons
 
-- Historical Cursor-specific AP1/AP2/AP3 incidents are retained in Git history. No Cursor in the fleet.
+- Historical Cursor-specific AP1/AP2/AP3 incidents are retained in Git history.
 - **AP4: Claude implements.** A coordinating Claude does not implement; `/agent-routing` § Lead Topology owns the only tiny-lead carve-out and its exact bound.
 - **AP5: orchestrator writes long content.** For documents over 50 lines, delegate drafting; the orchestrator supplies a short outline and synthesizes.
 - **AP7: model self-identification.** Codex text is not runtime proof. Read the child's post-`task_started` session `turn_context`.
@@ -80,7 +80,7 @@ crossing it as a routing smell and inspect whether the lead absorbed worker work
 | [coordination task] | Claude | Orchestration and user interaction |
 
 Rules:
-- No Cursor in the fleet. Gatherers return read-only findings; the routed implementer consumes the distilled handoff.
+- Gatherers return read-only findings; the routed implementer consumes the distilled handoff.
 - Visible launch: fleet canon #6; invocation details: `/repogolem`.
 - One PR = one fresh implementer; supersede a changed mission within the same PR with one full file-backed goal (`/agent-routing` § Lead Topology #5).
 - Monitor/close lifecycle: fleet canon #7; worker-state detail: [delegation operations](delegation-operations.md#goal-delegation-contract).

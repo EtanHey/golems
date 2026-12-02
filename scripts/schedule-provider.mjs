@@ -20,6 +20,8 @@
 //     that usage.json does not show yet.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { loadConfig } from './ci/check-model-role-drift.mjs';
+import { isModelRoleExpired } from './model-roles.mjs';
 
 const RANK = { ok: 0, unknown: 1, exhausted: 2, unavailable: 3 };
 
@@ -163,14 +165,26 @@ function assess(usage, candidate, atMs) {
 // only. Eligibility is checked BEFORE usage, so a review or recon can never fall back to Antigravity because
 // every eligible provider is out (Codex r1 on #1454). The same three ids are `use_only` in model-roles.json.
 export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design'];
-const RESTRICTED_PROVIDERS = new Set(VENDOR_INSTANCES.antigravity);
+const RESTRICTED_PROVIDERS = new Set([...VENDOR_INSTANCES.antigravity, ...VENDOR_INSTANCES.cursor]);
+
+function ineligibleReason(candidate, use, atMs, grok) {
+  if (candidate.provider === 'antigravity') {
+    if (!ANTIGRAVITY_USES.includes(use)) {
+      return `Antigravity is not for ${use}: its three uses are ${ANTIGRAVITY_USES.join(', ')} (owner ruling 2026-12-01)`;
+    }
+  } else if (candidate.provider === 'cursor') {
+    if (!grok || candidate.model !== grok.model) return 'Cursor requires the configured Grok Build model';
+    if (!grok.use_only.includes(use)) return `Grok Build is not for ${use}: allowed uses are ${grok.use_only.join(', ')}`;
+    if (isModelRoleExpired(grok, atMs)) return `Grok Build routing window expired at ${grok.expires_at}`;
+  }
+}
 
 /**
  * Pick the first candidate (in preference order) with known usage at fire time `at`, plus the next
  * usable one as the fallback the scheduled brief must name. Candidates with unknown usage come after
  * every known-usable one; picking one sets `unverified: true` and a `reason` the caller must show.
- * `opts.use` names the work; an Antigravity candidate needs one and is skipped as `ineligible` before
- * any usage check unless it is one of ANTIGRAVITY_USES.
+ * `opts.use` names the work. Antigravity and Cursor candidates require it and are checked for
+ * eligibility before usage. Cursor also requires the configured Grok model and an active window.
  * None usable -> { ok: false, refusal, retry_after }.
  */
 export function pickScheduleProvider(usage, candidates, at, opts = {}) {
@@ -181,15 +195,20 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
   }
   const { use } = opts;
   if (use !== undefined && (typeof use !== 'string' || !use)) throw new Error('use must be a non-empty string');
-  if (use === undefined && candidates.some(c => RESTRICTED_PROVIDERS.has(c.provider))) {
-    throw new Error(`an antigravity candidate needs a use (--use): Antigravity has three uses only (${ANTIGRAVITY_USES.join(', ')})`);
+  const restricted = candidates.find(c => RESTRICTED_PROVIDERS.has(c.provider));
+  if (use === undefined && restricted) {
+    if (restricted.provider === 'antigravity') {
+      throw new Error(`an antigravity candidate needs a use (--use): Antigravity has three uses only (${ANTIGRAVITY_USES.join(', ')})`);
+    }
+    throw new Error('a cursor candidate needs a use (--use)');
   }
+  const grok = candidates.some(c => c.provider === 'cursor') ? loadConfig().roles['cursor.grok'] : undefined;
   const usable = [];
   const skipped = [];
   for (const c of candidates) {
-    if (RESTRICTED_PROVIDERS.has(c.provider) && !ANTIGRAVITY_USES.includes(use)) {
-      skipped.push({ ...c, state: 'ineligible', resets_at: null,
-        reason: `Antigravity is not for ${use}: its three uses are ${ANTIGRAVITY_USES.join(', ')} (owner ruling 2026-12-01)` });
+    const reason = ineligibleReason(c, use, atMs, grok);
+    if (reason) {
+      skipped.push({ ...c, state: 'ineligible', resets_at: null, reason });
       continue;
     }
     const a = assess(usage ?? {}, c, atMs);
@@ -224,6 +243,9 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
 export function checkScheduleCaller(usage, caller, at, extra = {}) {
   if (!caller || typeof caller.provider !== 'string' || !caller.provider) throw new Error('caller needs a provider');
   const fireMs = ms(at, 'at');
+  if (caller.provider === 'cursor') {
+    return { decision: 'refuse', caller, at: iso(fireMs), reason: 'Grok Build runs only as a T3 child; schedule from an eligible caller' };
+  }
   let atMs = fireMs;
   for (let hop = 0; hop < 8; hop++) {
     const map = mergeUsage(usageFromTokenlayer(usage, iso(atMs)), extra);

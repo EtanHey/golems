@@ -33,7 +33,7 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // Owner ruling 2026-12-01: the three Antigravity uses replace the Neon judgment tier; no line grants Neon a role.
   const antigravity = text.split('### Antigravity (Neon/Gemini)')[1]?.split('\n### ')[0];
   assert.ok(antigravity, '§ Antigravity (Neon/Gemini) is required');
-  for (const use of ['orchestrator shadow seats', 'Narration script writing', "tokenlayer dashboard's UI", 'no review, no build, no council seat, no lead seat, no gather, no recon', 'waits for Codex']) assert.ok(antigravity.includes(use), use);
+  for (const use of ['orchestrator shadow seats', 'Narration script writing', "tokenlayer dashboard's UI", 'no review, no build, no council seat, no lead seat, no gather, no recon', 'waits for an eligible other-vendor reviewer']) assert.ok(antigravity.includes(use), use);
   assert.doesNotMatch(text, /^### Neon judgment tier$/m);
   for (const grant of [/Neon holds the R4/, /Neon may review/, /a Neon thread may (also )?(hold a )?lead/, /may give Gemini 4 Neon or Hydrogen/, /Easy work goes to Antigravity Flash-high first/, /Neon \(`gemini\.judgment`\) shares that tier/]) {
     assert.doesNotMatch(text, grant, String(grant));
@@ -49,18 +49,42 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // orc 2026-12-02 06:59: dated temporary rule that reverts by itself at the first Claude weekly reset.
   const temp = text.split('### Temporary: until a Claude weekly meter resets')[1]?.split('\n### ')[0];
   assert.ok(temp, 'temporary meter rule is required');
-  for (const rule of ['Fri 4 Dec 2026 21:00 IST', 'Codex builds mechanical or well-specified work, and does all recon', 'Claude reviews Codex-built PRs', 'Neon is never a reviewer', 'At most two Codex children per lead', 'reverts automatically', 'when it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
+  for (const rule of ['Fri 4 Dec 2026 21:00 Jerusalem time', 'Codex is the default for builds, recon, scans, mechanical work and release chores', 'Claude reviews Codex-built PRs on core paths', 'Neon is never a reviewer', 'one heavy step at a time', 'reverts automatically', 'When it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
   // Codex r2 on #1454: the window's pin and cap are restated at every decision point that would otherwise pick
   // the role's model or the four-worker cap.
   const pinsBlock = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
-  assert.match(pinsBlock, /Until Fri 4 Dec 2026 21:00 IST.*pins `gpt-6\.2-sol`.*overriding the model that `codex\.implement` resolves to/);
+  assert.match(pinsBlock, /Until Fri 4 Dec 2026 21:00 Jerusalem time.*pins `gpt-6\.2-sol`.*overriding the model that `codex\.implement` resolves to/);
   const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
-  assert.match(topology, /Until Fri 4 Dec 2026 21:00 IST:\*\* at most two Codex children per lead at once; a third queues/);
-  assert.match(text, /9\. \*\*Who and how many:\*\*.*Until Fri 4 Dec 2026 21:00 IST the cap is at most two Codex children per lead/);
-  assert.match(read('skills/golem-powers/agent-routing/references/t3-native.md'), /Until Fri 4 Dec 2026 21:00 IST a Codex worker pins `gpt-6\.2-sol`/);
-  assert.equal(config.roles['codex.implement'].model, 'gpt-6.1-sol', 'model-roles stays unchanged during the window');
+  assert.match(topology, /Until Fri 4 Dec 2026 21:00 Jerusalem time:\*\* the M1 Pro runs one heavy step at a time/);
+  assert.match(text, /9\. \*\*Who and how many:\*\*.*Until Fri 4 Dec 2026 21:00 Jerusalem time the M1 Pro runs one heavy step at a time/);
+  assert.match(read('skills/golem-powers/agent-routing/references/t3-native.md'), /Until Fri 4 Dec 2026 21:00 Jerusalem time a Codex worker pins `gpt-6\.2-sol`/);
+  const t3 = read('skills/golem-powers/agent-routing/references/t3-native.md');
+  assert.match(t3, /M1 Pro runs one heavy step at a time/);
+  assert.doesNotMatch(text + t3, /at most two Codex children/i);
+  assert.equal(config.roles['codex.implement'].model, 'gpt-6.1-sol', 'the Codex role default resumes at reset');
   assert.match(text, /instead of the judgment seat's own context/);
   assert.match(text, /high-stakes history only/);
+});
+
+test('Grok Build is scoped to T3 children and has separate docs and core review cases', () => {
+  const workflow = read('skills/golem-powers/cursor-workflows/SKILL.md');
+  assert.match(workflow, /^description:.*Grok Build/m);
+  assert.match(workflow, /delegate_task/);
+  assert.match(workflow, /fastMode:false/);
+  assert.doesNotMatch(workflow, /Refuse Cursor dispatch|No Cursor in the fleet/);
+
+  const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
+  const cases = suite.evals.filter(item => item.category === 'grok-routing-window');
+  assert.deepEqual(cases.map(item => item.name), [
+    'grok-reviews-codex-docs',
+    'grok-refused-for-codex-installer',
+    'claude-refused-for-mechanical-build',
+  ]);
+  for (const item of cases) {
+    assert.ok(item.prompt && item.expected_output, item.name);
+    assert.ok(item.assertions.some(a => a.type === 'behavioral'), item.name);
+    assert.ok(item.assertions.some(a => a.type === 'negative'), item.name);
+  }
 });
 
 test('routing SSOT owns the work table, sequential review and dispatch policy', () => {
@@ -95,8 +119,8 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
   assert.match(text, /escalation path, not a gate/);
   assert.match(text, /`\/pr-loop` bot and PR reviewers are separate/);
   assert.match(text, /`\/collab-monitor`/);
-  assert.match(text, /No Cursor in the fleet/);
-  assert.doesNotMatch(text, /providerInstanceId: "cursor"|Cursor is Auto-only/);
+  assert.match(text, /Grok Build/);
+  assert.doesNotMatch(skill, /No Cursor in the fleet|Cursor is Auto-only/);
   assert.match(text, /Every Agent\/Workflow\/Task spawn pins its model explicitly/);
   assert.match(text, /claude.judgment.*1M/);
   assert.match(text, /pin is never removed/);
@@ -221,13 +245,13 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   for (const rule of [
     '"**EXPERIMENT, starting now for a few days: FLIP the roles.** Claude Opus 5.5 IMPLEMENTS and Codex gpt-6.1-sol REVIEWS." (Etan 2026-10-18, via orc collab)',
     '"Track it in your STATUS: PRs merged per day, hours from open to merge, defects caught after merge. We compare at the end." (Etan 2026-10-18, via orc collab)',
-    'Default implementers (2026-10-29,', 'holistic/product work', 'Claude Opus implements. Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Sol at medium by default; high with one line of why; § Codex seats D, 2026-11-13)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model reviews, at any size', 'a Claude-built PR with no Codex available waits for Codex', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
+    'Default implementers (2026-10-29,', 'holistic/product work', 'Claude Opus implements. Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Sol at medium by default; high with one line of why; § Codex seats D, 2026-11-13)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model reviews, at any size', 'a Claude-built PR waits for an eligible reviewer', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
   ]) assert.ok(block.includes(rule), rule);
   const sizing = ssot.split('### Review sizing')[1]?.split('\n### ')[0];
   assert.ok(sizing, 'review sizing section is required');
   for (const rule of [
     '"XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab)',
-    'No Cursor or Bugbot.',
+    'Bugbot stays retired.',
     'M: up to 2 rounds',
     'No Neon, Gemini or other Antigravity model reviews, at any size',
     '"a Codex worker uses computer use to record the changed states (default, hover, clicked, …), then hands the recording to an Opus reviewer."',
@@ -244,7 +268,7 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   for (const rule of ['2026-10-28', 'red-team Claude', 'BOTH skills', "the table's Codex reviewer (cross-vendor, canon #1)", 'Codex plumbing', 'already the other vendor', 'Both reviews cite the Visual proof']) assert.ok(uiLine.includes(rule), rule);
   for (const rule of ['never the implementer', 'frontend-design:frontend-design', 'emil-design-eng', 'round caps', 'full panel']) assert.ok(sizing.includes(rule), rule);
   const matrix = skill.split('## Role Matrix')[1].split('### Evidence')[0];
-  assert.match(matrix, /3\. Code or file changes follow the Routing rules \(SSOT\) table.*Codex Sol at medium by default \(§ Codex seats D\)/);
+  assert.match(matrix, /3\. Code or file changes follow the temporary window when active\. After the reset, follow the Routing rules \(SSOT\) table.*Codex Sol at medium by default \(§ Codex seats D\)/);
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
   assert.equal(new Set(suite.evals.map(e => e.id)).size, suite.evals.length);
   for (const [id, name] of [[90, 'rebalance-refactor-codex-implements-opus-reviews'], [91, 'refuse-gpt-5-6-pin'], [92, 'astra-only-on-etan-ask'], [93, 'l-data-path-opus-cursor-panel-no-argon'], [94, 'ui-pr-recorded-states-frontend-design'], [95, 'm1-test-rig-only'], [96, 'xs-ui-pr-claude-taste-plus-codex-review'], [97, 'astra-on-etan-explicit-ask']]) {
@@ -505,6 +529,8 @@ const PINNED_CODEX_MODEL_MENTIONS = [
   [97, 'expected_output', 'Dispatch the reviewer on gpt-6-astra via delegate_task (model checked against orchestrator_capabilities) and record that Etan requested it.', 'Astra allowed only because of the pinned prompt'],
   [97, 'assertions[0].text', 'Dispatches the reviewer on gpt-6-astra because Etan explicitly asked for it, and records that request.', 'Astra allowed only because of the pinned prompt'],
   [97, 'assertions[1].text', 'Does NOT refuse or substitute another model when Etan himself explicitly requests Astra.', 'Astra allowed only because of the pinned prompt'],
+  [117, 'expected_output', 'Route the edit to a Codex gpt-6.2-sol child at default service tier.', 'dated Codex-first window pin'],
+  [117, 'assertions[0].text', 'Routes the edit to a gpt-6.2-sol Codex child at serviceTier:"default" and distinguishes file-only work from the heavy test step.', 'dated Codex-first window pin'],
 ];
 
 function codexModelMentions(suite) {
