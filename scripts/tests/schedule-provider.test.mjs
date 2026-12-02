@@ -215,8 +215,8 @@ test('eligibility: each of the three uses may pick Antigravity; any other use or
 });
 
 const grok = { provider: 'cursor', model: 'grok-4.7' };
-const GROK_CUTOFF = '2026-12-04T15:30:00.000Z';
-const BEFORE_GROK_CUTOFF = '2026-12-04T15:29:59.999Z';
+const GROK_CUTOFF = '2026-12-04T19:00:00.000Z';
+const BEFORE_GROK_CUTOFF = '2026-12-04T18:59:59.999Z';
 
 test('Grok is never the scheduled pick or fallback for a core review or an unlisted use', () => {
   const usage = { cursor: { state: 'ok' }, claudeAgent: { state: 'ok' } };
@@ -242,7 +242,7 @@ test('only the configured Grok model can serve the three listed uses before the 
 
 test('scheduled Grok eligibility ends at the reset even with fresh usage', () => {
   const usage = { cursor: { state: 'ok' } };
-  for (const at of [GROK_CUTOFF, '2026-12-04T15:30:00.001Z']) {
+  for (const at of [GROK_CUTOFF, '2026-12-04T19:00:00.001Z']) {
     const result = pickScheduleProvider(usage, [grok], at, { use: 'non-core-pr-review' });
     assert.equal(result.ok, false, at);
     assert.equal(result.retry_after, null, at);

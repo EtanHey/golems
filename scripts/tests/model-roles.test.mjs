@@ -112,8 +112,19 @@ test('Grok Build resolves through the Cursor provider with high reasoning and fa
   }
 });
 
+test('Grok expiry matches 21:00 in Asia/Jerusalem on 4 December', () => {
+  const expiry = new Date(config().roles['cursor.grok'].expires_at);
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jerusalem',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  const parts = Object.fromEntries(formatter.formatToParts(expiry).map(({ type, value }) => [type, value]));
+  assert.equal(`${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`, '2026-12-04 21:00');
+});
+
 test('Grok is resolvable until the weekly reset and expires at the exact cutoff', t => {
-  const cutoff = '2026-12-04T15:30:00.000Z';
+  const cutoff = '2026-12-04T19:00:00.000Z';
   const clockMock = t.mock.method(Date, 'now', () => Date.parse(cutoff) - 1);
   assert.equal(resolveModelRole('cursor.grok', root), 'grok-4.7');
   clockMock.mock.mockImplementation(() => Date.parse(cutoff));
@@ -122,7 +133,7 @@ test('Grok is resolvable until the weekly reset and expires at the exact cutoff'
     const clock = `data:text/javascript,${encodeURIComponent(`Date.now = () => ${Date.parse(at)};`)}`;
     return spawnSync(process.execPath, ['--import', clock, join(root, 'scripts/model-roles.mjs'), 'cursor.grok'], { encoding: 'utf8' });
   };
-  const before = runAt('2026-12-04T15:29:59.999Z');
+  const before = runAt('2026-12-04T18:59:59.999Z');
   assert.equal(before.status, 0, before.stderr);
   assert.equal(before.stdout.trim(), 'grok-4.7');
   const atReset = runAt(cutoff);

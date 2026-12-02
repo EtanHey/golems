@@ -49,15 +49,15 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // orc 2026-12-02 06:59: dated temporary rule that reverts by itself at the first Claude weekly reset.
   const temp = text.split('### Temporary: until a Claude weekly meter resets')[1]?.split('\n### ')[0];
   assert.ok(temp, 'temporary meter rule is required');
-  for (const rule of ['Fri 4 Dec 2026 21:00 IST', 'Codex is the default for builds, recon, scans, mechanical work and release chores', 'Claude reviews Codex-built PRs on core paths', 'Neon is never a reviewer', 'one heavy step at a time', 'reverts automatically', 'When it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
+  for (const rule of ['Fri 4 Dec 2026 21:00 Jerusalem time', 'Codex is the default for builds, recon, scans, mechanical work and release chores', 'Claude reviews Codex-built PRs on core paths', 'Neon is never a reviewer', 'one heavy step at a time', 'reverts automatically', 'When it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
   // Codex r2 on #1454: the window's pin and cap are restated at every decision point that would otherwise pick
   // the role's model or the four-worker cap.
   const pinsBlock = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
-  assert.match(pinsBlock, /Until Fri 4 Dec 2026 21:00 IST.*pins `gpt-6\.2-sol`.*overriding the model that `codex\.implement` resolves to/);
+  assert.match(pinsBlock, /Until Fri 4 Dec 2026 21:00 Jerusalem time.*pins `gpt-6\.2-sol`.*overriding the model that `codex\.implement` resolves to/);
   const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
-  assert.match(topology, /Until Fri 4 Dec 2026 21:00 IST:\*\* the M1 Pro runs one heavy step at a time/);
-  assert.match(text, /9\. \*\*Who and how many:\*\*.*Until Fri 4 Dec 2026 21:00 IST the M1 Pro runs one heavy step at a time/);
-  assert.match(read('skills/golem-powers/agent-routing/references/t3-native.md'), /Until Fri 4 Dec 2026 21:00 IST a Codex worker pins `gpt-6\.2-sol`/);
+  assert.match(topology, /Until Fri 4 Dec 2026 21:00 Jerusalem time:\*\* the M1 Pro runs one heavy step at a time/);
+  assert.match(text, /9\. \*\*Who and how many:\*\*.*Until Fri 4 Dec 2026 21:00 Jerusalem time the M1 Pro runs one heavy step at a time/);
+  assert.match(read('skills/golem-powers/agent-routing/references/t3-native.md'), /Until Fri 4 Dec 2026 21:00 Jerusalem time a Codex worker pins `gpt-6\.2-sol`/);
   const t3 = read('skills/golem-powers/agent-routing/references/t3-native.md');
   assert.match(t3, /M1 Pro runs one heavy step at a time/);
   assert.doesNotMatch(text + t3, /at most two Codex children/i);

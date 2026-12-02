@@ -62,7 +62,7 @@
       "use_only": ["gather-recon", "mechanical-edits", "non-core-pr-review"],
       "never_for": "core PR review, same-vendor review, lead or council seats, security scans, work outside use_only",
       "gate": "T3 child work only during the temporary routing window; see /agent-routing.",
-      "expires_at": "2026-12-04T15:30:00.000Z",
+      "expires_at": "2026-12-04T19:00:00.000Z",
       "t3_delegate": {
         "provider": "cursor",
         "options": {
