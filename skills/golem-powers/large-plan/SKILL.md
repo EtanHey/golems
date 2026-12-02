@@ -118,7 +118,7 @@ When a round has parallel phases, the orchestrator dispatches through its harnes
 
 ### T3-native execution (default in T3)
 
-"No polling turns. No collab-monitor wakes in Codex, and no "watch #410" loops. Use T3 completion notifications or a single bounded check. Mechanical polling or rebases go to [`codex.subagent.mechanical`]."
+"No polling turns. No collab-monitor wakes in Codex, and no "watch #410" loops. Use T3 completion notifications or a single bounded check. Mechanical polling or rebases go to [`codex.subagent.mechanical`]." (Etan 2026-10-18, via orc collab)
 
 1. **Dispatch:** each phase or PR is its own `delegate_task` child. Lifecycle (discover, dispatch, review rounds, PR linking): [agent-routing/references/t3-native.md](../agent-routing/references/t3-native.md). Who does which role: `/agent-routing` § Routing rules (SSOT). Pass the plan and `collab.md` by absolute path, and retain each `taskId`. With a collab, every brief says `Report to <collab path>, not to the lead thread, then end your task.`
    Work for the other Mac (M1) dispatches directly with `environmentId`: [agent-routing/references/cross-machine.md](../agent-routing/references/cross-machine.md).
@@ -178,6 +178,27 @@ If yes, add a separate phase or parallel track for the non-code work. Non-code d
 A bounded phase ends in `/pr-loop`.
 
 After each merge the lead keeps the root checkout current: "Leads keep the root checkout ff-only current after each merge." Run the guarded block in `/pr-loop` `references/merge-and-verification.md` § After Merge: Update Tracking, step 1, verbatim. It stops with a `ROOT-FF STOP` line, which you report in the collab, and never forces. Exit 0 lists the changed AGENTS.md/CLAUDE.md files to re-read before the next dispatch.
+
+```markdown
+- **Implementer:** <role selected via `/agent-routing` § Routing rules (SSOT), including any dated trial> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
+- **Reviewer / decisions:** <role selected via the routing pointer above, including any dated trial and review sizing> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
+- **Config:** golems `standards/model-roles.json`; resolve each required field with `node scripts/model-roles.mjs <role> --field <field>`. Candidate roles require their bench gate before use. Codex dispatches use only the allowed Codex models in `/agent-routing` § Model pins and dispatch.
+
+## Choosing effort per phase
+
+Every role line requires a resolved model, chosen effort and one-line reason before dispatch.
+Effort is not in the model-roles config; the phase declares it. For Gemini,
+replace the effort placeholder with the resolved `launcher_tier` (no `effort` field/flag).
+For Claude/Codex, `default` means omit the effort flag; do not invent a level.
+Codex phases choose a concrete level for their explicit dispatch flag.
+Low is only for known-output mechanical work; medium suits mechanical splits/refactors.
+High/xhigh suit open-ended implementation, hard debugging or contradictory evidence;
+security uses high. Evidence: skill-creator cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
+Every Codex dispatch passes `-E` / `effort:` explicitly with the phase's reason.
+Codex caps win over these rungs: `/agent-routing` § Codex seats, rule D.
+
+## Invariant test
+```
 
 ---
 
