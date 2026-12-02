@@ -68,15 +68,23 @@ test('external owner CLI refuses wrong owners, missing opt-in and synthetic HOME
   assert.doesNotThrow(() => context({ label, host: 'test', rollback: true }, env));
 });
 
-test('VoiceLayer privacy-sensitive jobs stay deferred until a protected loader exists', () => {
-  const manifest = JSON.parse(readFileSync(path.join(here, 'job-apps.json'), 'utf8'));
-  for (const label of ['com.voicelayer.f5-to-f18-hidutil', 'com.voicelayer.recordings-backup']) {
-    const entry = manifest.jobs.find(j => j.label === label);
-    assert.equal(entry.privacy, 'needs-loader');
-    assert.match(entry.deferred ?? '', /protected loader/);
-    assert.equal(entry.installer_emits_app, undefined);
-    assert.deepEqual(entry.adopted, []);
-  }
+const f5Label = 'com.voicelayer.f5-to-f18-hidutil';
+const backupLabel = 'com.voicelayer.recordings-backup';
+const manifestPath = path.join(here, 'job-apps.json');
+
+test('the manifest enables the VoiceLayer F5 installer and keeps recordings backup deferred', () => {
+  const { jobs } = validateManifest(JSON.parse(readFileSync(manifestPath, 'utf8')));
+  const f5 = jobs.find(j => j.label === f5Label);
+  assert.equal(f5.privacy, 'none-found');
+  assert.equal(f5.installer_emits_app, true);
+  assert.equal(f5.deferred, undefined);
+  assert.equal(f5.owner_installer, 'voicelayer scripts/install-voicebar-f5-hidutil.sh');
+  assert.deepEqual(f5.adopted, []);
+  const backup = jobs.find(j => j.label === backupLabel);
+  assert.equal(backup.privacy, 'needs-loader');
+  assert.match(backup.deferred, /protected loader/);
+  assert.equal(backup.installer_emits_app, undefined);
+  assert.deepEqual(backup.adopted, []);
 });
 
 test('every golems installer builds its app through job-app-program, so the manifest appsDir (Jobs.noindex) is the default', () => {
@@ -130,9 +138,9 @@ function setup(jobs) {
   const manifest = path.join(home, 'job-apps.json'); writeFileSync(manifest, JSON.stringify(base(jobs)));
   const env = { ...process.env, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LSREGISTER: lsregister };
   let renders = 0;
-  const render = (label = 'com.golems.stream-watcher') => {
+  const render = (label = 'com.golems.stream-watcher', args = [program, 'theo', 'best']) => {
     const file = path.join(home, `${label}.${++renders}.candidate.plist`);
-    writeFileSync(file, JSON.stringify({ Label: label, ProgramArguments: [program, 'theo', 'best'], KeepAlive: true, EnvironmentVariables: { KEEP: 'yes' } }));
+    writeFileSync(file, JSON.stringify({ Label: label, ProgramArguments: args, KeepAlive: true, EnvironmentVariables: { KEEP: 'yes' } }));
     spawnSync('/usr/bin/plutil', ['-convert', 'xml1', file]);
     return file;
   };
@@ -140,6 +148,36 @@ function setup(jobs) {
   const app = path.join(home, 'Library/Application Support/Golems/Jobs.noindex/Golems Stream Watcher.app');
   return { home, env, program, render, read, app, calls, launcher: path.join(app, 'Contents/MacOS/JobLauncher') };
 }
+
+test('the VoiceLayer owner route builds a signed F5 app and refuses recordings backup', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup([]);
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  // Use a checked-in icon so this fixture does not depend on a VoiceBar installation.
+  manifest.icons.voicebar = manifest.icons.golems;
+  writeFileSync(t.env.JOB_APPS_MANIFEST, JSON.stringify(manifest));
+  const f5 = t.render(f5Label, ['/bin/sh', '-c', 'exit 0']);
+  const backup = t.render(backupLabel);
+  const original = readFileSync(backup);
+  const cli = path.join(here, 'job-app-program.mjs');
+  const run = file => spawnSync(process.execPath, [cli, file, '--owner', 'voicelayer'], { env: t.env, encoding: 'utf8' });
+  const refused = run(backup);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /voicelayer is not an enabled installer owner for com\.voicelayer\.recordings-backup/);
+  assert.deepEqual(readFileSync(backup), original);
+  const admitted = run(f5);
+  assert.equal(admitted.status, 1, admitted.stderr);
+  assert.match(admitted.stderr, /HOME is not the account home/);
+  assert.equal(existsSync(path.join(t.home, 'Library')), false);
+  // The CLI enforces account HOME. Exercise its implementation using the existing ad-hoc test seam.
+  const opts = { env: t.env, owner: 'voicelayer', host: 'm1', adhocForTest: true, log: () => {} };
+  assert.equal(programForInstall(f5, opts), 'app');
+  const app = path.join(t.home, 'Library/Application Support/Golems/Jobs.noindex/F5 Key Remap (VoiceLayer).app');
+  const launcher = path.join(app, 'Contents/MacOS/JobLauncher');
+  assert.deepEqual(t.read(f5).ProgramArguments, [launcher, '-c', 'exit 0']);
+  assert.deepEqual(t.read(f5).AssociatedBundleIdentifiers, [`${f5Label}.app`]);
+  assert.equal(t.read(path.join(app, 'Contents/Info.plist')).JobLauncherProgram, '/bin/sh');
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
+});
 
 test('a golems-installed job gets its app as argv[0] plus the association; a second install reuses the app', { skip: nativeReason, timeout: 60000 }, () => {
   const t = setup([job({ owner_installer: 'golems launchd/install-job.sh' })]);

@@ -312,11 +312,13 @@ A hand patch of such a job would be reverted by that installer's next run, so:
   host apps fail without changing the candidate. External installers retain
   their original plist and print one warning if Golems is missing, old or fails.
   Hand adoption (including `--relocate`) is refused for external installer jobs;
-  use their owner installer. Rollback remains available. The three wired jobs
-  keep empty `adopted` lists until the owner reviews, merges and reinstalls.
-  Both VoiceLayer jobs stay deferred: protected loader first. The owner route
-  refuses `needs-loader` jobs even with an installer opt-in, so a friendly
-  interpreter app cannot invite an Automation or iCloud privacy grant.
+  use their owner installer. Rollback remains available. Keep `adopted` empty
+  for newly enabled jobs until installation is verified. VoiceLayer's F5 Key
+  Remap uses `/usr/bin/hidutil` to read and set `UserKeyMapping`. Its `osascript`
+  and Node paths only parse and merge JSON. The job needs no Automation grant.
+  VoiceLayer Recordings Backup stays deferred until it has a protected loader
+  for iCloud Drive. The owner route refuses `needs-loader` jobs even with an
+  installer opt-in.
 
 A job with `"deferred": "<reason>"` in the manifest is refused, even with
 `--dry-run`, until the reason is resolved and the field removed; `--rollback`
