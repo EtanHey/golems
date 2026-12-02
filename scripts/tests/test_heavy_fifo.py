@@ -1,6 +1,8 @@
 """Real scheduler processes with synthetic homes, commands and locks."""
+import fcntl
 import os
 from pathlib import Path
+import runpy
 import signal
 import subprocess
 import sys
@@ -66,16 +68,28 @@ def launch(tmp_path):
             child.wait(timeout=5)
 
 
-def stop_waiter(home, job, child):
+def stop_waiter(home, kind, job, child, *, capacity=1):
     observe(lambda: "WAIT" in (home / f"{job}.log").read_text())
     assert not (home / f"{job}.started").exists()
-    child.send_signal(signal.SIGSTOP)
+
     def stopped():
         pid, status = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED)
         return (pid, status) if pid else None
 
-    _, status = observe(stopped)
-    assert os.WIFSTOPPED(status)
+    with (queue_path(home, kind, capacity) / "guard").open("r+") as guard:
+        def stop_outside_guard():
+            child.send_signal(signal.SIGSTOP)
+            _, status = observe(stopped)
+            assert os.WIFSTOPPED(status)
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                child.send_signal(signal.SIGCONT)
+                return False
+            fcntl.flock(guard, fcntl.LOCK_UN)
+            return True
+
+        observe(stop_outside_guard)
 
 
 def queue_path(home, kind, capacity=1):
@@ -89,7 +103,7 @@ def test_new_arrival_cannot_overtake_registered_waiter(tmp_path, launch, kind):
     holder = launch(kind, "holder")
     observe((tmp_path / "holder.started").exists)
     older = launch(kind, "older")
-    stop_waiter(tmp_path, "older", older)
+    stop_waiter(tmp_path, kind, "older", older)
 
     (tmp_path / "holder.release").touch()
     assert holder.wait(timeout=5) == 0
@@ -112,7 +126,8 @@ def test_expired_successor_stays_out_while_older_waiter_is_queued(tmp_path, laun
     holder = launch(kind, "holder")
     observe((tmp_path / "holder.started").exists)
     older = launch(kind, "older")
-    stop_waiter(tmp_path, "older", older)
+    stop_waiter(tmp_path, kind, "older", older)
+    (ticket,) = queue_path(tmp_path, kind).glob("*.ticket")
     (tmp_path / "holder.release").touch()
     assert holder.wait(timeout=5) == 0
 
@@ -120,6 +135,10 @@ def test_expired_successor_stays_out_while_older_waiter_is_queued(tmp_path, laun
     assert later.wait(timeout=5) == 75
     assert not (tmp_path / "later.started").exists()
     assert len(list(queue_path(tmp_path, kind).glob("*.ticket"))) == 1
+    summary = f"behind ticket {ticket.name} pid={older.pid} status=live"
+    log = (tmp_path / "later.log").read_text()
+    assert f"WAIT {summary}" in log
+    assert f"refusing START ({summary})" in log
 
 
 @pytest.mark.parametrize("kind", ["suite", "lane"])
@@ -128,7 +147,7 @@ def test_cancelled_head_does_not_block_successor(tmp_path, launch, kind, signum)
     holder = launch(kind, "holder")
     observe((tmp_path / "holder.started").exists)
     older = launch(kind, "older")
-    stop_waiter(tmp_path, "older", older)
+    stop_waiter(tmp_path, kind, "older", older)
     queue = queue_path(tmp_path, kind)
     (ticket,) = queue.glob("*.ticket")
     older.send_signal(signum)
@@ -184,7 +203,7 @@ def test_waiters_fill_two_slots_without_exceeding_capacity(tmp_path, launch, kin
     holder2 = launch(kind, "holder2", capacity=2)
     observe((tmp_path / "holder2.started").exists)
     older = launch(kind, "older", capacity=2)
-    stop_waiter(tmp_path, "older", older)
+    stop_waiter(tmp_path, kind, "older", older, capacity=2)
     later = launch(kind, "later", capacity=2)
     observe(lambda: "WAIT" in (tmp_path / "later.log").read_text())
     third = launch(kind, "third", capacity=2)
@@ -213,3 +232,56 @@ def test_broken_queue_refuses_to_run_unqueued(tmp_path, launch, kind):
     assert child.wait(timeout=5) == 75
     assert not (tmp_path / "blocked.started").exists()
     assert queue.read_text() == "keep this fixture"
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_head_retries_guard_collision_on_deadline_poll(monkeypatch, tmp_path, kind):
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_lane
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GOLEMS_HEAVY_LOCK", raising=False)
+    monkeypatch.setattr(heavy_lane.watchdog, "lane_host", lambda: "m1")
+    guard = queue_path(tmp_path, kind) / "guard"
+    flock = fcntl.flock
+    attempts = 0
+
+    def collide_once(fd, operation):
+        nonlocal attempts
+        if operation == fcntl.LOCK_EX | fcntl.LOCK_NB and os.path.samestat(os.fstat(fd), guard.stat()):
+            attempts += 1
+            if attempts == 2:  # registration succeeded; the admission poll collides
+                raise BlockingIOError
+        return flock(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", collide_once)
+    if kind == "suite":
+        acquire = runpy.run_path(str(HOOKS / "heavy-suite.py"))["acquire_slot"]
+        with acquire(.01, 0, 0, executable="fixture") as (fd, _, _):
+            assert fd is not None
+    else:
+        slot = heavy_lane.LaneSlot("fixture", ["true"], lambda _: None)
+        try:
+            assert slot.acquire(.01, 0) == ".m1-heavy.lock"
+        finally:
+            slot.release()
+    assert attempts == 3
+
+
+@pytest.mark.parametrize("interruption", ["SystemExit", "KeyboardInterrupt", "Cancelled"])
+def test_ticket_cleanup_failure_preserves_interruption(monkeypatch, tmp_path, interruption):
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_lane
+    import heavy_queue
+
+    error = {"SystemExit": SystemExit(143), "KeyboardInterrupt": KeyboardInterrupt(),
+             "Cancelled": heavy_lane.Cancelled(signal.SIGTERM)}[interruption]
+
+    def fail_cleanup(self):
+        raise ValueError("fixture cannot remove ticket")
+
+    monkeypatch.setattr(heavy_queue.Queue, "leave", fail_cleanup)
+    with pytest.raises(type(error)) as raised:
+        with heavy_queue.waiting(tmp_path / "queue", .01, time.monotonic() + 1):
+            raise error
+    assert raised.value is error

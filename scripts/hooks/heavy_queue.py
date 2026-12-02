@@ -1,10 +1,11 @@
 """FIFO registration and admission for cooperating local slot users."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import fcntl
 import os
 import re
 import stat
 import time
+from typing import NamedTuple
 import uuid
 
 import proc_identity as proc
@@ -12,6 +13,15 @@ import proc_identity as proc
 
 START_TOKEN = r"v2:(?:darwin:[0-9]+\.[0-9]{6}|linux:[a-f0-9]+:[0-9]+)"
 TICKET = re.compile(rf"([0-9]{{20}})-([0-9]{{1,10}})-({START_TOKEN})-[a-f0-9]{{32}}\.ticket")
+
+
+class BlockingTicket(NamedTuple):
+    name: str
+    pid: int
+    status: str
+
+    def __str__(self):
+        return f"behind ticket {self.name} pid={self.pid} status={self.status}"
 
 
 def identity_status(pid, start):
@@ -49,14 +59,30 @@ class Queue:
             raise ValueError("missing FIFO waiter identity; refusing START")
 
     @contextmanager
-    def locked(self):
-        try:
-            fcntl.flock(self.guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-            return
-        except OSError as error:
-            raise ValueError(f"FIFO guard unavailable; refusing START: {error}") from error
+    def locked(self, *, deadline=None):
+        retry_until = None
+        while True:
+            try:
+                fcntl.flock(self.guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if deadline is None:
+                    yield False
+                    return
+                now = time.monotonic()
+                if retry_until is None:
+                    if now < deadline - .005:
+                        yield False
+                        return
+                    # A short collision on the final admission poll should
+                    # not make a head waiter look like a blocked successor.
+                    retry_until = max(deadline, now) + .05
+                if now >= retry_until:
+                    yield False
+                    return
+                time.sleep(min(.005, retry_until - now))
+            except OSError as error:
+                raise ValueError(f"FIFO guard unavailable; refusing START: {error}") from error
         try:
             yield True
         finally:
@@ -91,13 +117,14 @@ class Queue:
                 raise ValueError("FIFO registration timed out; refusing START")
             time.sleep(min(poll, .05, remaining))
 
-    def is_head(self):
-        # Only the head can take a slot. Unknown identity keeps its place.
+    def blocking_ticket(self):
+        """Return the first blocker, or None when this ticket is at the head."""
         for name, _, pid, start in self.tickets():
             if name == self.ticket:
-                return True
-            if identity_status(pid, start) != "stale":
-                return False
+                return None
+            status = identity_status(pid, start)
+            if status != "stale":
+                return BlockingTicket(name, pid, status)
             self.remove(name)
         raise ValueError("FIFO ticket missing; refusing START")
 
@@ -134,5 +161,9 @@ def waiting(path, poll, deadline):
             except OSError as error:
                 raise ValueError(f"FIFO registration unavailable; refusing START: {error}") from error
             yield queue
-        finally:
+        except BaseException:
+            with suppress(ValueError):
+                queue.leave()
+            raise
+        else:
             queue.leave()

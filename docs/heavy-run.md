@@ -25,6 +25,7 @@ Each acquired slot immediately receives `owner` with `lane`, `worker`, ISO UTC
 `start`, `pid`, `token`, `cmd` and the native process birth token `pid_start`
 as separate `key=value` lines.
 Set `GOLEMS_HEAVY_WORKER` for a named worker (default `heavy-run:<pid>`).
+The wrapper never reclaims a foreign slot or one missing `owner`.
 The wrapper releases its own slot after command exit or catchable signal
 cleanup. A killed waiter leaves a ticket that subsequent admission can reap
 by PID and birth token. SIGKILL of a slot holder leaves its mkdir slot for

@@ -155,20 +155,24 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
                     wait_for_memory(min_free_gb, poll_seconds, deadline)
 
                 head = False
-                summary = "behind an earlier suite waiter or waiting for the FIFO guard"
-                with queue.locked() as locked:
-                    if locked and queue.is_head():
-                        head = True
-                        fd, index, holders = try_slot(base, lease)
-                        summary = "; ".join(holders)
-                        if fd is not None:
-                            if read_record(fd).get("state") in ("running", "waiting-load"):
-                                previous_owner = holder_status(fd)
-                            record = {"pid": queue.pid, "pid_start": queue.pid_start, "slot": index,
-                                      "state": "running", "started": time.time(), "executable": executable}
-                            write_record(fd, record)
-                            queue.leave()
-                            break
+                summary = "waiting for the FIFO guard"
+                with queue.locked(deadline=deadline) as locked:
+                    if locked:
+                        blocker = queue.blocking_ticket()
+                        if blocker is not None:
+                            summary = str(blocker)
+                        else:
+                            head = True
+                            fd, index, holders = try_slot(base, lease)
+                            summary = "; ".join(holders)
+                            if fd is not None:
+                                if read_record(fd).get("state") in ("running", "waiting-load"):
+                                    previous_owner = holder_status(fd)
+                                record = {"pid": queue.pid, "pid_start": queue.pid_start, "slot": index,
+                                          "state": "running", "started": time.time(), "executable": executable}
+                                write_record(fd, record)
+                                queue.leave()
+                                break
 
                 now = time.monotonic()
                 if now >= deadline:

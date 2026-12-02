@@ -25,13 +25,14 @@ By default, opted-in commands for the same OS user share three slots:
 `GOLEMS_HEAVY_SUITE_SLOTS` changes capacity (clamped to 1..8; invalid input uses 3).
 Configure the same capacity for all participants. `GOLEMS_HEAVY_LOCK` remains a
 namespace override: `/path/suite.lock` produces `/path/suite.slot0.lock`, etc.
-Different users must configure the same accessible namespace to share a queue.
 Cooperating callers register in arrival order in the sibling `suite.lock.queue`
 directory before load and memory checks. Only its head may acquire a slot, and
 the next waiter may take another available slot as soon as the head acquires.
 Returning callers register at the tail. Catchable cancellation and expiry remove
 the caller's ticket. Later admissions remove stale tickets after a PID and
 native birth-token check, while an unreadable identity keeps its place.
+To recover an abandoned ticket that the queue cannot verify, confirm its PID
+and birth identity no longer belong to a waiter, then `rmdir` that exact ticket directory.
 The queue guard is held only for registration and the slot attempt. Keep its
 file and directory in place while schedulers are active.
 
@@ -43,6 +44,9 @@ on the legacy `heavy-suite.lock` namespace file. Shared legacy locks allow new h
 holders in both directions, so pin updates need no fleet drain. The new helper
 does not rewrite legacy metadata while holding a shared lock.
 Older callers and GC continue to coordinate through physical locks.
+Candidate trees from before the FIFO change run the older private gate when
+the ratchet invokes `local-run.sh` and remain outside FIFO until rebased.
+Manual heavy-lock holders remain outside FIFO until they release their locks.
 The private regression installer gate uses this same semaphore; the ratchet's
 `GOLEMS_HEAVY_LOCK` override continues to select the real user's namespace.
 
@@ -63,7 +67,8 @@ Before acquiring a slot or legacy lock, the wrapper waits while uptime's
 1-minute load exceeds twice the CPU count. No load/RAM wait holds either lock.
 `GOLEMS_HEAVY_MAX_LOAD` / `--max-load` changes the threshold;
 `GOLEMS_HEAVY_POLL_SECONDS` / `--poll-seconds` changes the 5-second poll interval.
-WAIT logs are throttled to 30 seconds and show slot holders or the RAM deficit.
+WAIT logs are throttled to 30 seconds and report a blocking ticket's name, PID
+and identity status, a busy guard, a slot holder, or a resource gate.
 `GOLEMS_HEAVY_MAX_WAIT_SECONDS` / `--max-wait-seconds` sets one budget for slot,
 memory and load waits (default 1800 seconds). At slot expiry, an ordinary
 caller at the head may proceed unqueued with a loud warning. A caller still

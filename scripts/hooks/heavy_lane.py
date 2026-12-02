@@ -92,29 +92,33 @@ class LaneSlot:
             self.pid_start = queue.pid_start
             while True:
                 now = time.monotonic()
-                detail = 'behind an earlier lane waiter'
+                detail = 'waiting for the FIFO guard'
                 if self.pressure_ok(gate, deadline):
-                    with queue.locked() as locked:
-                        if locked and queue.is_head():
-                            for path in paths:
-                                if self.take(path):
-                                    queue.leave()
-                                    break
+                    with queue.locked(deadline=deadline) as locked:
+                        if locked:
+                            blocker = queue.blocking_ticket()
+                            if blocker is not None:
+                                detail = str(blocker)
                             else:
-                                detail = 'lane slots occupied'
-                                if now >= next_notice:
-                                    detail = '; '.join(f'{path.name}: {holder_status(path)}' for path in paths)
+                                for path in paths:
+                                    if self.take(path):
+                                        queue.leave()
+                                        break
+                                else:
+                                    detail = 'lane slots occupied'
+                                    if now >= next_notice:
+                                        detail = '; '.join(f'{path.name}: {holder_status(path)}' for path in paths)
                     if self.path is not None:
                         self.log_event('took')
                         return self.path.name
                 else:
                     detail = 'pressure gate not GO'
                 now = time.monotonic()
-                if now >= deadline:
-                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail})')
                 if now >= next_notice:
                     self.notice(f'WAIT {detail}')
                     next_notice = now + 30
+                if now >= deadline:
+                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail})')
                 time.sleep(min(poll, deadline-now))
 
     def pressure_ok(self, gate, deadline):
