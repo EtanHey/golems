@@ -44,6 +44,7 @@
     "scripts/lib/vendor/receipt-ajv.generated.LICENSE",
     "scripts/schemas/install-receipt-v1.mjs",
     "scripts/worktree-gc-nightly.sh",
+    "scripts/marketplace-gc-hourly.sh",
     "scripts/worktree-gc.sh",
     "scripts/lib/worktree-gc-t3.sh",
     "scripts/lib/worktree-census-jcs.ts",

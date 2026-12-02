@@ -90,6 +90,58 @@ run_helper() {
   [ -d "$(MP)/marketplace-backup-1h55m" ]
 }
 
+@test "marketplace hourly: removes a 31-minute backup and keeps a 29-minute backup" {
+  for n in 1 2 3; do backup "marketplace-backup-new$n" 0.1; done
+  backup marketplace-backup-29m 0.4833
+  backup marketplace-backup-31m 0.5167
+  stub_gc 'echo UNEXPECTED-WORKTREE-PASS'
+  run bash "$NIGHTLY_PIN/scripts/worktree-gc-nightly.sh" --marketplace-only
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'marketplace-backups: removed=1 kept=4 '* ]] || false
+  [[ "$output" != *'UNEXPECTED-WORKTREE-PASS'* ]] || false
+  [ -d "$(MP)/marketplace-backup-29m" ]
+  [ ! -e "$(MP)/marketplace-backup-31m" ]
+}
+
+@test "marketplace hourly: keeps the newest 3 even when they are past the floor" {
+  for h in 0.6 0.7 0.8 0.9; do backup "marketplace-backup-$h" "$h"; done
+  stub_gc
+  run bash "$NIGHTLY_PIN/scripts/worktree-gc-nightly.sh" --marketplace-only
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'marketplace-backups: removed=1 kept=3 '* ]] || false
+  for h in 0.6 0.7 0.8; do [ -d "$(MP)/marketplace-backup-$h" ]; done
+  [ ! -e "$(MP)/marketplace-backup-0.9" ]
+}
+
+@test "marketplace hourly: skips promptly when either nightly lock is held" {
+  for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
+  stub_gc 'echo UNEXPECTED-WORKTREE-PASS'
+  for lock in "$GOLEMS_WORKTREE_GC_LOCK" "$GOLEMS_WORKTREE_GC_LOCK.marketplace-backups"; do
+    run python3 - "$lock" "$NIGHTLY_PIN/scripts/worktree-gc-nightly.sh" <<'PY_LOCK'
+import fcntl
+import subprocess
+import sys
+
+with open(sys.argv[1], 'a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    sys.exit(subprocess.run(['bash', sys.argv[2], '--marketplace-only'], timeout=10).returncode)
+PY_LOCK
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'marketplace-backups: SKIP'*'holds the lock'* ]] || false
+    [[ "$output" != *'UNEXPECTED-WORKTREE-PASS'* ]] || false
+    [ -d "$(MP)/marketplace-backup-6h" ]
+  done
+}
+
+@test "marketplace hourly: the launchd entry point emits an hourly receipt without invoking the worktree pass" {
+  stub_gc 'echo UNEXPECTED-WORKTREE-PASS'
+  run bash "$NIGHTLY_PIN/scripts/marketplace-gc-hourly.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'marketplace-backups: removed=0 kept=0 '* ]] || false
+  [[ "$output" != *'UNEXPECTED-WORKTREE-PASS'* ]] || false
+  grep -q '^marketplace-backups: removed=0 kept=0 ' "$HOME"/.local/state/golems/worktree-gc/marketplace-hourly-*.log
+}
+
 @test "marketplace: a quiet night stays silent in the notifier" {
   stub_gc
   export GOLEMS_WORKTREE_GC_NOTIFY="$TEST_ROOT/inbox"
@@ -399,7 +451,8 @@ os.open = swap
 import json,sys
 root=sys.argv[1]
 assert 'test-worktree-gc-marketplace.bats' in json.load(open(root+'/scripts/ci/bats-suites.json'))['run']
-assert 'scripts/lib/marketplace-backup-gc.py' in json.load(open(root+'/scripts/release/shipped-paths.json'))['support']
+support = json.load(open(root+'/scripts/release/shipped-paths.json'))['support']
+assert {'scripts/lib/marketplace-backup-gc.py', 'scripts/marketplace-gc-hourly.sh'} <= set(support)
 PY
   [ "$status" -eq 0 ]
   grep -q 'marketplace-backups: removed=' "$REPO_ROOT/docs/worktree-gc.md"

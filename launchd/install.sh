@@ -11,6 +11,7 @@ NODE_BIN="$(command -v node)"
 
 PLISTS=(
     "com.golems.worktree-gc.plist"
+    "com.golems.marketplace-gc.plist"
 )
 RETIRED=("com.golemszikaron.briefing.plist" "com.golems.agent-browser-reap.plist")
 
@@ -74,6 +75,7 @@ done
 echo ""
 echo "✅ Installed! Schedules:"
 echo "  - Worktree prune (scripts/worktree-gc-nightly.sh, under the heavy-suite lock): 6:00 AM daily"
+echo "  - Marketplace backup prune: hourly"
 echo "  - Google Drive OAuth guard: login + every 5 minutes"
 echo ""
 echo "📋 Commands:"
