@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   pickScheduleProvider,
@@ -19,6 +19,8 @@ const FIRE = '2026-11-19T20:00:00.000Z';
 const codex = { provider: 'codex-worker', model: 'gpt-6.1-sol' };
 const opus = { provider: 'claudeAgent', model: 'claude-opus-5-5' };
 const flash = { provider: 'antigravity', model: 'gemini-3.8-flash' };
+// Antigravity candidates need one of its three uses (owner ruling 2026-12-01); usage tests use narration.
+const NARRATION = { use: 'narration-scripts' };
 
 function account(over = {}) {
   return {
@@ -33,7 +35,7 @@ const tokenlayer = accounts => ({ generated_at: NOW, source: 'cliproxy-hub', sta
 
 test('an exhausted provider is skipped; the next usable candidates become pick and fallback', () => {
   const usage = { 'codex-worker': { state: 'exhausted', resets_at: '2026-11-20T00:00:00.000Z' } };
-  const r = pickScheduleProvider(usage, [codex, opus, flash], FIRE);
+  const r = pickScheduleProvider(usage, [codex, opus, flash], FIRE, NARRATION);
   assert.equal(r.ok, true);
   assert.deepEqual(r.pick, opus);
   assert.deepEqual(r.fallback, flash);
@@ -59,7 +61,7 @@ test('none available is an explicit refusal naming the earliest reset, never a s
     claudeAgent: { state: 'exhausted', resets_at: '2026-11-19T23:00:00.000Z' },
     antigravity: { state: 'unavailable', reason: 'Provider instance is disabled.' },
   };
-  const r = pickScheduleProvider(usage, [codex, opus, flash], FIRE);
+  const r = pickScheduleProvider(usage, [codex, opus, flash], FIRE, NARRATION);
   assert.equal(r.ok, false);
   assert.equal(r.pick, undefined);
   assert.equal(r.retry_after, '2026-11-19T23:00:00.000Z');
@@ -84,7 +86,7 @@ test('a provider with no usage signal is picked only as unverified', () => {
 test('a model-scoped exhaustion skips only that model on that provider', () => {
   const usage = { 'antigravity/claude-opus-5-5': { state: 'exhausted', resets_at: null } };
   const agOpus = { provider: 'antigravity', model: 'claude-opus-5-5' };
-  assert.deepEqual(pickScheduleProvider(usage, [agOpus, flash], FIRE).pick, flash);
+  assert.deepEqual(pickScheduleProvider(usage, [agOpus, flash], FIRE, NARRATION).pick, flash);
 });
 
 test('invalid input throws instead of guessing', () => {
@@ -145,9 +147,21 @@ test('CLI prints a pick or exits 3 with a refusal', () => {
     writeFileSync(usagePath, JSON.stringify(tokenlayer([account({ weekly: { used_pct: 100, resets_at: '2026-11-22T00:00:00.000Z' } })])));
     const cli = join(root, 'scripts/schedule-provider.mjs');
     const ok = spawnSync('node', [cli, '--at', FIRE, '--usage', usagePath, '--out', 'codex-worker@2026-11-20T02:00:00Z',
+      '--use', 'narration-scripts',
       'codex-worker:gpt-6.1-sol', 'claudeAgent:claude-opus-5-5', 'antigravity:gemini-3.8-flash'], { encoding: 'utf8' });
     assert.equal(ok.status, 0, ok.stderr);
     assert.deepEqual(JSON.parse(ok.stdout).pick, flash);
+    // The same exhaustion for a review: Antigravity is ineligible before usage, so nothing is picked (exit 3).
+    const review = spawnSync('node', [cli, '--at', FIRE, '--usage', usagePath, '--out', 'codex-worker@2026-11-20T02:00:00Z',
+      '--use', 'review',
+      'codex-worker:gpt-6.1-sol', 'claudeAgent:claude-opus-5-5', 'antigravity:gemini-3.8-flash'], { encoding: 'utf8' });
+    assert.equal(review.status, 3, review.stdout + review.stderr);
+    const refused = JSON.parse(review.stdout);
+    assert.equal(refused.pick, undefined);
+    assert.deepEqual(refused.skipped.find(s => s.provider === 'antigravity').state, 'ineligible');
+    const bare = spawnSync('node', [cli, '--at', FIRE, 'codex-worker:gpt-6.1-sol', 'antigravity:gemini-3.8-flash'], { encoding: 'utf8' });
+    assert.equal(bare.status, 2);
+    assert.match(bare.stderr, /antigravity candidate needs a use/);
     const none = spawnSync('node', [cli, '--at', FIRE, '--usage', usagePath, '--out', 'codex-worker@2026-11-20T02:00:00Z',
       'codex-worker:gpt-6.1-sol', 'claudeAgent:claude-opus-5-5'], { encoding: 'utf8' });
     assert.equal(none.status, 3);
@@ -174,7 +188,31 @@ const fullCodex = resetsAt => vendor({ pct: 100, resets_at: resetsAt, windows: [
   { id: 'secondary', window: '5h', pct: 10, resets_at: '2026-11-19T13:00:00.000Z' },
 ] });
 const withVendors = vendors => ({ ...tokenlayer([account()]), vendors });
-const pickFrom = (usage, candidates, at = FIRE) => pickScheduleProvider(usageFromTokenlayer(usage, at), candidates, at);
+const pickFrom = (usage, candidates, at = FIRE) => pickScheduleProvider(usageFromTokenlayer(usage, at), candidates, at, NARRATION);
+
+// AIDEV-NOTE: Codex r1 on #1454: with Codex out and Antigravity available, the usage-only selector picked
+// Antigravity for any work. Eligibility now runs first: Antigravity serves only its three uses.
+test('eligibility: with Codex out and Antigravity available, a review is never routed to Gemini', () => {
+  const usage = withVendors({ codex: fullCodex('2026-11-20T00:02:00.000Z'), antigravity: vendor({ source: 't3-cache:antigravity' }) });
+  const only = pickScheduleProvider(usageFromTokenlayer(usage, FIRE), [codex, flash], FIRE, { use: 'review' });
+  assert.equal(only.ok, false);
+  assert.equal(only.pick, undefined);
+  assert.deepEqual(only.skipped.map(s => [s.provider, s.state]), [['codex-worker', 'exhausted'], ['antigravity', 'ineligible']]);
+  const withClaude = pickScheduleProvider(usageFromTokenlayer(usage, FIRE), [codex, opus, flash], FIRE, { use: 'recon' });
+  assert.deepEqual(withClaude.pick, opus);
+  assert.equal(withClaude.fallback, null, 'Antigravity is never the fallback for recon');
+});
+
+test('eligibility: each of the three uses may pick Antigravity; any other use or a missing use may not', () => {
+  const usage = { 'codex-worker': { state: 'exhausted', resets_at: null }, antigravity: { state: 'ok' } };
+  for (const use of sp.ANTIGRAVITY_USES) assert.deepEqual(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).pick, flash, use);
+  for (const use of ['review', 'build', 'council', 'lead', 'gather', 'recon']) {
+    assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).ok, false, use);
+  }
+  assert.throws(() => pickScheduleProvider(usage, [codex, flash], FIRE), /antigravity candidate needs a use/);
+  assert.deepEqual(pickScheduleProvider({}, [codex], FIRE).pick, codex, 'no Antigravity candidate needs no use');
+  assert.deepEqual(sp.ANTIGRAVITY_USES, JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles['gemini.judgment'].use_only);
+});
 
 test('vendors: codex at 100 with a reset after fire time is skipped for both codex instances', () => {
   const usage = withVendors({ codex: fullCodex('2026-11-20T00:02:00.000Z'), antigravity: vendor({ source: 't3-cache:antigravity' }) });

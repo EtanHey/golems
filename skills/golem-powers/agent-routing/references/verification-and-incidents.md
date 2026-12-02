@@ -10,7 +10,7 @@ Every collab declares the route before spawning:
 ## Agent Routing
 | Task | Tool | Agent ID | Surface/Workspace | Goal File | Report Path | DONE Marker | Status |
 |---|---|---|---|---|---|---|---|
-| Scan schema | Gemini gatherer | agent:abc | surface:XX / workspace:1 | goals/schema.md | reports/schema.md | DONE_SCHEMA | PENDING |
+| Scan schema | Codex Terra gatherer | agent:abc | surface:XX / workspace:1 | goals/schema.md | reports/schema.md | DONE_SCHEMA | PENDING |
 | Implement fix | Codex | agent:def | surface:YY / workspace:1 | goals/fix.md | reports/fix.md | DONE_FIX | PENDING |
 | Coordinate | Claude | self | self | collab.md | final-report.md | DONE_ORC | IN_PROGRESS |
 ```
@@ -61,7 +61,7 @@ PAUSE. Am I about to change code or files?
 - Coordinating Claude? Route it to Codex unless `/agent-routing` § Lead Topology authorizes its tiny-lead exception.
 - Domain agent with no assigned Codex? It may be the implementer.
 - Domain agent with assigned Codex? Send it to that Codex.
-- Read-only scan/query? Gemini gatherer under the SSOT.
+- Read-only scan/query? The § Gathering route under the SSOT (the 2026-11-27 21:09 ruling), never Gemini.
 - SkillCreator-domain path without skillCreator? Stop and route for audit.
 ```
 
@@ -75,7 +75,7 @@ crossing it as a routing smell and inspect whether the lead absorbed worker work
 
 | Task | Tool | Rationale |
 |---|---|---|
-| [gathering task] | Gemini gatherer (read-only) | Scanning, no changes |
+| [gathering task] | Codex Terra gatherer (read-only) | Scanning, no changes |
 | [implementation task] | Codex | File changes |
 | [coordination task] | Claude | Orchestration and user interaction |
 

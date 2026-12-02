@@ -13,7 +13,9 @@ Why this exists: "Codex seats must not poll collabs; T3 delegate completions alr
   instance and model from its live catalog (the composer's catalog, custom models included), never a native tool's model list:
   that list is not the full set.
 - Resolve the role first (`node scripts/model-roles.mjs <role> --field model`), then match it in
-  the catalog. Pin `target.providerInstanceId`, `target.model` and the effort option the catalog
+  the catalog. Until Fri 4 Dec 2026 21:00 IST a Codex worker pins `gpt-6.2-sol` instead of the model
+  `codex.implement` resolves to, and a lead runs at most two Codex children at once (SKILL.md § Temporary:
+  until a Claude weekly meter resets); both revert at that reset. Pin `target.providerInstanceId`, `target.model` and the effort option the catalog
   advertises in `target.options` on every dispatch (canon #5: "Every Agent/Workflow/Task
   spawn pins its model explicitly."). An inherited model is not a pin.
 - The role's model is missing from the catalog → report `BLOCKED` to the lead. Never substitute.
