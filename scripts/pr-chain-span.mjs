@@ -19,7 +19,7 @@
  * references in prose may instead mean a PR in another repository.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const hours = (a, b) => (b - a) / 3600000;
 const date = value => { const n = Date.parse(value); if (!Number.isFinite(n)) throw new Error(`Invalid date: ${value}`); return n; };
@@ -60,7 +60,7 @@ export function measure(input, since, until, repo = 'EtanHey/golems') {
   const perPr = prs.filter(p => cohort(p) && p.merged !== null).map(row);
   return { window: { since, until, cohort: 'root opened in [since, until); all descendants retained' }, precisionLimits: 'WEAVE rework: 66% strict / 86% lenient, n=35; stack/supersede unsampled; this extractor uncalibrated; current branch metadata only', excludedDependabot: input.length - prs.length, excludedRoots, chains, perPr, chainSpanHours: stats(chains.map(c => c.spanHours)), perPrHours: stats(perPr.map(p => p.openToMergeHours)) };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const args = process.argv.slice(2), options = {}; let repo = 'EtanHey/golems';
     if (args[0] && !args[0].startsWith('--')) repo = args.shift();
