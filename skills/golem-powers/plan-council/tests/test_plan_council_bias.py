@@ -137,6 +137,62 @@ def test_a_neon_or_gemini_r4_ballot_is_refused_because_the_seat_is_vacant(tmp_pa
         assert "R4 Neon/Gemini seat is vacant" in result.stdout, (family, result.stdout)
 
 
+# AIDEV-NOTE: Codex r1 on #1454: the merge gate grouped by family and dropped seat identity, so a missing R3,
+# a non-Gemini R4 or a family on the wrong seat still exited 0 with a merged score. It now needs exactly one
+# signature per ballot and exactly the pairs R1 opus, R2 sol, R3 fable.
+def _ballot(directory, name, score, signature):
+    (directory / name).write_text(
+        f"| Lane | Score | Merged |\n|---|---:|---:|\n| W3 preconditions | {score} | 3 |\n\n{signature}\n")
+
+
+def test_a_missing_r3_is_refused(tmp_path):
+    _ballot(tmp_path, "r1.md", 9, "— R1 · opus · Claude Code")
+    _ballot(tmp_path, "r2.md", 8, "— R2 · sol · Codex")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2, result.stdout
+    assert "missing R3" in result.stdout
+
+
+def test_a_non_gemini_r4_is_refused(tmp_path):
+    _three_seat(tmp_path, merged=1)
+    _ballot(tmp_path, "r4.md", 1, "— R4 · fable · Claude CLI")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2, result.stdout
+    assert "R4 is not a council seat" in result.stdout
+
+
+def test_r4_replacing_r3_is_refused(tmp_path):
+    _ballot(tmp_path, "r1.md", 9, "— R1 · opus · Claude Code")
+    _ballot(tmp_path, "r2.md", 8, "— R2 · sol · Codex")
+    _ballot(tmp_path, "r4.md", 1, "— R4 · fable · Claude CLI")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2 and "R4 is not a council seat" in result.stdout, result.stdout
+
+
+def test_a_seat_family_mismatch_is_refused(tmp_path):
+    _ballot(tmp_path, "r1.md", 9, "— R1 · opus · Claude Code")
+    _ballot(tmp_path, "r2.md", 3, "— R2 · fable · Claude CLI")
+    _ballot(tmp_path, "r3.md", 8, "— R3 · sol · Codex")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2, result.stdout
+    assert "seat/family mismatch: R2 is the sol seat, signed fable" in result.stdout
+
+
+def test_a_ballot_with_two_signatures_is_refused(tmp_path):
+    _three_seat(tmp_path, merged=3)
+    (tmp_path / "r3.md").write_text("| Lane | Score |\n|---|---:|\n| W3 preconditions | 3 |\n\n"
+                                    "— R3 · fable · Claude CLI\n— R1 · opus · Claude Code\n")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2 and "exactly one seat signature, found 2" in result.stdout, result.stdout
+
+
+def test_a_duplicate_seat_is_refused(tmp_path):
+    _three_seat(tmp_path, merged=3)
+    _ballot(tmp_path, "r3b.md", 4, "— R3 · fable · Claude CLI")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2 and "duplicate R3" in result.stdout, result.stdout
+
+
 def test_a_gemini_signature_on_any_seat_number_is_refused(tmp_path):
     # Relabelling a Gemini ballot as R3 does not seat it either.
     (tmp_path / "r1.md").write_text("| Lane | Score |\n|---|---:|\n| W3 preconditions | 9 |\n\n— R1 · opus · Claude Code\n")

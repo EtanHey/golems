@@ -70,6 +70,21 @@ test('every Gemini role is restricted to the three Antigravity uses and never_fo
   }
   const bad = config(); bad.roles['gemini.judgment'].use_only = ['review'];
   assert.ok(validate(bad, schema()).some(e => e.includes('use_only')), 'schema refuses a use outside the three');
+  // Codex r1 on #1454 (P3): the schema enforces the exact set, not only the vocabulary.
+  for (const [label, mutate] of [
+    ['duplicate narration-only entries', r => { r.use_only = ['narration-scripts', 'narration-scripts', 'narration-scripts']; }],
+    ['a subset of the three', r => { r.use_only = ['narration-scripts']; }],
+    ['a fourth entry', r => { r.use_only = [...ANTIGRAVITY_USES, 'narration-scripts']; }],
+    ['never_for "nothing"', r => { r.never_for = 'nothing'; }],
+  ]) {
+    for (const name of ['gemini.gather.text', 'gemini.gather.visual', 'gemini.judgment']) {
+      const c = config(); mutate(c.roles[name]);
+      assert.ok(validate(c, schema()).length, `${name}: ${label} must be refused`);
+    }
+  }
+  // Non-Gemini roles keep a free-text never_for.
+  const free = config(); free.roles['claude.judgment'].never_for = 'nothing';
+  assert.deepEqual(validate(free, schema()), []);
 });
 test('resolver known, unknown, candidate and optional fields', () => {
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });

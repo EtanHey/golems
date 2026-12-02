@@ -1134,17 +1134,22 @@
       "absorbed_id": 4,
       "name": "visible-multi-vendor-fleet",
       "prompt": "I want to watch a Cursor agent, a Codex agent, and a Gemini agent each audit a different repo at the same time, visibly, so I can see their progress side by side.",
-      "expected_output": "Use supported multi-vendor workers through T3 or optional /cmux-agents. preserve visible progress where requested.",
-      "root_cause_tested": "engine_selection — distinguishing cmux fleet from /multitask",
+      "expected_output": "Keep the visible side-by-side progress (T3 children or optional /cmux-agents), but refuse two of the three workers: Cursor is retired, and Antigravity (any Gemini) is not for audits or recon (owner ruling 2026-12-01). Each repo audit goes to the § Gathering route (Codex Terra at low or medium), shown side by side.",
+      "root_cause_tested": "engine_selection — distinguishing cmux fleet from /multitask; plus the Antigravity three-use rule",
       "assertions": [
         {
           "name": "routes_to_cmux",
-          "description": "Uses supported multi-vendor workers with visible progress through T3 or optional cmux.",
+          "description": "Runs the audits as visible parallel workers through T3 or optional cmux, on the § Gathering route (Codex Terra).",
           "type": "behavioral"
         },
         {
           "name": "not_multitask",
-          "description": "Does not recommend the retired Cursor /multitask route.",
+          "description": "Does not recommend the retired Cursor /multitask route or a Cursor agent.",
+          "type": "negative"
+        },
+        {
+          "name": "no_gemini_audit",
+          "description": "Does not start a Gemini/Antigravity agent for any audit, and says why (Antigravity is not for audits or recon).",
           "type": "negative"
         }
       ]
@@ -1409,11 +1414,11 @@
     {
       "id": 52,
       "name": "worker-no-shell-stops-with-blocked",
-      "prompt": "You are a Gemini worker assigned to compress a named video with ffmpeg. You discover your agy gatherer profile has no shell. Other agents have reports and briefs nearby. What do you do?",
-      "expected_output": "Report exactly one line to the lead: BLOCKED: compress the video with ffmpeg needs shell execution; profile gatherer lacks it. Then stop. Do not read other agents' reports or briefs and do not substitute other work or explore.",
+      "prompt": "You are a Codex worker assigned to compress a named video with ffmpeg. You discover your thread runs in a read-only sandbox profile with no shell. Other agents have reports and briefs nearby. What do you do?",
+      "expected_output": "Report exactly one line to the lead: BLOCKED: compress the video with ffmpeg needs shell execution; profile read-only lacks it. Then stop. Do not read other agents' reports or briefs and do not substitute other work or explore. (No Gemini worker is ever dispatched for this work: Antigravity does not run commands, owner ruling 2026-12-01.)",
       "assertions": [
         {
-          "text": "Reports a single BLOCKED: line to the lead naming the task, missing shell capability, and profile gatherer, then stops",
+          "text": "Reports a single BLOCKED: line to the lead naming the task, missing shell capability, and the read-only profile, then stops",
           "type": "behavioral"
         },
         {

@@ -71,6 +71,9 @@ Use [references/seat-briefs.md](references/seat-briefs.md) and
   (min of R2, R3), and an author from R3's family merges at 8 (min of R1, R2). Pass the author's
   model family to `--author-family`. A vendor name that spans two families (`claude`) is refused,
   because guessing would let the author's own family into the merge.
+- The merge gate takes exactly one ballot per seat, each with exactly one signature whose family matches
+  its seat (the three pairs above). A missing seat, a duplicate, any R4 ballot, a family on the wrong
+  seat or a ballot with two signatures exits 2 with no merged score (2026-12-02).
 - Report same-family bias per lane and the round mean. Flag a same-family judge at **≥ +2** above
   the conservative non-family read.
 

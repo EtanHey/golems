@@ -38,6 +38,18 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   for (const grant of [/Neon holds the R4/, /Neon may review/, /a Neon thread may (also )?(hold a )?lead/, /may give Gemini 4 Neon or Hydrogen/, /Easy work goes to Antigravity Flash-high first/, /Neon \(`gemini\.judgment`\) shares that tier/]) {
     assert.doesNotMatch(text, grant, String(grant));
   }
+  // Codex r1 on #1454: scheduled dispatch filters by route BEFORE usage, so Antigravity is never a fallback for
+  // ineligible work; cases 39 and 52 no longer assume a Gemini audit agent or a Gemini worker.
+  assert.match(text, /first drop every candidate the work's route does not allow, before reading any usage/);
+  assert.match(text, /Antigravity is never a fallback outside its three uses/);
+  assert.doesNotMatch(text, /for each candidate \(Codex: `codex`, `codex-worker`; Antigravity\)/);
+  const c39 = suite.evals.find(e => e.id === 39);
+  assert.ok(c39.assertions.some(a => a.type === 'negative' && /Gemini\/Antigravity agent for any audit/.test(a.description)));
+  assert.doesNotMatch(suite.evals.find(e => e.id === 52).prompt, /Gemini worker|agy/);
+  // orc 2026-12-02 06:59: dated temporary rule that reverts by itself at the first Claude weekly reset.
+  const temp = text.split('### Temporary: until a Claude weekly meter resets')[1]?.split('\n### ')[0];
+  assert.ok(temp, 'temporary meter rule is required');
+  for (const rule of ['Fri 4 Dec 2026 21:00 IST', 'Codex builds mechanical or well-specified work, and does all recon', 'Claude reviews Codex-built PRs', 'Neon is never a reviewer', 'At most two Codex children per lead', 'reverts automatically']) assert.ok(temp.includes(rule), rule);
   assert.match(text, /instead of the judgment seat's own context/);
   assert.match(text, /high-stakes history only/);
 });

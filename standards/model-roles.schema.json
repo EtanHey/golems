@@ -13,7 +13,13 @@
       "type": "object",
       "minProperties": 1,
       "allOf": [{"patternProperties": {
-        "^gemini\\.": {"required": ["launcher_tier", "use_only", "never_for"]}
+        "^gemini\\.": {
+          "required": ["launcher_tier", "use_only", "never_for"],
+          "properties": {
+            "use_only": {"minItems": 3, "maxItems": 3, "uniqueItems": true},
+            "never_for": {"enum": ["review, build, council (no /plan-council seat), lead, gather, recon, verifying, deciding: anything outside use_only (owner ruling 2026-12-01); any brief without the hard rules from /agent-routing § Antigravity (Neon/Gemini) (an Antigravity thread has no guard hooks)"]}
+          }
+        }
       }}],
       "additionalProperties": {
         "type": "object",

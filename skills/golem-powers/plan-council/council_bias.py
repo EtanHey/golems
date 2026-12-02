@@ -25,6 +25,10 @@ def _header_key(value: str) -> str:
 # 2026-12-01): a ballot signed by any Gemini model (gemini, neon, flash, ...) has no family and is refused.
 _AMBIGUOUS_AUTHOR = {"claude": ("opus", "fable"), "anthropic": ("opus", "fable")}
 _GEMINI = re.compile(r"\b(gemini|neon|antigravity)\b")
+# The merge gate needs exactly these three seat/family pairs: a missing seat, an extra seat (R4 included,
+# whatever signs it) or a family on the wrong seat would merge a score from the wrong ballot set.
+_SEATS = {"R1": "opus", "R2": "sol", "R3": "fable"}
+_SEAT_ID = re.compile(r"^\s*[—-]\s*(R\d+)\s*·", re.IGNORECASE)
 
 
 def _family(value: str) -> str | None:
@@ -84,15 +88,24 @@ def _index(headers: list[str], kind: str) -> int | None:
 
 def parse_ballot(path: Path) -> dict:
     text = path.read_text()
-    signature = _SIGNATURE.search(text)
-    if not signature:
+    signatures = list(_SIGNATURE.finditer(text))
+    if not signatures:
         raise ValueError(f"{path}: missing family signature")
+    if len(signatures) != 1:
+        raise ValueError(f"{path}: expected exactly one seat signature, found {len(signatures)}")
+    signature = signatures[0]
     if _GEMINI.search(signature.group(0).casefold()):
         raise ValueError(f"{path}: signature has no recognized model family: the R4 Neon/Gemini seat is vacant "
                          "(owner ruling 2026-12-01); the council has R1-R3 only")
     family = _family(signature.group(0))
     if not family:
         raise ValueError(f"{path}: signature has no recognized model family")
+    seat = _SEAT_ID.match(signature.group(0)).group(1).upper()
+    if seat not in _SEATS:
+        raise ValueError(f"{path}: {seat} is not a council seat; the council has R1-R3 only (R4 is vacant, "
+                         "owner ruling 2026-12-01)")
+    if family != _SEATS[seat]:
+        raise ValueError(f"{path}: seat/family mismatch: {seat} is the {_SEATS[seat]} seat, signed {family}")
     lanes = {}
     for headers, cells in _table_rows(text):
         lane_i, score_i = _index(headers, "lane"), _index(headers, "score")
@@ -115,7 +128,7 @@ def parse_ballot(path: Path) -> dict:
             }
     if not lanes:
         raise ValueError(f"{path}: no Lane/Score table rows")
-    return {"path": path, "family": family, "lanes": lanes}
+    return {"path": path, "seat": seat, "family": family, "lanes": lanes}
 
 
 def analyze_ballots(paths, author_family: str) -> dict:
@@ -128,6 +141,14 @@ def analyze_ballots(paths, author_family: str) -> dict:
             "pass the author's model family: opus, sol or fable"
         )
     author_family = _family(author_family) or requested
+    seats = sorted(ballot["seat"] for ballot in ballots)
+    if seats != sorted(_SEATS):
+        missing = sorted(set(_SEATS) - set(seats))
+        duplicate = sorted({seat for seat in seats if seats.count(seat) > 1})
+        detail = "; ".join(part for part in (
+            f"missing {', '.join(missing)}" if missing else "",
+            f"duplicate {', '.join(duplicate)}" if duplicate else "") if part)
+        raise ValueError(f"the merge needs exactly one ballot per seat R1 opus, R2 sol, R3 fable: {detail}")
     if len({ballot["family"] for ballot in ballots}) != len(ballots):
         raise ValueError("each ballot must represent a distinct model family")
     lane_sets = [set(ballot["lanes"]) for ballot in ballots]

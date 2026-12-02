@@ -33,6 +33,8 @@ export function validate(value, schema, path = '$', errors = []) {
   }
   if (type === 'array') {
     if (value.length < (schema.minItems ?? 0)) errors.push(`${path}: too few items`);
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) errors.push(`${path}: too many items`);
+    if (schema.uniqueItems && new Set(value.map(item => JSON.stringify(item))).size !== value.length) errors.push(`${path}: duplicate items`);
     if (schema.items) value.forEach((child, i) => validate(child, schema.items, `${path}[${i}]`, errors));
   }
   return errors;
