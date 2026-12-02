@@ -3,6 +3,7 @@
 //   node launchd/adopt-job-app.mjs <label> [--dry-run] [--host m4|m1] [--sign IDENTITY]
 //   node launchd/adopt-job-app.mjs <label> --rollback [--dry-run] [--host m4|m1]
 //   node launchd/adopt-job-app.mjs <label> --relocate [--dry-run] [--host m4|m1]   (move onto appsDir/name/icon)
+//   node launchd/adopt-job-app.mjs <label> --retire '<Name>.app' [--dry-run] [--host m4|m1]
 // Test seams: HOME, JOB_APPS_MANIFEST, JOB_APPS_LAUNCHCTL, JOB_APPS_LSREGISTER;
 // --adhoc-for-test is refused unless HOME is synthetic.
 import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,7 @@ const repoRoot = path.resolve(here, '..');
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 const PRIVACY = ['none-found', 'not-scanned', 'needs-loader'];
 const LABEL = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const APP_BASENAME = /^[^/\\:\x00-\x1f]+\.app$/;
 export const NAME_PREFIX = 14;
 /**
  * The apps folder must not be (inside) an Applications folder, which the Apps view lists, and must sit in a `.noindex`
@@ -108,15 +110,16 @@ export function loadManifest(file = process.env.JOB_APPS_MANIFEST || path.join(h
 
 function parse(argv) {
   const options = { label: argv[0] };
-  if (!LABEL.test(options.label ?? '')) throw Error('usage: adopt-job-app.mjs <label> [--dry-run] [--rollback|--relocate] [--host NAME] [--sign IDENTITY]');
+  if (!LABEL.test(options.label ?? '')) throw Error('usage: adopt-job-app.mjs <label> [--dry-run] [--rollback|--relocate|--retire NAME.app] [--host NAME] [--sign IDENTITY]');
   for (let i = 1; i < argv.length; i++) {
     const key = argv[i];
     if (['--dry-run', '--rollback', '--relocate', '--adhoc-for-test'].includes(key)) { options[key.slice(2)] = true; continue; }
-    if (!['--host', '--sign'].includes(key) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw Error(`invalid option or missing value: ${key}`);
+    if (!['--host', '--sign', '--retire'].includes(key) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw Error(`invalid option or missing value: ${key}`);
     options[key.slice(2)] = argv[++i];
   }
   if (options['adhoc-for-test'] && options.sign) throw Error('use either --sign or --adhoc-for-test');
-  if (options.rollback && options.relocate) throw Error('use either --rollback or --relocate');
+  if ([options.rollback, options.relocate, options.retire].filter(Boolean).length > 1) throw Error('choose one of --rollback, --relocate or --retire');
+  if (options.retire && (options.sign || options['adhoc-for-test'])) throw Error('--retire does not sign apps');
   return options;
 }
 
@@ -125,8 +128,12 @@ export function context(options, env = process.env) {
   if (!home || !path.isAbsolute(home) || path.resolve(home) !== home) throw Error('canonical absolute HOME required');
   if (options['adhoc-for-test'] && home === os.userInfo().homedir) throw Error('--adhoc-for-test needs a synthetic HOME; installed jobs use the Developer ID identity');
   const manifest = loadManifest(env.JOB_APPS_MANIFEST || undefined);
-  const job = manifest.jobs.find(j => j.label === options.label);
-  if (!job) throw Error(`${options.label} is not in the job-apps manifest`);
+  const activeJob = manifest.jobs.find(j => j.label === options.label);
+  if (options.retire) {
+    if (activeJob) throw Error(`${options.label} is still in the job-apps manifest; refusing to retire it`);
+    if (!APP_BASENAME.test(options.retire)) throw Error('--retire requires an app basename ending in .app');
+  } else if (!activeJob) throw Error(`${options.label} is not in the job-apps manifest`);
+  const job = activeJob ?? { label: options.label, hosts: Object.keys(manifest.hosts) };
   // A deferred job must not be reloaded; rollback stays available.
   if (job.deferred && !options.rollback) throw Error(`${job.label} is deferred: ${job.deferred}`);
   // A hand-patched plist would be reverted by the next install; the installer adopts it instead.
@@ -145,12 +152,12 @@ export function context(options, env = process.env) {
   // The manifest form passed validation; the effective folder on this host must too (a symlinked Jobs.noindex
   // pointing into ~/Applications, say).
   assertAppsDirPolicy(canonical(appsDir), realpathSync(home));
-  const app = path.join(appsDir, `${job.name}.app`);
+  const app = activeJob && path.join(appsDir, `${job.name}.app`);
   return {
     home, host, job, manifest, appsDir, app,
     formerAppsDirs: (manifest.formerAppsDirs ?? []).map(d => tilde(d, home)),
     retiredDir: path.join(appsDir, 'retired'),
-    launcher: path.join(app, 'Contents/MacOS/JobLauncher'),
+    launcher: app && path.join(app, 'Contents/MacOS/JobLauncher'),
     id: `${job.label}.app`,
     plist: path.join(home, 'Library/LaunchAgents', `${job.label}.plist`),
     backupsDir: tilde(manifest.backupsDir, home),
@@ -437,33 +444,95 @@ function repointedPlist(c, launcher) {
  * "<old name>.<stamp>" with a default or folder icon. With the copy gone the row resolves to the new app (M4, Dec 2026).
  */
 const RETIRED = '.zip';
-function removeBundle(c, app) {
+function assertRemovableBundle(c, app) {
   // Only this job's verified JobLauncher bundle, a real directory directly in an approved folder that is not the
   // active app; file by file, never following a symlink (never a recursive force delete).
   const dir = path.dirname(app);
   if (![...c.formerAppsDirs, c.appsDir].includes(dir)) throw Error(`refusing to remove ${app}: outside the apps folders`);
   assertNoSymlinks(c.home, app);
   if (!verifiedJobApp(app, c.id)) throw Error(`refusing to remove ${app}: not a complete, signed job app ${c.id}`);
-  if (realpathSync(app) !== path.join(realpathSync(dir), path.basename(app)) || (existsSync(c.app) && realpathSync(app) === realpathSync(c.app))) throw Error(`refusing to remove ${app}: it resolves to another bundle`);
-  removeTree(app);
+  if (realpathSync(app) !== path.join(realpathSync(dir), path.basename(app)) || (c.app && existsSync(c.app) && realpathSync(app) === realpathSync(c.app))) throw Error(`refusing to remove ${app}: it resolves to another bundle`);
 }
 /** Remove a folder file by file, never following a symlink (never a recursive force delete). */
 function removeTree(d) {
   for (const name of readdirSync(d)) { const f = path.join(d, name); const st = lstatSync(f); if (st.isDirectory() && !st.isSymbolicLink()) removeTree(f); else unlinkSync(f); }
   rmdirSync(d);
 }
-function retire(c, app, log) {
-  if (!verifiedJobApp(app, c.id)) throw Error(`refusing to retire ${app}: not a complete, signed job app ${c.id}`);
-  spawnSync(c.lsregister, ['-u', app], { stdio: 'ignore' });
-  privateBackupsDir(c); // the archive sits next to nothing launchd or Spotlight reads
+function retire(c, app, log, checkLoaded) {
+  assertRemovableBundle(c, app);
+  const before = lstatSync(app);
+  assertNoSymlinks(c.home, c.retiredDir);
   mkdirSync(c.retiredDir, { recursive: true, mode: 0o700 });
-  const target = path.join(c.retiredDir, `${path.basename(app, '.app')}.${stamp()}${RETIRED}`);
+  const target = path.join(c.retiredDir, `${path.basename(app, '.app')}.${stamp()}.${randomBytes(3).toString('hex')}${RETIRED}`);
   command('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, target]);
   if (!lstatSync(target).size) throw Error(`archive ${target} is empty; ${app} left in place`);
-  removeBundle(c, app);
+  assertRemovableBundle(c, app);
+  checkLoaded?.();
+  const after = lstatSync(app);
+  if (before.dev !== after.dev || before.ino !== after.ino) throw Error(`${app} was replaced during archiving; archive kept at ${target}`);
+  spawnSync(c.lsregister, ['-u', app], { stdio: 'ignore' });
+  removeTree(app);
   log(`retired ${app} -> ${target}`);
   const dir = path.dirname(app);
   if (c.formerAppsDirs.includes(dir) && !readdirSync(dir).length) { rmdirSync(dir); log(`removed empty ${dir}`); }
+}
+
+/** One snapshot covers loaded jobs across domains, including jobs that are loaded but not running. */
+function assertUnreferenced(c, app) {
+  // dumpstate is diagnostic output. Require the domain and service framing before using it as evidence.
+  // Keep its contents (which may include environment values) out of both logs and exception output.
+  const fail = () => { throw Error('cannot verify loaded launchd jobs: launchctl dumpstate failed or its format is unrecognized'); };
+  const { stdout, status } = spawnSync(c.launchctl, ['dumpstate'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (status !== 0 || !stdout?.trimEnd().endsWith('\n}')) fail();
+  const scopes = new Set();
+  let services = 0;
+  const appPath = realpathSync(app).toLowerCase();
+  const bundleId = c.id.toLowerCase();
+  const references = line => {
+    const value = line.trim();
+    const folded = value.toLowerCase();
+    if (folded.includes(appPath) || folded.includes(bundleId)) return true;
+    const file = value.match(/^(?:program|path|bundle path) = (\/.*)$/)?.[1] ?? value;
+    if (!path.isAbsolute(file)) return false;
+    try {
+      const resolved = realpathSync(file).toLowerCase();
+      return resolved === appPath || resolved.startsWith(appPath + path.sep);
+    } catch { return false; }
+  };
+  for (const [, domain, label, body] of stdout.matchAll(/^(system|(?:gui|user|pid)\/\d+)(?:\/(.+?))? = \{\n([\s\S]*?)^\}$/gm)) {
+    if (!label) {
+      if (/^\tservice count = \d+$/m.test(body)) scopes.add(domain);
+      continue;
+    }
+    if (!/^\tdomain = /m.test(body) || !/^\tstate = /m.test(body) || !/^\tpath = /m.test(body)) fail();
+    services++;
+    if (label === c.job.label) throw Error(`refusing to retire ${app}: ${domain}/${label} is loaded`);
+    if (body.split('\n').some(references)) throw Error(`refusing to retire ${app}: ${domain}/${label} references it`);
+  }
+  if (!scopes.has('system') || !scopes.has(c.domain) || !scopes.has(`user/${process.getuid()}`) ||
+      !services || services !== (stdout.match(/^\tdomain = /gm)?.length ?? 0)) fail();
+}
+
+/** Archive a retired label's bundle without reading, rewriting or loading any installed plist. */
+function retireJob(c, options, log = console.log) {
+  const app = path.join(c.appsDir, options.retire);
+  const work = () => {
+    assertNoSymlinks(c.home, app);
+    try { lstatSync(app); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      log(`${app} is already absent`);
+      return;
+    }
+    assertRemovableBundle(c, app);
+    assertNoSymlinks(c.home, c.retiredDir);
+    const checkLoaded = () => assertUnreferenced(c, app);
+    checkLoaded();
+    if (options['dry-run']) { log(`dry run: would archive ${app} under ${c.retiredDir} and remove the bundle`); return; }
+    retire(c, app, log, checkLoaded);
+  };
+  if (options['dry-run']) return work();
+  assertNoSymlinks(c.home, c.backupsDir);
+  return withLock(c, work);
 }
 
 /**
@@ -592,6 +661,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (process.platform !== 'darwin') throw Error('macOS required');
     const options = parse(process.argv.slice(2));
     const c = context(options);
-    (options.rollback ? rollback : options.relocate ? relocate : adopt)(c, options);
+    (options.retire ? retireJob : options.rollback ? rollback : options.relocate ? relocate : adopt)(c, options);
   } catch (error) { console.error(`adopt-job-app: ${error.message}`); process.exitCode = 1; }
 }

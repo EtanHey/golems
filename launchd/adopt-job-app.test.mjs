@@ -9,11 +9,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, 'adopt-job-app.mjs');
 const manifestFile = path.join(here, 'job-apps.json');
 
-test('checked-in manifest: 27 jobs, valid, installer-owned jobs await owner reinstall, no private paths', async () => {
+test('checked-in manifest: 26 active jobs, installer-owned jobs await owner reinstall, no private paths', async () => {
   const { validateManifest } = await import('./adopt-job-app.mjs');
   const text = readFileSync(manifestFile, 'utf8');
   const manifest = validateManifest(JSON.parse(text));
-  assert.equal(manifest.jobs.length, 27);
+  assert.ok(!manifest.jobs.some(job => job.label === 'com.golems.tts-daemon'), 'VoiceBar owns the speech daemon');
+  assert.equal(manifest.jobs.length, 26);
   // Step 2 (Dec 2026): every M4 job that needs no loader and is not deferred is adopted on the M4; nothing on the M1 yet.
   const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
   assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
@@ -115,6 +116,11 @@ function setup() {
   writeFileSync(launchctl, `#!/bin/bash
 echo "$*" >> '${calls}'
 case "$1" in
+  dumpstate) if [ -n "$FAKE_DUMPSTATE_AFTER_ARCHIVE" ] && [ -d '${home}/Library/Application Support/Golems/Jobs.noindex/retired' ]; then
+      cat "$FAKE_DUMPSTATE_AFTER_ARCHIVE"
+    else
+      [ -n "$FAKE_DUMPSTATE" ] && cat "$FAKE_DUMPSTATE"
+    fi ;;
   list) if [ -e '${sticky}' ]; then exit 1; fi
     if [ -e '${listFail}' ]; then rm '${listFail}'; exit 1; fi
     printf 'PID\\tStatus\\tLabel\\n'; while read -r l; do [ -z "$l" ] || printf -- '-\\t0\\t%s\\n' "$l"; done < '${state}' ;;
@@ -220,6 +226,106 @@ function oldLayout(t) {
   return { former, oldApp, oldLauncher: path.join(oldApp, 'Contents/MacOS/JobLauncher'), oldBytes: readFileSync(t.plist) };
 }
 const retiredDir = t => path.join(t.home, 'Library/Application Support/Golems/Jobs.noindex/retired');
+
+function retirementFixture() {
+  const t = setup();
+  const adopted = t.run(['--adhoc-for-test']);
+  assert.equal(adopted.status, 0, adopted.stderr);
+  const manifest = JSON.parse(readFileSync(t.manifest, 'utf8'));
+  manifest.jobs = [];
+  const activeManifest = path.join(t.home, 'active-manifest.json');
+  writeFileSync(activeManifest, readFileSync(t.manifest));
+  writeFileSync(t.manifest, JSON.stringify(manifest));
+  const snapshot = path.join(t.home, 'launchd-snapshot');
+  const domains = ['system', `gui/${process.getuid()}`, `user/${process.getuid()}`];
+  const snapshotWith = (...services) => writeFileSync(snapshot, [
+    ...domains.map(domain => `${domain} = {\n\ttype = example\n\tservice count = 1\n}`),
+    'system/com.example.unrelated = {\n\tpath = /some.plist\n\tstate = not running\n\tprogram = /usr/bin/true\n\tdomain = system\n}',
+    ...services,
+  ].join('\n') + '\n');
+  snapshotWith();
+  const service = (target, program, extra = '') =>
+    `${target} = {\n\tpath = /example.plist\n\tstate = not running\n\tprogram = ${program}\n\tdomain = ${target.slice(0, target.lastIndexOf('/'))}\n${extra}}`;
+  const retire = (args = [], env = {}) => t.run(['--retire', path.basename(t.app), ...args], {
+    FAKE_DUMPSTATE: snapshot, ...env,
+  });
+  return { ...t, retire, snapshot, snapshotWith, service, activeManifest };
+}
+
+test('retire: dry run and archive a signed app after its job leaves the manifest, with or without its unloaded plist', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const removePlist of [false, true]) {
+    const t = retirementFixture();
+    const plist = readFileSync(t.plist);
+    const backups = t.listBackups('backup');
+    const launchdWrites = () => t.log().filter(line => /^(bootout|bootstrap) /.test(line));
+    const before = launchdWrites();
+    if (removePlist) unlinkSync(t.plist);
+    const dry = t.retire(['--dry-run']);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, /dry run: would .*archive/);
+    assert.ok(existsSync(t.launcher));
+    assert.equal(existsSync(retiredDir(t)), false);
+    const result = t.retire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /retired .*Example Adopt\.app -> .*\.zip/);
+    assert.equal(existsSync(t.app), false);
+    const [archive] = readdirSync(retiredDir(t));
+    const restored = path.join(t.home, 'restored');
+    assert.equal(spawnSync('/usr/bin/ditto', ['-x', '-k', path.join(retiredDir(t), archive), restored]).status, 0);
+    assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', path.join(restored, path.basename(t.app))]).status, 0);
+    if (removePlist) assert.equal(existsSync(t.plist), false);
+    else assert.deepEqual(readFileSync(t.plist), plist);
+    assert.deepEqual(t.listBackups('backup'), backups);
+    assert.deepEqual(launchdWrites(), before);
+    const again = t.retire();
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /already absent/);
+    assert.deepEqual(readdirSync(retiredDir(t)), [archive]);
+    assert.equal(t.log().filter(line => line.startsWith('lsregister -u')).length, 1);
+  }
+});
+
+test('retire refuses active jobs, loaded labels and app references, unreadable launchd state, and an altered bundle', { skip: nativeReason, timeout: 90000 }, () => {
+  const t = retirementFixture();
+  const refuse = (result, reason) => {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, reason);
+    assert.ok(existsSync(t.launcher));
+    assert.equal(existsSync(retiredDir(t)), false);
+    assert.equal(t.log().some(line => line.startsWith('lsregister -u')), false);
+  };
+  refuse(t.retire([], { JOB_APPS_MANIFEST: t.activeManifest }), /still in the job-apps manifest/);
+  refuse(t.run(['--retire', '../Example Adopt.app']), /app basename/);
+  t.snapshotWith(t.service(`gui/${process.getuid()}/${LABEL}`, t.program));
+  refuse(t.retire(), /com\.example\.adopt.*loaded/);
+  t.snapshotWith(t.service('system/com.example.other', '/usr/bin/true', `\targuments = {\n\t\t${t.launcher}\n\t}\n`));
+  refuse(t.retire(), /com\.example\.other.*references/);
+  const alias = path.join(t.home, 'launcher-alias');
+  symlinkSync(t.launcher, alias);
+  t.snapshotWith(t.service(`user/${process.getuid()}/com.example.alias`, alias));
+  refuse(t.retire(), /com\.example\.alias.*references/);
+  refuse(t.retire([], { FAKE_DUMPSTATE: '' }), /cannot verify loaded launchd jobs/);
+  writeFileSync(t.snapshot, 'unrecognized inventory\n');
+  refuse(t.retire(), /cannot verify loaded launchd jobs/);
+  t.snapshotWith();
+  symlinkSync(t.home, retiredDir(t));
+  assert.match(t.retire(['--dry-run']).stderr, /is a symlink/);
+  unlinkSync(retiredDir(t));
+  writeFileSync(path.join(t.app, 'Contents/Info.plist'), '{}');
+  refuse(t.retire(), /not a complete, signed job app/);
+});
+
+test('retire keeps the unchanged app and the archive if launchd reports a new reference after archiving', { skip: nativeReason, timeout: 90000 }, () => {
+  const t = retirementFixture();
+  const later = path.join(t.home, 'second-launchd-snapshot');
+  writeFileSync(later, readFileSync(t.snapshot, 'utf8') + t.service('system/com.example.late', t.launcher) + '\n');
+  const result = t.retire([], { FAKE_DUMPSTATE_AFTER_ARCHIVE: later });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /com\.example\.late.*references/);
+  assert.ok(existsSync(t.launcher));
+  assert.equal(readdirSync(retiredDir(t)).length, 1);
+  assert.equal(t.log().some(line => line.startsWith('lsregister -u')), false);
+});
 
 test('relocate: new app at appsDir with the manifest name, plist re-pointed and reloaded, old app retired, former folder removed; idempotent; rollback brings the old app back', { skip: nativeReason, timeout: 90000 }, () => {
   const t = setup();
