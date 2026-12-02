@@ -74,6 +74,7 @@ test('every Gemini role is restricted to the three Antigravity uses and never_fo
   for (const [label, mutate] of [
     ['duplicate narration-only entries', r => { r.use_only = ['narration-scripts', 'narration-scripts', 'narration-scripts']; }],
     ['a subset of the three', r => { r.use_only = ['narration-scripts']; }],
+    ['a Grok use', r => { r.use_only = ['mechanical-edits', ...ANTIGRAVITY_USES.slice(1)]; }],
     ['a fourth entry', r => { r.use_only = [...ANTIGRAVITY_USES, 'narration-scripts']; }],
     ['never_for "nothing"', r => { r.never_for = 'nothing'; }],
   ]) {
@@ -85,6 +86,31 @@ test('every Gemini role is restricted to the three Antigravity uses and never_fo
   // Non-Gemini roles keep a free-text never_for.
   const free = config(); free.roles['claude.judgment'].never_for = 'nothing';
   assert.deepEqual(validate(free, schema()), []);
+});
+test('Grok Build resolves through the Cursor provider with high reasoning and fast mode off', () => {
+  const configured = config();
+  const role = configured.roles['cursor.grok'];
+  assert.ok(role, 'cursor.grok must be configured');
+  assert.equal(role.model, 'grok-4.7');
+  assert.deepEqual(role.use_only, ['gather-recon', 'mechanical-edits', 'non-core-pr-review']);
+  assert.equal(role.t3_delegate.provider, 'cursor');
+  assert.deepEqual(role.t3_delegate.options, { fastMode: false, reasoning_effort: 'high' });
+  for (const [field, mutate] of [
+    ['model', r => { r.model = 'default'; }],
+    ['provider', r => { r.t3_delegate.provider = 'codex'; }],
+    ['fastMode', r => { r.t3_delegate.options.fastMode = true; }],
+    ['fastMode', r => { delete r.t3_delegate.options.fastMode; }],
+    ['reasoning_effort', r => { r.t3_delegate.options.reasoning_effort = 'low'; }],
+    ['use_only', r => { r.use_only = ['core-pr-review']; }],
+    ['use_only', r => { r.use_only = ['gather-recon', 'gather-recon', 'gather-recon']; }],
+  ]) {
+    const bad = structuredClone(configured);
+    mutate(bad.roles['cursor.grok']);
+    assert.ok(validate(bad, schema()).some(error => error.includes(field)), field);
+  }
+  const resolved = spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), 'cursor.grok'], { encoding: 'utf8' });
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.equal(resolved.stdout.trim(), 'grok-4.7');
 });
 test('resolver known, unknown, candidate and optional fields', () => {
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });
