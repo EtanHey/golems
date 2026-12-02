@@ -16,7 +16,8 @@
 # ~/.local/state/golems/worktree-gc/), and the next night continues from it, so the tail of a
 # large fleet is never starved. Exit 4 is PARTIAL: an expected, resumable result that the
 # notifier does not alarm on. 124 now means one worktree outran the whole backstop.
-# Extra arguments pass through to worktree-gc.sh --apply.
+# Extra arguments pass through to worktree-gc.sh --apply. The hourly launcher uses
+# --marketplace-only to run the same verified marketplace step on its own.
 set -uo pipefail
 # Release scripts must stay identical to their verified manifest after execution.
 export PYTHONDONTWRITEBYTECODE=1
@@ -25,6 +26,13 @@ GC_MIN_SAFE_SHA=e0ea3fd5a5cafb51fd70e5ccf23a296c80c60149
 PIN="${GOLEMS_WORKTREE_GC_PIN_ROOT-$HOME/Gits/golems/.worktrees/hooks-live}"
 PIN_SHA=unavailable
 NIGHTLY_RECEIPT=unavailable
+receipt_kind=nightly
+min_age=7200
+if [[ "${1:-}" == --marketplace-only ]]; then
+  [[ $# == 1 ]] || exit 2
+  receipt_kind=marketplace-hourly
+  min_age=1800
+fi
 nightly_finish() {
   local rc=$?
   trap - EXIT
@@ -59,7 +67,7 @@ NOTIFY
   fi
   exit "$rc"
 }
-trap nightly_finish EXIT
+[[ "$receipt_kind" != nightly ]] || trap nightly_finish EXIT
 # Match install-hooks.mjs: porcelain must not trust flags, caches or replacements.
 git() {
   GIT_NO_REPLACE_OBJECTS=1 command git -c core.fsmonitor=false -c core.untrackedCache=false -c core.commitGraph=false "$@"
@@ -185,6 +193,8 @@ GC_SCRIPT="$(realpath "$PIN/scripts/worktree-gc.sh" 2>/dev/null)" || refuse_pin 
 log_pin_lag
 echo "worktree-gc-nightly: verified pin SHA $PIN_SHA ($PIN)" >&2
 if [[ "$WRAPPER" != "$PIN/"* ]]; then
+  # Older pinned drivers could interpret the new mode as a normal worktree pass.
+  [[ "$receipt_kind" == nightly ]] || refuse_pin 'hourly driver must run from the pin'
   [[ -z "${GOLEMS_WORKTREE_GC_REEXEC:-}" ]] || refuse_pin 're-exec loop'
   pinned_wrapper="$(realpath "$PIN/scripts/worktree-gc-nightly.sh" 2>/dev/null)" || refuse_pin 'cannot resolve pinned wrapper'
   [[ "$pinned_wrapper" == "$PIN/"* && -x "$pinned_wrapper" ]] || refuse_pin 'pinned wrapper missing or outside pin'
@@ -193,35 +203,37 @@ if [[ "$WRAPPER" != "$PIN/"* ]]; then
   exec "$PIN/scripts/worktree-gc-nightly.sh" "$@"
 fi
 
-# Nightly must prove registry coverage; standalone GC may omit a registry.
-# Defaults only: an explicit caller/test override must win (doc: "unless WORKTREE_GC_REPORT_DIR overrides").
-export WORKTREE_GC_LOG_DIR="${WORKTREE_GC_LOG_DIR-$main/docs.local}"
-export WORKTREE_GC_REPORT_DIR="${WORKTREE_GC_REPORT_DIR-$main/docs.local/worktree-gc}"
-export WORKTREE_GC_CMUX_REGISTRY="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
 LOCK="${GOLEMS_WORKTREE_GC_LOCK:-$HOME/.local/state/golems/worktree-gc.lock}"
-LIMIT="${WORKTREE_GC_NIGHTLY_TIMEOUT:-3600}"
+if [[ "$receipt_kind" == nightly ]]; then
+  # Nightly must prove registry coverage; standalone GC may omit a registry.
+  # Defaults only: an explicit caller/test override must win (doc: "unless WORKTREE_GC_REPORT_DIR overrides").
+  export WORKTREE_GC_LOG_DIR="${WORKTREE_GC_LOG_DIR-$main/docs.local}"
+  export WORKTREE_GC_REPORT_DIR="${WORKTREE_GC_REPORT_DIR-$main/docs.local/worktree-gc}"
+  export WORKTREE_GC_CMUX_REGISTRY="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
+  LIMIT="${WORKTREE_GC_NIGHTLY_TIMEOUT:-3600}"
 
-# Refuse upward Git discovery before even trying to take the lock.
-args=("$@")
-for ((i=0; i<${#args[@]}; i++)); do
-  if [[ "${args[i]}" == --repo ]]; then
-    requested="${args[i+1]:-}"
-    golems_main_repo "$requested" >/dev/null || {
-      echo "worktree-gc-nightly: --repo must be the main repository toplevel" >&2; exit 2;
-    }
+  # Refuse upward Git discovery before even trying to take the lock.
+  args=("$@")
+  for ((i=0; i<${#args[@]}; i++)); do
+    if [[ "${args[i]}" == --repo ]]; then
+      requested="${args[i+1]:-}"
+      golems_main_repo "$requested" >/dev/null || {
+        echo "worktree-gc-nightly: --repo must be the main repository toplevel" >&2; exit 2;
+      }
+    fi
+  done
+  [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "worktree-gc-nightly: invalid timeout" >&2; exit 2; }
+  default_budget=$((LIMIT * 3 / 4))
+  (( default_budget > 0 )) || default_budget=1
+  BUDGET="${WORKTREE_GC_NIGHTLY_BUDGET:-$default_budget}"
+  if [[ ! "$BUDGET" =~ ^[1-9][0-9]*$ ]] || (( BUDGET > LIMIT )); then
+    echo "worktree-gc-nightly: invalid budget (must be a positive number of seconds, at most the timeout)" >&2
+    exit 2
   fi
-done
-[[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "worktree-gc-nightly: invalid timeout" >&2; exit 2; }
-default_budget=$((LIMIT * 3 / 4))
-(( default_budget > 0 )) || default_budget=1
-BUDGET="${WORKTREE_GC_NIGHTLY_BUDGET:-$default_budget}"
-if [[ ! "$BUDGET" =~ ^[1-9][0-9]*$ ]] || (( BUDGET > LIMIT )); then
-  echo "worktree-gc-nightly: invalid budget (must be a positive number of seconds, at most the timeout)" >&2
-  exit 2
 fi
 
 if ! mkdir -p "$(dirname "$LOCK")" 2>/dev/null; then
-  echo "worktree-gc-nightly: SKIP cannot create the lock dir for $LOCK; next night retries" >&2
+  echo "$receipt_kind: SKIP cannot create the lock dir for $LOCK" >&2
   exit 0
 fi
 
@@ -229,7 +241,7 @@ fi
 # never holds the lock; only this parent does, and only until the child exits.
 receipt_dir="${GOLEMS_WORKTREE_GC_RECEIPT_DIR:-$HOME/.local/state/golems/worktree-gc}"
 mkdir -p "$receipt_dir" || exit 2
-NIGHTLY_RECEIPT="$receipt_dir/nightly-$(date -u +%Y%m%dT%H%M%S)-$$.log"
+NIGHTLY_RECEIPT="$receipt_dir/$receipt_kind-$(date -u +%Y%m%dT%H%M%S)-$$.log"
 # Bash waits asynchronously so launchd signals can be forwarded immediately.
 supervisor_pid=
 pending_signal=
@@ -286,15 +298,48 @@ perl -MPOSIX=:sys_wait_h,:signal_h -e '
   alarm 0;
   exit(WIFEXITED($?) ? WEXITSTATUS($?) : 128 + WTERMSIG($?));
 ' "$MP_HARD" "$PYTHON" "$HERE/lib/marketplace-backup-gc.py" "${CODEX_HOME:-$HOME/.codex}" \
-  --lock "$LOCK.marketplace-backups" --deadline "$(($(date +%s) + MP_BUDGET))" \
+  --lock "$LOCK.marketplace-backups" --min-age "$min_age" --keep 3 --deadline "$(($(date +%s) + MP_BUDGET))" \
   --lsof "${WORKTREE_GC_MARKETPLACE_LSOF:-lsof}" \
   >> "$NIGHTLY_RECEIPT" 2>&1 &
 supervisor_pid=$!
 if [[ -n "$pending_signal" ]]; then
   forward_signal "${pending_signal%:*}" "${pending_signal#*:}"
 fi
-wait "$supervisor_pid" || echo "marketplace-backups: ERROR step exit $?" >> "$NIGHTLY_RECEIPT"
+marketplace_rc=0
+wait "$supervisor_pid" || marketplace_rc=$?
 supervisor_pid=
+if (( marketplace_rc != 0 )); then
+  echo "marketplace-backups: ERROR step exit $marketplace_rc" >> "$NIGHTLY_RECEIPT"
+fi
+if [[ "$receipt_kind" == marketplace-hourly ]]; then
+  cat "$NIGHTLY_RECEIPT" || exit 2
+  # Strict names and liveness checks keep unrelated or in-flight receipts out of rotation.
+  "$PYTHON" - "$receipt_dir" <<'ROTATE_HOURLY' || echo 'marketplace-backups: WARN hourly receipt rotation failed' >&2
+import os
+import re
+import sys
+
+root = sys.argv[1]
+receipts = []
+with os.scandir(root) as entries:
+    for entry in entries:
+        match = re.fullmatch(r'marketplace-hourly-[0-9]{8}T[0-9]{6}-([1-9][0-9]{0,8})[.]log', entry.name)
+        if match and entry.is_file(follow_symlinks=False):
+            receipts.append((entry.name, int(match[1])))
+
+for name, pid in sorted(receipts, reverse=True)[48:]:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        try:
+            os.unlink(os.path.join(root, name))
+        except FileNotFoundError:
+            pass  # A concurrent rotation already expired this log.
+    except PermissionError:
+        pass  # Keep receipts for any process we cannot inspect.
+ROTATE_HOURLY
+  exit "$marketplace_rc"
+fi
 started="$(date +%s)"
 # Capture the actual apply rows and raw exit; KEEP-only 3 is normalized below.
 perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '

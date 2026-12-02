@@ -8,7 +8,7 @@ const repoRoot = resolve(import.meta.dir, "../..");
 // Retired jobs are booted out and their plists removed on install and uninstall (the agent-browser
 // reaper was dropped on 2026-11-01, so Macs that installed it get it removed).
 const retiredLabels = ["com.golemszikaron.briefing", "com.golems.agent-browser-reap"];
-const activeLabels = ["com.golems.worktree-gc"];
+const activeLabels = ["com.golems.worktree-gc", "com.golems.marketplace-gc"];
 const labels = [...retiredLabels, ...activeLabels];
 const domain = `gui/${process.getuid()}`;
 
@@ -95,6 +95,21 @@ describe("launchd installer lifecycle (stubbed launchctl)", () => {
       expect(calls).toContain(`bootout ${domain}/${label}`);
       expect(existsSync(join(agents, `${label}.plist`))).toBe(false);
       expect(calls.some((call) => call.startsWith("bootstrap ") && call.endsWith(`${label}.plist`))).toBe(false);
+    });
+  });
+
+  test("installs the named hourly marketplace job from the same pin as the nightly job", () => {
+    runInstaller({}, ({ result, agents, calls }) => {
+      const label = "com.golems.marketplace-gc";
+      const file = join(agents, `${label}.plist`);
+      const home = resolve(agents, "../..");
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(calls).toContain(`bootstrap ${domain} ${file}`);
+      const plist = readFileSync(file, "utf8");
+      expect(plist).toMatch(/<key>StartInterval<\/key>\s*<integer>3600<\/integer>/);
+      expect(plist).toContain(join(home, ".local/lib/golems/Golems Marketplace Cleanup"));
+      expect(plist).toContain(join(home, "Gits/golems/.worktrees/hooks-live/scripts/marketplace-gc-hourly.sh"));
+      expect(plist).not.toContain("<key>StartCalendarInterval</key>");
     });
   });
 

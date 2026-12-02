@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 export const jobNames = Object.freeze({
   'com.golems.worktree-gc': 'Golems Worktree Cleanup',
+  'com.golems.marketplace-gc': 'Golems Marketplace Cleanup',
   'com.golems.stalker-live-guard': 'Golems Stream Guard',
   'com.golems.stream-watcher': 'Golems Stream Watcher',
   'com.golems.stalker-morning-digest': 'Golems Morning Digest',

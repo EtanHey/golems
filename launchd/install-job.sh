@@ -4,7 +4,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 label=${1:?usage: install-job.sh com.golems.LABEL [--skip-launchctl]}
 case "$label" in
-  com.golems.stream-watcher|com.golems.stalker-live-guard|com.golems.comfyui|com.golems.worktree-gc) source_plist="$script_dir/$label.plist" ;;
+  com.golems.stream-watcher|com.golems.stalker-live-guard|com.golems.comfyui|com.golems.worktree-gc|com.golems.marketplace-gc) source_plist="$script_dir/$label.plist" ;;
   com.golems.ratchet-inbox-relay) source_plist="$script_dir/../scripts/fleet/$label.plist.template" ;;
   *) echo 'Use the dedicated installer for this job' >&2; exit 2 ;;
 esac

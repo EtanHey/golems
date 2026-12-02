@@ -127,7 +127,7 @@ make_nightly_pin() {
   export NIGHTLY_PIN
   [[ -d "$NIGHTLY_PIN" ]] && return 0
   mkdir -p "$repo/scripts/lib"
-  cp "$REPO_ROOT/scripts/worktree-gc-nightly.sh" "$repo/scripts/"
+  cp "$REPO_ROOT/scripts/"{worktree-gc-nightly,marketplace-gc-hourly}.sh "$repo/scripts/"
   cp "$gc_source" "$repo/scripts/worktree-gc.sh"
   cp -R "$REPO_ROOT/scripts/lib/." "$repo/scripts/lib/"
   git init -q -b master "$repo"

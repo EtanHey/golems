@@ -166,8 +166,12 @@ per-worktree millisecond timings to `<file>` for measuring a slow night.
 Codex leaves `${CODEX_HOME:-~/.codex}/.tmp/marketplaces/marketplace-backup-<id>/` behind on
 every plugin-marketplace refresh, each a full clone (one M4 had 213 of them, 39 GiB). Before
 the worktree passes, the nightly runs `scripts/lib/marketplace-backup-gc.py`. It removes only
-direct children named `marketplace-backup-*` that are real directories, older than 2 hours by
-mtime, and never one of the newest 3. Symlinks, files, other names and everything else under
+direct children named `marketplace-backup-*` that are real directories, older than the age
+floor by mtime, and never one of the newest 3. The nightly floor is 2 hours. The
+`com.golems.marketplace-gc` LaunchAgent runs the same step hourly with a 30-minute floor.
+From the main checkout, install it with `launchd/install-job.sh com.golems.marketplace-gc`
+(also included in `launchd/install.sh`). The job runs from the verified hooks-live pin and logs to
+`docs.local/marketplace-gc-launchd.log`. Symlinks, files, other names and everything else under
 the Codex home are left alone. The boundary is the resolved Codex home: the home itself (and
 its ancestors) may be a symlink, while `.tmp`, `marketplaces` and every directory below them
 are opened with `O_NOFOLLOW`.
@@ -187,10 +191,9 @@ killed run left in a quarantine back to their names and removes the empty quaran
 **Known, accepted limit** (lead ruling on #1453, review round 2). No lock is shared with
 Codex. A process that renames a claimed tree back to its live name between the last
 verification and an unlink can still lose that one file, because the open directory fd follows
-the tree. Codex restores a backup only during the activation that created it, and the cleaner
-claims only backups older than 2 hours. So this needs Codex to touch a 2-hour-old backup, which
-its code never does (root-cause analysis in openai/codex#32058). The checks above narrow the
-window; they are not a general guarantee against concurrent renames.
+the tree. Codex restores a backup only during the activation that created it (root-cause
+analysis in openai/codex#32058). The 30-minute hourly floor assumes activations complete in
+seconds. A delayed activation can still race the cleaner.
 
 A backup is skipped while any process holds a file open anywhere inside it. The check is one
 system-wide `lsof -n -P -F0pfn` listing per run (about a quarter of a second), parsed as
@@ -203,22 +206,28 @@ listing must be well formed: on both Macs (lsof 4.91) a full listing exits 0 wit
 and holds only `p<pid>` process sets and `f<fd>`+`n<name>` file sets. A nonzero exit, any
 warning, truncated output, a timeout, any other field tag, a non-numeric pid, an fd outside
 lsof's documented forms, a file set without its process or a name without its fd, or a listing
-that does not show this process holding its lock file removes nothing that night. That lock
+that does not show this process holding its lock file removes nothing during that run. That lock
 proof shows the listing ran and saw this process. It cannot prove that a listing cut off
 cleanly at a set boundary is complete.
 
 The step runs before the worktree budget clock starts, under its own lock
 (`<GC lock>.marketplace-backups`), so a long worktree night or a timeout cannot starve it and
-it cannot eat the worktree budget. Its soft deadline (`WORKTREE_GC_MARKETPLACE_BUDGET`, default
-600 s, monotonic inside the helper) is checked before lsof (skipped when under 2 s remain, and
+it cannot eat the worktree budget. The hourly and nightly marketplace steps share that lock.
+A busy lock skips only the marketplace step. The nightly worktree pass uses its own lock
+and can run while hourly marketplace cleanup is in progress. Its soft deadline
+(`WORKTREE_GC_MARKETPLACE_BUDGET`, default 600 s, monotonic inside the helper) is checked before lsof (skipped when under 2 s remain, and
 never given longer than what remains), before each claim and before each entry inside a tree;
-a tree cut off mid-walk is renamed back and finished on a later night. A hard timeout
+a tree cut off mid-walk is renamed back for a later run. A hard timeout
 (`WORKTREE_GC_MARKETPLACE_HARD_TIMEOUT`, default budget + 30 s) kills the step's whole process
-group, lsof included, and the worktree pass starts either way. `WORKTREE_GC_MARKETPLACE_LSOF`
-overrides the lsof path. The step always exits 0 and writes one line to the nightly receipt:
+group, lsof included. The nightly worktree pass continues after a marketplace timeout.
+The hourly job exits 124 on timeout and saves its output in a `marketplace-hourly-*.log`
+receipt alongside the nightly receipts. Rotation keeps the newest 48 hourly receipts and
+preserves any older receipts still held by running processes. The hourly job sends no
+alerts. For a timeout or pin refusal, inspect its launchd exit status and
+`docs.local/marketplace-gc-launchd.log`. `WORKTREE_GC_MARKETPLACE_LSOF` overrides the lsof path. The cleaner reports its counts in one summary line:
 `marketplace-backups: removed=<n> kept=<n> freed=<GiB>GiB skipped_open=<n>`, plus a reason line
-for a skip, a recovery, an error or a deadline stop. When it removed something, the notifier
-line carries it: `worktree-gc removed=<n> · marketplace-backups: removed=... receipt=<path>`.
+for a skip, a recovery, an error or a deadline stop. When the nightly run removes a backup,
+its notifier line carries the count: `worktree-gc removed=<n> · marketplace-backups: removed=... receipt=<path>`.
 
 Nightly holds `~/.local/state/golems/worktree-gc.lock` for single-instance
 protection (`GOLEMS_WORKTREE_GC_LOCK` overrides it). Fetch, PR, status and live-cwd
