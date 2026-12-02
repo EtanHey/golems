@@ -254,6 +254,30 @@ not loaded gets its plist adopted and stays unloaded. On the M4 every job withou
 an owner installer was adopted this way (Dec 2026), except the `needs-loader` ones
 and the deferred `com.tokenlayer.ship`.
 
+### Retire a job's launcher app
+
+VoiceBar supervises its speech daemon on port 8880, so
+`com.golems.tts-daemon` has been removed from the job-apps manifest. After
+unloading the job, preview the retirement from the checkout on that Mac:
+
+```bash
+node launchd/adopt-job-app.mjs com.golems.tts-daemon \
+  --retire 'Speech Daemon (VoiceLayer).app' --dry-run
+```
+
+Run the same command without `--dry-run` to archive the bundle to
+`appsDir/retired/` as a ZIP, unregister it, and remove the installed copy.
+Pass the exact app basename in `appsDir`. The tool requires a complete,
+signed JobLauncher bundle with the label's bundle ID. It leaves the plist
+and backups in place and works when the plist is already gone. Repeating
+the command after the bundle is gone reports that it is already absent.
+
+Retirement checks launchd's reported jobs across domains before archiving and
+again before removing the bundle. A loaded label, a reported reference to the
+bundle, or an unreadable inventory stops retirement. Keep installers and
+manual launchd changes paused during this operation. The inventory is a
+snapshot and launchd does not lock out concurrent changes.
+
 ### Jobs an installer renders
 
 `owner_installer` in the manifest names the installer that renders a job's plist.
