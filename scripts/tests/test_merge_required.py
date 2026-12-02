@@ -408,7 +408,7 @@ class UiSkillsGateTests(unittest.TestCase):
         self.assertIn('MERGE-READY', out)
 
     def test_macroscope_summary_with_visible_tables_is_merge_ready(self):
-        for block in (self.MACROSCOPE_BLOCK, '  ' + self.MACROSCOPE_BLOCK + '  '):
+        for block in (self.MACROSCOPE_BLOCK, '   ' + self.MACROSCOPE_BLOCK + '  '):
             with self.subTest(block=block):
                 body = self.BOTH + self.proof() + '\n' + block
                 rc, out = self.gate(body, [self.PANEL])
@@ -445,6 +445,44 @@ class UiSkillsGateTests(unittest.TestCase):
                 rc, out = self.gate(body, [self.PANEL])
                 self.assertEqual(rc, 1, out)
                 self.assertIn('raw HTML is unsupported in visual proof', out)
+
+    def assert_macroscope_cannot_open_block(self, opener, after_proof=''):
+        prefix = self.BOTH + self.MACROSCOPE_START + '\n'
+        body = prefix + opener + '\n' + self.MACROSCOPE_END + '\n' + self.proof() + after_proof
+        rc, out = self.gate(body, [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        line = len(prefix.splitlines()) + 1
+        self.assertIn(f'unsupported markup in Macroscope summary (PR body line {line})', out)
+
+    def test_macroscope_summary_cannot_open_cdata(self):
+        self.assert_macroscope_cannot_open_block('<![CDATA[', ']]>\n')
+
+    def test_macroscope_summary_cannot_open_processing_instruction(self):
+        self.assert_macroscope_cannot_open_block('<?x', '?>\n')
+
+    def test_macroscope_summary_cannot_open_code_fence(self):
+        closing_block = f'{self.MACROSCOPE_START}\n```\n{self.MACROSCOPE_END}\n'
+        self.assert_macroscope_cannot_open_block('```markdown', closing_block)
+
+    def test_macroscope_summary_cannot_open_raw_html_block(self):
+        closing_block = f'{self.MACROSCOPE_START}\n</pre>\n{self.MACROSCOPE_END}\n'
+        self.assert_macroscope_cannot_open_block('<pre>', closing_block)
+
+    def test_macroscope_summary_cannot_open_unclosed_comment(self):
+        self.assert_macroscope_cannot_open_block('<!-- unfinished')
+
+    def test_macroscope_markers_cannot_be_indented_code(self):
+        for indent in ('    ', '\t'):
+            with self.subTest(marker='start', indent=indent):
+                body = self.BOTH + self.proof() + '\n' + indent + self.MACROSCOPE_BLOCK
+                rc, out = self.gate(body, [self.PANEL])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('raw HTML is unsupported in visual proof', out)
+            with self.subTest(marker='end', indent=indent):
+                block = self.MACROSCOPE_BLOCK.replace(self.MACROSCOPE_END, indent + self.MACROSCOPE_END)
+                rc, out = self.gate(self.BOTH + self.proof() + '\n' + block, [self.PANEL])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('unclosed Macroscope summary in visual proof', out)
 
     def test_ui_pr_with_both_skills_but_no_tables_is_not_merge_ready(self):
         rc, out = self.gate(self.BOTH, [self.PANEL])
