@@ -24,6 +24,8 @@
 // invoice"; the gate wants the curl/jq that did). DETERMINISTIC: same transcript
 // in → same verdict out. The pinned RED/GREEN fixtures are the replayable gate.
 
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { normalizeTranscript, currentTurn } from "../lib/transcript.mjs";
 
 // Normalize an MCP tool name to its base (`mcp__cmuxlayer__dispatch_to_agent` → `dispatch_to_agent`).
@@ -278,16 +280,8 @@ export function formatReport(result) {
 }
 
 // CLI entry: `node verify-before-relay-check.mjs <fixture.json>` (or piped JSON).
-// Compare via pathToFileURL so a relative or symlinked argv[1] still matches
-// import.meta.url's absolute `file:///` form (cursor MEDIUM — the bare
-// `file://${argv[1]}` guard never matched for relative invocations).
-const isMain = await (async () => {
-  if (!process.argv[1]) return false;
-  const { pathToFileURL } = await import("node:url");
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-})();
-if (isMain) {
-  const { readFileSync } = await import("node:fs");
+// Node resolves the module URL through symlinks, so compare the resolved entry path.
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const arg = process.argv[2];
   const raw = arg ? readFileSync(arg, "utf8") : readFileSync(0, "utf8");
   const result = detectVerifyBeforeRelay(JSON.parse(raw));

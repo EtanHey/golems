@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readdir, lstat, realpath, readFile, mkdir, writeFile, appendFile, unlink, rmdir } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
 import { join, basename, resolve } from 'node:path';
@@ -192,6 +192,6 @@ export async function runCli(args, { configPath = join(homedir(), '.config/golem
     return result.pending || result.holds.length ? 1 : 0;
   } catch { error('qa-video-archive: stopped; check outside-repo config, ownership/holds, auth and archive conflicts'); return 2; }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   process.exitCode = await runCli(process.argv.slice(2));
 }

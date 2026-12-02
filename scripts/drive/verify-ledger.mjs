@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync, realpathSync } from 'node:fs';
 import { readFile, lstat, open, rename, unlink } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
@@ -112,7 +113,7 @@ export async function verifyLedger(path, { apply = false, readRemote = createDri
   }
   return { mode: apply ? 'apply' : 'dry-run', pending: rows.length, verifiable, notVerifiable: rows.length - verifiable, rows };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const args = process.argv.slice(2), apply = args.includes('--apply');
   const paths = args.filter(a => !['--apply', '--dry-run'].includes(a));
   if (paths.length !== 1 || paths[0].startsWith('--') || (apply && args.includes('--dry-run'))) {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync, realpathSync } from 'node:fs';
 import { readFile, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -26,7 +27,7 @@ export async function fetchImage({ ledger, source, cache = join(homedir(), '.cac
     return { path, target: row.target, id: remote.id, url: remote.url, sha256: row.sha256, source };
   } catch (error) { await rm(dir, { recursive: true, force: true }); throw error; }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   if (process.argv.length !== 4) { console.error('usage: fetch-qa-image.mjs <ledger.md> <original-image-path>'); process.exitCode = 2; }
   else try { console.log(JSON.stringify(await fetchImage({ ledger: process.argv[2], source: process.argv[3] }))); }
   catch { console.error('NOT DETERMINED: image missing, ambiguous, unverified or unavailable'); process.exitCode = 1; }
