@@ -12,10 +12,12 @@
 //   ui-skills-check.mjs --repo owner/repo --pr N [--head SHA]   # reads body, files, Swift sources through gh
 //   ui-skills-check.mjs --base REF --head REF --body-file FILE   # local git diff (run in the repo)
 //   ui-skills-check.mjs --json-stdin       # {"body": "...", "files": [...], "contents": {"path": "source" | ["head", "base"]}}
+//   ui-skills-check.mjs --json-stdin --preflight  # also requires REST file rows and checks UI visual proof
 //   ui-skills-check.mjs --needs-content    # {"files": [...], "rows": [...]} -> [{"path", "sides": ["head"|"base"]}]
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { visualProof } from '../../skills/golem-powers/pr-loop/scripts/visual-proof-tables.mjs';
 
 // What counts as a UI file. Matching is on the repo-relative path; deleted and renamed-away
 // paths count too (removing a view changes the UI).
@@ -255,7 +257,7 @@ function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
-    if (flag === '--json-stdin' || flag === '--needs-content') { opts[flag.slice(2)] = true; continue; }
+    if (['--json-stdin', '--preflight', '--needs-content'].includes(flag)) { opts[flag.slice(2)] = true; continue; }
     if (!['--repo', '--pr', '--head', '--base', '--body-file'].includes(flag) || i + 1 >= argv.length) throw Error(`bad argument: ${flag}`);
     opts[flag.slice(2)] = argv[++i];
   }
@@ -271,6 +273,9 @@ function readStdinJson() {
 
 function main(argv) {
   const opts = parseArgs(argv);
+  if (opts.preflight && (!opts['json-stdin'] || opts['needs-content'])) {
+    throw Error('--preflight requires --json-stdin');
+  }
   if (opts['needs-content']) {
     // {files, rows?}: rows are the PR's REST file rows. Without rows every file counts as a
     // current name of unknown status, so both sides are asked for.
@@ -285,7 +290,7 @@ function main(argv) {
   let input;
   if (opts['json-stdin']) {
     const raw = readStdinJson();
-    input = { body: raw.body ?? '', files: raw.files, contents: raw.contents ?? {} };
+    input = { body: raw.body ?? '', files: raw.files, contents: raw.contents ?? {}, rows: raw.rows };
   } else if (opts.repo) {
     input = readFromPr(opts.repo, opts.pr, opts.head);
   } else if (opts.base && opts.head && opts['body-file']) {
@@ -293,7 +298,22 @@ function main(argv) {
   } else {
     throw Error('usage: --repo R --pr N [--head SHA] | --base REF --head REF --body-file FILE | --json-stdin | --needs-content');
   }
-  const { code, out, err } = report(decide(input));
+  const decision = decide(input);
+  const { code, out, err } = report(decision);
+  if (opts.preflight) {
+    for (const line of out) console.log(`OK ${line}`);
+    for (const line of err) console.log(`NOT-OK ${line}`);
+    if (!decision.ui) return code;
+    if (!Array.isArray(input.rows) || input.rows.some(row => typeof row?.filename !== 'string')) {
+      throw Error('--preflight expects REST file rows');
+    }
+    const problems = visualProof(input.body, decision.uiFiles, input.rows);
+    for (const problem of problems) {
+      console.log(`NOT READY: UI visual proof: ${problem}. See pr-loop/references/pr-creation.md#four-picture-table.`);
+    }
+    if (!problems.length) console.log('OK UI visual proof: four-picture tables and any required recording evidence present');
+    return code || Number(problems.length > 0);
+  }
   for (const line of out) console.log(line);
   for (const line of err) console.error(line);
   return code;
