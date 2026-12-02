@@ -159,21 +159,39 @@ function assess(usage, candidate, atMs) {
   return { usable: false, entry: worst };
 }
 
+// AIDEV-NOTE: owner ruling 2026-12-01 (/agent-routing § Antigravity (Neon/Gemini)): Antigravity has three uses
+// only. Eligibility is checked BEFORE usage, so a review or recon can never fall back to Antigravity because
+// every eligible provider is out (Codex r1 on #1454). The same three ids are `use_only` in model-roles.json.
+export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design'];
+const RESTRICTED_PROVIDERS = new Set(VENDOR_INSTANCES.antigravity);
+
 /**
  * Pick the first candidate (in preference order) with known usage at fire time `at`, plus the next
  * usable one as the fallback the scheduled brief must name. Candidates with unknown usage come after
  * every known-usable one; picking one sets `unverified: true` and a `reason` the caller must show.
+ * `opts.use` names the work; an Antigravity candidate needs one and is skipped as `ineligible` before
+ * any usage check unless it is one of ANTIGRAVITY_USES.
  * None usable -> { ok: false, refusal, retry_after }.
  */
-export function pickScheduleProvider(usage, candidates, at) {
+export function pickScheduleProvider(usage, candidates, at, opts = {}) {
   const atMs = ms(at, 'at');
   if (!Array.isArray(candidates) || !candidates.length) throw new Error('candidates must be a non-empty list');
   for (const c of candidates) {
     if (!c || typeof c.provider !== 'string' || !c.provider) throw new Error('every candidate needs a provider');
   }
+  const { use } = opts;
+  if (use !== undefined && (typeof use !== 'string' || !use)) throw new Error('use must be a non-empty string');
+  if (use === undefined && candidates.some(c => RESTRICTED_PROVIDERS.has(c.provider))) {
+    throw new Error(`an antigravity candidate needs a use (--use): Antigravity has three uses only (${ANTIGRAVITY_USES.join(', ')})`);
+  }
   const usable = [];
   const skipped = [];
   for (const c of candidates) {
+    if (RESTRICTED_PROVIDERS.has(c.provider) && !ANTIGRAVITY_USES.includes(use)) {
+      skipped.push({ ...c, state: 'ineligible', resets_at: null,
+        reason: `Antigravity is not for ${use}: its three uses are ${ANTIGRAVITY_USES.join(', ')} (owner ruling 2026-12-01)` });
+      continue;
+    }
     const a = assess(usage ?? {}, c, atMs);
     if (a.usable) usable.push({ c, verified: a.verified, why: a.entry?.state === 'unknown' ? a.entry.reason ?? 'usage unknown' : 'no usage signal' });
     else skipped.push({ ...c, state: a.entry.state, resets_at: a.entry.resets_at ?? null, reason: a.entry.reason });
@@ -235,7 +253,7 @@ function parseArgs(argv) {
   const opts = { candidates: [], out: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (['--at', '--usage', '--capabilities', '--out', '--caller'].includes(arg)) {
+    if (['--at', '--usage', '--capabilities', '--out', '--caller', '--use'].includes(arg)) {
       const value = argv[++i];
       if (value === undefined) throw new Error(`${arg} needs a value`);
       if (arg === '--out') opts.out.push(value);
@@ -269,7 +287,7 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return result.decision === 'refuse' ? 3 : 0;
   }
-  const result = pickScheduleProvider(mergeUsage(...maps), opts.candidates, opts.at);
+  const result = pickScheduleProvider(mergeUsage(...maps), opts.candidates, opts.at, { use: opts.use });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return result.ok ? 0 : 3;
 }

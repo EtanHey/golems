@@ -12,14 +12,53 @@ const roles = ['codex.implement', 'claude.judgment', 'claude.subagent.cheap', 'c
 test('agent-routing evals cover cheap recall, judgment deletion and visual gathering', () => {
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
   assert.equal(new Set(suite.evals.map(e => e.id)).size, suite.evals.length);
-  for (const [name, role] of [['single-fact-role-brain-worker', 'claude.subagent.cheap'], ['deletion-role-judgment', 'claude.judgment'], ['visual-frame-batch-role', 'gemini.gather.visual']]) {
+  for (const [name, role] of [['single-fact-role-brain-worker', 'claude.subagent.cheap'], ['deletion-role-judgment', 'claude.judgment']]) {
     const e = suite.evals.find(e => e.name === name);
     assert.ok(e?.prompt); assert.ok(e.expected_output.includes(role));
     assert.ok(e.assertions.some(a => a.type === 'negative'));
     assert.ok(e.assertions.some(a => a.type === 'behavioral' && a.text.includes(role)));
   }
+  // Owner ruling 2026-12-01: Antigravity is not for gathers, so the visual case refuses the Gemini role.
+  const visual = suite.evals.find(e => e.name === 'visual-frame-batch-role');
+  assert.ok(visual?.assertions.some(a => a.type === 'negative' && a.text.includes('gemini.gather.visual')));
+  assert.ok(!visual.assertions.some(a => a.type === 'behavioral' && a.text.includes('gemini.gather.visual')));
+  const uses = suite.evals.filter(e => e.category === 'antigravity-uses');
+  assert.deepEqual(uses.map(e => e.name), ['antigravity-refuses-neon-pr-review', 'antigravity-refuses-gemini-gather', 'antigravity-refuses-council-seat', 'antigravity-refuses-gemini-build', 'antigravity-allows-narration-script']);
+  for (const e of uses) {
+    assert.ok(e.prompt && e.expected_output.includes('owner ruling 2026-12-01'), e.name);
+    assert.ok(e.assertions.some(a => a.type === 'behavioral') && e.assertions.some(a => a.type === 'negative'), e.name);
+  }
   const text = read('skills/golem-powers/agent-routing/SKILL.md');
   for (const role of roles) assert.ok(text.includes(role));
+  // Owner ruling 2026-12-01: the three Antigravity uses replace the Neon judgment tier; no line grants Neon a role.
+  const antigravity = text.split('### Antigravity (Neon/Gemini)')[1]?.split('\n### ')[0];
+  assert.ok(antigravity, '§ Antigravity (Neon/Gemini) is required');
+  for (const use of ['orchestrator shadow seats', 'Narration script writing', "tokenlayer dashboard's UI", 'no review, no build, no council seat, no lead seat, no gather, no recon', 'waits for Codex']) assert.ok(antigravity.includes(use), use);
+  assert.doesNotMatch(text, /^### Neon judgment tier$/m);
+  for (const grant of [/Neon holds the R4/, /Neon may review/, /a Neon thread may (also )?(hold a )?lead/, /may give Gemini 4 Neon or Hydrogen/, /Easy work goes to Antigravity Flash-high first/, /Neon \(`gemini\.judgment`\) shares that tier/]) {
+    assert.doesNotMatch(text, grant, String(grant));
+  }
+  // Codex r1 on #1454: scheduled dispatch filters by route BEFORE usage, so Antigravity is never a fallback for
+  // ineligible work; cases 39 and 52 no longer assume a Gemini audit agent or a Gemini worker.
+  assert.match(text, /first drop every candidate the work's route does not allow, before reading any usage/);
+  assert.match(text, /Antigravity is never a fallback outside its three uses/);
+  assert.doesNotMatch(text, /for each candidate \(Codex: `codex`, `codex-worker`; Antigravity\)/);
+  const c39 = suite.evals.find(e => e.id === 39);
+  assert.ok(c39.assertions.some(a => a.type === 'negative' && /Gemini\/Antigravity agent for any audit/.test(a.description)));
+  assert.doesNotMatch(suite.evals.find(e => e.id === 52).prompt, /Gemini worker|agy/);
+  // orc 2026-12-02 06:59: dated temporary rule that reverts by itself at the first Claude weekly reset.
+  const temp = text.split('### Temporary: until a Claude weekly meter resets')[1]?.split('\n### ')[0];
+  assert.ok(temp, 'temporary meter rule is required');
+  for (const rule of ['Fri 4 Dec 2026 21:00 IST', 'Codex builds mechanical or well-specified work, and does all recon', 'Claude reviews Codex-built PRs', 'Neon is never a reviewer', 'At most two Codex children per lead', 'reverts automatically', 'when it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
+  // Codex r2 on #1454: the window's pin and cap are restated at every decision point that would otherwise pick
+  // the role's model or the four-worker cap.
+  const pinsBlock = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
+  assert.match(pinsBlock, /Until Fri 4 Dec 2026 21:00 IST.*pins `gpt-6\.2-sol`.*overriding the model that `codex\.implement` resolves to/);
+  const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
+  assert.match(topology, /Until Fri 4 Dec 2026 21:00 IST:\*\* at most two Codex children per lead at once; a third queues/);
+  assert.match(text, /9\. \*\*Who and how many:\*\*.*Until Fri 4 Dec 2026 21:00 IST the cap is at most two Codex children per lead/);
+  assert.match(read('skills/golem-powers/agent-routing/references/t3-native.md'), /Until Fri 4 Dec 2026 21:00 IST a Codex worker pins `gpt-6\.2-sol`/);
+  assert.equal(config.roles['codex.implement'].model, 'gpt-6.1-sol', 'model-roles stays unchanged during the window');
   assert.match(text, /instead of the judgment seat's own context/);
   assert.match(text, /high-stakes history only/);
 });
@@ -182,7 +221,7 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   for (const rule of [
     '"**EXPERIMENT, starting now for a few days: FLIP the roles.** Claude Opus 5.5 IMPLEMENTS and Codex gpt-6.1-sol REVIEWS." (Etan 2026-10-18, via orc collab)',
     '"Track it in your STATUS: PRs merged per day, hours from open to merge, defects caught after merge. We compare at the end." (Etan 2026-10-18, via orc collab)',
-    'Default implementers (2026-10-29,', 'holistic/product work', 'Claude Opus implements. Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Sol at medium by default; high with one line of why; § Codex seats D, 2026-11-13)', 'Reviewers (2026-10-29) are always the other vendor', 'Neon (`gemini.judgment`) is a third vendor: it may review a Claude or Codex implementation, and Sol or `claude.judgment` reviews a Neon one', 'Other Gemini/Antigravity models gather and never review', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
+    'Default implementers (2026-10-29,', 'holistic/product work', 'Claude Opus implements. Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Sol at medium by default; high with one line of why; § Codex seats D, 2026-11-13)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model reviews, at any size', 'a Claude-built PR with no Codex available waits for Codex', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
   ]) assert.ok(block.includes(rule), rule);
   const sizing = ssot.split('### Review sizing')[1]?.split('\n### ')[0];
   assert.ok(sizing, 'review sizing section is required');
@@ -190,7 +229,7 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
     '"XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab)',
     'No Cursor or Bugbot.',
     'M: up to 2 rounds',
-    'No Gemini model older than Neon reviews, at any size',
+    'No Neon, Gemini or other Antigravity model reviews, at any size',
     '"a Codex worker uses computer use to record the changed states (default, hover, clicked, …), then hands the recording to an Opus reviewer."',
     '"That reviewer loads the frontend-design skill (`frontend-design:frontend-design`, the latest Anthropic one) and judges the UX/UI."',
   ]) assert.ok(sizing.includes(rule), rule);

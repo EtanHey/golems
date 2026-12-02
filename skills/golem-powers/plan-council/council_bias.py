@@ -19,25 +19,58 @@ def _header_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", _plain(value).casefold())
 
 
-# AIDEV-NOTE: a council family is a MODEL family, not a vendor: opus, sol, fable and neon (the R4
-# Gemini 4 Neon seat, 2026-11-24). Fable stays its own declared family, so an Opus author's merge is
-# min(sol, fable, neon). A vendor name that spans two families ("claude": opus and fable) is refused.
+# AIDEV-NOTE: a council family is a MODEL family, not a vendor: opus, sol and fable, one per seat (R1-R3).
+# Fable stays its own declared family, so an Opus author's merge is min(sol, fable). A vendor name that
+# spans two families ("claude": opus and fable) is refused. The R4 Neon seat is vacant (owner ruling
+# 2026-12-01): a ballot signed by any Gemini model (gemini, neon, flash, ...) has no family and is refused.
 _AMBIGUOUS_AUTHOR = {"claude": ("opus", "fable"), "anthropic": ("opus", "fable")}
+_GEMINI = re.compile(r"\b(gemini|neon|antigravity)\b")
+# The merge gate needs exactly these three seat/family pairs: a missing seat, an extra seat (R4 included,
+# whatever signs it) or a family on the wrong seat would merge a score from the wrong ballot set.
+_SEATS = {"R1": "opus", "R2": "sol", "R3": "fable"}
+_SEAT_ID = re.compile(r"^\s*[—-]\s*(R\d+)\s*·", re.IGNORECASE)
 
 
 def _family(value: str) -> str | None:
     lowered = value.casefold()
+    if _GEMINI.search(lowered):
+        return None
     if "fable" in lowered:
         return "fable"
     if "codex" in lowered or re.search(r"\bsol\b", lowered):
         return "sol"
     if "opus" in lowered:
         return "opus"
-    # Only Neon holds R4: the bare alias `gemini` as a whole signature field (the prescribed
-    # `— R4 · gemini · Antigravity`) or a name with the word `neon`. Flash, Argon, Hydrogen, Pro,
-    # Carbon, `gemini-4` and any unnamed future Gemini get no family (exit 2 in the CLI).
-    if re.search(r"\bneon\b", lowered) or "gemini" in (field.strip() for field in lowered.split("·")):
-        return "neon"
+    return None
+
+
+# AIDEV-NOTE: Codex r2 on #1454: the ballot family was read from the WHOLE signature, so a Codex harness field
+# made any declared family "sol" (`— R2 · opus · Codex` and `— R2 · gpt-6.1-terra · Codex` merged as Sol).
+# The declared family is now the middle field alone (`— R<n> · <family> · <harness>`), read strictly: a model
+# family token, never a vendor or harness word. Older ballots whose middle field is not a family are accepted
+# only by exact match below.
+_HISTORICAL_SIGNATURES = {
+    # skills/golem-powers/plan-council/fixtures/real-ballots (the 2026-06 source council).
+    "— r1 · claude/opus 5 (1m) · council seat, review role · claude code harness": "opus",
+    "— r2 · codex family · adversarial council seat · codex harness": "sol",
+    "— r3 · council voting seat · claude/fable-5": "fable",
+}
+
+
+def _declared_family(signature: str) -> str | None:
+    normalized = re.sub(r"\s+", " ", signature.strip()).casefold()
+    if normalized in _HISTORICAL_SIGNATURES:
+        return _HISTORICAL_SIGNATURES[normalized]
+    fields = [field.strip().casefold() for field in signature.split("·")]
+    declared = fields[1] if len(fields) > 1 else ""
+    if _GEMINI.search(declared):
+        return None
+    if re.search(r"\bfable\b", declared):
+        return "fable"
+    if re.search(r"\bsol\b", declared):
+        return "sol"
+    if re.search(r"\bopus\b", declared):
+        return "opus"
     return None
 
 
@@ -85,12 +118,24 @@ def _index(headers: list[str], kind: str) -> int | None:
 
 def parse_ballot(path: Path) -> dict:
     text = path.read_text()
-    signature = _SIGNATURE.search(text)
-    if not signature:
+    signatures = list(_SIGNATURE.finditer(text))
+    if not signatures:
         raise ValueError(f"{path}: missing family signature")
-    family = _family(signature.group(0))
-    if not family:
-        raise ValueError(f"{path}: signature has no recognized model family")
+    if len(signatures) != 1:
+        raise ValueError(f"{path}: expected exactly one seat signature, found {len(signatures)}")
+    signature = signatures[0]
+    if _GEMINI.search(signature.group(0).casefold()):
+        raise ValueError(f"{path}: signature has no recognized model family: the R4 Neon/Gemini seat is vacant "
+                         "(owner ruling 2026-12-01); the council has R1-R3 only")
+    seat = _SEAT_ID.match(signature.group(0)).group(1).upper()
+    if seat not in _SEATS:
+        raise ValueError(f"{path}: {seat} is not a council seat; the council has R1-R3 only (R4 is vacant, "
+                         "owner ruling 2026-12-01)")
+    family = _declared_family(signature.group(0))
+    if family != _SEATS[seat]:
+        fields = [field.strip() for field in signature.group(0).split("·")]
+        declared = family or (fields[1] if len(fields) > 1 else "nothing")
+        raise ValueError(f"{path}: seat/family mismatch: {seat} is the {_SEATS[seat]} seat, signed {declared}")
     lanes = {}
     for headers, cells in _table_rows(text):
         lane_i, score_i = _index(headers, "lane"), _index(headers, "score")
@@ -113,7 +158,7 @@ def parse_ballot(path: Path) -> dict:
             }
     if not lanes:
         raise ValueError(f"{path}: no Lane/Score table rows")
-    return {"path": path, "family": family, "lanes": lanes}
+    return {"path": path, "seat": seat, "family": family, "lanes": lanes}
 
 
 def analyze_ballots(paths, author_family: str) -> dict:
@@ -123,9 +168,17 @@ def analyze_ballots(paths, author_family: str) -> dict:
         families = " or ".join(_AMBIGUOUS_AUTHOR[requested])
         raise ValueError(
             f"author family {author_family!r} is a vendor with two council families ({families}); "
-            "pass the author's model family: opus, sol, fable or neon"
+            "pass the author's model family: opus, sol or fable"
         )
     author_family = _family(author_family) or requested
+    seats = sorted(ballot["seat"] for ballot in ballots)
+    if seats != sorted(_SEATS):
+        missing = sorted(set(_SEATS) - set(seats))
+        duplicate = sorted({seat for seat in seats if seats.count(seat) > 1})
+        detail = "; ".join(part for part in (
+            f"missing {', '.join(missing)}" if missing else "",
+            f"duplicate {', '.join(duplicate)}" if duplicate else "") if part)
+        raise ValueError(f"the merge needs exactly one ballot per seat R1 opus, R2 sol, R3 fable: {detail}")
     if len({ballot["family"] for ballot in ballots}) != len(ballots):
         raise ValueError("each ballot must represent a distinct model family")
     lane_sets = [set(ballot["lanes"]) for ballot in ballots]

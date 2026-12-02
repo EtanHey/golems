@@ -40,9 +40,10 @@ test('every gather role resolves an Antigravity model on every Mac, with no hard
   }
 });
 
-// AIDEV-NOTE: Neon judgment tier (Etan 2026-11-24, via orc). Same catalog rules as the gather roles, plus the
-// hard-rules pointer: an Antigravity thread runs without guard hooks, so the check must send briefs to them.
-test('the Neon judgment role resolves on every Mac, reads its option name from the catalog and names the hard rules', () => {
+// AIDEV-NOTE: the gemini.judgment role (Neon) now serves only the three Antigravity uses (owner ruling 2026-12-01).
+// Same catalog rules as the other Gemini roles, plus the hard-rules pointer: an Antigravity thread runs without
+// guard hooks, so the check must send briefs to them.
+test('the Neon role resolves on every Mac, reads its option name from the catalog and names the hard rules', () => {
   const role = roles['gemini.judgment'];
   assert.ok(role, 'gemini.judgment role');
   const t3 = role.t3_delegate;
