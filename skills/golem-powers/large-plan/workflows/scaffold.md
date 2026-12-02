@@ -105,7 +105,7 @@ The main README.md MUST have these sections:
 
 ### 5. Fill In Phase READMEs
 
-Each phase README follows the template from SKILL.md:
+Each phase README follows the template below.
 
 ```markdown
 # Phase N: Name

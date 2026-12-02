@@ -15,11 +15,10 @@ description: "Invoke before any git/gh and before starting another agent (delega
 ## Kickoff contract
 
 - Lead launch instructions live in `/agent-routing` § Service tier and placement: "Read and follow <repo>/LEAD.md and the global LEAD.md" (`~/.codex/LEAD.md`).
-- **Claude seats:** invoke `/large-plan` with the Skill tool before the first plan action of a lane: making a plan, planning a feature batch or next steps, or kicking off a lead. Make it the first tool call, before any git/gh/grep orientation: live misses open with `git status`/`gh pr` and never load the skill (PR15 trigger eval, 2026-10-19).
+- **Claude seats:** invoke `/large-plan` with the Skill tool before the first plan action of a lane: making a plan, planning a feature batch or next steps, or kicking off a lead. Make it the first tool call, before any git/gh/grep orientation.
 - **Codex seats:** read this SKILL.md body (a file read) before that action; Codex has no Skill tool.
 - **A lead's kickoff brief** to a worker names the skills the worker invokes (`/large-plan`, `/agent-routing`, `/pr-loop`).
 - Standing ask: "Once its PRs land, invoke the updated skills at the start of each plan, dispatch or PR action." (Etan 2026-10-18, via orc collab)
-- Why: Claude T3 leads made 0 Skill calls on Oct 16–18 while all three lead skills sat in their catalog (skill-edits audit, 2026-10-18).
 
 ## Before every dispatch
 Check this at each dispatch, not only at scaffold time: a lane added later counts the same as a planned round.
@@ -32,7 +31,7 @@ Done = all three are true before the `delegate_task` / `t3_thread_launch` / `Age
 **Every worker, always (a first single worker too):** the dispatched thread's `title` starts with the seat prefix (e.g. `skillcreator-w93`), and the brief's LAST step is on the worker's own thread: `t3_thread_organize` settle (its own `threadId`) if its work is merged or handed back, or snooze to a stated time if its PR is still open. Its DONE line says which (`Thread: settled` or `Thread: snoozed until <ISO>`).
 
 ## At every turn end (lead)
-Before ending a turn, on EACH Mac (`environmentId` for the other one): `t3_thread_list {allProjects: true, settled: false, snoozed: false, includeSubagents: true, titleContains: "<seat prefix>"}`, following `nextCursor` until it is null. Delegated children count as subagents, so `includeSubagents: false` hides exactly the threads Etan sees idle; the prefix is why every dispatched title carries it (an older owned thread without it: settle or retitle it once). Every listed thread that is not running gets dealt with now, through the `/agent-routing` § T3-native dispatch #4 sequence (verify and harvest its docs.local, `task_cancel`, `unwatch_pull_request`, then settle with its explicit `threadId`), or is snoozed to when it is next needed, with the reason in the plan. A thread Etan snoozed himself is left alone (#7 there). Scheduled-task threads snooze themselves to their next run (#10 there). (Etan, 2026-11-13, via orc: "So many woke threads"; a promise did not hold, so this is a check, not a promise.)
+Before ending a turn, on EACH Mac (`environmentId` for the other one): `t3_thread_list {allProjects: true, settled: false, snoozed: false, includeSubagents: true, titleContains: "<seat prefix>"}`, following `nextCursor` until it is null. Delegated children count as subagents, so `includeSubagents: false` hides exactly the threads Etan sees idle; the prefix is why every dispatched title carries it (an older owned thread without it: settle or retitle it once). Every listed thread that is not running gets dealt with now, through the `/agent-routing` § T3-native dispatch #4 sequence (verify and harvest its docs.local, `task_cancel`, `unwatch_pull_request`, then settle with its explicit `threadId`), or is snoozed to when it is next needed, with the reason in the plan. A thread Etan snoozed himself is left alone (#7 there). Scheduled-task threads snooze themselves to their next run (#10 there).
 
 **Then your own thread.** If, after that sweep, nothing of your own is running (no running child, no background command of yours, no watcher armed for a result you still need), snooze your own lead thread to the earliest thing you expect (a child's ETA, a scheduled check, a stated deadline). On T3 seats: `t3_thread_organize {action: "snooze", threadId: <your own threadId>, snoozedUntil: <ISO>}`. Your standing addressed-mail waiter (canon #7; `/collab-monitor`) is neither of those exclusions: it never keeps you awake, and it stays armed. Snooze is sidebar state, not a wake: write the snooze time, the reason and your owned wake source (that mail waiter, or a schedule) in the plan. Snooze is not wake evidence ([waiting policy](../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns)). If Etan snoozed your thread himself, leave it as he left it (#7 there). Never settle your own lead thread: the seat stays open. (Etan, 2026-11-27, via orc.)
 
@@ -136,13 +135,13 @@ When a round has parallel phases, the orchestrator dispatches through its harnes
    `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher` (`--field model` for the id).
    For PRs outside T3 only, reuse one existing pinned-head `pr-watch` process or bounded cheap watcher
    with its current deadline, following the PR-loop exit semantics. Never duplicate it or poll in the lead.
-6. **Settle** each lane at its terminal state (PR merged or handed off, artifact verified) (a child with no PR, such as a reviewer or recon: as soon as its report is verified), not only when the plan closes: conclude the child (no new sends), `task_cancel` its `taskId` to stop queued runs, `unwatch_pull_request` its PR, then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. Then overwrite STATUS.md (no second collab line: the worker's line already recorded the change; append one only if none landed). Idle with no artifact pending = settle now, not later: "settle idle workers" (Etan 2026-10-18, via orc collab). Provider release timing and the worktree caveat: `/agent-routing` § Goal Contract.
+6. **Settle** each lane at its terminal state (PR merged or handed off, artifact verified) (a child with no PR, such as a reviewer or recon: as soon as its report is verified), not only when the plan closes: conclude the child (no new sends), `task_cancel` its `taskId` to stop queued runs, `unwatch_pull_request` its PR, then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. Then overwrite STATUS.md (no second collab line: the worker's line already recorded the change; append one only if none landed). Idle with no artifact pending = settle now, not later: "settle idle workers". Provider release timing and the worktree caveat: `/agent-routing` § Goal Contract.
 7. **Scheduled-task threads** end every run snoozed to their next run time (`t3_thread_organize` snooze with their own `threadId`), never idle between runs, unless Etan snoozed the thread himself (his snooze stands); a plan that creates a `schedule_task` puts that step last in its prompt (`/agent-routing` § T3-native dispatch #10). `schedule_task` has no provider field: the run uses the caller's provider. Before you schedule, and again inside the scheduled prompt before any `delegate_task`, READ `~/.config/tokenlayer/usage.json` (Read tool or `cat`, no shell needed): `vendors.<provider>.pct` ≥ 100 (any window) means out until `resets_at`; your own Claude provider is in `accounts[]`. **`stale: true` or a missing entry means you do not know: do NOT pick that provider while another provider reads fresh with room.** Pick the fresh one, and say in the delegate that the first choice was skipped as stale; only if none reads fresh with room may you pick an unknown one, and then say so. Name the fallback in the delegate; `scripts/schedule-provider.mjs` does the same check if you have a shell (`/agent-routing` § T3-native dispatch #10-#11).
 
 ### cmux adapter: parallel rounds
 
 1. Creates/updates `collab.md` using the [collab protocol](workflows/collab.md)
-2. Arms the addressed monitor **before dispatching any worker** per `/collab-monitor`: Claude uses native Monitor. Codex seats arm no collab monitor: "Codex seats must not poll collabs; T3 delegate completions already wake you." (Etan 2026-10-18, via orc collab)
+2. Arms the addressed monitor **before dispatching any worker** per `/collab-monitor`: Claude uses native Monitor. Codex seats arm no collab monitor: "Codex seats must not poll collabs; T3 delegate completions already wake you."
 3. Arms a process-exit or scheduled process/registry liveness watcher for every worker. The addressed-message collab monitor **MUST NOT be the only worker-liveness guard**
 4. Spawns one agent per phase (Task tool or CLI agents) only after the native Monitor returns its task ID (Codex seats: once the process-exit watch is attached) and the separate liveness watchers are armed
 5. Includes the collab.md path in every kickoff prompt with `Report to <collab path>, not to the lead thread, then end your task.`, requires each agent to append either `### @<agent> → @<listen-name> — [ISO-timestamp] Phase N done: <summary>` or `### @<agent> → @<listen-name> — [ISO-timestamp] Phase N blocked: <need/from whom>`; when all phases are done, the lead first confirms every worker's CLEANUP RECEIPT and runs the prune step (`git worktree prune`, delete merged branches, `docs.local/<sprint>/` rollup; see **Phase exit**), and only then advances rounds
@@ -164,8 +163,6 @@ Scaffold plan  →  Analyze dependencies  →  Group into rounds
 
 ### Non-Code Deliverables Check (MANDATORY at scaffold time)
 
-> **Root cause (April 5 overnight sprint):** orcClaude missed the second track — user wanted 9 entity files enhanced for morning walk + code PRs by dawn. Agent only scaffolded the code track.
-
 **At scaffold time, ALWAYS ask:** "Are there non-code deliverables alongside the code phases?"
 
 Common non-code deliverables:
@@ -180,37 +177,12 @@ If yes, add a separate phase or parallel track for the non-code work. Non-code d
 
 A bounded phase ends in `/pr-loop`.
 
-After each merge the lead keeps the root checkout current: "Leads keep the root checkout ff-only current after each merge." (Etan 2026-10-19, via orc) Run the guarded block in `/pr-loop` `references/merge-and-verification.md` § After Merge: Update Tracking, step 1, verbatim. It stops with a `ROOT-FF STOP` line, which you report in the collab, and never forces. Exit 0 lists the changed AGENTS.md/CLAUDE.md files to re-read before the next dispatch. Why: root brainlayer sat 1,017 commits behind and its lead read stale instructions (bl-lead collab, 2026-10-19 21:06 IDT).
-
-### Phase Template
-
-Each phase README follows this template:
+After each merge the lead keeps the root checkout current: "Leads keep the root checkout ff-only current after each merge." Run the guarded block in `/pr-loop` `references/merge-and-verification.md` § After Merge: Update Tracking, step 1, verbatim. It stops with a `ROOT-FF STOP` line, which you report in the collab, and never forces. Exit 0 lists the changed AGENTS.md/CLAUDE.md files to re-read before the next dispatch.
 
 ```markdown
-# Phase N: Name
-
-> [Back to main plan](../README.md)
-
-## Goal
-One sentence describing what this phase achieves.
-
-## Time
-- **Estimate:** NNmin (basis: [complexity/rolling avg from prior phases])
-- **Started:** HH:MM
-- **Completed:** —
-- **Actual:** —
-- **Error ratio:** —
-
-## Round
-Round M (parallel with Phase X, Phase Y) OR Round M (sequential).
-
-## Tools
-- **Gatherer:** `gemini.gather.text` (or `gemini.gather.visual`) → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Implementer:** <role selected via `/agent-routing` § Routing rules (SSOT), including any dated trial> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Reviewer / decisions:** <role selected via the routing pointer above, including any dated trial and review sizing> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
-- **Lookup / pane mechanics / verifier:** <role selected via the routing pointer above> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Config:** golems `standards/model-roles.json`; resolve each required field with `node scripts/model-roles.mjs <role> --field <field>`. Candidate roles require their bench gate before use. Codex dispatches use only the allowed Codex models in `/agent-routing` § Model pins and dispatch.
-- **MCPs:** [list relevant MCP servers]
 
 ## Choosing effort per phase
 
@@ -226,40 +198,6 @@ Every Codex dispatch passes `-E` / `effort:` explicitly with the phase's reason.
 Codex caps win over these rungs: `/agent-routing` § Codex seats, rule D.
 
 ## Invariant test
-- **Invariant:** [behavior this slice must preserve]
-- **Test:** [command or case proving it before READY]
-
-## Steps
-1. Step one
-2. Step two
-3. ...
-
-## Depends On
-- Phase X (for Y reason)
-
-## Status
-- [ ] Step one
-- [ ] Step two
-```
-
-### Findings Template
-
-Each phase findings.md is the shared collaboration room:
-
-```markdown
-# Phase N Findings
-
-## Decisions
-- [timestamp] Decision: ...
-
-## Research
-- [timestamp] Agent: Found that ...
-
-## Task Board
-| Task | Owner | Status |
-|------|-------|--------|
-| Research X | gemini | done |
-| Implement Y | codex | in progress |
 ```
 
 ---
@@ -329,78 +267,7 @@ Fleet law for claim/guard/DONE/harvest-close lives in canon #7; this workflow ke
 | **Worker liveness** | Completion notification wakes the parent | Process-exit notification or a scheduled process/registry check | `skills/golem-powers/codex-workflows/scripts/codex-workflows.sh watch --run-id <run-id>`; read the finished log once, never poll `read_screen` |
 | **PR waiting** | T3 owning parent uses the `watch_pull_request` `watching:true` receipt; no routine list or rearm, timer or child. Unwatch before handback; see `/pr-loop`'s [waiting policy](../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns) | `/pr-loop` review loop | `/pr-loop` review loop |
 | **Watch cleanup (plan done)** | At each child's terminal state (PR merged or handed off), `task_cancel` its taskId; `unwatch_pull_request` its PR; then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. See /agent-routing § Goal Contract for provider release timing and the worktree caveat. | `TaskStop` the returned Monitor task ID | End the process-exit watch; there is no collab watch to stop |
-| **Plan mode (spec first)** | The seat's harness plan mode, else the plan file | `EnterPlanMode → ExitPlanMode` | Write plan to `docs.local/plan/<name>/README.md` manually |
-| **Memory persistence** | `brain_store()` / `brain_search()` via BrainLayer | `brain_store()` / `brain_search()` via BrainLayer | Append to `<plan-dir>/findings.md` |
-| **Session resume** | Thread history persists; a fresh child gets `<plan-dir>/README.md` by absolute path | `claude --resume` | Not available — pass `<plan-dir>/README.md` in next session's context |
 | **Background phase execution** | `delegate_task` `mode: "async"` | `Agent(run_in_background=true)` | `nohup codex --full-auto "..." > phase.log 2>&1 &` |
-
----
-
-## Time Tracking & Estimation Calibration (MANDATORY)
-
-> Data from April 5 overnight sprint (brainlayer, Codex workers): estimated 90min/phase, actual 15min average. Started at 6x overestimate, auto-calibrated to 1.25x by phase 7. Record timestamps at phase start + PR creation. Without tracking, estimates never calibrate.
-
-### At Scaffold Time
-
-The main README.md progress table MUST include estimate and actual columns:
-
-```markdown
-## Progress
-
-| Phase | Status | Estimate | Started | Completed | Actual | Error |
-|-------|--------|----------|---------|-----------|--------|-------|
-| 1. Setup | ✅ done | 30min | 1:15 AM | 1:28 AM | 13min | 2.3x |
-| 2. Search | ✅ done | 30min | 1:30 AM | 1:42 AM | 12min | 2.5x |
-| 3. Hybrid | 🔄 active | 15min* | 1:45 AM | — | — | — |
-| 4. Evals | ⏳ pending | 15min* | — | — | — | — |
-
-*Auto-recalibrated from rolling avg of phases 1-2 (12.5min → round to 15min)
-Rolling calibration: 2.3x → 2.5x → tracking...
-```
-
-### At Phase Start (CLOCK IN)
-
-```
-brain_store(
-  content: "CLOCK IN [plan-name / Phase N]: Started HH:MM. Estimate: NNmin. Basis: [first phase=complexity, later=rolling avg].",
-  tags: ["time-tracking", "clock-in", "<project>"],
-  importance: 5
-)
-```
-
-Fill in the phase template's Time section: Started, Estimate.
-
-### At Phase Complete (CLOCK OUT)
-
-```
-brain_store(
-  content: "CLOCK OUT [plan-name / Phase N]: PR merged HH:MM. Actual: NNmin. Estimated: NNmin. Error: X.Xx. Rolling avg (last 3): NNmin.",
-  tags: ["time-tracking", "clock-out", "<project>"],
-  importance: 5
-)
-```
-
-Fill in the phase template's Time section: Completed, Actual, Error ratio.
-Update the main README progress table.
-
-### Auto-Recalibration (after 3+ phases)
-
-Once 3 phases have actuals:
-
-```
-rolling_avg = average(last 3 actuals)
-remaining_phases × rolling_avg = estimated total remaining
-
-Report: "Phases 1-3 done in 38min total. Rolling avg: 12.7min.
-         Remaining 4 phases: ~51min at current pace.
-         Sprint total ETA: ~89min (original estimate was 630min = 7.1x overestimate)"
-```
-
-**Rule:** After 3+ phases, new estimates MUST be within 2x of rolling average. Don't keep estimating 90min when actuals are 15min.
-
-### Why This Matters
-
-User correction (April 5): "No, I'm saying it will take probably hours, not weeks" — after orc estimated a 2-week timeline for work that took one evening. Time tracking turns this from a repeated correction into self-correcting behavior.
 
 ---
 
@@ -421,7 +288,7 @@ User correction (April 5): "No, I'm saying it will take probably hours, not week
 receipt is a question to that worker, not a closed phase: the phase stays open until that worker posts it, and the lead
 does not write a receipt on a worker's behalf.
 Worktree removal belongs to the implementer: "the implementer removes its worktree at DONE" and
-"regenerable caches need no OK" (Etan 2026-10-18, via orc collab). The lead verifies the receipt's
+"regenerable caches need no OK". The lead verifies the receipt's
 `worktree: removed: <path>; proof: absent from git worktree list --porcelain after git worktree prune` line against `git worktree list --porcelain` and never removes a worker's worktree itself, except leftovers of settled or merged lanes; retirement path:
 `/pr-loop` § Cleanup Receipt. Lane close and settle require `git worktree remove` (no `--force`),
 then `git worktree prune`, with removal proof that the path is absent from `git worktree list --porcelain`.
@@ -431,8 +298,6 @@ Neither removal proof nor an escalated exception = invalid receipt; prune alone 
 ---
 
 ## Phase N+1: Adversarial Evaluator (NON-NEGOTIABLE)
-
-> **Closes the self-audit-as-evaluator substitution loophole.** Observed at P5 fix queue 2026-05-17 — agent self-graded "evaluator replay PASS" without dispatching a separate evaluator. /goal hook silently passed.
 
 Every /large-plan output that produces code, scripts, configs, or plist drafts **MUST** end with a Phase N+1 that:
 
@@ -453,5 +318,3 @@ Every /large-plan output that produces code, scripts, configs, or plist drafts *
 | `TASK_DONE` without evaluator dispatch transcript | **FAIL** (substitution loophole) |
 | `TASK_NEEDS_EVALUATOR` + transcript of separate evaluator scoring ≥8/10 | **PASS** |
 | `TASK_NEEDS_EVALUATOR` + evaluator `ITERATE` verdict | **RE-DISPATCH** (do not declare done) |
-
-**Evidence:** 4-of-4 /goal outputs 2026-05-17 night surfaced critical issues only when externally evaluated. P5 fix queue silently substituted self-audit for the required external evaluator replay (skillcreator-p5fix mine [1438]).
