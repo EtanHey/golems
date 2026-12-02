@@ -1,6 +1,7 @@
 """RED→GREEN replay for the plan-council conservative merge law."""
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -62,15 +63,15 @@ def test_real_ballots_produce_measured_bias_table():
     assert ledger["same_family_delta"] == 5.0
 
 
-# AIDEV-NOTE: four-seat council (Neon R4, Etan 2026-11-24 via orc). Family = model family: opus, sol,
-# fable and neon are four families; Fable stays its own declared family, so a Claude (Opus) author's
-# merge is min(sol, fable, neon). Run through the real CLI, with the R4 signature seat-briefs.md prescribes.
+# AIDEV-NOTE: three-seat council. The R4 Neon seat is vacant (owner ruling 2026-12-01: Antigravity is not
+# for council seats). Family = model family: opus, sol and fable; Fable stays its own declared family, so an
+# Opus author's merge is min(sol, fable). Run through the real CLI.
 import subprocess
 
 
-def _four_seat(tmp_path, merged):
+def _three_seat(tmp_path, merged):
     seats = [("r1.md", 9, "— R1 · opus · Claude Code"), ("r2.md", 8, "— R2 · sol · Codex"),
-             ("r3.md", 3, "— R3 · fable · Claude CLI"), ("r4.md", 9, "— R4 · gemini · Antigravity")]
+             ("r3.md", 3, "— R3 · fable · Claude CLI")]
     for name, score, signature in seats:
         (tmp_path / name).write_text(
             f"| Lane | Score | Merged |\n|---|---:|---:|\n| W3 preconditions | {score} | {merged} |\n\n{signature}\n")
@@ -82,68 +83,150 @@ def _cli(directory, author_family):
                           capture_output=True, text=True)
 
 
-def test_four_seat_harvest_counts_the_neon_seat_for_an_opus_author(tmp_path):
-    result = _cli(_four_seat(tmp_path, merged=3), "opus")
+def test_three_seat_harvest_for_an_opus_author(tmp_path):
+    result = _cli(_three_seat(tmp_path, merged=3), "opus")
     assert result.returncode == 0, result.stdout + result.stderr
-    header, _, row = result.stdout.splitlines()[:3]
-    assert "| neon |" in header and "| opus |" in header
-    report = bias.analyze_directory(tmp_path, author_family="opus")
-    lane = report["lanes"][0]
-    assert lane["scores"] == {"opus": 9.0, "sol": 8.0, "fable": 3.0, "neon": 9.0}
-    assert lane["conservative_non_family"] == 3.0  # min(sol 8, fable 3, neon 9): Fable is its own family
+    header = result.stdout.splitlines()[0]
+    assert "| opus |" in header and "neon" not in header
+    lane = bias.analyze_directory(tmp_path, author_family="opus")["lanes"][0]
+    assert lane["scores"] == {"opus": 9.0, "sol": 8.0, "fable": 3.0}
+    assert lane["conservative_non_family"] == 3.0  # min(sol 8, fable 3): Fable is its own family
     assert lane["same_family_delta"] == 6.0 and lane["bias_flag"] is True
 
 
+def test_fable_author_merges_over_opus_and_sol(tmp_path):
+    result = _cli(_three_seat(tmp_path, merged=8), "fable")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert bias.analyze_directory(tmp_path, author_family="fable")["lanes"][0]["conservative_non_family"] == 8.0
+
+
 def test_a_merge_that_drops_the_fable_seat_is_rejected(tmp_path):
-    # Declaring min(sol, neon) = 8 for an Opus author would silently drop R3; the CLI refuses it.
-    result = _cli(_four_seat(tmp_path, merged=8), "opus")
+    # Declaring sol's 8 alone for an Opus author would silently drop R3; the CLI refuses it.
+    result = _cli(_three_seat(tmp_path, merged=8), "opus")
     assert result.returncode == 1 and "Invalid merge source" in result.stdout
-
-
-def test_neon_authored_plan_excludes_only_the_neon_family(tmp_path):
-    for author in ("neon", "gemini"):
-        result = _cli(_four_seat(tmp_path, merged=3), author)
-        assert result.returncode == 0, result.stdout + result.stderr
-        report = bias.analyze_directory(tmp_path, author_family=author)
-        assert report["author_family"] == "neon"
-        lane = report["lanes"][0]
-        assert lane["conservative_non_family"] == 3.0  # min(opus 9, sol 8, fable 3)
-        assert lane["same_family_delta"] == 6.0
 
 
 def test_ambiguous_claude_author_family_fails_closed(tmp_path):
     # "claude" names a vendor with two council families (opus, fable); guessing would let the
     # author's own family into the merge. Refuse and name the families instead.
-    result = _cli(_four_seat(tmp_path, merged=3), "claude")
+    result = _cli(_three_seat(tmp_path, merged=3), "claude")
     assert result.returncode == 2
     assert "opus" in result.stdout and "fable" in result.stdout
+    assert "neon" not in result.stdout
 
 
-# AIDEV-NOTE: only Neon holds R4 (Sol r2 on #1359). The bare alias `gemini` (the prescribed R4 signature) or a
-# name containing the word `neon` counts as the neon family; every other Gemini model has no council family.
-_REJECTED_GEMINI = ["gemini-flash", "gemini-4-argon", "gemini-4-hydrogen", "gemini-pro", "gemini-4", "gemini 3.1 pro", "gemini-4-carbon"]
-_ACCEPTED_NEON = ["gemini", "neon", "gemini-4-neon", "gemini-pro-orchestrator-neon", "Gemini 4 Neon (High)"]
+# AIDEV-NOTE: the R4 seat is vacant. Every Gemini signature, the old prescribed `— R4 · gemini · Antigravity`
+# and every Neon name included, has no council family: the CLI exits 2 and names the vacancy. On the
+# 2026-11-24 code these Neon signatures counted as a fourth family and the CLI exited 0.
+_GEMINI_SIGNATURES = ["gemini", "neon", "gemini-4-neon", "gemini-pro-orchestrator-neon", "Gemini 4 Neon (High)",
+                      "gemini-flash", "gemini-4-argon", "gemini-4-hydrogen", "gemini-pro", "gemini 3.1 pro"]
 
 
-def _with_r4_family(tmp_path, family):
+def _with_r4(tmp_path, family):
     directory = tmp_path / family.replace(" ", "_").replace("(", "").replace(")", "")
     directory.mkdir()
-    _four_seat(directory, merged=3)
+    _three_seat(directory, merged=3)
     (directory / "r4.md").write_text(
         f"| Lane | Score | Merged |\n|---|---:|---:|\n| W3 preconditions | 9 | 3 |\n\n— R4 · {family} · Antigravity\n")
     return directory
 
 
-def test_older_gemini_models_cannot_sign_the_neon_seat(tmp_path):
-    for family in _REJECTED_GEMINI:
-        result = _cli(_with_r4_family(tmp_path, family), "opus")
+def test_a_neon_or_gemini_r4_ballot_is_refused_because_the_seat_is_vacant(tmp_path):
+    for family in _GEMINI_SIGNATURES:
+        result = _cli(_with_r4(tmp_path, family), "opus")
         assert result.returncode == 2, (family, result.stdout)
-        assert "no recognized model family" in result.stdout, (family, result.stdout)
+        assert "R4 Neon/Gemini seat is vacant" in result.stdout, (family, result.stdout)
 
 
-def test_neon_names_and_the_bare_gemini_alias_count_as_the_neon_family(tmp_path):
-    for family in _ACCEPTED_NEON:
-        directory = _with_r4_family(tmp_path, family)
-        result = _cli(directory, "opus")
-        assert result.returncode == 0, (family, result.stdout + result.stderr)
-        assert bias.analyze_directory(directory, author_family="opus")["lanes"][0]["scores"]["neon"] == 9.0, family
+# AIDEV-NOTE: Codex r1 on #1454: the merge gate grouped by family and dropped seat identity, so a missing R3,
+# a non-Gemini R4 or a family on the wrong seat still exited 0 with a merged score. It now needs exactly one
+# signature per ballot and exactly the pairs R1 opus, R2 sol, R3 fable.
+def _ballot(directory, name, score, signature):
+    (directory / name).write_text(
+        f"| Lane | Score | Merged |\n|---|---:|---:|\n| W3 preconditions | {score} | 3 |\n\n{signature}\n")
+
+
+def test_a_missing_r3_is_refused(tmp_path):
+    _ballot(tmp_path, "r1.md", 9, "— R1 · opus · Claude Code")
+    _ballot(tmp_path, "r2.md", 8, "— R2 · sol · Codex")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2, result.stdout
+    assert "missing R3" in result.stdout
+
+
+def test_a_non_gemini_r4_is_refused(tmp_path):
+    _three_seat(tmp_path, merged=1)
+    _ballot(tmp_path, "r4.md", 1, "— R4 · fable · Claude CLI")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2, result.stdout
+    assert "R4 is not a council seat" in result.stdout
+
+
+def test_r4_replacing_r3_is_refused(tmp_path):
+    _ballot(tmp_path, "r1.md", 9, "— R1 · opus · Claude Code")
+    _ballot(tmp_path, "r2.md", 8, "— R2 · sol · Codex")
+    _ballot(tmp_path, "r4.md", 1, "— R4 · fable · Claude CLI")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2 and "R4 is not a council seat" in result.stdout, result.stdout
+
+
+def test_a_seat_family_mismatch_is_refused(tmp_path):
+    _ballot(tmp_path, "r1.md", 9, "— R1 · opus · Claude Code")
+    _ballot(tmp_path, "r2.md", 3, "— R2 · fable · Claude CLI")
+    _ballot(tmp_path, "r3.md", 8, "— R3 · sol · Codex")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2, result.stdout
+    assert "seat/family mismatch: R2 is the sol seat, signed fable" in result.stdout
+
+
+# AIDEV-NOTE: Codex r2 on #1454: the family came from the whole signature, so the Codex harness field turned any
+# declared family on R2 into "sol". The middle field alone is the declared family now.
+def _r2_signed(tmp_path, family):
+    directory = tmp_path / re.sub(r"[^a-z0-9]+", "_", family.casefold())
+    directory.mkdir()
+    _ballot(directory, "r1.md", 9, "— R1 · opus · Claude Code")
+    _ballot(directory, "r2.md", 1, f"— R2 · {family} · Codex")
+    _ballot(directory, "r3.md", 3, "— R3 · fable · Claude CLI")
+    return directory
+
+
+def test_a_wrong_declared_family_beside_a_codex_harness_is_a_mismatch(tmp_path):
+    for family in ("opus", "gpt-6.1-terra", "codex", "gpt-6-luna", "claude"):
+        result = _cli(_r2_signed(tmp_path, family), "opus")
+        assert result.returncode == 2, (family, result.stdout)
+        assert f"seat/family mismatch: R2 is the sol seat, signed {family}" in result.stdout, (family, result.stdout)
+
+
+def test_sol_spellings_in_the_middle_field_still_sign_r2(tmp_path):
+    for family in ("sol", "gpt-6.1-sol", "gpt-6.2-sol", "Sol (gpt-6.2-sol)"):
+        report = bias.analyze_directory(_r2_signed(tmp_path, family), author_family="opus")
+        assert report["lanes"][0]["scores"] == {"opus": 9.0, "sol": 1.0, "fable": 3.0}, family
+
+
+def test_historical_real_ballot_spellings_are_listed_explicitly():
+    assert sorted(bias._HISTORICAL_SIGNATURES.values()) == ["fable", "opus", "sol"]
+    for path in sorted((ROOT / "fixtures" / "real-ballots").glob("*.md")):
+        assert bias.parse_ballot(path)["seat"] in {"R1", "R2", "R3"}, path
+
+
+def test_a_ballot_with_two_signatures_is_refused(tmp_path):
+    _three_seat(tmp_path, merged=3)
+    (tmp_path / "r3.md").write_text("| Lane | Score |\n|---|---:|\n| W3 preconditions | 3 |\n\n"
+                                    "— R3 · fable · Claude CLI\n— R1 · opus · Claude Code\n")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2 and "exactly one seat signature, found 2" in result.stdout, result.stdout
+
+
+def test_a_duplicate_seat_is_refused(tmp_path):
+    _three_seat(tmp_path, merged=3)
+    _ballot(tmp_path, "r3b.md", 4, "— R3 · fable · Claude CLI")
+    result = _cli(tmp_path, "opus")
+    assert result.returncode == 2 and "duplicate R3" in result.stdout, result.stdout
+
+
+def test_a_gemini_signature_on_any_seat_number_is_refused(tmp_path):
+    # Relabelling a Gemini ballot as R3 does not seat it either.
+    (tmp_path / "r1.md").write_text("| Lane | Score |\n|---|---:|\n| W3 preconditions | 9 |\n\n— R1 · opus · Claude Code\n")
+    (tmp_path / "r3.md").write_text("| Lane | Score |\n|---|---:|\n| W3 preconditions | 9 |\n\n— R3 · gemini-4-neon · Claude CLI\n")
+    result = _cli(tmp_path, "sol")
+    assert result.returncode == 2 and "vacant" in result.stdout
