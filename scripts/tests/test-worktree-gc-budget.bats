@@ -83,25 +83,45 @@ make_dirty() {
   commit_fixture_file "$detached" detached-only.txt
   detached_head="$(git -C "$detached" rev-parse HEAD)"
   free="$(add_branch_worktree "$repo" e-free)"
-  # A one-second budget: every night judges at least one worktree, then stops.
-  export WORKTREE_GC_NIGHTLY_TIMEOUT=120 WORKTREE_GC_NIGHTLY_BUDGET=1
+  # Freeze the fixture clock. On night 1, both budgeted passes see their deadline
+  # as reached. GC still judges the first tree before checking the deadline.
+  export FIXTURE_REAL_DATE="$(command -v date)"
+  export FIXTURE_NOW="$("$FIXTURE_REAL_DATE" +%s)" FIXTURE_EXPIRE_BUDGET=1
+  mkdir -p "$TEST_ROOT/bin"
+  cat > "$TEST_ROOT/bin/date" <<'SHIM'
+#!/usr/bin/env bash
+if [[ $# -eq 1 && "$1" == +%s ]]; then
+  if [[ "${FIXTURE_EXPIRE_BUDGET:-0}" == 1 && -n "${WORKTREE_GC_DEADLINE:-}" ]]; then
+    printf '%s\n' "$WORKTREE_GC_DEADLINE"
+  else
+    printf '%s\n' "$FIXTURE_NOW"
+  fi
+  exit 0
+fi
+exec "$FIXTURE_REAL_DATE" "$@"
+SHIM
+  chmod +x "$TEST_ROOT/bin/date"
+  export PATH="$TEST_ROOT/bin:$PATH"
+  export WORKTREE_GC_NIGHTLY_TIMEOUT=120 WORKTREE_GC_NIGHTLY_BUDGET=30
 
-  partials=0 last="" final=""
-  for night in 1 2 3 4 5 6 7 8; do
+  for night in 1 2; do
     run nightly --idle-hours 0 --repo "$repo"
     printf 'night %s (exit %s):\n%s\n' "$night" "$status" "$output"
-    [[ "$status" -eq 4 || "$status" -eq 0 ]] || false
     [ -f "$dirty/uncommitted.txt" ]
     [ "$(git -C "$unpushed" rev-parse HEAD)" = "$unpushed_head" ]
     [ "$(git -C "$detached" rev-parse HEAD)" = "$detached_head" ]
-    if [[ "$status" -eq 0 ]]; then final=$night; break; fi
-    partials=$((partials + 1))
-    resume="$(printf '%s\n' "$output" | sed -n 's/^PARTIAL: .*, resumes at //p' | tail -1)"
-    [ -n "$resume" ] && [ "$resume" != "$last" ]
-    last="$resume"
+    if [[ "$night" == 1 ]]; then
+      [ "$status" -eq 4 ]
+      [[ "$output" == *"PARTIAL: 1/4, resumes at $unpushed"* ]] || false
+      [ "$(cat "$(cursor)")" = "$(printf 'worktree-gc-cursor-v1\n%s\n%s' "$repo" "$unpushed")" ]
+      [ -d "$free" ]
+      unset FIXTURE_EXPIRE_BUDGET
+    else
+      [ "$status" -eq 0 ]
+      [[ "$output" == *"Resuming budgeted cycle at $repo $unpushed"* ]] || false
+      [[ "$output" == *" · $free · e-free · "*"REMOVED"* ]] || false
+    fi
   done
-  [ -n "$final" ]
-  [ "$partials" -ge 1 ]
   [ ! -e "$free" ]
   [ ! -e "$(cursor)" ]
   run git -C "$repo" worktree list --porcelain
