@@ -214,6 +214,49 @@ test('eligibility: each of the three uses may pick Antigravity; any other use or
   assert.deepEqual(sp.ANTIGRAVITY_USES, JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles['gemini.judgment'].use_only);
 });
 
+const grok = { provider: 'cursor', model: 'grok-4.7' };
+const GROK_CUTOFF = '2026-12-04T15:30:00.000Z';
+const BEFORE_GROK_CUTOFF = '2026-12-04T15:29:59.999Z';
+
+test('Grok is never the scheduled pick or fallback for a core review or an unlisted use', () => {
+  const usage = { cursor: { state: 'ok' }, claudeAgent: { state: 'ok' } };
+  for (const use of ['core-pr-review', 'review', 'security-scan', 'narration-scripts']) {
+    const result = pickScheduleProvider(usage, [grok, opus], BEFORE_GROK_CUTOFF, { use });
+    assert.deepEqual(result.pick, opus, use);
+    assert.equal(result.fallback, null, use);
+    assert.equal(result.skipped[0].state, 'ineligible', use);
+  }
+  assert.throws(() => pickScheduleProvider(usage, [grok], BEFORE_GROK_CUTOFF), /cursor candidate needs a use/);
+});
+
+test('only the configured Grok model can serve the three listed uses before the reset', () => {
+  const usage = { cursor: { state: 'ok' } };
+  const other = { provider: 'cursor', model: 'composer-2.5' };
+  for (const use of ['gather-recon', 'mechanical-edits', 'non-core-pr-review']) {
+    const result = pickScheduleProvider(usage, [other, { provider: 'cursor' }, grok], BEFORE_GROK_CUTOFF, { use });
+    assert.deepEqual(result.pick, grok, use);
+    assert.equal(result.fallback, null, use);
+    assert.deepEqual(result.skipped.map(s => s.state), ['ineligible', 'ineligible'], use);
+  }
+});
+
+test('scheduled Grok eligibility ends at the reset even with fresh usage', () => {
+  const usage = { cursor: { state: 'ok' } };
+  for (const at of [GROK_CUTOFF, '2026-12-04T15:30:00.001Z']) {
+    const result = pickScheduleProvider(usage, [grok], at, { use: 'non-core-pr-review' });
+    assert.equal(result.ok, false, at);
+    assert.equal(result.retry_after, null, at);
+    assert.equal(result.skipped[0].state, 'ineligible', at);
+    assert.match(result.skipped[0].reason, /expired/);
+  }
+});
+
+test('a Cursor thread cannot be the scheduled caller because Grok is a child-only route', () => {
+  const result = sp.checkScheduleCaller(withVendors({ cursor: vendor() }), grok, BEFORE_GROK_CUTOFF);
+  assert.equal(result.decision, 'refuse');
+  assert.match(result.reason, /T3 child/);
+});
+
 test('vendors: codex at 100 with a reset after fire time is skipped for both codex instances', () => {
   const usage = withVendors({ codex: fullCodex('2026-11-20T00:02:00.000Z'), antigravity: vendor({ source: 't3-cache:antigravity' }) });
   const r = pickFrom(usage, [codex, { provider: 'codex', model: 'gpt-6.1-sol' }, flash]);

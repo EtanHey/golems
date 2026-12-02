@@ -4,6 +4,7 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { validate, lint, loadConfig } from '../ci/check-model-role-drift.mjs';
+import { resolveModelRole } from '../model-roles.mjs';
 const root = new URL('../../', import.meta.url).pathname;
 const config = () => JSON.parse(readFileSync(join(root, 'standards/model-roles.json')));
 const schema = () => JSON.parse(readFileSync(join(root, 'standards/model-roles.schema.json')));
@@ -97,6 +98,7 @@ test('Grok Build resolves through the Cursor provider with high reasoning and fa
   assert.deepEqual(role.t3_delegate.options, { fastMode: false, reasoning_effort: 'high' });
   for (const [field, mutate] of [
     ['model', r => { r.model = 'default'; }],
+    ['expires_at', r => { delete r.expires_at; }],
     ['provider', r => { r.t3_delegate.provider = 'codex'; }],
     ['fastMode', r => { r.t3_delegate.options.fastMode = true; }],
     ['fastMode', r => { delete r.t3_delegate.options.fastMode; }],
@@ -108,9 +110,24 @@ test('Grok Build resolves through the Cursor provider with high reasoning and fa
     mutate(bad.roles['cursor.grok']);
     assert.ok(validate(bad, schema()).some(error => error.includes(field)), field);
   }
-  const resolved = spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), 'cursor.grok'], { encoding: 'utf8' });
-  assert.equal(resolved.status, 0, resolved.stderr);
-  assert.equal(resolved.stdout.trim(), 'grok-4.7');
+});
+
+test('Grok is resolvable until the weekly reset and expires at the exact cutoff', t => {
+  const cutoff = '2026-12-04T15:30:00.000Z';
+  const clockMock = t.mock.method(Date, 'now', () => Date.parse(cutoff) - 1);
+  assert.equal(resolveModelRole('cursor.grok', root), 'grok-4.7');
+  clockMock.mock.mockImplementation(() => Date.parse(cutoff));
+  assert.throws(() => resolveModelRole('cursor.grok', root), /expired/);
+  const runAt = at => {
+    const clock = `data:text/javascript,${encodeURIComponent(`Date.now = () => ${Date.parse(at)};`)}`;
+    return spawnSync(process.execPath, ['--import', clock, join(root, 'scripts/model-roles.mjs'), 'cursor.grok'], { encoding: 'utf8' });
+  };
+  const before = runAt('2026-12-04T15:29:59.999Z');
+  assert.equal(before.status, 0, before.stderr);
+  assert.equal(before.stdout.trim(), 'grok-4.7');
+  const atReset = runAt(cutoff);
+  assert.equal(atReset.status, 2, atReset.stdout);
+  assert.match(atReset.stderr, /expired/);
 });
 test('resolver known, unknown, candidate and optional fields', () => {
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });

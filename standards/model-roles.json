@@ -61,7 +61,8 @@
       "use_for": "Grok Build T3 sub-agents under the temporary routing window in /agent-routing",
       "use_only": ["gather-recon", "mechanical-edits", "non-core-pr-review"],
       "never_for": "core PR review, same-vendor review, lead or council seats, security scans, work outside use_only",
-      "gate": "Window ends at the first Claude weekly reset (2026-12-04 21:00 IST); see /agent-routing.",
+      "gate": "T3 child work only during the temporary routing window; see /agent-routing.",
+      "expires_at": "2026-12-04T15:30:00.000Z",
       "t3_delegate": {
         "provider": "cursor",
         "options": {

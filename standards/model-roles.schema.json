@@ -21,7 +21,7 @@
           }
         },
         "^cursor\\.grok$": {
-          "required": ["use_only", "never_for", "gate", "t3_delegate"],
+          "required": ["use_only", "never_for", "gate", "expires_at", "t3_delegate"],
           "properties": {
             "model": {"enum": ["grok-4.7"]},
             "use_only": {"minItems": 3, "maxItems": 3, "uniqueItems": true, "items": {"enum": ["gather-recon", "mechanical-edits", "non-core-pr-review"]}},
@@ -55,6 +55,7 @@
           "never_for": {"type": "string", "minLength": 1},
           "use_only": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design", "gather-recon", "mechanical-edits", "non-core-pr-review"]}},
           "gate": {"type": "string", "minLength": 1},
+          "expires_at": {"type": "string", "minLength": 1},
           "launcher_tier": {"type": "string", "minLength": 1},
           "t3_delegate": {
             "type": "object",
