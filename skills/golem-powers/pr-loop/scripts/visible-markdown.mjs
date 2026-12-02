@@ -1,7 +1,15 @@
+const EXCLUDED_BLOCK_MARKERS = new Map([
+  ["<!-- Macroscope's pull request summary starts here -->", {
+    end: "<!-- Macroscope's pull request summary ends here -->",
+    name: 'Macroscope summary',
+  }],
+]);
+
 export function visibleMarkdown(markdown) {
   let fence = null;
   let comment = false;
   let rawHtml = null;
+  let excludedBlock = null;
   const visible = [];
   for (const [index, line] of markdown.replace(/\r\n/g, '\n').split('\n').entries()) {
     if (rawHtml) {
@@ -12,6 +20,18 @@ export function visibleMarkdown(markdown) {
     if (fence) {
       const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      visible.push('');
+      continue;
+    }
+    const marker = line.trim();
+    if (excludedBlock) {
+      if (marker === excludedBlock.end) excludedBlock = null;
+      visible.push('');
+      continue;
+    }
+    const block = comment ? undefined : EXCLUDED_BLOCK_MARKERS.get(marker);
+    if (block) {
+      excludedBlock = { ...block, line: index + 1 };
       visible.push('');
       continue;
     }
@@ -46,6 +66,7 @@ export function visibleMarkdown(markdown) {
     visible.push(clean);
   }
   if (rawHtml) throw Error(`unclosed raw HTML in visual proof (PR body line ${rawHtml.line})`);
+  if (excludedBlock) throw Error(`unclosed ${excludedBlock.name} in visual proof (PR body line ${excludedBlock.line})`);
   if (comment || fence) throw Error('unclosed Markdown comment or fence');
   // Preserve character positions: removing excluded text must never create a heading/link.
   const prose = visible.join('\n');
