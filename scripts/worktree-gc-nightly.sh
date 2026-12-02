@@ -204,7 +204,6 @@ if [[ "$WRAPPER" != "$PIN/"* ]]; then
 fi
 
 LOCK="${GOLEMS_WORKTREE_GC_LOCK:-$HOME/.local/state/golems/worktree-gc.lock}"
-marketplace_worktree_lock=""
 if [[ "$receipt_kind" == nightly ]]; then
   # Nightly must prove registry coverage; standalone GC may omit a registry.
   # Defaults only: an explicit caller/test override must win (doc: "unless WORKTREE_GC_REPORT_DIR overrides").
@@ -231,10 +230,6 @@ if [[ "$receipt_kind" == nightly ]]; then
     echo "worktree-gc-nightly: invalid budget (must be a positive number of seconds, at most the timeout)" >&2
     exit 2
   fi
-else
-  # The step lock excludes the nightly marketplace step. Also hold the worktree
-  # lock so the hourly prune skips a running worktree pass and cannot run beside it.
-  marketplace_worktree_lock="$LOCK"
 fi
 
 if ! mkdir -p "$(dirname "$LOCK")" 2>/dev/null; then
@@ -272,19 +267,8 @@ MP_BUDGET="${WORKTREE_GC_MARKETPLACE_BUDGET:-600}"
 [[ "$MP_BUDGET" =~ ^[1-9][0-9]*$ ]] || MP_BUDGET=600
 MP_HARD="${WORKTREE_GC_MARKETPLACE_HARD_TIMEOUT:-$((MP_BUDGET + 30))}"
 [[ "$MP_HARD" =~ ^[1-9][0-9]*$ ]] || MP_HARD=$((MP_BUDGET + 30))
-perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
-  my ($limit, $lock, @cmd) = @ARGV;
-  my $fh;
-  if (length $lock) {
-    if (!open($fh, ">>", $lock)) {
-      print "marketplace-backups: SKIP cannot open worktree-gc lock ($lock): $!\n";
-      exit 0;
-    }
-    if (!flock($fh, LOCK_EX | LOCK_NB)) {
-      print "marketplace-backups: SKIP worktree pass holds the lock ($lock)\n";
-      exit 0;
-    }
-  }
+perl -MPOSIX=:sys_wait_h,:signal_h -e '
+  my ($limit, @cmd) = @ARGV;
   # Hold shutdown signals until the child has its own group and the handlers are set.
   my $mask = POSIX::SigSet->new(SIGTERM, SIGINT, SIGHUP);
   my $old = POSIX::SigSet->new();
@@ -313,7 +297,7 @@ perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
   waitpid($pid, 0);
   alarm 0;
   exit(WIFEXITED($?) ? WEXITSTATUS($?) : 128 + WTERMSIG($?));
-' "$MP_HARD" "$marketplace_worktree_lock" "$PYTHON" "$HERE/lib/marketplace-backup-gc.py" "${CODEX_HOME:-$HOME/.codex}" \
+' "$MP_HARD" "$PYTHON" "$HERE/lib/marketplace-backup-gc.py" "${CODEX_HOME:-$HOME/.codex}" \
   --lock "$LOCK.marketplace-backups" --min-age "$min_age" --keep 3 --deadline "$(($(date +%s) + MP_BUDGET))" \
   --lsof "${WORKTREE_GC_MARKETPLACE_LSOF:-lsof}" \
   >> "$NIGHTLY_RECEIPT" 2>&1 &
@@ -329,6 +313,31 @@ if (( marketplace_rc != 0 )); then
 fi
 if [[ "$receipt_kind" == marketplace-hourly ]]; then
   cat "$NIGHTLY_RECEIPT" || exit 2
+  # Strict names and liveness checks keep unrelated or in-flight receipts out of rotation.
+  "$PYTHON" - "$receipt_dir" <<'ROTATE_HOURLY' || echo 'marketplace-backups: WARN hourly receipt rotation failed' >&2
+import os
+import re
+import sys
+
+root = sys.argv[1]
+receipts = []
+with os.scandir(root) as entries:
+    for entry in entries:
+        match = re.fullmatch(r'marketplace-hourly-[0-9]{8}T[0-9]{6}-([1-9][0-9]{0,8})[.]log', entry.name)
+        if match and entry.is_file(follow_symlinks=False):
+            receipts.append((entry.name, int(match[1])))
+
+for name, pid in sorted(receipts, reverse=True)[48:]:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        try:
+            os.unlink(os.path.join(root, name))
+        except FileNotFoundError:
+            pass  # A concurrent rotation already expired this log.
+    except PermissionError:
+        pass  # Keep receipts for any process we cannot inspect.
+ROTATE_HOURLY
   exit "$marketplace_rc"
 fi
 started="$(date +%s)"

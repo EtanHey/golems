@@ -113,24 +113,68 @@ run_helper() {
   [ ! -e "$(MP)/marketplace-backup-0.9" ]
 }
 
-@test "marketplace hourly: skips promptly when either nightly lock is held" {
+@test "marketplace hourly: skips promptly when the shared marketplace lock is held" {
   for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
   stub_gc 'echo UNEXPECTED-WORKTREE-PASS'
-  for lock in "$GOLEMS_WORKTREE_GC_LOCK" "$GOLEMS_WORKTREE_GC_LOCK.marketplace-backups"; do
-    run python3 - "$lock" "$NIGHTLY_PIN/scripts/worktree-gc-nightly.sh" <<'PY_LOCK'
+  run python3 - "$GOLEMS_WORKTREE_GC_LOCK.marketplace-backups" "$NIGHTLY_PIN/scripts/marketplace-gc-hourly.sh" <<'PY_LOCK'
 import fcntl
 import subprocess
 import sys
 
 with open(sys.argv[1], 'a') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    sys.exit(subprocess.run(['bash', sys.argv[2], '--marketplace-only'], timeout=10).returncode)
+    sys.exit(subprocess.run(['bash', sys.argv[2]], timeout=10).returncode)
 PY_LOCK
-    [ "$status" -eq 0 ]
-    [[ "$output" == *'marketplace-backups: SKIP'*'holds the lock'* ]] || false
-    [[ "$output" != *'UNEXPECTED-WORKTREE-PASS'* ]] || false
-    [ -d "$(MP)/marketplace-backup-6h" ]
-  done
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'marketplace-backups: SKIP another run holds the lock'* ]] || false
+  [[ "$output" != *'UNEXPECTED-WORKTREE-PASS'* ]] || false
+  [ -d "$(MP)/marketplace-backup-6h" ]
+}
+
+@test "marketplace hourly: an active hourly prune cannot suppress the nightly worktree pass" {
+  for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done
+  stub_gc 'echo "WORKTREE-PASS $1"'
+  export HOURLY_LSOF_READY="$TEST_ROOT/hourly-in-lsof"
+  export HOURLY_LSOF_RELEASE="$TEST_ROOT/release-hourly"
+  cat > "$TEST_ROOT/gated-lsof" <<'LSOF'
+#!/bin/bash
+: > "$HOURLY_LSOF_READY"
+while [[ ! -e "$HOURLY_LSOF_RELEASE" ]]; do sleep 0.05; done
+exit 1
+LSOF
+  chmod +x "$TEST_ROOT/gated-lsof"
+
+  run python3 - "$NIGHTLY_PIN/scripts" "$TEST_ROOT/gated-lsof" <<'PY_RACE'
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+scripts, lsof = sys.argv[1:]
+ready = Path(os.environ['HOURLY_LSOF_READY'])
+release = Path(os.environ['HOURLY_LSOF_RELEASE'])
+with subprocess.Popen(['bash', scripts + '/marketplace-gc-hourly.sh'],
+                      env=dict(os.environ, WORKTREE_GC_MARKETPLACE_LSOF=lsof),
+                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as hourly:
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline and hourly.poll() is None:
+            time.sleep(0.05)
+        assert ready.exists() and hourly.poll() is None, 'hourly did not reach lsof with the lock held'
+        nightly = subprocess.run(['bash', scripts + '/worktree-gc-nightly.sh'], timeout=8)
+        assert nightly.returncode == 0, nightly.returncode
+        assert hourly.poll() is None, 'hourly left the gate before the nightly finished'
+    finally:
+        release.touch()
+        output, _ = hourly.communicate(timeout=10)
+        assert hourly.returncode == 0, output
+PY_RACE
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'marketplace-backups: SKIP another run holds the lock'* ]] || false
+  [[ "$output" == *'WORKTREE-PASS --prune-plan'* ]] || false
+  [[ "$output" == *'WORKTREE-PASS --apply'* ]] || false
+  [ -d "$(MP)/marketplace-backup-6h" ]
 }
 
 @test "marketplace hourly: the launchd entry point emits an hourly receipt without invoking the worktree pass" {
@@ -140,6 +184,32 @@ PY_LOCK
   [[ "$output" == *'marketplace-backups: removed=0 kept=0 '* ]] || false
   [[ "$output" != *'UNEXPECTED-WORKTREE-PASS'* ]] || false
   grep -q '^marketplace-backups: removed=0 kept=0 ' "$HOME"/.local/state/golems/worktree-gc/marketplace-hourly-*.log
+}
+
+@test "marketplace hourly: rotates old hourly receipts and preserves other files" {
+  stub_gc
+  export GOLEMS_WORKTREE_GC_RECEIPT_DIR="$TEST_ROOT/receipts"
+  mkdir -p "$GOLEMS_WORKTREE_GC_RECEIPT_DIR"
+  local receipt_dir="$GOLEMS_WORKTREE_GC_RECEIPT_DIR"
+  local n stamp
+  for ((n=0; n<50; n++)); do
+    printf -v stamp '20250101T0000%02d' "$n"
+    : > "$receipt_dir/marketplace-hourly-$stamp-90000000.log"
+  done
+  : > "$receipt_dir/nightly-20250101T000000-90000000.log"
+  : > "$receipt_dir/marketplace-hourly-manual.log"
+  : > "$receipt_dir/marketplace-hourly-20250101T000000-$$.log"
+  ln -s "$receipt_dir/nightly-20250101T000000-90000000.log" "$receipt_dir/marketplace-hourly-20250101T000000-90000001.log"
+
+  run bash "$NIGHTLY_PIN/scripts/marketplace-gc-hourly.sh"
+  [ "$status" -eq 0 ]
+  [ ! -e "$receipt_dir/marketplace-hourly-20250101T000002-90000000.log" ]
+  [ -f "$receipt_dir/marketplace-hourly-20250101T000003-90000000.log" ]
+  [ -f "$receipt_dir/marketplace-hourly-20250101T000049-90000000.log" ]
+  [ -f "$receipt_dir/nightly-20250101T000000-90000000.log" ]
+  [ -f "$receipt_dir/marketplace-hourly-manual.log" ]
+  [ -f "$receipt_dir/marketplace-hourly-20250101T000000-$$.log" ]
+  [ -L "$receipt_dir/marketplace-hourly-20250101T000000-90000001.log" ]
 }
 
 @test "marketplace: a quiet night stays silent in the notifier" {

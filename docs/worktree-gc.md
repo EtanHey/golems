@@ -212,16 +212,19 @@ cleanly at a set boundary is complete.
 
 The step runs before the worktree budget clock starts, under its own lock
 (`<GC lock>.marketplace-backups`), so a long worktree night or a timeout cannot starve it and
-it cannot eat the worktree budget. The hourly run also takes the nightly worktree lock
-without waiting and skips if either lock is busy. Its soft deadline
+it cannot eat the worktree budget. The hourly and nightly marketplace steps share that lock.
+A busy lock skips only the marketplace step. The nightly worktree pass uses its own lock
+and can run while hourly marketplace cleanup is in progress. Its soft deadline
 (`WORKTREE_GC_MARKETPLACE_BUDGET`, default 600 s, monotonic inside the helper) is checked before lsof (skipped when under 2 s remain, and
 never given longer than what remains), before each claim and before each entry inside a tree;
 a tree cut off mid-walk is renamed back for a later run. A hard timeout
 (`WORKTREE_GC_MARKETPLACE_HARD_TIMEOUT`, default budget + 30 s) kills the step's whole process
 group, lsof included. The nightly worktree pass continues after a marketplace timeout.
 The hourly job exits 124 on timeout and saves its output in a `marketplace-hourly-*.log`
-receipt alongside the nightly receipts. `WORKTREE_GC_MARKETPLACE_LSOF`
-overrides the lsof path. The cleaner reports its counts in one summary line:
+receipt alongside the nightly receipts. Rotation keeps the newest 48 hourly receipts and
+preserves any older receipts still held by running processes. The hourly job sends no
+alerts. For a timeout or pin refusal, inspect its launchd exit status and
+`docs.local/marketplace-gc-launchd.log`. `WORKTREE_GC_MARKETPLACE_LSOF` overrides the lsof path. The cleaner reports its counts in one summary line:
 `marketplace-backups: removed=<n> kept=<n> freed=<GiB>GiB skipped_open=<n>`, plus a reason line
 for a skip, a recovery, an error or a deadline stop. When the nightly run removes a backup,
 its notifier line carries the count: `worktree-gc removed=<n> · marketplace-backups: removed=... receipt=<path>`.
