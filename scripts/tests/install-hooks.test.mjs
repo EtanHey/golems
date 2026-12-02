@@ -1156,6 +1156,7 @@ function pinnedManifestFixture() {
   cpSync(wrapper, path.join(directory, 'fail-open.py'));
   cpSync(path.join(here, '../hooks/private-regression-gate.py'), path.join(directory, 'private-regression-gate.py'));
   cpSync(path.join(here, '../hooks/heavy-suite.py'), path.join(directory, 'heavy-suite.py'));
+  cpSync(path.join(here, '../hooks/heavy_queue.py'), path.join(directory, 'heavy_queue.py'));
   cpSync(path.join(here, '../hooks/proc_identity.py'), path.join(directory, 'proc_identity.py'));
   writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify(manifestFor()));
   fx.defaultInstaller = path.join(directory, 'install-hooks.mjs');
