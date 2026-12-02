@@ -52,7 +52,7 @@ class LaneTests(unittest.TestCase):
             fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
             result, out, err = self.finish(self.launch('from pathlib import Path; from datetime import datetime; '
                 'p=Path.home(); lines=(p/".m4-heavy-2.lock/owner").read_text().splitlines(); r=dict(line.split("=",1) for line in lines); '
-                'assert list(r)==["lane","worker","start","pid","token","cmd"] and len(lines)==6; assert r["lane"]=="fixture" and int(r["pid"])>0 and r["worker"] and r["cmd"]; assert datetime.fromisoformat(r["start"]).utcoffset().total_seconds()==0; '
+                'assert list(r)==["lane","worker","start","pid","token","cmd","pid_start"] and len(lines)==7; assert r["lane"]=="fixture" and int(r["pid"])>0 and r["worker"] and r["cmd"]; assert datetime.fromisoformat(r["start"]).utcoffset().total_seconds()==0; assert r["pid_start"].startswith("v2:"); '
                 'assert not list((p/".local/state/golems").glob("*.slot*.lock")); print("owned")',host='m4'))
         self.assertEqual(result,0,err); self.assertIn('owned',out)
         self.assertTrue(primary.is_dir()); self.assertFalse((self.home/'.m4-heavy-2.lock').exists())
@@ -132,12 +132,12 @@ class LaneTests(unittest.TestCase):
         from unittest.mock import patch
         sys.path.insert(0,str(HOOKS))
         import heavy_lane
-        for change in ('token','pid','missing-owner','owner-inode','directory','extra-file'):
+        for change in ('token','pid','pid_start','missing-owner','owner-inode','directory','extra-file'):
             with patch.dict(os.environ,{'HOME':str(self.home)}), patch.object(heavy_lane.watchdog,'lane_host',return_value='m1'):
                 slot=heavy_lane.LaneSlot('fixture',['test'],lambda _:None)
                 slot.acquire(.01,time.monotonic()+1)
                 path=slot.path
-                if change in ('token','pid'):
+                if change in ('token','pid','pid_start'):
                     owner=path/'owner'
                     record=owner.read_text().splitlines()
                     owner.write_text('\n'.join(f'{change}=foreign' if line.startswith(change+'=') else line for line in record)+'\n')
@@ -198,7 +198,7 @@ class LaneTests(unittest.TestCase):
             try:
                 slot.acquire(.01,time.monotonic()+1)
                 with (slot.path/'owner').open() as stream: record=heavy_lane.read_owner(stream)
-                self.assertEqual(list(record),['lane','worker','start','pid','token','cmd'])
+                self.assertEqual(list(record),['lane','worker','start','pid','token','cmd','pid_start'])
                 self.assertEqual(record['worker'],'worker=one\\ninjected=value')
                 self.assertNotIn('\n',record['cmd'])
                 self.assertNotIn('\r',record['lane'])

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_shipped_hook_imports_do_not_write_bytecode(tmp_path, entrypoint, flags):
     payload = tmp_path / "release"
     payload.mkdir()
-    for name in ("heavy-run", "heavy-suite.py", "private-regression-gate.py", "proc_identity.py"):
+    for name in ("heavy-run", "heavy-suite.py", "heavy_queue.py", "private-regression-gate.py", "proc_identity.py"):
         shutil.copyfile(ROOT / "scripts/hooks" / name, payload / name)
     before = {p.name: p.read_bytes() for p in payload.iterdir()}
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}

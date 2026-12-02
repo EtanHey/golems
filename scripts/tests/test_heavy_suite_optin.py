@@ -12,6 +12,13 @@ ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / ".githooks/pre-push"
 
 
+def install_helper(home):
+    directory = home / "Gits/golems/.worktrees/hooks-live/scripts/hooks"
+    directory.mkdir(parents=True)
+    for name in ("heavy-suite.py", "heavy_queue.py", "proc_identity.py"):
+        shutil.copyfile(ROOT / "scripts/hooks" / name, directory / name)
+
+
 def hook_runtime(bin_dir):
     """Keep these queue/isolation tests independent of the ratchet rows."""
     (bin_dir / "cat").symlink_to(shutil.which("cat"))
@@ -31,11 +38,8 @@ def test_pre_push_wraps_suite_and_preserves_fallback_status(tmp_path, availabili
     home, bin_dir = tmp_path / "home", tmp_path / "bin"
     home.mkdir(); bin_dir.mkdir()
     hook_runtime(bin_dir)
-    helper = home / "Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
     if availability != "missing-helper":
-        helper.parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / "scripts/hooks/heavy-suite.py", helper)
-        shutil.copyfile(ROOT / "scripts/hooks/proc_identity.py", helper.with_name("proc_identity.py"))
+        install_helper(home)
     if availability != "missing-python":
         (bin_dir / "python3").symlink_to(sys.executable)
     # A dev helper exists even when the pinned helper is absent; never use it.
@@ -77,10 +81,7 @@ def git_env_hook(tmp_path, request):
     home.mkdir(); bin_dir.mkdir(); decoy.mkdir()
     hook_runtime(bin_dir)
     if request.param == "installed":
-        helper = home / "Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
-        helper.parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / "scripts/hooks/heavy-suite.py", helper)
-        shutil.copyfile(ROOT / "scripts/hooks/proc_identity.py", helper.with_name("proc_identity.py"))
+        install_helper(home)
         (bin_dir / "python3").symlink_to(sys.executable)
     clean_env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM="1",
                      GIT_CONFIG_GLOBAL=os.devnull)
@@ -177,10 +178,7 @@ def test_pre_push_delete_only_real_git(tmp_path, push_args, runs_suite):
     hooks = repo / ".githooks"
     hooks.mkdir()
     shutil.copy2(HOOK, hooks / "pre-push")
-    helper = tmp_path / "Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
-    helper.parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / "scripts/hooks/heavy-suite.py", helper)
-    shutil.copyfile(ROOT / "scripts/hooks/proc_identity.py", helper.with_name("proc_identity.py"))
+    install_helper(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     hook_runtime(bin_dir)

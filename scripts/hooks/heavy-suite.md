@@ -26,11 +26,23 @@ By default, opted-in commands for the same OS user share three slots:
 Configure the same capacity for all participants. `GOLEMS_HEAVY_LOCK` remains a
 namespace override: `/path/suite.lock` produces `/path/suite.slot0.lock`, etc.
 Different users must configure the same accessible namespace to share a queue.
-Kernel ownership is authoritative; stale PID metadata is replaced. Never delete
+Cooperating callers register in arrival order in the sibling `suite.lock.queue`
+directory before load and memory checks. Only its head may acquire a slot, and
+the next waiter may take another available slot as soon as the head acquires.
+Returning callers register at the tail. Catchable cancellation and expiry remove
+the caller's ticket. Later admissions remove stale tickets after a PID and
+native birth-token check, while an unreadable identity keeps its place.
+The queue guard is held only for registration and the slot attempt. Keep its
+file and directory in place while schedulers are active.
+
+Kernel ownership is authoritative. The wrapper and private gate write the
+holder PID and native `pid_start` under the acquired slot lock. Waiters label
+stale or unverifiable records as such. Never delete
 slot files: a new inode could allow overlap. Each new holder also holds LOCK_SH
 on the legacy `heavy-suite.lock` namespace file. Shared legacy locks allow new holders to coexist and exclude old LOCK_EX
 holders in both directions, so pin updates need no fleet drain. The new helper
 does not rewrite legacy metadata while holding a shared lock.
+Older callers and GC continue to coordinate through physical locks.
 The private regression installer gate uses this same semaphore; the ratchet's
 `GOLEMS_HEAVY_LOCK` override continues to select the real user's namespace.
 
@@ -53,14 +65,17 @@ Before acquiring a slot or legacy lock, the wrapper waits while uptime's
 `GOLEMS_HEAVY_POLL_SECONDS` / `--poll-seconds` changes the 5-second poll interval.
 WAIT logs are throttled to 30 seconds and show slot holders or the RAM deficit.
 `GOLEMS_HEAVY_MAX_WAIT_SECONDS` / `--max-wait-seconds` sets one budget for slot,
-memory and load waits (default 1800 seconds). Slot expiry proceeds unqueued with
-a LOUD warning; load expiry proceeds to slot acquisition. The memory floor
-still applies. The private installer gate uses the same CPU-based default and
+memory and load waits (default 1800 seconds). At slot expiry, an ordinary
+caller at the head may proceed unqueued with a loud warning. A caller still
+behind other waiters or unable to verify queue order refuses START (75).
+Load expiry proceeds to the FIFO slot attempt. The memory floor still applies.
+The private installer gate uses the same CPU-based default and
 load environment override, but refuses slot/load expiry as before.
 `GOLEMS_HEAVY_FORCE=1` explicitly bypasses all scheduling gates with a warning.
-Missing helper/Python or unusable slot setup runs the original suite unqueued;
-where the helper is available, the memory floor still applies. A broken suite
-command or failing suite still fails the hook.
+Missing helper/Python or unusable physical slot setup retains its fallback.
+An unusable FIFO guard or ticket namespace refuses START. Where the helper is
+available, the memory floor still applies. A broken suite command or failing
+suite still fails the hook.
 
 Slot and legacy descriptors are O_CLOEXEC and non-inheritable; only the wrapper
 holds them.
@@ -165,6 +180,8 @@ in place of the heavy-suite flock slots. M1 uses `~/.m1-heavy.lock`; M4 tries
 `~/.m4-heavy.lock`, then `~/.m4-heavy-2.lock`. Host detection reads macOS
 `machdep.cpu.brand_string` (Apple M1 / Apple M4); unknown Macs refuse admission.
 Non-Darwin uses the conservative one-slot M1 layout in HOME.
+One FIFO queue per host (`~/.m1-heavy.queue` or `~/.m4-heavy.queue`) serves
+all its slots. A registered waiter retains its place during pressure checks.
 
 **Never run `heavy-run` while holding a lane mkdir lock yourself; `heavy-run` IS
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
@@ -180,14 +197,16 @@ bounds the whole admission, including the pressure gate; expiry returns 75 and
 never starts unqueued. WAIT notices repeat every 30 seconds.
 
 Immediately after mkdir, each acquired directory receives a private file named
-exactly `owner`. It has six `key=value` lines: `lane=`, `worker=`, `start=`
-(ISO 8601 UTC), `pid=`, `token=`, and `cmd=` (shell-quoted command).
+exactly `owner`. Its fields are `lane=`, `worker=`, `start=` (ISO 8601 UTC),
+`pid=`, `token=`, `cmd=` (shell-quoted command), and `pid_start=` (native
+process birth token).
 `GOLEMS_HEAVY_WORKER` supplies the worker identity, defaulting to `heavy-run:<pid>`.
 Backslashes and CR/LF inside values are escaped, keeping one field per line.
 A directory without `owner` stays foreign; no timestamp or PID permits reclaim. Took/released entries append to
 `~/.m1-heavy.log` or `~/.m4-heavy.log` in the existing `<lane> took HH:MM` /
-`<lane> released HH:MM` format. Release requires the original directory inode,
-owner-file inode, PID and token, and uses nonrecursive rmdir. Foreign, ownerless,
+`<lane> released HH:MM` format. Wait diagnostics validate the holder's PID
+and birth token. Release requires the original directory inode, owner-file inode,
+PID, birth token and random token, and uses nonrecursive rmdir. Foreign, ownerless,
 replaced or nonempty directories are never reclaimed. Catchable INT/TERM/HUP,
 normal/nonzero exit and watchdog cleanup release the owned slot. SIGKILL or a
 host crash cannot clean a mkdir slot: inspect its ownership before manual repair.

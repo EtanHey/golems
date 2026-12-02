@@ -302,25 +302,16 @@ def slot():
     floor = float(os.environ.get("GOLEMS_HEAVY_MIN_FREE_GB", "6"))
     if not math.isfinite(floor) or floor < 0:
         raise ValueError("invalid heavy-suite memory floor")
-    deadline, fd, legacy_fd = time.monotonic() + 1800, None, None
-    try:
-        print(f"private regression gate: QUEUED pid={os.getpid()}", flush=True)
-        fd, index, legacy_fd = heavy_suite.acquire_slot(1, deadline, floor, max_load, strict_load=True)
-        if fd is None:
-            raise ValueError("heavy-suite slots timed out; refusing unqueued execution")
-        record = {"pid": os.getpid(), "slot": index, "state": "running", "started": time.time(),
-                  "executable": "private-regression-gate"}
-        heavy_suite.write_record(fd, record)
+    deadline = time.monotonic() + 1800
+    print(f"private regression gate: QUEUED pid={os.getpid()}", flush=True)
+    with heavy_suite.acquire_slot(1, deadline, floor, max_load, executable="private-regression-gate",
+                                  strict_load=True, strict_slot=True) as (fd, index, record):
         print(f"private regression gate: SUITE START pid={os.getpid()} slot={index}", flush=True)
-        yield
-    finally:
-        if fd is not None:
-            heavy_suite.write_record(fd, {"pid": os.getpid(), "slot": index, "state": "done"})
-            os.close(fd)
+        try:
+            yield
+        finally:
+            heavy_suite.write_record(fd, {**record, "state": "done"})
             print(f"private regression gate: SUITE DONE pid={os.getpid()} slot={index}", flush=True)
-
-        if legacy_fd is not None:
-            os.close(legacy_fd)
 
 
 def execute_suite(paths, out, tree, name, expected=None, timeout=900):

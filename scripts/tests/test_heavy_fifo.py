@@ -1,0 +1,215 @@
+"""Real scheduler processes with synthetic homes, commands and locks."""
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+
+HOOKS = Path(__file__).resolve().parents[1] / "hooks"
+
+
+def observe(check):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(.01)
+    pytest.fail("timed out waiting for fixture state")
+
+
+@pytest.fixture
+def launch(tmp_path):
+    children = []
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GOLEMS_HEAVY_")}
+    env.update(HOME=str(tmp_path), GOLEMS_HEAVY_MIN_FREE_GB="0", GOLEMS_HEAVY_MAX_LOAD="99999")
+
+    def start(kind, job, *, capacity=1, wait=10, poll=.02):
+        command = [sys.executable, str(HOOKS / "heavy-suite.py")]
+        if kind == "lane":
+            host = "m4" if capacity == 2 else "m1"
+            bootstrap = (
+                f"import sys,runpy; sys.path.insert(0,{str(HOOKS)!r}); "
+                f"import heavy_watchdog; heavy_watchdog.lane_host=lambda: {host!r}; "
+                f"runpy.run_path({command[-1]!r},run_name='__main__')"
+            )
+            command = [sys.executable, "-c", bootstrap, "--lane-slots", "--limit-gb", "8"]
+        command += [
+            "--poll-seconds", str(poll), "--max-wait-seconds", str(wait),
+            "--kill-grace-seconds", ".05", "--", sys.executable, "-c",
+            "from pathlib import Path; import sys,time\n"
+            "job = Path.home() / sys.argv[1]\n"
+            "job.with_suffix('.started').touch()\n"
+            "while not job.with_suffix('.release').exists(): time.sleep(.01)\n",
+            job,
+        ]
+        with (tmp_path / f"{job}.log").open("w") as log:
+            child = subprocess.Popen(command, env={**env, "GOLEMS_HEAVY_SUITE_SLOTS": str(capacity)},
+                                     stdout=log, stderr=log)
+        children.append((job, child))
+        return child
+
+    yield start
+    for job, child in children:
+        (tmp_path / f"{job}.release").touch()
+        if child.poll() is None:
+            child.send_signal(signal.SIGCONT)
+    for _, child in children:
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def stop_waiter(home, job, child):
+    observe(lambda: "WAIT" in (home / f"{job}.log").read_text())
+    assert not (home / f"{job}.started").exists()
+    child.send_signal(signal.SIGSTOP)
+    def stopped():
+        pid, status = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED)
+        return (pid, status) if pid else None
+
+    _, status = observe(stopped)
+    assert os.WIFSTOPPED(status)
+
+
+def queue_path(home, kind, capacity=1):
+    if kind == "lane":
+        return home / (".m4-heavy.queue" if capacity == 2 else ".m1-heavy.queue")
+    return home / ".local/state/golems/heavy-suite.lock.queue"
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_new_arrival_cannot_overtake_registered_waiter(tmp_path, launch, kind):
+    holder = launch(kind, "holder")
+    observe((tmp_path / "holder.started").exists)
+    older = launch(kind, "older")
+    stop_waiter(tmp_path, "older", older)
+
+    (tmp_path / "holder.release").touch()
+    assert holder.wait(timeout=5) == 0
+    later = launch(kind, "later")
+    observe(lambda: "WAIT" in (tmp_path / "later.log").read_text() or (tmp_path / "later.started").exists())
+    assert not (tmp_path / "later.started").exists(), "later arrival overtook the older waiter"
+
+    older.send_signal(signal.SIGCONT)
+    observe((tmp_path / "older.started").exists)
+    assert not (tmp_path / "later.started").exists()
+    (tmp_path / "older.release").touch()
+    assert older.wait(timeout=5) == 0
+    observe((tmp_path / "later.started").exists)
+    (tmp_path / "later.release").touch()
+    assert later.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_expired_successor_stays_out_while_older_waiter_is_queued(tmp_path, launch, kind):
+    holder = launch(kind, "holder")
+    observe((tmp_path / "holder.started").exists)
+    older = launch(kind, "older")
+    stop_waiter(tmp_path, "older", older)
+    (tmp_path / "holder.release").touch()
+    assert holder.wait(timeout=5) == 0
+
+    later = launch(kind, "later", wait=.1)
+    assert later.wait(timeout=5) == 75
+    assert not (tmp_path / "later.started").exists()
+    assert len(list(queue_path(tmp_path, kind).glob("*.ticket"))) == 1
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGKILL])
+def test_cancelled_head_does_not_block_successor(tmp_path, launch, kind, signum):
+    holder = launch(kind, "holder")
+    observe((tmp_path / "holder.started").exists)
+    older = launch(kind, "older")
+    stop_waiter(tmp_path, "older", older)
+    queue = queue_path(tmp_path, kind)
+    (ticket,) = queue.glob("*.ticket")
+    older.send_signal(signum)
+    if signum == signal.SIGTERM:
+        older.send_signal(signal.SIGCONT)
+    assert older.wait(timeout=5) == (128 + signum if signum == signal.SIGTERM else -signum)
+    assert ticket.exists() == (signum == signal.SIGKILL)
+
+    later = launch(kind, "later")
+    observe(lambda: "WAIT" in (tmp_path / "later.log").read_text())
+    assert not ticket.exists()
+    assert not (tmp_path / "later.started").exists()
+    (tmp_path / "holder.release").touch()
+    assert holder.wait(timeout=5) == 0
+    observe((tmp_path / "later.started").exists)
+    (tmp_path / "later.release").touch()
+    assert later.wait(timeout=5) == 0
+    assert not list(queue.glob("*.ticket"))
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_reused_pid_does_not_keep_ticket_or_authorize_slot_removal(tmp_path, launch, kind):
+    queue = queue_path(tmp_path, kind)
+    queue.mkdir(parents=True)
+    ticket = queue / f"{1:020d}-{os.getpid()}-v2:darwin:1.000001-{'0' * 32}.ticket"
+    ticket.mkdir()
+
+    if kind == "lane":
+        foreign = tmp_path / ".m1-heavy.lock"
+        foreign.mkdir()
+        owner = foreign / "owner"
+        stale = f"pid={os.getpid()}\npid_start=v2:darwin:1.000001\n"
+        owner.write_text(stale)
+        child = launch(kind, "blocked", wait=.1)
+        assert child.wait(timeout=5) == 75
+        assert "stale owner" in (tmp_path / "blocked.log").read_text()
+        assert owner.read_text() == stale
+        assert not (tmp_path / "blocked.started").exists()
+        # The fixture operator clears its own mkdir slot.
+        owner.unlink()
+        foreign.rmdir()
+    child = launch(kind, "next")
+    observe((tmp_path / "next.started").exists)
+    assert not ticket.exists()
+    (tmp_path / "next.release").touch()
+    assert child.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_waiters_fill_two_slots_without_exceeding_capacity(tmp_path, launch, kind):
+    holder1 = launch(kind, "holder1", capacity=2)
+    observe((tmp_path / "holder1.started").exists)
+    holder2 = launch(kind, "holder2", capacity=2)
+    observe((tmp_path / "holder2.started").exists)
+    older = launch(kind, "older", capacity=2)
+    stop_waiter(tmp_path, "older", older)
+    later = launch(kind, "later", capacity=2)
+    observe(lambda: "WAIT" in (tmp_path / "later.log").read_text())
+    third = launch(kind, "third", capacity=2)
+    observe(lambda: "WAIT" in (tmp_path / "third.log").read_text())
+    for job, holder in [("holder1", holder1), ("holder2", holder2)]:
+        (tmp_path / f"{job}.release").touch()
+        assert holder.wait(timeout=5) == 0
+    older.send_signal(signal.SIGCONT)
+    observe((tmp_path / "older.started").exists)
+    observe((tmp_path / "later.started").exists)
+    assert not (tmp_path / "third.started").exists()
+    (tmp_path / "older.release").touch()
+    assert older.wait(timeout=5) == 0
+    observe((tmp_path / "third.started").exists)
+    for job, holder in [("later", later), ("third", third)]:
+        (tmp_path / f"{job}.release").touch()
+        assert holder.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_broken_queue_refuses_to_run_unqueued(tmp_path, launch, kind):
+    queue = queue_path(tmp_path, kind)
+    queue.parent.mkdir(parents=True, exist_ok=True)
+    queue.write_text("keep this fixture")
+    child = launch(kind, "blocked", wait=0)
+    assert child.wait(timeout=5) == 75
+    assert not (tmp_path / "blocked.started").exists()
+    assert queue.read_text() == "keep this fixture"

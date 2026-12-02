@@ -3,6 +3,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -124,15 +125,16 @@ def test_queue_and_load_timeout_never_execute_unqueued(tmp_path, monkeypatch, bl
     monkeypatch.setattr(gate.os, "getloadavg", lambda: (0, 0, 0))
     ticks = iter([0, 1801])
     monkeypatch.setattr(gate.time, "monotonic", lambda: next(ticks))
-    if blocked == "lock":
-        def busy(*args):
-            raise BlockingIOError("synthetic held slot")
-        monkeypatch.setattr(gate.heavy_suite.fcntl, "flock", busy)
-    else:
-        monkeypatch.setattr(gate.os, "getloadavg", lambda: (21, 21, 21))
-    with pytest.raises(ValueError, match="timed out"):
-        with gate.slot():
-            pytest.fail("timed-out gate executed")
+    lock = tmp_path / "fixture.lock"
+    monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(lock))
+    with lock.open("w") as legacy:
+        if blocked == "lock":
+            gate.heavy_suite.fcntl.flock(legacy, gate.heavy_suite.fcntl.LOCK_EX)
+        else:
+            monkeypatch.setattr(gate.os, "getloadavg", lambda: (21, 21, 21))
+        with pytest.raises(ValueError, match="timed out"):
+            with gate.slot():
+                pytest.fail("timed-out gate executed")
 
 
 def test_startup_environment_is_removed(monkeypatch):
@@ -448,8 +450,12 @@ def test_private_gate_uses_same_semaphore_as_wrapper(tmp_path, monkeypatch):
     monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(tmp_path / "shared.lock"))
     monkeypatch.setattr(gate.os, "getloadavg", lambda: (0, 0, 0))
     with gate.slot():
-        fd, index, legacy_fd = gate.heavy_suite.acquire_slot(.01, 0, 0)
-        assert fd is None and index is None and legacy_fd is None, "private gate bypassed the shared semaphore"
+        record = json.loads((tmp_path / "shared.slot0.lock").read_text())
+        assert record["pid"] == os.getpid()
+        assert record["pid_start"] == gate.proc.start_token(os.getpid())
+        assert record["executable"] == "private-regression-gate"
+        with gate.heavy_suite.acquire_slot(.01, 0, 0, executable="fixture-wrapper") as acquired:
+            assert acquired == (None, None, None), "private gate bypassed the shared semaphore"
 
 
 def test_private_gate_memory_timeout_refuses(tmp_path, monkeypatch):
