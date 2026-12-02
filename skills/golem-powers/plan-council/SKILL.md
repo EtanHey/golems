@@ -72,7 +72,9 @@ Use [references/seat-briefs.md](references/seat-briefs.md) and
   model family to `--author-family`. A vendor name that spans two families (`claude`) is refused,
   because guessing would let the author's own family into the merge.
 - The merge gate takes exactly one ballot per seat, each with exactly one signature whose family matches
-  its seat (the three pairs above). A missing seat, a duplicate, any R4 ballot, a family on the wrong
+  its seat (the three pairs above). The family is read from the signature's middle field alone, never the
+  harness field, so a wrong family beside the seat's usual harness is a mismatch. Older ballots are
+  accepted only by the exact spellings listed in `council_bias.py`. A missing seat, a duplicate, any R4 ballot, a family on the wrong
   seat or a ballot with two signatures exits 2 with no merged score (2026-12-02).
 - Report same-family bias per lane and the round mean. Flag a same-family judge at **≥ +2** above
   the conservative non-family read.

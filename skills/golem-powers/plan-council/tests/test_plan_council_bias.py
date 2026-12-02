@@ -1,6 +1,7 @@
 """RED→GREEN replay for the plan-council conservative merge law."""
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -176,6 +177,36 @@ def test_a_seat_family_mismatch_is_refused(tmp_path):
     result = _cli(tmp_path, "opus")
     assert result.returncode == 2, result.stdout
     assert "seat/family mismatch: R2 is the sol seat, signed fable" in result.stdout
+
+
+# AIDEV-NOTE: Codex r2 on #1454: the family came from the whole signature, so the Codex harness field turned any
+# declared family on R2 into "sol". The middle field alone is the declared family now.
+def _r2_signed(tmp_path, family):
+    directory = tmp_path / re.sub(r"[^a-z0-9]+", "_", family.casefold())
+    directory.mkdir()
+    _ballot(directory, "r1.md", 9, "— R1 · opus · Claude Code")
+    _ballot(directory, "r2.md", 1, f"— R2 · {family} · Codex")
+    _ballot(directory, "r3.md", 3, "— R3 · fable · Claude CLI")
+    return directory
+
+
+def test_a_wrong_declared_family_beside_a_codex_harness_is_a_mismatch(tmp_path):
+    for family in ("opus", "gpt-6.1-terra", "codex", "gpt-6-luna", "claude"):
+        result = _cli(_r2_signed(tmp_path, family), "opus")
+        assert result.returncode == 2, (family, result.stdout)
+        assert f"seat/family mismatch: R2 is the sol seat, signed {family}" in result.stdout, (family, result.stdout)
+
+
+def test_sol_spellings_in_the_middle_field_still_sign_r2(tmp_path):
+    for family in ("sol", "gpt-6.1-sol", "gpt-6.2-sol", "Sol (gpt-6.2-sol)"):
+        report = bias.analyze_directory(_r2_signed(tmp_path, family), author_family="opus")
+        assert report["lanes"][0]["scores"] == {"opus": 9.0, "sol": 1.0, "fable": 3.0}, family
+
+
+def test_historical_real_ballot_spellings_are_listed_explicitly():
+    assert sorted(bias._HISTORICAL_SIGNATURES.values()) == ["fable", "opus", "sol"]
+    for path in sorted((ROOT / "fixtures" / "real-ballots").glob("*.md")):
+        assert bias.parse_ballot(path)["seat"] in {"R1", "R2", "R3"}, path
 
 
 def test_a_ballot_with_two_signatures_is_refused(tmp_path):

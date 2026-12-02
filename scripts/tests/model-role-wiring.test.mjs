@@ -49,7 +49,16 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // orc 2026-12-02 06:59: dated temporary rule that reverts by itself at the first Claude weekly reset.
   const temp = text.split('### Temporary: until a Claude weekly meter resets')[1]?.split('\n### ')[0];
   assert.ok(temp, 'temporary meter rule is required');
-  for (const rule of ['Fri 4 Dec 2026 21:00 IST', 'Codex builds mechanical or well-specified work, and does all recon', 'Claude reviews Codex-built PRs', 'Neon is never a reviewer', 'At most two Codex children per lead', 'reverts automatically']) assert.ok(temp.includes(rule), rule);
+  for (const rule of ['Fri 4 Dec 2026 21:00 IST', 'Codex builds mechanical or well-specified work, and does all recon', 'Claude reviews Codex-built PRs', 'Neon is never a reviewer', 'At most two Codex children per lead', 'reverts automatically', 'when it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
+  // Codex r2 on #1454: the window's pin and cap are restated at every decision point that would otherwise pick
+  // the role's model or the four-worker cap.
+  const pinsBlock = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
+  assert.match(pinsBlock, /Until Fri 4 Dec 2026 21:00 IST.*pins `gpt-6\.2-sol`.*overriding the model that `codex\.implement` resolves to/);
+  const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
+  assert.match(topology, /Until Fri 4 Dec 2026 21:00 IST:\*\* at most two Codex children per lead at once; a third queues/);
+  assert.match(text, /9\. \*\*Who and how many:\*\*.*Until Fri 4 Dec 2026 21:00 IST the cap is at most two Codex children per lead/);
+  assert.match(read('skills/golem-powers/agent-routing/references/t3-native.md'), /Until Fri 4 Dec 2026 21:00 IST a Codex worker pins `gpt-6\.2-sol`/);
+  assert.equal(config.roles['codex.implement'].model, 'gpt-6.1-sol', 'model-roles stays unchanged during the window');
   assert.match(text, /instead of the judgment seat's own context/);
   assert.match(text, /high-stakes history only/);
 });

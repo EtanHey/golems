@@ -44,6 +44,36 @@ def _family(value: str) -> str | None:
     return None
 
 
+# AIDEV-NOTE: Codex r2 on #1454: the ballot family was read from the WHOLE signature, so a Codex harness field
+# made any declared family "sol" (`— R2 · opus · Codex` and `— R2 · gpt-6.1-terra · Codex` merged as Sol).
+# The declared family is now the middle field alone (`— R<n> · <family> · <harness>`), read strictly: a model
+# family token, never a vendor or harness word. Older ballots whose middle field is not a family are accepted
+# only by exact match below.
+_HISTORICAL_SIGNATURES = {
+    # skills/golem-powers/plan-council/fixtures/real-ballots (the 2026-06 source council).
+    "— r1 · claude/opus 5 (1m) · council seat, review role · claude code harness": "opus",
+    "— r2 · codex family · adversarial council seat · codex harness": "sol",
+    "— r3 · council voting seat · claude/fable-5": "fable",
+}
+
+
+def _declared_family(signature: str) -> str | None:
+    normalized = re.sub(r"\s+", " ", signature.strip()).casefold()
+    if normalized in _HISTORICAL_SIGNATURES:
+        return _HISTORICAL_SIGNATURES[normalized]
+    fields = [field.strip().casefold() for field in signature.split("·")]
+    declared = fields[1] if len(fields) > 1 else ""
+    if _GEMINI.search(declared):
+        return None
+    if re.search(r"\bfable\b", declared):
+        return "fable"
+    if re.search(r"\bsol\b", declared):
+        return "sol"
+    if re.search(r"\bopus\b", declared):
+        return "opus"
+    return None
+
+
 def _lane_key(value: str) -> str:
     label = _plain(value).casefold().replace("wave ", "w")
     match = re.match(r"w?(\d+(?:\.\d+)?(?:-r\d+|[a-z])?)\b", label)
@@ -97,15 +127,15 @@ def parse_ballot(path: Path) -> dict:
     if _GEMINI.search(signature.group(0).casefold()):
         raise ValueError(f"{path}: signature has no recognized model family: the R4 Neon/Gemini seat is vacant "
                          "(owner ruling 2026-12-01); the council has R1-R3 only")
-    family = _family(signature.group(0))
-    if not family:
-        raise ValueError(f"{path}: signature has no recognized model family")
     seat = _SEAT_ID.match(signature.group(0)).group(1).upper()
     if seat not in _SEATS:
         raise ValueError(f"{path}: {seat} is not a council seat; the council has R1-R3 only (R4 is vacant, "
                          "owner ruling 2026-12-01)")
+    family = _declared_family(signature.group(0))
     if family != _SEATS[seat]:
-        raise ValueError(f"{path}: seat/family mismatch: {seat} is the {_SEATS[seat]} seat, signed {family}")
+        fields = [field.strip() for field in signature.group(0).split("·")]
+        declared = family or (fields[1] if len(fields) > 1 else "nothing")
+        raise ValueError(f"{path}: seat/family mismatch: {seat} is the {_SEATS[seat]} seat, signed {declared}")
     lanes = {}
     for headers, cells in _table_rows(text):
         lane_i, score_i = _index(headers, "lane"), _index(headers, "score")
