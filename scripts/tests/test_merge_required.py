@@ -250,6 +250,18 @@ class UiSkillsGateTests(unittest.TestCase):
     PANEL = 'site/components/Panel.tsx'
     PICTURE = 'https://github.com/owner/repo/blob/' + 'a' * 40 + '/artifacts/'
     VIDEO = 'https://github.com/user-attachments/assets/12345678-1234-1234-1234-123456789abc'
+    MACROSCOPE_START = "<!-- Macroscope's pull request summary starts here -->"
+    MACROSCOPE_END = "<!-- Macroscope's pull request summary ends here -->"
+    # Bot markup from EtanHey/brainlayer#1935, with the generated prose omitted.
+    MACROSCOPE_BLOCK = '\n'.join((
+        MACROSCOPE_START,
+        '> [!NOTE]',
+        "> <!-- Macroscope's review summary starts here -->",
+        '>',
+        '> <sup><a href="https://app.macroscope.com">Macroscope</a> summarized acea00e.</sup>',
+        "> <!-- Macroscope's review summary ends here -->",
+        MACROSCOPE_END,
+    ))
 
     def table(self, title, slug, diff=None):
         cells = [f'![{name}]({self.PICTURE}{slug}-{name}.png)'
@@ -394,6 +406,83 @@ class UiSkillsGateTests(unittest.TestCase):
         self.assertIn('OK UI skills:', out)
         self.assertIn('OK UI visual proof:', out)
         self.assertIn('MERGE-READY', out)
+
+    def test_macroscope_summary_with_visible_tables_is_merge_ready(self):
+        for block in (self.MACROSCOPE_BLOCK, '   ' + self.MACROSCOPE_BLOCK + '  '):
+            with self.subTest(block=block):
+                body = self.BOTH + self.proof() + '\n' + block
+                rc, out = self.gate(body, [self.PANEL])
+                self.assertEqual(rc, 0, out)
+                self.assertIn('OK UI visual proof:', out)
+
+    def test_raw_html_after_macroscope_summary_keeps_original_line_number(self):
+        body = self.BOTH + self.proof() + '\n' + self.MACROSCOPE_BLOCK + '\n<img src="picture.png">'
+        rc, out = self.gate(body, [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f'raw HTML is unsupported in visual proof (PR body line {len(body.splitlines())})', out)
+
+    def test_tables_inside_macroscope_summary_do_not_count(self):
+        body = self.BOTH + self.MACROSCOPE_BLOCK.replace(self.MACROSCOPE_END, self.proof() + self.MACROSCOPE_END)
+        rc, out = self.gate(body, [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('missing desktop four-picture table', out)
+        self.assertIn('missing 390 px four-picture table', out)
+        self.assertTrue(out.rstrip().endswith('NOT READY'), out)
+
+    def test_unclosed_macroscope_summary_is_rejected(self):
+        for ending in ('', '\n> ' + self.MACROSCOPE_END, '\n' + self.MACROSCOPE_END + ' extra'):
+            with self.subTest(ending=ending):
+                body = self.BOTH + self.proof() + '\n' + self.MACROSCOPE_START + ending
+                rc, out = self.gate(body, [self.PANEL])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('unclosed Macroscope summary in visual proof', out)
+
+    def test_macroscope_start_marker_requires_an_exact_line(self):
+        for marker in ('> ' + self.MACROSCOPE_START, self.MACROSCOPE_START + ' extra'):
+            with self.subTest(marker=marker):
+                block = self.MACROSCOPE_BLOCK.replace(self.MACROSCOPE_START, marker)
+                body = self.BOTH + self.proof() + '\n' + block
+                rc, out = self.gate(body, [self.PANEL])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('raw HTML is unsupported in visual proof', out)
+
+    def assert_macroscope_cannot_open_block(self, opener, after_proof=''):
+        prefix = self.BOTH + self.MACROSCOPE_START + '\n'
+        body = prefix + opener + '\n' + self.MACROSCOPE_END + '\n' + self.proof() + after_proof
+        rc, out = self.gate(body, [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        line = len(prefix.splitlines()) + 1
+        self.assertIn(f'unsupported markup in Macroscope summary (PR body line {line})', out)
+
+    def test_macroscope_summary_cannot_open_cdata(self):
+        self.assert_macroscope_cannot_open_block('<![CDATA[', ']]>\n')
+
+    def test_macroscope_summary_cannot_open_processing_instruction(self):
+        self.assert_macroscope_cannot_open_block('<?x', '?>\n')
+
+    def test_macroscope_summary_cannot_open_code_fence(self):
+        closing_block = f'{self.MACROSCOPE_START}\n```\n{self.MACROSCOPE_END}\n'
+        self.assert_macroscope_cannot_open_block('```markdown', closing_block)
+
+    def test_macroscope_summary_cannot_open_raw_html_block(self):
+        closing_block = f'{self.MACROSCOPE_START}\n</pre>\n{self.MACROSCOPE_END}\n'
+        self.assert_macroscope_cannot_open_block('<pre>', closing_block)
+
+    def test_macroscope_summary_cannot_open_unclosed_comment(self):
+        self.assert_macroscope_cannot_open_block('<!-- unfinished')
+
+    def test_macroscope_markers_cannot_be_indented_code(self):
+        for indent in ('    ', '\t'):
+            with self.subTest(marker='start', indent=indent):
+                body = self.BOTH + self.proof() + '\n' + indent + self.MACROSCOPE_BLOCK
+                rc, out = self.gate(body, [self.PANEL])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('raw HTML is unsupported in visual proof', out)
+            with self.subTest(marker='end', indent=indent):
+                block = self.MACROSCOPE_BLOCK.replace(self.MACROSCOPE_END, indent + self.MACROSCOPE_END)
+                rc, out = self.gate(self.BOTH + self.proof() + '\n' + block, [self.PANEL])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('unclosed Macroscope summary in visual proof', out)
 
     def test_ui_pr_with_both_skills_but_no_tables_is_not_merge_ready(self):
         rc, out = self.gate(self.BOTH, [self.PANEL])
