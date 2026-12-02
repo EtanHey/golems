@@ -247,6 +247,23 @@ class UiSkillsGateTests(unittest.TestCase):
     BOTH = ('## Design skills\n'
             '- `frontend-design:frontend-design`: set the Panel.tsx type scale to 14/20 px and the desktop layout.\n'
             '- `emil-design-eng`: shaped the copy button press state with a 150ms ease-out exit.\n')
+    PANEL = 'site/components/Panel.tsx'
+    PICTURE = 'https://github.com/owner/repo/blob/' + 'a' * 40 + '/artifacts/'
+    VIDEO = 'https://github.com/user-attachments/assets/12345678-1234-1234-1234-123456789abc'
+
+    def table(self, title, slug, diff=None):
+        cells = [f'![{name}]({self.PICTURE}{slug}-{name}.png)'
+                 for name in ('before', 'after', 'diff0', 'diff2')]
+        if diff is not None:
+            cells[2] = diff
+        return (f'\n**{title} light: panel layout**\n\n'
+                '| Before | After | Diff 0% | Diff tolerance (2%) |\n'
+                '|---|---|---|---|\n'
+                f'| {" | ".join(cells)} |\n')
+
+    def proof(self, mobile_diff=None):
+        return ('\n## Visual proof\n' + self.table('Desktop 1440×900', 'desktop')
+                + self.table('390 px', 'mobile', mobile_diff))
     # The real BrainBar file from review r1 P1: a SwiftUI view whose name does not say "View".
     RETENTION = 'brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift'
     SWIFTUI = 'import SwiftUI\n\nstruct BrainBarDriveRetentionLink: View {\n    var body: some View { Text("x") }\n}\n'
@@ -277,7 +294,8 @@ class UiSkillsGateTests(unittest.TestCase):
         out = StringIO()
         with patch.dict(preflight.__globals__['watch'], {
                 'gh_json': gh_json,
-                'api_list': lambda *a, **kw: rows if rows is not None else [dict(filename=name) for name in files],
+                'api_list': lambda *a, **kw: rows if rows is not None else [
+                    dict(filename=name, additions=0, deletions=0) for name in files],
                 'read_required_policy': lambda *a: ([('suite', None)], True),
                 'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion='success')]}), \
                 redirect_stdout(out):
@@ -338,8 +356,9 @@ class UiSkillsGateTests(unittest.TestCase):
 
     def test_body_emptied_between_reads_is_not_merge_ready(self):
         """Review r1 P2-5: the first read's body passes the gate, the final read's body is empty."""
-        rc, out = self.gate(self.BOTH, ['site/components/Panel.tsx'], after_body='')
+        rc, out = self.gate(self.BOTH + self.proof(), [self.PANEL], after_body='')
         self.assertEqual(rc, 1, out)
+        self.assertIn('OK UI visual proof:', out)
         self.assertIn('NOT READY: PR body changed during reads', out)
 
     def test_boilerplate_body_is_not_merge_ready(self):
@@ -369,15 +388,81 @@ class UiSkillsGateTests(unittest.TestCase):
         self.assertIn('frontend-design:frontend-design', out)
         self.assertIn('NOT READY', out)
 
-    def test_ui_pr_with_both_skills_is_merge_ready(self):
-        rc, out = self.gate(self.BOTH, ['site/components/Panel.tsx', 'README.md'])
+    def test_ui_pr_with_both_skills_and_tables_is_merge_ready(self):
+        rc, out = self.gate(self.BOTH + self.proof(), [self.PANEL, 'README.md'])
         self.assertEqual(rc, 0, out)
+        self.assertIn('OK UI skills:', out)
+        self.assertIn('OK UI visual proof:', out)
         self.assertIn('MERGE-READY', out)
+
+    def test_ui_pr_with_both_skills_but_no_tables_is_not_merge_ready(self):
+        rc, out = self.gate(self.BOTH, [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('OK UI skills:', out)
+        self.assertIn('desktop four-picture table', out)
+        self.assertIn('390 px four-picture table', out)
+        self.assertIn('pr-creation.md', out)
+        self.assertTrue(out.rstrip().endswith('NOT READY'), out)
+
+    def test_empty_or_placeholder_cell_cannot_fill_390px_table(self):
+        for cell in ('', 'TODO', '![diff](DIFF0_URL)', '[diff](https://example.com/diff.png)',
+                     f'`![diff]({self.PICTURE}diff.png)`', f'<!-- ![diff]({self.PICTURE}diff.png) -->'):
+            with self.subTest(cell=cell):
+                rc, out = self.gate(self.BOTH + self.proof(cell), [self.PANEL])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('390 px four-picture table: Diff 0%', out)
+
+    def test_fenced_tables_do_not_count(self):
+        rc, out = self.gate(self.BOTH + '\n```markdown\n' + self.proof() + '\n```', [self.PANEL])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('390 px four-picture table', out)
+
+    def test_gesture_change_needs_recording_or_reviewable_explanation(self):
+        rows = [dict(filename=self.PANEL, additions=1, deletions=1,
+                     patch='@@ -4 +4 @@\n-<div onDrag={before} />\n+<div onDrag={after} />')]
+        body = self.BOTH + self.proof()
+        for line in ('', '\nGIF: none: no animation or interaction changed',
+                     '\nGesture/transition: no gesture/transition change — N/A',
+                     '\nGIF: [recording](https://example.com/placeholder.mp4)',
+                     '\nGIF: [recording](https://github.com/owner/repo)',
+                     f'\n<!-- GIF: [recording]({self.VIDEO}) -->'):
+            with self.subTest(line=line):
+                rc, out = self.gate(body + line, [self.PANEL], rows=rows)
+                self.assertEqual(rc, 1, out)
+                self.assertIn('recording', out)
+        for line in (f'\nGIF: [panel drag recording]({self.VIDEO})',
+                     '\nGIF: [panel drag recording](https://www.loom.com/share/abc123)',
+                     '\nGesture/transition: no gesture/transition change — renamed the handler variable; behavior stays the same'):
+            with self.subTest(line=line):
+                rc, out = self.gate(body + line, [self.PANEL], rows=rows)
+                self.assertEqual(rc, 0, out)
+                self.assertIn('OK UI visual proof:', out)
+
+    def test_motion_detection_reads_deleted_lines_and_ignores_context_and_non_ui_files(self):
+        body = self.BOTH + self.proof()
+        css = 'site/panel.css'
+        rows = [dict(filename=css, additions=1, deletions=1,
+                     patch='@@ -1 +1 @@\n-transition: opacity 100ms;\n+opacity: 1;')]
+        rc, out = self.gate(body, [css], rows=rows)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('recording', out)
+        rows[0]['patch'] = '@@ -1,2 +1,2 @@\n transition: opacity 100ms;\n-opacity: 0;\n+opacity: 1;'
+        rows.append(dict(filename='tests/fixture.css', additions=1, deletions=0,
+                         patch='@@ -0,0 +1 @@\n+transition: ease-in;'))
+        rc, out = self.gate(body, [css, 'tests/fixture.css'], rows=rows)
+        self.assertEqual(rc, 0, out)
+
+    def test_incomplete_ui_patch_requires_reviewable_motion_evidence(self):
+        rows = [dict(filename=self.PANEL, additions=2, deletions=0, patch='@@ -0,0 +1 @@\n+spacing: 8')]
+        rc, out = self.gate(self.BOTH + self.proof(), [self.PANEL], rows=rows)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('incomplete UI patch', out)
 
     def test_non_ui_pr_needs_no_section(self):
         rc, out = self.gate('Fixes the parser.', ['scripts/ci/pr-loop-record.mjs'])
         self.assertEqual(rc, 0, out)
         self.assertIn('not a UI diff', out)
+        self.assertNotIn('UI visual proof', out)
 
     def test_incomplete_file_list_is_not_merge_ready(self):
         rc, out = self.gate(self.BOTH, ['scripts/a.mjs'], changed=4000)

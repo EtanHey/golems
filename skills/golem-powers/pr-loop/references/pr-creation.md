@@ -241,6 +241,14 @@ lines stay, because `visual-proof-check.mjs` reads only those lines. Link each
 field to the matching picture in the tables. `E2E screenshot diffs` links the
 diff pictures.
 
+Merge preflight uses the same UI diff detection as the design-skills check.
+Under `## Visual proof`, it looks for a bold caption starting with `Desktop` and
+one starting with `390 px`. Follow each caption with the table shown below.
+Use a numeric tolerance in the fourth header and an inline Markdown image or
+link in each cell of the first row. Use GitHub attachments or image files
+linked at a full commit SHA. The reviewer opens the artifacts and checks the
+captures, states and commit attribution.
+
 ```markdown
 **Desktop 1440×900 light: <what this capture shows>**
 
@@ -257,6 +265,18 @@ the tolerance you used in the header. Make both diffs with ImageMagick:
 pixel, and `magick compare -metric AE -fuzz N% before.png after.png diff-N.png`
 ignores changes smaller than N%, so only real changes show. `compare` exits 1
 when the images differ; that is expected here and is not an error.
+
+Merge preflight also checks added and removed hunk lines in those same UI paths.
+It looks for CSS `animation` and `transition` properties, JSX animation or
+transition props and drag, drop, scroll or gesture handlers, Swift `withAnimation`,
+common animation, gesture and scroll calls, and named SwiftUI, AppKit and UIKit
+gesture recognizers. It also asks for evidence when the patch omits changed lines.
+For either case, put the recording under `## Visual proof` as an inline Markdown
+link on a `GIF:` or `Recording:` line. Preflight accepts GitHub attachments,
+direct GIF or video file URLs, and share links from Loom, YouTube, Vimeo or Google
+Drive. If the heuristic flagged a change that leaves motion and gestures intact,
+add `Gesture/transition: no gesture/transition change — <specific reason>` on its
+own line in the same section. The reviewer checks the explanation against the diff.
 
 ## Design skills template
 

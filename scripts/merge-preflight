@@ -16,8 +16,8 @@ watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
 UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
 
 
-def run_checker(flag, payload, deadline):
-    return subprocess.run(['node', str(UI_SKILLS_CHECK), flag], capture_output=True, text=True,
+def run_checker(payload, deadline, *flags):
+    return subprocess.run(['node', str(UI_SKILLS_CHECK), *flags], capture_output=True, text=True,
                           input=json.dumps(payload), timeout=max(1, deadline - time.monotonic()))
 
 
@@ -31,7 +31,7 @@ def read_source(repo, path, ref, deadline):
 
 
 def ui_skills_gate(repo, pr, before, deadline):
-    """Run the shared UI design-skills checker over this PR's body, changed files and Swift sources."""
+    """Run both UI gates with the same changed paths and Swift sources."""
     rows = watch['api_list'](f'repos/{repo}/pulls/{pr}/files', None, deadline)
     current = {row.get('filename') for row in rows if isinstance(row.get('filename'), str) and row.get('filename')}
     expected = before.get('changedFiles')
@@ -45,7 +45,7 @@ def ui_skills_gate(repo, pr, before, deadline):
     statuses = [dict(filename=row['filename'], status=row.get('status')) for row in rows if row.get('filename') in current]
     refs = dict(head=before.get('headRefOid'), base=before.get('baseRefOid'))
     try:
-        needed = run_checker('--needs-content', dict(files=files, rows=statuses), deadline)
+        needed = run_checker(dict(files=files, rows=statuses), deadline, '--needs-content')
         if needed.returncode:
             print(f'NOT-OK ui-skills: checker did not run ({needed.stderr.strip()})')
             return False
@@ -60,12 +60,13 @@ def ui_skills_gate(repo, pr, before, deadline):
                     print(f'NOT-OK ui-skills: could not read the {side} source of {path} at {ref}')
                     return False
                 contents[path].append(source)
-        proc = run_checker('--json-stdin', dict(body=before.get('body') or '', files=files, contents=contents), deadline)
+        payload = dict(body=before.get('body') or '', files=files, contents=contents, rows=rows)
+        proc = run_checker(payload, deadline, '--json-stdin', '--preflight')
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         print(f'NOT-OK ui-skills: checker did not run ({error})')
         return False
     for line in (proc.stdout + proc.stderr).splitlines():
-        print(f'{"OK" if proc.returncode == 0 else "NOT-OK"} {line}')
+        print(line)
     return proc.returncode == 0
 
 
@@ -105,7 +106,7 @@ def preflight(repo, pr, head):
     if any(before.get(field) != after.get(field) for field in stable_fields):
         print('NOT READY: PR head/base/state/draft changed during reads')
         ok = False
-    # The design-skills verdict used the first read's body; a body edited since is unchecked.
+    # Both UI verdicts used the first read's body; a body edited since is unchecked.
     if before.get('body') != after.get('body'):
         print('NOT READY: PR body changed during reads; rerun preflight')
         ok = False
@@ -114,7 +115,7 @@ def preflight(repo, pr, head):
     else:
         print('ADMIN-ELIGIBLE: BEHIND only' if ok and after.get('mergeStateStatus') == 'BEHIND'
               else 'admin not allowed')
-    print('MERGE-READY (CI and design-skills section only; routed review and authority still required)' if ok else 'NOT READY')
+    print('MERGE-READY (CI and UI gates passed; routed review and authority still required)' if ok else 'NOT READY')
     return 0 if ok else 1
 
 
