@@ -42,10 +42,11 @@ Notes:
 ## Verdict — when each wins
 
 - **Cursor `/multitask`:** a human is in the Cursor editor, has independent prompts, wants the foreground free. Best UX for interactive parallel work; weakest for automation.
-No Cursor in the fleet. Cursor is retired; use supported Codex or Claude roles through `/agent-routing`.
 - **Claude Workflow tool:** inside a Claude session; want the parent to *decide* the decomposition; summaries return to parent.
-- **cmux fleet:** visible, multi-vendor, long-running, human-watchable work outside T3; Cursor child work uses the T3 route above.
+- **cmux fleet:** visible, multi-vendor, long-running, human-watchable work outside T3.
 - **Serial (no parallelism):** single coherent edit or sequentially-dependent steps.
+
+Current Grok Build dispatch and eligible work are defined in `/agent-routing`. This benchmark is historical.
 
 ## Sources
 - Cursor changelog 04-24-26 (Multitask, Worktrees, Multi-root Workspaces) — cursor.com/changelog/04-24-26

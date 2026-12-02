@@ -4,6 +4,7 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { validate, lint, loadConfig } from '../ci/check-model-role-drift.mjs';
+import { resolveModelRole } from '../model-roles.mjs';
 const root = new URL('../../', import.meta.url).pathname;
 const config = () => JSON.parse(readFileSync(join(root, 'standards/model-roles.json')));
 const schema = () => JSON.parse(readFileSync(join(root, 'standards/model-roles.schema.json')));
@@ -74,6 +75,7 @@ test('every Gemini role is restricted to the three Antigravity uses and never_fo
   for (const [label, mutate] of [
     ['duplicate narration-only entries', r => { r.use_only = ['narration-scripts', 'narration-scripts', 'narration-scripts']; }],
     ['a subset of the three', r => { r.use_only = ['narration-scripts']; }],
+    ['a Grok use', r => { r.use_only = ['mechanical-edits', ...ANTIGRAVITY_USES.slice(1)]; }],
     ['a fourth entry', r => { r.use_only = [...ANTIGRAVITY_USES, 'narration-scripts']; }],
     ['never_for "nothing"', r => { r.never_for = 'nothing'; }],
   ]) {
@@ -85,6 +87,58 @@ test('every Gemini role is restricted to the three Antigravity uses and never_fo
   // Non-Gemini roles keep a free-text never_for.
   const free = config(); free.roles['claude.judgment'].never_for = 'nothing';
   assert.deepEqual(validate(free, schema()), []);
+});
+test('Grok Build resolves through the Cursor provider with high reasoning and fast mode off', () => {
+  const configured = config();
+  const role = configured.roles['cursor.grok'];
+  assert.ok(role, 'cursor.grok must be configured');
+  assert.equal(role.model, 'grok-4.7');
+  assert.deepEqual(role.use_only, ['gather-recon', 'mechanical-edits', 'non-core-pr-review']);
+  assert.equal(role.t3_delegate.provider, 'cursor');
+  assert.deepEqual(role.t3_delegate.options, { fastMode: false, reasoning_effort: 'high' });
+  for (const [field, mutate] of [
+    ['model', r => { r.model = 'default'; }],
+    ['expires_at', r => { delete r.expires_at; }],
+    ['provider', r => { r.t3_delegate.provider = 'codex'; }],
+    ['fastMode', r => { r.t3_delegate.options.fastMode = true; }],
+    ['fastMode', r => { delete r.t3_delegate.options.fastMode; }],
+    ['reasoning_effort', r => { r.t3_delegate.options.reasoning_effort = 'low'; }],
+    ['use_only', r => { r.use_only = ['core-pr-review']; }],
+    ['use_only', r => { r.use_only = ['gather-recon', 'gather-recon', 'gather-recon']; }],
+  ]) {
+    const bad = structuredClone(configured);
+    mutate(bad.roles['cursor.grok']);
+    assert.ok(validate(bad, schema()).some(error => error.includes(field)), field);
+  }
+});
+
+test('Grok expiry matches 21:00 in Asia/Jerusalem on 4 December', () => {
+  const expiry = new Date(config().roles['cursor.grok'].expires_at);
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jerusalem',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  const parts = Object.fromEntries(formatter.formatToParts(expiry).map(({ type, value }) => [type, value]));
+  assert.equal(`${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`, '2026-12-04 21:00');
+});
+
+test('Grok is resolvable until the weekly reset and expires at the exact cutoff', t => {
+  const cutoff = '2026-12-04T19:00:00.000Z';
+  const clockMock = t.mock.method(Date, 'now', () => Date.parse(cutoff) - 1);
+  assert.equal(resolveModelRole('cursor.grok', root), 'grok-4.7');
+  clockMock.mock.mockImplementation(() => Date.parse(cutoff));
+  assert.throws(() => resolveModelRole('cursor.grok', root), /expired/);
+  const runAt = at => {
+    const clock = `data:text/javascript,${encodeURIComponent(`Date.now = () => ${Date.parse(at)};`)}`;
+    return spawnSync(process.execPath, ['--import', clock, join(root, 'scripts/model-roles.mjs'), 'cursor.grok'], { encoding: 'utf8' });
+  };
+  const before = runAt('2026-12-04T18:59:59.999Z');
+  assert.equal(before.status, 0, before.stderr);
+  assert.equal(before.stdout.trim(), 'grok-4.7');
+  const atReset = runAt(cutoff);
+  assert.equal(atReset.status, 2, atReset.stdout);
+  assert.match(atReset.stderr, /expired/);
 });
 test('resolver known, unknown, candidate and optional fields', () => {
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });

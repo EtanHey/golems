@@ -13,12 +13,16 @@ Why this exists: "Codex seats must not poll collabs; T3 delegate completions alr
   instance and model from its live catalog (the composer's catalog, custom models included), never a native tool's model list:
   that list is not the full set.
 - Resolve the role first (`node scripts/model-roles.mjs <role> --field model`), then match it in
-  the catalog. Until Fri 4 Dec 2026 21:00 IST a Codex worker pins `gpt-6.2-sol` instead of the model
-  `codex.implement` resolves to, and a lead runs at most two Codex children at once (SKILL.md § Temporary:
-  until a Claude weekly meter resets); both revert at that reset. Pin `target.providerInstanceId`, `target.model` and the effort option the catalog
+  the catalog. Until Fri 4 Dec 2026 21:00 Jerusalem time a Codex worker pins `gpt-6.2-sol` instead of the model
+  `codex.implement` resolves to. The M1 Pro runs one heavy step at a time across lanes, including scheduled
+  runs. File reads and edits alone do not occupy that slot. Both rules revert at the reset (SKILL.md
+  § Temporary: until a Claude weekly meter resets). Pin `target.providerInstanceId`, `target.model` and the effort option the catalog
   advertises in `target.options` on every dispatch (canon #5: "Every Agent/Workflow/Task
   spawn pins its model explicitly."). An inherited model is not a pin.
 - The role's model is missing from the catalog → report `BLOCKED` to the lead. Never substitute.
+- For eligible Grok Build work in the window, match the `cursor.grok` role against provider instance
+  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. Check SKILL.md § Grok Build
+  and the temporary window before dispatch.
 
 ### Codex instances
 
@@ -196,7 +200,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
 ## 9. Owned elsewhere
 
 - Dispatch to a linked environment (the other Mac): [cross-machine.md](cross-machine.md).
-- Fresh implementer per PR, reviewer freshness, the Codex concurrency cap and settle timing:
+- Fresh implementer per PR, reviewer freshness, concurrency and settle timing:
   SKILL.md § Lead Topology #5. Not restated here.
 - Vendors per work type and inner-loop order: SKILL.md § Routing rules (SSOT).
 - Model per role: `standards/model-roles.json`; effort per `/large-plan` phase.
