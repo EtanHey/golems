@@ -93,7 +93,7 @@ test('Grok Build resolves through the Cursor provider with high reasoning and fa
   const role = configured.roles['cursor.grok'];
   assert.ok(role, 'cursor.grok must be configured');
   assert.equal(role.model, 'grok-4.7');
-  assert.deepEqual(role.use_only, ['gather-recon', 'mechanical-edits', 'non-core-pr-review']);
+  assert.deepEqual(role.use_only, ['non-core-pr-review']);
   assert.equal(role.t3_delegate.provider, 'cursor');
   assert.deepEqual(role.t3_delegate.options, { fastMode: false, reasoning_effort: 'high' });
   for (const [field, mutate] of [
@@ -104,7 +104,9 @@ test('Grok Build resolves through the Cursor provider with high reasoning and fa
     ['fastMode', r => { delete r.t3_delegate.options.fastMode; }],
     ['reasoning_effort', r => { r.t3_delegate.options.reasoning_effort = 'low'; }],
     ['use_only', r => { r.use_only = ['core-pr-review']; }],
-    ['use_only', r => { r.use_only = ['gather-recon', 'gather-recon', 'gather-recon']; }],
+    ['use_only', r => { r.use_only = ['non-core-pr-review', 'non-core-pr-review']; }],
+    ['use_only', r => { r.use_only = ['gather-recon']; }],
+    ['use_only', r => { r.use_only = ['non-core-pr-review', 'mechanical-edits']; }],
   ]) {
     const bad = structuredClone(configured);
     mutate(bad.roles['cursor.grok']);
