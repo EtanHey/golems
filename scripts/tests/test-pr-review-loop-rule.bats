@@ -99,7 +99,8 @@ teardown() {
   # exists to prevent.
   grep -F 'repoGolem launchers' "$REPO_ROOT/standards/fleet-canon.md"
 
-  grep -F 'AIDEV-NOTE:' "$BASE"
+  run grep -F 'AIDEV' "$BASE"
+  [ "$status" -ne 0 ]
   grep -F 'non-null assertions' "$BASE"
   grep -F 'docs/architecture/' "$BASE"
 }
