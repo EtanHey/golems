@@ -276,7 +276,7 @@ Fleet law for claim/guard/DONE/harvest-close lives in canon #7; this workflow ke
 | Gate | Check |
 |------|-------|
 | Typed right | No `any`, proper interfaces |
-| Documented | CLAUDE.md updated if needed |
+| Documented | JSDoc on exports, CLAUDE.md updated if needed |
 | DRY | No duplicated logic |
 | Tests pass | `bun test` / `npm test` green |
 | Build passes | No compile errors |

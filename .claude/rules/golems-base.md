@@ -1,10 +1,5 @@
 # Golems Base Rules
 
-## Code Comments
-
-Code carries no comments unless the code cannot say it: a non-obvious constraint, a workaround with its link, a suppression
-with its reason. No AI-facing markers, no restating what the code does, no doc comments by default.
-
 ## TypeScript Safety
 
 - **NEVER** use non-null assertions (`!`) without validation — always check + throw
