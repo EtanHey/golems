@@ -145,6 +145,30 @@ test('UI path list: what counts and what never counts', async () => {
     'brain-bar/Sources/BrainBar/Store.swift']) assert.equal(classifyPath(path), 'source', path);
 });
 
+const PROOF_FILES = ['app/proof/run.ts', 'app/proof/recorder/index.tsx', 'apps/audio/app/proof/page.html'];
+
+test('proof tooling paths are non-UI', async () => {
+  const { classifyPath } = await import(CHECKER);
+  for (const file of PROOF_FILES) assert.equal(classifyPath(file), 'not-ui', file);
+});
+
+test('a proof-only diff passes without design skills', async () => {
+  const { decide } = await import(CHECKER);
+  const result = decide({ body: '', files: PROOF_FILES });
+  assert.equal(result.ui, false);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.uiFiles, []);
+});
+
+test('a mixed proof and viewer diff counts only the viewer as UI', async () => {
+  const { decide } = await import(CHECKER);
+  const viewer = 'app/viewer/Player.tsx';
+  const result = decide({ body: '', files: [...PROOF_FILES, viewer] });
+  assert.deepEqual(result.uiFiles, [viewer]);
+  assert.equal(result.ui, true);
+  assert.equal(result.ok, false);
+});
+
 test('review r1 P1: a SwiftUI view not named *View.swift is a UI file; an empty body fails', () => {
   const path = 'brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift';
   const result = check('Adds retention.', [path], { [path]: SWIFTUI_SOURCE });
