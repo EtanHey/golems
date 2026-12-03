@@ -70,6 +70,7 @@ for p in sys.argv[7:-1]: shutil.copy(p, dest / Path(p).name)
         installer = '''#!/bin/sh
 printf 'install\\n' >> "$EVENTS"
 [ -z "${BAD_CONFIG:-}" ] || echo changed >> "$HOME/.codex/config.toml"
+[ -z "${CONFIG_AFTER_FILE:-}" ] || cp "$CONFIG_AFTER_FILE" "$HOME/.codex/config.toml"
 [ -z "${DELETE_SKILL:-}" ] || rm "$HOME/.codex/skills/only-m1/SKILL.md"
 [ -n "${NO_KEEP:-}" ] || echo "Keeping existing path $HOME/.codex/skills/only-m1"
 mkdir -p "$HOME/.golems/current/skills/golem-powers"
@@ -184,6 +185,74 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
         r = self.invoke(DELETE_SKILL='1')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('M1-only skill changed', r.stderr)
+
+    def apply_config(self, before, after=None, **env):
+        (self.remote / '.codex/config.toml').write_bytes(before)
+        if after is not None:
+            replacement = self.base / 'config-after'
+            replacement.write_bytes(after)
+            env['CONFIG_AFTER_FILE'] = str(replacement)
+        return self.invoke(**env)
+
+    def assert_config_change(self, result, change):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reports = [json.loads(line) for line in result.stdout.splitlines()
+                   if line.startswith('{"config_before":')]
+        self.assertEqual([report.get('config_change') for report in reports], [change])
+        self.assertTrue(list(self.remote.glob('.golems/m1-sync/*/success.json')))
+
+    def test_accepts_appended_env_scrub_block(self):
+        before = b'model = "fixture"\n'
+        after = before + b'\n[shell_environment_policy]\nignore_default_excludes = false\n'
+        self.assert_config_change(self.apply_config(before, after), 'env-scrub-insertion')
+
+    def test_accepts_env_scrub_in_existing_table(self):
+        header = b'[ "shell_environment_policy" ] # retain\r\n'
+        rest = b'inherit = "none"\r\n'
+        after = header + b'ignore_default_excludes = false\r\n' + rest
+        self.assert_config_change(self.apply_config(header + rest, after), 'env-scrub-insertion')
+
+    def test_accepts_prepended_dotted_env_scrub(self):
+        before = b'shell_environment_policy.inherit = "none"\n'
+        after = b'shell_environment_policy.ignore_default_excludes = false\n' + before
+        self.assert_config_change(self.apply_config(before, after), 'env-scrub-insertion')
+
+    def test_accepts_env_scrub_in_inline_table(self):
+        opening = b"'shell_environment_policy' = {"
+        rest = b' inherit = "none" }\n'
+        after = opening + b' ignore_default_excludes = false, ' + rest
+        self.assert_config_change(self.apply_config(opening + rest, after), 'env-scrub-insertion')
+
+    def test_refuses_other_config_changes(self):
+        header = b'[shell_environment_policy]\n'
+        setting = b'ignore_default_excludes = false\n'
+        override = b'ignore_default_excludes = true\n'
+        rest = b'inherit = "none"\n'
+        cases = {
+            'other key': (header, header + rest),
+            'explicit true': (header, header + override),
+            'flipped override': (header + override, header + setting),
+            'extra byte': (header + rest, header + setting + rest + b'\n'),
+            'different placement': (header + rest, header + rest + setting),
+            'comment changed': (header + b'# before\n', header + setting + b'# after\n'),
+            'string lookalike': (b'notes = """\n' + header + b'"""\n',
+                                 b'notes = """\n' + header + setting + b'"""\n'),
+        }
+        for name, (before, after) in cases.items():
+            with self.subTest(name=name):
+                case = SyncTest()
+                case.setUp()
+                try:
+                    result = case.apply_config(before, after)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('config.toml changed', result.stderr)
+                    self.assertFalse(list(case.remote.glob('.golems/m1-sync/*/success.json')))
+                finally:
+                    case.doCleanups()
+
+    def test_unchanged_env_scrub_is_reported(self):
+        before = b'[shell_environment_policy]\nignore_default_excludes = false\n'
+        self.assert_config_change(self.apply_config(before), 'none')
 
     def test_failed_guards_remain_failed_on_rerun(self):
         for fault in ({'BAD_CONFIG': '1'}, {'BAD_CONFIG': '1', 'INSTALL_FAIL': '1'},
