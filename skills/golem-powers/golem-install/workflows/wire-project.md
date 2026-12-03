@@ -74,7 +74,7 @@ Choose contexts based on your tech stack:
 
 ```json
 "contexts": [
-  "base",           // Scratchpad, AIDEV-NOTE, type safety rules
+  "base",           // Scratchpad, type safety rules
   "skill-index",    // Available skills reference
   "workflow/interactive"  // Interactive Claude rules
 ]

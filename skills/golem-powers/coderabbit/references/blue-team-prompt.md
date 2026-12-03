@@ -38,8 +38,6 @@ You think like a senior engineer reviewing a teammate's PR: constructive, specif
 - Are empty states handled? (no data, first-time user)
 
 ### 5. Documentation Gaps
-- Are public APIs documented? (JSDoc, docstrings, type comments)
-- Are non-obvious decisions explained with comments?
 - Are stale comments updated to match new code?
 - Does the README or CLAUDE.md need updating for this change?
 - Are magic numbers named as constants?

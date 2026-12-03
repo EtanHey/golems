@@ -1,11 +1,9 @@
 # Golems Base Rules
 
-## AIDEV-NOTE Guidelines
+## Code Comments
 
-Use `AIDEV-NOTE:`, `AIDEV-TODO:`, or `AIDEV-QUESTION:` (all-caps prefix) for AI-facing comments.
-- Grep for existing `AIDEV-*` anchors before scanning files
-- Update anchors when modifying associated code
-- Never remove AIDEV-NOTEs without explicit human instruction
+Code carries no comments unless the code cannot say it: a non-obvious constraint, a workaround with its link, a suppression
+with its reason. No AI-facing markers, no restating what the code does, no doc comments by default.
 
 ## TypeScript Safety
 
