@@ -1,5 +1,6 @@
 """Offline sync contract: fake transport, real remote orchestration, scratch HOME."""
 import hashlib
+from importlib import import_module
 import io
 import json
 import os
@@ -201,27 +202,40 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
         self.assertEqual([report.get('config_change') for report in reports], [change])
         self.assertTrue(list(self.remote.glob('.golems/m1-sync/*/success.json')))
 
+    def assert_config_refused(self, result):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('config.toml changed', result.stderr)
+        self.assertFalse(list(self.remote.glob('.golems/m1-sync/*/success.json')))
+
+    def assert_env_scrub_insertion(self, result):
+        try:
+            import_module('tomllib')
+        except ImportError:
+            self.assert_config_refused(result)
+        else:
+            self.assert_config_change(result, 'env-scrub-insertion')
+
     def test_accepts_appended_env_scrub_block(self):
         before = b'model = "fixture"\n'
         after = before + b'\n[shell_environment_policy]\nignore_default_excludes = false\n'
-        self.assert_config_change(self.apply_config(before, after), 'env-scrub-insertion')
+        self.assert_env_scrub_insertion(self.apply_config(before, after))
 
     def test_accepts_env_scrub_in_existing_table(self):
         header = b'[ "shell_environment_policy" ] # retain\r\n'
         rest = b'inherit = "none"\r\n'
         after = header + b'ignore_default_excludes = false\r\n' + rest
-        self.assert_config_change(self.apply_config(header + rest, after), 'env-scrub-insertion')
+        self.assert_env_scrub_insertion(self.apply_config(header + rest, after))
 
     def test_accepts_prepended_dotted_env_scrub(self):
         before = b'shell_environment_policy.inherit = "none"\n'
         after = b'shell_environment_policy.ignore_default_excludes = false\n' + before
-        self.assert_config_change(self.apply_config(before, after), 'env-scrub-insertion')
+        self.assert_env_scrub_insertion(self.apply_config(before, after))
 
     def test_accepts_env_scrub_in_inline_table(self):
         opening = b"'shell_environment_policy' = {"
         rest = b' inherit = "none" }\n'
         after = opening + b' ignore_default_excludes = false, ' + rest
-        self.assert_config_change(self.apply_config(opening + rest, after), 'env-scrub-insertion')
+        self.assert_env_scrub_insertion(self.apply_config(opening + rest, after))
 
     def test_refuses_other_config_changes(self):
         header = b'[shell_environment_policy]\n'
@@ -243,10 +257,7 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
                 case = SyncTest()
                 case.setUp()
                 try:
-                    result = case.apply_config(before, after)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn('config.toml changed', result.stderr)
-                    self.assertFalse(list(case.remote.glob('.golems/m1-sync/*/success.json')))
+                    case.assert_config_refused(case.apply_config(before, after))
                 finally:
                     case.doCleanups()
 

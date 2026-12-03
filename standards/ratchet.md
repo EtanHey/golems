@@ -373,7 +373,8 @@ release/vendor links may be replaced. Managed checkout links may repoint to the 
 same-name skill, but must remain present. Compare config.toml hashes even after install failure.
 The only accepted change is one exact managed Codex env-scrub insertion. With Python 3.11 or newer,
 the guard verifies that the insertion adds only `shell_environment_policy.ignore_default_excludes = false`
-to the parsed TOML and preserves every other byte. The hash report records `config_change` as
+to the parsed TOML and preserves every other byte. The guard refuses the insertion without
+`tomllib` (Python before 3.11). The hash report records `config_change` as
 `none` or `env-scrub-insertion` when the guard passes.
 No /Applications, BrainLayer, audio,
 restarts or signals. Failures stop before parity. Local run logs/assets: `m1-sync.log`,
