@@ -33,6 +33,7 @@
     "axios": "1.19.0",
     "body-parser": "2.4.0",
     "brace-expansion": "2.1.7",
+    "cross-spawn": "7.1.0",
     "express-rate-limit": "8.6.2",
     "fast-uri": "3.1.7",
     "form-data": "4.0.6",
@@ -41,7 +42,7 @@
     "minimatch": "9.0.7",
     "path-to-regexp": "8.4.2",
     "qs": "6.15.2",
-    "ws": "8.21.3",
+    "ws": "8.23.0",
     "zod": "4.6.6"
   }
 }
