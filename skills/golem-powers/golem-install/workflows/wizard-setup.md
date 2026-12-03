@@ -51,8 +51,8 @@ If it doesn't exist:
 5. Run `bun install` in golems after cloning it.
 6. Run `bun <golem-install-dir>/scripts/install-codex-config.mjs --source-dir <source>/config/codex`, using
    the golems checkout as `<source>` when present and the standalone golem-install bundle otherwise. This
-   renders and merges only the two model keys and renders the `recon` and `packet` agent files without
-   replacing unrelated `~/.codex/config.toml` content.
+   merges the two model keys and enables Codex's built-in shell environment exclusions. It preserves
+   unrelated `~/.codex/config.toml` content and renders the `recon` and `packet` agent files.
 
 ## Phase 4: Wire MCP Servers (Step 4)
 

@@ -103,7 +103,7 @@ Paste into a Claude Code session to install the complete bundle without cloning 
 ```
 Install the golem-install bundle from EtanHey/golems without cloning the repository. Download
 SKILL.md, references/wizard.md, references/list-skills.md, workflows/wizard-setup.md,
-scripts/wizard-preflight.sh, scripts/repo-action.mjs, scripts/install-codex-config.mjs,
+scripts/wizard-preflight.sh, scripts/repo-action.mjs, scripts/install-codex-config.mjs, scripts/codex-env-scrub.mjs,
 scripts/install-cmuxlayer-fleet.mjs, the root
 config/codex directory, scripts/model-roles.mjs, scripts/ci/check-model-role-drift.mjs,
 standards/model-roles.json, standards/model-roles.schema.json, and the root release-gate.json into ~/.claude/skills/golem-install
@@ -119,7 +119,7 @@ DEST=~/.claude/skills/golem-install
 mkdir -p "$DEST/references" "$DEST/workflows" "$DEST/scripts" "$DEST/config/codex/agents" "$DEST/scripts/ci" "$DEST/standards"
 curl -fsSL "$BASE/SKILL.md" -o "$DEST/SKILL.md"
 for f in references/wizard.md references/list-skills.md workflows/wizard-setup.md \
-         scripts/wizard-preflight.sh scripts/repo-action.mjs scripts/install-codex-config.mjs \
+         scripts/wizard-preflight.sh scripts/repo-action.mjs scripts/install-codex-config.mjs scripts/codex-env-scrub.mjs \
          scripts/install-cmuxlayer-fleet.mjs; do
   curl -fsSL "$BASE/$f" -o "$DEST/$f"
 done

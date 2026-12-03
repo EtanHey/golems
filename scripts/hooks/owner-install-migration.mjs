@@ -31,7 +31,8 @@ function directories(at) {
 export function beginOwnerMigration(ctx, installStamp) {
   const archiveRoot = path.join(ctx.home, '.golems/archive');
   const targets = [ctx.hooksDir, ctx.settingsPath, ctx.settingsPath + '.bak-' + installStamp,
-    ctx.settingsPath + '.install-hooks-tmp', ctx.codex.at, ctx.codex.backup].filter(Boolean);
+    ctx.settingsPath + '.install-hooks-tmp', ctx.codex.at, ctx.codex.backup,
+    ctx.codex.envScrub === 'missing' ? ctx.codex.config : null].filter(Boolean);
   const parents = new Set();
   for (const at of [...targets, path.join(archiveRoot, 'unused')]) {
     directories(path.dirname(at));

@@ -777,7 +777,7 @@ function hookEntry(at) {
   return [st.mode, st.isSymbolicLink() ? readlinkSync(at) : st.isDirectory() ? readdirSync(at).sort().map(n => [n, hookEntry(join(at, n))]) : readFileSync(at).toString('base64')];
 }
 function hookState(dir) {
-  return ['.claude/hooks', '.claude/settings.json', '.codex/hooks.json', '.golems/current', '.golems/release.json', '.golems/release-history'].map(p => hookEntry(join(dir, p)));
+  return ['.claude/hooks', '.claude/settings.json', '.codex/hooks.json', '.codex/config.toml', '.golems/current', '.golems/release.json', '.golems/release-history'].map(p => hookEntry(join(dir, p)));
 }
 test('client hooks survive four release installs: verified pins, drift zero and no-token lease DENY in both clients', () => {
   const dir = home(), env = runtime(dir); ok(update(dir, env, release)); ok(hooks(dir, env, '--apply'));
@@ -797,12 +797,16 @@ test('client hooks survive four release installs: verified pins, drift zero and 
 });
 test('failed client reinstallation restores previous current, receipts and partially rewritten hooks', () => {
   const dir = home(), env = runtime(dir); ok(update(dir, env, release)); ok(hooks(dir, env, '--apply'));
+  writeFileSync(join(dir, '.codex/config.toml'), 'model = "synthetic-pre-scrub"\n');
   const at = join(source, 'scripts/hooks/codex-hooks-install.mjs'), original = readFileSync(at, 'utf8');
   const next = upgrade(() => writeFileSync(at, original.replace('renameSync(stage, plan.at);', "renameSync(stage, plan.at); throw new Error('fixture: late Codex failure');")));
   const before = hookState(dir), result = update(dir, env, next);
   expect(result.status).not.toBe(0); expect(result.stderr).toContain('late Codex failure');
   expect(hookState(dir)).toEqual(before);
-  const status = hooks(dir, env, '--status'); ok(status); expect(status.stdout).toContain('drift=0');
+  const status = hooks(dir, env, '--status');
+  expect(status.status).toBe(1);
+  expect(status.stdout).toContain('codex env-scrub=missing');
+  expect(status.stdout).toContain('settings-drift=1');
   writeFileSync(at, original); git('add', '.'); git('commit', '-m', 'restore fixture installer');
 });
 test('client update without Node refuses and preserves release and hooks', () => {

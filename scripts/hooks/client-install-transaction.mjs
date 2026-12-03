@@ -22,7 +22,8 @@ function modes(from, to) {
 export function beginClientInstall(ctx, stamp) {
   const root = path.join(ctx.home, '.golems', '.hooks-rollback-' + randomUUID());
   const targets = [ctx.hooksDir, ctx.settingsPath, ctx.settingsPath + '.bak-' + stamp,
-    ctx.settingsPath + '.install-hooks-tmp', ctx.codex.at, ctx.codex.backup].filter(Boolean);
+    ctx.settingsPath + '.install-hooks-tmp', ctx.codex.at, ctx.codex.backup,
+    ctx.codex.envScrub === 'missing' ? ctx.codex.config : null].filter(Boolean);
   const parents = new Set();
   for (const at of [...targets, root]) {
     directories(path.dirname(at));

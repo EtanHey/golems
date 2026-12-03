@@ -129,7 +129,31 @@ test('P1 tarball installs on an unknown client without git, skips owner-only hoo
   expect(status.status).toBe(0);
   expect(status.out).toContain('drift=0');
   expect(status.out).toContain('trust=missing');
-  expect(existsSync(path.join(f.home, '.codex/config.toml'))).toBe(false);
+  expect(Bun.TOML.parse(readFileSync(path.join(f.home, '.codex/config.toml'), 'utf8')).shell_environment_policy.ignore_default_excludes).toBe(false);
+  expect(status.out).toContain('codex env-scrub=ok');
+});
+test('client installer adds env-scrub to an existing policy and refuses an explicit override', () => {
+  const f = fixture(), config = path.join(f.home, '.codex/config.toml');
+  mkdirSync(path.dirname(config));
+  const original = 'model = "synthetic"\n[shell_environment_policy]\ninherit = "core"\n';
+  writeFileSync(config, original);
+  const missing = run(f, '--status');
+  expect(missing.status).toBe(1);
+  expect(missing.out).toContain('codex env-scrub=missing');
+  const installed = run(f, '--apply');
+  expect(installed.status, installed.out).toBe(0);
+  const parsed = Bun.TOML.parse(readFileSync(config, 'utf8'));
+  expect(parsed).toEqual({ model: 'synthetic', shell_environment_policy: { inherit: 'core', ignore_default_excludes: false } });
+  const overridden = original + 'ignore_default_excludes = true\n';
+  writeFileSync(config, overridden);
+  const status = run(f, '--status');
+  expect(status.status).toBe(1);
+  expect(status.out).toContain('codex env-scrub=overridden');
+  const before = snapshot(f.home);
+  const refused = run(f, '--apply');
+  expect(refused.status).toBe(1);
+  expect(refused.out).toContain('shell_environment_policy.ignore_default_excludes = true');
+  expect(snapshot(f.home)).toEqual(before);
 });
 test('R1: client Claude and Codex shell fallbacks give release repair instructions', () => {
   const f = fixture(), python = path.join(f.root, 'pinned-python');

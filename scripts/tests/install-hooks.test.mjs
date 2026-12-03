@@ -19,11 +19,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const installer = path.join(here, "..", "hooks", "install-hooks.mjs");
 const wrapper = path.join(here, "..", "hooks", "fail-open.py");
 const realManifest = JSON.parse(readFileSync(path.join(here, "..", "hooks", "manifest.json"), "utf8"));
-// The release support policy owns cross-directory dependencies of copied hooks.
+// Copy the cross-directory dependencies of the standalone installer fixtures.
 const sourceRoot = path.resolve(here, "../..");
 const launchdSupport = JSON.parse(readFileSync(path.join(sourceRoot, 'scripts/release/shipped-paths.json'), 'utf8')).support.filter(file => file.startsWith('launchd/'));
-function copyLaunchdSupport(destinationRoot) {
-  for (const file of launchdSupport) {
+const installerSupport = [...launchdSupport, 'skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs'];
+function copyInstallerSupport(destinationRoot) {
+  for (const file of installerSupport) {
     mkdirSync(path.dirname(path.join(destinationRoot, file)), { recursive: true });
     cpSync(path.join(sourceRoot, file), path.join(destinationRoot, file));
   }
@@ -114,7 +115,7 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
     mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
     cpSync(path.join(here, '../..', file), path.join(repo, file));
   }
-  copyLaunchdSupport(repo);
+  copyInstallerSupport(repo);
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "seed");
   git(repo, "push", "-q", "origin", "HEAD:master");
@@ -1138,7 +1139,7 @@ function pinnedManifestFixture() {
   const fx = fixture();
   const directory = path.join(fx.root, 'invoking-checkout/scripts/hooks');
   mkdirSync(directory, { recursive: true });
-  copyLaunchdSupport(path.resolve(directory, '../..'));
+  copyInstallerSupport(path.resolve(directory, '../..'));
   cpSync(installer, path.join(directory, 'install-hooks.mjs'));
   const linker = path.resolve(directory, '../../skills/golem-powers/golem-install/scripts');
   mkdirSync(linker, { recursive: true });
@@ -1649,7 +1650,7 @@ test("policy status rejects missing fail-closed registration and stale launcher;
 test("installer refuses a legacy source launcher paired with fail-closed before pin or settings writes", () => {
   const fx = closedFixture();
   const source = path.join(fx.root, "installer/scripts/hooks"); mkdirSync(source, { recursive: true });
-  copyLaunchdSupport(path.resolve(source, "../.."));
+  copyInstallerSupport(path.resolve(source, "../.."));
   for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "hook-paths.mjs", "machine-host.mjs", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs"]) cpSync(path.join(path.dirname(installer), name), path.join(source, name));
   writeFileSync(path.join(source, "fail-open.py"), legacyLauncher);
   const before = readFileSync(fx.settingsPath, "utf8");

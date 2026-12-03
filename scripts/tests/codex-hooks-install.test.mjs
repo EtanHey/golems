@@ -23,6 +23,43 @@ function fixture() {
 }
 
 const repo = path.resolve(import.meta.dir, "../..");
+test("env-scrub adds the base policy key, preserves existing settings and is idempotent", () => {
+  const f = fixture();
+  const config = path.join(f.codexHome, "config.toml");
+  const original = '# keep this comment\r\n[ "shell_environment_policy" ] # owner\r\ninherit = "core"\r\nexclude = ["SYNTHETIC_PAT"]\r\n[features]\r\nhooks = true\r\n';
+  writeFileSync(config, original);
+  applyCodexHooks(planCodexHooks(f));
+  const installed = readFileSync(config, "utf8");
+  expect(installed).toBe(original.replace('inherit = "core"', 'ignore_default_excludes = false\r\ninherit = "core"'));
+  applyCodexHooks(planCodexHooks(f));
+  expect(readFileSync(config, "utf8")).toBe(installed);
+});
+
+test("env-scrub reports missing, overridden and ok; an explicit true refuses writes", () => {
+  const f = fixture();
+  const config = path.join(f.codexHome, "config.toml");
+  const messages = [];
+  const log = console.log;
+  try {
+    console.log = message => messages.push(message);
+    for (const [input, state] of [
+      ["", "missing"],
+      ["shell_environment_policy.ignore_default_excludes = true\n", "overridden"],
+      ["shell_environment_policy = { ignore_default_excludes = false }\n", "ok"],
+    ]) {
+      writeFileSync(config, input);
+      const plan = planCodexHooks(f);
+      codexStatus(plan);
+      expect(messages).toContain(`codex env-scrub=${state}`);
+      if (state === "overridden") {
+        expect(() => applyCodexHooks(plan)).toThrow("shell_environment_policy.ignore_default_excludes = true");
+        expect(readdirSync(f.codexHome)).toEqual(["config.toml"]);
+        expect(readFileSync(config, "utf8")).toBe(input);
+      }
+    }
+  } finally { console.log = log; }
+});
+
 const realManifest = JSON.parse(readFileSync(path.join(repo, "scripts/hooks/manifest.json"), "utf8"));
 for (const host of Object.keys(realManifest.codex_hosts)) {
   test(`real hook manifest plans every Codex gate for ${host} without writes`, () => {
@@ -92,10 +129,10 @@ test("release self-check refuses a heredoc hook that allows its denied JSON spec
   expect(() => checkReleaseHooks(options)).toThrow("public hook self-tests: REFUSED heredoc-guard/claude/deny");
 });
 
-test("both hosts preserve config and external hooks, backup once, install idempotently", () => {
+test("both hosts preserve unrelated config and external hooks, backup once, install idempotently", () => {
   for (const host of ["mbp", "m1"]) {
     const f = { ...fixture(), host };
-    const config = readFileSync(path.join(f.codexHome, "config.toml"));
+    const config = readFileSync(path.join(f.codexHome, "config.toml"), "utf8");
     const external = { matcher: "Bash", hooks: [{ type: "command", command: "external-hook" }] };
     const mcpApproval = { matcher: "^mcp__", hooks: [{ type: "command", command: "external-mcp-approval" }] };
     const original = JSON.stringify({ description: "preserve", hooks: { PreToolUse: [external], PermissionRequest: [mcpApproval] } });
@@ -107,7 +144,8 @@ test("both hosts preserve config and external hooks, backup once, install idempo
     expect(json.hooks.PreToolUse[0]).toEqual(external);
     expect(json.hooks.PermissionRequest[0]).toEqual(mcpApproval);
     expect(json.hooks.PermissionRequest[1].matcher).toBe("^Bash$");
-    expect(readFileSync(path.join(f.codexHome, "config.toml"))).toEqual(config);
+    expect(readFileSync(path.join(f.codexHome, "config.toml"), "utf8"))
+      .toBe(config + "\n[shell_environment_policy]\nignore_default_excludes = false\n");
     expect(statSync(next.at).mode & 0o777).toBe(0o640);
     applyCodexHooks(next);
     expect(readdirSync(f.codexHome).filter(n => n.includes("backup")).length).toBe(1);
@@ -149,16 +187,17 @@ test("status checks positional persistent trust without claiming hash verificati
   applyCodexHooks(planCodexHooks(f));
   expect(codexStatus(planCodexHooks(f))).toBe(true);
   const config = path.join(f.codexHome, "config.toml");
+  const installed = readFileSync(config, "utf8");
   const permissionState = `[hooks.state.${JSON.stringify(path.join(f.codexHome, "hooks.json") + ':permission_request:0:0')}]\ntrusted_hash = "synthetic-unverified-hash"\n`;
   const states = [1, 2].map(i => `[hooks.state.${JSON.stringify(path.join(f.codexHome, "hooks.json") + ':pre_tool_use:' + i + ':0')}]\ntrusted_hash = "synthetic-unverified-hash"\n`);
   states[1] += permissionState;
-  writeFileSync(config, states.join("\n"));
+  writeFileSync(config, installed + states.join("\n"));
   expect(planCodexHooks(f).trust).toBe("present-unverified");
   expect(codexStatus(planCodexHooks(f))).toBe(false);
-  writeFileSync(config, states[0] + "enabled = false\n" + states[1]);
+  writeFileSync(config, installed + states[0] + "enabled = false\n" + states[1]);
   expect(planCodexHooks(f).trust).toBe("disabled");
   expect(codexStatus(planCodexHooks(f))).toBe(true);
-  writeFileSync(config, states[0]);
+  writeFileSync(config, installed + states[0]);
   expect(planCodexHooks(f).trust).toBe("missing");
   expect(codexStatus(planCodexHooks(f))).toBe(true);
 });
@@ -171,7 +210,8 @@ test("PermissionRequest registration is mandatory and status uses its own trust 
   expect(value.hooks.PermissionRequest[0].matcher).toBe("^Bash$");
   const states = [["pre_tool_use", 0], ["pre_tool_use", 1], ["permission_request", 0]]
     .map(([event, index]) => `[hooks.state.${JSON.stringify(`${at}:${event}:${index}:0`)}]\ntrusted_hash = "synthetic-unverified-hash"\n`);
-  writeFileSync(path.join(f.codexHome, "config.toml"), states.join("\n"));
+  const config = path.join(f.codexHome, "config.toml");
+  writeFileSync(config, readFileSync(config, "utf8") + states.join("\n"));
   expect(codexStatus(planCodexHooks(f))).toBe(false);
   delete value.hooks.PermissionRequest;
   writeFileSync(at, JSON.stringify(value));
@@ -273,7 +313,7 @@ require('node:module').syncBuiltinESMExports();\n`);
     delete env.GOLEMS_HEAVY_SUITE_HELD;
     const invoke = (...args) => spawnSync("node", [path.resolve(import.meta.dir, "../hooks/install-hooks.mjs"),
       "--host", host, "--repo", repo, ...args], { env, encoding: "utf8" });
-    const before = readFileSync(path.join(f.codexHome, "config.toml"));
+    const before = readFileSync(path.join(f.codexHome, "config.toml"), "utf8");
     const dry = invoke("--update", selected); expect(dry.status, dry.stdout + dry.stderr).toBe(0);
     expect(readdirSync(f.codexHome)).toEqual(["config.toml"]);
     const applied = invoke("--update", selected, "--apply"); expect(applied.status, applied.stdout + applied.stderr).toBe(0);
@@ -282,7 +322,8 @@ require('node:module').syncBuiltinESMExports();\n`);
     const installed = JSON.parse(readFileSync(path.join(f.codexHome, "hooks.json")));
     expect(installed.hooks.PreToolUse.length).toBe(2);
     for (const group of installed.hooks.PreToolUse) expect(group.hooks[0].command).toContain(f.live);
-    expect(readFileSync(path.join(f.codexHome, "config.toml"))).toEqual(before);
+    expect(readFileSync(path.join(f.codexHome, "config.toml"), "utf8"))
+      .toBe(before + "\n[shell_environment_policy]\nignore_default_excludes = false\n");
     expect(readdirSync(defaultHome).sort()).toEqual(host === "mbp" ? ["config.toml", "skills"] : ["config.toml"]);
     if (host === "mbp") {
       expect(readdirSync(path.join(defaultHome, "skills"))).toEqual(["fixture-skill"]);
@@ -290,6 +331,7 @@ require('node:module').syncBuiltinESMExports();\n`);
     }
     const status = invoke("--status"); expect(status.status).toBe(1);
     expect(status.stdout).toContain("codex wiring=ok");
+    expect(status.stdout).toContain("codex env-scrub=ok");
     expect(status.stdout).toContain("trust=missing");
     const hooks = readFileSync(path.join(f.codexHome, "hooks.json"));
     expect(invoke("--apply").status).toBe(0);

@@ -32,10 +32,11 @@ test("role change propagates to parent, default child and packet in a standalone
   expect(Bun.TOML.parse(await readFile(join(f.codexHome, "agents/packet.toml"), "utf8")).model).toBe("synthetic-child-model");
   expect(Bun.TOML.parse(await readFile(join(f.codexHome, "agents/recon.toml"), "utf8")).model).toBe("synthetic-next-model");
 });
-test("only two model assignments change; backup and file modes survive; reinstall is idempotent", async () => {
+test("two model assignments and the shell policy change; backups, mode and idempotence survive", async () => {
   const f = await fixture("synthetic-stable-model"); const path = join(f.codexHome, "config.toml");
   await writeFile(path, original); await chmod(path, 0o600); await installCodexConfig(f);
-  const expected = original.replace('model = "old-parent"', 'model = "synthetic-stable-model"').replace('default_subagent_model = "old-child"', 'default_subagent_model = "synthetic-child-model"');
+  const expected = original.replace('model = "old-parent"', 'model = "synthetic-stable-model"').replace('default_subagent_model = "old-child"', 'default_subagent_model = "synthetic-child-model"')
+    + "\n[shell_environment_policy]\nignore_default_excludes = false\n";
   expect(await readFile(path, "utf8")).toBe(expected);
   const backups = (await readdir(f.codexHome)).filter(n => n.startsWith("config.toml.golems-backup-")); expect(backups).toHaveLength(1);
   expect(await readFile(join(f.codexHome, backups[0]), "utf8")).toBe(original);
@@ -44,6 +45,15 @@ test("only two model assignments change; backup and file modes survive; reinstal
   expect(await readFile(path, "utf8")).toBe(expected); expect((await stat(path)).mtimeMs).toBe(before);
   expect((await readdir(f.codexHome)).filter(n => n.startsWith("config.toml.golems-backup-"))).toHaveLength(1);
   expect((await stat(path)).mode & 0o777).toBe(0o600);
+});
+test("wizard refuses an explicit env-scrub override before writing model settings or agents", async () => {
+  const f = await fixture();
+  const path = join(f.codexHome, "config.toml");
+  const input = "shell_environment_policy = { ignore_default_excludes = true }\n";
+  await writeFile(path, input);
+  await expect(installCodexConfig(f)).rejects.toThrow("shell_environment_policy.ignore_default_excludes = true");
+  expect(await readFile(path, "utf8")).toBe(input);
+  expect(await readdir(f.codexHome)).toEqual(["config.toml"]);
 });
 test("every Codex template uses its intended role and propagates role changes", async () => {
   const f = await fixture("synthetic-parent-model");
