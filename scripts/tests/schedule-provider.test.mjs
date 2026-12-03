@@ -229,14 +229,20 @@ test('Grok is never the scheduled pick or fallback for a core review or an unlis
   assert.throws(() => pickScheduleProvider(usage, [grok], BEFORE_GROK_CUTOFF), /cursor candidate needs a use/);
 });
 
-test('only the configured Grok model can serve the three listed uses before the reset', () => {
+test('only the configured Grok model can serve non-core review before the reset', () => {
   const usage = { cursor: { state: 'ok' } };
   const other = { provider: 'cursor', model: 'composer-2.5' };
-  for (const use of ['gather-recon', 'mechanical-edits', 'non-core-pr-review']) {
+  for (const use of ['non-core-pr-review']) {
     const result = pickScheduleProvider(usage, [other, { provider: 'cursor' }, grok], BEFORE_GROK_CUTOFF, { use });
     assert.deepEqual(result.pick, grok, use);
     assert.equal(result.fallback, null, use);
     assert.deepEqual(result.skipped.map(s => s.state), ['ineligible', 'ineligible'], use);
+  }
+  // Owner ruling 2026-12-03: Grok is a review sub-agent only.
+  for (const use of ['gather-recon', 'mechanical-edits']) {
+    const result = pickScheduleProvider(usage, [grok], BEFORE_GROK_CUTOFF, { use });
+    assert.equal(result.ok, false, use);
+    assert.equal(result.skipped[0].state, 'ineligible', use);
   }
 });
 

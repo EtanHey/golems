@@ -24,7 +24,7 @@
           "required": ["use_only", "never_for", "gate", "expires_at", "t3_delegate"],
           "properties": {
             "model": {"enum": ["grok-4.7"]},
-            "use_only": {"minItems": 3, "maxItems": 3, "uniqueItems": true, "items": {"enum": ["gather-recon", "mechanical-edits", "non-core-pr-review"]}},
+            "use_only": {"minItems": 1, "maxItems": 1, "uniqueItems": true, "items": {"enum": ["non-core-pr-review"]}},
             "t3_delegate": {
               "required": ["options"],
               "properties": {

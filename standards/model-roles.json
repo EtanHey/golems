@@ -58,8 +58,8 @@
     },
     "cursor.grok": {
       "model": "grok-4.7",
-      "use_for": "Grok Build T3 sub-agents under the temporary routing window in /agent-routing",
-      "use_only": ["gather-recon", "mechanical-edits", "non-core-pr-review"],
+      "use_for": "Grok Build T3 review children for non-core PRs, only when a review is really needed (owner ruling 2026-12-03; /agent-routing § Grok Build)",
+      "use_only": ["non-core-pr-review"],
       "never_for": "core PR review, same-vendor review, lead or council seats, security scans, work outside use_only",
       "gate": "T3 child work only during the temporary routing window; see /agent-routing.",
       "expires_at": "2026-12-04T19:00:00.000Z",
