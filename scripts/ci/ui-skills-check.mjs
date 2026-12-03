@@ -37,13 +37,13 @@ const NATIVE_UI_SOURCE = new RegExp([
   String.raw`\bsome\s+View\b`,
   String.raw`\b(?:NS|UI)(?:View|ViewController|Window|WindowController|HostingView|HostingController|Panel|StatusItem|Button|TextField|Menu|Color|Font|Image|ViewRepresentable)\b`,
 ].join('|'), 'm');
-// Never UI: lock files, generated or vendored output, tests and fixtures, prose docs.
+// Never UI: lock files, generated or vendored output, tests, fixtures and proof tooling, prose docs.
 export const LOCK_FILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock',
   'pnpm-lock.yaml', 'Cargo.lock', 'Package.resolved', 'Podfile.lock', 'Gemfile.lock', 'poetry.lock', 'uv.lock', 'go.sum'];
 // Compared case-insensitively; a directory ending in "Tests" (a SwiftPM test target) is excluded too.
 export const EXCLUDED_DIRECTORIES = ['node_modules', 'dist', 'build', 'out', '.next', '.nuxt', '.svelte-kit', '.output',
   'coverage', 'vendor', 'generated', '__generated__', '__snapshots__', 'deriveddata', '.build',
-  'test', 'tests', '__tests__', 'fixtures', '__fixtures__', 'testdata', 'evals', 'docs.local'];
+  'test', 'tests', '__tests__', 'fixtures', '__fixtures__', 'proof', 'testdata', 'evals', 'docs.local'];
 const GENERATED_FILE = /(?:\.min\.(?:js|css)|\.map|\.snap|\.generated\.[^/.]+|\.gen\.[^/.]+|\.d\.ts)$/;
 const TEST_FILE = /(?:\.(?:test|spec)\.[^/.]+|Tests?\.swift)$/;
 const DOC_FILE = /\.(?:md|markdown|txt|rst)$/i;
