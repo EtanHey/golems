@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { applyCodexHooks, CLIENT_REPAIR, CODEX_TRUST_HINT, planCodexHooks } from './codex-hooks-install.mjs';
+import { applyCodexHooks, assertCodexEnvScrub, CLIENT_REPAIR, CODEX_TRUST_HINT, planCodexHooks } from './codex-hooks-install.mjs';
 import { beginOwnerMigration, ownerInstallPaths } from './owner-install-migration.mjs';
 import { beginClientInstall } from './client-install-transaction.mjs';
 import { checkReleaseHooks } from './release-self-check.mjs';
@@ -111,9 +111,11 @@ function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistra
   for (const e of ctx.skipped.filter(e => e.kind === 'golems')) if ((hooks[e.event] ?? []).some(g => (g.hooks ?? []).some(h => String(h.command ?? '').includes(e.match)))) { drift++; settingsDrift++; }
   if (!ctx.codex.registered) settingsDrift++;
   if (!ctx.codex.registered || ctx.codex.trust === 'disabled') drift++;
+  if (ctx.codex.envScrub !== 'ok') { drift++; settingsDrift++; }
   const receipt = path.join(ctx.hooksDir, 'golems-hooks-release.json');
   if (!existsSync(receipt) || readFileSync(receipt, 'utf8') !== receiptText(ctx)) drift++;
   console.log(`codex wiring=${ctx.codex.registered ? 'ok' : 'drifted'} trust=${ctx.codex.trust} (native /hooks review required; trust unverified)`);
+  console.log(`codex env-scrub=${ctx.codex.envScrub}`);
   console.log(`release=${ctx.release.version} commit=${ctx.release.commit} source=${ctx.source} drift=${drift}`);
   console.log(`settings-drift=${settingsDrift}`);
   return drift ? 1 : 0;
@@ -129,6 +131,7 @@ export function runReleaseHooks(o, helpers) {
     for (const entry of ctx.skippedCodex) console.log(`skipped codex ${entry.gate}: owner-only (client host)`);
     console.log('private_gate: skipped (client host)');
     if (o.status) return releaseStatus(ctx, helpers);
+    assertCodexEnvScrub(ctx.codex);
     const settings = readSettings(ctx.settingsPath);
     if (!settings.canonical) throw new Error('settings.json is not canonical 2-space JSON; refusing rewrite');
     const next = JSON.stringify({ ...settings.json, hooks: withoutHooks(withoutRetired(desiredHooks(settings.json.hooks, ctx.golems), retiredRegistrations(ctx, settings.json.hooks)), ctx.skipped.filter(e => e.kind === 'golems')) }, null, 2) + '\n';

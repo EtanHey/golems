@@ -34,7 +34,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
-import { planCodexHooks, applyCodexHooks, codexStatus, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
+import { planCodexHooks, applyCodexHooks, assertCodexEnvScrub, codexStatus, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
 import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython,
   resolveHookNode, recordHookNode } from "./hook-interpreters.mjs";
 export { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonVersion, resolveHookPython } from "./hook-interpreters.mjs";
@@ -578,6 +578,7 @@ async function install(o) {
   // Validate the Codex destination and selected source before either host's
   // config is written. The manifest comes from the selected pin (#505/#577).
   if (ctx.codex) {
+    assertCodexEnvScrub(ctx.codex);
     if (!ctx.codex.enabled) die("Codex hooks disabled by existing config; review that setting before installation");
     if (git(o.repo, "show", `${sha}:scripts/hooks/codex-policy-hook.py`) === null) die("Codex adapter absent from selected pin");
     if (git(o.repo, "show", `${sha}:scripts/hooks/codex-gate.sh`) === null) die("Codex launcher absent from selected pin");
@@ -644,7 +645,10 @@ async function install(o) {
   for (const gate of ctx.codex?.refused ?? []) {
     console.log(`REFUSED codex ${gate}: its anchor pin has no owner fingerprint at ${sha}; ${o.apply ? "not registered" : "would not be registered"}.`);
   }
-  if (ctx.codex) console.log(`codex hooks.json: ${ctx.codex.old === ctx.codex.next ? "unchanged" : "would change"}; config.toml preserved; trust requires /hooks review`);
+  if (ctx.codex) {
+    console.log(`codex hooks.json: ${ctx.codex.old === ctx.codex.next ? "unchanged" : "would change"}; trust requires /hooks review`);
+    console.log(`codex config.toml: ${ctx.codex.envScrub === "missing" ? "would enable env-scrub" : "env-scrub already enabled"}`);
+  }
   if (!o.apply) {
     console.log("dry-run: nothing written (pass --apply)");
     return 0;

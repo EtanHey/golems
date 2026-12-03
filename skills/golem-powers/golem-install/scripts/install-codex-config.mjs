@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { addEnvScrub, envScrubState, ENV_SCRUB_OVERRIDE } from "./codex-env-scrub.mjs";
 const AGENT_FILES = ["recon.toml", "packet.toml"];
 
 // Find the checkout or complete standalone bundle; never substitute a stale literal.
@@ -121,8 +122,15 @@ export async function installCodexConfig({ sourceDir, codexHome }) {
   if (metadata?.isSymbolicLink()) throw new Error(`Refusing Codex config symlink: ${configPath} -> ${await readlink(configPath)}`);
   const existing = existsSync(configPath) ? await readFile(configPath, "utf8") : "";
   const merged = mergeCodexConfig(existing, fragment);
+  const state = envScrubState(Bun.TOML.parse(merged).shell_environment_policy);
+  if (state === "overridden") throw new Error(ENV_SCRUB_OVERRIDE);
+  if (state === "invalid") throw new Error("Invalid Codex shell_environment_policy.ignore_default_excludes; refusing installation");
+  const config = state === "ok" ? merged : addEnvScrub(merged, text => {
+    try { return envScrubState(Bun.TOML.parse(text).shell_environment_policy); }
+    catch { return "invalid"; }
+  });
   await mkdir(codexHome, { recursive: true });
-  await replaceWithBackup(configPath, merged);
+  await replaceWithBackup(configPath, config);
   await mkdir(join(codexHome, "agents"), { recursive: true });
   for (const [name, text] of agents) await replaceWithBackup(join(codexHome, "agents", name), text);
 }

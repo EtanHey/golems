@@ -178,9 +178,10 @@ bun <golem-install-dir>/scripts/install-codex-config.mjs \
 
 The installer renders top-level `model`, `[agents].default_subagent_model`, and packet's model
 through the model-role resolver: parent/recon use `codex.implement`; the default child/packet
-use `codex.subagent.mechanical` under Etan’s 2026-10-04 internal-use exception. Existing configs change only those two
-model keys; every non-model key is preserved, including effort and concurrency. New configs get
-the template defaults. Changed files receive exclusive content-addressed backups before atomic
+use `codex.subagent.mechanical` under Etan’s 2026-10-04 internal-use exception. The installer also adds
+`shell_environment_policy.ignore_default_excludes = false` to enable Codex's built-in shell environment exclusions.
+An explicit `true` stops setup before any writes. Other config keys are preserved.
+Changed files receive exclusive content-addressed backups before atomic
 replacement; repeating the install with identical content does no writes. Agent files are rendered
 and backed up too. Standalone bundles must include the resolver, its validator, and both role files
 listed in `INSTALL_PROMPT.md`. Symlinked configs (including dangling links) and BOM-bearing
@@ -327,7 +328,7 @@ Render one release-gate line for every helper result. Do not replace `REFUSE`, f
 - **NEVER** enable features without explicit user consent
 - **NEVER** write config with an invalid/nonexistent workspace path
 - **NEVER** overwrite existing config without asking first
-- **NEVER** replace `~/.codex/config.toml`; merge only the managed `[agents]` keys
+- **NEVER** replace `~/.codex/config.toml` wholesale. Merge the managed model and shell policy keys.
 - **NEVER** proceed without all 6 required tools installed
 - **NEVER** clone repos without confirming the workspace path exists
 - **NEVER** clone when `machineRole` is missing, unrecognised, or `daemon-host`
