@@ -371,6 +371,11 @@ assets via BatchMode SSH/SCP, `install.sh --from-file --sums --preserve-releases
 repoint dry-run/apply. Preserve M1-only entries and Codex `Keeping existing path` messages;
 release/vendor links may be replaced. Managed checkout links may repoint to the installed
 same-name skill, but must remain present. Compare config.toml hashes even after install failure.
+The only accepted change is one exact managed Codex env-scrub insertion. With Python 3.11 or newer,
+the guard verifies that the insertion adds only `shell_environment_policy.ignore_default_excludes = false`
+to the parsed TOML and preserves every other byte. The guard refuses the insertion without
+`tomllib` (Python before 3.11). The hash report records `config_change` as
+`none` or `env-scrub-insertion` when the guard passes.
 No /Applications, BrainLayer, audio,
 restarts or signals. Failures stop before parity. Local run logs/assets: `m1-sync.log`,
 `m1-sync/`; remote stage retains before.json/install.log. `after_m1_sync` reserves RC-I5's future
@@ -381,8 +386,11 @@ Recover a stuck stage or missing marker only as part of an M1 sync authorized un
 the default read-only live-row path never performs recovery. The authorized lead first retains
 the failed stage's before.json/install.log, then restores the affected skill roots from the
 matching known-good `~/.claude/skills.bak-*.tgz`. Return `~/.golems/current` to the corresponding
-retained pre-sync release, and restore config.toml from a trusted pre-sync backup if its guard
-failed. Then reset `~/.golems/release.json` to the recorded pre-sync release (or remove it if
+retained pre-sync release. If the config.toml guard failed, restore config.toml from a trusted
+pre-sync backup unless the failure was solely the managed env-scrub insertion. Keep the verified
+key if removing that exact inserted span in memory yields the recorded before digest and the
+parsed change adds only the managed key. Then reset `~/.golems/release.json` to the recorded
+pre-sync release (or remove it if
 there was none), and remove the exact failed stage directory under `~/.golems/m1-sync/` after
 retaining its evidence. Re-run the authorized `--sync-m1` flow to create a fresh completion
 marker only after all guards pass. Never hand-write `success.json` or clear state to claim

@@ -18,8 +18,76 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def read_bytes_or_missing(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def digest_bytes(content):
+    return hashlib.sha256(content).hexdigest() if content is not None else None
+
+
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    return digest_bytes(read_bytes_or_missing(path))
+
+
+def env_scrub_candidates(before, table, key):
+    # Match addEnvScrub in codex-env-scrub.mjs, in installer preference order.
+    newline = b'\r\n' if b'\r\n' in before else b'\n'
+    assignment = key + b' = false'
+    line_break = newline if before and not before.endswith(b'\n') else b''
+    yield (before + line_break + (newline if before else b'') + b'[' + table +
+           b']' + newline + assignment + newline)
+    yield table + b'.' + assignment + newline + before
+
+    table_key = rb'''(?:''' + table + rb'''|"[^\r\n]*?"|'[^'\r\n]*')'''
+    header = rb'^[ \t]*\[[ \t]*' + table_key + rb'[ \t]*\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)'
+    for match in re.finditer(header, before, re.M):
+        at = match.end()
+        line_break = b'' if match[0].endswith(b'\n') else newline
+        yield before[:at] + line_break + assignment + newline + before[at:]
+
+    inline = rb'^[ \t]*' + table_key + rb'[ \t]*=[ \t]*\{'
+    for match in re.finditer(inline, before, re.M):
+        at = match.end()
+        separator = b'' if re.match(rb'[ \t]*}', before[at:]) else b', '
+        yield before[:at] + b' ' + assignment + separator + before[at:]
+
+
+def is_env_scrub_insertion(before, after):
+    try:
+        import tomllib
+    except ImportError:
+        return False
+
+    table, key = 'shell_environment_policy', 'ignore_default_excludes'
+    # Share the NaN object so separately parsed, unchanged NaNs compare equal.
+    nan = float('nan')
+
+    def parse(content):
+        try:
+            return tomllib.loads(
+                content.decode('utf-8'),
+                parse_float=lambda value: nan if value.lstrip('+-') == 'nan' else float(value),
+            )
+        except ValueError:
+            return None
+
+    expected = parse(before)
+    if expected is None:
+        return False
+    policy = expected.setdefault(table, {})
+    if not isinstance(policy, dict) or key in policy:
+        return False
+    policy[key] = False
+    for candidate in env_scrub_candidates(before, table.encode(), key.encode()):
+        parsed = parse(candidate)
+        candidate_policy = parsed.get(table) if parsed is not None else None
+        if isinstance(candidate_policy, dict) and candidate_policy.get(key) is False:
+            return candidate == after and parsed == expected
+    return False
 
 
 def installed():
@@ -104,6 +172,7 @@ def remote(mode, head, version, stage):
         print(json.dumps(dict(backup=str(backup), bytes=backup.stat().st_size, **state)))
         return
     state = json.loads((work / 'before.json').read_text())
+    before_config = read_bytes_or_missing(config)
     try:
         archive = work / f'golems-{version}.tar.gz'
         verify(work, head, version)
@@ -123,9 +192,17 @@ def remote(mode, head, version, stage):
         subprocess.run(args + ['--apply'], check=True)
         require(installed().get('commit') == head, 'M1 release.json does not report target')
     finally:
-        after = digest(config)
-        print(json.dumps(dict(config_before=state['config'], config_after=after)))
-        require(after == state['config'], 'config.toml changed')
+        after_config = read_bytes_or_missing(config)
+        after = digest_bytes(after_config)
+        report = dict(config_before=state['config'], config_after=after)
+        if after == state['config']:
+            report['config_change'] = 'none'
+        elif (before_config is not None and after_config is not None
+              and digest_bytes(before_config) == state['config']
+              and is_env_scrub_insertion(before_config, after_config)):
+            report['config_change'] = 'env-scrub-insertion'
+        print(json.dumps(report))
+        require('config_change' in report, 'config.toml changed')
         for path, value in state['preserved'].items():
             entry = Path(path)
             if isinstance(value, list) and value[0] == 'checkout-link':
