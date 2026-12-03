@@ -49,6 +49,11 @@ export function assertCodexEnvScrub(plan) {
   if (plan?.envScrub === "overridden") throw new Error(ENV_SCRUB_OVERRIDE);
 }
 
+export function logCodexPlan(plan) {
+  console.log(`codex hooks.json: ${plan.old === plan.next ? "unchanged" : "would change"}; trust requires /hooks review`);
+  console.log(`codex config.toml: ${plan.envScrub === "missing" ? "would enable env-scrub" : "env-scrub already enabled"}`);
+}
+
 function readConfigText(config) {
   if (!existsSync(config)) return null;
   const bytes = readFileSync(config);
