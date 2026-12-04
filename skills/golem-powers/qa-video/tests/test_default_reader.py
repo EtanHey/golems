@@ -1,4 +1,5 @@
 """Offline routing evaluation: real batch/helper entry points, synthetic provider CLI."""
+from image_fixture import PNG
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ ROOT = SKILL.parents[2]
 @pytest.mark.parametrize('explicit_model', [None, 'claude-explicit-fixture'])
 def test_legacy_batch_attaches_images_to_tool_free_claude(tmp_path, explicit_model):
     image = tmp_path / 'frame.png'
-    image.write_bytes(b'synthetic image bytes')
+    image.write_bytes(PNG)
     (tmp_path / 'index.tsv').write_text('frame.png\t0.000\t10\t1\tfixture\n')
     bindir = tmp_path / 'bin'
     bindir.mkdir()

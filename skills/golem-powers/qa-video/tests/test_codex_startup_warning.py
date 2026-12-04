@@ -1,4 +1,5 @@
 """Offline replay: a recorded run with synthetic image observation and paths."""
+from image_fixture import PNG
 from contextlib import nullcontext
 import importlib.util
 import json
@@ -103,7 +104,7 @@ def test_batch_cli_replays_helper_receipt(tmp_path):
     """Exercise the real subprocess/CLI/summary path, without a provider call."""
     image = tmp_path/'work/out/frame.jpg'
     image.parent.mkdir(parents=True)
-    image.write_bytes(b'synthetic input; never sent to a model')
+    image.write_bytes(PNG)
     index = image.parent/'index.tsv'
     index.write_text('frame.jpg\t0\t1\t1\tsynthetic\n')
     helper = tmp_path/'helper.py'

@@ -1,4 +1,5 @@
 """Real lock crash and scheduler drain regressions, without provider calls."""
+from image_fixture import PNG
 import importlib.util
 import json
 import os
@@ -60,14 +61,16 @@ def test_killed_wrapper_blocks_retry_until_group_dies(tmp_path):
 def test_bounded_drain_and_finally_summary(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for image in ['sheet', 'unstarted']:
-        Path(image).write_bytes(b"synthetic")
+        Path(image).write_bytes(PNG)
     spec = importlib.util.spec_from_file_location('batch_bounds', SCRIPTS / 'visual-batch.py')
     batch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(batch)
     release = threading.Event()
     batch.read_sheet = lambda *a: (release.wait(3), batch.failed('sheet', 'blocked'))[1]
+    admission = batch.visual.policy.admit(tmp_path, ['sheet', 'unstarted'])
     args = Namespace(workdir=tmp_path, budget_seconds=.03, drain_seconds=.03,
-                     concurrency=1, timeout=1, helper=Path('fixture'), question='facts')
+                     concurrency=1, timeout=1, helper=Path('fixture'), question='facts',
+                     admission=admission)
     started = time.monotonic()
     try:
         assert batch.run(args, ['sheet', 'unstarted']) == 2
@@ -82,7 +85,7 @@ def test_bounded_drain_and_finally_summary(tmp_path, monkeypatch):
 def test_unexpected_failure_publishes_summary(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for image in ['sheet', 'unstarted']:
-        Path(image).write_bytes(b"synthetic")
+        Path(image).write_bytes(PNG)
     spec = importlib.util.spec_from_file_location('batch_failure', SCRIPTS / 'visual-batch.py')
     batch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(batch)
@@ -102,7 +105,7 @@ def test_unexpected_failure_publishes_summary(tmp_path, monkeypatch):
 def test_drain_preserves_dispatch_stop_cause(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for image in ['quota', 'blocked']:
-        Path(image).write_bytes(b"synthetic")
+        Path(image).write_bytes(PNG)
     spec = importlib.util.spec_from_file_location('batch_quota', SCRIPTS / 'visual-batch.py')
     batch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(batch)
@@ -114,8 +117,10 @@ def test_drain_preserves_dispatch_stop_cause(tmp_path, monkeypatch):
         release.wait(3)
         return batch.failed(sheet, 'blocked')
     batch.read_sheet = read
+    admission = batch.visual.policy.admit(tmp_path, ['quota', 'blocked'])
     args = Namespace(workdir=tmp_path, budget_seconds=.03, drain_seconds=.03,
-                     concurrency=2, timeout=1, helper=Path('fixture'), question='facts')
+                     concurrency=2, timeout=1, helper=Path('fixture'), question='facts',
+                     admission=admission)
     try:
         assert batch.run(args, ['quota', 'blocked']) == 2
         summary = json.loads((tmp_path / 'visual/summary.json').read_text())

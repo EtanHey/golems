@@ -1,4 +1,5 @@
 """Reader input contract; all provider calls are intercepted or local fakes."""
+from image_fixture import PNG
 import importlib.util
 import json
 from pathlib import Path
@@ -18,7 +19,7 @@ def load(name, file):
 
 def fixture(tmp_path):
     image = tmp_path / 'sheet.png'
-    image.write_bytes(b'png')
+    image.write_bytes(PNG)
     ledger = tmp_path / 'frames.tsv'
     ledger.write_text('sheet.png\t0\t999\t/a.png\t20\tqa\tsheet.png\thash\t\t\n'
                       'sheet.png\t1\t999\t/b.png\t30\tqa\tsheet.png\thash\t\t\n')
@@ -131,7 +132,7 @@ def test_claude_attached_data_and_receipt(tmp_path, monkeypatch, transcript):
 
 def test_batch_transports_a_separate_window_for_each_sheet(tmp_path):
     image, ledger, srt, injection = fixture(tmp_path)
-    second = tmp_path / 'later.png'; second.write_bytes(b'png')
+    second = tmp_path / 'later.png'; second.write_bytes(PNG)
     with ledger.open('a') as f:f.write(f'later.png\t0\t999\t{second}\t100\trefine\tlater.png\thash\t\t\n')
     helper = tmp_path / 'capture.py'
     helper.write_text('''import sys,json

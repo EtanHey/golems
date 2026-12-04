@@ -1,4 +1,5 @@
 """Real admission CLI and per-read validation; no paid reader is launched."""
+from image_fixture import PNG
 import importlib.util
 import json
 import os
@@ -18,7 +19,7 @@ def admit(work, count=52, *flags, action='admit'):
     dense = work / 'dense'
     dense.mkdir(exist_ok=True)
     for i in range(count):
-        (dense / f'{i}.png').write_bytes(b'fixture')
+        (dense / f'{i}.png').write_bytes(PNG)
     (dense / 'index.tsv').write_text(''.join(f'{i}.png\t0\n' for i in range(count)))
     return subprocess.run([sys.executable, str(S / 'reader-policy.py'), action, str(work),
                            *flags], capture_output=True, text=True)

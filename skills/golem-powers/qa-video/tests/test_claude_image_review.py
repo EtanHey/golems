@@ -1,4 +1,5 @@
 """Review regressions; fake local providers only, never API credentials."""
+from image_fixture import PNG
 import importlib.util
 import json
 import os
@@ -28,7 +29,7 @@ def stream(image, result=None):
 
 def invoke(tmp_path, monkeypatch, capsys, mutate=lambda e: e, timeout='90'):
     image = tmp_path / 'image.png'
-    image.write_bytes(b'png')
+    image.write_bytes(PNG)
     helper.visual.policy.begin(tmp_path)
     monkeypatch.setenv('QA_VIDEO_ADMISSION', str(helper.visual.policy.admit(tmp_path, [image])))
     events = mutate(stream(image))
@@ -128,8 +129,10 @@ def test_key_never_in_output_or_receipt(tmp_path, monkeypatch, capsys, escaped, 
 
 def test_image_cap_leaves_receipt_before_provider(tmp_path, monkeypatch, capsys):
     image = tmp_path / 'big.png'
-    with image.open('wb') as f:
-        f.truncate(6 * 1024 * 1024)
+    image.write_bytes(PNG)
+    # Admission fits the transport envelope. Exercise the independent legacy
+    # provider guard with a limit below the admitted image.
+    monkeypatch.setattr(helper, 'MAX_IMAGE_BYTES', len(PNG) - 1)
     helper.visual.policy.begin(tmp_path)
     monkeypatch.setenv('QA_VIDEO_ADMISSION', str(helper.visual.policy.admit(tmp_path, [image])))
     monkeypatch.setattr(helper.sys, 'argv', ['helper', '--question', 'facts', '--model', MODEL, str(image)])
@@ -143,7 +146,7 @@ def test_image_cap_leaves_receipt_before_provider(tmp_path, monkeypatch, capsys)
 def test_real_local_provider_timeout_keeps_receipt(tmp_path, monkeypatch):
     """Same bounded_run → helper path as the batch; fake CLI has no network."""
     image = tmp_path / 'timeout.png'
-    image.write_bytes(b'png')
+    image.write_bytes(PNG)
     bindir = tmp_path / 'bin'
     bindir.mkdir()
     cli = bindir / 'claude'

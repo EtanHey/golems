@@ -105,9 +105,10 @@ def command(model, settings):
             '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']
 
 
-def payload(images, question, windows=None):
+def payload(images, question, windows=None, upload_paths=None):
     content = []
-    for image in images:
+    for source in images:
+        image = Path((upload_paths or {}).get(str(source), source))
         mime = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}.get(image.suffix.lower())
         if mime is None:
             raise ReaderFailure('MEDIA_TYPE')
@@ -241,7 +242,7 @@ def main():
         previous_term = signal.signal(signal.SIGTERM, terminated)
     try:
         windows = visual.transcript.from_args(a, images)
-        request = payload(images, a.question, windows)
+        request = payload(images, a.question, windows, admission.get('upload_paths'))
         attached = json.loads(request)['message']['content'][:len(images)]
         hashes = {str(image): hashlib.sha256(base64.b64decode(block['source']['data'])).hexdigest()
                   for image, block in zip(images, attached)}

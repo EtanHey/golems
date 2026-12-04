@@ -7,10 +7,95 @@ import math
 from pathlib import Path
 import sys
 import subprocess
+import tempfile
 import time
 import uuid
 
 NO_READS = 'TOOLING FAILURE: no frames were read (no frames read); STOP, no QA verdict'
+MAX_IMAGE_EDGE = 2000
+# Claude Code 2.1.336's attachment input byte budget. A live read preserved
+# a 498,537-byte JPEG but converted 587,620- and 886,758-byte PNGs.
+MAX_IMAGE_BYTES = 512_000
+
+
+def image_dimensions(path):
+    output = subprocess.check_output([
+        'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+        'stream=codec_name,width,height', '-of', 'csv=p=0', path,
+    ], stderr=subprocess.PIPE, text=True, timeout=15)
+    codec, width, height = output.strip().split(',')
+    if codec not in ('png', 'mjpeg') or min(int(width), int(height)) < 1:
+        raise ValueError('expected a still image with positive dimensions')
+    return codec, int(width), int(height)
+
+
+def encode_upload(source, codec, width, height):
+    command = [
+        'ffmpeg', '-v', 'error', '-xerror', '-nostdin', '-i', source,
+        '-vf', f'scale={width}:{height}', '-frames:v', '1',
+    ]
+    output = ['-threads', '1', '-f', 'image2pipe', '-']
+    if codec == 'png':
+        data = subprocess.check_output(
+            [*command, '-c:v', 'png', '-compression_level', '9', *output],
+            stderr=subprocess.PIPE, timeout=30,
+        )
+        if 0 < len(data) <= MAX_IMAGE_BYTES:
+            return 'png', data
+
+    # Keep the target dimensions and use the highest quality that fits.
+    pixel_format = ['-pix_fmt', 'yuvj444p'] if codec == 'png' else []
+    for quality in (2, 4, 6, 8, 12, 18, 24):
+        data = subprocess.check_output(
+            [*command, '-c:v', 'mjpeg', *pixel_format, '-q:v', str(quality), *output],
+            stderr=subprocess.PIPE, timeout=30,
+        )
+        if 0 < len(data) <= MAX_IMAGE_BYTES:
+            return 'mjpeg', data
+    raise ValueError(f'could not encode within {MAX_IMAGE_BYTES} bytes at {width}x{height}')
+
+
+def prepare_upload(source, directory):
+    """Return the upload path, its digest and the source digest."""
+    try:
+        original = source.read_bytes()
+        source_sha = hashlib.sha256(original).hexdigest()
+        codec, width, height = image_dimensions(source)
+        edge = max(width, height)
+        if edge <= MAX_IMAGE_EDGE and len(original) <= MAX_IMAGE_BYTES:
+            return str(source), source_sha, source_sha
+
+        target = min(MAX_IMAGE_EDGE, edge)
+        width = max(1, width * target // edge)
+        height = max(1, height * target // edge)
+        codec, data = encode_upload(source, codec, width, height)
+
+        digest = hashlib.sha256(data).hexdigest()
+        suffix = '.png' if codec == 'png' else '.jpg'
+        directory.mkdir(parents=True, exist_ok=True)
+        upload = directory / f'{digest}{suffix}'
+        with tempfile.NamedTemporaryFile(dir=directory, suffix=suffix, delete=False) as pending:
+            temp = Path(pending.name)
+            try:
+                pending.write(data)
+                pending.flush()
+                if image_dimensions(temp) != (codec, width, height):
+                    raise ValueError(f'could not encode within {MAX_IMAGE_EDGE} px')
+                temp.replace(upload)
+            finally:
+                temp.unlink(missing_ok=True)
+        return str(upload), digest, source_sha
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise ValueError(f'IMAGE_ADMISSION_FAILED: {source}: {error}') from None
+
+
+def validate_image(row, image):
+    upload = row.get('upload_paths', {}).get(image, image)
+    source_sha = row.get('source_sha256', {}).get(image)
+    if (image not in row['image_sha256']
+            or row['image_sha256'][image] != hashlib.sha256(Path(upload).read_bytes()).hexdigest()
+            or (source_sha is not None and source_sha != hashlib.sha256(Path(image).read_bytes()).hexdigest())):
+        raise ValueError('COST_ADMISSION_REQUIRED: image outside admitted run or bytes changed')
 
 
 def save(path, row):
@@ -63,6 +148,7 @@ def admit(work, images, price=.10, authorized_usd=None, authorized_by=None):
     run = json.loads(run_path.read_text()) if run_path.is_file() else begin(work)
     images = list(dict.fromkeys(str(Path(p).resolve()) for p in images))
     old_path = work/'visual/cost-admission.json'
+    previous = {}
     auth = {} if authorized_usd is None and authorized_by is None else {
         'authorized_usd': authorized_usd, 'authorized_by': authorized_by}
     authorization(auth)
@@ -76,13 +162,28 @@ def admit(work, images, price=.10, authorized_usd=None, authorized_by=None):
                 auth = {k: old[k] for k in ('authorized_usd', 'authorized_by') if k in old}
             images = list(dict.fromkeys(old.get('sheets', []) + images))
             price = max(price, old.get('price_per_sheet_usd', price))
+            if old.get('status') == 'ADMITTED' and 'upload_paths' in old:
+                previous = old
     row = {**run, **auth, 'sheets': images, 'price_per_sheet_usd': price, 'status': 'PENDING'}
     try:
         row['estimated_usd'] = round(len(images)*price, 6)
         admit_cost(len(images), price, authorization(row))
         if not images:
             raise ValueError('COST_PENDING: no sheets yet; extract then admit the whole index')
-        row['image_sha256'] = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in images}
+        row.update(image_sha256={}, upload_paths={}, source_sha256={})
+        directory = work/'visual/uploads'/run['run_id']
+        for image in images:
+            if image in previous.get('image_sha256', {}):
+                validate_image(previous, image)
+                digest = previous['image_sha256'][image]
+                upload = previous['upload_paths'].get(image, image)
+                source_sha = previous['source_sha256'].get(image, digest)
+            else:
+                upload, digest, source_sha = prepare_upload(Path(image), directory)
+            row['image_sha256'][image] = digest
+            if upload != image:
+                row['upload_paths'][image] = upload
+                row['source_sha256'][image] = source_sha
         row['status'] = 'ADMITTED'
     except (ValueError, OSError) as error:
         row['status'] = 'COST_HOLD'
@@ -113,8 +214,9 @@ def validate(admission, images):
         raise ValueError(f'COST_HOLD: run estimate ${row["estimated_usd"]:.2f} exceeds ${ceiling:.2f}')
     for image in images:
         image = str(Path(image).resolve())
-        if image not in row['sheets'] or row['image_sha256'].get(image) != hashlib.sha256(Path(image).read_bytes()).hexdigest():
+        if image not in row['sheets']:
             raise ValueError('COST_ADMISSION_REQUIRED: image outside admitted run or bytes changed')
+        validate_image(row, image)
     return row
 
 
@@ -157,6 +259,11 @@ def check(work, transcript, provider_sessions=(), *, read_thread=None, read_hub=
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'validate':
         validate(sys.argv[2], sys.argv[3:])
+    elif len(sys.argv) > 1 and sys.argv[1] == 'upload-path':
+        path, image = sys.argv[2:]
+        image = str(Path(image).resolve())
+        row = validate(path, [image])
+        print(row.get('upload_paths', {}).get(image, image))
     elif len(sys.argv) > 1 and sys.argv[1] in ('plan', 'admit'):
         p = argparse.ArgumentParser()
         p.add_argument('action'); p.add_argument('work', type=Path)

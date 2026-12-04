@@ -1,4 +1,5 @@
 """Fresh-source evidence gates: hostile local receipts never establish image reads."""
+from image_fixture import PNG
 import base64
 import copy
 import importlib.util
@@ -40,7 +41,7 @@ def check(tmp_path):
 
 def fixture(tmp_path):
     image = tmp_path/'frame.png'
-    image.write_bytes(b'fixture')
+    image.write_bytes(PNG)
     receipt.policy.begin(tmp_path)
     receipt.policy.admit(tmp_path, [image])
     prompt = f'Read attached image {IMAGE_ID}. Return images JSON with id/finding. No tools.'
@@ -52,7 +53,7 @@ def fixture(tmp_path):
                   {'runId': 'r', 'type': 'assistant_message', 'text': answer}], 'hasMore': False}
     send = {'threadId': 'child', 'runId': 'r', 'messageId': 'm', 'attachments': [{
         'id': 't3-upload-id', 'image_id': IMAGE_ID, 'image': str(image), 'name': IMAGE_ID+'.png',
-        'mimeType': 'image/png', 'sizeBytes': 7, 'sha256': receipt.hashlib.sha256(b'fixture').hexdigest()}]}
+        'mimeType': 'image/png', 'sizeBytes': len(PNG), 'sha256': receipt.hashlib.sha256(PNG).hexdigest()}]}
     live = {'thread': {'threadId': 'child', 'parentThreadId': 'parent', 'relationshipToParent': 'subagent',
         'latestRunId': 'r', 'status': 'completed', 'activeRunId': None, 'model': 'claude-sonnet-5-5',
         'providerInstanceId': 'claudeAgent', 'worktreePath': '/isolated-reader', 'link': 'child-link',
@@ -66,7 +67,7 @@ def fixture(tmp_path):
     source.parent.mkdir(parents=True)
     source.write_text('\n'.join(map(json.dumps, [
         {'type': 'user', 'timestamp': '2099-01-01T00:00:01Z', 'sessionId': SID, 'message': {'content': [
-            {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': base64.b64encode(b'fixture').decode()}},
+            {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': base64.b64encode(PNG).decode()}},
             {'type': 'text', 'text': prompt}]}},
         {'type': 'assistant', 'timestamp': '2099-01-01T00:00:02Z', 'sessionId': SID,
             'message': {'model': 'claude-sonnet-5-5', 'content': [{'type': 'text', 'text': answer}]}}

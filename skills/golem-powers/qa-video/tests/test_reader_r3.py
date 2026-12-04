@@ -1,4 +1,5 @@
 """Login-preserving CLI flags and honest auth-source receipts; fake model boundary."""
+from image_fixture import PNG
 import importlib.util
 import json
 import os
@@ -27,7 +28,7 @@ def test_reader_keeps_user_settings_login(tmp_path):
 def test_receipt_preserves_observed_auth_source(tmp_path, monkeypatch, source):
     for key in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
         monkeypatch.delenv(key, raising=False)
-    image=tmp_path/'frame.png'; image.write_bytes(b'synthetic')
+    image=tmp_path/'frame.png'; image.write_bytes(PNG)
     h.visual.policy.begin(tmp_path)
     monkeypatch.setenv('QA_VIDEO_ADMISSION', str(h.visual.policy.admit(tmp_path, [image])))
     events=[dict(type='system',subtype='init',model='fixture',apiKeySource=source,

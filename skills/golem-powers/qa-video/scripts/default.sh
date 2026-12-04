@@ -86,7 +86,9 @@ EOF
   Call orchestrator_capabilities. Pin target.model and providerInstanceId; fastMode:false only where offered.
   delegate_task creates ONE visible child per window, instructed READY FOR ATTACHMENT and no tools.
   delegate_task({title: "qa-video gather window N", role: "research", isolation: "worktree", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "Use no tools or memory. Return READY FOR ATTACHMENT, then read attached images as visible facts only."})
-  t3_attachment_prepare_upload -> POST exact bytes -> t3_thread_send_attachments to childThreadId.
+  Run reader-policy.py upload-path <admission> <source image> for each attachment.
+  t3_attachment_prepare_upload -> POST the returned file's exact bytes -> t3_thread_send_attachments to childThreadId.
+  Keep the original source path in the parent receipt and use the upload file's MIME, size and SHA-256.
   Include opaque image IDs with decoded PTS/narration data; never send parent paths or admission run ID.
   See references/t3-image-reader.md for cost admission, per-window receipts and subscription hub proof.
   Without dispatch/attachments: NEEDS_READERS; never run a headless model CLI in the shell.

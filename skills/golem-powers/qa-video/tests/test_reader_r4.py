@@ -1,4 +1,5 @@
 """Final re-check regressions, synthetic frames and fake provider only."""
+from image_fixture import PNG
 import importlib.util
 import json
 import os
@@ -64,7 +65,7 @@ def test_explicit_crops_still_hold_whole_run_above_five(tmp_path):
 def test_plugin_names_are_recorded_without_refusal(tmp_path,monkeypatch,plugins,expected):
     spec=importlib.util.spec_from_file_location('reader_r4',S/'claude-image-helper.py')
     h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
-    image=tmp_path/'image.png';image.write_bytes(b'synthetic')
+    image=tmp_path/'image.png';image.write_bytes(PNG)
     h.visual.policy.begin(tmp_path)
     monkeypatch.setenv('QA_VIDEO_ADMISSION',str(h.visual.policy.admit(tmp_path,[image])))
     events=[dict(type='system',subtype='init',model='fixture',tools=[],mcp_servers=[],skills=[],slash_commands=[],plugins=plugins),
