@@ -10,7 +10,7 @@ import { applyCodexHooks, assertCodexConfig, CLIENT_REPAIR, CODEX_TRUST_HINT, pl
 import { beginOwnerMigration, ownerInstallPaths } from './owner-install-migration.mjs';
 import { beginClientInstall } from './client-install-transaction.mjs';
 import { checkReleaseHooks } from './release-self-check.mjs';
-import { installFirecrawlServices, managesFirecrawl, reportFirecrawlStatus } from './firecrawl-services.mjs';
+import { managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
 // Older release payloads predate publication hooks. A missing declared file
 // still fails releaseContext's integrity check; only legacy payloads may skip.
@@ -138,7 +138,7 @@ export function runReleaseHooks(o, helpers) {
     for (const entry of ctx.skippedCodex) console.log(`skipped codex ${entry.gate}: owner-only (client host)`);
     console.log('private_gate: skipped (client host)');
     if (o.status) return releaseStatus(ctx, helpers);
-    assertCodexConfig(ctx.codex);
+    assertCodexConfig(ctx.codex, { checkFirecrawl: false });
     const settings = readSettings(ctx.settingsPath);
     if (!settings.canonical) throw new Error('settings.json is not canonical 2-space JSON; refusing rewrite');
     const next = JSON.stringify({ ...settings.json, hooks: withoutHooks(withoutRetired(desiredHooks(settings.json.hooks, ctx.golems), retiredRegistrations(ctx, settings.json.hooks)), ctx.skipped.filter(e => e.kind === 'golems')) }, null, 2) + '\n';
@@ -146,7 +146,7 @@ export function runReleaseHooks(o, helpers) {
     checkReleaseHooks({ ...ctx, python: ctx.hookPython.python });
     // Re-check all hashes after executing public specimens, before any host write.
     releaseContext(o, helpers);
-    if (ctx.firecrawl) installFirecrawlServices(ctx.source, { home: ctx.home });
+    ctx.codex = prepareFirecrawlConfig(ctx.codex, ctx.source, { home: ctx.home });
     const installStamp = stamp();
     migration = o.migrateOwnerInstall ? beginOwnerMigration(ctx, installStamp) : beginClientInstall(ctx, installStamp);
     mkdirSync(ctx.hooksDir, { recursive: true });

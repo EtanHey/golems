@@ -170,9 +170,34 @@ test('M1 release installer status identifies both absent Firecrawl services and 
   expect(status.out).toContain('firecrawl-mcp drift:');
   const applied = run(f, '--apply');
   expect(applied.status, applied.out).toBe(0);
-  expect(readFileSync(config, 'utf8')).toBe('[mcp_servers.firecrawl-local]\nurl = "http://127.0.0.1:3913/mcp"\n'
+  expect(readFileSync(config, 'utf8')).toBe('[mcp_servers.firecrawl]\nurl = "http://127.0.0.1:3913/mcp"\n'
     + '\n[shell_environment_policy]\nignore_default_excludes = false\n');
   expect(run(f, '--status').out).toContain('codex firecrawl=ok');
+});
+
+test('M1 installs hooks and env-scrub when Cargo fails, leaving Firecrawl stdio in place', () => {
+  const f = fixture(), config = path.join(f.home, '.codex/config.toml');
+  writeFileSync(path.join(f.env.PATH, 'scutil'), '#!/bin/sh\nprintf "%s\\n" Locals-MacBook-Pro\n', { mode: 0o755 });
+  mkdirSync(path.dirname(config));
+  const legacy = '[mcp_servers.firecrawl]\ncommand = "/synthetic/.cargo/bin/firecrawl-local"\nargs = ["mcp", "--public-only"]\n';
+  writeFileSync(config, legacy);
+  // Treat only this scratch home as the account home. Cargo exits before launchd.
+  const preload = path.join(f.root, 'fixture-home.cjs');
+  writeFileSync(preload, "require('node:os').userInfo = () => ({ homedir: process.env.HOME }); require('node:module').syncBuiltinESMExports();");
+  f.env.NODE_OPTIONS = '--require=' + preload;
+  const cargo = path.join(f.home, '.cargo/bin/cargo');
+  mkdirSync(path.dirname(cargo), { recursive: true });
+  writeFileSync(cargo, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const applied = run(f, '--apply');
+  expect(applied.out).toContain('firecrawl drift: Firecrawl: cargo install firecrawl-local@0.1.0 failed (1); Codex config migration skipped');
+  expect(applied.status, applied.out).toBe(0);
+  expect(readFileSync(config, 'utf8')).toBe(legacy + '\n[shell_environment_policy]\nignore_default_excludes = false\n');
+  expect(existsSync(path.join(f.home, '.claude/hooks/golems-hooks-release.json'))).toBe(true);
+  expect(existsSync(path.join(f.home, '.codex/hooks.json'))).toBe(true);
+  const status = run(f, '--status');
+  expect(status.status).toBe(1);
+  expect(status.out).toContain('codex firecrawl=stdio');
+  expect(status.out).toContain('settings-drift=1');
 });
 test('R1: client Claude and Codex shell fallbacks give release repair instructions', () => {
   const f = fixture(), python = path.join(f.root, 'pinned-python');

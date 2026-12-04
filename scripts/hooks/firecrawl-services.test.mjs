@@ -5,6 +5,21 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { firecrawlLayout, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
+test('the front plist uses the stable Homebrew Node path for an existing keg', t => {
+  const scratch = fileURLToPath(new URL('../../docs.local/firecrawl-status/', import.meta.url));
+  mkdirSync(scratch, { recursive: true });
+  const home = mkdtempSync(join(scratch, 'keg-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const keg = join(home, 'Cellar/node/26.14.0/bin/node'), opt = join(home, 'opt/node/bin/node');
+  for (const binary of [keg, opt]) {
+    mkdirSync(dirname(binary), { recursive: true });
+    writeFileSync(binary, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  }
+  const plist = firecrawlLayout(home, keg).jobs[1].text;
+  assert.ok(plist.includes('<string>' + opt + '</string>'));
+  assert.ok(!plist.includes(keg));
+});
+
 test('status detects each stopped Firecrawl service independently', t => {
   const scratch = fileURLToPath(new URL('../../docs.local/firecrawl-status/', import.meta.url));
   mkdirSync(scratch, { recursive: true });

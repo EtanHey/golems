@@ -57,7 +57,8 @@ def env_scrub_candidates(before, table, key):
 
 
 TOML_NAN = float('nan')
-FIRECRAWL_NAME = 'firecrawl-local'
+FIRECRAWL_NAME = 'firecrawl'
+FIRECRAWL_LEGACY_NAME = 'firecrawl-local'
 FIRECRAWL_URL = 'http://127.0.0.1:3913/mcp'
 
 
@@ -97,31 +98,40 @@ def firecrawl_config_edit(before):
     servers = expected.setdefault('mcp_servers', {})
     if not isinstance(servers, dict):
         return 'conflict', None
+    names = [name for name in (FIRECRAWL_NAME, FIRECRAWL_LEGACY_NAME) if name in servers]
+    if len(names) > 1:
+        return 'conflict', None
     wanted = {'url': FIRECRAWL_URL}
     if servers.get(FIRECRAWL_NAME) == wanted:
         return 'ok', None
 
     newline = b'\r\n' if b'\r\n' in before else b'\n'
     url_line = ('url = "' + FIRECRAWL_URL + '"').encode() + newline
-    if FIRECRAWL_NAME not in servers:
+    if not names:
         state = 'missing'
         separator = (b'' if before.endswith(b'\n') else newline) + newline if before else b''
-        edits = [(len(before), len(before), separator + b'[mcp_servers.firecrawl-local]' + newline + url_line)]
+        header = f'[mcp_servers.{FIRECRAWL_NAME}]'.encode()
+        edits = [(len(before), len(before), separator + header + newline + url_line)]
     else:
         state = 'stdio'
-        server = servers[FIRECRAWL_NAME]
+        name = names[0]
+        server = servers.pop(name)
         command = server.get('command') if isinstance(server, dict) else None
         if (not isinstance(command, str) or
-                not (command == FIRECRAWL_NAME or (command.startswith('/') and Path(command).name == FIRECRAWL_NAME)) or
+                not (command == FIRECRAWL_LEGACY_NAME or
+                     (command.startswith('/') and Path(command).name == FIRECRAWL_LEGACY_NAME)) or
                 server != {'command': command, 'args': ['mcp', '--public-only']}):
             return 'conflict', None
         # Accept the legacy two-line table without dropping comments or any
         # options. Structural comparison rejects lookalikes inside strings.
-        header = rb'^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*firecrawl-local[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?\n'
+        header = (rb"""^[ \t]*\[[ \t]*(?:mcp_servers|"mcp_servers"|'mcp_servers')[ \t]*\.[ \t]*["']?(?P<name>"""
+                  + re.escape(name.encode()) + rb""")["']?[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?\n""")
         command_line = rb"""[ \t]*command[ \t]*=[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*')[ \t]*(?:\r?\n|$)"""
         args_line = rb"""[ \t]*args[ \t]*=[ \t]*\[[ \t]*["']mcp["'][ \t]*,[ \t]*["']--public-only["'][ \t]*,?[ \t]*\][ \t]*(?:\r?\n|$)"""
-        matches = re.finditer(header + b'(' + command_line + args_line + b'|' + args_line + command_line + b')', before, re.M)
-        edits = [(match.start(1), match.end(1), url_line) for match in matches]
+        matches = re.finditer(header + b'(?P<fields>' + command_line + args_line + b'|' + args_line + command_line + b')', before, re.M)
+        edits = [(match.start('name'), match.end('fields'),
+                  FIRECRAWL_NAME.encode() + before[match.end('name'):match.start('fields')] + url_line)
+                 for match in matches]
 
     servers[FIRECRAWL_NAME] = wanted
     for start, end, replacement in edits:
@@ -259,7 +269,8 @@ def remote(mode, head, version, stage):
             report['config_change'] = 'none'
         elif after_config is not None and digest_bytes(before_config) == state['config']:
             change = managed_config_change(before_config or b'', after_config)
-            # Keep the pre-existing env-scrub check's missing-file refusal.
+            # A new file is admitted only for a verified Firecrawl migration,
+            # including the env-scrub insertion when both edits are needed.
             if change and (before_config is not None or 'firecrawl-migration' in change):
                 report['config_change'] = change
         print(json.dumps(report))

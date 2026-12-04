@@ -16,7 +16,7 @@ function git(repo, ...args) {
 function nodeStarts(node) {
   return spawnSync(node, ['--version'], { stdio: 'ignore' }).status === 0;
 }
-function stableNodePath(node) {
+export function stableNodePath(node) {
   let resolved;
   try {
     resolved = realpathSync.native(node);

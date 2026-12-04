@@ -46,9 +46,9 @@ print(json.dumps({
 }))
 `;
 
-export function assertCodexConfig(plan) {
+export function assertCodexConfig(plan, { checkFirecrawl = true } = {}) {
   if (plan?.envScrub === "overridden") throw new Error(ENV_SCRUB_OVERRIDE);
-  if (plan?.firecrawl === "conflict") throw new Error("Cannot safely migrate the Codex Firecrawl entry; inspect the masked config");
+  if (checkFirecrawl && plan?.firecrawl === "conflict") throw new Error("Cannot safely migrate the Codex Firecrawl entry; inspect the masked config");
 }
 
 export function logCodexPlan(plan) {
@@ -107,14 +107,14 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
   if (!metadata) throw new Error("Cannot validate Codex config; refusing registration");
   const { enabled, states, envScrub } = metadata;
   if (envScrub === "invalid") throw new Error("Invalid Codex shell_environment_policy.ignore_default_excludes; refusing registration");
-  let configNext = envScrub === "missing" ? addEnvScrub(configOld ?? "", text => readConfig(text)?.envScrub) : configOld;
+  const configWithoutFirecrawl = envScrub === "missing" ? addEnvScrub(configOld ?? "", text => readConfig(text)?.envScrub) : configOld;
+  let configNext = configWithoutFirecrawl;
   let firecrawlState;
   if (firecrawl) {
     const configBytes = Buffer.from(configNext ?? "");
     const guard = fileURLToPath(new URL("../ratchet/sync-m1.py", import.meta.url));
     const result = spawnSync(python, ["-I", "-B", guard, "--plan-firecrawl-config"], { input: configBytes, encoding: "utf8" });
-    if (result.status !== 0) throw new Error("Cannot validate the Codex Firecrawl migration");
-    const { state, edit } = JSON.parse(result.stdout);
+    const { state, edit } = result.status === 0 ? JSON.parse(result.stdout) : { state: "conflict" };
     firecrawlState = state;
     if (edit) {
       const [start, end, replacement] = edit;
@@ -164,7 +164,7 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
     if (existsSync(backup) && readFileSync(backup, "utf8") !== old) throw new Error("Codex hook backup collision");
   }
   return { at, old, next, enabled, registered, source, trust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
-    backup, config, configOld, configNext, envScrub, firecrawl: firecrawlState,
+    backup, config, configOld, configNext, configWithoutFirecrawl, envScrub, firecrawl: firecrawlState,
     mode: old ? lstatSync(at).mode & 0o777 : 0o600 };
 }
 

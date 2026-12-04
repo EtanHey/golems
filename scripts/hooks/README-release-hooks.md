@@ -50,10 +50,14 @@ fallback and private scrape targets are disabled. Logs are under
 `~/Library/Logs/golems/firecrawl/`.
 
 Once both jobs answer their readiness checks, the installer replaces the
-legacy Codex stdio entry with the shared MCP URL. Status reports each job's
-drift independently and labels the Codex entry `ok`, `stdio`, `missing`, or
-`conflict`. The M1 sync config guard uses Python 3.11 or newer to validate
-the exact migration. T3 registration uses the same MCP URL.
+legacy Codex stdio entry with the shared MCP URL under
+`[mcp_servers.firecrawl]`. It accepts the original `firecrawl` table and the
+older `firecrawl-local` spelling. A Firecrawl installation or readiness
+failure leaves the MCP entry as-is and hook installation continues.
+Status reports each job's drift independently and labels the Codex entry
+`ok`, `stdio`, `missing`, or `conflict`. The M1 sync config guard uses
+Python 3.11 or newer to validate the exact migration. T3 registration uses
+the same MCP URL.
 
 The owner-host check matches the exact `MacBook-Pro` LocalHostName. Renaming
 the MBP would allow the explicit `--migrate-owner-install` flag there; this is an

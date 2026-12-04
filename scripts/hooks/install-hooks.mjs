@@ -30,7 +30,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { hookDriftPaths } from "./hook-paths.mjs";
 import { installContextFleetJobs, reportFleetJobsStatus } from "./fleet-jobs.mjs";
-import { installFirecrawlServices, managesFirecrawl, reportFirecrawlStatus } from "./firecrawl-services.mjs";
+import { managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from "./firecrawl-services.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { machineHost } from "./machine-host.mjs";
@@ -579,7 +579,7 @@ async function install(o) {
   const settings = readSettings(ctx.settingsPath);
   // Validate Codex destinations and sources from the selected pin before config writes (#505/#577).
   if (ctx.codex) {
-    assertCodexConfig(ctx.codex);
+    assertCodexConfig(ctx.codex, { checkFirecrawl: false });
     if (!ctx.codex.enabled) die("Codex hooks disabled by existing config; review that setting before installation");
     if (git(o.repo, "show", `${sha}:scripts/hooks/codex-policy-hook.py`) === null) die("Codex adapter absent from selected pin");
     if (git(o.repo, "show", `${sha}:scripts/hooks/codex-gate.sh`) === null) die("Codex launcher absent from selected pin");
@@ -651,7 +651,7 @@ async function install(o) {
     console.log("dry-run: nothing written (pass --apply)");
     return 0;
   }
-  if (ctx.firecrawl) installFirecrawlServices(ctx.live, { node: ctx.hookNode?.path });
+  ctx.codex = prepareFirecrawlConfig(ctx.codex, ctx.live, { node: ctx.hookNode?.path });
   if (catalogLinks) console.log(`catalog skills: linked=${linkCatalog(true)}`);
   mkdirSync(ctx.hooksDir, { recursive: true });
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");

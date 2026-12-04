@@ -221,7 +221,7 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
         self.assert_env_scrub_insertion(self.apply_config(before, after))
 
     def test_accepts_only_the_managed_firecrawl_replacement(self):
-        header = b'shell_environment_policy.ignore_default_excludes = false\n[mcp_servers.firecrawl-local]\n'
+        header = b'shell_environment_policy.ignore_default_excludes = false\n[mcp_servers.firecrawl]\n'
         legacy = b'command = "/synthetic/.cargo/bin/firecrawl-local"\nargs = ["mcp", "--public-only"]\n'
         url = b'url = "http://127.0.0.1:3913/mcp"\n'
         before = b'model = "fixture"\n\n' + header + legacy + b'\n# owner comment\n'
@@ -240,7 +240,7 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
         url = b'url = "http://127.0.0.1:3913/mcp"\n'
         env_scrub = b'\n[shell_environment_policy]\nignore_default_excludes = false\n'
         before = header + legacy
-        after = header + url + env_scrub
+        after = b'[mcp_servers.firecrawl]\n' + url + env_scrub
         result = self.apply_config(before, after)
         try:
             import_module('tomllib')

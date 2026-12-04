@@ -6,6 +6,10 @@ import { dirname, join } from 'node:path';
 import { launchctl, xml } from './fleet-jobs.mjs';
 import { machineHost } from './machine-host.mjs';
 
+// Legacy releases and standalone hook fixtures can omit boundary tooling.
+const boundaryModule = new URL('../ci/boundary-clones.mjs', import.meta.url);
+const { stableNodePath = node => node } = existsSync(boundaryModule) ? await import(boundaryModule) : {};
+
 const LOCAL_VERSION = '0.1.0';
 const FRONT_VERSION = '3.42.0';
 const HOST = '127.0.0.1';
@@ -33,7 +37,7 @@ export function firecrawlLayout(home, node) {
       args: ['FIRECRAWL_CLOUD=off', local, 'serve', '--host', HOST, '-p', API_PORT] },
     { name: 'firecrawl-mcp', readiness: MCP_URL + '/ready',
       args: ['HTTP_STREAMABLE_SERVER=true', `HOST=${HOST}`, `PORT=${MCP_PORT}`, `FIRECRAWL_API_URL=${API_URL}`,
-        'FIRECRAWL_NO_SEARCH_FEEDBACK=true', 'FIRECRAWL_NO_ENDPOINT_FEEDBACK=true', 'FIRECRAWL_MCP_LIBRARY_SKILLS=false', node, front] },
+        'FIRECRAWL_NO_SEARCH_FEEDBACK=true', 'FIRECRAWL_NO_ENDPOINT_FEEDBACK=true', 'FIRECRAWL_MCP_LIBRARY_SKILLS=false', stableNodePath(node), front] },
   ].map(job => {
     const label = 'com.golems.' + job.name;
     const args = ['/usr/bin/env', '-i', `HOME=${runtimeHome}`, 'PATH=/usr/bin:/bin', ...job.args];
@@ -110,6 +114,7 @@ function installPackages(layout, home, node, source) {
       if (!frontInstalled({ frontRoot: stage, front: join(stage, 'node_modules/firecrawl-mcp/dist/index.js') })) {
         throw new Error('Firecrawl: unexpected installed MCP package version');
       }
+      // An invalid package is moved aside only on repair. Keep it for diagnosis.
       if (existsSync(layout.frontRoot)) renameSync(layout.frontRoot, layout.frontRoot + '.previous-' + randomUUID());
       renameSync(stage, layout.frontRoot);
     } finally {
@@ -160,7 +165,19 @@ export function reportFirecrawlStatus({ home = homedir(), node = stableNode(), c
   return drift;
 }
 
-export function installFirecrawlServices(source, { home = homedir(), node = stableNode() } = {}) {
+export function prepareFirecrawlConfig(plan, source, options) {
+  if (!plan?.firecrawl) return plan;
+  try {
+    if (plan.firecrawl === 'conflict') throw new Error('cannot safely migrate the Codex entry');
+    installFirecrawlServices(source, options);
+    return plan;
+  } catch (error) {
+    console.error(`firecrawl drift: ${error.message}; Codex config migration skipped`);
+    return { ...plan, configNext: plan.configWithoutFirecrawl, firecrawl: undefined };
+  }
+}
+
+function installFirecrawlServices(source, { home = homedir(), node = stableNode() } = {}) {
   // A synthetic HOME must never write packages or activate jobs in the real GUI domain.
   if (!actualHome(home)) return;
   const layout = firecrawlLayout(home, node);
