@@ -74,6 +74,17 @@
       "command": "cd skills/golem-powers/human-confirm-gate/tests && python3 -m pytest -q -p no:cacheprovider test_gate.py::Gate::test_denies_without_token_and_allows_normal test_lead_issuer.py::LeadTokenThroughTheGate"
     },
     {
+      "id": "boundary-hook-node-pin",
+      "metric": "managed boundary hooks survive a Homebrew Node rebuild on a real Git push and report unstartable pins",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "99b972f98e0821d7568df17fea579451a5462787",
+      "fix_sha": "fcbb956d46653c9feaae59b0a6b267e2a4d6abde",
+      "command": "node --test scripts/tests/boundary-clones-node.test.mjs"
+    },
+    {
       "id": "private-gate-count",
       "metric": "candidate install: real private gate PASS with exactly expectedCases",
       "kind": "real",

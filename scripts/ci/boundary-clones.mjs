@@ -13,7 +13,27 @@ function git(repo, ...args) {
   if (r.status !== 0) throw new Error('clone Git evidence unavailable');
   return r.stdout.trim();
 }
+function nodeStarts(node) {
+  return spawnSync(node, ['--version'], { stdio: 'ignore' }).status === 0;
+}
+function stableNodePath(node) {
+  let resolved;
+  try {
+    resolved = realpathSync.native(node);
+  } catch {
+    return node;
+  }
+  const keg = /^(.*)\/Cellar\/(node(?:@\d+)?)\/[^/]+\/bin\/node$/.exec(resolved);
+  if (!keg) return node;
+  const [, prefix, formula] = keg;
+  const optNode = join(prefix || '/', 'opt', formula, 'bin', 'node');
+  return nodeStarts(optNode) ? optNode : node;
+}
 export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node = process.execPath, report = console.log } = {}) {
+  const pinnedNode = stableNodePath(node);
+  const executable = quote(pinnedNode);
+  const preflight = hook => `${executable} --version >/dev/null 2>&1 || { echo '${hook}: REFUSED: Node missing or does not start' >&2; exit 1; }\n`;
+  let nodeReady;
   const version = createHash('sha256');
   for (const file of ['boundary-prepush.mjs', 'identity-precommit.mjs', 'boundary-clones.mjs', '../publish-boundary-policy.yaml', '../../.publish-boundary-allow']) version.update(readFileSync(join(source, file)));
   const digest = version.digest('hex');
@@ -44,11 +64,16 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
       const prior = join(previous, name);
       const prefix = `#!/bin/sh\n# golems-boundary-managed-v1\n# source-sha256=${digest}\nset -eu\n`;
       const chain = `if [ -x ${quote(prior)} ]; then exec ${quote(prior)} "$@"; fi\n`;
-      const wrapper = name === 'pre-push' ? prefix + `command -v ${quote(node)} >/dev/null 2>&1 || { echo 'boundary-prepush: REFUSED: Node missing' >&2; exit 1; }\nupdates=$(cat)\nprintf '%s\\n' "$updates" | ${quote(node)} ${quote(join(source, 'boundary-prepush.mjs'))} "$@" || exit $?\nif [ -x ${quote(prior)} ]; then printf '%s\\n' "$updates" | ${quote(prior)} "$@"; fi\n` : name === 'pre-commit' ? prefix + `command -v ${quote(node)} >/dev/null 2>&1 || { echo 'identity-precommit: REFUSED: Node missing' >&2; exit 1; }\n${quote(node)} ${quote(join(source, 'identity-precommit.mjs'))} "$@" || exit $?\n` + chain : prefix + chain;
+      const wrapper = name === 'pre-push' ? prefix + preflight('boundary-prepush') + `updates=$(cat)\nprintf '%s\\n' "$updates" | ${executable} ${quote(join(source, 'boundary-prepush.mjs'))} "$@" || exit $?\nif [ -x ${quote(prior)} ]; then printf '%s\\n' "$updates" | ${quote(prior)} "$@"; fi\n` : name === 'pre-commit' ? prefix + preflight('identity-precommit') + `${executable} ${quote(join(source, 'identity-precommit.mjs'))} "$@" || exit $?\n` + chain : prefix + chain;
       const target = join(managed, name);
       const ok = existsSync(target) && readFileSync(target, 'utf8') === wrapper && (statSync(target).mode & 0o111) !== 0;
       bad ||= !ok;
       if (apply && !ok) { mkdirSync(managed, { recursive: true }); writeFileSync(target, wrapper, { mode: 0o755 }); chmodSync(target, 0o755); }
+    }
+    // Identical wrapper text can still pin an executable that stopped starting.
+    if (!apply && !bad) {
+      nodeReady ??= nodeStarts(pinnedNode);
+      bad = !nodeReady;
     }
     // Worktree-specific overrides must never silently bypass the common hook.
     for (const line of git(repo, 'worktree', 'list', '--porcelain').split('\n')) {
