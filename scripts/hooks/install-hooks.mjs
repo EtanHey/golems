@@ -30,12 +30,12 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { hookDriftPaths } from "./hook-paths.mjs";
 import { installContextFleetJobs, reportFleetJobsStatus } from "./fleet-jobs.mjs";
-import { managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from "./firecrawl-services.mjs";
+import { prepareFirecrawlConfig, reportFirecrawlStatus } from "./firecrawl-services.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
-import { planCodexHooks, applyCodexHooks, assertCodexConfig, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
+import { planCheckoutCodex, applyCodexHooks, assertCodexConfig, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
 import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython,
   resolveHookNode, recordHookNode } from "./hook-interpreters.mjs";
 export { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonVersion, resolveHookPython } from "./hook-interpreters.mjs";
@@ -162,12 +162,8 @@ function context(o, sha) {
   // A pinned Codex gate (human-confirm) is refused, never registered, until its
   // anchor pin carries an owner fingerprint at the selected sha, as on Claude.
   const codexRefused = (manifest.codex_hosts?.[o.host] ?? []).filter((e) => e.requiresPin && !pinReady(o, sha, e)).map((e) => e.gate);
-  // Without an acceptable interpreter (status only), the Codex config probe would
-  // run an unvetted python3 and could crash --status; report it unchecked instead.
-  const firecrawl = managesFirecrawl(manifest, o.host);
-  const codex = hookPython ? planCodexHooks({ manifest, host: o.host, live, python, refused: codexRefused, firecrawl,
-    codexHome: path.resolve(process.env.CODEX_HOME || path.join(homedir(), ".codex")) }) : undefined;
-  return { fleetJobs: manifest.fleet_hosts?.includes(o.host) === true, firecrawl, entries, golems, wrapped, hooksDir, live, codex, hookPython, hookNode, settingsPath, driftPaths: hookDriftPaths(manifest) };
+  const codexContext = planCheckoutCodex(manifest, o.host, { live, hookPython, refused: codexRefused });
+  return { ...codexContext, fleetJobs: manifest.fleet_hosts?.includes(o.host) === true, entries, golems, wrapped, hooksDir, live, hookPython, hookNode, settingsPath, driftPaths: hookDriftPaths(manifest) };
 }
 
 export function readSettings(settingsPath) {

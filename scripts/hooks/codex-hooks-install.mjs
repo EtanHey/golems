@@ -5,8 +5,10 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, 
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { addEnvScrub, ENV_SCRUB_OVERRIDE } from "../../skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs";
+import { managesFirecrawl } from "./firecrawl-services.mjs";
 
 const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
 export const CLIENT_REPAIR = "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.";
@@ -15,6 +17,14 @@ export const CODEX_TRUST_HINT = "Review /hooks from plain codex with no --profil
 export function codexCommand(python, adapter, gate, mode) {
   return ["/bin/sh", path.join(path.dirname(adapter), "codex-gate.sh"), gate, python,
     path.basename(adapter), ...(mode ? ["--mode", mode] : [])].map(quote).join(" ");
+}
+
+export function planCheckoutCodex(manifest, host, { live, hookPython, refused }) {
+  const firecrawl = managesFirecrawl(manifest, host);
+  // Status can report Firecrawl independently when the Codex interpreter is unavailable.
+  const codex = hookPython ? planCodexHooks({ manifest, host, live, python: hookPython.python, refused, firecrawl,
+    codexHome: path.resolve(process.env.CODEX_HOME || path.join(homedir(), ".codex")) }) : undefined;
+  return { firecrawl, codex };
 }
 
 function regular(p, directory = false) {
