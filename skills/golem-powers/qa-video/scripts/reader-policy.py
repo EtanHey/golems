@@ -43,7 +43,6 @@ def encode_upload(source, codec, width, height):
         if 0 < len(data) <= MAX_IMAGE_BYTES:
             return 'png', data
 
-    # Keep the target dimensions and use the highest quality that fits.
     pixel_format = ['-pix_fmt', 'yuvj444p'] if codec == 'png' else []
     for quality in (2, 4, 6, 8, 12, 18, 24):
         data = subprocess.check_output(
