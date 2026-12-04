@@ -66,6 +66,12 @@ per name at the exact head must complete with SUCCESS. SKIPPED, NEUTRAL, queued,
 cancelled or missing required checks block. Marking a draft ready starts suites: wait for those
 runs with the parent-owned watch, then rerun preflight. A draft's skipped checks never count.
 
+If an advisory check fails, pass `--advisory-ruling <ref>` with the URL or short
+reference for the recorded disposition. Preflight emits `READY-WITH-NOTE` with the
+failed check names and ruling after the required checks and other gates pass and
+the PR has zero unresolved review threads. Pending checks still block.
+Security analyzers always gate readiness and never qualify as advisory.
+
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 `--admin` is allowed only to skip the up-to-date rule, with every required check reported and
 green at that exact head, with the preflight OK lines and `ADMIN-ELIGIBLE: BEHIND only` recorded in the DONE report. It cannot

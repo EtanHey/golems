@@ -3,6 +3,7 @@
 import argparse
 import base64
 import json
+import re
 import runpy
 import subprocess
 import sys
@@ -14,6 +15,109 @@ from urllib.parse import quote
 watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
 # AIDEV-NOTE: UI PRs must name both design skills (pr-loop § Design skills); same checker as golems CI.
 UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
+SECURITY_ANALYZER = re.compile(
+    r'\banalyze\s*\(|\b(?:codeql|(?:code|secret|dependency|security|vulnerability) scan(?:ning|ner)?|'
+    r'secrets?|dependency review|dependency audit|security checks?|security analysis|advanced security|'
+    r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep)\b'
+)
+# These jobs run on every public Golems PR. Some are not required status
+# contexts, so the rollup alone cannot establish that they all reported.
+GOLEMS_SECURITY_CHECKS = {
+    ('CodeQL', 'Analyze (javascript-typescript)'), ('CodeQL', 'Analyze (python)'),
+    ('Security Checks', 'Bun Dependency Audit'), ('Security Checks', 'Secret Scanning'),
+}
+REVIEW_THREADS = """
+query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $cursor) {
+        nodes { isResolved comments(first: 1) { nodes { author { __typename login } } } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+"""
+
+
+def check_name(row):
+    if row.get('_kind') == 'workflow':
+        return row.get('workflowName') or row['name']
+    return row.get('context', row.get('name'))
+
+
+def classify_checks(repo, latest, required_ids):
+    ok, advisory = bool(latest), []
+    expected = GOLEMS_SECURITY_CHECKS.copy() if repo.lower() == 'etanhey/golems' else set()
+    for row in latest:
+        name = check_name(row)
+        app = row.get('app') or {}
+        workflow = row.get('workflowName')
+        creator = (row.get('creator') or {}).get('login')
+        security = any(SECURITY_ANALYZER.search(re.sub(r'[-_]+', ' ', str(value).lower())) for value in
+                       (name, workflow, app.get('name'), app.get('slug'), creator))
+        if row.get('_kind') != 'workflow':
+            expected.discard((workflow, name))
+        if id(row) in required_ids:
+            continue
+        if 'status' in row:
+            result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
+        else:
+            result = row.get('state')
+        result = str(result or '').upper()
+        if security and not watch['check_success'](row):
+            print(f'NOT-OK security {name}: {result or row.get("status") or "UNKNOWN"}')
+            ok = False
+        elif result in watch['RED']:
+            advisory.append(' '.join(name.splitlines()))
+        elif result not in watch['GREEN']:
+            print(f'NOT-OK {name}: {result or row.get("status") or "UNKNOWN"}')
+            ok = False
+    for _, name in sorted(expected):
+        print(f'NOT-OK security {name}: MISSING')
+        ok = False
+    return ok, advisory
+
+
+def unresolved_review_authors(repo, pr, deadline):
+    owner, name = repo.split('/')
+    command = ['api', 'graphql', '-f', f'query={REVIEW_THREADS}', '-f', f'owner={owner}',
+               '-f', f'repo={name}', '-F', f'pr={pr}']
+    seen, unresolved, cursor = set(), set(), []
+    while True:
+        payload = watch['gh_json'](command + cursor, timeout=max(.001, deadline - time.monotonic()))
+        if not isinstance(payload, dict) or payload.get('errors'):
+            raise ValueError('could not read advisory review threads')
+        threads = payload['data']['repository']['pullRequest']['reviewThreads']
+        if not isinstance(threads['nodes'], list):
+            raise ValueError('invalid advisory review thread data')
+        for thread in threads['nodes']:
+            if type(thread['isResolved']) is not bool:
+                raise ValueError('missing advisory review thread resolution')
+            if thread['isResolved']:
+                continue
+            comments = thread['comments']['nodes']
+            author = comments[0]['author'] if comments else None
+            login = author.get('login') if isinstance(author, dict) else None
+            unresolved.add(login if isinstance(login, str) and login else 'unknown author')
+        page = threads['pageInfo']
+        if page['hasNextPage'] is False:
+            return unresolved
+        token = page['endCursor']
+        if page['hasNextPage'] is not True or not isinstance(token, str) or not token or token in seen:
+            raise ValueError('invalid advisory review thread pagination')
+        seen.add(token)
+        cursor = ['-f', f'cursor={token}']
+
+
+def advisory_gate(repo, pr, ruling, deadline):
+    if not ruling:
+        print('NOT-OK advisory checks: pass --advisory-ruling <ref>')
+        return False
+    unresolved = unresolved_review_authors(repo, pr, deadline)
+    for author in sorted(unresolved):
+        print(f'NOT-OK advisory checks: unresolved review thread by {author}')
+    return not unresolved
 
 
 def run_checker(payload, deadline, *flags):
@@ -70,7 +174,7 @@ def ui_skills_gate(repo, pr, before, deadline):
     return proc.returncode == 0
 
 
-def preflight(repo, pr, head):
+def preflight(repo, pr, head, advisory_ruling=None):
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
     read = watch['gh_json']
@@ -85,21 +189,23 @@ def preflight(repo, pr, head):
     required, strict = watch['read_required_policy'](args, before['baseRefName'], deadline)
     checks = watch['read_checks'](args, deadline)
     print(f'PR #{pr} head {head} base {before["baseRefName"]}')
-    ok = True
+    ok, required_ids = True, set()
     for context, app in required:
         matching = watch['required_sources'](checks, context, app)
         if not matching:
             print(f'NOT-OK {context} app={app}: MISSING')
             ok = False
         for row in matching:
+            required_ids.add(id(row))
             passed = watch['check_success'](row)
             print(f'{"OK" if passed else "NOT-OK"} {context} app={app} '
                   f'source={(row.get("app") or {}).get("id", "status" if "context" in row else "unknown")}/{row.get("workflow_id", "status" if "context" in row else "external-check")} '
                   f'{row.get("status", row.get("state"))}/{row.get("conclusion")}')
             ok = ok and passed
-    # Also block queued ready-triggered workflows, including those without jobs yet.
-    snapshot = dict(statusCheckRollup=checks, requiredChecks=required)
-    ok = ok and watch['checks_verdict'](snapshot) == 'green'
+    checks_ok, advisory = classify_checks(repo, watch['latest_checks'](checks), required_ids)
+    ok = ok and checks_ok
+    if advisory and (ok or not advisory_ruling):
+        ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
     after = read_pr()
     stable_fields = ('headRefOid', 'baseRefName', 'state', 'isDraft')
@@ -113,8 +219,12 @@ def preflight(repo, pr, head):
     if not strict:
         print('admin not allowed: up-to-date not required')
     else:
-        print('ADMIN-ELIGIBLE: BEHIND only' if ok and after.get('mergeStateStatus') == 'BEHIND'
+        print('ADMIN-ELIGIBLE: BEHIND only' if ok and not advisory and after.get('mergeStateStatus') == 'BEHIND'
               else 'admin not allowed')
+    if ok and advisory:
+        names = ', '.join(sorted(set(advisory)))
+        print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
+        return 0
     print('MERGE-READY (CI and UI gates passed; routed review and authority still required)' if ok else 'NOT READY')
     return 0 if ok else 1
 
@@ -124,13 +234,17 @@ def main():
     parser.add_argument('repo')
     parser.add_argument('pr', type=int)
     parser.add_argument('--head', required=True)
+    parser.add_argument('--advisory-ruling', help='URL or short reference for the disposition of advisory failures')
     args = parser.parse_args()
-    import re
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.repo) or args.pr <= 0 or not re.fullmatch(r'[0-9a-f]{40}', args.head):
         parser.error('expected owner/repo, positive PR and full lowercase head SHA')
+    if args.advisory_ruling is not None:
+        args.advisory_ruling = args.advisory_ruling.strip()
+        if not args.advisory_ruling or len(args.advisory_ruling.splitlines()) != 1:
+            parser.error('--advisory-ruling must be a nonempty, single-line reference')
     try:
-        return preflight(args.repo, args.pr, args.head)
-    except (watch['GhCommandError'], KeyError, TypeError, ValueError) as error:
+        return preflight(args.repo, args.pr, args.head, args.advisory_ruling)
+    except (watch['GhCommandError'], KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'NOT READY: {error}', file=sys.stderr)
         return 2
 
