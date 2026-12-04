@@ -220,6 +220,43 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
         after = before + b'\n[shell_environment_policy]\nignore_default_excludes = false\n'
         self.assert_env_scrub_insertion(self.apply_config(before, after))
 
+    def test_accepts_only_the_managed_firecrawl_replacement(self):
+        header = b'shell_environment_policy.ignore_default_excludes = false\n[mcp_servers.firecrawl-local]\n'
+        legacy = b'command = "/synthetic/.cargo/bin/firecrawl-local"\nargs = ["mcp", "--public-only"]\n'
+        url = b'url = "http://127.0.0.1:3913/mcp"\n'
+        before = b'model = "fixture"\n\n' + header + legacy + b'\n# owner comment\n'
+        after = before.replace(legacy, url)
+        result = self.apply_config(before, after)
+        try:
+            import_module('tomllib')
+        except ImportError:
+            self.assert_config_refused(result)
+        else:
+            self.assert_config_change(result, 'firecrawl-migration')
+
+    def test_accepts_firecrawl_after_env_scrub_and_refuses_an_extra_edit(self):
+        header = b'[mcp_servers.firecrawl-local]\n'
+        legacy = b'command = "firecrawl-local"\nargs = ["mcp", "--public-only"]\n'
+        url = b'url = "http://127.0.0.1:3913/mcp"\n'
+        env_scrub = b'\n[shell_environment_policy]\nignore_default_excludes = false\n'
+        before = header + legacy
+        after = header + url + env_scrub
+        result = self.apply_config(before, after)
+        try:
+            import_module('tomllib')
+        except ImportError:
+            self.assert_config_refused(result)
+        else:
+            self.assert_config_change(result, 'env-scrub-insertion+firecrawl-migration')
+        for unexpected in [after + b'# extra\n', after.replace(b'3913', b'3914'),
+                           after.replace(b'127.0.0.1', b'192.0.2.1'), header + url]:
+            case = SyncTest()
+            case.setUp()
+            try:
+                case.assert_config_refused(case.apply_config(before, unexpected))
+            finally:
+                case.doCleanups()
+
     def test_accepts_env_scrub_in_existing_table(self):
         header = b'[ "shell_environment_policy" ] # retain\r\n'
         rest = b'inherit = "none"\r\n'

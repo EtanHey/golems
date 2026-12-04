@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { addEnvScrub, ENV_SCRUB_OVERRIDE } from "../../skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs";
 
@@ -45,13 +46,15 @@ print(json.dumps({
 }))
 `;
 
-export function assertCodexEnvScrub(plan) {
+export function assertCodexConfig(plan) {
   if (plan?.envScrub === "overridden") throw new Error(ENV_SCRUB_OVERRIDE);
+  if (plan?.firecrawl === "conflict") throw new Error("Cannot safely migrate the Codex Firecrawl entry; inspect the masked config");
 }
 
 export function logCodexPlan(plan) {
   console.log(`codex hooks.json: ${plan.old === plan.next ? "unchanged" : "would change"}; trust requires /hooks review`);
   console.log(`codex config.toml: ${plan.envScrub === "missing" ? "would enable env-scrub" : "env-scrub already enabled"}`);
+  if (plan.firecrawl) console.log(`codex firecrawl=${plan.firecrawl}`);
 }
 
 function readConfigText(config) {
@@ -75,7 +78,7 @@ const STATUS_MESSAGES = {
   "secret-read-guard": "golems secret-read-guard: stops commands that would print a secret",
 };
 
-export function planCodexHooks({ manifest, host, live, source: releaseSource, codexHome, python = "python3", refused = [] }) {
+export function planCodexHooks({ manifest, host, live, source: releaseSource, codexHome, python = "python3", refused = [], firecrawl = false }) {
   live = releaseSource ? path.resolve(releaseSource) : live;
   const listed = manifest.codex_hosts?.[host];
   if (!listed) return null; // Old pins do not claim Codex support.
@@ -104,7 +107,20 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
   if (!metadata) throw new Error("Cannot validate Codex config; refusing registration");
   const { enabled, states, envScrub } = metadata;
   if (envScrub === "invalid") throw new Error("Invalid Codex shell_environment_policy.ignore_default_excludes; refusing registration");
-  const configNext = envScrub === "missing" ? addEnvScrub(configOld ?? "", text => readConfig(text)?.envScrub) : configOld;
+  let configNext = envScrub === "missing" ? addEnvScrub(configOld ?? "", text => readConfig(text)?.envScrub) : configOld;
+  let firecrawlState;
+  if (firecrawl) {
+    const configBytes = Buffer.from(configNext ?? "");
+    const guard = fileURLToPath(new URL("../ratchet/sync-m1.py", import.meta.url));
+    const result = spawnSync(python, ["-I", "-B", guard, "--plan-firecrawl-config"], { input: configBytes, encoding: "utf8" });
+    if (result.status !== 0) throw new Error("Cannot validate the Codex Firecrawl migration");
+    const { state, edit } = JSON.parse(result.stdout);
+    firecrawlState = state;
+    if (edit) {
+      const [start, end, replacement] = edit;
+      configNext = Buffer.concat([configBytes.subarray(0, start), Buffer.from(replacement), configBytes.subarray(end)]).toString("utf8");
+    }
+  }
   const old = existsSync(at) ? readFileSync(at, "utf8") : "";
   const current = old ? JSON.parse(old) : {};
   if (!current || typeof current !== "object" || Array.isArray(current) ||
@@ -148,13 +164,13 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
     if (existsSync(backup) && readFileSync(backup, "utf8") !== old) throw new Error("Codex hook backup collision");
   }
   return { at, old, next, enabled, registered, source, trust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
-    backup, config, configOld, configNext, envScrub,
+    backup, config, configOld, configNext, envScrub, firecrawl: firecrawlState,
     mode: old ? lstatSync(at).mode & 0o777 : 0o600 };
 }
 
 export function applyCodexHooks(plan) {
   if (!plan) return;
-  assertCodexEnvScrub(plan);
+  assertCodexConfig(plan);
   if (!plan.enabled) throw new Error("Codex hooks are disabled by existing config; review that setting before installation");
   if (!plan.source) throw new Error("Codex policy adapter missing from selected hooks-live pin");
   regular(path.dirname(plan.config), true);
@@ -194,6 +210,7 @@ export function codexStatus(plan) {
   if (!plan) { console.log("codex wiring=absent (selected pin has no Codex manifest)"); return false; }
   const ok = plan.enabled && plan.registered && plan.source;
   console.log(`codex env-scrub=${plan.envScrub}`);
+  if (plan.firecrawl) console.log(`codex firecrawl=${plan.firecrawl}`);
   console.log(`codex wiring=${ok ? "ok" : "drifted"} enabled=${plan.enabled} registered=${plan.registered} source=${plan.source} trust=${plan.trust} (verify definitions from plain codex with no --profile via /hooks)`);
-  return !ok || plan.trust !== "present-unverified" || plan.envScrub !== "ok";
+  return !ok || plan.trust !== "present-unverified" || plan.envScrub !== "ok" || Boolean(plan.firecrawl && plan.firecrawl !== "ok");
 }

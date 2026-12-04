@@ -30,11 +30,12 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { hookDriftPaths } from "./hook-paths.mjs";
 import { installContextFleetJobs, reportFleetJobsStatus } from "./fleet-jobs.mjs";
+import { installFirecrawlServices, managesFirecrawl, reportFirecrawlStatus } from "./firecrawl-services.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
-import { planCodexHooks, applyCodexHooks, assertCodexEnvScrub, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
+import { planCodexHooks, applyCodexHooks, assertCodexConfig, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
 import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython,
   resolveHookNode, recordHookNode } from "./hook-interpreters.mjs";
 export { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonVersion, resolveHookPython } from "./hook-interpreters.mjs";
@@ -163,9 +164,10 @@ function context(o, sha) {
   const codexRefused = (manifest.codex_hosts?.[o.host] ?? []).filter((e) => e.requiresPin && !pinReady(o, sha, e)).map((e) => e.gate);
   // Without an acceptable interpreter (status only), the Codex config probe would
   // run an unvetted python3 and could crash --status; report it unchecked instead.
-  const codex = hookPython ? planCodexHooks({ manifest, host: o.host, live, python, refused: codexRefused,
+  const firecrawl = managesFirecrawl(manifest, o.host);
+  const codex = hookPython ? planCodexHooks({ manifest, host: o.host, live, python, refused: codexRefused, firecrawl,
     codexHome: path.resolve(process.env.CODEX_HOME || path.join(homedir(), ".codex")) }) : undefined;
-  return { fleetJobs: manifest.fleet_hosts?.includes(o.host) === true, entries, golems, wrapped, hooksDir, live, codex, hookPython, hookNode, settingsPath, driftPaths: hookDriftPaths(manifest) };
+  return { fleetJobs: manifest.fleet_hosts?.includes(o.host) === true, firecrawl, entries, golems, wrapped, hooksDir, live, codex, hookPython, hookNode, settingsPath, driftPaths: hookDriftPaths(manifest) };
 }
 
 export function readSettings(settingsPath) {
@@ -577,7 +579,7 @@ async function install(o) {
   const settings = readSettings(ctx.settingsPath);
   // Validate Codex destinations and sources from the selected pin before config writes (#505/#577).
   if (ctx.codex) {
-    assertCodexEnvScrub(ctx.codex);
+    assertCodexConfig(ctx.codex);
     if (!ctx.codex.enabled) die("Codex hooks disabled by existing config; review that setting before installation");
     if (git(o.repo, "show", `${sha}:scripts/hooks/codex-policy-hook.py`) === null) die("Codex adapter absent from selected pin");
     if (git(o.repo, "show", `${sha}:scripts/hooks/codex-gate.sh`) === null) die("Codex launcher absent from selected pin");
@@ -649,6 +651,7 @@ async function install(o) {
     console.log("dry-run: nothing written (pass --apply)");
     return 0;
   }
+  if (ctx.firecrawl) installFirecrawlServices(ctx.live, { node: ctx.hookNode?.path });
   if (catalogLinks) console.log(`catalog skills: linked=${linkCatalog(true)}`);
   mkdirSync(ctx.hooksDir, { recursive: true });
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
@@ -840,6 +843,7 @@ async function status(o) {
     }
   }
   if (reportFleetJobsStatus(ctx, current)) bad = true;
+  if (ctx.firecrawl && reportFirecrawlStatus({ node: ctx.hookNode?.path })) bad = true;
   try {
     if (await syncBoundaryClones(ctx)) bad = true;
   } catch (error) { bad = true; console.log(`boundary-prepush drift: ${error.message}`); }

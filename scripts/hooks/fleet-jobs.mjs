@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
 export const jobs = ['worktree-sweeper', 'disk-guard'];
-const xml = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+export const xml = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 export function fleetJobFiles(live, home = homedir(), node = process.execPath) {
   return jobs.map(name => ({
     name,
@@ -29,7 +29,7 @@ export function reportFleetJobsStatus(ctx, current, options = {}) {
   for (const problem of problems) console.log(problem);
   return problems.length > 0;
 }
-function launchctl(args) {
+export function launchctl(args) {
   const r = spawnSync('launchctl', args, { encoding: 'utf8' });
   if (r.status !== 0) {
     const error = Error('launchctl ' + args[0] + ' failed: ' + (r.error?.message || r.stderr?.trim() || `exit ${r.status}`));
@@ -37,6 +37,7 @@ function launchctl(args) {
     if (!r.error && args[0] === 'print' && /Could not find service/.test(r.stderr)) error.code = 'LAUNCHD_NOT_LOADED';
     throw error;
   }
+  return r.stdout;
 }
 export function installFleetJobs(live, { home = homedir(), accountHome = userInfo().homedir, node = process.execPath,
   command = launchctl, uid = process.getuid() } = {}) {
