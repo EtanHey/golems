@@ -41,12 +41,16 @@ The release checks prove a no-token lease is denied by human-confirm. Approved
 token authorization still uses the gate's git-bound anchor contract and is not
 supported or proven for a release with no checkout.
 
-The M1 release client and M4 owner profile also manage Firecrawl. Apply needs
-Cargo and Node 22 or newer with npm on the first install. It installs
+Only the M1 release client manages Firecrawl. Apply needs Tailscale, Cargo,
+and Node 22 or newer with npm on the first install. It installs
 `firecrawl-local` 0.1.0 with Cargo's locked dependencies and `firecrawl-mcp`
 3.42.0 with the checked-in npm lockfile. Launchd keeps the API on
-`127.0.0.1:3912` and the MCP front at `http://127.0.0.1:3913/mcp`. Cloud
-fallback and private scrape targets are disabled. Logs are under
+`127.0.0.1:3912` and the MCP front at `http://127.0.0.1:3913/mcp`. Once
+both jobs are ready, Tailscale Serve shares only the front at
+`https://<m1-tailnet-name>:3913/mcp`. The installer derives the name from
+the node's Tailscale status and refuses an occupied port with a different
+mapping or Funnel enabled. Cloud fallback and private scrape targets are
+disabled. Logs are under
 `~/Library/Logs/golems/firecrawl/`.
 
 Once both jobs answer their readiness checks, the installer replaces the
@@ -54,10 +58,11 @@ legacy Codex stdio entry with the shared MCP URL under
 `[mcp_servers.firecrawl]`. It accepts the original `firecrawl` table and the
 older `firecrawl-local` spelling. A Firecrawl installation or readiness
 failure leaves the MCP entry as-is and hook installation continues.
-Status reports each job's drift independently and labels the Codex entry
+Status reports each job and the Serve mapping independently and labels the Codex entry
 `ok`, `stdio`, `missing`, or `conflict`. The M1 sync config guard uses
-Python 3.11 or newer to validate the exact migration. T3 registration uses
-the same MCP URL.
+Python 3.11 or newer to validate the exact migration. Local Codex uses the
+loopback URL when the tailnet is down. T3 registration on both Macs uses
+the tailnet URL. The M4 owner profile installs no Firecrawl components.
 
 The owner-host check matches the exact `MacBook-Pro` LocalHostName. Renaming
 the MBP would allow the explicit `--migrate-owner-install` flag there; this is an

@@ -3,7 +3,59 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { firecrawlLayout, reportFirecrawlStatus } from './firecrawl-services.mjs';
+import { ensureFirecrawlServe, firecrawlLayout, inspectFirecrawlServe, reportFirecrawlStatus } from './firecrawl-services.mjs';
+
+const hostname = 'm1.example.invalid';
+const hostPort = hostname + ':3913';
+const proxy = 'http://127.0.0.1:3913';
+const mapping = {
+  TCP: { 3913: { HTTPS: true } },
+  Web: { [hostPort]: { Handlers: { '/': { Proxy: proxy } } } },
+};
+
+function serveFixture(config) {
+  const calls = [];
+  const command = args => {
+    if (args[0] === 'status') return { status: 0, stdout: JSON.stringify({ Self: { DNSName: hostname + '.' } }) };
+    if (args[1] === 'status') return { status: 0, stdout: JSON.stringify(config) };
+    calls.push(args);
+    assert.deepEqual(args, ['serve', '--bg', '--https=3913', proxy]);
+    Object.assign(config.TCP, mapping.TCP);
+    Object.assign(config.Web, mapping.Web);
+    return { status: 0 };
+  };
+  return { calls, command };
+}
+
+test('Serve adds only the missing HTTPS mapping, preserves other ports and is idempotent', () => {
+  const existing = { TCP: { 443: { HTTPS: true } }, Web: { [hostname + ':443']: { Handlers: { '/': { Proxy: 'http://127.0.0.1:8000' } } } } };
+  const before = structuredClone(existing);
+  const { calls, command } = serveFixture(existing);
+  assert.deepEqual(inspectFirecrawlServe(command), {
+    hostname, state: 'missing', problem: 'HTTPS port 3913 has no Serve mapping',
+  });
+  ensureFirecrawlServe(hostname, command);
+  ensureFirecrawlServe(hostname, command);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(inspectFirecrawlServe(command), { hostname, state: 'ready' });
+  assert.deepEqual(existing.Web[hostPort], mapping.Web[hostPort]);
+  assert.deepEqual(existing.TCP[443], before.TCP[443]);
+  assert.deepEqual(existing.Web[hostname + ':443'], before.Web[hostname + ':443']);
+});
+
+test('Serve refuses changed, foreground, and Funnel mappings without making a write', () => {
+  const configs = [
+    { TCP: { 3913: { HTTPS: true } }, Web: { [hostPort]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:8000' } } } } },
+    { Foreground: { anotherSession: mapping } },
+    { ...mapping, AllowFunnel: { [hostPort]: true } },
+  ];
+  for (const config of configs) {
+    const { calls, command } = serveFixture(config);
+    assert.equal(inspectFirecrawlServe(command).state, 'conflict');
+    assert.throws(() => ensureFirecrawlServe(hostname, command), /port 3913/);
+    assert.deepEqual(calls, []);
+  }
+});
 
 test('the front plist uses the stable Homebrew Node path for an existing keg', t => {
   const scratch = fileURLToPath(new URL('../../docs.local/firecrawl-status/', import.meta.url));
@@ -26,7 +78,9 @@ test('status detects each stopped Firecrawl service independently', t => {
   const home = mkdtempSync(join(scratch, 'home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const node = process.execPath;
-  const layout = firecrawlLayout(home, node);
+  const layout = firecrawlLayout(home, node, hostname);
+  const tailscaleCommand = serveFixture(structuredClone(mapping)).command;
+  assert.ok(layout.jobs[1].text.includes('<string>FIRECRAWL_MCP_ALLOWED_HOSTS=' + hostname + '</string>'));
   for (const job of layout.jobs) {
     mkdirSync(dirname(job.path), { recursive: true });
     writeFileSync(job.path, job.text);
@@ -42,11 +96,17 @@ test('status detects each stopped Firecrawl service independently', t => {
   for (const stopped of layout.jobs) {
     messages.length = 0;
     const command = ([, service]) => service.endsWith(stopped.label) ? '\tstate = waiting\n' : '\tstate = running\n';
-    assert.equal(reportFirecrawlStatus({ home, node, activate: true, command, probe: () => true }), 1);
+    assert.equal(reportFirecrawlStatus({ home, node, activate: true, command, tailscaleCommand, probe: () => true }), 1);
     assert.ok(messages.includes(stopped.name + ' drift: service down'));
     const healthy = layout.jobs.find(job => job !== stopped);
     assert.ok(messages.includes(healthy.name + ' ok'));
   }
   assert.equal(reportFirecrawlStatus({ home, node, activate: true,
-    command: () => '\tstate = running\n', probe: () => true }), 0);
+    command: () => '\tstate = running\n', tailscaleCommand, probe: () => true }), 0);
+  for (const config of [{}, { ...mapping, AllowFunnel: { [hostPort]: true } }]) {
+    messages.length = 0;
+    assert.equal(reportFirecrawlStatus({ home, node, activate: true, command: () => '\tstate = running\n',
+      tailscaleCommand: serveFixture(config).command, probe: () => true }), 1);
+    assert.ok(messages.some(message => message.startsWith('firecrawl-tailnet drift:')));
+  }
 });

@@ -199,6 +199,28 @@ test('M1 installs hooks and env-scrub when Cargo fails, leaving Firecrawl stdio 
   expect(status.out).toContain('codex firecrawl=stdio');
   expect(status.out).toContain('settings-drift=1');
 });
+
+test('M1 refuses an occupied Firecrawl Serve port before writing anything', () => {
+  const f = fixture();
+  writeFileSync(path.join(f.env.PATH, 'scutil'), '#!/bin/sh\nprintf "%s\\n" Locals-MacBook-Pro\n', { mode: 0o755 });
+  const preload = path.join(f.root, 'fixture-home.cjs');
+  writeFileSync(preload, "require('node:os').userInfo = () => ({ homedir: process.env.HOME }); require('node:module').syncBuiltinESMExports();");
+  f.env.NODE_OPTIONS = '--require=' + preload;
+  const mutation = path.join(f.root, 'serve-mutated');
+  writeFileSync(path.join(f.env.PATH, 'tailscale'), `#!/bin/sh
+case "$*" in
+  "status --json") printf '%s\\n' '{"Self":{"DNSName":"m1.example.invalid."}}';;
+  "serve status --json") printf '%s\\n' '{"TCP":{"3913":{"HTTPS":true}},"Web":{"m1.example.invalid:3913":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8000"}}}}}';;
+  *) : > "${mutation}"; exit 1;;
+esac
+`, { mode: 0o755 });
+  const before = snapshot(f.home);
+  const installed = run(f, '--apply');
+  expect(installed.status).toBe(1);
+  expect(installed.out).toContain('port 3913 already has a different Serve mapping; refusing installation');
+  expect(snapshot(f.home)).toEqual(before);
+  expect(existsSync(mutation)).toBe(false);
+});
 test('R1: client Claude and Codex shell fallbacks give release repair instructions', () => {
   const f = fixture(), python = path.join(f.root, 'pinned-python');
   symlinkSync(command('sh', ['-c', 'command -v python3']), python);
@@ -333,10 +355,11 @@ test('P5: explicit former-owner migration archives pin/links, installs both clie
   expect(readlinkSync(path.join(archive, 'hooks/nested/old'))).toContain('hooks-live');
   const status = run(f, '--status');
   expect(status.status, status.out).toBe(1);
-  expect(status.out).toMatch(/release=.* drift=2\nsettings-drift=0/);
+  expect(status.out).toMatch(/release=.* drift=3\nsettings-drift=0/);
   expect(status.out).toContain('codex firecrawl=ok');
   expect(status.out).toContain('firecrawl-serve drift: launch agent missing or changed');
   expect(status.out).toContain('firecrawl-mcp drift: launch agent missing or changed');
+  expect(status.out).toContain('firecrawl-tailnet drift: synthetic home');
   for (const client of ['.claude/settings.json', '.codex/hooks.json']) {
     const groups = JSON.parse(readFileSync(path.join(f.home, client))).hooks.PreToolUse;
     const hook = groups.flatMap(g => g.hooks).find(h => h.command.includes('human-confirm')).command;

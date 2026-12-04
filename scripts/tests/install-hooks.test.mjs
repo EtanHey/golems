@@ -76,6 +76,31 @@ function withCodex(fx) {
   writeFileSync(fx.manifest, JSON.stringify({ ...manifestFor(), codex_hosts: { mbp: entries, m1: entries } }));
 }
 
+test("the MBP profile applies and checks hooks without touching Firecrawl", () => {
+  const fx = fixture();
+  withCodex(fx);
+  const shipped = JSON.parse(readFileSync(path.join(here, "../hooks/manifest.json"), "utf8"));
+  const manifest = JSON.parse(readFileSync(fx.manifest, "utf8"));
+  writeFileSync(fx.manifest, JSON.stringify({ ...manifest, firecrawl_hosts: shipped.firecrawl_hosts }));
+  const config = path.join(fx.home, ".codex/config.toml");
+  mkdirSync(path.dirname(config));
+  const before = 'shell_environment_policy.ignore_default_excludes = false\n'
+    + '[mcp_servers.firecrawl]\ncommand = "firecrawl-local"\nargs = ["mcp", "--public-only"]\n';
+  writeFileSync(config, before);
+  fixtureEnv(fx);
+  const marker = path.join(fx.root, "tailscale-called");
+  writeFileSync(path.join(fx.root, "machine-bin/tailscale"), '#!/bin/sh\n: > ' + JSON.stringify(marker) + '\nexit 1\n', { mode: 0o755 });
+  const applied = run(fx, "--apply");
+  expect(applied.status, applied.out).toBe(0);
+  const status = run(fx, "--status");
+  expect(status.out).toContain("codex wiring=ok");
+  expect(applied.out + status.out).not.toMatch(/^(?:codex )?firecrawl/im);
+  expect(readFileSync(config, "utf8")).toBe(before);
+  expect(existsSync(path.join(fx.home, ".golems/firecrawl"))).toBe(false);
+  expect(existsSync(path.join(fx.home, "Library/LaunchAgents"))).toBe(false);
+  expect(existsSync(marker)).toBe(false);
+});
+
 // A fake interpreter that answers the installer's version probe only.
 function fakePython(fx, name, version) {
   const bin = path.join(fx.root, "fake-python"); mkdirSync(bin, { recursive: true });
