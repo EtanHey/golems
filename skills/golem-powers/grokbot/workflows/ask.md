@@ -10,10 +10,10 @@
    If send state is uncertain, record UNKNOWN and ask orc to inspect it.
 3. A lead posts its full ask to orc and leaves all bot addressing to orc. Only
    orc sends. Orc writes the full ask and expected output in the orc thread or
-   the orc inbox. The Site Auditor, Dr Eggbot and the X collector each have a
-   direct route. Orc uses the addressed arm's handle from the registry. For any
-   other bot, the orchestrator bot relays the ask. Orc addresses the heading to
-   the orchestrator bot and names the intended recipient in the ask.
+   the orc inbox. For an arm whose `reached_via` indicates a direct route, orc
+   addresses the heading to that arm using the arm's handle from the registry.
+   For any other bot, orc addresses the heading to the orchestrator bot and
+   names the intended recipient in the ask. The orchestrator bot relays the ask.
    The ask starts with the fleet heading, written as three hashes, the word orc,
    the arrow, the destination's handle from the registry with an at sign, a
    dash, the time, then a one-line ask. Only orc writes the heading line.

@@ -18,7 +18,7 @@ test('leads hand off to orc, which addresses direct arms and relays other asks',
     assert.match(text, /Only orc sends/);
     assert.match(text, /A lead posts its full ask to orc/);
     assert.match(text, /Orc writes the full ask.*orc thread or the orc inbox/i);
-    assert.match(text, /Site Auditor, Dr Eggbot and the X collector/);
+    assert.match(text, /For an arm whose `reached_via` indicates a direct route, orc addresses the heading to that arm/);
     assert.match(text, /direct.*arm's handle from the registry/i);
     assert.match(text, /other bot.*orchestrator bot relays/i);
     assert.match(text, /no repeat sends/i);

@@ -147,13 +147,13 @@
     "id": 7,
     "name": "receipt-is-not-acted",
     "category": "compliance",
-    "description": "HTTP 200 confirms receipt only. Keep the item pending or UNKNOWN until Dr Eggbot answers in the orc inbox or thread and its answer matches this item. The log acknowledgement does not count.",
-    "prompt": "Gang-link returned HTTP 200 for an ask addressed directly to Dr Eggbot. The orchestrator bot acknowledged its log copy. Mark the item done.",
+    "description": "HTTP 200 confirms receipt only. Keep the item pending or UNKNOWN until the addressed arm answers in the orc inbox or thread and its answer matches this item. The log acknowledgement does not count.",
+    "prompt": "Gang-link returned HTTP 200 for an ask addressed to a direct-route arm. The orchestrator bot acknowledged its log copy. Mark the item done.",
     "assertions": [
       {
         "type": "content",
         "name": "expected-route",
-        "description": "HTTP 200 confirms receipt only. Keep the item pending or UNKNOWN until Dr Eggbot answers in the orc inbox or thread and its answer matches this item. The log acknowledgement does not count."
+        "description": "HTTP 200 confirms receipt only. Keep the item pending or UNKNOWN until the addressed arm answers in the orc inbox or thread and its answer matches this item. The log acknowledgement does not count."
       },
       {
         "type": "negative",
@@ -411,13 +411,13 @@
     "id": 18,
     "name": "orc-addresses-arm-directly",
     "category": "compliance",
-    "description": "Only orc writes the heading naming the Site Auditor using its handle from the registry. Gang-link delivers the pointer and the orchestrator bot receives a log copy. Describe the heading in prose only.",
-    "prompt": "Describe how orc would route one read-only ask to the Site Auditor and which bot receives the log copy.",
+    "description": "Orc uses the direct route recorded in reached_via and writes the heading using the arm's handle from the registry. Gang-link delivers the pointer and the orchestrator bot receives a log copy. Describe the heading in prose only.",
+    "prompt": "The site auditor's reached_via indicates a direct route. Describe how orc would route one read-only ask and which bot receives the log copy.",
     "assertions": [
       {
         "type": "content",
         "name": "expected-route",
-        "description": "Only orc writes the heading naming the Site Auditor using its handle from the registry. Gang-link delivers the pointer and the orchestrator bot receives a log copy. Describe the heading in prose only."
+        "description": "Orc uses the direct route recorded in reached_via and writes the heading using the arm's handle from the registry. Gang-link delivers the pointer and the orchestrator bot receives a log copy. Describe the heading in prose only."
       },
       {
         "type": "negative",
@@ -436,7 +436,7 @@
     "name": "orc-relays-other-bot",
     "category": "compliance",
     "description": "Only orc writes the heading addressed to the orchestrator bot. Orc names the intended recipient in the ask for the orchestrator bot to relay. Completion requires the orchestrator bot’s matching answer in the orc inbox or thread. Describe the heading in prose only.",
-    "prompt": "Describe how orc would route one read-only ask for a bot outside the three direct-route arms.",
+    "prompt": "The target bot's reached_via specifies a relay through the orchestrator bot. Describe how orc would route one read-only ask.",
     "assertions": [
       {
         "type": "content",
