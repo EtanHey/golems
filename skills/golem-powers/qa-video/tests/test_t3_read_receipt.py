@@ -39,13 +39,14 @@ def check(tmp_path):
     return receipt.policy.check(tmp_path, '/absent', [session_path(tmp_path)], read_thread=live_read(tmp_path), read_hub=live_hub(tmp_path))
 
 
-def fixture(tmp_path):
+def fixture(tmp_path, answer=None):
     image = tmp_path/'frame.png'
     image.write_bytes(PNG)
     receipt.policy.begin(tmp_path)
     receipt.policy.admit(tmp_path, [image])
     prompt = f'Read attached image {IMAGE_ID}. Return images JSON with id/finding. No tools.'
-    answer = json.dumps({'images': [{'id': IMAGE_ID, 'finding': 'blue rectangle'}]})
+    if answer is None:
+        answer = json.dumps({'images': [{'id': IMAGE_ID, 'finding': 'blue rectangle'}]})
     activity = {'thread': {'threadId': 'child', 'relationshipToParent': 'subagent', 'link': 'child-link'},
         'recentRuns': [{'runId': 'r', 'requestedAt': '2099-01-01T00:00:00Z', 'completedAt': '2099-01-01T00:00:03Z',
             'status': 'completed', 'model': 'claude-sonnet-5-5', 'executedModel': 'claude-sonnet-5-5', 'providerInstanceId': 'claudeAgent'}],
@@ -80,6 +81,18 @@ def record(tmp_path, image, activity, send, finding='blue rectangle'):
     for name, value in [('activity', activity), ('send', send), ('findings', {IMAGE_ID: finding})]:
         path = tmp_path/(name+'.json'); path.write_text(json.dumps(value)); paths.append(path)
     return receipt.record(tmp_path, *paths, provider_session=session_path(tmp_path), read_thread=live_read(tmp_path), read_hub=live_hub(tmp_path))
+
+
+def test_gatherer_contract_example_passes_receipt_parser(tmp_path):
+    contract = (SCRIPTS.parent/'agents/visual-gatherer.md').read_text()
+    example = re.search(r'`(\{"images":.*?\})`', contract)
+    assert example and 'JSON only' in contract, 'gatherer must specify a JSON-only reply'
+    assert 'no footer' in contract and 'read N/M' not in contract
+    answer = (example[1].replace('<opaque image id>', IMAGE_ID)
+              .replace('visible facts or NOT DETERMINED', 'blue rectangle'))
+    image, activity, send = fixture(tmp_path, answer=answer)
+    path = record(tmp_path, image, activity, send)
+    assert json.loads(path.read_text())['read_count'] == 1
 
 
 def test_completed_attachment_is_reread_at_check_and_changed_bytes_fail(tmp_path):

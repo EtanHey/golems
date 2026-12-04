@@ -28,7 +28,7 @@ Default pipeline: one `claude.judgment` judge, a delegate child of the requestin
 (on the machine holding the recording; SKILL.md § Execution routing gives the exact calls), and
 `Agent(video-gems)` for gems. The judge is "the QA seat" and "you" below. It runs the packaged
 extraction scripts in its **own shell** (a script, not a read), then gathers: gatherers read every
-sheet and frame and return text with tile, frame path and decoded pts_s. Use visible T3
+sheet and frame and return JSON findings with tile, opaque frame ID and decoded pts_s. Use visible T3
 `delegate_task` children, pinned to `claude.subagent.cheap`, and
 `t3_thread_send_attachments`. See [T3 hand-off](../references/t3-image-reader.md).
 A no-dispatch runner returns NEEDS_READERS with window manifests. No shell model fallback.
@@ -227,8 +227,12 @@ without a frame citation is transcript-only and must be labelled
 **Coverage honesty.** The coverage line is the pasted output of
 `scripts/coverage-count.sh "$MEDIADIR"` (`extracted= unique= repeated= inspected=
 pre-sorted-only=`), counted from `frames.tsv` and `inspected.tsv`, never
-estimated: `inspected` = your spot-checks, `pre-sorted-only` = historical pre-sort artifacts, never current gathering proof; delegate_task gathers add `gathered=N/M (batches b1..bK)`. Extracted is not gathered,
-and a repeated frame is not a second observation. Never claim full
+estimated: `inspected` = your spot-checks, `pre-sorted-only` = historical pre-sort artifacts, never current gathering proof.
+For `gathered=N/M (batches b1..bK)`, sum each batch's `read_count` from the JSON
+receipts written by `scripts/t3-read-receipt.py` in `helper-receipts/` for N
+and sum the admitted image counts for those windows for M. A window without a
+valid receipt contributes zero reads. Extracted is not gathered, and a repeated
+frame is not a second observation. Never claim full
 coverage nobody read. Keep the two verdicts apart: a failure a gatherer read and you spot-checked
 stays a confirmed FAIL, whatever else went unread. The unread spans
 are INCONCLUSIVE and can never earn a full-coverage PASS.

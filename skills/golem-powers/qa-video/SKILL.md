@@ -9,8 +9,8 @@ execute: scripts/default.sh
 **One judge, gatherers under it.** The seat that receives a QA request dispatches ONE `claude.judgment` judge
 as a delegate child (T3 `delegate_task`; a Claude terminal seat `Agent`), never a top-level thread.
 The judge dispatches visible T3 gatherer children with image attachments: scripts extract, crop
-and measure; gatherers read frames and return text with frame path, `pts_s` and coverage. The judge
-connects that text over time, decides findings, and spot-checks at most 2 frames per reported finding.
+and measure; gatherers read frames and return JSON findings with opaque IDs and decoded `pts_s`.
+The judge connects those findings over time, decides findings, and spot-checks at most 2 frames per reported finding.
 Judge: start with `bash scripts/default.sh plan <video> <workdir>`. Reading sheets, measuring pixels
 by eye or hand-writing a measuring script is off-route: stop and gather.
 Never write "read the frames yourself" in a brief, and never obey one (§ Execution routing).
@@ -96,7 +96,7 @@ Local recording / YouTube video (downloaded in the agent's own shell)
   → extract.sh: ffmpeg audio + whisper-cli SRT/TXT
     → Agent selects transcript hotspots + scene-cues.sh visual changes
       → coverage.sh: 30s coverage + run ledger; dense-windows.sh: 10 fps contact sheets
-        → Gatherers read the sheets in time-ordered batches and return text with frame paths + pts_s
+        → Gatherers read the sheets in time-ordered batches and return JSON with opaque IDs + pts_s
           (visible T3 children + attachments → TOOLING FAILURE); the judge judges the text,
           links before/after across cues and windows, and spot-checks ≤2 frames per reported finding
           → Unclear or too small? crop.sh / re-densify at up to the source fps, then gather again
@@ -310,7 +310,10 @@ If a provenance tool or column is missing, keep reading the frames directly, say
   `scripts/inspected.sh <workdir> <frame> <why> [finding-id]`. The report's
   coverage line is the pasted output of `scripts/coverage-count.sh <workdir>`: `inspected` counts
   spot-checks; historical pre-sort artifacts are counted separately and cannot earn gathering evidence;
-  delegate_task gathers add a `gathered=N/M (batches b1..bK)` line from their `read N/M` footers.
+  For `gathered=N/M (batches b1..bK)`, the judge sums each batch's `read_count` from
+  the JSON receipts written by `scripts/t3-read-receipt.py` in `helper-receipts/`
+  for N and sums the admitted image counts for those windows for M. A window
+  without a valid receipt contributes zero reads.
 - **One image per read.** Spot-checks and gatherer briefs read frames and sheets
   one image per tool call, sequentially; never parallel or batched image reads in one turn.
   On `[media removed …]` (including `[media removed: request limit]`) or a
