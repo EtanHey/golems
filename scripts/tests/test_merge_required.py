@@ -169,15 +169,16 @@ class AdvisoryPreflightTests(unittest.TestCase):
     def page(*threads, cursor=None):
         return {'data': {'repository': {'pullRequest': {'reviewThreads': {
             'nodes': [dict(isResolved=resolved, comments={'nodes': [
-                {'author': {'login': bot}, 'id': 'comment-id'}]}) for resolved, bot in threads],
+                {'author': {'__typename': kind, 'login': login}}]}) for resolved, kind, login in threads],
             'pageInfo': dict(hasNextPage=cursor is not None, endCursor=cursor),
         }}}}}
 
     ADVISORY = dict(name='Example Analyzer', status='completed', conclusion='failure',
                     app={'id': 99, 'slug': 'example-analyzer'})
+    LEGACY_ADVISORY = dict(context='DeepSource: Python', state='failure', creator=None)
 
     def test_advisory_red_with_ruling_is_ready_with_note(self):
-        pages = [self.page((True, 'example-analyzer[bot]'), (False, 'other[bot]'))]
+        pages = [self.page((True, 'Bot', 'example-analyzer'), (True, 'User', 'other'))]
         rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', pages)
         self.assertEqual(rc, 0, (lines, err))
         self.assertEqual(lines[-1], 'READY-WITH-NOTE Example Analyzer (ruling: ruling-X)')
@@ -189,10 +190,28 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertTrue(any('--advisory-ruling' in line for line in lines), lines)
 
     def test_advisory_bot_unresolved_thread_on_later_page_blocks(self):
-        pages = [self.page(cursor='page-2'), self.page((False, 'example-analyzer[bot]'))]
+        pages = [self.page(cursor='page-2'), self.page((False, 'Bot', 'example-analyzer'))]
         rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', pages)
-        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
-        self.assertTrue(any('unresolved' in line and 'example-analyzer[bot]' in line for line in lines), lines)
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertTrue(any('unresolved' in line and 'example-analyzer' in line for line in lines), lines)
+
+    def test_legacy_advisory_with_no_threads_is_ready_with_note(self):
+        rc, lines, err = self.gate([self.LEGACY_ADVISORY], 'ruling-X', [self.page()])
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertEqual(lines[-1], 'READY-WITH-NOTE DeepSource: Python (ruling: ruling-X)')
+
+    def test_legacy_advisory_with_unresolved_thread_blocks(self):
+        for kind, login in [('Bot', 'deepsource-io'), ('User', 'reviewer')]:
+            with self.subTest(kind=kind):
+                rc, lines, err = self.gate([self.LEGACY_ADVISORY], 'ruling-X', [self.page((False, kind, login))])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertTrue(any('unresolved' in line and login in line for line in lines), lines)
+
+    def test_legacy_secrets_status_is_security(self):
+        status = dict(context='DeepSource: Secrets', state='failure', creator=None)
+        rc, lines, err = self.gate([status], 'ruling-X', [self.page()])
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK security DeepSource: Secrets: FAILURE', lines)
 
     def test_advisory_thread_read_failure_cannot_issue_receipt(self):
         rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', [{'errors': [{'message': 'unavailable'}]}])

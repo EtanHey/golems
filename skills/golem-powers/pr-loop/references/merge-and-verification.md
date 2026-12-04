@@ -69,7 +69,7 @@ runs with the parent-owned watch, then rerun preflight. A draft's skipped checks
 If an advisory check fails, pass `--advisory-ruling <ref>` with the URL or short
 reference for the recorded disposition. Preflight emits `READY-WITH-NOTE` with the
 failed check names and ruling after the required checks and other gates pass and
-the analyzer bots have no unresolved review threads. Pending checks still block.
+the PR has zero unresolved review threads. Pending checks still block.
 Security analyzers always gate readiness and never qualify as advisory.
 
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.

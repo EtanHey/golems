@@ -17,7 +17,7 @@ watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
 UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
 SECURITY_ANALYZER = re.compile(
     r'\banalyze\s*\(|\b(?:codeql|(?:code|secret|dependency|security|vulnerability) scan(?:ning|ner)?|'
-    r'dependency review|dependency audit|security checks?|security analysis|advanced security|'
+    r'secrets?|dependency review|dependency audit|security checks?|security analysis|advanced security|'
     r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep)\b'
 )
 # These jobs run on every public Golems PR. Some are not required status
@@ -31,7 +31,7 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $pr) {
       reviewThreads(first: 100, after: $cursor) {
-        nodes { isResolved comments(first: 1) { nodes { author { login } } } }
+        nodes { isResolved comments(first: 1) { nodes { author { __typename login } } } }
         pageInfo { hasNextPage endCursor }
       }
     }
@@ -46,18 +46,6 @@ def check_name(row):
     return row.get('context', row.get('name'))
 
 
-def analyzer_bot(row):
-    slug = (row.get('app') or {}).get('slug')
-    if row.get('_kind') == 'workflow' or (not slug and row.get('workflow_id')):
-        slug = 'github-actions'
-    if isinstance(slug, str) and re.fullmatch(r'[a-z0-9-]+', slug, re.I):
-        return f'{slug.lower()}[bot]'
-    login = (row.get('creator') or {}).get('login')
-    if isinstance(login, str) and re.fullmatch(r'[a-z0-9-]+\[bot\]', login, re.I):
-        return login.lower()
-    return None
-
-
 def classify_checks(repo, latest, required_ids):
     ok, advisory = bool(latest), []
     expected = GOLEMS_SECURITY_CHECKS.copy() if repo.lower() == 'etanhey/golems' else set()
@@ -65,9 +53,9 @@ def classify_checks(repo, latest, required_ids):
         name = check_name(row)
         app = row.get('app') or {}
         workflow = row.get('workflowName')
-        bot = analyzer_bot(row)
+        creator = (row.get('creator') or {}).get('login')
         security = any(SECURITY_ANALYZER.search(re.sub(r'[-_]+', ' ', str(value).lower())) for value in
-                       (name, workflow, app.get('name'), bot))
+                       (name, workflow, app.get('name'), app.get('slug'), creator))
         if row.get('_kind') != 'workflow':
             expected.discard((workflow, name))
         if id(row) in required_ids:
@@ -81,7 +69,7 @@ def classify_checks(repo, latest, required_ids):
             print(f'NOT-OK security {name}: {result or row.get("status") or "UNKNOWN"}')
             ok = False
         elif result in watch['RED']:
-            advisory.append((' '.join(name.splitlines()), bot))
+            advisory.append(' '.join(name.splitlines()))
         elif result not in watch['GREEN']:
             print(f'NOT-OK {name}: {result or row.get("status") or "UNKNOWN"}')
             ok = False
@@ -91,7 +79,7 @@ def classify_checks(repo, latest, required_ids):
     return ok, advisory
 
 
-def unresolved_advisory_bots(repo, pr, bots, deadline):
+def unresolved_review_authors(repo, pr, deadline):
     owner, name = repo.split('/')
     command = ['api', 'graphql', '-f', f'query={REVIEW_THREADS}', '-f', f'owner={owner}',
                '-f', f'repo={name}', '-F', f'pr={pr}']
@@ -111,10 +99,7 @@ def unresolved_advisory_bots(repo, pr, bots, deadline):
             comments = thread['comments']['nodes']
             author = comments[0]['author'] if comments else None
             login = author.get('login') if isinstance(author, dict) else None
-            if not isinstance(login, str) or not login:
-                raise ValueError('could not identify the author of an unresolved review thread')
-            if login.lower() in bots:
-                unresolved.add(login.lower())
+            unresolved.add(login if isinstance(login, str) and login else 'unknown author')
         page = threads['pageInfo']
         if page['hasNextPage'] is False:
             return unresolved
@@ -125,18 +110,13 @@ def unresolved_advisory_bots(repo, pr, bots, deadline):
         cursor = ['-f', f'cursor={token}']
 
 
-def advisory_gate(repo, pr, advisory, ruling, deadline):
+def advisory_gate(repo, pr, ruling, deadline):
     if not ruling:
         print('NOT-OK advisory checks: pass --advisory-ruling <ref>')
         return False
-    unknown = sorted({name for name, bot in advisory if not bot})
-    if unknown:
-        print('NOT-OK advisory checks: could not identify the analyzer bot for ' + ', '.join(unknown))
-        return False
-    bots = {bot for _, bot in advisory}
-    unresolved = unresolved_advisory_bots(repo, pr, bots, deadline)
-    for bot in sorted(unresolved):
-        print(f'NOT-OK advisory checks: {bot} has unresolved review threads')
+    unresolved = unresolved_review_authors(repo, pr, deadline)
+    for author in sorted(unresolved):
+        print(f'NOT-OK advisory checks: unresolved review thread by {author}')
     return not unresolved
 
 
@@ -225,7 +205,7 @@ def preflight(repo, pr, head, advisory_ruling=None):
     checks_ok, advisory = classify_checks(repo, watch['latest_checks'](checks), required_ids)
     ok = ok and checks_ok
     if advisory and (ok or not advisory_ruling):
-        ok = advisory_gate(repo, pr, advisory, advisory_ruling, deadline) and ok
+        ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
     after = read_pr()
     stable_fields = ('headRefOid', 'baseRefName', 'state', 'isDraft')
@@ -242,7 +222,7 @@ def preflight(repo, pr, head, advisory_ruling=None):
         print('ADMIN-ELIGIBLE: BEHIND only' if ok and not advisory and after.get('mergeStateStatus') == 'BEHIND'
               else 'admin not allowed')
     if ok and advisory:
-        names = ', '.join(sorted({name for name, _ in advisory}))
+        names = ', '.join(sorted(set(advisory)))
         print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
         return 0
     print('MERGE-READY (CI and UI gates passed; routed review and authority still required)' if ok else 'NOT READY')
