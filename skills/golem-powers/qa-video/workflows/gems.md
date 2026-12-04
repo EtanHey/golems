@@ -71,12 +71,14 @@ empty transcript is a mode switch, not a reason to end the visual pass.
    six 1280×720 stills are 5.53M raw pixels; six 2822×2160 demo frames are 36.57M.
    Raw pixels are not a token estimate or a guarantee of fitting context; shrink
    further for large crops or a failed/overflowed read, down to singleton tasks.
-   Keep absolute paths, the adjacent batch's boundary frame, mode and remaining
-   deadline in each brief (SKILL.md § Execution routing owns role/model routing).
+   Keep absolute paths in the parent's manifest. Give each helper opaque IDs
+   (including the adjacent batch's boundary frame), mode and remaining deadline
+   (SKILL.md § Execution routing owns role/model routing).
    Every helper receives **every full-size frame** assigned as an attachment and
-   returns one record per frame; the parent records actual coverage:
-   `{frame_id, pts_s, finding, read_status, helper_id}`, plus unread IDs. `pts_s`
-   comes from the decoded ledger, never a filename. The parent merges records
+   returns JSON only as specified in the [T3 reader contract](../references/t3-image-reader.md),
+   with decoded `pts_s` in each readable finding and `NOT DETERMINED` for unread
+   or unclear images. The parent derives coverage from the receipts and joins
+   opaque IDs to the decoded ledger. The parent merges records
    by `(frame_id, pts_s)`, sorts by decoded timestamp, and collapses identical
    overlap records. Conflicting observations remain flagged for re-read, never
    silently overwritten. Compare merged reads with the complete extracted-frame

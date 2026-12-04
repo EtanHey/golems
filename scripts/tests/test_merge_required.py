@@ -129,6 +129,134 @@ class CollisionTests(unittest.TestCase):
             self.assertEqual(preflight('owner/repo', 1, head), 0)
 
 
+class AdvisoryPreflightTests(unittest.TestCase):
+    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo'):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+        head = 'a' * 40
+        pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN',
+                  isDraft=False, mergeStateStatus='BEHIND')
+        pages = iter(threads)
+
+        def gh_json(argv, **kwargs):
+            if argv[:2] == ['api', 'graphql']:
+                return next(pages)
+            self.assertEqual(argv[:2], ['pr', 'view'])
+            return pr
+
+        out, err = StringIO(), StringIO()
+        argv = ['merge-preflight', repo, '1', '--head', head]
+        if ruling is not None:
+            argv.extend(['--advisory-ruling', ruling])
+        with patch.dict(ns['watch'], {**NO_FILES, 'gh_json': gh_json,
+                'read_required_policy': lambda *a: ([('suite', None)], True),
+                'read_checks': lambda *a: [self.check('suite', required), *extra]}), \
+                patch('sys.argv', argv), redirect_stdout(out), redirect_stderr(err):
+            try:
+                rc = ns['main']()
+            except SystemExit as error:
+                rc = error.code
+        return rc, out.getvalue().splitlines(), err.getvalue()
+
+    @staticmethod
+    def check(name, conclusion='failure', app=None, status='completed'):
+        return dict(name=name, status=status, conclusion=conclusion, app=app)
+
+    @staticmethod
+    def page(*threads, cursor=None):
+        return {'data': {'repository': {'pullRequest': {'reviewThreads': {
+            'nodes': [dict(isResolved=resolved, comments={'nodes': [
+                {'author': {'__typename': kind, 'login': login}}]}) for resolved, kind, login in threads],
+            'pageInfo': dict(hasNextPage=cursor is not None, endCursor=cursor),
+        }}}}}
+
+    ADVISORY = dict(name='Example Analyzer', status='completed', conclusion='failure',
+                    app={'id': 99, 'slug': 'example-analyzer'})
+    LEGACY_ADVISORY = dict(context='DeepSource: Python', state='failure', creator=None)
+
+    def test_advisory_red_with_ruling_is_ready_with_note(self):
+        pages = [self.page((True, 'Bot', 'example-analyzer'), (True, 'User', 'other'))]
+        rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', pages)
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertEqual(lines[-1], 'READY-WITH-NOTE Example Analyzer (ruling: ruling-X)')
+        self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+
+    def test_advisory_red_without_ruling_is_not_ready(self):
+        rc, lines, err = self.gate([self.ADVISORY])
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
+        self.assertTrue(any('--advisory-ruling' in line for line in lines), lines)
+
+    def test_advisory_bot_unresolved_thread_on_later_page_blocks(self):
+        pages = [self.page(cursor='page-2'), self.page((False, 'Bot', 'example-analyzer'))]
+        rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', pages)
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertTrue(any('unresolved' in line and 'example-analyzer' in line for line in lines), lines)
+
+    def test_legacy_advisory_with_no_threads_is_ready_with_note(self):
+        rc, lines, err = self.gate([self.LEGACY_ADVISORY], 'ruling-X', [self.page()])
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertEqual(lines[-1], 'READY-WITH-NOTE DeepSource: Python (ruling: ruling-X)')
+
+    def test_legacy_advisory_with_unresolved_thread_blocks(self):
+        for kind, login in [('Bot', 'deepsource-io'), ('User', 'reviewer')]:
+            with self.subTest(kind=kind):
+                rc, lines, err = self.gate([self.LEGACY_ADVISORY], 'ruling-X', [self.page((False, kind, login))])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertTrue(any('unresolved' in line and login in line for line in lines), lines)
+
+    def test_legacy_secrets_status_is_security(self):
+        status = dict(context='DeepSource: Secrets', state='failure', creator=None)
+        rc, lines, err = self.gate([status], 'ruling-X', [self.page()])
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK security DeepSource: Secrets: FAILURE', lines)
+
+    def test_advisory_thread_read_failure_cannot_issue_receipt(self):
+        rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', [{'errors': [{'message': 'unavailable'}]}])
+        self.assertEqual(rc, 2, (lines, err))
+        self.assertIn('NOT READY: could not read advisory review threads', err)
+        self.assertFalse(any(line.startswith('READY-WITH-NOTE') for line in lines), lines)
+
+    def test_failed_or_pending_security_analyzer_blocks(self):
+        for check in [
+            self.check('Analyze (python)'),
+            self.check('Scan', app={'slug': 'secret-scanning'}),
+            self.check('Dependency Review', None, status='queued'),
+            self.check('Code Scanning', 'skipped'),
+        ]:
+            with self.subTest(check=check):
+                rc, lines, err = self.gate([check], 'ruling-X')
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
+                self.assertTrue(any('security' in line and check['name'] in line for line in lines), lines)
+
+    def test_missing_golems_codeql_job_blocks(self):
+        rows = [dict(self.check(name, 'success'), workflowName=workflow) for workflow, name in [
+            ('CodeQL', 'Analyze (javascript-typescript)'), ('Security Checks', 'Secret Scanning'),
+            ('Security Checks', 'Bun Dependency Audit'),
+        ]]
+        rows.append(dict(context='Analyze (python)', state='success'))
+        rc, lines, err = self.gate(rows, 'ruling-X', repo='EtanHey/golems')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
+        self.assertIn('NOT-OK security Analyze (python): MISSING', lines)
+
+    def test_required_red_and_advisory_pending_still_block(self):
+        for rows, required in [
+            ([self.ADVISORY], 'failure'),
+            ([self.check('Optional check', None, status='queued')], 'success'),
+        ]:
+            with self.subTest(required=required):
+                rc, lines, err = self.gate(rows, 'ruling-X', required=required)
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
+
+    def test_all_green_keeps_receipt(self):
+        rc, lines, err = self.gate()
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertEqual(lines[-1],
+                         'MERGE-READY (CI and UI gates passed; routed review and authority still required)')
+
+
 class AdminReceiptTests(unittest.TestCase):
     def test_admin_marker_requires_success_and_behind(self):
         from contextlib import redirect_stdout
