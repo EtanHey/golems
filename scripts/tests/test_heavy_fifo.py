@@ -14,6 +14,47 @@ import pytest
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 
 
+@pytest.fixture
+def fake_probe(tmp_path):
+    for state in ('legacy', 'broken', '1'):
+        package = tmp_path / state / 'brainlayer'
+        package.mkdir(parents=True)
+        (package / '__init__.py').write_text("raise ImportError('broken')" if state == 'broken' else '')
+        if state == '1':
+            (package / 'backup_priority.py').touch()
+    probe = tmp_path / "keg-python"
+    probe.write_text(f"""#!{sys.executable}
+import os, signal, sys, time
+from pathlib import Path
+
+home = Path.home()
+mode = home / 'probe-mode'
+state = mode.read_text() if mode.exists() else '0'
+slot = home / '.m4-heavy.lock'
+if sys.argv[1:3] == ['-I', '-c']:
+    sys.path.insert(0, str(home / state))
+    exec(sys.argv[3])
+    raise SystemExit(0)
+assert sys.argv[1:] == ['-I', '-m', 'brainlayer.backup_priority', '--check']
+with (home / 'probe-calls').open('a') as log:
+    log.write(f'{{state}} {{(slot / "owner").exists()}}\\n')
+if state == 'late':
+    if (slot / 'owner').exists():
+        mode.write_text('75')
+        raise SystemExit(75)
+    raise SystemExit(0)
+if state == 'signal':
+    os.kill(os.getpid(), signal.SIGKILL)
+if state == 'timeout':
+    time.sleep(60)
+if state in ('legacy', 'broken'):
+    raise SystemExit(1)
+raise SystemExit(int(state))
+""")
+    probe.chmod(0o700)
+    return probe
+
+
 def observe(check):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
@@ -25,7 +66,7 @@ def observe(check):
 
 
 @pytest.fixture
-def launch(tmp_path):
+def launch(tmp_path, fake_probe):
     children = []
     env = {key: value for key, value in os.environ.items() if not key.startswith("GOLEMS_HEAVY_")}
     env.update(HOME=str(tmp_path), GOLEMS_HEAVY_MIN_FREE_GB="0", GOLEMS_HEAVY_MAX_LOAD="99999")
@@ -36,7 +77,9 @@ def launch(tmp_path):
             host = "m4" if capacity == 2 else "m1"
             bootstrap = (
                 f"import sys,runpy; sys.path.insert(0,{str(HOOKS)!r}); "
-                f"import heavy_watchdog; heavy_watchdog.lane_host=lambda: {host!r}; "
+                f"from pathlib import Path; import heavy_lane,heavy_watchdog; "
+                f"heavy_watchdog.lane_host=lambda: {host!r}; "
+                f"heavy_lane.keg_python=lambda: Path({str(fake_probe)!r}); "
                 f"runpy.run_path({command[-1]!r},run_name='__main__')"
             )
             command = [sys.executable, "-c", bootstrap, "--lane-slots", "--limit-gb", "8"]
@@ -69,7 +112,7 @@ def launch(tmp_path):
 
 
 def stop_waiter(home, kind, job, child, *, capacity=1):
-    observe(lambda: "WAIT" in (home / f"{job}.log").read_text())
+    observe(lambda: "WAIT" in (home / f"{job}.log").read_text() or (home / f"{job}.started").exists())
     assert not (home / f"{job}.started").exists()
 
     def stopped():
@@ -96,6 +139,105 @@ def queue_path(home, kind, capacity=1):
     if kind == "lane":
         return home / (".m4-heavy.queue" if capacity == 2 else ".m1-heavy.queue")
     return home / ".local/state/golems/heavy-suite.lock.queue"
+
+
+@pytest.mark.parametrize(("mode", "expected_slot"), [("0", 1), ("75", 2), ("legacy", 1)])
+def test_backup_slot_selection(tmp_path, launch, mode, expected_slot):
+    (tmp_path / 'probe-mode').write_text(mode)
+    launch('lane', 'job', capacity=2)
+    observe((tmp_path / 'job.started').exists)
+    primary = tmp_path / '.m4-heavy.lock'
+    secondary = tmp_path / '.m4-heavy-2.lock'
+    assert primary.exists() == (expected_slot == 1)
+    assert secondary.exists() == (expected_slot == 2)
+    expected = [f'{mode} False', f'{mode} True'] if expected_slot == 1 else ['75 False']
+    assert (tmp_path / 'probe-calls').read_text().splitlines() == expected
+
+
+@pytest.mark.parametrize(("mode", "reason"), [
+    ('75', 'primary reserved (backup)'),
+    ('2', 'primary withheld: probe unverifiable'),
+    ('1', 'primary withheld: probe failed rc=1'),
+    ('signal', 'primary withheld: probe failed rc=-9'),
+    ('timeout', 'primary withheld: probe timeout'),
+    ('missing', 'primary withheld: probe unverifiable'),
+    ('broken', 'primary withheld: probe failed rc=1'),
+])
+def test_backup_probe_withholds_primary(tmp_path, launch, fake_probe, mode, reason):
+    (tmp_path / 'probe-mode').write_text(mode)
+    if mode == 'missing':
+        fake_probe.unlink()
+    secondary = tmp_path / '.m4-heavy-2.lock'
+    secondary.mkdir()
+    (tmp_path / 'job.release').touch()
+    child = launch('lane', 'job', capacity=2, wait=.5)
+    assert child.wait(timeout=5) == 75
+    assert not (tmp_path / '.m4-heavy.lock').exists()
+    assert secondary.is_dir()
+    assert not (tmp_path / 'job.started').exists()
+    assert f'WAIT {reason}' in (tmp_path / 'job.log').read_text()
+
+
+def test_backup_late_reservation_releases_primary_and_keeps_ticket(tmp_path, launch):
+    mode = tmp_path / 'probe-mode'
+    mode.write_text('late')
+    primary = tmp_path / '.m4-heavy.lock'
+    # Leave the second slot free. A failed post-mkdir check must still keep the ticket.
+    older = launch('lane', 'older', capacity=2)
+    stop_waiter(tmp_path, 'lane', 'older', older, capacity=2)
+    assert (tmp_path / 'probe-calls').read_text().splitlines()[:2] == ['late False', 'late True']
+    assert not primary.exists()
+    assert not (primary / 'owner').exists()
+    queue = queue_path(tmp_path, 'lane', capacity=2)
+    (ticket,) = queue.glob('*.ticket')
+
+    later = launch('lane', 'later', capacity=2)
+    observe(lambda: f'behind ticket {ticket.name}' in (tmp_path / 'later.log').read_text()
+            or (tmp_path / 'later.started').exists())
+    assert ticket.exists()
+    assert not (tmp_path / 'later.started').exists()
+    # Hold the secondary during readmission so eventual primary release cannot hide overtaking.
+    (tmp_path / '.m4-heavy-2.lock').mkdir()
+    mode.write_text('0')
+    older.send_signal(signal.SIGCONT)
+    observe((tmp_path / 'older.started').exists)
+    assert (primary / 'owner').is_file()
+    assert not ticket.exists()
+    assert not (tmp_path / 'later.started').exists()
+    (tmp_path / 'older.release').touch()
+    assert older.wait(timeout=5) == 0
+    observe((tmp_path / 'later.started').exists)
+    assert later.poll() is None
+
+
+def test_backup_reservation_blocks_queued_reacquisition(tmp_path, launch):
+    primary = tmp_path / '.m4-heavy.lock'
+    (tmp_path / '.m4-heavy-2.lock').mkdir()
+    holder = launch('lane', 'holder', capacity=2)
+    observe((tmp_path / 'holder.started').exists)
+    contender = launch('lane', 'contender', capacity=2, wait=2)
+    stop_waiter(tmp_path, 'lane', 'contender', contender, capacity=2)
+    (ticket,) = queue_path(tmp_path, 'lane', capacity=2).glob('*.ticket')
+    (tmp_path / 'probe-mode').write_text('75')
+    assert holder.poll() is None and primary.is_dir()
+    (tmp_path / 'holder.release').touch()
+    assert holder.wait(timeout=5) == 0
+    contender.send_signal(signal.SIGCONT)
+    calls = tmp_path / 'probe-calls'
+    observe(lambda: (calls.exists() and '75 False' in calls.read_text())
+            or (tmp_path / 'contender.started').exists())
+    assert not (tmp_path / 'contender.started').exists(), 'queued contender took the reserved primary'
+    assert not primary.exists()
+    assert ticket.exists()
+    assert contender.wait(timeout=5) == 75
+
+
+def test_backup_probe_is_m4_only(tmp_path, launch):
+    (tmp_path / 'probe-mode').write_text('75')
+    launch('lane', 'job')
+    observe((tmp_path / 'job.started').exists)
+    assert (tmp_path / '.m1-heavy.lock').is_dir()
+    assert not (tmp_path / 'probe-calls').exists()
 
 
 @pytest.mark.parametrize("kind", ["suite", "lane"])
