@@ -41,6 +41,22 @@ function run(f, ...args) {
   const r = spawnSync('node', [path.join(f.source, 'scripts/hooks/install-hooks.mjs'), '--host', 'client', '--source', f.source, ...args], { env: f.env, encoding: 'utf8' });
   return { status: r.status, out: r.stdout + r.stderr };
 }
+function pretendAccountHome(f, tailscaleFixture = null) {
+  const preload = path.join(f.root, 'fixture-home.cjs');
+  writeFileSync(preload, `
+const os = require('node:os'), fs = require('node:fs'), child = require('node:child_process');
+const fixture = ${JSON.stringify(tailscaleFixture)};
+const exists = fs.existsSync, spawn = child.spawnSync;
+const binary = '/usr/local/bin/tailscale';
+os.userInfo = () => ({ homedir: process.env.HOME });
+fs.existsSync = file => file === binary || exists(file);
+child.spawnSync = (file, ...args) => file === 'tailscale' || file === binary
+  ? fixture ? spawn(fixture, ...args) : { status: null }
+  : spawn(file, ...args);
+require('node:module').syncBuiltinESMExports();
+`);
+  f.env.NODE_OPTIONS = '--require=' + preload;
+}
 function rehash(f, relative, text) {
   writeFileSync(path.join(f.source, relative), text);
   const at = path.join(f.source, 'MANIFEST.json'), m = JSON.parse(readFileSync(at));
@@ -182,9 +198,7 @@ test('M1 installs hooks and env-scrub when Cargo fails, leaving Firecrawl stdio 
   const legacy = '[mcp_servers.firecrawl]\ncommand = "/synthetic/.cargo/bin/firecrawl-local"\nargs = ["mcp", "--public-only"]\n';
   writeFileSync(config, legacy);
   // Treat only this scratch home as the account home. Cargo exits before launchd.
-  const preload = path.join(f.root, 'fixture-home.cjs');
-  writeFileSync(preload, "require('node:os').userInfo = () => ({ homedir: process.env.HOME }); require('node:module').syncBuiltinESMExports();");
-  f.env.NODE_OPTIONS = '--require=' + preload;
+  pretendAccountHome(f);
   const cargo = path.join(f.home, '.cargo/bin/cargo');
   mkdirSync(path.dirname(cargo), { recursive: true });
   writeFileSync(cargo, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -200,25 +214,34 @@ test('M1 installs hooks and env-scrub when Cargo fails, leaving Firecrawl stdio 
   expect(status.out).toContain('settings-drift=1');
 });
 
-test('M1 refuses an occupied Firecrawl Serve port before writing anything', () => {
-  const f = fixture();
+test('M1 installs hooks and env-scrub despite a conflicting Firecrawl Serve mapping', () => {
+  const f = fixture(), config = path.join(f.home, '.codex/config.toml');
   writeFileSync(path.join(f.env.PATH, 'scutil'), '#!/bin/sh\nprintf "%s\\n" Locals-MacBook-Pro\n', { mode: 0o755 });
-  const preload = path.join(f.root, 'fixture-home.cjs');
-  writeFileSync(preload, "require('node:os').userInfo = () => ({ homedir: process.env.HOME }); require('node:module').syncBuiltinESMExports();");
-  f.env.NODE_OPTIONS = '--require=' + preload;
+  mkdirSync(path.dirname(config));
+  const legacy = '[mcp_servers.firecrawl]\ncommand = "firecrawl-local"\nargs = ["mcp", "--public-only"]\n';
+  writeFileSync(config, legacy);
+  const tailFixture = path.join(f.root, 'tailscale-stub');
+  pretendAccountHome(f, tailFixture);
   const mutation = path.join(f.root, 'serve-mutated');
-  writeFileSync(path.join(f.env.PATH, 'tailscale'), `#!/bin/sh
+  writeFileSync(tailFixture, `#!/bin/sh
 case "$*" in
   "status --json") printf '%s\\n' '{"Self":{"DNSName":"m1.example.invalid."}}';;
   "serve status --json") printf '%s\\n' '{"TCP":{"3913":{"HTTPS":true}},"Web":{"m1.example.invalid:3913":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8000"}}}}}';;
   *) : > "${mutation}"; exit 1;;
 esac
 `, { mode: 0o755 });
-  const before = snapshot(f.home);
   const installed = run(f, '--apply');
-  expect(installed.status).toBe(1);
-  expect(installed.out).toContain('port 3913 already has a different Serve mapping; refusing installation');
-  expect(snapshot(f.home)).toEqual(before);
+  expect(installed.status, installed.out).toBe(0);
+  expect(installed.out).toContain('firecrawl-tailnet drift: port 3913 already has a different Serve mapping');
+  expect(readFileSync(config, 'utf8')).toBe(legacy + '\n[shell_environment_policy]\nignore_default_excludes = false\n');
+  expect(existsSync(path.join(f.home, '.claude/hooks/golems-hooks-release.json'))).toBe(true);
+  expect(existsSync(path.join(f.home, '.codex/hooks.json'))).toBe(true);
+  expect(existsSync(path.join(f.home, '.golems/firecrawl'))).toBe(false);
+  expect(existsSync(path.join(f.home, 'Library/LaunchAgents'))).toBe(false);
+  const status = run(f, '--status');
+  expect(status.status).toBe(1);
+  expect(status.out).toContain('firecrawl-tailnet drift: port 3913 already has a different Serve mapping');
+  expect(status.out).toContain('codex firecrawl=stdio');
   expect(existsSync(mutation)).toBe(false);
 });
 test('R1: client Claude and Codex shell fallbacks give release repair instructions', () => {

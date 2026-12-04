@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { launchctl, xml } from './fleet-jobs.mjs';
 import { machineHost } from './machine-host.mjs';
@@ -69,9 +69,18 @@ const launchDomain = () => `gui/${process.getuid()}`;
 const actualHome = home => realpathSync(home) === realpathSync(userInfo().homedir);
 const stableNode = () => ['/opt/homebrew/bin/node', '/usr/local/bin/node', process.execPath].find(existsSync);
 
-function tailscale(args) {
-  return spawnSync('tailscale', args, { encoding: 'utf8', timeout: 15_000 });
+export function createTailscaleCommand({
+  candidates = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'],
+  exists = existsSync, spawn = spawnSync,
+} = {}) {
+  return args => {
+    const binary = candidates.find(file => isAbsolute(file) && exists(file));
+    if (!binary) return { status: null };
+    return spawn(binary, args, { encoding: 'utf8', timeout: 15_000, env: {} });
+  };
 }
+
+const tailscale = createTailscaleCommand();
 
 function tailscaleJson(command, args) {
   const result = command([...args, '--json']);
@@ -240,16 +249,19 @@ export function reportFirecrawlStatus({ home = homedir(), node = stableNode(), c
 
 export function prepareFirecrawlConfig(plan, source, { home = homedir(), node = stableNode(), tailscaleCommand = tailscale } = {}) {
   if (!plan?.firecrawl) return plan;
+  const skipMigration = reason => {
+    console.error(`${reason}; Codex config migration skipped`);
+    return { ...plan, configNext: plan.configWithoutFirecrawl, firecrawl: undefined };
+  };
   const activate = actualHome(home);
   const tailnet = activate ? inspectFirecrawlServe(tailscaleCommand) : null;
-  // Check before changing either Firecrawl service or the client's wiring.
-  if (tailnet?.state === 'conflict') throw new Error(`firecrawl-tailnet drift: ${tailnet.problem}; refusing installation`);
+  // Leave the existing mapping and Firecrawl services alone while hooks proceed.
+  if (tailnet?.state === 'conflict') return skipMigration(`firecrawl-tailnet drift: ${tailnet.problem}`);
   try {
     if (plan.firecrawl === 'conflict') throw new Error('cannot safely migrate the Codex entry');
     if (activate) installFirecrawlServices(source, home, node, tailnet.hostname);
   } catch (error) {
-    console.error(`firecrawl drift: ${error.message}; Codex config migration skipped`);
-    return { ...plan, configNext: plan.configWithoutFirecrawl, firecrawl: undefined };
+    return skipMigration(`firecrawl drift: ${error.message}`);
   }
   if (activate) {
     try {

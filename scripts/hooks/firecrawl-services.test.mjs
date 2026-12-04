@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { ensureFirecrawlServe, firecrawlLayout, inspectFirecrawlServe, reportFirecrawlStatus } from './firecrawl-services.mjs';
+import { createTailscaleCommand, ensureFirecrawlServe, firecrawlLayout, inspectFirecrawlServe, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
 const hostname = 'm1.example.invalid';
 const hostPort = hostname + ':3913';
@@ -12,6 +12,22 @@ const mapping = {
   TCP: { 3913: { HTTPS: true } },
   Web: { [hostPort]: { Handlers: { '/': { Proxy: proxy } } } },
 };
+
+test('Serve chooses the first existing absolute Tailscale candidate with an empty environment', () => {
+  const tried = [], calls = [];
+  const candidates = ['tailscale', '/synthetic/missing/tailscale', '/synthetic/cli/tailscale', '/synthetic/fallback/tailscale'];
+  const choose = createTailscaleCommand({
+    candidates,
+    exists: file => { tried.push(file); return file === 'tailscale' || file === candidates[2] || file === candidates[3]; },
+    spawn: (...args) => { calls.push(args); return { status: 0 }; },
+  });
+  assert.equal(choose(['status', '--json']).status, 0);
+  assert.deepEqual(tried, candidates.slice(1, 3));
+  assert.deepEqual(calls, [[candidates[2], ['status', '--json'], { encoding: 'utf8', timeout: 15_000, env: {} }]]);
+  const missing = createTailscaleCommand({ candidates, exists: () => false,
+    spawn: () => assert.fail('no Tailscale binary was selected') });
+  assert.equal(inspectFirecrawlServe(missing).state, 'unavailable');
+});
 
 function serveFixture(config) {
   const calls = [];

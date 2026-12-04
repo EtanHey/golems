@@ -48,9 +48,10 @@ and Node 22 or newer with npm on the first install. It installs
 `127.0.0.1:3912` and the MCP front at `http://127.0.0.1:3913/mcp`. Once
 both jobs are ready, Tailscale Serve shares only the front at
 `https://<m1-tailnet-name>:3913/mcp`. The installer derives the name from
-the node's Tailscale status and refuses an occupied port with a different
-mapping or Funnel enabled. Cloud fallback and private scrape targets are
-disabled. Logs are under
+the node's Tailscale status using an absolute CLI path. An occupied port
+with a different mapping or Funnel enabled skips Firecrawl setup and its
+Codex migration while hook installation continues. Cloud fallback and
+private scrape targets are disabled. Logs are under
 `~/Library/Logs/golems/firecrawl/`.
 
 Once both jobs answer their readiness checks, the installer replaces the
