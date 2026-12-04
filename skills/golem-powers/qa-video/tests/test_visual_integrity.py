@@ -1,4 +1,5 @@
 """Synthetic integrity checks; no model calls."""
+from image_fixture import PNG
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -83,7 +84,7 @@ def test_mixed_coverage_and_complete_exit(tmp_path, valid):
     helper = tmp_path/'helper.py'
     helper.write_text("import sys\nfrom pathlib import Path\nprint('Coverage: 1/1; complete;')\nprint('tile '+ ('0' if Path(sys.argv[-1]).stem == 'good' else '25') + ': visible')\n")
     for name in ('good', 'bad'):
-        (tmp_path/(name+'.png')).write_bytes(b'synthetic')
+        (tmp_path/(name+'.png')).write_bytes(PNG)
     index = tmp_path/'index.tsv'
     index.write_text('good.png\t0\t10\t20\ttest\n' + ('' if valid else 'bad.png\t0\t10\t20\ttest\n'))
     result = subprocess.run([sys.executable, str(Path(batch.__file__)), '--helper', str(helper), '--index', str(index), '--workdir', str(tmp_path), '--question', 'facts'], capture_output=True, text=True)

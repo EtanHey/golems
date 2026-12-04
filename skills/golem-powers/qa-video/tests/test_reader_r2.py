@@ -1,4 +1,5 @@
 """Round-two reviewer repros. Synthetic data only, no model/credential calls."""
+from image_fixture import PNG
 import hashlib
 import importlib.util
 import json
@@ -26,7 +27,7 @@ def check(work, session):
 def native(work, *, error=False, pointer=False):
     directory = work/'must-read' if pointer else work/'dense'
     directory.mkdir()
-    image = directory/'frame.png'; image.write_bytes(b'synthetic')
+    image = directory/'frame.png'; image.write_bytes(PNG)
     seed(work, image)
     session = work/'judge.jsonl'
     session.write_text('\n'.join(map(json.dumps, [
@@ -54,7 +55,7 @@ def test_pointer_only_judge_after_gatherer_failures_does_not_admit(tmp_path):
 
 
 def test_old_helper_receipt_cannot_satisfy_new_run(tmp_path):
-    image = tmp_path/'frame.png'; image.write_bytes(b'same synthetic pixels')
+    image = tmp_path/'frame.png'; image.write_bytes(PNG)
     seed(tmp_path, image, 'new-run')
     receipts = tmp_path/'helper-receipts'; receipts.mkdir()
     (receipts/'old.json').write_text(json.dumps({'run_id': 'old-run', 'exit_code': 0,
@@ -67,7 +68,7 @@ def test_old_helper_receipt_cannot_satisfy_new_run(tmp_path):
 def test_primary_plan_counts_sixty_sheets_and_holds(tmp_path):
     dense = tmp_path/'dense'; dense.mkdir()
     for i in range(60):
-        (dense/f'sheet-{i}.png').write_bytes(b'synthetic')
+        (dense/f'sheet-{i}.png').write_bytes(PNG)
     (dense/'index.tsv').write_text(''.join(f'sheet-{i}.png\t0\t1\t1\tfixture\n' for i in range(60)))
     result = subprocess.run(['bash', str(S/'default.sh'), 'plan', '/unused.mov', str(tmp_path)],
                             capture_output=True, text=True)
@@ -97,7 +98,7 @@ def test_saved_native_read_without_fresh_child_source_is_not_admitted(tmp_path):
 
 
 def test_old_summary_cannot_satisfy_new_run(tmp_path):
-    image = tmp_path/'frame.png'; image.write_bytes(b'synthetic')
+    image = tmp_path/'frame.png'; image.write_bytes(PNG)
     seed(tmp_path, image, 'new-run')
     (tmp_path/'visual/summary.json').write_text(json.dumps({'run_id': 'old-run', 'sheets': [
         {'sheet': str(image), 'state': 'READ', 'ok': True}]}))
@@ -108,7 +109,7 @@ def test_old_summary_cannot_satisfy_new_run(tmp_path):
 def test_gather_cannot_shrink_sixty_sheet_run_to_one_call(tmp_path):
     dense = tmp_path/'dense'; dense.mkdir()
     for i in range(60):
-        (dense/f'sheet-{i}.png').write_bytes(b'synthetic')
+        (dense/f'sheet-{i}.png').write_bytes(PNG)
     (dense/'index.tsv').write_text(''.join(f'sheet-{i}.png\t0\t1\t1\tfixture\n' for i in range(60)))
     result = subprocess.run([sys.executable, str(S/'reader-policy.py'), 'admit', str(tmp_path)], capture_output=True, text=True)
     assert result.returncode != 0

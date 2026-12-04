@@ -45,12 +45,15 @@ def release(tmp_path, truncate_first=0, roles=True):
     (bin_dir / 'truncate_first').write_text(str(truncate_first))
     sheet = tmp_path / 'frames' / 'sheet_001.jpg'
     sheet.parent.mkdir()
-    sheet.write_bytes(b'\xff\xd8\xff\xe0 synthetic jpeg')
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=16x16',
+                    '-frames:v', '1', '-threads', '1', sheet], check=True)
     (sheet.parent / 'index.tsv').write_text('sheet_001.jpg\t0.000\t10\t1\tclick-save\n')
     env = {k: v for k, v in os.environ.items() if k not in ('GOLEMS_ROOT', 'QA_VIDEO_VISUAL_TIER')}
-    env.update(PATH=f'{bin_dir}{os.pathsep}{env["PATH"]}', HOME=str(tmp_path / 'home'))
+    env.update(PATH=f'{bin_dir}{os.pathsep}{env["PATH"]}', HOME=str(tmp_path / 'home'),
+               GIT_CEILING_DIRECTORIES=str(tmp_path))
     scripts = root / 'skills/golem-powers/qa-video/scripts'
-    assert subprocess.run(['git', '-C', str(scripts), 'rev-parse'], capture_output=True).returncode != 0
+    assert subprocess.run(['git', '-C', str(scripts), 'rev-parse'],
+                          env=env, capture_output=True).returncode != 0
     return scripts, sheet, env, bin_dir
 
 

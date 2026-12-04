@@ -1,4 +1,5 @@
 """Offline regressions for the five confirmed QV1 review blockers."""
+from image_fixture import PNG
 import importlib.util
 import json
 import os
@@ -19,7 +20,7 @@ spec.loader.exec_module(batch)
 
 def cli(tmp_path, finding):
     image = tmp_path/'sheet.png'
-    image.write_bytes(b'synthetic')
+    image.write_bytes(PNG)
     (tmp_path/'index.tsv').write_text('sheet.png\t0\t10\t20\tsynthetic\n')
     helper = tmp_path/'helper.py'
     helper.write_text("print('Coverage: 1/1; complete;')\nprint(" + repr(finding) + ")\n")
@@ -68,7 +69,7 @@ def run_args(tmp_path):
 
 def test_retry_entry_deadline_preserves_identity_and_attempt(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path/'first.png').write_bytes(b'synthetic')
+    (tmp_path/'first.png').write_bytes(PNG)
     now, writes = [0.], [0]
     real_atomic = batch.atomic
     def atomic(path, text):
@@ -90,7 +91,7 @@ def test_retry_entry_deadline_preserves_identity_and_attempt(tmp_path, monkeypat
 
 
 def test_retry_oserror_is_fresh_failed_attempt(tmp_path, monkeypatch):
-    (tmp_path/'sheet.png').write_bytes(b'synthetic')
+    (tmp_path/'sheet.png').write_bytes(PNG)
     (tmp_path/'index.tsv').write_text('sheet.png\t0\t10\t20\tsynthetic\n')
     calls = []
     def read(*args):
@@ -113,7 +114,7 @@ def test_setup_obeys_total_deadline(tmp_path, monkeypatch):
     fake.chmod(0o755)
     monkeypatch.setenv('PATH', str(tmp_path)+os.pathsep+os.environ['PATH'])
     image = tmp_path/'sheet.png'
-    image.write_bytes(b'synthetic')
+    image.write_bytes(PNG)
     start = time.monotonic()
     result = subprocess.run([sys.executable, str(SCRIPT), '--helper', str(SCRIPT.with_name('visual-gather.py')), '--budget-seconds', '.15', '--workdir', str(tmp_path), '--question', 'facts', str(image)], capture_output=True, text=True, timeout=2)
     assert time.monotonic() - start < .55

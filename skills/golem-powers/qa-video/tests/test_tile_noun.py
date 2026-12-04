@@ -4,6 +4,7 @@ All texts are synthetic reviewer repros. No provider calls or private data.
 The base script is read at the PR's pinned origin/master SHA, not a hand-coded
 T verdict table. QA_VIDEO_TEST_BASE=1 replays candidate checks on that base.
 """
+from image_fixture import PNG
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,7 @@ def candidate_script(base_script):
 def cli(script, work, finding, tile_count=20):
     work.mkdir(parents=True)
     image = work / 'sheet.png'
-    image.write_bytes(b'offline synthetic image')
+    image.write_bytes(PNG)
     (work / 'frames.tsv').write_text(''.join(
         f'sheet.png\t{i}\t{2+i/10:.3f}\tframe-{i}.jpg\t{2+i/10:.3f}\tdense\tsheet.png\tsha\t\t\n'
         for i in range(tile_count)))

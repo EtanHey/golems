@@ -1,4 +1,5 @@
 """The default must stop before shell inference and name native attachments."""
+from image_fixture import PNG
 from pathlib import Path
 import subprocess
 import sys
@@ -27,7 +28,7 @@ def test_gather_stops_without_launching_shell_reader(tmp_path):
 
 def test_batch_requires_explicit_legacy_helper(tmp_path):
     image = tmp_path/'frame.png'
-    image.write_bytes(b'fixture')
+    image.write_bytes(PNG)
     trap = tmp_path/'bin'
     trap.mkdir()
     for name in ['claude', 'agy']:

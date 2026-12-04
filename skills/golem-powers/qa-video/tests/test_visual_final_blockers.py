@@ -1,4 +1,5 @@
 """Offline compound-failure regressions from the final QV1 review."""
+from image_fixture import PNG
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ DRIVER = Path(__file__).parents[1]/'scripts/visual-batch.py'
 def run(tmp_path, body, *, production=True, count=1, budget=4, setup=False):
     images = [tmp_path/f'{i}.png' for i in range(count)]
     for image in images:
-        image.write_bytes(b'synthetic')
+        image.write_bytes(PNG)
     (tmp_path/'index.tsv').write_text(''.join(f'{p.name}\t0\t10\t20\tsynthetic\n' for p in images))
     helper = tmp_path/('agy' if production else 'helper.py')
     helper.write_text('#!'+sys.executable+'\nimport os,sys,time,json\nfrom pathlib import Path\nwork=Path(__file__).parent\nwith (work/"launches").open("a") as f: f.write(str(os.getpid())+"\\n")\n'+body)

@@ -1,4 +1,5 @@
 """No model calls: exercise the attached-image adapter and batch contract."""
+from image_fixture import PNG
 import importlib.util
 import json
 from pathlib import Path
@@ -30,7 +31,7 @@ def test_output_uses_batch_contract(tmp_path):
 
 def test_cli_success_retains_receipt_and_private_temp(tmp_path,monkeypatch,capsys):
  import subprocess
- image=tmp_path/'a.png';image.write_bytes(b'synthetic PNG bytes')
+ image=tmp_path/'a.png';image.write_bytes(PNG)
  helper.visual.policy.begin(tmp_path)
  monkeypatch.setenv('QA_VIDEO_ADMISSION',str(helper.visual.policy.admit(tmp_path,[image])))
  model='claude-haiku-5-5'
@@ -53,7 +54,7 @@ def test_cli_success_retains_receipt_and_private_temp(tmp_path,monkeypatch,capsy
 
 def test_cli_failed_provider_is_not_a_read(tmp_path,monkeypatch,capsys):
  import subprocess
- image=tmp_path/'a.png';image.write_bytes(b'png')
+ image=tmp_path/'a.png';image.write_bytes(PNG)
  helper.visual.policy.begin(tmp_path)
  monkeypatch.setenv('QA_VIDEO_ADMISSION',str(helper.visual.policy.admit(tmp_path,[image])))
  monkeypatch.setattr(helper,'run_provider',lambda *a,**k:subprocess.CompletedProcess([],1,'','auth failed'))

@@ -329,6 +329,17 @@
       "bug_sha": "016d044a199a67df2a1e424140b3ae554f712a13",
       "fix_sha": "56cfb0e5042b6c0178ae9d097b1f4ade81464195",
       "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_tile_noun.py"
+    },
+    {
+      "id": "qa-video-retina-admission",
+      "metric": "real reader admission CLI bounds image dimensions and bytes while preserving source hashes and rejecting changed upload bytes",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "b634e9b462f5467af138bde36fb143c9581ffe0c",
+      "fix_sha": "fdbbf21d88b3dbba30646482e856003945e524ca",
+      "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_retina_admission.py"
     }
   ]
 }

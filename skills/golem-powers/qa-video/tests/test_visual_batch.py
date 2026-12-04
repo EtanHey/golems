@@ -1,4 +1,5 @@
 """Offline scheduler checks using a subprocess helper; no provider requests."""
+from image_fixture import PNG
 import importlib.util
 import json
 import os
@@ -48,7 +49,7 @@ print(str(image) + ': synthetic finding' + ('; color NOT DETERMINED' if (image.p
 ''')
     images = [tmp_path / f'{i}.png' for i in range(8)]
     for image in images:
-        image.write_bytes(b'synthetic stub input')
+        image.write_bytes(PNG)
     index = tmp_path / 'index.tsv'
     index.write_text('sheet_file\twindow_start_s\tfps\ttiles\tlabel\n' +
                      ''.join(f'{p.name}\t0\t10\t20\ttest\n' for p in images))
@@ -99,7 +100,10 @@ def test_concurrent_incremental_progress_and_cap(setup):
 
 def test_budget_partial_and_unread(setup):
     work, launch = setup
-    code, result, _ = finish(launch('--concurrency', '1', '--budget-seconds', '.12'))
+    subprocess.run([sys.executable, SKILL/'scripts/reader-policy.py', 'admit', work,
+                    '--index', work/'index.tsv'], check=True)
+    code, result, _ = finish(launch('--concurrency', '1', '--budget-seconds', '.12',
+                                    '--admission', str(work/'visual/cost-admission.json')))
     assert code != 0 and result['status'] == 'BUDGET_EXCEEDED'
     assert 0 < result['completed'] < 8
     assert len(result['unread']) == 8 - result['completed']
@@ -165,7 +169,7 @@ def test_setup_auth_error_is_propagated(monkeypatch, capsys):
 def test_eta_matches_throughput_and_can_rise(tmp_path, monkeypatch, slowdown):
     monkeypatch.chdir(tmp_path)
     for i in range(12):
-        Path(str(i)).write_bytes(b'synthetic')
+        Path(str(i)).write_bytes(PNG)
     spec = importlib.util.spec_from_file_location('batch', DRIVER)
     batch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(batch)
@@ -243,7 +247,7 @@ print(json.dumps({'status': 'SUCCESS', 'response': json.dumps({'images': items})
     monkeypatch.setenv('SHEET_RESPONSE', json.dumps(fixture))
     images = [tmp_path/f'moment-00-{position}.jpg' for position in ('start', 'midpoint')]
     for image in images:
-        image.write_bytes(b'provider fixture input')
+        image.write_bytes(PNG)
     (tmp_path/'index.tsv').write_text(''.join(f'{image.name}\t0\t10\t20\ttest\n' for image in images))
     result = subprocess.run([sys.executable, str(DRIVER), '--model', 'fixture-model',
                              '--helper', str(DRIVER.with_name('visual-gather.py')),
@@ -306,6 +310,6 @@ def test_cached_model_avoids_concurrent_setup(setup, monkeypatch):
                      helper=SKILL/'scripts/visual-gather.py', question='facts')
     monkeypatch.chdir(work)
     for name in ('a', 'b', 'c'):
-        Path(name).write_bytes(b'synthetic')
+        Path(name).write_bytes(PNG)
     assert batch.run(args, ['a', 'b', 'c']) == 0
     assert lookups == [1] and models == ['fixture-model']*3
