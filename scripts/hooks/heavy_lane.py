@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import shlex
+import shutil
 import stat
 import subprocess
 import time
@@ -14,6 +15,14 @@ import heavy_queue
 import heavy_watchdog as watchdog
 
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+BACKUP_PROBE_TIMEOUT = 2
+PRE_RESERVATION_TOKEN = 'brainlayer-pre-reservation'
+PRE_RESERVATION_CHECK = f"""
+import importlib.util
+import brainlayer
+if importlib.util.find_spec('brainlayer.backup_priority') is None:
+    print({PRE_RESERVATION_TOKEN!r})
+"""
 
 
 class Cancelled(Exception):
@@ -59,6 +68,50 @@ def holder_status(path):
         return 'unverified owner'
 
 
+def keg_python():
+    # Discover the native Apple Silicon prefix without executing Homebrew or
+    # trusting the caller's PATH. Resolve the keg, keeping its venv entry point.
+    brew = shutil.which('brew', path='/opt/homebrew/bin')
+    if brew is None:
+        raise FileNotFoundError('native Homebrew unavailable')
+    keg = (Path(brew).parent.parent / 'opt/brainlayer').resolve(strict=True)
+    return keg / 'libexec/venv/bin/python'
+
+
+def primary_withhold_reason(deadline, home):
+    """Return a WAIT detail, or None if the primary may be used."""
+    probe_deadline = min(deadline, time.monotonic() + BACKUP_PROBE_TIMEOUT)
+
+    def invoke(args, stdout=subprocess.DEVNULL):
+        remaining = probe_deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(args, BACKUP_PROBE_TIMEOUT)
+        return subprocess.run([str(python), '-I', *args], timeout=remaining,
+                              env={'HOME': str(home), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'},
+                              stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL)
+
+    try:
+        python = keg_python()
+        result = invoke(['-m', 'brainlayer.backup_priority', '--check'])
+        if result.returncode == 0:
+            return None
+        if result.returncode == 75:
+            return 'primary reserved (backup)'
+        if result.returncode == 2:
+            return 'primary withheld: probe unverifiable'
+        if result.returncode == 1:
+            # A generic failure carries no admission evidence. Ask the same keg
+            # independently whether BrainLayer imports and the module is absent.
+            legacy = invoke(['-c', PRE_RESERVATION_CHECK], stdout=subprocess.PIPE)
+            if legacy.returncode == 0 and legacy.stdout == (PRE_RESERVATION_TOKEN + '\n').encode():
+                return None
+        return f'primary withheld: probe failed rc={result.returncode}'
+    except subprocess.TimeoutExpired:
+        return 'primary withheld: probe timeout'
+    except (OSError, RuntimeError):
+        return 'primary withheld: probe unverifiable'
+
+
 class LaneSlot:
     def __init__(self, lane, command, notice):
         self.lane, self.command, self.notice = lane, command, notice
@@ -82,9 +135,11 @@ class LaneSlot:
         self.notice(line)
 
     def acquire(self, poll, deadline):
-        paths = [Path.home()/f'.{self.host}-heavy.lock']
-        if self.host == 'm4': paths.append(Path.home()/'.m4-heavy-2.lock')
-        gate = Path.home()/'.local/bin/m4-heavy-gate'
+        home = Path.home()
+        primary = home/f'.{self.host}-heavy.lock'
+        paths = [primary]
+        if self.host == 'm4': paths.append(home/'.m4-heavy-2.lock')
+        gate = home/'.local/bin/m4-heavy-gate'
         next_notice = 0
         if self.host != 'm4' or not gate.exists():
             self.log_message(f'{self.lane} pressure gate missing on this host; relying on lane slot alone {time.strftime("%H:%M")} pid={os.getpid()} host={self.host}')
@@ -100,14 +155,27 @@ class LaneSlot:
                             if blocker is not None:
                                 detail = str(blocker)
                             else:
+                                withheld = None
                                 for path in paths:
-                                    if self.take(path):
-                                        queue.leave()
-                                        break
-                                else:
-                                    detail = 'lane slots occupied'
+                                    check_primary = self.host == 'm4' and path == primary
+                                    if check_primary:
+                                        withheld = primary_withhold_reason(deadline, home)
+                                        if withheld is not None:
+                                            continue
+                                    if not self.take(path):
+                                        continue
+                                    if check_primary:
+                                        withheld = primary_withhold_reason(deadline, home)
+                                        if withheld is not None:
+                                            self.release()
+                                            break
+                                    queue.leave()
+                                    break
+                                if self.path is None:
+                                    detail = withheld or 'lane slots occupied'
                                     if now >= next_notice:
-                                        detail = '; '.join(f'{path.name}: {holder_status(path)}' for path in paths)
+                                        holders = [f'{path.name}: {holder_status(path)}' for path in paths]
+                                        detail = '; '.join([withheld, *holders] if withheld else holders)
                     if self.path is not None:
                         self.log_event('took')
                         return self.path.name
@@ -182,6 +250,8 @@ class LaneSlot:
         finally:
             if self.fd is not None: os.close(self.fd)
             self.fd = None; self.path = None
+            self.identity = self.owner_identity = None
+            self.record_written = False
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
