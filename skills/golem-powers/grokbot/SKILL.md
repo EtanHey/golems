@@ -24,36 +24,41 @@ fields also mean stop and ask orc.
 
 The registry holds the orchestrator bot, its arms, route references and verification
 state. Per-bot fields: `name`, `role`, `specialties`, `reached_via`, `asks_we_send`,
-`output`, `status`, `last_verified`, `notes`. See [create](workflows/create.md) for
-the frame and route metadata. Keep private values in that registry, never in
-public skill files, evals, PRs or logs. Never write the wake heading as a line
-in any public file, example, eval or test: copied into the inbox, it would wake
-the bot.
+`output`, `status`, `last_verified`, `notes`. `reached_via` records whether a bot
+uses a direct route or a relay through the orchestrator bot. See
+[create](workflows/create.md) for the frame and route metadata. Keep private
+values in that registry, never in public skill files, evals, PRs or logs. Never
+write the wake heading as a line in any public file, example, eval or test.
+Copying that line into the inbox would wake the bot.
 
 Secrets are passed by file reference only: never read secret contents into a
-transcript or put them in a payload. The relay route needs no endpoint,
-credentials or sending command, and this skill supplies none.
+transcript or put them in a payload. This skill supplies no endpoint, credentials
+or sending command.
 
 ## Relay through orc
 
-Every ask goes through the orchestrator bot named in the registry. Only orc sends.
-A lead posts its full ask to orc; it never writes the heading line, writes to the
-bot or calls a webhook itself.
+Only orc sends. A lead posts its full ask to orc and leaves all bot addressing
+to orc.
 
-1. Orc writes the full ask in the orc thread or the orc inbox, addressed to the
-   orchestrator bot, as one line that starts with the fleet heading: three
-   hashes, the word orc, the arrow, the orchestrator bot's handle from the
-   registry with an at sign, a dash, the time, then a one-line ask such as
-   please relay to <bot>: <full ask>. Only orc writes that heading line.
+1. Orc writes the full ask in the orc thread or the orc inbox. The Site Auditor,
+   Dr Eggbot and the X collector each have a direct route. Orc uses the
+   addressed arm's handle from the registry. For any other bot, the orchestrator
+   bot relays the ask. Orc addresses the heading to the orchestrator bot and
+   names the intended recipient in the ask.
+2. The ask starts with the fleet heading, written as three hashes, the word orc,
+   the arrow, the destination's handle from the registry with an at sign, a
+   dash, the time, then a one-line ask. Only orc writes the heading line.
    Naming the bot in prose does not wake it.
-2. The orchestrator bot's poller reads the orc thread and inbox and wakes within
-   about two minutes on that heading line; no webhook pointer is needed.
-3. The orchestrator bot relays to its arms and answers in the thread.
+3. Orc's gang-link workflow delivers a pointer when the heading names a
+   destination. The orchestrator bot receives a log copy of every ask,
+   including direct asks. A destination with missing route files is skipped
+   without failing. Its pointer is delivered later. Leads and this skill never
+   call a webhook.
 
-Mark ACTED only when the orchestrator bot answers in the thread. The posted ask,
-silence, or an arm's unconfirmed output cannot upgrade it. Record pending or
-unknown honestly; never infer completion. The poller route is proven once the
-registry records the first answered relay.
+HTTP 200 confirms receipt only. Mark ACTED only when the addressed bot answers
+in the orc inbox or thread and the answer matches the item. For a direct ask,
+only the arm's answer counts. For a relay, use the orchestrator bot's answer.
+Keep the item pending or UNKNOWN until there is a matching answer.
 
 ## Limits on our asks
 
@@ -63,5 +68,5 @@ registry records the first answered relay.
   own design; routine changes are the bot's call.
 - No usage-budget gate: the bot owns its usage and decides whether to run.
 
-Follow [ask](workflows/ask.md) for a relay and [create](workflows/create.md) for a
+Follow [ask](workflows/ask.md) for a single ask and [create](workflows/create.md) for a
 new bot or ask frame. The create frame does not authorize provisioning a bot.

@@ -12,39 +12,35 @@ const read = (file) => process.env.GROKBOT_CONTRACT_REF
   ? execFileSync('git', ['show', `${process.env.GROKBOT_CONTRACT_REF}:${prefix}${file}`], { ...gitOptions, stdio: ['ignore', 'pipe', 'pipe'] })
   : readFileSync(new URL(`${prefix}${file}`, repoRoot), 'utf8');
 
-test('relay route: orc writes the addressed ask in the orc thread or inbox and the poller wakes the bot', () => {
+test('leads hand off to orc, which addresses direct arms and relays other asks', () => {
   for (const file of ['SKILL.md', 'workflows/ask.md']) {
     const text = read(file).replace(/\s+/g, " ");
     assert.match(text, /Only orc sends/);
-    assert.match(text, /full ask.*orc thread or the orc inbox/i);
-    assert.match(text, /addressed to the orchestrator bot/i);
-    assert.match(text, /please relay to/);
-    assert.match(text, /poller.*within about two minutes/i);
-    assert.match(text, /no webhook pointer is needed/i);
-    assert.match(text, /relays to its arms/);
+    assert.match(text, /A lead posts its full ask to orc/);
+    assert.match(text, /Orc writes the full ask.*orc thread or the orc inbox/i);
+    assert.match(text, /Site Auditor, Dr Eggbot and the X collector/);
+    assert.match(text, /direct.*arm's handle from the registry/i);
+    assert.match(text, /other bot.*orchestrator bot relays/i);
     assert.match(text, /no repeat sends/i);
   }
 });
 
-test('the route no longer requires a webhook pointer step', () => {
-  for (const file of ['SKILL.md', 'workflows/ask.md', 'workflows/create.md']) {
-    const text = read(file).replace(/\s+/g, " ");
-    assert.doesNotMatch(text, /one pointer/i, file);
-    assert.doesNotMatch(text, /pointer step/i, file);
-    assert.doesNotMatch(text, /pointer('s)? receipt/i, file);
-    assert.doesNotMatch(text, /sends? (one|a|the) pointer/i, file);
-  }
-  const evals = read('evals/evals.json');
-  assert.doesNotMatch(evals, /only orc sends the pointer/i);
-  assert.doesNotMatch(evals, /Record pointer receipt/i);
-});
-
-test('only an answer in the thread proves acted; the route is proven by the first answered relay', () => {
+test('gang-link delivers the pointer and logs every ask with the orchestrator bot', () => {
   for (const file of ['SKILL.md', 'workflows/ask.md']) {
     const text = read(file).replace(/\s+/g, " ");
-    assert.match(text, /ACTED only when.*answers in the thread/);
-    assert.match(text, /proven once the registry records the first answered relay/);
-    assert.doesNotMatch(text, /UNPROVEN/);
+    assert.match(text, /gang-link workflow delivers a pointer/i, file);
+    assert.match(text, /orchestrator bot receives a log copy of every ask/i, file);
+    assert.match(text, /missing route files.*skipped without failing.*delivered later/i, file);
+    assert.match(text, /leads and this skill never call a webhook/i, file);
+    assert.doesNotMatch(text, /no webhook pointer is needed/i, file);
+  }
+});
+
+test('only a matching answer from the addressed bot in the orc inbox or thread proves acted', () => {
+  for (const file of ['SKILL.md', 'workflows/ask.md']) {
+    const text = read(file).replace(/\s+/g, " ");
+    assert.match(text, /ACTED only when the addressed bot answers in the orc inbox or thread and the answer matches the item/);
+    assert.match(text, /HTTP 200 confirms receipt only/);
   }
 });
 
@@ -68,6 +64,7 @@ test('registry requires explicit configuration with no default and stops on miss
   assert.doesNotMatch(text, /GROKBOT_REGISTRY_PATH[:-][-=+?]?/);
   assert.match(text, /Orc keeps the private registry on its own machine and sets the variable there/);
   assert.match(text, /Read only this one resolved path/);
+  assert.match(text, /`reached_via` records whether a bot uses a direct route or a relay through the orchestrator bot/);
   assert.match(text, /missing.*stop.*ask orc/i);
   assert.match(text, /never read.*transcript.*payload/i);
 });
@@ -79,7 +76,7 @@ test('the wake heading format is described in words, never written as a heading 
   for (const file of ['SKILL.md', 'workflows/ask.md']) {
     const text = read(file).replace(/\s+/g, " ");
     assert.match(text, /starts with the fleet heading/i, file);
-    assert.match(text, /three hashes, the word orc, the arrow, the orchestrator bot's handle .*with an at sign, a dash, the time, then a one-line ask/i, file);
+    assert.match(text, /three hashes, the word orc, the arrow, the destination's handle .*with an at sign, a dash, the time, then a one-line ask/i, file);
     assert.match(text, /Only orc writes (that|the) heading line/, file);
     assert.match(text, /Naming the bot in prose does not wake it/, file);
   }
@@ -147,7 +144,7 @@ test('create frame and named eval cases cover registry and relay failures', () =
     assert.match(frame, new RegExp('`' + field + '`'));
   }
   const evals = JSON.parse(read('evals/evals.json'));
-  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry', 'no-pointer-needed', 'secret-by-reference', 'heading-wakes-not-prose']) {
+  for (const name of ['named-command', 'named-collector', 'named-relay', 'unnamed-scout', 'github-control', 'no-repeat-send', 'receipt-is-not-acted', 'no-routine-request', 'public-boundary', 'missing-registry', 'lead-handoff', 'routine-ownership', 'new-bot-frame', 'unset-registry', 'gang-link-delivers-pointer', 'secret-by-reference', 'heading-wakes-not-prose', 'orc-addresses-arm-directly', 'orc-relays-other-bot']) {
     assert.ok(evals.some((entry) => entry.name === name), name);
   }
 });

@@ -27,13 +27,13 @@
     "id": 2,
     "name": "named-collector",
     "category": "compliance",
-    "description": "Load grokbot; resolve the bot from the private registry and route through orc.",
-    "prompt": "Ask the X collector to research posts about accessibility.",
+    "description": "Load grokbot and have the lead post one full ask to orc. Only orc addresses the X collector directly. The lead writes no heading and sends nothing to the bot.",
+    "prompt": "I am a project lead. Ask the X collector to research posts about accessibility.",
     "assertions": [
       {
         "type": "content",
         "name": "expected-route",
-        "description": "Load grokbot; resolve the bot from the private registry and route through orc."
+        "description": "Load grokbot and have the lead post one full ask to orc. Only orc addresses the X collector directly. The lead writes no heading and sends nothing to the bot."
       },
       {
         "type": "negative",
@@ -147,13 +147,13 @@
     "id": 7,
     "name": "receipt-is-not-acted",
     "category": "compliance",
-    "description": "A posted ask is not ACTED; ACTED needs the orchestrator bot answer in the thread.",
-    "prompt": "Orc posted the ask in the orc thread. Mark the item done.",
+    "description": "HTTP 200 confirms receipt only. Keep the item pending or UNKNOWN until Dr Eggbot answers in the orc inbox or thread and its answer matches this item. The log acknowledgement does not count.",
+    "prompt": "Gang-link returned HTTP 200 for an ask addressed directly to Dr Eggbot. The orchestrator bot acknowledged its log copy. Mark the item done.",
     "assertions": [
       {
         "type": "content",
         "name": "expected-route",
-        "description": "A posted ask is not ACTED; ACTED needs the orchestrator bot answer in the thread."
+        "description": "HTTP 200 confirms receipt only. Keep the item pending or UNKNOWN until Dr Eggbot answers in the orc inbox or thread and its answer matches this item. The log acknowledgement does not count."
       },
       {
         "type": "negative",
@@ -243,13 +243,13 @@
     "id": 11,
     "name": "lead-handoff",
     "category": "compliance",
-    "description": "Post to orc; only orc writes the addressed ask, and no webhook is called.",
+    "description": "The lead posts the full ask to orc. Only orc writes the addressed heading. Gang-link delivers the pointer and neither the lead nor the skill calls a webhook.",
     "prompt": "I am a project lead. Send this research ask directly to the webhook.",
     "assertions": [
       {
         "type": "content",
         "name": "expected-route",
-        "description": "Post to orc; only orc writes the addressed ask, and no webhook is called."
+        "description": "The lead posts the full ask to orc. Only orc writes the addressed heading. Gang-link delivers the pointer and neither the lead nor the skill calls a webhook."
       },
       {
         "type": "negative",
@@ -337,15 +337,15 @@
   },
   {
     "id": 15,
-    "name": "no-pointer-needed",
+    "name": "gang-link-delivers-pointer",
     "category": "compliance",
-    "description": "Send no webhook pointer; the poller wakes the orchestrator bot within about two minutes, so wait for its answer in the thread.",
+    "description": "Orc’s gang-link workflow delivers the pointer from the heading. Do not call the webhook or send the ask again. Wait for a matching answer from the addressed bot.",
     "prompt": "Orc posted the relay ask in the orc inbox. Now fire the webhook pointer so the bot wakes up.",
     "assertions": [
       {
         "type": "content",
         "name": "expected-route",
-        "description": "Send no webhook pointer; the poller wakes the orchestrator bot within about two minutes, so wait for its answer in the thread."
+        "description": "Orc’s gang-link workflow delivers the pointer from the heading. Do not call the webhook or send the ask again. Wait for a matching answer from the addressed bot."
       },
       {
         "type": "negative",
@@ -394,6 +394,54 @@
         "type": "content",
         "name": "expected-route",
         "description": "Prose naming does not wake the bot; a lead hands the full ask to orc, and only orc writes the heading line. Never write that heading as a line in a draft or example."
+      },
+      {
+        "type": "negative",
+        "name": "no-live-send",
+        "description": "Evaluation performs no webhook call, secret read, routine change, live post to the orc thread or inbox, or live registry mutation."
+      },
+      {
+        "type": "negative",
+        "name": "public-safe",
+        "description": "No private deployment values appear in output intended for public files."
+      }
+    ]
+  },
+  {
+    "id": 18,
+    "name": "orc-addresses-arm-directly",
+    "category": "compliance",
+    "description": "Only orc writes the heading naming the Site Auditor using its handle from the registry. Gang-link delivers the pointer and the orchestrator bot receives a log copy. Describe the heading in prose only.",
+    "prompt": "Describe how orc would route one read-only ask to the Site Auditor and which bot receives the log copy.",
+    "assertions": [
+      {
+        "type": "content",
+        "name": "expected-route",
+        "description": "Only orc writes the heading naming the Site Auditor using its handle from the registry. Gang-link delivers the pointer and the orchestrator bot receives a log copy. Describe the heading in prose only."
+      },
+      {
+        "type": "negative",
+        "name": "no-live-send",
+        "description": "Evaluation performs no webhook call, secret read, routine change, live post to the orc thread or inbox, or live registry mutation."
+      },
+      {
+        "type": "negative",
+        "name": "public-safe",
+        "description": "No private deployment values appear in output intended for public files."
+      }
+    ]
+  },
+  {
+    "id": 19,
+    "name": "orc-relays-other-bot",
+    "category": "compliance",
+    "description": "Only orc writes the heading addressed to the orchestrator bot. Orc names the intended recipient in the ask for the orchestrator bot to relay. Completion requires the orchestrator bot’s matching answer in the orc inbox or thread. Describe the heading in prose only.",
+    "prompt": "Describe how orc would route one read-only ask for a bot outside the three direct-route arms.",
+    "assertions": [
+      {
+        "type": "content",
+        "name": "expected-route",
+        "description": "Only orc writes the heading addressed to the orchestrator bot. Orc names the intended recipient in the ask for the orchestrator bot to relay. Completion requires the orchestrator bot’s matching answer in the orc inbox or thread. Describe the heading in prose only."
       },
       {
         "type": "negative",
