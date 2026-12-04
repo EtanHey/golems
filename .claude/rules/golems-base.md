@@ -1,12 +1,5 @@
 # Golems Base Rules
 
-## AIDEV-NOTE Guidelines
-
-Use `AIDEV-NOTE:`, `AIDEV-TODO:`, or `AIDEV-QUESTION:` (all-caps prefix) for AI-facing comments.
-- Grep for existing `AIDEV-*` anchors before scanning files
-- Update anchors when modifying associated code
-- Never remove AIDEV-NOTEs without explicit human instruction
-
 ## TypeScript Safety
 
 - **NEVER** use non-null assertions (`!`) without validation — always check + throw
