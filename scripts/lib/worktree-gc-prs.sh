@@ -22,7 +22,12 @@ load_merged_proof() {
   local raw
   merged_prs=""; merged_pr_failed=""
   [[ -n "$pr_slug" ]] || return 0
-  if ! raw="$(gh pr list --repo "$pr_slug" --state merged --head "$1" --limit 500 --json headRefName,headRefOid 2>"$REPORT_JOURNAL.gh-stderr")"; then
+  local extra=() fields=headRefName,headRefOid
+  if [[ "$close_mode" -eq 1 && -n "${base_branch:-}" ]]; then
+    extra=(--base "$base_branch")
+    fields+=,url
+  fi
+  if ! raw="$(gh pr list --repo "$pr_slug" --state merged --head "$1" --limit 500 ${extra[@]+"${extra[@]}"} --json "$fields" 2>"$REPORT_JOURNAL.gh-stderr")"; then
     merged_pr_failed="merged PR lookup: $(gh_category "$REPORT_JOURNAL.gh-stderr")"
   elif ! merged_prs="$(python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" merged <<< "$raw")"; then
     merged_pr_failed="merged PR lookup: invalid-or-incomplete-response"
@@ -32,33 +37,47 @@ load_merged_proof() {
   fi
 }
 head_is_merged() {
-  local path="$1" branch="$2" pr_branch pr_sha
-  git -C "$path" merge-base --is-ancestor HEAD "$base_ref" && return 0
-  [[ -n "$branch" ]] || return 1
-  while IFS=$'\t' read -r pr_branch pr_sha; do
+  local path="$1" branch="$2" head="${3:-HEAD}" pr_branch pr_sha pr_url
+  merged_pr_url=""
+  while IFS=$'\t' read -r pr_branch pr_sha pr_url; do
     [[ "$pr_branch" == "$branch" && "$pr_sha" =~ ^[0-9a-f]{40}$ ]] || continue
-    git -C "$path" merge-base --is-ancestor HEAD "$pr_sha" 2>/dev/null && return 0
+    if git -C "$path" merge-base --is-ancestor "$head" "$pr_sha" 2>/dev/null; then
+      merged_pr_url="$pr_url"
+      return 0
+    fi
   done <<< "$merged_prs"
-  return 1
+  git -C "$path" merge-base --is-ancestor "$head" "$base_ref"
 }
 
 # Read the remote's actual default (main and master may both exist).
 refresh_remote_base() {
-  local remote_head default_ref
-  if [[ "$prune_plan" -eq 1 && "${remote_snapshot_loaded:-0}" -eq 1 ]]; then return 0; fi
+  local remote_head default_ref default_sha
+  if [[ ( "$prune_plan" -eq 1 || "$sweep" -eq 1 ) && "${remote_snapshot_loaded:-0}" -eq 1 ]]; then return 0; fi
   remote_snapshot_loaded=1
   local git_remote=(git)
   if [[ "$prune_plan" -eq 1 ]]; then
     git_remote=(python3 "$SCRIPT_DIR/lib/worktree-gc-remote.py" 45 git)
   fi
-  base_ref=""; base_reason="cannot prove origin default branch after fresh fetch"
-  if ! "${git_remote[@]}" -C "$repo_root" fetch origin --quiet --prune --no-auto-maintenance \
+  base_ref=""; base_branch=""; base_reason="cannot prove origin default branch after fresh fetch"
+  if [[ "$sweep" -eq 1 ]]; then
+    base_reason="cannot verify advertised origin HEAD using local objects"
+    if remote_head="$(python3 "$SCRIPT_DIR/lib/worktree-gc-remote.py" 30 git -C "$repo_root" ls-remote --symref origin HEAD)"; then
+      default_ref="$(sed -n 's/^ref: refs\/heads\/\([^[:space:]]*\)[[:space:]]HEAD$/\1/p' <<< "$remote_head")"
+      default_sha="$(sed -n 's/^\([0-9a-f]*\)[[:space:]]HEAD$/\1/p' <<< "$remote_head")"
+      if [[ -n "$default_ref" && "$default_sha" =~ ^[0-9a-f]{40}$ ]] &&
+          git -C "$repo_root" cat-file -e "$default_sha^{commit}" 2>/dev/null; then
+        base_ref="$default_sha"
+        base_branch="$default_ref"
+      fi
+    fi
+  elif ! "${git_remote[@]}" -C "$repo_root" fetch origin --quiet --prune --no-auto-maintenance \
     '+refs/heads/*:refs/remotes/origin/*'; then
     base_reason="git fetch origin failed; refusing stale judgment"
   elif remote_head="$("${git_remote[@]}" -C "$repo_root" ls-remote --symref origin HEAD)"; then
     default_ref="$(sed -n 's/^ref: refs\/heads\/\([^[:space:]]*\)[[:space:]]HEAD$/\1/p' <<< "$remote_head")"
     if [[ -n "$default_ref" ]] && git -C "$repo_root" show-ref --verify --quiet "refs/remotes/origin/$default_ref"; then
       base_ref="origin/$default_ref"
+      base_branch="$default_ref"
     fi
   fi
 }

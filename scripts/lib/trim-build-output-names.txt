@@ -1,0 +1,9 @@
+.build
+.next
+.pytest_cache
+.venv
+DerivedData
+__pycache__
+dist
+node_modules
+venv

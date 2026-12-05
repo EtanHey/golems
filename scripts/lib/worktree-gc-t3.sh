@@ -28,6 +28,13 @@ t3_guard() {
   fi
 }
 
+t3_settle_guard() {
+  if ! gc_probe t3-state-unproven python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" t3-settled "$1" >/dev/null; then
+    emit_row "$repo_name" "$1" "$2" not-checked undetermined KEEP-undetermined "T3 settled ownership unproven"
+    return 1
+  fi
+}
+
 # Owner's condition: default-branch ancestry alone cannot retire a T3 tree.
 t3_pr_guard() {
   local raw detail

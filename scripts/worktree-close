@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ "${1:-}" == --sweep ]]; then
+  if [[ "$#" -eq 2 && "$2" == --apply ]]; then
+    exec "$scripts/worktree-gc.sh" --apply --ordinary-only
+  fi
+  exec "$scripts/worktree-gc.sh" --close "$@"
+fi
+if [[ "${1:-}" == -h || "${1:-}" == --help || "$#" -eq 0 ]]; then
+  printf '%s\n' 'Usage: worktree-close <linked-worktree> | --sweep [--root <dir>] --dry-run | --sweep --apply'
+  exit 0
+fi
+mode=()
+if [[ "$1" == --archive-only ]]; then mode=(--archive-only); shift; fi
+[[ "$#" -eq 1 ]] || exit 2
+source "$scripts/lib/worktree-git-env.sh"
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+[[ "${common##*/}" == .git && -d "$common" ]] || { echo 'worktree-close: no ordinary primary checkout' >&2; exit 2; }
+exec "$scripts/worktree-gc.sh" --close ${mode[@]+"${mode[@]}"} --repo "${common%/.git}" --path "$1"

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+target="${1:?worktree path required}"
+source "$scripts/lib/worktree-git-env.sh"
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+if [[ "$common" != "$(pwd -P)/.git" ||
+      "$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)" != "$common" ]]; then
+  echo 'settle-worktree: run from the target worktree’s main checkout' >&2
+  exit 2
+fi
+
+# Keep the settle terminal alive while both commands run. Its original cwd
+# protects the checkout from T3 storage cleanup until it sees command exit.
+trim_rc=0
+"$scripts/trim-builds" "$target" || trim_rc=$?
+file_rc=0
+"$scripts/worktree-close" --archive-only "$target" || file_rc=$?
+case "$file_rc" in
+  0) ;;
+  3) printf 'settle-worktree: not merged, kept %s\n' "$target" ;;
+  *)
+    printf 'settle-worktree: filing held for %s; retry through T3 settlement after resolving the reported hold\n' "$target" >&2
+    exit "$file_rc"
+    ;;
+esac
+exit "$trim_rc"

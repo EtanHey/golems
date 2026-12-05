@@ -9,8 +9,8 @@ import stat
 import subprocess
 import sys
 
-ALLOW = {'node_modules', '.venv', 'venv', '.build', 'dist', '.next',
-         '__pycache__', '.pytest_cache', 'DerivedData'}
+ALLOW = frozenset((Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt')
+                  .read_text().splitlines())
 PROTECT = {name.casefold() for name in ('.git', 'docs.local', '.build.noindex')}
 
 

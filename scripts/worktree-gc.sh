@@ -5,6 +5,8 @@ export LC_ALL=C
 # AIDEV-NOTE: status must never rewrite a worktree index: --apply judges
 # activity by the index mtime, and the scan itself must not look like activity.
 export GIT_OPTIONAL_LOCKS=0
+export GIT_NO_REPLACE_OBJECTS=1
+export PYTHONDONTWRITEBYTECODE=1
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -26,8 +28,11 @@ source "$SCRIPT_DIR/lib/worktree-git-env.sh"
 # WORKTREE_GC_T3_ROOTS adds newline-separated managed roots (canonicalized).
 
 usage() {
-  printf 'Usage: %s [--dry-run | --prune-plan | --apply] [--idle-hours <n>] [--repo <path> | --path <worktree>]\n' \
-    "$(basename "$0")"
+  local command
+  command="$(basename "$0")"
+  printf 'Usage: %s [--dry-run | --prune-plan | --apply [--ordinary-only]] [--idle-hours <n>] [--repo <path> | --path <worktree>]\n' "$command"
+  printf '       %s --close --repo <path> --path <worktree> [--archive-only]\n' "$command"
+  printf '       %s --close --sweep [--root <dir>] --dry-run\n' "$command"
 }
 
 canonical_path() {
@@ -62,6 +67,26 @@ emit_row() {
     python3 "$SCRIPT_DIR/lib/worktree-gc-plan.py" append "$PLAN_TSV" "$repo_name" "$worktree_path" "$branch" "$verdict" "$reason" || exit 2
   fi
   row="$repo_name · $worktree_path · $branch · dirty=$dirty · ahead=$ahead · $verdict · $reason"
+  if [[ "$sweep" -eq 1 ]]; then
+    local file_bytes=UNKNOWN drop_bytes=UNKNOWN busy=UNKNOWN size_row
+    if size_row="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" close "$worktree_path" "$repo_root" \
+        "${sweep_head:-}" "$branch" "" "" plan)" && [[ "$size_row" == *$'\t'* ]]; then
+      IFS=$'\t' read -r file_bytes drop_bytes <<< "$size_row"
+    fi
+    if [[ -f "${WORKTREE_GC_FILES_SNAPSHOT:-}" ]]; then
+      local busy_rc=0
+      python3 "$SCRIPT_DIR/lib/worktree-gc-t3.py" files-unused "$worktree_path" || busy_rc=$?
+      case "$busy_rc" in 0) busy=no ;; 3) busy=yes ;; esac
+    fi
+    if [[ "$verdict" == "REMOVE" || "$verdict" == "would remove (dry run)" ]]; then
+      if [[ "$file_bytes" == UNKNOWN || "$busy" != no ]]; then
+        verdict=KEEP-undetermined
+        reason="archive inventory or idle proof unavailable: $size_row"
+        [[ "$busy" != yes ]] || verdict=KEEP-live
+      fi
+    fi
+    row="$worktree_path · $branch · ${sweep_merged:-UNKNOWN} · busy=$busy · would-file=$file_bytes · would-drop=$drop_bytes · close-verdict=$verdict · $reason"
+  fi
   printf '%s\n' "$row" >> "$LOG_FILE"
   printf '%s\n' "$row"
   case "$verdict" in
@@ -253,6 +278,8 @@ worktree_times() {
 # KEEP row; returns 0 when the tree is old and idle enough to judge further.
 check_fresh() {
   local worktree_path="$1" branch_display="$2" times created newest now
+  # Explicit close is a parent-owned disposition, never an age-based sweep.
+  if [[ "$close_mode" -eq 1 && -n "$only_worktree" ]]; then return 0; fi
 
   if ! times="$(worktree_times "$worktree_path")"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 \
@@ -288,24 +315,31 @@ apply_removal() {
   local branch_display="$2"
   local head_sha
 
-  if ! refresh_live_cwds; then
-    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-      "KEEP-undetermined" "$live_reason"
-    return 0
-  fi
-  if path_has_cwd_in "$worktree_path" "$live_cwds"; then
-    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-      "KEEP-live" "a running process has its cwd inside the worktree"
-    return 0
-  fi
-  if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
-    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-      "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
-    return 0
+  if [[ "$archive_only" -eq 0 ]]; then
+    if ! refresh_live_cwds; then
+      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+        "KEEP-undetermined" "$live_reason"
+      return 0
+    fi
+    if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
+        path_has_cwd_in "$worktree_path" "$live_cwds"; then
+      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+        "KEEP-live" "a running process has its cwd inside the worktree"
+      return 0
+    fi
+    if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
+      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+        "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
+      return 0
+    fi
   fi
   if ! head_sha="$(git -C "$worktree_path" rev-parse HEAD)"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
       "KEEP-undetermined" "cannot resolve HEAD"
+    return 0
+  fi
+  if [[ -n "${admitted_head:-}" && "$head_sha" != "$admitted_head" ]]; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" not-checked undetermined KEEP-undetermined "HEAD changed after merge proof"
     return 0
   fi
   local nested
@@ -315,6 +349,12 @@ apply_removal() {
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
       "KEEP-undetermined" "nested git repository or unscannable tree: ${nested:-scan failed}"
     return 0
+  fi
+  if [[ "$archive_only" -eq 1 ]]; then
+    # Synchronous filing runs under T3's own settle-terminal guard. It does
+    # not normalize or remove source files and does not take the removal lock.
+    close_selected "$worktree_path" "$branch_display" "$head_sha"
+    return
   fi
   local protection_detail
   if ! protection_detail="$(python3 "$SCRIPT_DIR/lib/worktree-delete-check.py" "$worktree_path")"; then
@@ -353,6 +393,7 @@ locked_removal() (
     local verdict=KEEP-undetermined reason="cannot acquire heavy-suite lock: $lock"
     if [[ "$rc" -eq 75 ]]; then
       verdict=KEEP-busy; reason="heavy-suite lock held; next night retries"
+      if [[ "$close_mode" -eq 1 ]]; then reason="heavy-suite lock held"; fi
     fi
     (emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 "$verdict" "$reason") 9>&-
     return 0
@@ -360,8 +401,28 @@ locked_removal() (
   # Do not release exclusion early on shutdown. Nightly still kills this whole
   # process group after its grace period; children never inherit the lock fd.
   trap '' TERM INT HUP
-  (archive_and_remove "$worktree_path" "$branch_display" "$head_sha") 9>&-
+  if [[ "$close_mode" -eq 1 && -n "$only_worktree" ]]; then
+    (close_selected "$worktree_path" "$branch_display" "$head_sha") 9>&-
+  else
+    (archive_and_remove "$worktree_path" "$branch_display" "$head_sha") 9>&-
+  fi
 )
+
+close_selected() {
+  local worktree_path="$1" branch="$2" head="$3" mode=remove detail
+  unset WORKTREE_GC_SYMLINK_SNAPSHOT
+  if ! check_owner_guards "$worktree_path" "$branch"; then return 1; fi
+  if [[ "$is_t3" -eq 1 ]]; then
+    if ! t3_settle_guard "$worktree_path" "$branch"; then return 1; fi
+    mode=file
+  fi
+  if ! detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" close "$worktree_path" "$repo_root" \
+        "$head" "$branch" "${merged_pr_url:-}" "$base_ref" "$mode" 2>&1)"; then
+    emit_row "$repo_name" "$worktree_path" "$branch" not-checked undetermined KEEP-undetermined "$detail"
+    return 1
+  fi
+  printf '%s\n' "$detail" | tee -a "$LOG_FILE"
+}
 
 archive_and_remove() {
   local worktree_path="$1" branch_display="$2" head_sha="$3" removed_detail
@@ -456,6 +517,8 @@ process_worktree_block() {
   local ahead
   local t3_root
   local is_t3=0
+  local admitted_head=""
+  local sweep_merged=UNKNOWN sweep_head=""
 
   [[ -n "$worktree_path" ]] || return 0
 
@@ -481,6 +544,22 @@ process_worktree_block() {
   else
     branch_display="(detached)"
   fi
+  if [[ "$sweep" -eq 1 ]]; then
+    sweep_merged=UNKNOWN
+    sweep_head="$(git -C "$worktree_path" rev-parse --verify HEAD 2>/dev/null)" || sweep_head=""
+    if [[ -n "$sweep_head" && -n "$base_ref" ]]; then
+      if git -C "$worktree_path" merge-base --is-ancestor "$sweep_head" "$base_ref"; then
+        sweep_merged=MERGED
+      else
+        if [[ "$branch_display" != '(detached)' ]]; then load_merged_proof "$branch_display"; fi
+        if head_is_merged "$worktree_path" "$branch_display"; then
+          sweep_merged=MERGED
+        elif [[ -z "$merged_pr_failed" ]]; then
+          sweep_merged=NOT-MERGED
+        fi
+      fi
+    fi
+  fi
 
   # A failed repository is never eligible, including detached/tool-managed trees.
   if [[ -n "$repo_failure" ]]; then
@@ -496,7 +575,7 @@ process_worktree_block() {
   done <<< "$t3_roots"
 
   if is_tool_managed_worktree "$repo_root" "$canonical_worktree"; then
-    if [[ -n "${PLAN_TSV:-}" ]]; then
+    if [[ -n "${PLAN_TSV:-}" || "$sweep" -eq 1 ]]; then
       emit_row "$repo_name" "$worktree_path" "$branch_display" not-checked not-checked KEEP-tool-managed "tool-managed namespace"
     fi
     return 0
@@ -526,7 +605,22 @@ process_worktree_block() {
   fi
   check_owner_guards "$worktree_path" "$branch_display" || return 0
   if [[ "$is_t3" -eq 1 ]]; then
-    t3_guard "$worktree_path" "$branch_display" || return 0
+    if [[ "$ordinary_only" -eq 1 ]]; then
+      emit_row "$repo_name" "$worktree_path" "$branch_display" not-checked undetermined KEEP-out-of-scope "T3's adapter owns removal"
+      return 0
+    fi
+    if [[ "$close_mode" -eq 1 && -n "$only_worktree" ]]; then
+      if [[ "$archive_only" -ne 1 ]]; then
+        emit_row "$repo_name" "$worktree_path" "$branch_display" not-checked undetermined KEEP-out-of-scope "T3's adapter owns removal"
+        return 0
+      fi
+      t3_settle_guard "$worktree_path" "$branch_display" || return 0
+    else
+      t3_guard "$worktree_path" "$branch_display" || return 0
+    fi
+  elif [[ "$archive_only" -eq 1 ]]; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" not-checked undetermined KEEP-out-of-scope "settle filing expects a T3 worktree"
+    return 0
   fi
 
   if [[ -n "$locked_reason" ]]; then
@@ -544,11 +638,12 @@ process_worktree_block() {
     if line_in "$branch_display" "$open_pr_heads"; then
       emit_row "$repo_name" "$worktree_path" "$branch_display" "not-checked" \
         "not-checked" "KEEP-open-pr" "branch has an open PR (live lane, parked or not)"
+      if [[ "$archive_only" -eq 1 ]]; then found_unpushed=1; fi
       return 0
     fi
   fi
 
-  if [[ "$is_t3" -eq 1 ]]; then
+  if [[ "$is_t3" -eq 1 && "$archive_only" -eq 0 ]]; then
     t3_pr_guard "$worktree_path" "$branch_display" || return 0
   fi
 
@@ -599,7 +694,7 @@ process_worktree_block() {
       "undetermined" "KEEP-undetermined" "git status failed"
     return 0
   fi
-  if [[ -n "$dirty_output" ]]; then
+  if [[ -n "$dirty_output" && "$close_mode" -eq 0 ]]; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "1" \
       "not-checked" "KEEP-dirty" "uncommitted files"
     return 0
@@ -618,24 +713,29 @@ process_worktree_block() {
     fi
   fi
 
-  if ! ahead="$(git -C "$worktree_path" rev-list --count "${base_ref}..HEAD")"; then
+  if ! admitted_head="$(git -C "$worktree_path" rev-parse --verify HEAD)" ||
+      ! ahead="$(git -C "$worktree_path" rev-list --count "${base_ref}..$admitted_head")"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" \
       "unresolvable" "KEEP-unpushed" "cannot resolve commits against $base_ref"
     found_unpushed=1
     return 0
   fi
   if [[ "$ahead" -ne 0 ]]; then
-    if [[ "$is_t3" -eq 0 ]]; then load_merged_proof "$branch_display"; fi
+    if [[ "$is_t3" -eq 0 || "$archive_only" -eq 1 ]]; then load_merged_proof "$branch_display"; fi
     if [[ -n "$merged_pr_failed" ]]; then
       emit_row "$repo_name" "$worktree_path" "$branch_display" 0 undetermined KEEP-undetermined "$merged_pr_failed"
       return 0
     fi
-    if ! head_is_merged "$worktree_path" "$branch_display"; then
+    if ! head_is_merged "$worktree_path" "$branch_display" "$admitted_head"; then
       emit_row "$repo_name" "$worktree_path" "$branch_display" "0" \
         "$ahead" "KEEP-unpushed" "$ahead commit(s) absent from $base_ref and merged PR heads"
       found_unpushed=1
       return 0
     fi
+  fi
+  if [[ "$close_mode" -eq 1 && -n "$only_worktree" && "$ahead" -eq 0 && "$branch_display" != '(detached)' ]]; then
+    load_merged_proof "$branch_display"
+    head_is_merged "$worktree_path" "$branch_display" || return 1
   fi
 
   refresh_remote_base
@@ -674,7 +774,7 @@ process_worktree_block() {
       "undetermined" "KEEP-undetermined" "git status failed during final verdict recheck"
     return 0
   fi
-  if [[ -n "$dirty_output" ]]; then
+  if [[ -n "$dirty_output" && "$close_mode" -eq 0 ]]; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "1" \
       "not-checked" "KEEP-dirty" "became dirty before final verdict"
     return 0
@@ -693,13 +793,14 @@ process_worktree_block() {
     fi
   fi
 
-  if ! ahead="$(git -C "$worktree_path" rev-list --count "${base_ref}..HEAD")"; then
+  if ! admitted_head="$(git -C "$worktree_path" rev-parse --verify HEAD)" ||
+      ! ahead="$(git -C "$worktree_path" rev-list --count "${base_ref}..$admitted_head")"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" \
       "unresolvable" "KEEP-unpushed" "cannot re-resolve commits against $base_ref"
     found_unpushed=1
     return 0
   fi
-  if [[ "$ahead" -ne 0 ]] && ! head_is_merged "$worktree_path" "$branch_display"; then
+  if [[ "$ahead" -ne 0 ]] && ! head_is_merged "$worktree_path" "$branch_display" "$admitted_head"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" \
       "$ahead" "KEEP-unpushed" "$ahead commit(s) absent from freshly revalidated $base_ref"
     found_unpushed=1
@@ -732,7 +833,7 @@ process_worktree_block() {
   fi
 
   check_fresh "$worktree_path" "$branch_display" || return 0
-  if [[ "$apply" -eq 1 || "$prune_plan" -eq 1 || "$is_t3" -eq 1 ]]; then
+  if [[ "$apply" -eq 1 || "$prune_plan" -eq 1 || "$is_t3" -eq 1 || "$sweep" -eq 1 ]]; then
     apply_removal "$worktree_path" "$branch_display"
     return 0
   fi
@@ -770,6 +871,7 @@ process_census_budgeted() {
       locked\ *) locks[n]="${line#locked }" ;;
     esac
   done <<< "$census"
+
   # Entry 0 is the main checkout, which is never a candidate.
   order="$(for ((idx = 1; idx <= n; idx++)); do printf '%s\t%d\n' "${paths[idx]}" "$idx"; done | sort)"
   while IFS= read -r entry; do
@@ -815,11 +917,11 @@ process_repo() {
   if [[ "$repo_root" == "$(canonical_path "$HOME")/Gits/$repo_name" ]]; then
     sibling_root="$repo_root-worktrees"
   fi
-  report_sibling_exclusions
+  if [[ "$sweep" -eq 0 ]]; then report_sibling_exclusions; fi
   # No candidate means no plan or apply verdict needs a remote proof. Apply once
   # fetched every empty repository too, and on a large fleet a prefix of empty
   # repositories could outrun the whole nightly limit before the first worktree.
-  if [[ ( "$prune_plan" -eq 1 || "$apply" -eq 1 ) && "$census_paths" == "$main_root" ]]; then
+  if [[ ( "$prune_plan" -eq 1 || "$apply" -eq 1 || "$sweep" -eq 1 ) && "$census_paths" == "$main_root" ]]; then
     return 0
   fi
   load_open_prs
@@ -858,6 +960,12 @@ process_repo() {
     esac
   done <<< "$census"
   timed_worktree_block
+  if [[ "$close_mode" -eq 1 && -n "$only_worktree" && "$only_seen" -eq 1 ]]; then
+    # A guarded KEEP is nonzero for explicit callers. T3 treats a proven
+    # unmerged checkout as a successful no-op.
+    if [[ "$archive_only" -eq 1 && "$found_unpushed" -eq 1 ]]; then return 0; fi
+    if ! grep -Eq '^worktree-close: (removed|filed) ' "$LOG_FILE"; then return 1; fi
+  fi
   # AIDEV-NOTE: never `git worktree prune` here (#703 R1 M1): it drops the
   # registration of a KEEP worktree that is only temporarily away, orphaning
   # its commits. `git worktree remove` already deletes its own admin entry.
@@ -871,11 +979,26 @@ registry_required=0
 cmux_registry="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
 apply=0
 prune_plan=0
+close_mode=0
+archive_only=0
+ordinary_only=0
+sweep=0
+sweep_root=""
+dry_requested=0
 idle_hours=6
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)
+      dry_requested=1
       shift
+      ;;
+    --close) close_mode=1; shift ;;
+    --archive-only) archive_only=1; shift ;;
+    --ordinary-only) ordinary_only=1; shift ;;
+    --sweep) sweep=1; shift ;;
+    --root)
+      sweep_root="${2:?--root requires a directory}"
+      shift 2
       ;;
     --apply)
       apply=1
@@ -925,6 +1048,16 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$close_mode" -eq 1 && -n "$only_worktree" && -n "$explicit_repo" && "$sweep" -eq 0 && "$dry_requested" -eq 0 && -z "$sweep_root" ]]; then
+  apply=1
+elif [[ "$close_mode" -eq 1 && "$sweep" -eq 1 && "$dry_requested" -eq 1 && "$apply" -eq 0 && \
+        -z "$only_worktree" && -z "$explicit_repo" && "$archive_only" -eq 0 ]]; then
+  :
+elif [[ "$close_mode" -eq 1 || "$archive_only" -eq 1 || "$sweep" -eq 1 || -n "$sweep_root" ]]; then
+  usage >&2
+  exit 2
+fi
 
 if [[ "$apply" -eq 1 && "$prune_plan" -eq 1 ]]; then
   printf 'Choose --apply or --prune-plan\n' >&2
@@ -1000,12 +1133,16 @@ write_cursor() {
   (umask 077 && printf 'worktree-gc-cursor-v1\n%s\n%s\n' "$1" "$2" > "$stage") &&
     mv -f "$stage" "$cursor_file"
 }
-LOG_DIR="${WORKTREE_GC_LOG_DIR:-$SCRIPT_DIR/../docs.local}"
+default_log_dir="$SCRIPT_DIR/../docs.local"
+if [[ "$close_mode" -eq 1 && -n "$explicit_repo" ]]; then default_log_dir="$explicit_repo/docs.local"; fi
+LOG_DIR="${WORKTREE_GC_LOG_DIR:-$default_log_dir}"
+if [[ "$sweep" -eq 1 ]]; then LOG_DIR="$LOG_DIR/worktree-close-preview"; fi
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/worktree-gc-$(date '+%Y%m%d-%H%M%S')-$$.log"
 REPORT_JOURNAL="$LOG_FILE.rows.jsonl"
 : > "$REPORT_JOURNAL"
 REPORT_DIR="${WORKTREE_GC_REPORT_DIR:-$LOG_DIR/worktree-gc}"
+if [[ "$sweep" -eq 1 ]]; then REPORT_DIR="$LOG_DIR/report"; fi
 PLAN_TSV=""
 if [[ "$prune_plan" -eq 1 ]]; then
   PLAN_TSV="$LOG_FILE.plan.tsv"
@@ -1041,8 +1178,19 @@ if [[ -n "$only_worktree" && -z "$explicit_repo" ]]; then
   explicit_repo="$(sed -n '1s/^worktree //p' <<< "$path_census")"
 fi
 repos=()
+unknown_roots=()
 if [[ -n "$explicit_repo" ]]; then
   repos+=("$explicit_repo")
+elif [[ "$sweep" -eq 1 ]]; then
+  roots=("${sweep_root:-$HOME/Gits}")
+  if [[ -z "$sweep_root" ]]; then roots+=("$HOME/.t3/worktrees"); fi
+  discovered="$(node "$SCRIPT_DIR/lib/worktree-repositories.mjs" "${roots[@]}")" || exit 2
+  while IFS=$'\t' read -r kind candidate; do
+    case "$kind" in
+      repo) repos+=("$candidate") ;;
+      unknown) unknown_roots+=("$candidate") ;;
+    esac
+  done <<< "$discovered"
 else
   shopt -s nullglob
   for candidate in "$HOME"/Gits/*; do
@@ -1054,8 +1202,8 @@ else
   shopt -u nullglob
 fi
 
-if [[ "${#repos[@]}" -eq 0 ]]; then
-  printf 'No Git repositories found under %s/Gits\n' "$HOME" >&2
+if [[ "${#repos[@]}" -eq 0 && "${#unknown_roots[@]}" -eq 0 ]]; then
+  printf 'No Git repositories found under %s\n' "${sweep_root:-$HOME/Gits}" >&2
   exit 2
 fi
 
@@ -1084,6 +1232,12 @@ fi
 t3_roots="$(python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" roots)"
 found_unpushed=0
 repo_error=0
+for candidate in ${unknown_roots[@]+"${unknown_roots[@]}"}; do
+  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · close-verdict=KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
+  python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
+    "$(basename "$candidate")" "$candidate" - ERROR "cannot identify repository" discovery
+  repo_error=2
+done
 budget_total=0
 if [[ "$budgeted" -eq 1 ]]; then
   cursor_live=0

@@ -42,7 +42,11 @@ def snapshot(raw, mode):
             sha = row['headRefOid']
             if not re.fullmatch('[0-9a-f]{40}', sha):
                 raise ValueError('invalid SHA')
-            out.append(branch + '\t' + sha)
+            url = row.get('url')
+            if url is not None and (not isinstance(url, str) or not
+                    re.fullmatch(r'https://github\.com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/pull/[0-9]+', url)):
+                raise ValueError('invalid PR URL')
+            out.append(branch + '\t' + sha + ('\t' + url if url else ''))
     if mode == 'finished' and not out:
         raise ValueError('no merged or closed PR')
     return '\n'.join(out)
@@ -53,7 +57,7 @@ if __name__ == '__main__':
         print(category(Path(sys.argv[2]).read_text()) if sys.argv[1] == 'category'
               else snapshot(sys.stdin.read(), sys.argv[1]))
     except (OSError, ValueError, KeyError, TypeError) as error:
-        known = {"incomplete snapshot", "invalid branch", "invalid number", "PR not merged or closed", "invalid SHA", "no merged or closed PR"}
+        known = {"incomplete snapshot", "invalid branch", "invalid number", "PR not merged or closed", "invalid SHA", "invalid PR URL", "no merged or closed PR"}
         reason = str(error) if isinstance(error, ValueError) and str(error) in known else "invalid-response"
         print("pr-state-unproven: " + reason, file=sys.stderr)
         sys.exit(1)
