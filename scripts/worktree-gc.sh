@@ -98,6 +98,8 @@ emit_row() {
         reason="archive inventory or idle proof unavailable: $size_row"
         [[ "$busy" != yes ]] || verdict=KEEP-live
       fi
+    elif [[ "$scoped_sweep" -eq 1 && "$verdict" == REMOVE && "$busy" == yes ]]; then
+      reason="$reason. Open files alone do not block the ordinary collector. Process CWDs inside the worktree block removal."
     fi
     row="$worktree_path · $branch · ${sweep_merged:-UNKNOWN} · busy=$busy · would-file=$file_bytes · would-drop=$drop_bytes · close-verdict=$verdict · $reason"
   fi

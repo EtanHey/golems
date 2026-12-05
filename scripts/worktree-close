@@ -9,7 +9,9 @@ if [[ "${1:-}" == --sweep ]]; then
 fi
 if [[ "${1:-}" == -h || "${1:-}" == --help || "$#" -eq 0 ]]; then
   printf '%s\n' 'Usage: worktree-close [--archive-only] <linked-worktree>' \
-    '       worktree-close --sweep [--root <dir>]... (--dry-run | --apply)'
+    '       worktree-close --sweep [--root <dir>]... --dry-run' \
+    '       worktree-close --sweep --root <dir> [--root <dir>]... --apply' \
+    '       worktree-close --sweep --apply (fleet-wide without --root)'
   exit 0
 fi
 mode=()

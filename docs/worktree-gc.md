@@ -53,9 +53,12 @@ only its own preview receipts under `docs.local/worktree-close-preview/`.
 `scripts/worktree-close --sweep --root <directory> [--root <directory>]... --apply`
 invokes the nightly collector's direct-Git policy on the same root selection.
 The scoped dry run and apply use the same eligibility and age checks, retaining
-dirty checkouts and leaving T3 worktrees to T3. Preview byte counts and the
-open-file snapshot are informational. Apply refreshes the remote and rechecks
-live conditions and archive verification before removal. The existing unscoped
+dirty checkouts and leaving T3 worktrees to T3. The preview's `would-file` and
+`would-drop` byte counts come from the close filer. The counts and the open-file
+snapshot are informational. Scoped apply files ignored local data in the main
+checkout's nightly archive at `docs.local/worktree-archive/<basename>`. Apply
+refreshes the remote and rechecks live conditions and archive verification
+before removal. The existing unscoped
 `--sweep --apply` still runs the ordinary collector across the fleet.
 
 ## Nightly collector
