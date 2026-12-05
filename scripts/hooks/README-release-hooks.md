@@ -81,6 +81,34 @@ hooks remain in place and are chained through a managed hooks directory. Status
 fails on missing or changed wrappers, policy versions or clone configuration.
 The opt-in heavy suite remains chained when previously configured.
 
+### Custom Git hooks, including Husky
+
+When a clone sets a custom `core.hooksPath`, apply preserves that path and
+registers two hooks in the clone's local Git config:
+
+| Name | Event | Managed wrapper |
+| --- | --- | --- |
+| `golems-boundary` | `pre-push` | `<git-common-dir>/golems-boundary-hooks/pre-push` |
+| `golems-identity` | `pre-commit` | `<git-common-dir>/golems-boundary-hooks/pre-commit` |
+
+Git runs the config hooks and the clone's existing hooks independently. The
+registered commands use absolute paths in the common Git directory. They
+survive branch changes, worktree changes and Husky's path rewrites, and run
+when `HUSKY=0`. Husky projects can keep their own pre-push and pre-commit
+scripts. Clones without a custom hooks path continue to use the managed
+directory and its existing hook chain.
+
+Run `git hook list --show-scope pre-push` and
+`git hook list --show-scope pre-commit` to inspect the registration. Status
+reports `ok config-hooks` only when both enabled local hooks use the managed
+commands in each active worktree and the wrapper files and pinned Node check
+pass. A conflicting worktree hooks path still requires explicit reconciliation.
+
+Custom hooks require [Git 2.54 or newer](https://git-scm.com/docs/git-hook/2.54.0).
+Running the installer with older Git fails apply for custom paths. GUI clients that lack config-hook
+support skip these registrations. Use a Git client that runs config hooks for
+guarded pushes and commits.
+
 Rollout: the lead runs the existing client install command above on M1 after
 merge, recording before/after core.hooksPath inventory and a refused push to a
 throwaway local bare remote. The M4 clearance hold is lifted; installations

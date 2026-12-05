@@ -2,7 +2,9 @@ import json
 import runpy
 import os
 from pathlib import Path
+from shutil import copy2
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -90,6 +92,24 @@ if 'error' in step:
 print(json.dumps(step))
 ''')
         gh.chmod(0o755)
+
+    def test_installed_entrypoints_do_not_write_bytecode(self):
+        vendor = 'pr-watch-lib/vendor/upstream.py'
+        for script, dependencies, args in (
+            ('pr-watch', (vendor,), ['--help']),
+            ('merge-preflight', ('pr-watch', vendor), ['--help']),
+            ('lib/worktree-gc-plan.py', ('lib/worktree-archive.py',), ['init', 'plan.tsv']),
+        ):
+            with self.subTest(script=script):
+                release = self.home / Path(script).stem
+                for rel in (script, *dependencies):
+                    target = release / 'scripts' / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    copy2(ROOT / 'scripts' / rel, target)
+
+                subprocess.run([sys.executable, '-E', f'scripts/{script}', *args],
+                               cwd=release, check=True, capture_output=True, timeout=10)
+                self.assertEqual(list(release.rglob('__pycache__')), [])
 
     def test_concurrent_counter_increments_are_not_lost(self):
         count = 32

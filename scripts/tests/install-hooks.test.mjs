@@ -2134,6 +2134,30 @@ test(`${hookName} clone installer status is red after removal and green after re
 }, 180_000);
 }
 
+test('custom clone hooks stay registered and an unresolved worktree disablement fails installer apply', () => {
+  const fx = fixture({ ownerLayout: true, privateSuite: false });
+  fx.host = 'm1';
+  fx.env = { GOLEMS_HEAVY_MAX_LOAD: '1000' };
+  const manifest = JSON.parse(readFileSync(fx.manifest, 'utf8'));
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  git(fx.repo, 'config', 'core.hooksPath', '.husky/_');
+  const applied = run(fx, '--apply');
+  expect(applied.status, applied.out).toBe(0);
+  expect(git(fx.repo, 'config', '--get', 'core.hooksPath')).toBe('.husky/_');
+  const green = run(fx, '--status');
+  expect(green.status, green.out).toBe(0);
+  expect(green.out).toContain('ok config-hooks');
+
+  git(fx.repo, 'config', 'extensions.worktreeConfig', 'true');
+  const wt = path.join(fx.root, 'linked');
+  git(fx.repo, 'worktree', 'add', '--detach', '-q', wt);
+  git(wt, 'config', '--worktree', 'hook.golems-boundary.enabled', 'false');
+  const drift = run(fx, '--apply');
+  expect(drift.status, drift.out).not.toBe(0);
+  expect(drift.out).toContain('clone hook drift remains after apply');
+}, 180_000);
+
 test('scratch HOME fleet install never calls launchctl in the real user domain', () => {
   const fx = fixture();
   const manifest = manifestFor(); manifest.fleet_hosts = ['mbp'];
