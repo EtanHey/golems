@@ -219,7 +219,7 @@ if __name__ == "__main__":
             Path(args[0]).write_text(json.dumps(list(symlink_targets())))
         elif command == "roots":
             t3_roots()
-        elif command == "t3-finished":
+        elif command in ("t3-finished", "t3-settled"):
             threads = t3_threads(args[0])
             if not threads:
                 raise ValueError("no bound thread")
@@ -249,7 +249,8 @@ if __name__ == "__main__":
                         raise ValueError("enabled scheduled task")
                     # Settlement and thread updates must predate the inactivity window too.
                     p = t["payload"]
-                    for field in ("settledAt", "archivedAt", "updatedAt", "snoozedUntil"):
+                    for field in (("settledAt", "archivedAt", "updatedAt", "snoozedUntil")
+                                  if command == "t3-finished" else ()):
                         value = p.get(field)
                         if value and time.time() - datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(datetime.timezone.utc).timestamp() <= 24 * 3600:
                             raise ValueError("recent or future thread activity")

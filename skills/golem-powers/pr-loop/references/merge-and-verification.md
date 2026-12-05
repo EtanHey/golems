@@ -436,6 +436,8 @@ End the merge comment or lane report with this block. The contract owns preserva
 
 Keep the existing field lines for parser compatibility. REMOVED requires the contract's direct remover result, fresh successful registration read and physical absence. RETAINED uses `kept because`; acknowledged TRANSFERRED records the successor/custody evidence on that same field with the retained path. A pushed unmerged handoff alone never releases consumers. Append proof or custody references without changing the `worktree:` and `branch:` tokens; historical receipts remain readable, but their shape does not establish valid removal.
 
+After checking the contract's authority and consumer releases, the authorized parent can run `scripts/worktree-close <absolute-worktree-path>` from the main checkout for a direct-Git worktree. Record its archive and removal proof below. For a T3 worktree, use the configured settle action and record RETAINED until T3 supplies removal and both absence checks.
+
 ```
 CLEANUP RECEIPT (mandatory in the merge comment or the DONE report):
 - root: <path> HEAD=<sha> <base-remote>/<default>=<sha> ahead/behind=0/0

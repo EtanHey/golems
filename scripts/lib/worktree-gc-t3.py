@@ -76,6 +76,8 @@ if __name__ == '__main__':
         if sys.argv[1] == "snapshot":
             Path(sys.argv[2]).write_text(json.dumps(open_file_snapshot()))
             sys.exit(0)
+        if sys.argv[1] == "files-unused":
+            sys.exit(0 if files_unused(Path(sys.argv[2])) else 3)
         root = Path(os.path.realpath(sys.argv[1]))
         if not old(root):
             raise ValueError('files or Git admin activity within 24h')

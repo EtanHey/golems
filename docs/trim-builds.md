@@ -41,15 +41,16 @@ Run only after producers have stopped. This is not filesystem fencing.
 
 ## Register in T3 (lead applies after merge)
 
-In official T3 Code nightly, add this script to the project's root `t3.json`
-`scripts` array (merge with existing entries; do not replace other settings):
+In the golems project on official T3 Code nightly, replace the earlier build-only
+settle entry in the project's root `t3.json` `scripts` array. Keep the other
+entries. The terminal starts in the worktree, so the command first leaves it:
 
 ```json
 {
   "scripts": [
     {
-      "name": "Trim build output",
-      "command": "\"$T3CODE_PROJECT_ROOT/scripts/trim-builds\" \"${T3CODE_WORKTREE_PATH:?worktree required}\"",
+      "name": "File merged worktree and trim build output",
+      "command": "cd \"$T3CODE_PROJECT_ROOT\" && exec \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" \"${T3CODE_WORKTREE_PATH:?worktree required}\"",
       "runOnSettle": true,
       "stopOnSettle": false
     }
@@ -57,8 +58,11 @@ In official T3 Code nightly, add this script to the project's root `t3.json`
 }
 ```
 
-For a project without this command in its own checkout, use the absolute path to
-the installed golems main checkout's `scripts/trim-builds` in `command`.
+The combined command verifies the settled binding and merged HEAD, files a
+verified archive, then runs the existing build trimmer. A proven unmerged tree
+gets a successful no-op. T3's official cleanup owns removal and may retain a tree
+with local changes. An archive receipt can precede removal and only proves the
+filed snapshot. See [Worktree cleanup safety](worktree-gc.md#close-one-owned-worktree).
 Do not register multiple settle scripts: T3 selects the **first** one with
 `runOnSettle: true`; combine with an existing settle command if necessary.
 Project settings overrides can supersede `project.scripts`; check the effective

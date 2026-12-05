@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+export { repositories } from '../lib/worktree-repositories.mjs';
 import { run } from './fleet-runtime.mjs';
 import { latestPR } from './worktree-preservation.mjs';
 export const builds = ['node_modules', '.build', '.build.noindex', '.test-tmp', '.next', 'dist', 'target', '__pycache__', '.venv'];
@@ -13,19 +14,6 @@ export function latest(path) {
   const s = lstatSync(path); let m = s.mtimeMs;
   if (s.isDirectory() && !s.isSymbolicLink()) for (const name of readdirSync(path)) m = Math.max(m, latest(join(path, name)));
   return m;
-}
-export function repositories(roots) {
-  const found = new Set();
-  function visit(path, depth) {
-    if (!existsSync(path) || lstatSync(path).isSymbolicLink()) return;
-    if (existsSync(join(path, '.git'))) {
-      const common = git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-      found.add(resolve(common, '..')); return;
-    }
-    if (depth) for (const e of readdirSync(path, { withFileTypes: true })) if (e.isDirectory()) visit(join(path, e.name), depth - 1);
-  }
-  for (const root of roots) visit(root, 2);
-  return [...found];
 }
 export function worktrees(repo) {
   return git(repo, 'worktree', 'list', '--porcelain', '-z').split('\0\0').filter(Boolean).map(block =>
