@@ -11,6 +11,7 @@
 """
 import hashlib
 from datetime import date
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -30,11 +31,6 @@ REGENERABLE = {
     ".eslintcache", ".test-tmp", ".hypothesis", "htmlcov", ".tox", ".gradle", ".expo", ".svelte-kit",
     ".wrangler", "storybook-static", ".pnpm-store",
 }
-
-# Settle-time close shares trim-builds' exact names. The existing nightly
-# archiver retains its own older cache policy.
-TRIM_OUTPUTS = frozenset(Path(__file__).with_name("trim-build-output-names.txt").read_text().splitlines())
-
 
 # Verified against M1 voicelayer s12m1/.build.noindex/swift. These names
 # are disposable only inside a container identified as SwiftPM scratch.
@@ -112,6 +108,13 @@ def _raise(err):
     raise err
 
 
+@cache
+def trim_outputs():
+    # Only strict close needs trim-builds' list. The planner imports this
+    # module for the nightly archive policy without using that list.
+    return frozenset(Path(__file__).with_name("trim-build-output-names.txt").read_text().splitlines())
+
+
 def expand(root, rel, *, dropped=None):
     """Only known ignored cache roots are disposable, never data inside an ignored ancestor."""
     parts = rel.split("/")
@@ -131,7 +134,7 @@ def expand(root, rel, *, dropped=None):
     if dropped is not None:
         protected_parent = any(p.casefold().startswith(".build") and p != ".build"
                                for p in parts[:-1])
-        if (os.path.isdir(full) and parts[-1] in TRIM_OUTPUTS and not protected_parent
+        if (os.path.isdir(full) and parts[-1] in trim_outputs() and not protected_parent
                 and not protected_docs(full)):
             dropped.append(rel)
             return []
