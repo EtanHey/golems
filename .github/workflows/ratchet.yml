@@ -111,6 +111,16 @@ jobs:
             sudo bash scripts/ci/apt-install.sh ffmpeg
           fi
 
+      - name: Ensure tools for the worktree-close ratchet
+        run: |
+          missing=()
+          for tool in bats lsof sqlite3; do
+            command -v "$tool" >/dev/null || missing+=("$tool")
+          done
+          if (( ${#missing[@]} )); then
+            sudo bash scripts/ci/apt-install.sh "${missing[@]}"
+          fi
+
       - run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Measure this head

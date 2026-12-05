@@ -285,7 +285,7 @@ PYFIX
   [ "$status" -ne 0 ]
   [[ "$output" == *KEEP-not-a-worktree* ]] || return 1
   mkdir "$foreign/subdir"
-  run "$REPO_ROOT/scripts/worktree-close" "$foreign/subdir"
+  run bash -c 'cd "$1" && exec "$2" "$3"' _ "$repo" "$REPO_ROOT/scripts/worktree-close" "$foreign/subdir"
   [ "$status" -ne 0 ]
   [[ "$output" == *KEEP-not-a-worktree* ]] || return 1
   run bash -c 'cd "$1" && exec "$2" "$3"' _ "$repo" "$REPO_ROOT/scripts/worktree-close" "$foreign"
