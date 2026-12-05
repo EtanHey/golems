@@ -184,13 +184,24 @@ SH
     INSERT INTO orchestration_v2_projection_threads
       VALUES ('fixture', json_object('worktreePath','$t3tree','settledAt',datetime('now')), NULL);
   "
-  run bash -c 'cd "$1" && exec "$2" "$3"' _ "$repo" "$REPO_ROOT/scripts/settle-worktree" "$t3tree"
+  # The POSIX settle wrapper starts a subshell, retaining the parent cwd
+  # until the wrapper sees the command succeed and the terminal exits.
+  run bash -c 'cd "$1" || exit
+    (cd "$2" && exec "$3" --after-terminal "$1") || exit
+    test ! -e "$4"' _ "$t3tree" "$repo" "${SETTLE_UNDER_TEST:-$REPO_ROOT/scripts/settle-worktree}" "$destination"
   [ "$status" -eq 0 ]
-  [[ "$output" == *'T3 owns removal'*TRIMMED* ]] || return 1
+  [[ "$output" == *'filing queued; receipt '* ]] || return 1
+  local receipt="${output##*; receipt }"
+  for attempt in {1..100}; do
+    if grep -q '^TRIMMED' "$receipt"; then break; fi
+    sleep 0.05
+  done
+  grep -F 'T3 owns removal' "$receipt"
+  grep -F 'TRIMMED' "$receipt"
   [ "$(cat "$destination/files/docs.local/note")" = keep ]
   [ "$(cat "$destination/files/local")" = untracked ]
   [ "$(cat "$t3tree/local")" = untracked ]
-  [[ ! -e "$t3tree/node_modules" ]]
+  [ ! -e "$t3tree/node_modules" ]
   git -C "$repo" worktree list --porcelain | grep -Fx "worktree $t3tree"
   commit_fixture_file "$t3tree" unmerged.txt
   mkdir "$t3tree/node_modules"
