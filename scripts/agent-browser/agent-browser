@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -72,6 +73,39 @@ def listener():
     if result.returncode or not owns(command):
         raise RuntimeError(f'refusing foreign listener on {PORT} (pid={pid})')
     return pid
+
+
+def clone_dir():
+    # Chrome copies its bundle here on every launch and leaves the copy behind when it is stopped.
+    override = os.environ.get('GOLEMS_AGENT_BROWSER_CLONE_DIR')
+    if override:
+        return Path(override)
+    temp = run('getconf', 'DARWIN_USER_TEMP_DIR')
+    if temp.returncode or not temp.stdout.strip():
+        return None
+    return Path(temp.stdout.strip()).parent / 'X/com.google.Chrome.beta.code_sign_clone'
+
+
+def clear_stale_clones():
+    """With no Chrome Beta running, remove every leftover bundle copy that no process holds open."""
+    root = clone_dir()
+    try:
+        entries = list(root.iterdir()) if root else []
+    except FileNotFoundError:
+        return
+    cleared = 0
+    for entry in entries:
+        if not re.fullmatch(r'code_sign_clone\.[A-Za-z0-9]+', entry.name):
+            continue
+        if not stat.S_ISDIR(entry.lstat().st_mode):
+            continue
+        holders = run('lsof', '-nP', '+D', str(entry))
+        if holders.returncode != 1 or holders.stdout.strip():
+            continue  # held, or lsof could not tell: keep it
+        shutil.rmtree(entry)
+        cleared += 1
+    if cleared:
+        print(f'cleared {cleared} stale Chrome Beta bundle copies', file=sys.stderr)
 
 
 def lease_name(value):
@@ -195,6 +229,7 @@ def main():
             if pid:
                 print('agent browser already running')
             else:
+                clear_stale_clones()
                 result = run('open', '-g', '-a', APP_PATH, '--args',
                              f'--user-data-dir={PROFILE}',
                              f'--remote-debugging-port={PORT}',

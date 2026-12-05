@@ -24,9 +24,11 @@ class AgentBrowserTests(unittest.TestCase):
         self.bin = self.home / 'bin'
         self.bin.mkdir()
         self.profile = self.home / 'Library/Application Support/golems-agent-browser'
-        self.env = dict(os.environ, HOME=str(self.home), PATH=f'{self.bin}:{os.environ["PATH"]}')
-        self.stub('open', 'import json,sys\nfrom pathlib import Path\np=Path.home()\n(p/"argv").write_text(json.dumps(sys.argv[1:]))\n(p/"running").touch()')
-        self.stub('lsof', 'from pathlib import Path\nimport sys\np=Path.home()\nif not (p/"running").exists():sys.exit(1)\nprint("p12345\\nn" + ("*:9333" if (p/"unsafe").exists() else "127.0.0.1:9333"))')
+        self.clones = self.home / 'X/com.google.Chrome.beta.code_sign_clone'
+        self.env = dict(os.environ, HOME=str(self.home), PATH=f'{self.bin}:{os.environ["PATH"]}',
+                        GOLEMS_AGENT_BROWSER_CLONE_DIR=str(self.clones))
+        self.stub('open','import json,sys\nfrom pathlib import Path\np=Path.home()\n(p/"argv").write_text(json.dumps(sys.argv[1:]))\n(p/"running").touch()')
+        self.stub('lsof', 'from pathlib import Path\nimport sys\np=Path.home()\nif "+D" in sys.argv:\n    name=Path(sys.argv[-1]).name\n    if (p/"lsof_broken").exists():sys.exit(2)\n    if (p/("held-"+name)).exists():print("p777\\nn"+sys.argv[-1]);sys.exit(0)\n    sys.exit(1)\nif not (p/"running").exists():sys.exit(1)\nprint("p12345\\nn" + ("*:9333" if (p/"unsafe").exists() else "127.0.0.1:9333"))')
         self.stub('ps', 'from pathlib import Path\nimport sys\np=Path.home()\nif not (p/"running").exists() and not (p/"starting").exists() and not (p/"other_profile").exists():sys.exit(0)\ncommand="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=" + str(p/"Library/Application Support/golems-agent-browser") + " --remote-debugging-port=9333" if not (p/"foreign").exists() else "unrelated browser"\nif (p/"other_profile").exists():command="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=/another-profile"\nprint(("12345 " if "-axo" in sys.argv else "") + command)')
 
     def stub(self, name, body):
@@ -72,6 +74,51 @@ with mock.patch('os.kill', side_effect=terminate):
         self.assertIn(f'--user-data-dir={self.profile}', argv)
         self.assertFalse(any('headless' in arg or 'automation' in arg for arg in argv))
         self.assertEqual(self.profile.stat().st_mode & 0o777, 0o700)
+
+    def make_clone(self, name):
+        clone = self.clones / name / 'Google Chrome Beta.app.bundle/Contents/MacOS'
+        clone.mkdir(parents=True)
+        (clone / 'Google Chrome Beta').write_text('binary')
+        return self.clones / name
+
+    def test_launch_clears_unheld_stale_clones_only(self):
+        stale = [self.make_clone('code_sign_clone.Ab12Cd'), self.make_clone('code_sign_clone.Zz99yy')]
+        held = self.make_clone('code_sign_clone.Held01')
+        (self.home / 'held-code_sign_clone.Held01').touch()
+        other = self.clones / 'not-a-clone'
+        other.mkdir()
+        target = self.home / 'outside'
+        target.mkdir()
+        (target / 'keep').touch()
+        link = self.clones / 'code_sign_clone.Link01'
+        link.symlink_to(target)
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(path.exists() for path in stale))
+        self.assertIn('cleared 2 stale Chrome Beta bundle copies', result.stderr)
+        self.assertTrue(held.exists())
+        self.assertTrue(other.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue((target / 'keep').exists())
+
+    def test_clones_kept_while_running_or_when_lsof_fails(self):
+        clone = self.make_clone('code_sign_clone.Keep01')
+        (self.home / 'running').touch()
+        self.leases({'existing': int(time.time()) + 1800})
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(clone.exists())
+        (self.home / 'running').unlink()
+        self.leases({})
+        (self.home / 'lsof_broken').touch()
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(clone.exists())
+
+    def test_missing_clone_dir_is_fine(self):
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.clones.exists())
 
     def test_single_instance_and_status(self):
         (self.home / 'running').touch()
