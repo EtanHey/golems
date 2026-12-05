@@ -105,9 +105,8 @@ and output included), plus Git admin activity, must be at least 24 hours old;
 must prove no descriptor, cwd or mapped file inside the candidate. Partial or
 failed probes keep it. These T3 proofs run again after archival, before removal.
 
-Open PRs are fetched once per repository with `gh pr list --state open --json
-headRefName,number --limit 500`. A full 500-row response is incomplete and keeps
-unknown candidates. T3 candidates require a branch-specific merged/closed PR
+Open PRs use one shared snapshot per repository, with full GraphQL pagination if the initial list reaches 500 rows.
+T3 candidates require a branch-specific merged/closed PR
 query even when HEAD is on the default branch. Other trees only need a per-branch
 merged-head query when ahead of base; a branch name alone never proves the local HEAD was merged. Closed PRs
 whose HEAD is absent from the default branch and merged PR heads remain kept to

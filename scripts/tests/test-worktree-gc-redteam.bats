@@ -28,6 +28,52 @@ STUB
   [ "$status" -eq 0 ]; [ -d "$worktree" ]
   [[ "$output" == *KEEP-undetermined*"pr-lookup"* ]]
 }
+
+@test "capped open PR scan uses every page and keeps on missing pages or lookup failure" {
+  ordinary_fixture
+  open_tree="$(add_branch_worktree "$repo" still-open)"
+  git -C "$repo" config "url.$(git -C "$repo" remote get-url origin).insteadOf" https://github.com/fixture/redteam
+  git -C "$repo" remote set-url origin https://github.com/fixture/redteam
+  mkdir -p "$TEST_ROOT/bin"
+  cat > "$TEST_ROOT/bin/gh" <<'STUB'
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+rows = [dict(headRefName=f"other-{n}", number=n) for n in range(1, 501)]
+if sys.argv[1:3] == ["pr", "list"] and "open" in sys.argv:
+    print(json.dumps(rows))
+elif sys.argv[1:3] == ["api", "graphql"] and {"--paginate", "--slurp"} <= set(sys.argv):
+    rows.append(dict(headRefName="still-open", number=501))
+    pages = [{"data": {"repository": {"pullRequests": {
+        "totalCount": len(rows), "nodes": rows[i:i + 100],
+        "pageInfo": {"hasNextPage": i + 100 < len(rows), "endCursor": str(i + 100)},
+    }}}} for i in range(0, len(rows), 100)]
+    mode = os.getenv("FIXTURE_PAGES")
+    print(json.dumps(pages if mode is None else pages[:-1]))
+    if mode == "failure":
+        print("TLS timeout: private fixture diagnostic", file=sys.stderr)
+        sys.exit(1)
+else:
+    sys.exit(1)
+STUB
+  chmod +x "$TEST_ROOT/bin/gh"
+  export PATH="$TEST_ROOT/bin:$PATH"
+
+  run "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  [ "$status" -eq 0 ]
+  grep -F "$worktree" <<< "$output" | grep -F '· REMOVE ·'
+  grep -F "$open_tree" <<< "$output" | grep -F '· KEEP-open-pr ·'
+
+  for mode in truncated failure; do
+    run env FIXTURE_PAGES="$mode" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+    [ "$status" -eq 0 ]
+    grep -F "$worktree" <<< "$output" | grep -F '· KEEP-undetermined ·'
+    grep -F "$open_tree" <<< "$output" | grep -F '· KEEP-undetermined ·'
+    [[ "$output" != *'private fixture diagnostic'* ]] || false
+  done
+}
 @test "Opus B ordinary archived but unsettled thread remains live" {
   ordinary_fixture; bind_live
   run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
