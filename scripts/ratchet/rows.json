@@ -343,13 +343,11 @@
     },
     {
       "id": "worktree-close-lsof-name-scope",
-      "metric": "Real retire CLI removes a throwaway worktree despite a capped escaped lsof name outside it and retains in-scope handles with escaped or raw names",
-      "kind": "real",
+      "metric": "Stubbed lsof records verify retirement retains possible in-scope handles and ignores capped escaped names outside the target",
+      "kind": "unit",
       "runner": "ci",
       "direction": "pass",
       "ceiling": true,
-      "bug_sha": "25eb8f825ab84ad37b6aaf7438108fbb870a1f92",
-      "fix_sha": "55a7edfe058446326b4ce3ed3252064561f6c163",
       "command": "python3 -m pytest -q scripts/tests/test_workspace_retire.py::test_lsof_handle_name_scope",
       "timeout_s": 60
     },

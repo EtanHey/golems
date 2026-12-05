@@ -359,25 +359,41 @@ def test_lsof_incomplete_evidence_retains(tree, monkeypatch, mode):
     assert not any("remove" in json.loads(row) for row in log.read_text().splitlines())
 
 
-@pytest.mark.parametrize("root,name,reason", [
-    ("fonts", rb"\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae.ttc", None),
+CAPPED_LSOF_NAME = rb"\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae.txt"
+
+
+@pytest.mark.parametrize("location,name,reason", [
+    ("fonts", CAPPED_LSOF_NAME, None),
     ("target", rb"\xe3\x83\x92.txt", "ambiguous handle name"),
-    ("target", rb"\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae.txt", "ambiguous handle name"),
-    ("private", rb"\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae.txt", "ambiguous handle name"),
+    ("target", CAPPED_LSOF_NAME, "ambiguous handle name"),
+    ("private", CAPPED_LSOF_NAME, "ambiguous handle name"),
+    ("root", CAPPED_LSOF_NAME, "ambiguous handle name"),
+    ("relative", CAPPED_LSOF_NAME, "ambiguous handle name"),
+    ("partial-target", CAPPED_LSOF_NAME, "ambiguous handle name"),
+    ("sibling", CAPPED_LSOF_NAME, None),
     ("target", "ヒラギノ.txt".encode(), "open handles"),
     ("target", b"byte-\xff.txt", "open handles"),
     ("target", "split\u2028line.txt".encode(), "open handles"),
 ], ids=["outside-capped", "inside-escaped", "inside-capped", "private-capped",
+        "root-capped", "relative-capped", "partial-target-capped", "sibling-capped",
         "inside-utf8", "inside-invalid-utf8", "inside-unicode-line-separator"])
-def test_lsof_handle_name_scope(tree, monkeypatch, root, name, reason):
+def test_lsof_handle_name_scope(tree, monkeypatch, location, name, reason):
     _, target, receipt_path = tree
-    directory = {"fonts": b"/System/Library/Fonts", "target": os.fsencode(target),
-                 "private": b"/private" + os.fsencode(target)}[root]
+    target_bytes = os.fsencode(target)
+    prefix = {
+        "fonts": b"/System/Library/Fonts/",
+        "target": target_bytes + b"/",
+        "private": b"/private" + target_bytes + b"/",
+        "root": b"/",
+        "relative": b"relative/",
+        "partial-target": os.fsencode(target.with_name(target.name[:3])),
+        "sibling": target_bytes + b"-other/",
+    }[location]
     bindir = receipt_path.parent / "bin"
     bindir.mkdir()
     locale_path = bindir / "locale"
     executable = bindir / "lsof"
-    output = b"p202\ncfake-holder\nf3\nn" + directory + b"/" + name + b"\n"
+    output = b"p202\ncfake-holder\nf3\nn" + prefix + name + b"\n"
     executable.write_text(f"#!{sys.executable}\n"
                           "import os, pathlib, sys\n"
                           f"pathlib.Path({str(locale_path)!r}).write_text(os.environ['LC_ALL'])\n"
@@ -389,11 +405,13 @@ def test_lsof_handle_name_scope(tree, monkeypatch, root, name, reason):
     if reason is None:
         assert result.returncode == 0, receipt["reason"]
         assert receipt["disposition"] == "REMOVED"
+        assert receipt["remove_rc"] == 0
         assert not target.exists()
     else:
         assert result.returncode != 0
         assert receipt["disposition"] == "RETAINED"
         assert receipt["reason"] == f"{reason}: 202/fake-holder"
+        assert receipt["remove_rc"] is None
         assert target.is_dir()
     assert locale_path.read_text() == "C.UTF-8"
 
