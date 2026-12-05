@@ -50,7 +50,7 @@ entries. The terminal starts in the worktree, so the command first leaves it:
   "scripts": [
     {
       "name": "File merged worktree and trim build output",
-      "command": "cd \"$T3CODE_PROJECT_ROOT\" && exec \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" --after-terminal \"${T3CODE_WORKTREE_PATH:?worktree required}\"",
+      "command": "cd \"$T3CODE_PROJECT_ROOT\" && exec \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" \"${T3CODE_WORKTREE_PATH:?worktree required}\"",
       "runOnSettle": true,
       "stopOnSettle": false
     }
@@ -58,14 +58,14 @@ entries. The terminal starts in the worktree, so the command first leaves it:
 }
 ```
 
-The terminal command queues filing and prints the path of its receipt under
-`docs.local/worktree-settle/`. T3 closes the original terminal after the
-command returns success. The queued command waits up to 60 seconds for that
-terminal to release the checkout, then verifies the settled binding and merged
-HEAD, files a verified archive, and runs the existing build trimmer. A proven
-unmerged tree gets a successful no-op. Read the queued receipt to verify the
-result. T3's official cleanup owns removal and may retain a tree with local
-changes. See [Worktree cleanup safety](worktree-gc.md#close-one-owned-worktree).
+The command runs the existing build trimmer first, then checks the settled
+binding and merged HEAD and files a verified archive synchronously. T3's
+original terminal protects the checkout from storage cleanup until the command
+returns. Filing only copies data and does not take the removal lock.
+A proven unmerged tree skips filing after the trim. An undetermined filing
+reports its hold even if trimming succeeded. Retry through T3 settlement when
+the hold clears. T3's official cleanup owns worktree removal and may retain a
+tree with local changes. See [Worktree cleanup safety](worktree-gc.md#close-one-owned-worktree).
 Do not register multiple settle scripts: T3 selects the **first** one with
 `runOnSettle: true`; combine with an existing settle command if necessary.
 Project settings overrides can supersede `project.scripts`; check the effective

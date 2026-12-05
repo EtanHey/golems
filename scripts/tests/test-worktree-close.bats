@@ -65,6 +65,16 @@ prepare_close() {
 
 @test "squash proof binds the branch and HEAD and saves its unpushed commit" {
   prepare_close
+  python3 - "$repo/base.bin" <<'PYFIX'
+import pathlib, random, sys
+pathlib.Path(sys.argv[1]).write_bytes(random.Random(1489).randbytes(1024 * 1024))
+PYFIX
+  git -C "$repo" add base.bin
+  git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.com commit -qm 'large base'
+  git -C "$repo" push -q origin HEAD:main
+  git -C "$worktree" merge --ff-only origin/main
+  local base
+  base="$(git -C "$worktree" rev-parse HEAD)"
   commit_fixture_file "$worktree" topic.txt
   head="$(git -C "$worktree" rev-parse HEAD)"
   origin="$(git -C "$repo" remote get-url origin)"
@@ -85,6 +95,14 @@ SH
   [ "$status" -eq 0 ]
   [ "$(git -C "$repo" bundle list-heads "$destination/work.bundle")" = "$head HEAD" ]
   grep -Fx 'PR https://github.com/fixture/close/pull/42' "$destination/README.md"
+  python3 - "$destination/work.bundle" "$base" <<'PYFIX'
+import pathlib, sys
+bundle = pathlib.Path(sys.argv[1])
+data = bundle.read_bytes()
+assert b"\n-" + sys.argv[2].encode() + b" " in data.split(b"\n\n", 1)[0], "bundle has no base prerequisite"
+assert len(data) < 16384, f"bundle is {len(data)} bytes for one small change"
+print(f"Bundle footprint with a 1 MiB remote base: {len(data)} bytes")
+PYFIX
   [ ! -e "$worktree" ]
 }
 
@@ -166,15 +184,14 @@ SH
   [ ! -d "$WORKTREE_GC_REPORT_DIR" ]
 }
 
-@test "settle files and trims owned T3 worktree while leaving removal to T3" {
+prepare_settle() {
   prepare_close
-  local t3tree="$HOME/.t3/worktrees/close/topic"
+  t3tree="$HOME/.t3/worktrees/close/topic"
   mkdir -p "$(dirname "$t3tree")"
   git -C "$repo" worktree move "$worktree" "$t3tree"
   mkdir -p "$t3tree/docs.local" "$t3tree/node_modules"
   printf 'keep\n' > "$t3tree/docs.local/note"
   printf 'rebuild\n' > "$t3tree/node_modules/output"
-  printf 'untracked\n' > "$t3tree/local"
   sqlite3 "$WORKTREE_GC_T3_DB" "
     CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id TEXT,status TEXT);
     CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT,status TEXT,payload_json TEXT);
@@ -184,32 +201,70 @@ SH
     INSERT INTO orchestration_v2_projection_threads
       VALUES ('fixture', json_object('worktreePath','$t3tree','settledAt',datetime('now')), NULL);
   "
-  # The POSIX settle wrapper starts a subshell, retaining the parent cwd
-  # until the wrapper sees the command succeed and the terminal exits.
-  run bash -c 'cd "$1" || exit
-    (cd "$2" && exec "$3" --after-terminal "$1") || exit
-    test ! -e "$4"' _ "$t3tree" "$repo" "${SETTLE_UNDER_TEST:-$REPO_ROOT/scripts/settle-worktree}" "$destination"
+  settle_command="$(python3 - "$REPO_ROOT/docs/trim-builds.md" <<'PYFIX'
+import json, pathlib, sys
+doc = pathlib.Path(sys.argv[1]).read_text()
+fence = chr(96) * 3
+print(json.loads(doc.split(fence + "json\n", 1)[1].split(fence, 1)[0])["scripts"][0]["command"])
+PYFIX
+  )"
+  settle_command="${settle_command/\$T3CODE_PROJECT_ROOT\/scripts\/settle-worktree/$REPO_ROOT/scripts/settle-worktree}"
+  export T3CODE_PROJECT_ROOT="$repo" T3CODE_WORKTREE_PATH="$t3tree"
+}
+
+@test "settle files before T3 can remove the worktree after the command returns" {
+  prepare_settle
+  # Simulate the T3 terminal's original cwd and POSIX command subshell.
+  # At command return, T3 can close the terminal and remove the checkout.
+  run bash -c 'cd "$T3CODE_WORKTREE_PATH" || exit
+    (eval "$1") || exit
+    git -C "$T3CODE_PROJECT_ROOT" worktree remove "$T3CODE_WORKTREE_PATH"
+    test -f "$2/files/docs.local/note"' _ "$settle_command" "$destination"
+  [ ! -e "$t3tree" ]
   [ "$status" -eq 0 ]
-  [[ "$output" == *'filing queued; receipt '* ]] || return 1
-  local receipt="${output##*; receipt }"
-  for attempt in {1..100}; do
-    if grep -q '^TRIMMED' "$receipt"; then break; fi
-    sleep 0.05
-  done
-  grep -F 'T3 owns removal' "$receipt"
-  grep -F 'TRIMMED' "$receipt"
-  [ "$(cat "$destination/files/docs.local/note")" = keep ]
-  [ "$(cat "$destination/files/local")" = untracked ]
-  [ "$(cat "$t3tree/local")" = untracked ]
-  [ ! -e "$t3tree/node_modules" ]
-  git -C "$repo" worktree list --porcelain | grep -Fx "worktree $t3tree"
+  grep -Fx keep "$destination/files/docs.local/note"
+  [[ "$output" == *TRIMMED*"T3 owns removal"* ]] || return 1
+}
+
+@test "settle trims unmerged work and keeps the checkout" {
+  prepare_settle
   commit_fixture_file "$t3tree" unmerged.txt
-  mkdir "$t3tree/node_modules"
-  printf 'leave me\n' > "$t3tree/node_modules/unmerged-output"
-  run bash -c 'cd "$1" && exec "$2" "$3"' _ "$repo" "$REPO_ROOT/scripts/settle-worktree" "$t3tree"
+  run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
   [ "$status" -eq 0 ]
   [[ "$output" == *"not merged, kept $t3tree"* ]] || return 1
-  [ -f "$t3tree/node_modules/unmerged-output" ]
+  [ ! -e "$t3tree/node_modules" ]
+  [ -f "$t3tree/docs.local/note" ]
+  [ ! -e "$destination" ]
+}
+
+@test "settle trims with undetermined state and filing can retry once T3 state is available" {
+  prepare_settle
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_remove(payload_json,'$.settledAt');"
+  run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
+  [ "$status" -ne 0 ]
+  [ ! -e "$t3tree/node_modules" ]
+  [ -f "$t3tree/docs.local/note" ]
+  [ ! -e "$destination" ]
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.settledAt',datetime('now'));"
+  run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
+  [ "$status" -eq 0 ]
+  grep -Fx keep "$destination/files/docs.local/note"
+  [ -d "$t3tree" ]
+}
+
+@test "settle trims and files while the fixture suite lock excludes removals" {
+  prepare_settle
+  run python3 - "$REPO_ROOT/scripts/settle-worktree" <<'PYFIX'
+import fcntl, os, subprocess, sys
+with open(os.environ["GOLEMS_HEAVY_LOCK"], "a") as fixture_lock:
+    fcntl.flock(fixture_lock, fcntl.LOCK_SH)
+    result = subprocess.run([sys.argv[1], os.environ["T3CODE_WORKTREE_PATH"]], cwd=os.environ["T3CODE_PROJECT_ROOT"])
+    sys.exit(result.returncode)
+PYFIX
+  [ "$status" -eq 0 ]
+  [ ! -e "$t3tree/node_modules" ]
+  grep -Fx keep "$destination/files/docs.local/note"
+  [ -d "$t3tree" ]
 }
 
 @test "path close refuses the primary and a worktree from another repository" {

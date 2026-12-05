@@ -8,7 +8,7 @@ if [[ "${1:-}" == --sweep ]]; then
   exec "$scripts/worktree-gc.sh" --close "$@"
 fi
 if [[ "${1:-}" == -h || "${1:-}" == --help || "$#" -eq 0 ]]; then
-  printf '%s\n' 'Usage: worktree-close <linked-worktree> | --sweep [--root <dir>] --dry-run'
+  printf '%s\n' 'Usage: worktree-close <linked-worktree> | --sweep [--root <dir>] --dry-run | --sweep --apply'
   exit 0
 fi
 mode=()

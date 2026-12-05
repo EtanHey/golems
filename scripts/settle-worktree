@@ -1,51 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-if [[ "${1:-}" == --after-terminal ]]; then
-  target="${2:?worktree path required}"
-  source "$scripts/lib/worktree-git-env.sh"
-  common="$(git rev-parse --path-format=absolute --git-common-dir)"
-  [[ "$common" == "$(pwd -P)/.git" ]] || { echo 'settle-worktree: run from the main checkout' >&2; exit 2; }
-  git check-ignore --quiet -- docs.local/worktree-settle/
-  # T3 runs the command in a child of the settle terminal. The terminal
-  # keeps its original cwd until it observes a successful command exit.
-  python3 - "$scripts/settle-worktree" "$target" "$PPID" <<'PY'
-import os
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
-
-script, target, terminal = sys.argv[1:]
-directory = Path.cwd() / "docs.local/worktree-settle"
-if directory.resolve() != directory or int(terminal) <= 1:
-    sys.exit("settle-worktree: unsafe receipt directory or terminal identity")
-directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-with tempfile.NamedTemporaryFile(prefix="settle-", suffix=".log", dir=directory, delete=False) as out:
-    worker = """
-import os, subprocess, sys, time
-script, target, terminal = sys.argv[1:]
-deadline = time.monotonic() + 60
-while time.monotonic() < deadline:
-    try:
-        os.kill(int(terminal), 0)
-    except ProcessLookupError:
-        sys.exit(subprocess.run([script, target]).returncode)
-    time.sleep(0.2)
-sys.exit("settle-worktree: retained; terminal did not exit before the 60s deadline")
-"""
-    subprocess.Popen([sys.executable, "-c", worker, script, target, terminal],
-                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                     start_new_session=True, close_fds=True)
-    print(f"settle-worktree: filing queued; receipt {out.name}")
-PY
-  exit
-fi
 target="${1:?worktree path required}"
-rc=0
-"$scripts/worktree-close" --archive-only "$target" || rc=$?
-case "$rc" in
-  0) exec "$scripts/trim-builds" "$target" ;;
+source "$scripts/lib/worktree-git-env.sh"
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+if [[ "$common" != "$(pwd -P)/.git" ||
+      "$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)" != "$common" ]]; then
+  echo 'settle-worktree: run from the target worktree’s main checkout' >&2
+  exit 2
+fi
+
+# Keep the settle terminal alive while both commands run. Its original cwd
+# protects the checkout from T3 storage cleanup until it sees command exit.
+trim_rc=0
+"$scripts/trim-builds" "$target" || trim_rc=$?
+file_rc=0
+"$scripts/worktree-close" --archive-only "$target" || file_rc=$?
+case "$file_rc" in
+  0) ;;
   3) printf 'settle-worktree: not merged, kept %s\n' "$target" ;;
-  *) exit "$rc" ;;
+  *)
+    printf 'settle-worktree: filing held for %s; retry through T3 settlement after resolving the reported hold\n' "$target" >&2
+    exit "$file_rc"
+    ;;
 esac
+exit "$trim_rc"

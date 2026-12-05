@@ -368,7 +368,7 @@ def copy_local_files(root, destination, keep):
                 raise ValueError(f"copy readback failed: {relative}")
 
 
-def archive_state(root, destination, head, branch, pr, inventory, mode):
+def archive_state(root, destination, head, branch, pr, base_ref, inventory, mode):
     keep, discard, dropped, changed, untracked, patches = inventory
     copy_local_files(root, destination, keep)
     saved = []
@@ -379,7 +379,12 @@ def archive_state(root, destination, head, branch, pr, inventory, mode):
     bundle_receipt = None
     if git(root, "rev-list", "-1", "HEAD", "--not", "--remotes"):
         bundle = destination / "work.bundle"
-        git(root, "bundle", "create", str(bundle), "HEAD")
+        # Pin a prerequisite reachable from the fetched default branch. The
+        # explicit exclusion also prevents a full-history bundle if a remote
+        # tracking ref moves after this check.
+        prerequisite = git(root, "merge-base", head, base_ref).decode().strip()
+        git(root, "bundle", "create", str(bundle), "HEAD", "^" + prerequisite,
+            "--not", "--remotes")
         git(root, "bundle", "verify", str(bundle))
         if not git(root, "bundle", "list-heads", str(bundle)).startswith(head.encode() + b" "):
             raise ValueError("bundle HEAD did not verify")
@@ -522,13 +527,13 @@ def close_remove(root, main, destination, head, branch, inventory, retire):
         original.unlink()
 
 
-def close_filing(root, main, head, branch, pr, mode):
+def close_filing(root, main, head, branch, pr, base_ref, mode):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "workspace"))
     import retire
 
     root, main = Path(root), Path(main)
     close_guard(root, main, head, branch)
-    if mode != "plan":
+    if mode == "remove":
         require_idle(root, retire)
     destination = close_destination(main, branch)
     inventory = close_inventory(root, digest=mode != "plan")
@@ -539,21 +544,21 @@ def close_filing(root, main, head, branch, pr, mode):
     git(main, "check-ignore", "--quiet", "--", str(destination) + "/")
     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     destination.mkdir(mode=0o700)
-    archive_state(root, destination, head, branch, pr, inventory, mode)
+    archive_state(root, destination, head, branch, pr, base_ref, inventory, mode)
     if close_inventory(root, digest=True) != inventory:
         raise ValueError(f"worktree changed while filing: {root}")
     close_guard(root, main, head, branch)
-    require_idle(root, retire)
     if mode == "file":
         print(f"worktree-close: filed {destination}; T3 owns removal of {root}")
         return
+    require_idle(root, retire)
     close_remove(root, main, destination, head, branch, inventory, retire)
     print(f"worktree-close: removed {root}; filed {destination}; proof: absent from git worktree list --porcelain")
 
 
 def main(argv):
     try:
-        if len(argv) == 7 and argv[0] == "close" and argv[-1] in ("plan", "file", "remove"):
+        if len(argv) == 8 and argv[0] == "close" and argv[-1] in ("plan", "file", "remove"):
             close_filing(*argv[1:])
             return 0
         if len(argv) == 2 and argv[0] == "nested-git":

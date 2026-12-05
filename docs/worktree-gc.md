@@ -7,6 +7,9 @@ the authorized parent runs `scripts/worktree-close <absolute-worktree-path>`
 after merge and after all consumers release. This selects the existing collector's
 one-path mode. It requires fresh origin-default ancestry or a SHA-qualified merged
 PR into the default branch. Unmerged, unavailable and busy worktrees are retained.
+Ancestry alone qualifies a branch whose HEAD is already on the default branch,
+even if it has no PR and all its local work is uncommitted. Close only the exact
+checkout whose owner has authorized filing and retirement of that local work.
 This explicit owner disposition can run as soon as the proof is available. The
 nightly scanner still uses its age limits. Callers must exclude new writers for
 the duration because process and Git checks cannot fence them out.
@@ -14,7 +17,11 @@ the duration because process and Git checks cannot fence them out.
 The dated branch folder under `docs.local/worktrees-closed/` contains a README,
 an inventory with file hashes, local files under `files/`, separate staged and
 unstaged binary patches when needed, and a verified HEAD bundle when commits are
-absent from remote branches. Build output uses the trim-builds allowlist.
+absent from remote branches. The bundle excludes remote history and records a
+prerequisite in the fetched default branch. Recover it in a repository that has
+the prerequisites listed by `git bundle verify`. Build output uses the
+trim-builds allowlist. Other ignored output, including `.build.noindex` and
+`target`, is filed and can take substantial space.
 Unreadable files, archive collisions, special files and symlinks that cannot
 be safely filed cause refusal. Check the archive before attempting recovery.
 
@@ -28,19 +35,20 @@ fresh registration read and physical absence. A broad worktree prune would also
 act on other registrations, so the scoped close uses Git's exact removal alone.
 
 For T3, use the [settle action](trim-builds.md#register-in-t3-lead-applies-after-merge).
-It files the archive without migrating or normalizing local files. T3 owns
-worktree removal. Preserve the worktree in the cleanup receipt until T3 removal
-and both absence checks are observed.
+The settle terminal remains open through trimming and filing. Filing copies
+local files in place, while T3 owns worktree removal. Preserve the worktree in
+the cleanup receipt until T3 removal and both absence checks are observed.
 
 `scripts/worktree-close --sweep [--root <directory>] --dry-run` reports registered
 linked checkouts under the selected root or under both `~/Gits` and
 `~/.t3/worktrees`. Each row shows merge and busy evidence, logical bytes in local
-files and drop candidates, and the collector's verdict. A remote HEAD unavailable
+files and drop candidates, and a `close-verdict` for planning a scoped close.
+A remote HEAD unavailable
 in local objects yields UNKNOWN. It queries origin without fetching and writes
 only its own preview receipts under `docs.local/worktree-close-preview/`.
 `--sweep --apply` invokes the existing nightly collector policy for direct-Git
 worktrees and is for the authorized operator. Its safety and age gates remain
-in effect. T3 retains authority over its worktrees.
+in effect. This policy retains dirty checkouts and leaves T3 worktrees to T3.
 
 ## Nightly collector
 

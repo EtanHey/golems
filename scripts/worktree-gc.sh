@@ -28,8 +28,11 @@ source "$SCRIPT_DIR/lib/worktree-git-env.sh"
 # WORKTREE_GC_T3_ROOTS adds newline-separated managed roots (canonicalized).
 
 usage() {
-  printf 'Usage: %s [--dry-run | --prune-plan | --apply] [--idle-hours <n>] [--repo <path> | --path <worktree>]\n' \
-    "$(basename "$0")"
+  local command
+  command="$(basename "$0")"
+  printf 'Usage: %s [--dry-run | --prune-plan | --apply [--ordinary-only]] [--idle-hours <n>] [--repo <path> | --path <worktree>]\n' "$command"
+  printf '       %s --close --repo <path> --path <worktree> [--archive-only]\n' "$command"
+  printf '       %s --close --sweep [--root <dir>] --dry-run\n' "$command"
 }
 
 canonical_path() {
@@ -67,7 +70,7 @@ emit_row() {
   if [[ "$sweep" -eq 1 ]]; then
     local file_bytes=UNKNOWN drop_bytes=UNKNOWN busy=UNKNOWN size_row
     if size_row="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" close "$worktree_path" "$repo_root" \
-        "${sweep_head:-}" "$branch" "" plan)" && [[ "$size_row" == *$'\t'* ]]; then
+        "${sweep_head:-}" "$branch" "" "" plan)" && [[ "$size_row" == *$'\t'* ]]; then
       IFS=$'\t' read -r file_bytes drop_bytes <<< "$size_row"
     fi
     if [[ -f "${WORKTREE_GC_FILES_SNAPSHOT:-}" ]]; then
@@ -82,7 +85,7 @@ emit_row() {
         [[ "$busy" != yes ]] || verdict=KEEP-live
       fi
     fi
-    row="$worktree_path · $branch · ${sweep_merged:-UNKNOWN} · busy=$busy · would-file=$file_bytes · would-drop=$drop_bytes · $verdict · $reason"
+    row="$worktree_path · $branch · ${sweep_merged:-UNKNOWN} · busy=$busy · would-file=$file_bytes · would-drop=$drop_bytes · close-verdict=$verdict · $reason"
   fi
   printf '%s\n' "$row" >> "$LOG_FILE"
   printf '%s\n' "$row"
@@ -312,21 +315,23 @@ apply_removal() {
   local branch_display="$2"
   local head_sha
 
-  if ! refresh_live_cwds; then
-    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-      "KEEP-undetermined" "$live_reason"
-    return 0
-  fi
-  if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
-      path_has_cwd_in "$worktree_path" "$live_cwds"; then
-    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-      "KEEP-live" "a running process has its cwd inside the worktree"
-    return 0
-  fi
-  if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
-    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-      "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
-    return 0
+  if [[ "$archive_only" -eq 0 ]]; then
+    if ! refresh_live_cwds; then
+      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+        "KEEP-undetermined" "$live_reason"
+      return 0
+    fi
+    if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
+        path_has_cwd_in "$worktree_path" "$live_cwds"; then
+      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+        "KEEP-live" "a running process has its cwd inside the worktree"
+      return 0
+    fi
+    if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
+      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+        "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
+      return 0
+    fi
   fi
   if ! head_sha="$(git -C "$worktree_path" rev-parse HEAD)"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
@@ -344,6 +349,12 @@ apply_removal() {
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
       "KEEP-undetermined" "nested git repository or unscannable tree: ${nested:-scan failed}"
     return 0
+  fi
+  if [[ "$archive_only" -eq 1 ]]; then
+    # Synchronous filing runs under T3's own settle-terminal guard. It does
+    # not normalize or remove source files and does not take the removal lock.
+    close_selected "$worktree_path" "$branch_display" "$head_sha"
+    return
   fi
   local protection_detail
   if ! protection_detail="$(python3 "$SCRIPT_DIR/lib/worktree-delete-check.py" "$worktree_path")"; then
@@ -406,7 +417,7 @@ close_selected() {
     mode=file
   fi
   if ! detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" close "$worktree_path" "$repo_root" \
-        "$head" "$branch" "${merged_pr_url:-}" "$mode" 2>&1)"; then
+        "$head" "$branch" "${merged_pr_url:-}" "$base_ref" "$mode" 2>&1)"; then
     emit_row "$repo_name" "$worktree_path" "$branch" not-checked undetermined KEEP-undetermined "$detail"
     return 1
   fi
@@ -1222,7 +1233,7 @@ t3_roots="$(python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" roots)"
 found_unpushed=0
 repo_error=0
 for candidate in ${unknown_roots[@]+"${unknown_roots[@]}"}; do
-  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
+  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · close-verdict=KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
   python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
     "$(basename "$candidate")" "$candidate" - ERROR "cannot identify repository" discovery
   repo_error=2
