@@ -686,7 +686,7 @@ async function install(o) {
   }
   installContextFleetJobs(ctx);
   recordHookNode(ctx.hookNode);
-  await syncBoundaryClones(ctx, true);
+  if (await syncBoundaryClones(ctx, true)) die('boundary-prepush: clone hook drift remains after apply');
   console.log("applied");
   if (ctx.codex) {
     ctx.codex.source = existsSync(path.join(ctx.live, "scripts/hooks/codex-policy-hook.py")) && existsSync(path.join(ctx.live, "scripts/hooks/codex-gate.sh"));

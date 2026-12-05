@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A managed hooks directory chains every existing hook; original files stay untouched.
+// Install the guards alongside custom Git hooks or chain legacy hooks through our directory.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, chmodSync, realpathSync } from 'node:fs';
@@ -8,10 +8,82 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
 const source = dirname(fileURLToPath(import.meta.url));
+const configHooks = [['pre-push', 'golems-boundary'], ['pre-commit', 'golems-identity']];
+
 function git(repo, ...args) {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error('clone Git evidence unavailable');
   return r.stdout.trim();
+}
+function configValue(repo, key, options = [], error = 'cannot read hooks config') {
+  const r = spawnSync('git', ['-C', repo, 'config', '--null', ...options, '--get', key], { encoding: 'utf8' });
+  if (![0, 1].includes(r.status)) throw new Error(error);
+  return r.status === 0 ? r.stdout.slice(0, -1) : null;
+}
+function supportsConfigHooks() {
+  const r = spawnSync('git', ['--version'], { encoding: 'utf8' });
+  const version = r.status === 0 && /^git version (\d+)\.(\d+)\./.exec(r.stdout);
+  return version && (Number(version[1]) > 2 || (Number(version[1]) === 2 && Number(version[2]) >= 54));
+}
+function listedHooks(repo, event) {
+  const r = spawnSync('git', ['-C', repo, 'hook', 'list', '--show-scope', '-z', event], {
+    encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' },
+  });
+  return r.status === 0 ? r.stdout.split('\0') : [];
+}
+function hasLocalHookValue(repo, key, value) {
+  return configValue(repo, key, ['--show-scope']) === 'local\0' + value;
+}
+function listsManagedConfigHook(repo, managed, event, name) {
+  return hasLocalHookValue(repo, `hook.${name}.command`, quote(join(managed, event)))
+    && listedHooks(repo, event).includes(`local\t${name}`);
+}
+function hasConfigHook(repo, managed, event, name) {
+  // Git 2.54 lists hooks even when a newer Git would honor an event disable.
+  return hasLocalHookValue(repo, `hook.${event}.enabled`, 'true')
+    && listsManagedConfigHook(repo, managed, event, name);
+}
+function hasLegacyHook(repo, event, name) {
+  const hooks = listedHooks(repo, event);
+  // Active config hooks print only their scope and name. Git adds a column
+  // for disabled config hooks, which do not duplicate the filesystem hook.
+  return hooks.includes('hook from hookdir') && !hooks.some(row => {
+    const [, activeName] = row.split('\t');
+    return activeName === name;
+  });
+}
+function setLocalHookValue(repo, key, value) {
+  git(repo, 'config', '--local', '--replace-all', key, value);
+}
+function installConfigHooks(repo, managed) {
+  for (const [event, name] of configHooks) {
+    const key = `hook.${name}`;
+    setLocalHookValue(repo, `${key}.command`, quote(join(managed, event)));
+    setLocalHookValue(repo, `${key}.event`, event);
+    setLocalHookValue(repo, `${key}.enabled`, 'true');
+    setLocalHookValue(repo, `hook.${event}.enabled`, 'true');
+  }
+}
+function disableDuplicateConfigHooks(repo, managed) {
+  for (const [event, name] of configHooks) {
+    // Also recognize our registrations from before the event-level pin.
+    if (listsManagedConfigHook(repo, managed, event, name)) setLocalHookValue(repo, `hook.${name}.enabled`, 'false');
+  }
+}
+function makeWrapper(name, prefix, preflight, executable, prior, useConfig) {
+  const chain = `if [ -x ${quote(prior)} ]; then exec ${quote(prior)} "$@"; fi\n`;
+  if (name === 'pre-commit') {
+    const identity = `${executable} ${quote(join(source, 'identity-precommit.mjs'))} "$@"`;
+    return prefix + preflight('identity-precommit') + (useConfig ? `exec ${identity}\n` : `${identity} || exit $?\n` + chain);
+  }
+  if (name === 'pre-push') {
+    const boundary = `${executable} ${quote(join(source, 'boundary-prepush.mjs'))} "$@"`;
+    const start = prefix + preflight('boundary-prepush');
+    if (useConfig) return start + `exec ${boundary}\n`;
+    return start + `updates=$(cat)\nprintf '%s\\n' "$updates" | ${boundary} || exit $?\n`
+      + `if [ -x ${quote(prior)} ]; then printf '%s\\n' "$updates" | ${quote(prior)} "$@"; fi\n`;
+  }
+  return prefix + chain;
 }
 function nodeStarts(node) {
   return spawnSync(node, ['--version'], { stdio: 'ignore' }).status === 0;
@@ -37,6 +109,7 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
   const version = createHash('sha256');
   for (const file of ['boundary-prepush.mjs', 'identity-precommit.mjs', 'boundary-clones.mjs', '../publish-boundary-policy.yaml', '../../.publish-boundary-allow']) version.update(readFileSync(join(source, file)));
   const digest = version.digest('hex');
+  const modernGit = supportsConfigHooks();
   const targets = new Set();
   let drift = 0;
   const hooks = ['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'pre-push', 'pre-receive', 'update', 'post-receive', 'post-update', 'push-to-checkout', 'pre-auto-gc', 'post-rewrite', 'sendemail-validate', 'reference-transaction'];
@@ -48,35 +121,21 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
     targets.add(common);
     const managed = join(common, 'golems-boundary-hooks');
     const record = join(common, 'golems-boundary-hooks.json');
-    const config = spawnSync('git', ['-C', repo, 'config', '--get', 'core.hooksPath'], { encoding: 'utf8' });
-    if (![0, 1].includes(config.status)) throw new Error('cannot read hooks config');
-    const current = config.status === 0 ? config.stdout.trim() : null;
+    const current = configValue(repo, 'core.hooksPath');
     // Alias spellings must not become custody pointing back to these wrappers.
     const isManaged = p => p === managed || (typeof p === 'string' && isAbsolute(p) && existsSync(p) && existsSync(managed) && realpathSync.native(p) === managed);
-    let original = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')).original : current;
+    const original = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')).original : current;
     if (isManaged(current) && !existsSync(record)) throw new Error('managed hooks have no custody record');
     if (isManaged(original) || (original !== null && typeof original !== 'string')) throw new Error('invalid original hooks path');
     // Absolute original paths stay absolute; relative ones remain relative to
     // Git's hook cwd, so each worktree retains its own repository hooks.
     const previous = original ?? join(common, 'hooks');
-    let bad = current !== managed;
-    for (const name of hooks) {
-      const prior = join(previous, name);
-      const prefix = `#!/bin/sh\n# golems-boundary-managed-v1\n# source-sha256=${digest}\nset -eu\n`;
-      const chain = `if [ -x ${quote(prior)} ]; then exec ${quote(prior)} "$@"; fi\n`;
-      const wrapper = name === 'pre-push' ? prefix + preflight('boundary-prepush') + `updates=$(cat)\nprintf '%s\\n' "$updates" | ${executable} ${quote(join(source, 'boundary-prepush.mjs'))} "$@" || exit $?\nif [ -x ${quote(prior)} ]; then printf '%s\\n' "$updates" | ${quote(prior)} "$@"; fi\n` : name === 'pre-commit' ? prefix + preflight('identity-precommit') + `${executable} ${quote(join(source, 'identity-precommit.mjs'))} "$@" || exit $?\n` + chain : prefix + chain;
-      const target = join(managed, name);
-      const ok = existsSync(target) && readFileSync(target, 'utf8') === wrapper && (statSync(target).mode & 0o111) !== 0;
-      bad ||= !ok;
-      if (apply && !ok) { mkdirSync(managed, { recursive: true }); writeFileSync(target, wrapper, { mode: 0o755 }); chmodSync(target, 0o755); }
-    }
-    // Identical wrapper text can still pin an executable that stopped starting.
-    if (!apply && !bad) {
-      nodeReady ??= nodeStarts(pinnedNode);
-      bad = !nodeReady;
-    }
+    // Preserve an explicitly configured third-party path. An unset path can
+    // still use Git's original hooks through the legacy managed directory.
+    const useConfig = current !== null && !isManaged(current);
+    const worktrees = new Set([repo]);
     // Worktree-specific overrides must never silently bypass the common hook.
-    for (const line of git(repo, 'worktree', 'list', '--porcelain').split('\n')) {
+    for (const line of git(repo, 'worktree', 'list', '--porcelain', '-z').split('\0')) {
       if (!line.startsWith('worktree ')) continue;
       const wt = line.slice(9);
       // Missing registered worktrees cannot serve pushes. Keep their metadata
@@ -90,16 +149,47 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
         report(`boundary-prepush warning: unusable worktree=${wt}`);
         continue;
       }
-      const r = spawnSync('git', ['-C', wt, 'config', '--get', 'core.hooksPath'], { encoding: 'utf8' });
-      if (![0, 1].includes(r.status)) throw new Error('cannot read worktree hooks config');
-      if (r.status === 0 && r.stdout.trim() !== current && r.stdout.trim() !== managed) throw new Error('worktree-specific hooks override requires explicit reconciliation');
+      const effective = configValue(wt, 'core.hooksPath', [], 'cannot read worktree hooks config');
+      if (effective !== null && effective !== current && effective !== managed) throw new Error('worktree-specific hooks override requires explicit reconciliation');
+      worktrees.add(wt);
+    }
+    if (useConfig && !modernGit) {
+      report('boundary-prepush warning: custom hooks require Git 2.54 or newer');
+      report(`boundary-prepush clone=${repo} drift`);
+      drift++;
+      continue;
+    }
+    let bad = !useConfig && current !== managed;
+    for (const name of hooks) {
+      const prior = join(previous, name);
+      const prefix = `#!/bin/sh\n# golems-boundary-managed-v1\n# source-sha256=${digest}\nset -eu\n`;
+      const wrapper = makeWrapper(name, prefix, preflight, executable, prior, useConfig);
+      const target = join(managed, name);
+      const ok = existsSync(target) && readFileSync(target, 'utf8') === wrapper && (statSync(target).mode & 0o111) !== 0;
+      bad ||= !ok;
+      if (apply && !ok) { mkdirSync(managed, { recursive: true }); writeFileSync(target, wrapper, { mode: 0o755 }); chmodSync(target, 0o755); }
+    }
+    if (modernGit && !bad) {
+      bad = [...worktrees].some(wt => configHooks.some(([event, name]) => useConfig
+        ? !hasConfigHook(wt, managed, event, name)
+        : !hasLegacyHook(wt, event, name)));
+    }
+    // Identical wrapper text can still pin an executable that stopped starting.
+    if (!apply && !bad) {
+      nodeReady ??= nodeStarts(pinnedNode);
+      bad = !nodeReady;
     }
     if (apply) {
       writeFileSync(record, JSON.stringify({ original }) + '\n', { mode: 0o600 });
-      git(repo, 'config', '--local', 'core.hooksPath', managed);
+      if (useConfig) installConfigHooks(repo, managed);
+      else {
+        git(repo, 'config', '--local', 'core.hooksPath', managed);
+        if (modernGit) disableDuplicateConfigHooks(repo, managed);
+      }
     }
     if (bad) drift++;
-    report(`boundary-prepush clone=${repo} ${bad ? apply ? 'repaired' : 'drift' : 'ok'}`);
+    const status = bad ? (apply ? 'repaired' : 'drift') : (useConfig ? 'ok config-hooks' : 'ok');
+    report(`boundary-prepush clone=${repo} ${status}`);
   }
   // Verify the final state after all writes, including shared config changes.
   if (apply) drift = syncClones({ root, node, report(line) {
