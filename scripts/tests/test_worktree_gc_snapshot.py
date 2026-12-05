@@ -145,5 +145,34 @@ class Snapshots(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('no merged or closed PR', result.stderr)
 
+    def test_open_pages_refuses_inconsistent_or_partial_responses(self):
+        def page(number, has_next, total=2):
+            return {'data': {'repository': {'pullRequests': {
+                'totalCount': total,
+                'nodes': [{'headRefName': f'topic-{number}', 'number': number}],
+                'pageInfo': {'hasNextPage': has_next, 'endCursor': str(number)},
+            }}}}
+
+        command = ['python3', str(LIB / 'worktree-gc-prs.py'), 'open-pages']
+        pages = [page(1, True), page(2, False)]
+        result = subprocess.run(command, input=json.dumps(pages), text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'topic-1\ntopic-2\n')
+
+        partial = dict(pages[1], errors=[{'message': 'fixture GraphQL error'}])
+        cases = [
+            ('duplicate PR number', [pages[0], page(1, False)], 'invalid number'),
+            ('changing total count', [pages[0], page(2, False, total=3)], 'incomplete snapshot'),
+            ('early final page', [page(1, False), pages[1]], 'incomplete snapshot'),
+            ('last page claims another', [pages[0], page(2, True)], 'incomplete snapshot'),
+            ('errors alongside data', [pages[0], partial], 'incomplete snapshot'),
+        ]
+        for name, invalid, reason in cases:
+            with self.subTest(name=name):
+                result = subprocess.run(command, input=json.dumps(invalid), text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr, f'pr-state-unproven: {reason}\n')
+
 if __name__ == '__main__':
     unittest.main()
