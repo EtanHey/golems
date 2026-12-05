@@ -29,7 +29,7 @@ class AgentBrowserTests(unittest.TestCase):
         # The launcher derives the clone folder from getconf; the stub keeps every test inside this temp home.
         self.stub('getconf', 'from pathlib import Path\nimport sys\np=Path.home()\nif (p/"getconf_fail").exists():sys.exit(1)\nprint("relative/T/" if (p/"getconf_relative").exists() else str(p/("Q" if (p/"getconf_not_t").exists() else "T"))+"/")')
         self.stub('open','import json,sys\nfrom pathlib import Path\np=Path.home()\n(p/"argv").write_text(json.dumps(sys.argv[1:]))\n(p/"running").touch()')
-        self.stub('lsof', 'from pathlib import Path\nimport sys\np=Path.home()\nif "+D" in sys.argv:\n    name=Path(sys.argv[-1]).name\n    if (p/"lsof_broken").exists():sys.exit(2)\n    if (p/"lsof_warning").exists():print("lsof: WARNING: cannot stat() directory",file=sys.stderr);sys.exit(1)\n    if name.startswith("code_sign_clone.Gone"):import shutil;shutil.rmtree(sys.argv[-1])\n    if (p/("held-"+name)).exists():print("p777\\nn"+sys.argv[-1]);sys.exit(0)\n    sys.exit(1)\nif not (p/"running").exists():sys.exit(1)\nprint("p12345\\nn" + ("*:9333" if (p/"unsafe").exists() else "127.0.0.1:9333"))')
+        self.stub('lsof', 'from pathlib import Path\nimport sys\np=Path.home()\nif "+D" in sys.argv:\n    name=Path(sys.argv[-1]).name\n    if (p/"lsof_broken").exists():sys.exit(2)\n    if (p/"lsof_slow").exists():import time;time.sleep(2)\n    if (p/"lsof_warning").exists():print("lsof: WARNING: cannot stat() directory",file=sys.stderr);sys.exit(1)\n    if name.startswith("code_sign_clone.Gone"):import shutil;shutil.rmtree(sys.argv[-1])\n    if (p/("held-"+name)).exists():print("p777\\nn"+sys.argv[-1]);sys.exit(0)\n    sys.exit(1)\nif not (p/"running").exists():sys.exit(1)\nprint("p12345\\nn" + ("*:9333" if (p/"unsafe").exists() else "127.0.0.1:9333"))')
         self.stub('ps', 'from pathlib import Path\nimport sys\np=Path.home()\nif (p/"late_beta").exists():\n    c=p/"ps_calls";n=int(c.read_text()) if c.exists() else 0;c.write_text(str(n+1))\n    if n>=1:print("4242 /Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=/another-profile");sys.exit(0)\nif not (p/"running").exists() and not (p/"starting").exists() and not (p/"other_profile").exists():sys.exit(0)\ncommand="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=" + str(p/"Library/Application Support/golems-agent-browser") + " --remote-debugging-port=9333" if not (p/"foreign").exists() else "unrelated browser"\nif (p/"other_profile").exists():command="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=/another-profile"\nprint(("12345 " if "-axo" in sys.argv else "") + command)')
 
     def stub(self, name, body):
@@ -37,7 +37,7 @@ class AgentBrowserTests(unittest.TestCase):
         target.write_text('#!/usr/bin/env python3\n' + body + '\n')
         target.chmod(0o755)
 
-    def run_cli(self, *arguments):
+    def run_cli(self, *arguments, python='python3'):
         # Never signal a real process from a fake-pid fixture, including reaping.
         runner = """
 import os, runpy, sys
@@ -53,7 +53,7 @@ sys.argv = sys.argv[1:]
 with mock.patch('os.kill', side_effect=terminate):
     runpy.run_path(sys.argv[0], run_name='__main__')
 """
-        return subprocess.run(['python3', '-c', runner, str(SCRIPT), *arguments],
+        return subprocess.run([python, '-c', runner, str(SCRIPT), *arguments],
                               env=self.env, capture_output=True, text=True)
 
     def leases(self, value=None):
@@ -135,8 +135,39 @@ with mock.patch('os.kill', side_effect=terminate):
     def test_beta_appearing_after_first_scan_stops_clearing(self):
         clone = self.make_clone('code_sign_clone.Late01')
         (self.home / 'late_beta').touch()
-        self.run_cli('start')
+        result = self.run_cli('start', '--lease', 'late')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('another profile', result.stderr)
         self.assertTrue(clone.exists())
+        self.assertFalse((self.home / 'argv').exists())
+        self.assertFalse((self.profile / '.leases.json').exists())
+
+    def test_lease_expiry_counts_from_after_cleanup(self):
+        self.make_clone('code_sign_clone.Slow01')
+        (self.home / 'lsof_slow').touch()
+        started = time.time()
+        result = self.run_cli('start', '--lease', 'short', '--ttl', '1s')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreaterEqual(self.leases()['short'], int(started) + 2)
+
+    def test_inventory_error_does_not_stop_launch(self):
+        namespace = runpy.run_path(str(SCRIPT), run_name='agent_browser_under_test')
+        self.make_clone('code_sign_clone.Inv001')
+        namespace['clone_dir'] = lambda: self.clones
+        with mock.patch('os.listdir', side_effect=OSError(5, 'Input/output error')):
+            namespace['clear_stale_clones']()  # must not raise
+
+    @unittest.skipUnless(Path('/usr/bin/python3').exists(), 'needs macOS system python3')
+    def test_old_python_skips_cleanup_and_still_launches(self):
+        version = subprocess.run(['/usr/bin/python3', '-c', 'import sys;print(sys.version_info >= (3, 11))'],
+                                 capture_output=True, text=True).stdout.strip()
+        if version != 'False':
+            self.skipTest('system python3 is new enough')
+        clone = self.make_clone('code_sign_clone.Old001')
+        result = self.run_cli('start', python='/usr/bin/python3')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(clone.exists())
+        self.assertTrue((self.home / 'argv').exists())
 
     def test_symlinked_clone_folder_is_refused(self):
         real = self.home / 'elsewhere'

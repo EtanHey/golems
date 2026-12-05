@@ -103,6 +103,15 @@ def clear_stale_clones():
 
     Never raises for a filesystem problem: cleanup must not stop the launch.
     """
+    if sys.version_info < (3, 11):
+        return  # descriptor-relative rmtree (dir_fd) needs Python 3.11; macOS's system python3 is 3.9
+    try:
+        remove_stale_clones()
+    except OSError:
+        pass
+
+
+def remove_stale_clones():
     root = clone_dir()
     if root is None:
         return
@@ -264,6 +273,14 @@ def main():
                 raise RuntimeError(f'agent browser already starting (pid={pid}); no second launch')
             if not pid:
                 clear_stale_clones()  # before the lease is written; never raises for a filesystem problem
+                # Cleanup takes time and a browser may have appeared: re-check ownership and the clock.
+                listening = listener()
+                pid = process()
+                if listening and listening != pid:
+                    raise RuntimeError("listener and process ownership disagree")
+                if pid and not listening:
+                    raise RuntimeError(f'agent browser already starting (pid={pid}); no second launch')
+                now = int(time.time())
             leases[args.lease] = now + args.ttl
             write_leases(leases)
             if pid:
