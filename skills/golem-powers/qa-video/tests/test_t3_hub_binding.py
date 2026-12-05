@@ -1,11 +1,50 @@
 """Final-review planted-session probe and immutable upstream evidence binding."""
+from contextlib import nullcontext
 import json
+import ssl
+import sys
+from unittest.mock import Mock
 
 import pytest
 
 from test_t3_read_receipt import (
     fixture, record, receipt, session_path, live_read, trusted_parent, SID, IMAGE_ID, live_hub, check,
 )
+
+WINDOWS = [{'requestedAt': '2099-01-01T00:00:00Z', 'completedAt': '2099-01-01T00:00:03Z'}]
+
+
+@pytest.fixture
+def hub_urlopen(monkeypatch):
+    monkeypatch.setenv('CLICKHOUSE_URL', 'https://example.invalid')
+    response = Mock()
+    response.status = 200
+    response.headers = {}
+    response.read.return_value = b''
+    urlopen = Mock(return_value=nullcontext(response))
+    monkeypatch.setattr(receipt, 'urlopen', urlopen)
+    return urlopen
+
+
+def test_fresh_hub_uses_verified_system_ca_context(monkeypatch, hub_urlopen):
+    create_context = Mock(wraps=ssl.create_default_context)
+    monkeypatch.setattr(ssl, 'create_default_context', create_context)
+
+    assert receipt.fresh_hub(SID, WINDOWS) == []
+    system_bundle = '/etc/ssl/cert.pem' if sys.platform == 'darwin' else ssl.get_default_verify_paths().openssl_cafile
+    create_context.assert_called_once_with(cafile=system_bundle)
+    context = hub_urlopen.call_args.kwargs['context']
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname
+    assert context.get_ca_certs()
+
+
+def test_fresh_hub_refuses_missing_system_ca_bundle(tmp_path, monkeypatch, hub_urlopen):
+    monkeypatch.setattr(receipt, 'SYSTEM_CA_BUNDLE', str(tmp_path/'missing.pem'), raising=False)
+
+    with pytest.raises(ValueError, match='HUB_EVIDENCE_UNAVAILABLE'):
+        receipt.fresh_hub(SID, WINDOWS)
+    hub_urlopen.assert_not_called()
 
 
 def test_planted_clean_uuid_beside_real_session_cannot_verify_or_finalize(tmp_path):
