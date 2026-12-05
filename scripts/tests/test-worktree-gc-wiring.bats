@@ -78,11 +78,17 @@ PY
   [ "$status" -eq 0 ]
 }
 @test "wiring: log destination accepts main-checkout override" {
-  run python3 - "$REPO_ROOT/scripts/worktree-gc.sh" <<'PY'
-import pathlib,sys
-assert 'LOG_DIR="${WORKTREE_GC_LOG_DIR:-$SCRIPT_DIR/../docs.local}"' in pathlib.Path(sys.argv[1]).read_text()
-PY
+  local repo worktree log_dir row
+  local -a logs
+  repo="$(make_fixture_repo log-destination)"
+  worktree="$(add_branch_worktree "$repo" topic)"
+  log_dir="$repo/docs.local/override"
+  run env WORKTREE_GC_LOG_DIR="$log_dir" "$WORKTREE_GC" --dry-run --repo "$repo"
   [ "$status" -eq 0 ]
+  row="$(printf '%s\n' "$output" | grep -F -- " · $worktree · ")"
+  logs=("$log_dir"/worktree-gc-*.log)
+  [ "${#logs[@]}" -eq 1 ]
+  grep -Fx -- "$row" "${logs[0]}"
 }
 @test "wiring: bytecode refusal and release-only plist setup are documented" {
   run cat "$REPO_ROOT/docs/worktree-gc.md"

@@ -63,9 +63,11 @@ binding and merged HEAD and files a verified archive synchronously. T3's
 original terminal protects the checkout from storage cleanup until the command
 returns. Filing only copies data and does not take the removal lock.
 A proven unmerged tree skips filing after the trim. An undetermined filing
-reports its hold even if trimming succeeded. Retry through T3 settlement when
-the hold clears. T3's official cleanup owns worktree removal and may retain a
-tree with local changes. See [Worktree cleanup safety](worktree-gc.md#close-one-owned-worktree).
+reports its hold even if trimming succeeded. If the hold occurred before archive
+creation, retry through T3 settlement after it clears. Once the dated branch
+directory exists, a same-day retry refuses that destination, even if filing was
+incomplete. Preserve the archive for inspection. T3's official cleanup owns
+worktree removal and may retain a tree with local changes. See [Worktree cleanup safety](worktree-gc.md#close-one-owned-worktree).
 Do not register multiple settle scripts: T3 selects the **first** one with
 `runOnSettle: true`; combine with an existing settle command if necessary.
 Project settings overrides can supersede `project.scripts`; check the effective
