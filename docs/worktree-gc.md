@@ -2,10 +2,11 @@
 
 ## Close one owned worktree
 
-From the main checkout (or another checkout of the same repo outside the target),
-the authorized parent runs `scripts/worktree-close <absolute-worktree-path>`
-after merge and after all consumers release. This selects the existing collector's
-one-path mode. It requires fresh origin-default ancestry or a SHA-qualified merged
+After merge and after all consumers release, the authorized parent runs
+`scripts/worktree-close <absolute-worktree-path>` from outside the target.
+The command looks up the owning repository from the target path and requires
+that path to be a registered linked checkout. It requires fresh origin-default
+ancestry or a SHA-qualified merged
 PR into the default branch. Unmerged, unavailable and busy worktrees are retained.
 Ancestry alone qualifies a branch whose HEAD is already on the default branch,
 even if it has no PR and all its local work is uncommitted. Close only the exact
@@ -14,7 +15,9 @@ This explicit owner disposition can run as soon as the proof is available. The
 nightly scanner still uses its age limits. Callers must exclude new writers for
 the duration because process and Git checks cannot fence them out.
 
-The dated branch folder under `docs.local/worktrees-closed/` contains a README,
+The dated folder under `docs.local/worktrees-closed/` includes the branch or
+detached worktree name, a short HEAD and a fingerprint of the worktree path.
+It contains a README,
 an inventory with file hashes, local files under `files/`, separate staged and
 unstaged binary patches when needed, and a verified HEAD bundle when commits are
 absent from remote branches. The bundle excludes remote history and records a
@@ -39,16 +42,21 @@ The settle terminal remains open through trimming and filing. Filing copies
 local files in place, while T3 owns worktree removal. Preserve the worktree in
 the cleanup receipt until T3 removal and both absence checks are observed.
 
-`scripts/worktree-close --sweep [--root <directory>] --dry-run` reports registered
-linked checkouts under the selected root or under both `~/Gits` and
-`~/.t3/worktrees`. Each row shows merge and busy evidence, logical bytes in local
+`scripts/worktree-close --sweep [--root <directory>]... --dry-run` reports
+registered linked checkouts at or below any selected root. Without roots it
+discovers repositories under both `~/Gits` and `~/.t3/worktrees`.
+Each row shows merge and busy evidence, logical bytes in local
 files and drop candidates, and a `close-verdict` for planning a scoped close.
 A remote HEAD unavailable
 in local objects yields UNKNOWN. It queries origin without fetching and writes
 only its own preview receipts under `docs.local/worktree-close-preview/`.
-`--sweep --apply` invokes the existing nightly collector policy for direct-Git
-worktrees and is for the authorized operator. Its safety and age gates remain
-in effect. This policy retains dirty checkouts and leaves T3 worktrees to T3.
+`scripts/worktree-close --sweep --root <directory> [--root <directory>]... --apply`
+invokes the nightly collector's direct-Git policy on the same root selection.
+The scoped dry run and apply use the same eligibility and age checks, retaining
+dirty checkouts and leaving T3 worktrees to T3. Preview byte counts and the
+open-file snapshot are informational. Apply refreshes the remote and rechecks
+live conditions and archive verification before removal. The existing unscoped
+`--sweep --apply` still runs the ordinary collector across the fleet.
 
 ## Nightly collector
 
@@ -296,7 +304,7 @@ competing with heavy suites; scans need no suite exclusion.
 Every scan writes `docs.local/worktree-gc/last-run.{json,md}`, including ERROR
 rows for failed repositories. `latest.{json,md}` is the last FULL scan, complete
 or partial, including scans that exit with an error. Scoped runs (`--repo`,
-`--path`, or `--prune-plan`) never change `latest.*`. Reports include `status`,
+`--path`, `--prune-plan`, or `--sweep --root`) never change `latest.*`. Reports include `status`,
 `error_count`, and an error `stage` on ERROR rows. Lookup failures remain exit 0
 with `status=partial`; processing failures exit 2. Markdown is replaced first,
 then authoritative JSON, each via a temporary file and rename. Compare the shared

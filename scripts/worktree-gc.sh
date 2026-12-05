@@ -14,7 +14,7 @@ source "$SCRIPT_DIR/lib/worktree-git-env.sh"
 # Guarded retirement of ordinary and settled T3 worktrees.
 # Pins: ~/.config/golems/worktree-gc-pins.txt (one absolute path or branch per line).
 # Owner queue: docs.local/worktree-gc/latest.{json,md}; age is reporting only.
-# Every scan, including scoped/partial failures, rewrites latest and last-run atomically.
+# Every scan updates last-run atomically; only full scans update latest.
 # PR/fetch failures retain exit 0 (KEEP); processing errors exit 2, unpushed exits 3.
 # Budgeted runs (WORKTREE_GC_DEADLINE=<epoch seconds>, set by the nightly wrapper; ignored
 # with --path) walk worktrees in sorted repo/path order from the resume cursor
@@ -32,7 +32,7 @@ usage() {
   command="$(basename "$0")"
   printf 'Usage: %s [--dry-run | --prune-plan | --apply [--ordinary-only]] [--idle-hours <n>] [--repo <path> | --path <worktree>]\n' "$command"
   printf '       %s --close --repo <path> --path <worktree> [--archive-only]\n' "$command"
-  printf '       %s --close --sweep [--root <dir>] --dry-run\n' "$command"
+  printf '       %s --close --sweep [--root <dir>]... (--dry-run | --apply)\n' "$command"
 }
 
 canonical_path() {
@@ -43,6 +43,20 @@ canonical_path() {
   else
     printf '%s\n' "$candidate"
   fi
+}
+
+sweep_path_in_scope() {
+  local path="$1" root
+  [[ "$scoped_sweep" -eq 1 ]] || return 0
+  for root in "${sweep_roots[@]}"; do
+    if [[ "$path" == "$root" || "$path" == "${root%/}/"* ]]; then
+      # Check registered spelling and physical path. A symlink may have moved
+      # the checkout outside the operator's selected directory.
+      [[ "$(canonical_path "$path")" == "$path" ]]
+      return
+    fi
+  done
+  return 1
 }
 
 normalize_reason() {
@@ -67,7 +81,7 @@ emit_row() {
     python3 "$SCRIPT_DIR/lib/worktree-gc-plan.py" append "$PLAN_TSV" "$repo_name" "$worktree_path" "$branch" "$verdict" "$reason" || exit 2
   fi
   row="$repo_name · $worktree_path · $branch · dirty=$dirty · ahead=$ahead · $verdict · $reason"
-  if [[ "$sweep" -eq 1 ]]; then
+  if [[ "$sweep_preview" -eq 1 ]]; then
     local file_bytes=UNKNOWN drop_bytes=UNKNOWN busy=UNKNOWN size_row
     if size_row="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" close "$worktree_path" "$repo_root" \
         "${sweep_head:-}" "$branch" "" "" plan)" && [[ "$size_row" == *$'\t'* ]]; then
@@ -78,7 +92,7 @@ emit_row() {
       python3 "$SCRIPT_DIR/lib/worktree-gc-t3.py" files-unused "$worktree_path" || busy_rc=$?
       case "$busy_rc" in 0) busy=no ;; 3) busy=yes ;; esac
     fi
-    if [[ "$verdict" == "REMOVE" || "$verdict" == "would remove (dry run)" ]]; then
+    if [[ "$scoped_sweep" -eq 0 && ( "$verdict" == "REMOVE" || "$verdict" == "would remove (dry run)" ) ]]; then
       if [[ "$file_bytes" == UNKNOWN || "$busy" != no ]]; then
         verdict=KEEP-undetermined
         reason="archive inventory or idle proof unavailable: $size_row"
@@ -430,6 +444,10 @@ archive_and_remove() {
   # snapshot (it costs seconds per call to walk ~/.codex live). The guard just
   # before removal never does: this runs in a subshell, so the unset stays local.
   unset WORKTREE_GC_SYMLINK_SNAPSHOT
+  if ! sweep_path_in_scope "$worktree_path"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 KEEP-out-of-scope "sweep scope changed before archival"
+    return 0
+  fi
   if ! archive_ignored "$worktree_path" "$head_sha"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
       "KEEP-undetermined" "${archive_detail:-ignored-data archive failed}"
@@ -445,6 +463,10 @@ archive_and_remove() {
   if [[ -n "$sibling_root" && "$worktree_path" == "$sibling_root/"* ]] &&
       ! sibling_path_safe "$worktree_path"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 KEEP-out-of-scope "sibling identity changed before removal"
+    return 0
+  fi
+  if ! sweep_path_in_scope "$worktree_path"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 KEEP-out-of-scope "sweep scope changed before removal"
     return 0
   fi
   # A durable intent must succeed before the destructive call (nightly crash evidence).
@@ -521,6 +543,7 @@ process_worktree_block() {
   local sweep_merged=UNKNOWN sweep_head=""
 
   [[ -n "$worktree_path" ]] || return 0
+  sweep_path_in_scope "$worktree_path" || return 0
 
   # Refuse aliases before canonicalization can hide a sibling symlink.
   if [[ -n "$sibling_root" && "$worktree_path" == "$sibling_root/"* ]] &&
@@ -544,7 +567,7 @@ process_worktree_block() {
   else
     branch_display="(detached)"
   fi
-  if [[ "$sweep" -eq 1 ]]; then
+  if [[ "$sweep_preview" -eq 1 ]]; then
     sweep_merged=UNKNOWN
     sweep_head="$(git -C "$worktree_path" rev-parse --verify HEAD 2>/dev/null)" || sweep_head=""
     if [[ -n "$sweep_head" && -n "$base_ref" ]]; then
@@ -918,6 +941,16 @@ process_repo() {
     sibling_root="$repo_root-worktrees"
   fi
   if [[ "$sweep" -eq 0 ]]; then report_sibling_exclusions; fi
+  if [[ "$scoped_sweep" -eq 1 ]]; then
+    local candidate has_scoped_worktree=0
+    while IFS= read -r candidate; do
+      if [[ "$candidate" != "$main_root" ]] && sweep_path_in_scope "$candidate"; then
+        has_scoped_worktree=1
+        break
+      fi
+    done <<< "$census_paths"
+    [[ "$has_scoped_worktree" -eq 1 ]] || return 0
+  fi
   # No candidate means no plan or apply verdict needs a remote proof. Apply once
   # fetched every empty repository too, and on a large fleet a prefix of empty
   # repositories could outrun the whole nightly limit before the first worktree.
@@ -983,7 +1016,9 @@ close_mode=0
 archive_only=0
 ordinary_only=0
 sweep=0
-sweep_root=""
+sweep_preview=0
+scoped_sweep=0
+sweep_roots=()
 dry_requested=0
 idle_hours=6
 while [[ $# -gt 0 ]]; do
@@ -997,7 +1032,16 @@ while [[ $# -gt 0 ]]; do
     --ordinary-only) ordinary_only=1; shift ;;
     --sweep) sweep=1; shift ;;
     --root)
-      sweep_root="${2:?--root requires a directory}"
+      root_arg="${2:-}"
+      [[ "$root_arg" == /* || -z "$root_arg" ]] || root_arg="./$root_arg"
+      if [[ ! -d "$root_arg" || -L "${root_arg%/}" ]] ||
+          ! root="$(cd -- "$root_arg" && pwd -P)" ||
+          [[ "$root" != "$(cd -- "$root_arg" && pwd -L)" ]]; then
+        printf 'Refusing --root: must be a directory without symlinks: %s\n' "${2:-}" >&2
+        exit 2
+      fi
+      sweep_roots+=("$root")
+      scoped_sweep=1
       shift 2
       ;;
     --apply)
@@ -1049,18 +1093,29 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$close_mode" -eq 1 && -n "$only_worktree" && -n "$explicit_repo" && "$sweep" -eq 0 && "$dry_requested" -eq 0 && -z "$sweep_root" ]]; then
+if [[ "$close_mode" -eq 1 && -n "$only_worktree" && -n "$explicit_repo" && "$sweep" -eq 0 && "$dry_requested" -eq 0 && "$scoped_sweep" -eq 0 ]]; then
   apply=1
-elif [[ "$close_mode" -eq 1 && "$sweep" -eq 1 && "$dry_requested" -eq 1 && "$apply" -eq 0 && \
-        -z "$only_worktree" && -z "$explicit_repo" && "$archive_only" -eq 0 ]]; then
-  :
-elif [[ "$close_mode" -eq 1 || "$archive_only" -eq 1 || "$sweep" -eq 1 || -n "$sweep_root" ]]; then
+elif [[ "$close_mode" -eq 1 && "$sweep" -eq 1 && "$apply" -ne "$dry_requested" && \
+        -z "$only_worktree" && -z "$explicit_repo" && "$archive_only" -eq 0 && "$prune_plan" -eq 0 && \
+        ( "$scoped_sweep" -eq 1 || "$apply" -eq 0 ) ]]; then
+  sweep_preview="$dry_requested"
+  if [[ "$scoped_sweep" -eq 1 ]]; then
+    # Scoped plan and apply judge candidates with the ordinary collector's
+    # gates, including dirty and T3 checks. Explicit one-path close differs.
+    close_mode=0
+    ordinary_only=1
+  fi
+elif [[ "$close_mode" -eq 1 || "$archive_only" -eq 1 || "$sweep" -eq 1 || "$scoped_sweep" -eq 1 ]]; then
   usage >&2
   exit 2
 fi
 
 if [[ "$apply" -eq 1 && "$prune_plan" -eq 1 ]]; then
   printf 'Choose --apply or --prune-plan\n' >&2
+  exit 2
+fi
+if [[ "$scoped_sweep" -eq 1 && "$idle_hours" != 6 ]]; then
+  printf 'Scoped sweeps use the ordinary collector idle window (6 hours)\n' >&2
   exit 2
 fi
 
@@ -1108,7 +1163,7 @@ budget_done=0
 budget_stop=""
 budget_stop_repo=""
 budget_repos=0
-if [[ -n "${WORKTREE_GC_DEADLINE:-}" && -z "$only_worktree" ]]; then
+if [[ -n "${WORKTREE_GC_DEADLINE:-}" && -z "$only_worktree" && "$scoped_sweep" -eq 0 ]]; then
   if [[ ! "$WORKTREE_GC_DEADLINE" =~ ^[0-9]+$ ]]; then
     printf 'Invalid WORKTREE_GC_DEADLINE: %s\n' "$WORKTREE_GC_DEADLINE" >&2
     exit 2
@@ -1136,13 +1191,13 @@ write_cursor() {
 default_log_dir="$SCRIPT_DIR/../docs.local"
 if [[ "$close_mode" -eq 1 && -n "$explicit_repo" ]]; then default_log_dir="$explicit_repo/docs.local"; fi
 LOG_DIR="${WORKTREE_GC_LOG_DIR:-$default_log_dir}"
-if [[ "$sweep" -eq 1 ]]; then LOG_DIR="$LOG_DIR/worktree-close-preview"; fi
+if [[ "$sweep_preview" -eq 1 ]]; then LOG_DIR="$LOG_DIR/worktree-close-preview"; fi
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/worktree-gc-$(date '+%Y%m%d-%H%M%S')-$$.log"
 REPORT_JOURNAL="$LOG_FILE.rows.jsonl"
 : > "$REPORT_JOURNAL"
 REPORT_DIR="${WORKTREE_GC_REPORT_DIR:-$LOG_DIR/worktree-gc}"
-if [[ "$sweep" -eq 1 ]]; then REPORT_DIR="$LOG_DIR/report"; fi
+if [[ "$sweep_preview" -eq 1 ]]; then REPORT_DIR="$LOG_DIR/report"; fi
 PLAN_TSV=""
 if [[ "$prune_plan" -eq 1 ]]; then
   PLAN_TSV="$LOG_FILE.plan.tsv"
@@ -1150,7 +1205,7 @@ if [[ "$prune_plan" -eq 1 ]]; then
   printf 'List-only plan TSV: %s\n' "$PLAN_TSV"
 fi
 publish_report=0
-if [[ -z "$explicit_repo" && -z "$only_worktree" && "$prune_plan" -eq 0 ]]; then
+if [[ -z "$explicit_repo" && -z "$only_worktree" && "$prune_plan" -eq 0 && "$scoped_sweep" -eq 0 ]]; then
   publish_report=1
 fi
 finish_run() {
@@ -1182,8 +1237,11 @@ unknown_roots=()
 if [[ -n "$explicit_repo" ]]; then
   repos+=("$explicit_repo")
 elif [[ "$sweep" -eq 1 ]]; then
-  roots=("${sweep_root:-$HOME/Gits}")
-  if [[ -z "$sweep_root" ]]; then roots+=("$HOME/.t3/worktrees"); fi
+  if [[ "$scoped_sweep" -eq 1 ]]; then
+    roots=("${sweep_roots[@]}")
+  else
+    roots=("$HOME/Gits" "$HOME/.t3/worktrees")
+  fi
   discovered="$(node "$SCRIPT_DIR/lib/worktree-repositories.mjs" "${roots[@]}")" || exit 2
   while IFS=$'\t' read -r kind candidate; do
     case "$kind" in
@@ -1203,7 +1261,11 @@ else
 fi
 
 if [[ "${#repos[@]}" -eq 0 && "${#unknown_roots[@]}" -eq 0 ]]; then
-  printf 'No Git repositories found under %s\n' "${sweep_root:-$HOME/Gits}" >&2
+  if [[ "$sweep" -eq 1 ]]; then
+    printf 'No Git repositories found under %s\n' "${roots[@]}" >&2
+  else
+    printf 'No Git repositories found under %s\n' "$HOME/Gits" >&2
+  fi
   exit 2
 fi
 

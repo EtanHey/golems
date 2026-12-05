@@ -5,8 +5,15 @@ prepare_close() {
   repo="$(make_fixture_repo close)"
   printf 'docs.local/\nnode_modules/\n' >> "$repo/.git/info/exclude"
   worktree="$(add_branch_worktree "$repo" topic)"
-  destination="$repo/docs.local/worktrees-closed/$(date +%F)-topic"
+  destination="$(fixture_destination "$worktree")"
   export WORKTREE_GC_LOG_DIR="$TEST_ROOT/log"
+}
+
+fixture_destination() {
+  local path="$1" head path_id
+  head="$(git -C "$path" rev-parse --verify HEAD)"
+  path_id="$(printf '%s' "$path" | shasum -a 256)"
+  printf '%s\n' "$repo/docs.local/worktrees-closed/$(date +%F)-topic-${head:0:12}-${path_id:0:12}"
 }
 
 @test "close archives local files before a non-forcing removal" {
@@ -77,6 +84,7 @@ PYFIX
   base="$(git -C "$worktree" rev-parse HEAD)"
   commit_fixture_file "$worktree" topic.txt
   head="$(git -C "$worktree" rev-parse HEAD)"
+  destination="$(fixture_destination "$worktree")"
   origin="$(git -C "$repo" remote get-url origin)"
   url=https://github.com/fixture/close.git
   git -C "$repo" remote set-url origin "$url"
@@ -189,6 +197,7 @@ prepare_settle() {
   t3tree="$HOME/.t3/worktrees/close/topic"
   mkdir -p "$(dirname "$t3tree")"
   git -C "$repo" worktree move "$worktree" "$t3tree"
+  destination="$(fixture_destination "$t3tree")"
   mkdir -p "$t3tree/docs.local" "$t3tree/node_modules"
   printf 'keep\n' > "$t3tree/docs.local/note"
   printf 'rebuild\n' > "$t3tree/node_modules/output"
@@ -267,18 +276,76 @@ PYFIX
   [ -d "$t3tree" ]
 }
 
-@test "path close refuses the primary and a worktree from another repository" {
+@test "path close finds the linked worktree owner from a foreign cwd" {
   prepare_close
   other="$(make_fixture_repo other)"
+  printf 'docs.local/\n' >> "$other/.git/info/exclude"
   foreign="$(add_branch_worktree "$other" foreign)"
   run bash -c 'cd "$1" && exec "$2" "$3"' _ "$repo" "$REPO_ROOT/scripts/worktree-close" "$repo"
   [ "$status" -ne 0 ]
   [[ "$output" == *KEEP-not-a-worktree* ]] || return 1
-  run bash -c 'cd "$1" && exec "$2" "$3"' _ "$repo" "$REPO_ROOT/scripts/worktree-close" "$foreign"
+  mkdir "$foreign/subdir"
+  run "$REPO_ROOT/scripts/worktree-close" "$foreign/subdir"
   [ "$status" -ne 0 ]
   [[ "$output" == *KEEP-not-a-worktree* ]] || return 1
-  [ -f "$foreign/fixture.txt" ]
+  run bash -c 'cd "$1" && exec "$2" "$3"' _ "$repo" "$REPO_ROOT/scripts/worktree-close" "$foreign"
+  if [[ "$status" -ne 0 ]]; then echo "$output"; return 1; fi
+  [[ "$output" == *"worktree-close: removed $foreign; filed "* ]] || return 1
+  [ ! -e "$foreign" ]
   [ -f "$repo/fixture.txt" ]
+}
+
+@test "two detached worktrees at the same head are both filed separately" {
+  prepare_close
+  local detached
+  for detached in "$repo/.worktrees/detached+one" "$repo/.worktrees/detached=one"; do
+    git -C "$repo" worktree add -q --detach "$detached" origin/main
+    printf '%s\n' "${detached##*/}" > "$detached/receipt.txt"
+    run "$WORKTREE_GC" --close --repo "$repo" --path "$detached"
+    if [[ "$status" -ne 0 ]]; then echo "$output"; return 1; fi
+    [ ! -e "$detached" ]
+  done
+  local receipt
+  local -a receipts=("$repo/docs.local/worktrees-closed/"*/files/receipt.txt)
+  [ "${#receipts[@]}" -eq 2 ]
+  for receipt in "${receipts[@]}"; do cat "$receipt"; done | sort > "$TEST_ROOT/detached-receipts"
+  [ "$(cat "$TEST_ROOT/detached-receipts")" = $'detached+one\ndetached=one' ]
+}
+
+@test "scoped sweep plans and applies to exactly the requested roots" {
+  prepare_close
+  local other third fresh dirty tree admin
+  other="$(add_branch_worktree "$repo" other)"
+  third="$(add_branch_worktree "$repo" third)"
+  fresh="$(add_branch_worktree "$repo" fresh)"
+  dirty="$(add_branch_worktree "$repo" dirty)"
+  git -C "$repo" worktree move "$other" "$worktree-outside"
+  other="$worktree-outside"
+  printf 'uncommitted\n' > "$dirty/untracked"
+  for tree in "$worktree" "$other" "$third" "$dirty"; do
+    admin="$(git -C "$tree" rev-parse --absolute-git-dir)"
+    touch -t 200001010000 "$admin"/{commondir,HEAD,index,logs/HEAD}
+    mkdir -p "$tree/docs.local"
+    printf '%s\n' "${tree##*/}" > "$tree/docs.local/proof"
+  done
+  local close="$REPO_ROOT/scripts/worktree-close"
+  local args=(--sweep --root "$worktree/" --root "$third" --root "$fresh" --root "$dirty")
+  run "$close" "${args[@]}" --dry-run
+  if [[ "$status" -ne 0 ]]; then echo "$output"; return 1; fi
+  local plan="$output"
+  run "$close" "${args[@]}" --apply
+  if [[ "$status" -ne 0 ]]; then echo "$output"; return 1; fi
+  grep -F "$worktree · topic · MERGED · " <<< "$plan" | grep -F ' · close-verdict=REMOVE · '
+  grep -F "$third · third · MERGED · " <<< "$plan" | grep -F ' · close-verdict=REMOVE · '
+  [[ "$plan" == *close-verdict=KEEP-active* && "$plan" == *close-verdict=KEEP-dirty* ]] || return 1
+  [[ "$plan" != *"$other"* ]] || return 1
+  [ ! -e "$worktree" ]
+  [ ! -e "$third" ]
+  [ -d "$other" ]
+  [ -d "$fresh" ]
+  [ -f "$dirty/untracked" ]
+  [ "$(cat "$repo/docs.local/worktree-archive/${worktree##*/}/docs.local/proof")" = "${worktree##*/}" ]
+  [ "$(cat "$repo/docs.local/worktree-archive/${third##*/}/docs.local/proof")" = "${third##*/}" ]
 }
 
 @test "dry sweep reports a stale Git file without losing other rows" {
