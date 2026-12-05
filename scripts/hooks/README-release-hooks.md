@@ -105,7 +105,7 @@ commands in each active worktree and the wrapper files and pinned Node check
 pass. A conflicting worktree hooks path still requires explicit reconciliation.
 
 Custom hooks require [Git 2.54 or newer](https://git-scm.com/docs/git-hook/2.54.0).
-Older Git reports drift for custom paths. GUI clients that lack config-hook
+Running the installer with older Git fails apply for custom paths. GUI clients that lack config-hook
 support skip these registrations. Use a Git client that runs config hooks for
 guarded pushes and commits.
 

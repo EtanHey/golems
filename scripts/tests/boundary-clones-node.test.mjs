@@ -220,7 +220,7 @@ test('status verifies the effective local registration for both guards and refus
   assert.equal(sync(undefined, true), 0);
 });
 
-test('shared config hooks cover linked worktrees and status detects a disabled worktree hook', t => {
+test('shared config hooks detect per-hook and event-level worktree overrides', t => {
   const { root, git, sync } = configFixture(t);
   git('config', 'extensions.worktreeConfig', 'true');
   const wt = join(root, 'linked');
@@ -231,17 +231,27 @@ test('shared config hooks cover linked worktrees and status detects a disabled w
   assert.equal(sync(undefined, true), 1, 'common apply cannot clear the override');
   git('-C', wt, 'config', '--worktree', '--unset', 'hook.golems-boundary.enabled');
   assert.equal(sync(), 0);
+  for (const event of Object.keys(configNames)) {
+    const key = `hook.${event}.enabled`;
+    for (const value of ['false', 'true']) {
+      git('-C', wt, 'config', '--worktree', key, value);
+      assert.equal(sync(), 1, `${event} enable must come from local config`);
+    }
+    git('-C', wt, 'config', '--worktree', '--unset', key);
+    assert.equal(sync(), 0);
+  }
   git('-C', wt, 'config', '--worktree', 'core.hooksPath', '.other-hooks');
   assert.throws(() => sync(), /worktree-specific hooks override requires explicit reconciliation/);
 });
 
-test('configured guard refuses a publication-policy violation on a local push', t => {
-  const fx = configFixture(t);
+function assertPublicationRefusal(t, fx) {
   const { repo, git, run } = fx;
   assert.match(git('hook', 'list', '--show-scope', 'pre-push'), /^local\tgolems-boundary$/);
   const args = startLocalPush(fx);
   const allowed = run('git', args);
   assert.equal(allowed.status, 0, allowed.stderr);
+  assert.match(allowed.stderr, /boundary-prepush: PASS \(1 commits\)/);
+  t.diagnostic(allowed.stderr.split('\n').find(line => line.startsWith('boundary-prepush: PASS')));
   const published = git('rev-parse', 'HEAD');
   writeFileSync(join(repo, 'adverse'), '/' + 'Users/example/fixture\n');
   git('add', 'adverse');
@@ -251,12 +261,72 @@ test('configured guard refuses a publication-policy violation on a local push', 
   assert.notEqual(refused.status, 0);
   assert.equal(git('ls-remote', 'local-proof', 'refs/heads/main').split('\t')[0], published);
   t.diagnostic(refused.stderr.split('\n').find(line => line.startsWith('boundary-prepush: REFUSED')));
+}
+
+test('configured guard refuses a publication-policy violation on a local push', t => {
+  assertPublicationRefusal(t, configFixture(t));
+});
+
+function useFixtureGlobalConfig(t, root) {
+  const original = process.env.GIT_CONFIG_GLOBAL;
+  t.after(() => {
+    if (original === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = original;
+  });
+  const globalConfig = join(root, 'global config');
+  process.env.GIT_CONFIG_GLOBAL = globalConfig;
+  return globalConfig;
+}
+
+test('a global branch include cannot override the locally enabled guard events', t => {
+  const fx = configFixture(t);
+  const { root, git, run, seed, sync } = fx;
+  git('branch', '-M', 'main');
+  const globalConfig = useFixtureGlobalConfig(t, root);
+  const branchConfig = join(root, 'branch config');
+  for (const event of Object.keys(configNames)) {
+    git('config', '--file', branchConfig, `hook.${event}.enabled`, 'false');
+  }
+  git('config', '--file', globalConfig, 'includeIf.onbranch:legacy.path', branchConfig);
+  assert.equal(sync(), 0, 'main is protected');
+  git('switch', '-qc', 'legacy', seed);
+  for (const event of Object.keys(configNames)) {
+    assert.equal(git('config', '--null', '--show-scope', '--get', `hook.${event}.enabled`),
+      'local\0true\0', `local ${event} enable must win on legacy`);
+  }
+  assert.equal(sync(), 0, 'legacy is protected');
+
+  const commit = run('git', ['commit', '--allow-empty', '-qm', 'identity fixture'], {
+    ...process.env, GIT_AUTHOR_EMAIL: 'fixture@host' + '.local',
+  });
+  assert.match(commit.stderr, /identity-precommit: REFUSED/);
+  assert.notEqual(commit.status, 0);
+  assert.equal(git('rev-parse', 'HEAD'), seed);
+  t.diagnostic(commit.stderr.split('\n').find(line => line.startsWith('identity-precommit: REFUSED')));
+  assertPublicationRefusal(t, fx);
+});
+
+test('a global event disable without a local enable reads drift before apply repairs it', t => {
+  const fx = configFixture(t);
+  const { root, git, run, sync } = fx;
+  const globalConfig = useFixtureGlobalConfig(t, root);
+  const key = 'hook.pre-push.enabled';
+  git('config', '--file', globalConfig, key, 'false');
+  const unset = run('git', ['config', '--local', '--unset-all', key]);
+  assert.ok([0, 5].includes(unset.status), unset.stderr);
+  const lines = [];
+  assert.equal(sync(undefined, false, line => lines.push(line)), 1, lines.join('\n'));
+  assert.ok(lines.some(line => line.endsWith(' drift')));
+  assert.equal(sync(undefined, true), 0, 'apply must override the global disable');
+  assert.equal(git('config', '--null', '--show-scope', '--get', key), 'local\0true\0');
+  assertPublicationRefusal(t, fx);
 });
 
 test('returning to the managed path does not leave a duplicate guard', t => {
   const fx = configFixture(t);
   const { git, managed, run, sync } = fx;
   assert.equal(sync(), 0);
+  for (const event of Object.keys(configNames)) git('config', '--local', '--unset', `hook.${event}.enabled`);
   git('config', 'core.hooksPath', managed);
   assert.equal(sync(), 1);
   assert.equal(sync(undefined, true), 0);

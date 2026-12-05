@@ -31,11 +31,17 @@ function listedHooks(repo, event) {
   });
   return r.status === 0 ? r.stdout.split('\0') : [];
 }
-function hasConfigHook(repo, managed, event, name) {
-  const command = configValue(repo, `hook.${name}.command`, ['--show-scope']);
-  // Git labels disabled hooks separately, including event-wide disablement.
-  return command === 'local\0' + quote(join(managed, event))
+function hasLocalHookValue(repo, key, value) {
+  return configValue(repo, key, ['--show-scope']) === 'local\0' + value;
+}
+function listsManagedConfigHook(repo, managed, event, name) {
+  return hasLocalHookValue(repo, `hook.${name}.command`, quote(join(managed, event)))
     && listedHooks(repo, event).includes(`local\t${name}`);
+}
+function hasConfigHook(repo, managed, event, name) {
+  // Git 2.54 lists hooks even when a newer Git would honor an event disable.
+  return hasLocalHookValue(repo, `hook.${event}.enabled`, 'true')
+    && listsManagedConfigHook(repo, managed, event, name);
 }
 function hasLegacyHook(repo, event, name) {
   const hooks = listedHooks(repo, event);
@@ -55,12 +61,13 @@ function installConfigHooks(repo, managed) {
     setLocalHookValue(repo, `${key}.command`, quote(join(managed, event)));
     setLocalHookValue(repo, `${key}.event`, event);
     setLocalHookValue(repo, `${key}.enabled`, 'true');
+    setLocalHookValue(repo, `hook.${event}.enabled`, 'true');
   }
 }
 function disableDuplicateConfigHooks(repo, managed) {
   for (const [event, name] of configHooks) {
-    // Only disable a registration owned by this installer.
-    if (hasConfigHook(repo, managed, event, name)) setLocalHookValue(repo, `hook.${name}.enabled`, 'false');
+    // Also recognize our registrations from before the event-level pin.
+    if (listsManagedConfigHook(repo, managed, event, name)) setLocalHookValue(repo, `hook.${name}.enabled`, 'false');
   }
 }
 function makeWrapper(name, prefix, preflight, executable, prior, useConfig) {
