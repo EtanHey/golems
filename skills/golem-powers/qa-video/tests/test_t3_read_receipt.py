@@ -95,6 +95,25 @@ def test_gatherer_contract_example_passes_receipt_parser(tmp_path):
     assert json.loads(path.read_text())['read_count'] == 1
 
 
+@pytest.mark.parametrize('event', [
+    {'type': 'api-request-route', 'provider': 'example', 'credential': 'example'},
+    {'type': 'agent-name', 'agentName': 'Example reader'},
+    {'type': 'pr-link', 'prNumber': 1, 'prRepository': 'example/project',
+     'prUrl': 'https://example.invalid/example/project/pull/1', 'timestamp': '2099-01-01T00:00:02Z'},
+    {'type': 'tools-used', 'tools': ['ExampleTool']},
+    {'type': 'unknown-route'},
+], ids=['request-route', 'agent-name', 'pr-link', 'tools-used', 'unknown'])
+def test_claude_session_record_allowlist(tmp_path, event):
+    image, activity, send = fixture(tmp_path)
+    with session_path(tmp_path).open('a') as session:
+        session.write('\n'+json.dumps({**event, 'sessionId': SID}))
+    if event['type'] == 'unknown-route':
+        with pytest.raises(ValueError, match='unknown provider session type'):
+            record(tmp_path, image, activity, send)
+    else:
+        assert json.loads(record(tmp_path, image, activity, send).read_text())['read_count'] == 1
+
+
 def test_completed_attachment_is_reread_at_check_and_changed_bytes_fail(tmp_path):
     image, activity, send = fixture(tmp_path)
     record(tmp_path, image, activity, send)
