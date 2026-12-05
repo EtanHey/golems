@@ -25,11 +25,12 @@ class AgentBrowserTests(unittest.TestCase):
         self.bin.mkdir()
         self.profile = self.home / 'Library/Application Support/golems-agent-browser'
         self.clones = self.home / 'X/com.google.Chrome.beta.code_sign_clone'
-        self.env = dict(os.environ, HOME=str(self.home), PATH=f'{self.bin}:{os.environ["PATH"]}',
-                        GOLEMS_AGENT_BROWSER_CLONE_DIR=str(self.clones))
+        self.env = dict(os.environ, HOME=str(self.home), PATH=f'{self.bin}:{os.environ["PATH"]}')
+        # The launcher derives the clone folder from getconf; the stub keeps every test inside this temp home.
+        self.stub('getconf', 'from pathlib import Path\nimport sys\np=Path.home()\nif (p/"getconf_fail").exists():sys.exit(1)\nprint("relative/T/" if (p/"getconf_relative").exists() else str(p/("Q" if (p/"getconf_not_t").exists() else "T"))+"/")')
         self.stub('open','import json,sys\nfrom pathlib import Path\np=Path.home()\n(p/"argv").write_text(json.dumps(sys.argv[1:]))\n(p/"running").touch()')
-        self.stub('lsof', 'from pathlib import Path\nimport sys\np=Path.home()\nif "+D" in sys.argv:\n    name=Path(sys.argv[-1]).name\n    if (p/"lsof_broken").exists():sys.exit(2)\n    if (p/("held-"+name)).exists():print("p777\\nn"+sys.argv[-1]);sys.exit(0)\n    sys.exit(1)\nif not (p/"running").exists():sys.exit(1)\nprint("p12345\\nn" + ("*:9333" if (p/"unsafe").exists() else "127.0.0.1:9333"))')
-        self.stub('ps', 'from pathlib import Path\nimport sys\np=Path.home()\nif not (p/"running").exists() and not (p/"starting").exists() and not (p/"other_profile").exists():sys.exit(0)\ncommand="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=" + str(p/"Library/Application Support/golems-agent-browser") + " --remote-debugging-port=9333" if not (p/"foreign").exists() else "unrelated browser"\nif (p/"other_profile").exists():command="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=/another-profile"\nprint(("12345 " if "-axo" in sys.argv else "") + command)')
+        self.stub('lsof', 'from pathlib import Path\nimport sys\np=Path.home()\nif "+D" in sys.argv:\n    name=Path(sys.argv[-1]).name\n    if (p/"lsof_broken").exists():sys.exit(2)\n    if (p/"lsof_warning").exists():print("lsof: WARNING: cannot stat() directory",file=sys.stderr);sys.exit(1)\n    if name.startswith("code_sign_clone.Gone"):import shutil;shutil.rmtree(sys.argv[-1])\n    if (p/("held-"+name)).exists():print("p777\\nn"+sys.argv[-1]);sys.exit(0)\n    sys.exit(1)\nif not (p/"running").exists():sys.exit(1)\nprint("p12345\\nn" + ("*:9333" if (p/"unsafe").exists() else "127.0.0.1:9333"))')
+        self.stub('ps', 'from pathlib import Path\nimport sys\np=Path.home()\nif (p/"late_beta").exists():\n    c=p/"ps_calls";n=int(c.read_text()) if c.exists() else 0;c.write_text(str(n+1))\n    if n>=1:print("4242 /Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=/another-profile");sys.exit(0)\nif not (p/"running").exists() and not (p/"starting").exists() and not (p/"other_profile").exists():sys.exit(0)\ncommand="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=" + str(p/"Library/Application Support/golems-agent-browser") + " --remote-debugging-port=9333" if not (p/"foreign").exists() else "unrelated browser"\nif (p/"other_profile").exists():command="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta --user-data-dir=/another-profile"\nprint(("12345 " if "-axo" in sys.argv else "") + command)')
 
     def stub(self, name, body):
         target = self.bin / name
@@ -75,10 +76,13 @@ with mock.patch('os.kill', side_effect=terminate):
         self.assertFalse(any('headless' in arg or 'automation' in arg for arg in argv))
         self.assertEqual(self.profile.stat().st_mode & 0o777, 0o700)
 
-    def make_clone(self, name):
+    def make_clone(self, name, old=True):
         clone = self.clones / name / 'Google Chrome Beta.app.bundle/Contents/MacOS'
         clone.mkdir(parents=True)
         (clone / 'Google Chrome Beta').write_text('binary')
+        if old:
+            stamp = time.time() - 3600
+            os.utime(self.clones / name, (stamp, stamp))
         return self.clones / name
 
     def test_launch_clears_unheld_stale_clones_only(self):
@@ -114,6 +118,69 @@ with mock.patch('os.kill', side_effect=terminate):
         result = self.run_cli('start')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(clone.exists())
+
+    def test_fresh_clone_kept_for_a_concurrent_launch(self):
+        fresh = self.make_clone('code_sign_clone.Fresh1', old=False)
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(fresh.exists())
+
+    def test_lsof_warning_keeps_clone(self):
+        clone = self.make_clone('code_sign_clone.Warn01')
+        (self.home / 'lsof_warning').touch()
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(clone.exists())
+
+    def test_beta_appearing_after_first_scan_stops_clearing(self):
+        clone = self.make_clone('code_sign_clone.Late01')
+        (self.home / 'late_beta').touch()
+        self.run_cli('start')
+        self.assertTrue(clone.exists())
+
+    def test_symlinked_clone_folder_is_refused(self):
+        real = self.home / 'elsewhere'
+        victim = real / 'code_sign_clone.Vict01'
+        victim.mkdir(parents=True)
+        stamp = time.time() - 3600
+        os.utime(victim, (stamp, stamp))
+        self.clones.parent.mkdir(parents=True)
+        self.clones.symlink_to(real)
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(victim.exists())
+        linked_x = self.home / 'other-x'
+        (linked_x / 'com.google.Chrome.beta.code_sign_clone/code_sign_clone.Vict02').mkdir(parents=True)
+        os.utime(linked_x / 'com.google.Chrome.beta.code_sign_clone/code_sign_clone.Vict02', (stamp, stamp))
+        self.clones.unlink()
+        self.clones.parent.rmdir()
+        self.clones.parent.symlink_to(linked_x)
+        (self.home / 'running').unlink(missing_ok=True)
+        self.leases({})
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((linked_x / 'com.google.Chrome.beta.code_sign_clone/code_sign_clone.Vict02').exists())
+
+    def test_clone_removed_by_chrome_mid_cleanup_does_not_abort_launch(self):
+        self.make_clone('code_sign_clone.Gone01')
+        stale = self.make_clone('code_sign_clone.Zz0001')
+        result = self.run_cli('start', '--lease', 'mine')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(stale.exists())
+        self.assertIn('mine', self.leases())
+        self.assertTrue((self.home / 'argv').exists())
+
+    def test_unavailable_or_malformed_temp_dir_skips_cleanup(self):
+        clone = self.make_clone('code_sign_clone.Keep02')
+        for marker in ['getconf_fail', 'getconf_relative', 'getconf_not_t']:
+            with self.subTest(marker=marker):
+                (self.home / marker).touch()
+                (self.home / 'running').unlink(missing_ok=True)
+                self.leases({})
+                result = self.run_cli('start')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(clone.exists())
+                (self.home / marker).unlink()
 
     def test_missing_clone_dir_is_fine(self):
         result = self.run_cli('start')
