@@ -359,6 +359,45 @@ def test_lsof_incomplete_evidence_retains(tree, monkeypatch, mode):
     assert not any("remove" in json.loads(row) for row in log.read_text().splitlines())
 
 
+@pytest.mark.parametrize("root,name,reason", [
+    ("fonts", rb"\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae.ttc", None),
+    ("target", rb"\xe3\x83\x92.txt", "ambiguous handle name"),
+    ("target", rb"\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae.txt", "ambiguous handle name"),
+    ("private", rb"\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae.txt", "ambiguous handle name"),
+    ("target", "ヒラギノ.txt".encode(), "open handles"),
+    ("target", b"byte-\xff.txt", "open handles"),
+    ("target", "split\u2028line.txt".encode(), "open handles"),
+], ids=["outside-capped", "inside-escaped", "inside-capped", "private-capped",
+        "inside-utf8", "inside-invalid-utf8", "inside-unicode-line-separator"])
+def test_lsof_handle_name_scope(tree, monkeypatch, root, name, reason):
+    _, target, receipt_path = tree
+    directory = {"fonts": b"/System/Library/Fonts", "target": os.fsencode(target),
+                 "private": b"/private" + os.fsencode(target)}[root]
+    bindir = receipt_path.parent / "bin"
+    bindir.mkdir()
+    locale_path = bindir / "locale"
+    executable = bindir / "lsof"
+    output = b"p202\ncfake-holder\nf3\nn" + directory + b"/" + name + b"\n"
+    executable.write_text(f"#!{sys.executable}\n"
+                          "import os, pathlib, sys\n"
+                          f"pathlib.Path({str(locale_path)!r}).write_text(os.environ['LC_ALL'])\n"
+                          f"sys.stdout.buffer.write({output!r})\n")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("LC_ALL", "C")
+    result, receipt = run(tree)
+    if reason is None:
+        assert result.returncode == 0, receipt["reason"]
+        assert receipt["disposition"] == "REMOVED"
+        assert not target.exists()
+    else:
+        assert result.returncode != 0
+        assert receipt["disposition"] == "RETAINED"
+        assert receipt["reason"] == f"{reason}: 202/fake-holder"
+        assert target.is_dir()
+    assert locale_path.read_text() == "C.UTF-8"
+
+
 @pytest.mark.parametrize("mode", ["ignored-race", "index-race", "tracked-race"])
 def test_changed_inventory_between_checks_retains(tree, monkeypatch, mode):
     log = shim(tree, monkeypatch, mode)
