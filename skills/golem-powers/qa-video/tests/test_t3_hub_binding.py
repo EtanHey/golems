@@ -11,40 +11,27 @@ from test_t3_read_receipt import (
     fixture, record, receipt, session_path, live_read, trusted_parent, SID, IMAGE_ID, live_hub, check,
 )
 
-WINDOWS = [{'requestedAt': '2099-01-01T00:00:00Z', 'completedAt': '2099-01-01T00:00:03Z'}]
-
-
-@pytest.fixture
-def hub_urlopen(monkeypatch):
+@pytest.mark.parametrize('missing_bundle', [False, True], ids=['verified', 'missing-bundle'])
+def test_fresh_hub_system_ca_bundle(tmp_path, monkeypatch, missing_bundle):
     monkeypatch.setenv('CLICKHOUSE_URL', 'https://example.invalid')
-    response = Mock()
-    response.status = 200
-    response.headers = {}
-    response.read.return_value = b''
+    response = Mock(status=200, headers={}, read=lambda: b'')
     urlopen = Mock(return_value=nullcontext(response))
     monkeypatch.setattr(receipt, 'urlopen', urlopen)
-    return urlopen
+    windows = [{'requestedAt': '2099-01-01T00:00:00Z', 'completedAt': '2099-01-01T00:00:03Z'}]
+    if missing_bundle:
+        monkeypatch.setattr(receipt, 'SYSTEM_CA_BUNDLE', str(tmp_path/'missing.pem'), raising=False)
+        with pytest.raises(ValueError, match='HUB_EVIDENCE_UNAVAILABLE'):
+            receipt.fresh_hub(SID, windows)
+        urlopen.assert_not_called()
+        return
 
-
-def test_fresh_hub_uses_verified_system_ca_context(monkeypatch, hub_urlopen):
-    create_context = Mock(wraps=ssl.create_default_context)
-    monkeypatch.setattr(ssl, 'create_default_context', create_context)
-
-    assert receipt.fresh_hub(SID, WINDOWS) == []
-    system_bundle = '/etc/ssl/cert.pem' if sys.platform == 'darwin' else ssl.get_default_verify_paths().openssl_cafile
-    create_context.assert_called_once_with(cafile=system_bundle)
-    context = hub_urlopen.call_args.kwargs['context']
+    assert receipt.fresh_hub(SID, windows) == []
+    context = urlopen.call_args.kwargs['context']
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname
-    assert context.get_ca_certs()
-
-
-def test_fresh_hub_refuses_missing_system_ca_bundle(tmp_path, monkeypatch, hub_urlopen):
-    monkeypatch.setattr(receipt, 'SYSTEM_CA_BUNDLE', str(tmp_path/'missing.pem'), raising=False)
-
-    with pytest.raises(ValueError, match='HUB_EVIDENCE_UNAVAILABLE'):
-        receipt.fresh_hub(SID, WINDOWS)
-    hub_urlopen.assert_not_called()
+    system_bundle = '/etc/ssl/cert.pem' if sys.platform == 'darwin' else ssl.get_default_verify_paths().openssl_cafile
+    system_roots = ssl.create_default_context(cafile=system_bundle).get_ca_certs()
+    assert system_roots and context.get_ca_certs() == system_roots
 
 
 def test_planted_clean_uuid_beside_real_session_cannot_verify_or_finalize(tmp_path):
