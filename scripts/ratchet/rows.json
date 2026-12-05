@@ -342,6 +342,16 @@
       "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_tile_noun.py"
     },
     {
+      "id": "worktree-close-lsof-name-scope",
+      "metric": "Stubbed lsof records verify retirement retains possible in-scope handles and ignores capped escaped names outside the target",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "command": "python3 -m pytest -q scripts/tests/test_workspace_retire.py::test_lsof_handle_name_scope",
+      "timeout_s": 60
+    },
+    {
       "id": "qa-video-retina-admission",
       "metric": "real reader admission CLI bounds image dimensions and bytes while preserving source hashes and rejecting changed upload bytes",
       "kind": "real",
