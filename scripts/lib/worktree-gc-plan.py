@@ -9,7 +9,13 @@ import sys
 
 spec = importlib.util.spec_from_file_location('archive', Path(__file__).with_name('worktree-archive.py'))
 archive = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(archive)
+# Keep the manifest-verified release tree unchanged when loading the archiver.
+previous_bytecode_setting = sys.dont_write_bytecode
+sys.dont_write_bytecode = True
+try:
+    spec.loader.exec_module(archive)
+finally:
+    sys.dont_write_bytecode = previous_bytecode_setting
 HEADER = 'repo\tpath\tbranch\tverdict\treason\tsize_bytes\tnotes_to_archive_json\tinventory_status\n'
 
 

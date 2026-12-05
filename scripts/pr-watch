@@ -13,7 +13,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'pr-watch-lib/vendor'))
-import upstream
+# Import without changing the release manifest or the caller's bytecode setting.
+previous_bytecode_setting = sys.dont_write_bytecode
+sys.dont_write_bytecode = True
+try:
+    import upstream
+finally:
+    sys.dont_write_bytecode = previous_bytecode_setting
 
 CODES = dict(READY=0, MERGED=12, FAILED=10, HEAD_MOVED=11, DEADLINE=20, GH_ERROR=30)
 GREEN = {'SUCCESS', 'NEUTRAL', 'SKIPPED'}
