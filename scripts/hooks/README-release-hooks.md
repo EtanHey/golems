@@ -81,6 +81,35 @@ hooks remain in place and are chained through a managed hooks directory. Status
 fails on missing or changed wrappers, policy versions or clone configuration.
 The opt-in heavy suite remains chained when previously configured.
 
+### Husky pre-push
+
+For `.husky` (v8) or `.husky/_` (v9), use the following as the entire
+`.husky/pre-push` file, with LF line endings and a final newline. Mark it
+executable with `chmod +x .husky/pre-push` and track the executable bit in Git.
+
+```sh
+#!/bin/sh
+common=$(command -p git rev-parse --path-format=absolute --git-common-dir) || exit 1
+exec "$common/golems-boundary-hooks/pre-push" "$@" --golems-boundary-only
+```
+
+The command forwards Git's stdin and destination arguments and returns the
+managed guard's exit status directly. The final argument prevents the managed
+wrapper from calling a previously recorded Husky hook again after a successful
+scan. Husky stays responsible for the other Git hooks.
+
+Status reports `ok husky-chain` when that file and the managed wrappers pass
+verification. For v9 it also requires the unmodified generated launcher and
+dispatcher from Husky 9.1.3 through 9.1.7. Run status with Husky enabled, without
+a Husky user init script or project-local `sh`, `git`, `cat` or `gh` shims.
+Every linked worktree using a relative Husky path needs its own matching files.
+A worktree can also use the common managed path. A different override requires
+explicit reconciliation.
+
+Apply repairs managed wrappers and retains a recognized Husky path. An
+unrecognized or incomplete chain reports drift in status. Apply sets the
+managed path in that case, subject to the same worktree override checks.
+
 Rollout: the lead runs the existing client install command above on M1 after
 merge, recording before/after core.hooksPath inventory and a refused push to a
 throwaway local bare remote. The M4 clearance hold is lifted; installations
