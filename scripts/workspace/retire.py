@@ -31,12 +31,14 @@ import stat
 import subprocess
 import tempfile
 import time
+import unicodedata
 
 import generation
 
 
 REGENERABLE_WALK_SECONDS = 30.0
 REGENERABLE_WALK_ENTRIES = 100_000
+LSOF_ESCAPE = re.compile(rb"\\([bfrnt\\])|\\x([0-9a-fA-F]{2})|\^([@-_])")
 
 
 def git(repo, *args):
@@ -370,18 +372,16 @@ def inventory(receipt, path):
     return status, index.stdout
 
 
-def lsof_names(value):
+def lsof_names(raw):
     # Each escape can be literal independently. Include partial decodes and
     # overlapping escapes; cap expansion and retain if ambiguity is unresolved.
     escapes = {b"b": b"\b", b"f": b"\f", b"r": b"\r", b"n": b"\n", b"t": b"\t",
                b"\\": b"\\"}
-    pattern = re.compile(rb"\\([bfrnt\\])|\\x([0-9a-fA-F]{2})|\^([@-_])")
-    raw = value.encode("utf-8")
     pending, names = [(0, b"")], set()
     while pending:
         position, prefix = pending.pop()
         while position < len(raw):
-            match = pattern.match(raw, position)
+            match = LSOF_ESCAPE.match(raw, position)
             if match:
                 decoded = (escapes[match[1]] if match[1] is not None else
                            bytes([int(match[2], 16)]) if match[2] is not None else
@@ -395,6 +395,21 @@ def lsof_names(value):
     return names
 
 
+def lsof_prefix_may_match(prefix, targets):
+    if not prefix.startswith("/"):
+        return True
+    directory, _, partial = prefix.rpartition("/")
+    resolved_prefix = str(Path(directory or "/").resolve()).rstrip("/") + "/" + partial
+    # Compare conservatively on case-insensitive and normalization-insensitive volumes.
+    prefixes = [unicodedata.normalize("NFD", name.casefold()) for name in (prefix, resolved_prefix)]
+    for target in targets:
+        root = unicodedata.normalize("NFD", target.as_posix().casefold()).rstrip("/") + "/"
+        for candidate in (root, "/private" + root):
+            if any(candidate.startswith(name) or name.startswith(candidate) for name in prefixes):
+                return True
+    return False
+
+
 def handle_reason(handles):
     prefix = ("ambiguous handle name: " if any(h.get("ambiguous") for h in handles)
               else "open handles: ")
@@ -404,10 +419,11 @@ def handle_reason(handles):
 def open_handles(path, related_paths=()):
     try:
         result = subprocess.run(["lsof", "-n", "-P", "-F", "pcfn"],
-                                capture_output=True, timeout=20)
-        stdout = result.stdout.decode("utf-8")
-        stderr = result.stderr.decode("utf-8")
-    except (OSError, subprocess.TimeoutExpired, UnicodeError) as error:
+                                capture_output=True, timeout=20,
+                                env={**os.environ, "LC_ALL": "C.UTF-8"})
+        stdout = result.stdout.decode("utf-8", errors="surrogateescape")
+        stderr = result.stderr.decode("utf-8", errors="surrogateescape")
+    except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError("open-handle evidence incomplete: " + str(error)) from error
     if not stdout:
         raise ValueError(f"open-handle evidence incomplete: lsof exited {result.returncode}: " + stderr)
@@ -419,7 +435,8 @@ def open_handles(path, related_paths=()):
         if handles:
             reason += "; " + handle_reason(handles)
         return ValueError(reason)
-    for field in stdout.splitlines():
+    # lsof delimits fields with LF; a UTF-8 name may contain Unicode line separators.
+    for field in stdout.removesuffix("\n").split("\n"):
         kind, value = field[:1], field[1:]
         if kind == "p" and value.isdigit() and int(value) > 0:
             if pid is not None and (command is None or not named):
@@ -433,15 +450,19 @@ def open_handles(path, related_paths=()):
             descriptor, named = value, False
         elif kind == "n" and descriptor is not None and not named:
             named = True  # Empty names occur for unnamed OS handles.
-            ambiguous = "^" in value or "\\" in value
+            raw = value.encode("utf-8", errors="surrogateescape")
+            escape = LSOF_ESCAPE.search(raw)
+            ambiguous = escape is not None
             if value.startswith("/") or ambiguous:
                 try:
-                    interpretations = lsof_names(value) if ambiguous else {value}
-                    names = ([Path(name).resolve() for name in interpretations]
-                             if interpretations is not None else None)
-                    matches = names is None or any(
-                        name == target or name.is_relative_to(target)
-                        for name in names for target in targets)
+                    interpretations = lsof_names(raw) if ambiguous else {value}
+                    if interpretations is None:
+                        # All readings share the literal bytes before the first escape.
+                        prefix = raw[:escape.start()].decode("utf-8", errors="surrogateescape")
+                        matches = lsof_prefix_may_match(prefix, targets)
+                    else:
+                        names = [Path(name).resolve() for name in interpretations]
+                        matches = any(name.is_relative_to(target) for name in names for target in targets)
                 except (OSError, RuntimeError, ValueError):
                     # Invalid or inaccessible interpretations cannot establish
                     # absence. Preserve the PID as an ambiguous possible handle.
