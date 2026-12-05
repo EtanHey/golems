@@ -8,13 +8,24 @@ if [[ "${1:-}" == --sweep ]]; then
   exec "$scripts/worktree-gc.sh" --close "$@"
 fi
 if [[ "${1:-}" == -h || "${1:-}" == --help || "$#" -eq 0 ]]; then
-  printf '%s\n' 'Usage: worktree-close <linked-worktree> | --sweep [--root <dir>] --dry-run | --sweep --apply'
+  printf '%s\n' 'Usage: worktree-close [--archive-only] <linked-worktree>' \
+    '       worktree-close --sweep [--root <dir>]... --dry-run' \
+    '       worktree-close --sweep --root <dir> [--root <dir>]... --apply' \
+    '       worktree-close --sweep --apply (fleet-wide without --root)'
   exit 0
 fi
 mode=()
 if [[ "$1" == --archive-only ]]; then mode=(--archive-only); shift; fi
 [[ "$#" -eq 1 ]] || exit 2
 source "$scripts/lib/worktree-git-env.sh"
-common="$(git rev-parse --path-format=absolute --git-common-dir)"
-[[ "${common##*/}" == .git && -d "$common" ]] || { echo 'worktree-close: no ordinary primary checkout' >&2; exit 2; }
-exec "$scripts/worktree-gc.sh" --close ${mode[@]+"${mode[@]}"} --repo "${common%/.git}" --path "$1"
+target="$1"
+[[ "$target" == /* ]] || target="./$target"
+if ! common="$(git -C "$target" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ||
+    [[ "${common##*/}" != .git || ! -d "$common" || -L "$common" ]] ||
+    ! owner="$(golems_main_repo "${common%/.git}" 2>/dev/null)" ||
+    ! superproject="$(git -C "$owner" rev-parse --show-superproject-working-tree 2>/dev/null)" ||
+    [[ -n "$superproject" ]]; then
+  printf 'worktree-close: KEEP-not-a-worktree: %s has no ordinary primary checkout\n' "$target" >&2
+  exit 2
+fi
+exec "$scripts/worktree-gc.sh" --close ${mode[@]+"${mode[@]}"} --repo "$owner" --path "$target"

@@ -75,14 +75,14 @@ head_is_merged() {
 # Read the remote's actual default (main and master may both exist).
 refresh_remote_base() {
   local remote_head default_ref default_sha
-  if [[ ( "$prune_plan" -eq 1 || "$sweep" -eq 1 ) && "${remote_snapshot_loaded:-0}" -eq 1 ]]; then return 0; fi
+  if [[ ( "$prune_plan" -eq 1 || "$sweep_preview" -eq 1 ) && "${remote_snapshot_loaded:-0}" -eq 1 ]]; then return 0; fi
   remote_snapshot_loaded=1
   local git_remote=(git)
   if [[ "$prune_plan" -eq 1 ]]; then
     git_remote=(python3 "$SCRIPT_DIR/lib/worktree-gc-remote.py" 45 git)
   fi
   base_ref=""; base_branch=""; base_reason="cannot prove origin default branch after fresh fetch"
-  if [[ "$sweep" -eq 1 ]]; then
+  if [[ "$sweep_preview" -eq 1 ]]; then
     base_reason="cannot verify advertised origin HEAD using local objects"
     if remote_head="$(python3 "$SCRIPT_DIR/lib/worktree-gc-remote.py" 30 git -C "$repo_root" ls-remote --symref origin HEAD)"; then
       default_ref="$(sed -n 's/^ref: refs\/heads\/\([^[:space:]]*\)[[:space:]]HEAD$/\1/p' <<< "$remote_head")"

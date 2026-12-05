@@ -2,6 +2,17 @@
   "schema": 1,
   "rows": [
     {
+      "id": "worktree-close-scope-and-owner",
+      "metric": "real worktree-close CLI resolves the owner, files detached checkouts separately and applies only to selected roots",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "498ede60947af6b893d2329c50bc003743621646",
+      "fix_sha": "4fc343318b9643379ef10c646dc33b97307f2b2b",
+      "command": "bats --filter 'foreign cwd|filed separately|exactly the requested roots' scripts/tests/test-worktree-close.bats"
+    },
+    {
       "id": "whole-command-binding",
       "metric": "human-confirm refuses opaque whole-command binding, operators and declarations (class fixtures, real hook)",
       "kind": "unit",

@@ -311,9 +311,11 @@ def close_inventory(root, digest):
     return keep, discard, dropped, changed, untracked, patches
 
 
-def close_destination(main, branch):
-    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", branch).strip("-.")[:140] or "detached"
-    candidate = main / "docs.local/worktrees-closed" / f"{date.today().isoformat()}-{slug}"
+def close_destination(main, root, head, branch):
+    label = f"detached-{root.name}" if branch == "(detached)" else branch
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", label).strip("-.")[:140] or "worktree"
+    path_id = hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
+    candidate = main / "docs.local/worktrees-closed" / f"{date.today().isoformat()}-{slug}-{head[:12]}-{path_id}"
     for parent in (candidate.parent.parent, candidate.parent):
         if os.path.lexists(parent) and (parent.is_symlink() or not parent.is_dir()):
             raise ValueError(f"unsafe archive parent: {parent}")
@@ -538,7 +540,7 @@ def close_filing(root, main, head, branch, pr, base_ref, mode):
     close_guard(root, main, head, branch)
     if mode == "remove":
         require_idle(root, retire)
-    destination = close_destination(main, branch)
+    destination = close_destination(main, root, head, branch)
     inventory = close_inventory(root, digest=mode != "plan")
     keep, discard, _, _, _, _ = inventory
     if mode == "plan":
