@@ -23,6 +23,74 @@ function fixture() {
 }
 
 const repo = path.resolve(import.meta.dir, "../..");
+test("Firecrawl migrates the M1 firecrawl table with an absolute command", () => {
+  const f = { ...fixture(), firecrawl: true };
+  const config = path.join(f.codexHome, "config.toml");
+  const header = '[mcp_servers.firecrawl] # retain\n';
+  const old = 'command = "/synthetic/.cargo/bin/firecrawl-local"\nargs = ["mcp", "--public-only"]\n';
+  writeFileSync(config, header + old);
+  const plan = planCodexHooks(f);
+  const parsed = Bun.TOML.parse(plan.configNext);
+  expect({ state: plan.firecrawl, servers: Object.keys(parsed.mcp_servers) })
+    .toEqual({ state: "stdio", servers: ["firecrawl"] });
+  applyCodexHooks(plan);
+  expect(readFileSync(config, "utf8")).toBe(header + 'url = "http://127.0.0.1:3913/mcp"\n'
+    + '\n[shell_environment_policy]\nignore_default_excludes = false\n');
+});
+
+test("Firecrawl migration replaces stdio with the shared URL and preserves adjacent bytes", () => {
+  const f = { ...fixture(), firecrawl: true };
+  const config = path.join(f.codexHome, "config.toml");
+  const header = '[mcp_servers.firecrawl-local]\r\n';
+  const old = 'command = "/synthetic/.cargo/bin/firecrawl-local"\r\nargs = ["mcp", "--public-only"]\r\n';
+  const tail = '\r\n# owner comment\r\n[mcp_servers.other]\r\ncommand = "other"\r\n';
+  const policy = 'shell_environment_policy.ignore_default_excludes = false\r\n';
+  writeFileSync(config, policy + header + old + tail);
+  const plan = planCodexHooks(f);
+  expect(plan.firecrawl).toBe("stdio");
+  applyCodexHooks(plan);
+  expect(readFileSync(config, "utf8")).toBe(policy + '[mcp_servers.firecrawl]\r\n' + 'url = "http://127.0.0.1:3913/mcp"\r\n' + tail);
+  const next = planCodexHooks(f);
+  expect(next.firecrawl).toBe("ok");
+  expect(next.configNext).toBe(next.configOld);
+});
+
+test("Firecrawl migration refuses an unfamiliar entry before writing", () => {
+  const f = { ...fixture(), firecrawl: true };
+  const config = path.join(f.codexHome, "config.toml");
+  const old = '[mcp_servers.firecrawl-local]\ncommand = "other"\nargs = ["mcp", "--public-only"]\n';
+  writeFileSync(config, old);
+  const plan = planCodexHooks(f);
+  expect(plan.firecrawl).toBe("conflict");
+  expect(() => applyCodexHooks(plan)).toThrow("Firecrawl");
+  expect(readFileSync(config, "utf8")).toBe(old);
+});
+
+test("Firecrawl migration refuses both names together, even if the canonical URL is ready", () => {
+  const f = { ...fixture(), firecrawl: true };
+  const config = path.join(f.codexHome, "config.toml");
+  const old = '[mcp_servers.firecrawl]\nurl = "http://127.0.0.1:3913/mcp"\n'
+    + '[mcp_servers.firecrawl-local]\ncommand = "firecrawl-local"\nargs = ["mcp", "--public-only"]\n';
+  writeFileSync(config, old);
+  const plan = planCodexHooks(f);
+  expect(plan.firecrawl).toBe("conflict");
+  expect(() => applyCodexHooks(plan)).toThrow("Firecrawl");
+  expect(readFileSync(config, "utf8")).toBe(old);
+});
+
+test("Firecrawl adds the shared URL and env-scrub when there was no stdio entry", () => {
+  const f = { ...fixture(), firecrawl: true };
+  const config = path.join(f.codexHome, "config.toml");
+  const old = '[mcp_servers.other]\ncommand = "synthetic"\n';
+  writeFileSync(config, old);
+  const plan = planCodexHooks(f);
+  expect(plan.firecrawl).toBe("missing");
+  applyCodexHooks(plan);
+  expect(readFileSync(config, "utf8")).toBe(old
+    + '\n[shell_environment_policy]\nignore_default_excludes = false\n'
+    + '\n[mcp_servers.firecrawl]\nurl = "http://127.0.0.1:3913/mcp"\n');
+});
+
 test("env-scrub adds the base policy key, preserves existing settings and is idempotent", () => {
   const f = fixture();
   const config = path.join(f.codexHome, "config.toml");

@@ -6,10 +6,11 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { applyCodexHooks, assertCodexEnvScrub, CLIENT_REPAIR, CODEX_TRUST_HINT, planCodexHooks } from './codex-hooks-install.mjs';
+import { applyCodexHooks, assertCodexConfig, CLIENT_REPAIR, CODEX_TRUST_HINT, planCodexHooks } from './codex-hooks-install.mjs';
 import { beginOwnerMigration, ownerInstallPaths } from './owner-install-migration.mjs';
 import { beginClientInstall } from './client-install-transaction.mjs';
 import { checkReleaseHooks } from './release-self-check.mjs';
+import { managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
 // Older release payloads predate publication hooks. A missing declared file
 // still fails releaseContext's integrity check; only legacy payloads may skip.
@@ -85,11 +86,12 @@ function releaseContext(o, { E1_DELETED, failClosedCommand, permissionGuardComma
     ? failClosedCommand(expand(e.command.replace(' --fail-closed ', ` --fail-closed --client --budget ${e.timeout - 1} `)), CLIENT_REPAIR)
     // PermissionRequest fails open even if the launcher or hook is gone (install-hooks.mjs permissionGuardCommand).
     : e.event === 'PermissionRequest' ? permissionGuardCommand(expand(e.command)) : expand(e.command) }));
-  const codex = planCodexHooks({ manifest, host: 'client', source, codexHome: path.resolve(process.env.CODEX_HOME || path.join(home, '.codex')), python: hookPython.python });
+  const firecrawl = managesFirecrawl(manifest, 'client');
+  const codex = planCodexHooks({ manifest, host: 'client', source, codexHome: path.resolve(process.env.CODEX_HOME || path.join(home, '.codex')), python: hookPython.python, firecrawl });
   if (!codex || !codex.enabled || !codex.source) throw new Error('client Codex hooks disabled or adapter absent');
   const wrapper = path.join(source, 'scripts/hooks/fail-open.py');
   if (!/^FAIL_CLOSED_PROTOCOL = 2\b/m.test(readFileSync(wrapper, 'utf8'))) throw new Error('release launcher lacks fail-closed protocol');
-  return { source, release, entries, skipped, skippedCodex, golems, hooksDir, live: source, codex, hookPython, home, expand, wrapper, settingsPath: path.join(home, '.claude/settings.json') };
+  return { source, release, entries, skipped, skippedCodex, golems, hooksDir, live: source, codex, hookPython, home, firecrawl, expand, wrapper, settingsPath: path.join(home, '.claude/settings.json') };
 }
 
 function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistrations }) {
@@ -112,6 +114,11 @@ function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistra
   if (!ctx.codex.registered) settingsDrift++;
   if (!ctx.codex.registered || ctx.codex.trust === 'disabled') drift++;
   if (ctx.codex.envScrub !== 'ok') { drift++; settingsDrift++; }
+  if (ctx.firecrawl) {
+    if (ctx.codex.firecrawl !== 'ok') { drift++; settingsDrift++; }
+    console.log(`codex firecrawl=${ctx.codex.firecrawl}`);
+    drift += reportFirecrawlStatus({ home: ctx.home });
+  }
   const receipt = path.join(ctx.hooksDir, 'golems-hooks-release.json');
   if (!existsSync(receipt) || readFileSync(receipt, 'utf8') !== receiptText(ctx)) drift++;
   console.log(`codex wiring=${ctx.codex.registered ? 'ok' : 'drifted'} trust=${ctx.codex.trust} (native /hooks review required; trust unverified)`);
@@ -131,7 +138,7 @@ export function runReleaseHooks(o, helpers) {
     for (const entry of ctx.skippedCodex) console.log(`skipped codex ${entry.gate}: owner-only (client host)`);
     console.log('private_gate: skipped (client host)');
     if (o.status) return releaseStatus(ctx, helpers);
-    assertCodexEnvScrub(ctx.codex);
+    assertCodexConfig(ctx.codex, { checkFirecrawl: false });
     const settings = readSettings(ctx.settingsPath);
     if (!settings.canonical) throw new Error('settings.json is not canonical 2-space JSON; refusing rewrite');
     const next = JSON.stringify({ ...settings.json, hooks: withoutHooks(withoutRetired(desiredHooks(settings.json.hooks, ctx.golems), retiredRegistrations(ctx, settings.json.hooks)), ctx.skipped.filter(e => e.kind === 'golems')) }, null, 2) + '\n';
@@ -139,6 +146,7 @@ export function runReleaseHooks(o, helpers) {
     checkReleaseHooks({ ...ctx, python: ctx.hookPython.python });
     // Re-check all hashes after executing public specimens, before any host write.
     releaseContext(o, helpers);
+    ctx.codex = prepareFirecrawlConfig(ctx.codex, ctx.source, { home: ctx.home });
     const installStamp = stamp();
     migration = o.migrateOwnerInstall ? beginOwnerMigration(ctx, installStamp) : beginClientInstall(ctx, installStamp);
     mkdirSync(ctx.hooksDir, { recursive: true });

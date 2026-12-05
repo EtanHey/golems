@@ -1,0 +1,304 @@
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { launchctl, xml } from './fleet-jobs.mjs';
+import { machineHost } from './machine-host.mjs';
+
+// Legacy releases and standalone hook fixtures can omit boundary tooling.
+const boundaryModule = new URL('../ci/boundary-clones.mjs', import.meta.url);
+const { stableNodePath = node => node } = existsSync(boundaryModule) ? await import(boundaryModule) : {};
+
+const LOCAL_VERSION = '0.1.0';
+const FRONT_VERSION = '3.42.0';
+const HOST = '127.0.0.1';
+const API_PORT = '3912';
+const MCP_PORT = '3913';
+const API_URL = `http://${HOST}:${API_PORT}`;
+const MCP_URL = `http://${HOST}:${MCP_PORT}`;
+
+export function managesFirecrawl(manifest, profile) {
+  return profile === 'client' && manifest.firecrawl_hosts?.includes('m1') === true && machineHost() === 'm1';
+}
+
+export function firecrawlLayout(home, node, tailnetName) {
+  const root = join(home, '.golems/firecrawl');
+  const runtimeHome = join(root, 'home');
+  const cargoRoot = join(root, `local-${LOCAL_VERSION}`);
+  const frontRoot = join(root, `mcp-${FRONT_VERSION}`);
+  const local = join(cargoRoot, 'bin/firecrawl-local');
+  const front = join(frontRoot, 'node_modules/firecrawl-mcp/dist/index.js');
+  const logs = join(home, 'Library/Logs/golems/firecrawl');
+  const jobs = [
+    { name: 'firecrawl-serve', readiness: API_URL + '/health',
+      args: ['FIRECRAWL_CLOUD=off', local, 'serve', '--host', HOST, '-p', API_PORT] },
+    { name: 'firecrawl-mcp', readiness: MCP_URL + '/ready',
+      args: ['HTTP_STREAMABLE_SERVER=true', `HOST=${HOST}`, `PORT=${MCP_PORT}`, `FIRECRAWL_API_URL=${API_URL}`,
+        ...(tailnetName ? [`FIRECRAWL_MCP_ALLOWED_HOSTS=${tailnetName}`] : []),
+        'FIRECRAWL_NO_SEARCH_FEEDBACK=true', 'FIRECRAWL_NO_ENDPOINT_FEEDBACK=true', 'FIRECRAWL_MCP_LIBRARY_SKILLS=false', stableNodePath(node), front] },
+  ].map(job => {
+    const label = 'com.golems.' + job.name;
+    const args = ['/usr/bin/env', '-i', `HOME=${runtimeHome}`, 'PATH=/usr/bin:/bin', ...job.args];
+    const log = join(logs, job.name + '.log');
+    const text = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    ${args.map(arg => `<string>${xml(arg)}</string>`).join('\n    ')}
+  </array>
+  <key>WorkingDirectory</key><string>${xml(runtimeHome)}</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${xml(log)}</string>
+  <key>StandardErrorPath</key><string>${xml(log)}</string>
+</dict>
+</plist>
+`;
+    return { ...job, label, path: join(home, 'Library/LaunchAgents', label + '.plist'), text };
+  });
+  return { root, runtimeHome, cargoRoot, frontRoot, local, front, logs, jobs };
+}
+
+const read = file => existsSync(file) ? readFileSync(file, 'utf8') : null;
+const launchDomain = () => `gui/${process.getuid()}`;
+const actualHome = home => realpathSync(home) === realpathSync(userInfo().homedir);
+const stableNode = () => ['/opt/homebrew/bin/node', '/usr/local/bin/node', process.execPath].find(existsSync);
+
+export function createTailscaleCommand({
+  candidates = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'],
+  exists = existsSync, spawn = spawnSync,
+} = {}) {
+  return args => {
+    const binary = candidates.find(file => isAbsolute(file) && exists(file));
+    if (!binary) return { status: null };
+    return spawn(binary, args, { encoding: 'utf8', timeout: 15_000, env: {} });
+  };
+}
+
+const tailscale = createTailscaleCommand();
+
+function tailscaleJson(command, args) {
+  const result = command([...args, '--json']);
+  if (result.status !== 0) throw new Error(`tailscale ${args.join(' ')} unavailable`);
+  let value;
+  try { value = JSON.parse(result.stdout); }
+  catch { throw new Error('invalid Tailscale JSON state'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('unexpected Tailscale JSON state');
+  return value;
+}
+
+const portKeys = section => Object.keys(section ?? {}).filter(key => key.endsWith(':' + MCP_PORT));
+const usesPort = config => Object.hasOwn(config?.TCP ?? {}, MCP_PORT) ||
+  Boolean(portKeys(config?.Web).length || portKeys(config?.AllowFunnel).length);
+
+export function inspectFirecrawlServe(command = tailscale) {
+  let hostname, config;
+  try {
+    const identity = tailscaleJson(command, ['status']);
+    const dnsName = identity.Self?.DNSName;
+    if (typeof dnsName === 'string') {
+      const candidate = dnsName.replace(/\.$/, '');
+      const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+      if (candidate.length <= 253 && candidate.split('.').every(part => label.test(part))) hostname = candidate;
+    }
+  } catch {
+    // Serve status can still reveal an occupied port when identity is unavailable.
+  }
+  try {
+    config = tailscaleJson(command, ['serve', 'status']);
+  } catch (error) {
+    return { hostname, state: 'unavailable', problem: error.message };
+  }
+  const hostPort = hostname && `${hostname}:${MCP_PORT}`;
+  const funnelKeys = portKeys(config.AllowFunnel);
+  if ([config, ...Object.values(config.Foreground ?? {})]
+    .some(entry => portKeys(entry?.AllowFunnel).some(key => entry.AllowFunnel[key]))) {
+    return { hostname, state: 'conflict', problem: `Funnel is enabled on port ${MCP_PORT}` };
+  }
+  if (Object.values(config.Foreground ?? {}).some(usesPort) ||
+      (usesPort(config) && (!hostname ||
+        !isDeepStrictEqual(config.TCP?.[MCP_PORT], { HTTPS: true }) ||
+        !isDeepStrictEqual(portKeys(config.Web), [hostPort]) ||
+        !isDeepStrictEqual(config.Web[hostPort], { Handlers: { '/': { Proxy: MCP_URL } } }) ||
+        funnelKeys.some(key => key !== hostPort)))) {
+    return { hostname, state: 'conflict', problem: `port ${MCP_PORT} already has a different Serve mapping` };
+  }
+  if (usesPort(config)) return { hostname, state: 'ready' };
+  if (!hostname) return { state: 'unavailable', problem: 'Tailscale node DNS name unavailable' };
+  return { hostname, state: 'missing', problem: `HTTPS port ${MCP_PORT} has no Serve mapping` };
+}
+
+export function ensureFirecrawlServe(hostname, command = tailscale) {
+  const current = inspectFirecrawlServe(command);
+  if (current.state === 'conflict' || current.state === 'unavailable') throw new Error(current.problem);
+  if (current.hostname !== hostname) throw new Error('Tailscale node DNS name changed during install');
+  if (current.state === 'ready') return;
+  const result = command(['serve', '--bg', '--https=' + MCP_PORT, MCP_URL]);
+  if (result.status !== 0) throw new Error(`tailscale serve failed (${result.error?.code ?? result.status ?? result.signal})`);
+  const after = inspectFirecrawlServe(command);
+  if (after.state !== 'ready' || after.hostname !== hostname) {
+    throw new Error(after.problem ?? 'Tailscale Serve mapping failed readback');
+  }
+}
+
+function localInstalled(layout) {
+  if (!existsSync(layout.local)) return false;
+  const result = spawnSync(layout.local, ['--version'], { encoding: 'utf8', timeout: 5000, env: {} });
+  return result.status === 0 && result.stdout.trim() === `firecrawl-local ${LOCAL_VERSION}`;
+}
+
+function frontInstalled(layout) {
+  try {
+    const pkg = JSON.parse(read(join(layout.frontRoot, 'node_modules/firecrawl-mcp/package.json')));
+    return pkg?.version === FRONT_VERSION && existsSync(layout.front);
+  } catch {
+    return false;
+  }
+}
+
+function checkedInstall(command, args, description, options = {}) {
+  const result = spawnSync(command, args, { encoding: 'utf8', timeout: 15 * 60_000, ...options });
+  if (result.status !== 0) throw new Error(`Firecrawl: ${description} failed (${result.error?.code ?? result.status ?? result.signal})`);
+}
+
+function installPackages(layout, home, node, source) {
+  checkedInstall(node, ['-e', 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'],
+    'Node >= 22 check', { timeout: 5000, env: {} });
+  mkdirSync(layout.root, { recursive: true, mode: 0o700 });
+  const toolPath = `${join(home, '.cargo/bin')}:${dirname(node)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
+  const installScratch = join(layout.root, 'tmp');
+  mkdirSync(installScratch, { mode: 0o700, recursive: true });
+  const toolEnv = { HOME: home, PATH: toolPath, TMPDIR: installScratch };
+  if (!localInstalled(layout)) {
+    checkedInstall('cargo', ['install', 'firecrawl-local', '--version', LOCAL_VERSION, '--locked', '--force', '--root', layout.cargoRoot],
+      `cargo install firecrawl-local@${LOCAL_VERSION}`, { env: toolEnv });
+    if (!localInstalled(layout)) throw new Error('Firecrawl: unexpected installed crate version');
+  }
+  if (!frontInstalled(layout)) {
+    const stage = mkdtempSync(join(layout.root, 'mcp-stage-'));
+    try {
+      for (const name of ['package.json', 'package-lock.json']) {
+        copyFileSync(join(source, 'scripts/hooks/firecrawl-mcp', name), join(stage, name));
+      }
+      checkedInstall('npm', ['ci', '--prefix', stage, '--ignore-scripts', '--no-audit', '--no-fund',
+        '--userconfig', '/dev/null', '--globalconfig', join(stage, 'npm-global.conf'), '--registry', 'https://registry.npmjs.org'],
+      `npm ci firecrawl-mcp@${FRONT_VERSION}`, { cwd: stage, env: toolEnv });
+      if (!frontInstalled({ frontRoot: stage, front: join(stage, 'node_modules/firecrawl-mcp/dist/index.js') })) {
+        throw new Error('Firecrawl: unexpected installed MCP package version');
+      }
+      // An invalid package is moved aside only on repair. Keep it for diagnosis.
+      if (existsSync(layout.frontRoot)) renameSync(layout.frontRoot, layout.frontRoot + '.previous-' + randomUUID());
+      renameSync(stage, layout.frontRoot);
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
+  }
+}
+
+function loadedState(command, service) {
+  try {
+    const result = command(['print', service]);
+    return /^\s*state = running\s*$/m.test(result) ? 'running' : 'stopped';
+  } catch (error) {
+    if (error.code === 'LAUNCHD_NOT_LOADED') return 'missing';
+    throw error;
+  }
+}
+
+function ready(url) {
+  const result = spawnSync('/usr/bin/curl', ['--noproxy', '*', '-fsS', '--max-time', '1', '--output', '/dev/null', url],
+    { env: {}, timeout: 1500 });
+  return result.status === 0;
+}
+
+export function reportFirecrawlStatus({ home = homedir(), node = stableNode(), command = launchctl, probe = ready,
+  activate = actualHome(home), tailscaleCommand = tailscale } = {}) {
+  const tailnet = activate ? inspectFirecrawlServe(tailscaleCommand) : { state: 'unavailable', problem: 'synthetic home' };
+  const layout = firecrawlLayout(home, node, tailnet.hostname);
+  const installed = [localInstalled(layout), frontInstalled(layout)];
+  let drift = 0;
+  for (const [index, job] of layout.jobs.entries()) {
+    let reason;
+    if (read(job.path) !== job.text) reason = 'launch agent missing or changed';
+    else if (!installed[index]) reason = 'pinned package missing or changed';
+    else {
+      try {
+        if (!activate || loadedState(command, launchDomain() + '/' + job.label) !== 'running' || !probe(job.readiness)) {
+          reason = 'service down';
+        }
+      } catch {
+        reason = 'launchd state unavailable';
+      }
+    }
+    if (reason) {
+      console.log(`${job.name} drift: ${reason}`);
+      drift++;
+    } else console.log(`${job.name} ok`);
+  }
+  if (tailnet.state !== 'ready') {
+    console.log(`firecrawl-tailnet drift: ${tailnet.problem}`);
+    drift++;
+  } else console.log('firecrawl-tailnet ok');
+  return drift;
+}
+
+export function prepareFirecrawlConfig(plan, source, { home = homedir(), node = stableNode(), tailscaleCommand = tailscale } = {}) {
+  if (!plan?.firecrawl) return plan;
+  const skipMigration = reason => {
+    console.error(`${reason}; Codex config migration skipped`);
+    return { ...plan, configNext: plan.configWithoutFirecrawl, firecrawl: undefined };
+  };
+  const activate = actualHome(home);
+  const tailnet = activate ? inspectFirecrawlServe(tailscaleCommand) : null;
+  // Leave the existing mapping and Firecrawl services alone while hooks proceed.
+  if (tailnet?.state === 'conflict') return skipMigration(`firecrawl-tailnet drift: ${tailnet.problem}`);
+  try {
+    if (plan.firecrawl === 'conflict') throw new Error('cannot safely migrate the Codex entry');
+    if (activate) installFirecrawlServices(source, home, node, tailnet.hostname);
+  } catch (error) {
+    return skipMigration(`firecrawl drift: ${error.message}`);
+  }
+  if (activate) {
+    try {
+      if (tailnet.state === 'unavailable') throw new Error(tailnet.problem);
+      ensureFirecrawlServe(tailnet.hostname, tailscaleCommand);
+    } catch (error) {
+      console.error(`firecrawl-tailnet drift: ${error.message}`);
+    }
+  }
+  return plan;
+}
+
+function installFirecrawlServices(source, home, node, tailnetName) {
+  const layout = firecrawlLayout(home, node, tailnetName);
+  installPackages(layout, home, node, source);
+  mkdirSync(layout.runtimeHome, { mode: 0o700, recursive: true });
+  mkdirSync(layout.logs, { mode: 0o700, recursive: true });
+  mkdirSync(join(home, 'Library/LaunchAgents'), { recursive: true });
+  const domain = launchDomain();
+  for (const job of layout.jobs) {
+    const service = domain + '/' + job.label;
+    const loaded = loadedState(launchctl, service);
+    if (loaded !== 'missing' && read(job.path) === job.text) continue;
+    if (loaded !== 'missing') launchctl(['bootout', service]);
+    const stage = job.path + '.new-' + randomUUID();
+    try {
+      writeFileSync(stage, job.text, { flag: 'wx', mode: 0o600 });
+      renameSync(stage, job.path);
+    } finally {
+      rmSync(stage, { force: true });
+    }
+    launchctl(['bootstrap', domain, job.path]);
+  }
+  const deadline = Date.now() + 10_000;
+  do {
+    if (layout.jobs.every(job => loadedState(launchctl, domain + '/' + job.label) === 'running' && ready(job.readiness))) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  } while (Date.now() < deadline);
+  throw new Error('Firecrawl: pinned loopback services did not become ready; Codex config migration was not applied');
+}

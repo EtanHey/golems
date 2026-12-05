@@ -76,6 +76,31 @@ function withCodex(fx) {
   writeFileSync(fx.manifest, JSON.stringify({ ...manifestFor(), codex_hosts: { mbp: entries, m1: entries } }));
 }
 
+test("the MBP profile applies and checks hooks without touching Firecrawl", () => {
+  const fx = fixture();
+  withCodex(fx);
+  const shipped = JSON.parse(readFileSync(path.join(here, "../hooks/manifest.json"), "utf8"));
+  const manifest = JSON.parse(readFileSync(fx.manifest, "utf8"));
+  writeFileSync(fx.manifest, JSON.stringify({ ...manifest, firecrawl_hosts: shipped.firecrawl_hosts }));
+  const config = path.join(fx.home, ".codex/config.toml");
+  mkdirSync(path.dirname(config));
+  const before = 'shell_environment_policy.ignore_default_excludes = false\n'
+    + '[mcp_servers.firecrawl]\ncommand = "firecrawl-local"\nargs = ["mcp", "--public-only"]\n';
+  writeFileSync(config, before);
+  fixtureEnv(fx);
+  const marker = path.join(fx.root, "tailscale-called");
+  writeFileSync(path.join(fx.root, "machine-bin/tailscale"), '#!/bin/sh\n: > ' + JSON.stringify(marker) + '\nexit 1\n', { mode: 0o755 });
+  const applied = run(fx, "--apply");
+  expect(applied.status, applied.out).toBe(0);
+  const status = run(fx, "--status");
+  expect(status.out).toContain("codex wiring=ok");
+  expect(applied.out + status.out).not.toMatch(/^(?:codex )?firecrawl/im);
+  expect(readFileSync(config, "utf8")).toBe(before);
+  expect(existsSync(path.join(fx.home, ".golems/firecrawl"))).toBe(false);
+  expect(existsSync(path.join(fx.home, "Library/LaunchAgents"))).toBe(false);
+  expect(existsSync(marker)).toBe(false);
+});
+
 // A fake interpreter that answers the installer's version probe only.
 function fakePython(fx, name, version) {
   const bin = path.join(fx.root, "fake-python"); mkdirSync(bin, { recursive: true });
@@ -1149,6 +1174,7 @@ function pinnedManifestFixture() {
   cpSync(path.join(path.dirname(installer), 'machine-host.mjs'), path.join(directory, 'machine-host.mjs'));
   cpSync(path.join(path.dirname(installer), 'hook-paths.mjs'), path.join(directory, 'hook-paths.mjs'));
   cpSync(path.join(path.dirname(installer), 'fleet-jobs.mjs'), path.join(directory, 'fleet-jobs.mjs'));
+  cpSync(path.join(path.dirname(installer), 'firecrawl-services.mjs'), path.join(directory, 'firecrawl-services.mjs'));
   cpSync(path.join(path.dirname(installer), "hook-interpreters.mjs"), path.join(directory, "hook-interpreters.mjs"));
   cpSync(path.join(path.dirname(installer), "command-guards.mjs"), path.join(directory, "command-guards.mjs"));
   mkdirSync(path.join(directory, '../repogolem'), { recursive: true });
@@ -1651,7 +1677,7 @@ test("installer refuses a legacy source launcher paired with fail-closed before 
   const fx = closedFixture();
   const source = path.join(fx.root, "installer/scripts/hooks"); mkdirSync(source, { recursive: true });
   copyInstallerSupport(path.resolve(source, "../.."));
-  for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "hook-paths.mjs", "machine-host.mjs", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs"]) cpSync(path.join(path.dirname(installer), name), path.join(source, name));
+  for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "firecrawl-services.mjs", "hook-paths.mjs", "machine-host.mjs", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs"]) cpSync(path.join(path.dirname(installer), name), path.join(source, name));
   writeFileSync(path.join(source, "fail-open.py"), legacyLauncher);
   const before = readFileSync(fx.settingsPath, "utf8");
   const result = spawnSync("node", [path.join(source, "install-hooks.mjs"), "--repo", fx.repo,
@@ -1681,7 +1707,7 @@ function policyFixture() {
     cpSync(path.join(sourceRepo, "skills/golem-powers", name), path.join(fx.repo, "skills/golem-powers", name), { recursive: true,
       filter: (s) => !/\/(tests|evals|__pycache__)(\/|$)|\.pyc$/.test(s.slice(sourceRepo.length)) });
   }
-  for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "hook-paths.mjs", "machine-host.mjs", "install-hooks.sh", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs", "fail-open.py",
+  for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "firecrawl-services.mjs", "hook-paths.mjs", "machine-host.mjs", "install-hooks.sh", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs", "fail-open.py",
     "private-regression-gate.py", "heavy-suite.py", "heavy_queue.py", "proc_identity.py", "codex-policy-hook.py", "codex-gate.sh"]) {
     cpSync(path.join(sourceRepo, "scripts/hooks", name), path.join(fx.repo, "scripts/hooks", name));
   }

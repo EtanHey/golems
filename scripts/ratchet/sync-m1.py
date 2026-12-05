@@ -56,38 +56,108 @@ def env_scrub_candidates(before, table, key):
         yield before[:at] + b' ' + assignment + separator + before[at:]
 
 
-def is_env_scrub_insertion(before, after):
+TOML_NAN = float('nan')
+FIRECRAWL_NAME = 'firecrawl'
+FIRECRAWL_LEGACY_NAME = 'firecrawl-local'
+FIRECRAWL_URL = 'http://127.0.0.1:3913/mcp'
+
+
+def parse_config(content):
     try:
         import tomllib
-    except ImportError:
-        return False
+        return tomllib.loads(
+            content.decode('utf-8'),
+            parse_float=lambda value: TOML_NAN if value.lstrip('+-') == 'nan' else float(value),
+        )
+    except (ImportError, ValueError):
+        return None
 
+
+def env_scrub_result(before):
     table, key = 'shell_environment_policy', 'ignore_default_excludes'
-    # Share the NaN object so separately parsed, unchanged NaNs compare equal.
-    nan = float('nan')
-
-    def parse(content):
-        try:
-            return tomllib.loads(
-                content.decode('utf-8'),
-                parse_float=lambda value: nan if value.lstrip('+-') == 'nan' else float(value),
-            )
-        except ValueError:
-            return None
-
-    expected = parse(before)
+    expected = parse_config(before)
     if expected is None:
-        return False
+        return None
     policy = expected.setdefault(table, {})
     if not isinstance(policy, dict) or key in policy:
-        return False
+        return None
     policy[key] = False
     for candidate in env_scrub_candidates(before, table.encode(), key.encode()):
-        parsed = parse(candidate)
+        parsed = parse_config(candidate)
         candidate_policy = parsed.get(table) if parsed is not None else None
         if isinstance(candidate_policy, dict) and candidate_policy.get(key) is False:
-            return candidate == after and parsed == expected
-    return False
+            return candidate if parsed == expected else None
+    return None
+
+
+def firecrawl_config_edit(before):
+    """Return the state and a byte-range edit without returning any input values."""
+    expected = parse_config(before)
+    if expected is None:
+        return 'conflict', None
+    servers = expected.setdefault('mcp_servers', {})
+    if not isinstance(servers, dict):
+        return 'conflict', None
+    names = [name for name in (FIRECRAWL_NAME, FIRECRAWL_LEGACY_NAME) if name in servers]
+    if len(names) > 1:
+        return 'conflict', None
+    wanted = {'url': FIRECRAWL_URL}
+    if servers.get(FIRECRAWL_NAME) == wanted:
+        return 'ok', None
+
+    newline = b'\r\n' if b'\r\n' in before else b'\n'
+    url_line = ('url = "' + FIRECRAWL_URL + '"').encode() + newline
+    if not names:
+        state = 'missing'
+        separator = (b'' if before.endswith(b'\n') else newline) + newline if before else b''
+        header = f'[mcp_servers.{FIRECRAWL_NAME}]'.encode()
+        edits = [(len(before), len(before), separator + header + newline + url_line)]
+    else:
+        state = 'stdio'
+        name = names[0]
+        server = servers.pop(name)
+        command = server.get('command') if isinstance(server, dict) else None
+        if (not isinstance(command, str) or
+                not (command == FIRECRAWL_LEGACY_NAME or
+                     (command.startswith('/') and Path(command).name == FIRECRAWL_LEGACY_NAME)) or
+                server != {'command': command, 'args': ['mcp', '--public-only']}):
+            return 'conflict', None
+        # Accept the legacy two-line table without dropping comments or any
+        # options. Structural comparison rejects lookalikes inside strings.
+        header = (rb"""^[ \t]*\[[ \t]*(?:mcp_servers|"mcp_servers"|'mcp_servers')[ \t]*\.[ \t]*["']?(?P<name>"""
+                  + re.escape(name.encode()) + rb""")["']?[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?\n""")
+        command_line = rb"""[ \t]*command[ \t]*=[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*')[ \t]*(?:\r?\n|$)"""
+        args_line = rb"""[ \t]*args[ \t]*=[ \t]*\[[ \t]*["']mcp["'][ \t]*,[ \t]*["']--public-only["'][ \t]*,?[ \t]*\][ \t]*(?:\r?\n|$)"""
+        matches = re.finditer(header + b'(?P<fields>' + command_line + args_line + b'|' + args_line + command_line + b')', before, re.M)
+        edits = [(match.start('name'), match.end('fields'),
+                  FIRECRAWL_NAME.encode() + before[match.end('name'):match.start('fields')] + url_line)
+                 for match in matches]
+
+    servers[FIRECRAWL_NAME] = wanted
+    for start, end, replacement in edits:
+        if parse_config(before[:start] + replacement + before[end:]) == expected:
+            return state, (start, end, replacement.decode())
+    return 'conflict', None
+
+
+def managed_config_change(before, after):
+    scrubbed = env_scrub_result(before)
+    if scrubbed == after:
+        return 'env-scrub-insertion'
+    candidates = [(before, 'firecrawl-migration')]
+    if scrubbed is not None:
+        candidates.append((scrubbed, 'env-scrub-insertion+firecrawl-migration'))
+    for source, change in candidates:
+        config = parse_config(source)
+        policy = config.get('shell_environment_policy') if config is not None else None
+        if not isinstance(policy, dict) or policy.get('ignore_default_excludes') is not False:
+            continue
+        _, edit = firecrawl_config_edit(source)
+        if edit is not None:
+            start, end, replacement = edit
+            if source[:start] + replacement.encode() + source[end:] == after:
+                return change
+    return None
 
 
 def installed():
@@ -197,10 +267,12 @@ def remote(mode, head, version, stage):
         report = dict(config_before=state['config'], config_after=after)
         if after == state['config']:
             report['config_change'] = 'none'
-        elif (before_config is not None and after_config is not None
-              and digest_bytes(before_config) == state['config']
-              and is_env_scrub_insertion(before_config, after_config)):
-            report['config_change'] = 'env-scrub-insertion'
+        elif after_config is not None and digest_bytes(before_config) == state['config']:
+            change = managed_config_change(before_config or b'', after_config)
+            # A new file is admitted only for a verified Firecrawl migration,
+            # including the env-scrub insertion when both edits are needed.
+            if change and (before_config is not None or 'firecrawl-migration' in change):
+                report['config_change'] = change
         print(json.dumps(report))
         require('config_change' in report, 'config.toml changed')
         for path, value in state['preserved'].items():
@@ -325,6 +397,9 @@ if __name__ == '__main__':
             remote(*sys.argv[2:])
         elif sys.argv[1] == '--check-authorization':
             check_authorization()
+        elif sys.argv[1:] == ['--plan-firecrawl-config']:
+            state, edit = firecrawl_config_edit(sys.stdin.buffer.read())
+            print(json.dumps(dict(state=state, edit=edit)))
         else:
             head, version, directory = sys.argv[1:]
             require(re.fullmatch(r'[0-9a-f]{40}', head) and re.fullmatch(r'\d{4}\.\d{2}\.\d{2}-' + head[:7], version), 'invalid target')
