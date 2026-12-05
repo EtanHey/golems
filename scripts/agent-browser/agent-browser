@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -72,6 +73,86 @@ def listener():
     if result.returncode or not owns(command):
         raise RuntimeError(f'refusing foreign listener on {PORT} (pid={pid})')
     return pid
+
+
+CLONE_PARENT = 'X/com.google.Chrome.beta.code_sign_clone'
+CLONE_MIN_AGE = 600  # seconds; a Chrome launching right now builds its copy inside this window
+
+
+def clone_dir():
+    # Chrome copies its bundle here on every launch and leaves the copy behind when it is stopped.
+    try:
+        temp = run('getconf', 'DARWIN_USER_TEMP_DIR')
+    except OSError:
+        return None
+    value = temp.stdout.strip().rstrip('/')
+    if temp.returncode or not value.startswith('/') or Path(value).name != 'T':
+        return None
+    return Path(value).parent.resolve() / CLONE_PARENT
+
+
+def beta_running():
+    result = run('ps', '-axo', 'pid=,args=')
+    if result.returncode:
+        return True  # cannot tell: treat as running
+    return any(is_beta(line.strip().split(None, 1)[-1]) for line in result.stdout.splitlines() if line.strip())
+
+
+def clear_stale_clones():
+    """With no Chrome Beta running, remove leftover bundle copies that are old and that no process holds open.
+
+    Never raises for a filesystem problem: cleanup must not stop the launch.
+    """
+    if sys.version_info < (3, 11):
+        return  # descriptor-relative rmtree (dir_fd) needs Python 3.11; macOS's system python3 is 3.9
+    try:
+        remove_stale_clones()
+    except OSError:
+        pass
+
+
+def remove_stale_clones():
+    root = clone_dir()
+    if root is None:
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        # Pin X and the clone folder: refuse a symlink at either, then work only relative to this descriptor.
+        parent = os.open(root.parent, flags)
+        try:
+            fd = os.open(root.name, flags, dir_fd=parent)
+        finally:
+            os.close(parent)
+    except OSError:
+        return
+    cleared = 0
+    try:
+        now = time.time()
+        for name in sorted(os.listdir(fd)):
+            if not re.fullmatch(r'code_sign_clone\.[A-Za-z0-9]+', name):
+                continue
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode):
+                    continue
+                newest = max(info.st_mtime, getattr(info, 'st_birthtime', info.st_mtime))
+                if now - newest < CLONE_MIN_AGE:
+                    continue  # may belong to a Chrome that is starting now
+                holders = run('lsof', '-nP', '+D', str(root / name))
+                if holders.returncode != 1 or holders.stdout.strip() or holders.stderr.strip():
+                    continue  # held, or lsof could not scan all of it: keep it
+                if beta_running():
+                    break  # a Chrome Beta appeared since the check: stop clearing
+                shutil.rmtree(name, dir_fd=fd)
+                cleared += 1
+            except FileNotFoundError:
+                continue  # Chrome's own helper removed it first
+            except OSError:
+                continue
+    finally:
+        os.close(fd)
+    if cleared:
+        print(f'cleared {cleared} stale Chrome Beta bundle copies', file=sys.stderr)
 
 
 def lease_name(value):
@@ -190,6 +271,16 @@ def main():
         if args.action == 'start':
             if pid and not listening:
                 raise RuntimeError(f'agent browser already starting (pid={pid}); no second launch')
+            if not pid:
+                clear_stale_clones()  # before the lease is written; never raises for a filesystem problem
+                # Cleanup takes time and a browser may have appeared: re-check ownership and the clock.
+                listening = listener()
+                pid = process()
+                if listening and listening != pid:
+                    raise RuntimeError("listener and process ownership disagree")
+                if pid and not listening:
+                    raise RuntimeError(f'agent browser already starting (pid={pid}); no second launch')
+                now = int(time.time())
             leases[args.lease] = now + args.ttl
             write_leases(leases)
             if pid:
