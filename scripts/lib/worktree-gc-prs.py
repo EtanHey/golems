@@ -6,6 +6,10 @@ import re
 import sys
 
 
+class CappedSnapshot(ValueError):
+    pass
+
+
 def category(stderr):
     text = stderr.lower()
     for name, pattern in (
@@ -20,15 +24,48 @@ def category(stderr):
     return 'gh-failed'
 
 
+def open_pages(pages):
+    if not isinstance(pages, list) or not pages:
+        raise ValueError('incomplete snapshot')
+    total = pages[0]['data']['repository']['pullRequests']['totalCount']
+    if type(total) is not int or total < 0:
+        raise ValueError('incomplete snapshot')
+    heads = {}
+    for index, page in enumerate(pages):
+        prs = page['data']['repository']['pullRequests']
+        has_next = index < len(pages) - 1
+        if (page.get('errors') or prs['totalCount'] != total or
+                prs['pageInfo']['hasNextPage'] is not has_next or
+                not isinstance(prs['nodes'], list)):
+            raise ValueError('incomplete snapshot')
+        for row in prs['nodes']:
+            number = row['number']
+            if type(number) is not int or number <= 0 or number in heads:
+                raise ValueError('invalid number')
+            heads[number] = branch_name(row)
+    if len(heads) != total:
+        raise ValueError('incomplete snapshot')
+    return '\n'.join(heads.values())
+
+
+def branch_name(row):
+    branch = row['headRefName']
+    if not isinstance(branch, str) or not branch or any(c in branch for c in '\n\r\t'):
+        raise ValueError('invalid branch')
+    return branch
+
+
 def snapshot(raw, mode):
     rows = json.loads(raw)
+    if mode == 'open-pages':
+        return open_pages(rows)
+    if mode == 'open' and isinstance(rows, list) and len(rows) >= 500:
+        raise CappedSnapshot('incomplete snapshot')
     if not isinstance(rows, list) or len(rows) >= 500:
         raise ValueError('incomplete snapshot')
     out = []
     for row in rows:
-        branch = row['headRefName']
-        if not isinstance(branch, str) or not branch or any(c in branch for c in '\n\r\t'):
-            raise ValueError('invalid branch')
+        branch = branch_name(row)
         if mode == 'open':
             if not isinstance(row['number'], int):
                 raise ValueError('invalid number')
@@ -56,6 +93,9 @@ if __name__ == '__main__':
     try:
         print(category(Path(sys.argv[2]).read_text()) if sys.argv[1] == 'category'
               else snapshot(sys.stdin.read(), sys.argv[1]))
+    except CappedSnapshot:
+        # Only the legacy repo-wide open list can request a paginated retry.
+        sys.exit(2)
     except (OSError, ValueError, KeyError, TypeError) as error:
         known = {"incomplete snapshot", "invalid branch", "invalid number", "PR not merged or closed", "invalid SHA", "invalid PR URL", "no merged or closed PR"}
         reason = str(error) if isinstance(error, ValueError) and str(error) in known else "invalid-response"

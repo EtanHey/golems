@@ -4,18 +4,41 @@ gh_category() {
   python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" category "$1"
 }
 load_open_prs() {
-  local url raw
+  local url raw parse_status=0
   open_pr_heads=""; open_pr_failed=""; merged_prs=""; merged_pr_failed=""; pr_slug=""
   url="$(git -C "$repo_root" config --get remote.origin.url || true)"
   [[ "$url" =~ github\.com[:/]([^/]+/[^/]+)$ ]] || return 0
   pr_slug="${BASH_REMATCH[1]%.git}"
   if ! raw="$(gh pr list --repo "$pr_slug" --state open --json headRefName,number --limit 500 2>"$REPORT_JOURNAL.gh-stderr")"; then
     open_pr_failed="open PR lookup: $(gh_category "$REPORT_JOURNAL.gh-stderr")"
-  elif ! open_pr_heads="$(python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" open <<< "$raw")"; then
-    open_pr_failed="open PR lookup: invalid-or-incomplete-response"
+  else
+    open_pr_heads="$(python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" open <<< "$raw")" || parse_status=$?
+    case "$parse_status" in
+      0) ;;
+      2) load_open_pr_pages ;;
+      *) open_pr_failed="open PR lookup: invalid-or-incomplete-response" ;;
+    esac
   fi
   if [[ -n "$open_pr_failed" ]]; then
     python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" "$repo_name" "$repo_root" - ERROR "$open_pr_failed" pr-lookup
+  fi
+}
+load_open_pr_pages() {
+  local raw
+  if ! raw="$(gh api graphql --hostname github.com --paginate --slurp \
+      -f owner="${pr_slug%/*}" -f name="${pr_slug#*/}" -f query='
+      query($owner: String!, $name: String!, $endCursor: String) {
+        repository(owner: $owner, name: $name) {
+          pullRequests(states: OPEN, first: 100, after: $endCursor) {
+            totalCount
+            nodes { headRefName number }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }' 2>"$REPORT_JOURNAL.gh-stderr")"; then
+    open_pr_failed="open PR lookup: $(gh_category "$REPORT_JOURNAL.gh-stderr")"
+  elif ! open_pr_heads="$(python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" open-pages <<< "$raw")"; then
+    open_pr_failed="open PR lookup: invalid-or-incomplete-response"
   fi
 }
 load_merged_proof() {
