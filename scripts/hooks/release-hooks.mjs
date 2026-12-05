@@ -167,7 +167,7 @@ export function runReleaseHooks(o, helpers) {
     const receipt = path.join(ctx.hooksDir, 'golems-hooks-release.json');
     if (!existsSync(receipt) || readFileSync(receipt, 'utf8') !== receiptText(ctx)) writeFileSync(receipt, receiptText(ctx), { mode: 0o600 });
     applyCodexHooks(ctx.codex);
-    syncBoundary(true);
+    if (syncBoundary(true)) throw new Error('boundary-prepush: clone hook drift remains after apply');
     migration?.commit();
     console.log(`applied release ${ctx.release.version}; ${CODEX_TRUST_HINT}`);
     return 0;

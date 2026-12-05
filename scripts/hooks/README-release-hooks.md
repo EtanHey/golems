@@ -81,34 +81,33 @@ hooks remain in place and are chained through a managed hooks directory. Status
 fails on missing or changed wrappers, policy versions or clone configuration.
 The opt-in heavy suite remains chained when previously configured.
 
-### Husky pre-push
+### Custom Git hooks, including Husky
 
-For `.husky` (v8) or `.husky/_` (v9), use the following as the entire
-`.husky/pre-push` file, with LF line endings and a final newline. Mark it
-executable with `chmod +x .husky/pre-push` and track the executable bit in Git.
+When a clone sets a custom `core.hooksPath`, apply preserves that path and
+registers two hooks in the clone's local Git config:
 
-```sh
-#!/bin/sh
-common=$(command -p git rev-parse --path-format=absolute --git-common-dir) || exit 1
-exec "$common/golems-boundary-hooks/pre-push" "$@" --golems-boundary-only
-```
+| Name | Event | Managed wrapper |
+| --- | --- | --- |
+| `golems-boundary` | `pre-push` | `<git-common-dir>/golems-boundary-hooks/pre-push` |
+| `golems-identity` | `pre-commit` | `<git-common-dir>/golems-boundary-hooks/pre-commit` |
 
-The command forwards Git's stdin and destination arguments and returns the
-managed guard's exit status directly. The final argument prevents the managed
-wrapper from calling a previously recorded Husky hook again after a successful
-scan. Husky stays responsible for the other Git hooks.
+Git runs the config hooks and the clone's existing hooks independently. The
+registered commands use absolute paths in the common Git directory. They
+survive branch changes, worktree changes and Husky's path rewrites, and run
+when `HUSKY=0`. Husky projects can keep their own pre-push and pre-commit
+scripts. Clones without a custom hooks path continue to use the managed
+directory and its existing hook chain.
 
-Status reports `ok husky-chain` when that file and the managed wrappers pass
-verification. For v9 it also requires the unmodified generated launcher and
-dispatcher from Husky 9.1.3 through 9.1.7. Run status with Husky enabled, without
-a Husky user init script or project-local `sh`, `git`, `cat` or `gh` shims.
-Every linked worktree using a relative Husky path needs its own matching files.
-A worktree can also use the common managed path. A different override requires
-explicit reconciliation.
+Run `git hook list --show-scope pre-push` and
+`git hook list --show-scope pre-commit` to inspect the registration. Status
+reports `ok config-hooks` only when both enabled local hooks use the managed
+commands in each active worktree and the wrapper files and pinned Node check
+pass. A conflicting worktree hooks path still requires explicit reconciliation.
 
-Apply repairs managed wrappers and retains a recognized Husky path. An
-unrecognized or incomplete chain reports drift in status. Apply sets the
-managed path in that case, subject to the same worktree override checks.
+Custom hooks require [Git 2.54 or newer](https://git-scm.com/docs/git-hook/2.54.0).
+Older Git reports drift for custom paths. GUI clients that lack config-hook
+support skip these registrations. Use a Git client that runs config hooks for
+guarded pushes and commits.
 
 Rollout: the lead runs the existing client install command above on M1 after
 merge, recording before/after core.hooksPath inventory and a refused push to a

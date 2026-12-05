@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { syncClones } from '../ci/boundary-clones.mjs';
 
@@ -13,7 +13,7 @@ function fixture(t) {
   const clones = join(root, 'clones');
   const repo = join(clones, 'repo');
   mkdirSync(repo, { recursive: true });
-  const run = (cmd, args) => spawnSync(cmd, args, { cwd: repo, encoding: 'utf8', timeout: 10_000 });
+  const run = (cmd, args, env = process.env) => spawnSync(cmd, args, { cwd: repo, env, encoding: 'utf8', timeout: 10_000 });
   const git = (...args) => {
     const result = run('git', args);
     assert.equal(result.status, 0, result.stderr);
@@ -107,138 +107,160 @@ test('status reports a broken Node pin with identical wrapper text', t => {
   assert.deepEqual(snapshot(), before);
 });
 
-const chain = '#!/bin/sh\n'
-  + 'common=$(command -p git rev-parse --path-format=absolute --git-common-dir) || exit 1\n'
-  + 'exec "$common/golems-boundary-hooks/pre-push" "$@" --golems-boundary-only\n';
-const huskyLauncher = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"';
-const huskyLoader = readFileSync(new URL('./fixtures/husky-9.1.7/h', import.meta.url));
+const configNames = { 'pre-push': 'golems-boundary', 'pre-commit': 'golems-identity' };
 
-function writeHusky(repo, v9 = true) {
-  const husky = join(repo, '.husky');
-  const prePush = join(husky, 'pre-push');
-  mkdirSync(husky);
-  writeFileSync(prePush, chain, { mode: 0o755 });
-  if (v9) {
-    mkdirSync(join(husky, '_'));
-    writeFileSync(join(husky, '_/pre-push'), huskyLauncher, { mode: 0o755 });
-    writeFileSync(join(husky, '_/h'), huskyLoader);
-  }
-  return prePush;
-}
-
-for (const [version, hooksPath] of [['v8', '.husky'], ['v9', './.husky/_']]) {
-  test(`status accepts Husky ${version} with the exact boundary chain`, t => {
-    const { repo, git, sync } = fixture(t);
-    assert.equal(sync(undefined, true), 0);
-    writeHusky(repo, version === 'v9');
-    git('config', 'core.hooksPath', hooksPath);
-    const reports = [];
-    assert.equal(sync(undefined, false, line => reports.push(line)), 0, reports.join('\n'));
-    assert.ok(reports.includes(`boundary-prepush clone=${repo} ok husky-chain`));
-    git('config', 'core.hooksPath', join(repo, hooksPath));
-    assert.equal(sync(), 0, 'absolute path to the same Husky directory');
-  });
-}
-
-for (const [name, change] of [
-  ['missing payload', file => unlinkSync(file)],
-  ['non-executable payload', file => chmodSync(file, 0o644)],
-  ['commented invocation', file => writeFileSync(file, chain.replace('exec ', '# exec '))],
-  ['suppressed failure', file => writeFileSync(file, chain.replace('exec ', '').trimEnd() + ' || true\n')],
-  ['other target', file => writeFileSync(file, chain.replace('golems-boundary-hooks', 'other-hooks'))],
-  ['missing push arguments', file => writeFileSync(file, chain.replace(' "$@"', ''))],
-  ['redirected stdin', file => writeFileSync(file, chain.trimEnd() + ' </dev/null\n')],
-  ['an early exit', file => writeFileSync(file, chain.replace('exec ', 'exit 0\nexec '))],
-  ['missing launcher', file => unlinkSync(join(dirname(file), '_/pre-push'))],
-  ['non-executable launcher', file => chmodSync(join(dirname(file), '_/pre-push'), 0o644)],
-  ['changed launcher', file => writeFileSync(join(dirname(file), '_/pre-push'), '#!/bin/sh\nexit 0\n')],
-  ['changed loader', file => writeFileSync(join(dirname(file), '_/h'), 'exit 0\n')],
-  ['a different effective directory', (file, git) => git('config', 'core.hooksPath', '.husky/_ ')],
-  ['a relative path spelled like an absolute path', (file, git) => git('config', 'core.hooksPath', './' + join(dirname(file), '_'))],
-  ['a project shell shim', file => {
-    const bin = join(dirname(dirname(file)), 'node_modules/.bin');
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, 'sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  }],
-]) {
-  test(`Husky status reports drift for ${name}`, t => {
-    const { repo, git, sync } = fixture(t);
-    assert.equal(sync(undefined, true), 0);
-    const prePush = writeHusky(repo);
-    git('config', 'core.hooksPath', '.husky/_');
-    change(prePush, git);
-    const reports = [];
-    assert.equal(sync(undefined, false, line => reports.push(line)), 1);
-    assert.ok(reports.includes(`boundary-prepush clone=${repo} drift`));
-  });
-}
-
-test('apply keeps a Husky chain, repairs its wrappers and verifies real local pushes', t => {
-  const { repo, root, git, run, sync } = fixture(t);
-  const node = join(root, 'node');
-  writeNode(node);
+function configFixture(t, node) {
+  const fx = fixture(t);
+  const { repo, git, sync } = fx;
   git('commit', '--allow-empty', '-qm', 'seed');
-  writeHusky(repo);
+  const seed = git('rev-parse', 'HEAD');
   git('config', 'core.hooksPath', '.husky/_');
-  assert.equal(sync(node), 1, 'no managed wrappers yet');
-  assert.equal(sync(node, true), 0);
-  assert.equal(git('config', '--get', 'core.hooksPath'), '.husky/_');
-  const wrapper = join(repo, '.git/golems-boundary-hooks/pre-push');
-  const originalWrapper = readFileSync(wrapper, 'utf8');
-  writeFileSync(wrapper, originalWrapper + '# stale wrapper\n');
-  assert.equal(sync(node), 1, 'wrong managed wrapper digest');
-  assert.equal(sync(node, true), 0);
-  unlinkSync(wrapper);
-  assert.equal(sync(node), 1, 'missing managed wrapper');
-  assert.equal(sync(node, true), 0);
-  writeFileSync(node, '#!/bin/sh\nexit 42\n');
-  assert.equal(sync(node), 1, 'broken Node pin');
-  writeNode(node);
-  assert.equal(sync(node), 0);
+  assert.equal(sync(node, true), 0, 'apply with custom hooks');
+  // Model a later Husky prepare writing the same local setting.
+  git('config', 'core.hooksPath', '.husky/_');
+  return { ...fx, seed, managed: join(repo, '.git/golems-boundary-hooks') };
+}
 
+function startLocalPush({ root, git }) {
   const remote = join(root, 'remote.git');
   git('init', '--bare', '-q', remote);
   git('remote', 'add', 'local-proof', remote);
-  const args = ['push', 'local-proof', 'HEAD:refs/heads/main'];
+  return ['push', 'local-proof', 'HEAD:refs/heads/main'];
+}
+
+for (const scenario of ['branch switch', 'HUSKY=0']) {
+  test(`the publication guard runs on a real push after ${scenario}`, t => {
+    const fx = configFixture(t);
+    const { repo, git, run, seed } = fx;
+    const args = startLocalPush(fx);
+    if (scenario === 'branch switch') {
+      mkdirSync(join(repo, '.husky'));
+      writeFileSync(join(repo, '.husky/pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      git('add', '.husky/pre-push');
+      git('commit', '-qm', 'add project hook');
+      git('switch', '-qc', 'legacy', seed);
+      assert.equal(existsSync(join(repo, '.husky/pre-push')), false);
+    }
+    const push = run('git', args, scenario === 'HUSKY=0' ? { ...process.env, HUSKY: '0' } : process.env);
+    assert.equal(push.status, 0, push.stderr);
+    assert.equal(push.stderr.match(/boundary-prepush: PASS \(1 commits\)/g)?.length, 1, push.stderr);
+    t.diagnostic(push.stderr.split('\n').find(line => line.startsWith('boundary-prepush: PASS')));
+  });
+}
+
+test('configured publication guard runs outside the filesystem hook PATH', t => {
+  const fx = fixture(t);
+  const { repo, root, git, run, sync } = fx;
+  git('commit', '--allow-empty', '-qm', 'seed');
+  const bin = join(repo, 'node_modules/.bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'ssh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  mkdirSync(join(repo, '.husky/_'), { recursive: true });
+  writeFileSync(join(repo, '.husky/_/pre-push'), [
+    '#!/bin/sh',
+    'PATH="node_modules/.bin:$PATH"',
+    'case "$(command -v ssh)" in *node_modules/.bin/ssh) ;; *) exit 1 ;; esac',
+    'echo "fixture filesystem pre-push ran" >&2',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const node = join(root, 'node');
+  const executable = "'" + process.execPath.replaceAll("'", "'\\''") + "'";
+  writeFileSync(node, [
+    '#!/bin/sh',
+    'if [ "$1" != --version ]; then',
+    '  case "$(command -v ssh)" in *node_modules/.bin/ssh) exit 1 ;; esac',
+    '  echo "fixture boundary Node used the original PATH" >&2',
+    'fi',
+    `exec ${executable} "$@"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  git('config', 'core.hooksPath', '.husky/_');
+  assert.equal(sync(node, true), 0);
+  git('config', 'core.hooksPath', '.husky/_');
+  const push = run('git', startLocalPush(fx));
+  assert.equal(push.status, 0, push.stderr);
+  assert.equal(push.stderr.match(/fixture filesystem pre-push ran/g)?.length, 1, push.stderr);
+  assert.equal(push.stderr.match(/fixture boundary Node used the original PATH/g)?.length, 1, push.stderr);
+  assert.equal(push.stderr.match(/boundary-prepush: PASS \(1 commits\)/g)?.length, 1, push.stderr);
+});
+
+test('configured pre-commit still refuses an invalid identity', t => {
+  const { git, run, seed } = configFixture(t);
+  const commit = run('git', ['commit', '--allow-empty', '-qm', 'identity fixture'], {
+    ...process.env, GIT_AUTHOR_EMAIL: 'fixture@host' + '.local', HUSKY: '0',
+  });
+  assert.match(commit.stderr, /identity-precommit: REFUSED/);
+  assert.notEqual(commit.status, 0);
+  assert.equal(git('rev-parse', 'HEAD'), seed);
+  t.diagnostic(commit.stderr.split('\n').find(line => line.startsWith('identity-precommit: REFUSED')));
+});
+
+test('status verifies the effective local registration for both guards and refuses drift', t => {
+  const { git, managed, sync } = configFixture(t);
+  const lines = [];
+  assert.equal(sync(undefined, false, line => lines.push(line)), 0, lines.join('\n'));
+  assert.ok(lines.some(line => line.endsWith(' ok config-hooks')));
+  for (const [event, name] of Object.entries(configNames)) {
+    const key = `hook.${name}`;
+    const command = git('config', '--local', '--get', `${key}.command`);
+    assert.equal(command, "'" + join(managed, event) + "'");
+    assert.equal(git('hook', 'list', '--show-scope', event).split('\n').filter(line => line === `local\t${name}`).length, 1);
+    for (const [field, value] of [['command', 'false'], ['event', 'post-commit'], ['enabled', 'false']]) {
+      git('config', `${key}.${field}`, value);
+      assert.equal(sync(), 1, `${event} ${field}`);
+      assert.equal(sync(undefined, true), 0, `repair ${event} ${field}`);
+      assert.equal(git('config', '--get', 'core.hooksPath'), '.husky/_');
+    }
+    git('config', '--unset', `${key}.command`);
+    assert.equal(sync(), 1, `${event} missing command`);
+    assert.equal(sync(undefined, true), 0);
+  }
+  unlinkSync(join(managed, 'pre-push'));
+  assert.equal(sync(), 1, 'missing managed wrapper');
+  assert.equal(sync(undefined, true), 0);
+});
+
+test('shared config hooks cover linked worktrees and status detects a disabled worktree hook', t => {
+  const { root, git, sync } = configFixture(t);
+  git('config', 'extensions.worktreeConfig', 'true');
+  const wt = join(root, 'linked');
+  git('worktree', 'add', '--detach', '-q', wt);
+  assert.equal(sync(), 0);
+  git('-C', wt, 'config', '--worktree', 'hook.golems-boundary.enabled', 'false');
+  assert.equal(sync(), 1);
+  assert.equal(sync(undefined, true), 1, 'common apply cannot clear the override');
+  git('-C', wt, 'config', '--worktree', '--unset', 'hook.golems-boundary.enabled');
+  assert.equal(sync(), 0);
+  git('-C', wt, 'config', '--worktree', 'core.hooksPath', '.other-hooks');
+  assert.throws(() => sync(), /worktree-specific hooks override requires explicit reconciliation/);
+});
+
+test('configured guard refuses a publication-policy violation on a local push', t => {
+  const fx = configFixture(t);
+  const { repo, git, run } = fx;
+  assert.match(git('hook', 'list', '--show-scope', 'pre-push'), /^local\tgolems-boundary$/);
+  const args = startLocalPush(fx);
   const allowed = run('git', args);
   assert.equal(allowed.status, 0, allowed.stderr);
-  assert.equal(allowed.stderr.match(/boundary-prepush: PASS \(1 commits\)/g)?.length, 1);
-  t.diagnostic(allowed.stderr.split('\n').find(line => line.startsWith('boundary-prepush: PASS')));
   const published = git('rev-parse', 'HEAD');
   writeFileSync(join(repo, 'adverse'), '/' + 'Users/example/fixture\n');
   git('add', 'adverse');
-  git('commit', '-qm', 'adverse fixture');
+  git('commit', '-qm', 'policy refusal fixture');
   const refused = run('git', args);
-  assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /boundary-prepush: REFUSED: publication violation/);
+  assert.notEqual(refused.status, 0);
   assert.equal(git('ls-remote', 'local-proof', 'refs/heads/main').split('\t')[0], published);
   t.diagnostic(refused.stderr.split('\n').find(line => line.startsWith('boundary-prepush: REFUSED')));
-
-  writeFileSync(join(repo, '.husky/pre-push'), '#!/bin/sh\nexit 0\n');
-  assert.equal(sync(node), 1);
-  assert.equal(sync(node, true), 0);
-  assert.equal(git('config', '--get', 'core.hooksPath'), dirname(wrapper));
-  const fallback = run('git', args);
-  assert.notEqual(fallback.status, 0);
-  assert.match(fallback.stderr, /boundary-prepush: REFUSED: publication violation/);
 });
 
-test('linked worktrees need their own relative Husky chain or a managed override', t => {
-  const { repo, root, git, sync } = fixture(t);
-  git('commit', '--allow-empty', '-qm', 'seed');
-  assert.equal(sync(undefined, true), 0);
-  const managed = git('config', '--get', 'core.hooksPath');
-  git('config', 'extensions.worktreeConfig', 'true');
-  const worktree = join(root, 'linked');
-  git('worktree', 'add', '--detach', '-q', worktree);
-  writeHusky(repo, false);
-  git('config', 'core.hooksPath', '.husky');
-  assert.equal(sync(), 1, 'linked worktree lacks the relative hook');
-  writeHusky(worktree, false);
+test('returning to the managed path does not leave a duplicate guard', t => {
+  const fx = configFixture(t);
+  const { git, managed, run, sync } = fx;
   assert.equal(sync(), 0);
-  git('-C', worktree, 'config', '--worktree', 'core.hooksPath', managed);
-  unlinkSync(join(worktree, '.husky/pre-push'));
-  assert.equal(sync(), 0, 'managed worktree override stays valid');
-  git('-C', worktree, 'config', '--worktree', 'core.hooksPath', '.other-hooks');
-  assert.throws(() => sync(), /worktree-specific hooks override requires explicit reconciliation/);
+  git('config', 'core.hooksPath', managed);
+  assert.equal(sync(), 1);
+  assert.equal(sync(undefined, true), 0);
+  const push = run('git', startLocalPush(fx));
+  assert.equal(push.status, 0, push.stderr);
+  assert.equal(push.stderr.match(/boundary-prepush: PASS \(1 commits\)/g)?.length, 1, push.stderr);
 });
