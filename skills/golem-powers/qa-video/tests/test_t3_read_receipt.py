@@ -95,21 +95,23 @@ def test_gatherer_contract_example_passes_receipt_parser(tmp_path):
     assert json.loads(path.read_text())['read_count'] == 1
 
 
-def test_claude_request_route_is_allowed_but_unknown_session_type_is_refused(tmp_path):
+@pytest.mark.parametrize('event', [
+    {'type': 'api-request-route', 'provider': 'example', 'credential': 'example'},
+    {'type': 'agent-name', 'agentName': 'Example reader'},
+    {'type': 'pr-link', 'prNumber': 1, 'prRepository': 'example/project',
+     'prUrl': 'https://example.invalid/example/project/pull/1', 'timestamp': '2099-01-01T00:00:02Z'},
+    {'type': 'tools-used', 'tools': ['ExampleTool']},
+    {'type': 'unknown-route'},
+], ids=['request-route', 'agent-name', 'pr-link', 'tools-used', 'unknown'])
+def test_claude_session_record_allowlist(tmp_path, event):
     image, activity, send = fixture(tmp_path)
-    session = session_path(tmp_path)
-    events = session.read_text().splitlines()
-    # Field shape from a Claude session log, with synthetic values throughout.
-    route = {'type': 'api-request-route', 'provider': 'example', 'credential': 'example',
-             'sessionId': SID}
-    events.insert(1, json.dumps(route))
-    session.write_text('\n'.join(events))
-    assert json.loads(record(tmp_path, image, activity, send).read_text())['read_count'] == 1
-
-    events[1] = json.dumps({**route, 'type': 'unknown-route'})
-    session.write_text('\n'.join(events))
-    with pytest.raises(ValueError, match='unknown provider session type'):
-        record(tmp_path, image, activity, send)
+    with session_path(tmp_path).open('a') as session:
+        session.write('\n'+json.dumps({**event, 'sessionId': SID}))
+    if event['type'] == 'unknown-route':
+        with pytest.raises(ValueError, match='unknown provider session type'):
+            record(tmp_path, image, activity, send)
+    else:
+        assert json.loads(record(tmp_path, image, activity, send).read_text())['read_count'] == 1
 
 
 def test_completed_attachment_is_reread_at_check_and_changed_bytes_fail(tmp_path):

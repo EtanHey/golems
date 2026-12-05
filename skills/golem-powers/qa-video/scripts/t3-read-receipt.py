@@ -35,7 +35,7 @@ EXECUTION_TYPES = {'command_execution', 'file_change', 'dynamic_tool', 'subagent
 # types fail closed, as do tool_use/tool_result or other unknown content blocks.
 SESSION_TYPES = {'custom-title', 'queue-operation', 'attachment', 'user', 'assistant',
                  'atis-latch', 'api-request-shape', 'api-request-blob', 'api-request',
-                 'api-request-route', 'last-prompt', 'cost-state', 'mode', 'system'}
+                 'last-prompt', 'cost-state', 'mode', 'system', 'api-request-route', 'agent-name', 'pr-link', 'tools-used'}
 
 # The python.org build may have no bundle at its OpenSSL default path on macOS.
 SYSTEM_CA_BUNDLE = '/etc/ssl/cert.pem' if sys.platform == 'darwin' else ssl.get_default_verify_paths().openssl_cafile

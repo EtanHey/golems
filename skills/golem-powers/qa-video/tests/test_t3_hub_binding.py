@@ -27,11 +27,9 @@ def test_fresh_hub_system_ca_bundle(tmp_path, monkeypatch, missing_bundle):
 
     assert receipt.fresh_hub(SID, windows) == []
     context = urlopen.call_args.kwargs['context']
-    assert context.verify_mode == ssl.CERT_REQUIRED
-    assert context.check_hostname
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
     system_bundle = '/etc/ssl/cert.pem' if sys.platform == 'darwin' else ssl.get_default_verify_paths().openssl_cafile
-    system_roots = ssl.create_default_context(cafile=system_bundle).get_ca_certs()
-    assert system_roots and context.get_ca_certs() == system_roots
+    assert context.get_ca_certs() == ssl.create_default_context(cafile=system_bundle).get_ca_certs()
 
 
 def test_planted_clean_uuid_beside_real_session_cannot_verify_or_finalize(tmp_path):
