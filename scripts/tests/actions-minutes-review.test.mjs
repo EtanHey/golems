@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lintWorkflow, lintRepo, main } from '../ci/actions-minutes-lint.mjs';
@@ -51,6 +51,43 @@ test('B5 healthy lock reports owner and leaves dashboard intact',async()=>{
 });
 for(const [name,pid,age] of [['dead',2147483647,1000],['expired',process.pid,7*3600000]])test(`B5 recovers ${name} lock`,async()=>{
  const f=setup();try{writeFileSync(join(f.state,'lock'),JSON.stringify({pid,started_at:new Date(f.now-age).toISOString()}));assert.equal(await runMeter({...f,log(){}}),4);}finally{rmSync(f.home,{recursive:true,force:true});}
+});
+test('N3 stale reclaim preserves a fresh owner with the same inode',async t=>{
+ const f=setup(),file=join(f.state,'lock'),logs=[];
+ const fresh=JSON.stringify({pid:process.pid,started_at:new Date(f.now).toISOString(),token:'fresh-owner'});
+ let replaced=false;
+ try{
+  writeFileSync(file,JSON.stringify({pid:process.pid,started_at:new Date(f.now-7*3600000).toISOString(),token:'stale-owner'}));
+  const before=lstatSync(file);
+  t.mock.method(process,'kill',()=>{
+   if(!replaced){
+    // Model an inode reused by a new lock between inspection and reclaim.
+    writeFileSync(file,fresh);replaced=true;
+    const after=lstatSync(file);assert.equal(after.ino,before.ino);assert.equal(after.dev,before.dev);
+   }
+   return true;
+  });
+  assert.equal(await runMeter({...f,api(){assert.fail('fresh lock must prevent collection');},log:line=>logs.push(line)}),2);
+  assert(replaced);assert.equal(readFileSync(file,'utf8'),fresh);
+  assert(logs[0].includes('lock held since'));
+  assert.equal(readFileSync(f.dashboard,'utf8'),'previous valid dashboard');
+ }finally{t.mock.restoreAll();rmSync(f.home,{recursive:true,force:true});}
+});
+test('N3 cleanup preserves a different token with the same pid, start and inode',async()=>{
+ const f=setup(),file=join(f.state,'lock');let replacement,owned;
+ try{
+  assert.equal(await runMeter({...f,api(path){
+   if(path==='user'){
+    owned=JSON.parse(readFileSync(file,'utf8'));
+    replacement=JSON.stringify({...owned,token:'replacement-owner'});
+    const before=lstatSync(file);writeFileSync(file,replacement);
+    const after=lstatSync(file);assert.equal(after.ino,before.ino);assert.equal(after.dev,before.dev);
+   }
+   return f.api(path);
+  },log(){}}),4);
+  assert.equal(readFileSync(file,'utf8'),replacement);
+  assert.equal(typeof owned.token,'string');assert(owned.token.length>=32);
+ }finally{rmSync(f.home,{recursive:true,force:true});}
 });
 test('B6 unconfirmed partial lower bound alerts despite unknown plan; retry dedupes',async()=>{
  const f=setup(),logs=[];try{
