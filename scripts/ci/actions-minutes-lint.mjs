@@ -65,7 +65,7 @@ export function scheduleAtMostDaily(schedule) {
   } catch { return false; }
 }
 export async function lintWorkflow(text, name) {
-  const { parseDocument } = await import('yaml');
+  const { parseDocument } = await import('../lib/vendor/actions-yaml.generated.mjs');
   const errors = [], fail = (job, guard) => errors.push(`${name}${job ? ': job ' + job : ''}: missing/invalid ${guard}`);
   const doc = parseDocument(text, { uniqueKeys: true });
   if (doc.errors.length) return [`${name}: invalid YAML`];

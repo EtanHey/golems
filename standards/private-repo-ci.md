@@ -53,6 +53,9 @@ is present, never intermediate workflow trees or unstaged files. The publication
 scanner still checks all unpublished history. Only immediate .github/workflows/*.yml
 or *.yaml files count; GitHub ignores nested workflow directories. The existing clone/hook installers
 carry this check; install the merged hook pin through the normal guarded installer.
+The YAML parser is a vendored, licensed bundle resolved from the hook's own tree,
+so owner hooks-live worktrees and unpacked client releases require no node_modules
+for this check. The clone digest and installer fixture share one dependency list.
 No private clone is automatically edited. `node scripts/ci/actions-minutes-lint.mjs --all
 [~/Gits]` reports every local clone, failures by workflow/job/guard, and a failing-clone count.
 Unreadable inventory entries are skipped and reported rather than aborting later clones.
