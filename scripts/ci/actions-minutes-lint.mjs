@@ -94,11 +94,11 @@ export async function lintWorkflow(text, name) {
     if (callee || heavy) {
       if (!/minutes-per-day:\s*(?:0|[1-9]\d*)(?:\.\d+)?(?:\s|$)/.test(comment)) fail(id, 'minutes-per-day estimate comment');
     }
-    if (callee || !heavy) continue;
     for (const event of eventNames) {
-      if (!['pull_request', 'push', 'workflow_dispatch', 'workflow_call', 'schedule'].includes(event)) fail(id, `heavy trigger ${event} (not allowed)`);
+      if (!['pull_request', 'push', 'workflow_dispatch', 'workflow_call', 'schedule'].includes(event)) fail(id, `trigger ${event} (not allowed)`);
     }
     if (Object.hasOwn(events, 'schedule') && !scheduleAtMostDaily(events.schedule)) fail(id, 'schedule at most once per day (valid cron)');
+    if (callee || !heavy) continue;
     if (Object.hasOwn(events, 'pull_request')) {
       if (!draftGate(job.if)) fail(id, 'draft exclusion if (documented expression)');
       const types = events.pull_request?.types;

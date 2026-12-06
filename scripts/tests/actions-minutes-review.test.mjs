@@ -84,3 +84,14 @@ test('B6 only all-unknown or missing allowance produces UNKNOWN',async()=>{
   assert.equal(await runMeter({...f,api:noPlan,log(){}}),4);
  }finally{rmSync(f.home,{recursive:true,force:true});}
 });
+
+test('fix3 light jobs reject frequent schedules and forbidden triggers, daily passes',async()=>{
+ const light=job.replace('  # minutes-per-day: 20\n','').replace('timeout-minutes: 20','timeout-minutes: 5');
+ const scheduled=cron=>'on:\n  schedule:\n    - cron: '+JSON.stringify(cron)+'\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n'+light;
+ const errors=await lintWorkflow(scheduled('*/5 * * * *'),'light-frequent.yml');
+ assert(errors.some(e=>e.includes('light-frequent.yml: job heavy:')&&e.includes('schedule')));
+ assert.deepEqual(await lintWorkflow(scheduled('0 3 * * *'),'light-daily.yml'),[]);
+ const forbidden=scheduled('0 3 * * *').replace('on:\n','on:\n  issue_comment: {}\n');
+ assert((await lintWorkflow(forbidden,'light-trigger.yml')).some(e=>e.includes('issue_comment')));
+ assert.deepEqual(await lintWorkflow(t,'template.yml'),[]);
+});

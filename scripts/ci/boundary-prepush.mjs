@@ -168,7 +168,10 @@ try {
       .split('\n').some(file => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file)));
     if (workflowChanged) minutesVisibility ??= minutes.visibility(minutes.githubRepo(process.argv[3]));
     if (workflowChanged && minutesVisibility !== 'public') {
-      const files = git('ls-tree', '-r', '--name-only', head, '--', '.github/workflows').trim().split('\n').filter(file => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file));
+      const files = git('ls-tree', '-z', head, '--', '.github/workflows/').split('\0').flatMap(row => {
+        const blob = /^\d+ blob [a-f0-9]+\t(.+)$/.exec(row);
+        return blob && /^\.github\/workflows\/[^/]+\.ya?ml$/.test(blob[1]) ? [blob[1]] : [];
+      });
       const errors = await minutes.lintRepo({ target: minutes.githubRepo(process.argv[3]) ?? '', state: minutesVisibility, files,
         read: file => git('show', head + ':' + file) });
       if (errors.length) throw new Error('Actions minutes guards missing' + (minutesVisibility === 'unknown' ? '; restore gh auth/network and retry' : ''));

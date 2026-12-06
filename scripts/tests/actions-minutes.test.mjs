@@ -127,9 +127,9 @@ test('real installed pre-push refuses unsafe committed private workflow; baselin
     const head=ok('rev-parse','HEAD');
     const proofRemote=join(scratch,'proof.git');ok('init','--bare','-q',proofRemote);
     const input=`refs/heads/main ${head} refs/heads/main ${'0'.repeat(40)}\n`;
-    if (process.env.ACTIONS_BASELINE_HOOK) {
+    { // Pinned public baseline is mandatory in every normal test run.
       const baseline=join(scratch,'baseline/scripts/ci/boundary-prepush.mjs');mkdirSync(dirname(baseline),{recursive:true});
-      writeFileSync(baseline,readFileSync(process.env.ACTIONS_BASELINE_HOOK));
+      writeFileSync(baseline,readFileSync(new URL('./fixtures/actions-minutes/boundary-prepush-6993c23d.mjs', import.meta.url)));
       writeFileSync(join(scratch,'baseline/scripts/publish-boundary-policy.yaml'),readFileSync(resolve('scripts/publish-boundary-policy.yaml')));
       writeFileSync(join(scratch,'baseline/.publish-boundary-allow'),readFileSync(resolve('.publish-boundary-allow')));
       const old=spawnSync(process.execPath,[baseline,'origin','git@github.com:fixture-owner/private-fixture.git'],{cwd:repo,env:{...env,ACTIONS_FIXTURE_REMOTE:proofRemote},encoding:'utf8',input});

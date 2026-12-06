@@ -28,10 +28,11 @@ Do not copy private workflow contents into public fixtures; use synthetic exampl
   require the same draft/path/estimate guards, plus `# minutes-guard-callee: <reviewed ref>`
   immediately before the job. Review the callee's own job timeouts and minutes contract.
   The comment records human review; the lint cannot fetch or prove a remote callee.
-- Heavy trigger allowlist: `pull_request`, `push`, `workflow_dispatch`, `workflow_call`,
+- Trigger allowlist for every job (including light jobs): `pull_request`, `push`, `workflow_dispatch`, `workflow_call`,
   plus `schedule` parsed as POSIX cron in UTC with at most one execution per day across
   all cron entries. Lists, ranges, names and steps are parsed; unknown syntax fails.
-  Other triggers fail by name. Manual-only and nightly-only workflows can pass with
+  Other triggers and more-frequent schedules fail by workflow/job name, even for light
+  jobs. Light jobs skip only estimate, draft and path rules. Manual-only and nightly-only workflows can pass with
   concurrency, timeout and an estimate; PR/push guards apply only when those events exist.
 - A `workflow_call`-only callee needs job timeout and estimate (or reviewed delegated
   callee contract for a uses job), without caller trigger/concurrency requirements.
