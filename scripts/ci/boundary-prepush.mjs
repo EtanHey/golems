@@ -162,16 +162,16 @@ try {
     // Verified parent evidence additionally exempts the fetched public graph.
     const exclusions = [...advertisedExclusions(), ...(/^0+$/.test(remote) ? [] : ['^' + remote])];
     const commits = gitInput([head, ...exclusions].join('\n') + '\n', 'rev-list', '--stdin').trim().split('\n').filter(Boolean).filter(commit => !parent.commits?.has(commit));
-    // Inspect each unpublished tree that changes a workflow, not the working
-    // directory: a later fix must not hide an unsafe intermediate push ref.
-    const workflowTrees = commits.filter(commit => git('diff-tree', '--root', '-m', '--no-commit-id', '--name-only', '-r', commit)
-      .split('\n').some(file => /^\.github\/workflows\/.+\.ya?ml$/.test(file)));
-    if (workflowTrees.length) minutesVisibility ??= minutes.visibility(minutes.githubRepo(process.argv[3]));
-    for (const commit of minutesVisibility === 'public' ? [] : workflowTrees) {
-      const files = git('ls-tree', '-r', '--name-only', commit, '--', '.github/workflows').trim().split('\n').filter(file => /\.ya?ml$/.test(file));
+    // Actions executes the pushed tip, so repaired intermediate workflow trees
+    // need no history rewrite. Publication scanning below still checks history.
+    const workflowChanged = commits.some(commit => git('diff-tree', '--root', '-m', '--no-commit-id', '--name-only', '-r', commit)
+      .split('\n').some(file => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file)));
+    if (workflowChanged) minutesVisibility ??= minutes.visibility(minutes.githubRepo(process.argv[3]));
+    if (workflowChanged && minutesVisibility !== 'public') {
+      const files = git('ls-tree', '-r', '--name-only', head, '--', '.github/workflows').trim().split('\n').filter(file => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file));
       const errors = await minutes.lintRepo({ target: minutes.githubRepo(process.argv[3]) ?? '', state: minutesVisibility, files,
-        read: file => git('show', commit + ':' + file) });
-      if (errors.length) throw new Error('Actions minutes guards missing');
+        read: file => git('show', head + ':' + file) });
+      if (errors.length) throw new Error('Actions minutes guards missing' + (minutesVisibility === 'unknown' ? '; restore gh auth/network and retry' : ''));
     }
     // Scan merge lines new against ALL parents. Unpublished parent additions
     // are checked in their originating commits, including transient violations.

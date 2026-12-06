@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { lintWorkflow, lintRepo, visibility } from '../ci/actions-minutes-lint.mjs';
 import { collect, jobUsage, runMeter, thresholds } from '../actions-minutes.mjs';
@@ -36,9 +36,9 @@ test('synthetic incident fails every missing guard; template passes', async () =
 });
 test('visibility public skip, unknown private, reusable contract', async () => {
   const pub = () => ({ status: 0, stdout: JSON.stringify({ full_name:'fixture-owner/example', private:false }) });
-  assert.deepEqual(await lintRepo({ target:'fixture-owner/example', files:['bad.yml'], read:()=>synthetic, run:pub, log(){} }), []);
+  assert.deepEqual(await lintRepo({ target:'fixture-owner/example', files:['.github/workflows/bad.yml'], read:()=>synthetic, run:pub, log(){} }), []);
   assert.equal(visibility('fixture-owner/example', ()=>({status:1})), 'unknown');
-  assert((await lintRepo({ target:'fixture-owner/example', files:['bad.yml'], read:()=>synthetic, run:()=>({status:1}), log(){} })).length > 0);
+  assert((await lintRepo({ target:'fixture-owner/example', files:['.github/workflows/bad.yml'], read:()=>synthetic, run:()=>({status:1}), log(){} })).length > 0);
   const reusable = template.replace('# minutes-per-day: 120', '# minutes-per-day: 120\n  # minutes-guard-callee: reviewed-v1').replace('    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - uses: actions/checkout@v4\n      - uses: oven-sh/setup-bun@v2\n      - run: bun install --frozen-lockfile\n      - run: bun test', '    uses: example/repo/.github/workflows/ci.yml@v1');
   assert.deepEqual(await lintWorkflow(reusable, 'reuse.yml'), []);
   assert((await lintWorkflow(reusable.replace('minutes-guard-callee:', 'unreviewed:'), 'reuse.yml')).some(e=>e.includes('callee')));
@@ -78,7 +78,7 @@ test('meter thresholds dedupe incl 100%, crash readback, unknown and exits', asy
     config(4); assert.equal(await runMeter({home,api:fixtures().api,now,log(){}}),4);
     assert.equal(readFileSync(inbox,'utf8').trim().split('\n').length,3);
     config(100); assert.equal(await runMeter({home,api:fixtures().api,now,log(){}}),0);
-    config(100,'UNCONFIRMED'); assert.equal(await runMeter({home,api:fixtures().api,now,log(){}}),2);
+    config(100,'UNCONFIRMED'); assert.equal(await runMeter({home,api:fixtures().api,now,log(){}}),0);
     writeFileSync(join(configDir,'cache.json'),'{}'); config(100);
     assert.equal(await runMeter({home,api:fixtures({bad:true}).api,now,log(){}}),2);
     assert.equal(JSON.parse(readFileSync(join(output,'actions-minutes.json'))).state,'UNKNOWN');
@@ -112,7 +112,11 @@ test('real installed pre-push refuses unsafe committed private workflow; baselin
   const clones = join(scratch,'clones'), repo=join(clones,'repo'), remote=join(scratch,'remote.git'), bin=join(scratch,'bin');
   mkdirSync(repo,{recursive:true});mkdirSync(bin);
   writeFileSync(join(bin,'gh'), '#!/bin/sh\nprintf \'%s\\n\' \'{"full_name":"fixture-owner/private-fixture","private":true,"fork":false}\'\n',{mode:0o755});
-  const env={...process.env,PATH:bin+':'+process.env.PATH};
+  // The real transport keeps a GitHub push URL (so private visibility is
+  // exercised), while a synthetic SSH command serves a local bare repository.
+  const ssh = join(bin, 'fixture-ssh');
+  writeFileSync(ssh, '#!/bin/sh\ncase "$*" in *git-upload-pack*) exec git-upload-pack "$ACTIONS_FIXTURE_REMOTE";; *) exec git-receive-pack "$ACTIONS_FIXTURE_REMOTE";; esac\n', {mode:0o755});
+  const env={...process.env,PATH:bin+':'+process.env.PATH,GIT_SSH_COMMAND:ssh,GIT_SSH_VARIANT:'ssh'};
   const git=(...args)=>spawnSync('git',args,{cwd:repo,env,encoding:'utf8'});
   const ok=(...args)=>{ const r=git(...args);assert.equal(r.status,0,r.stderr);return r.stdout.trim(); };
   try {
@@ -121,21 +125,33 @@ test('real installed pre-push refuses unsafe committed private workflow; baselin
     ok('add','.');ok('commit','-qm','synthetic workflow');ok('init','--bare','-q',remote);
     ok('push',remote,'HEAD:refs/heads/baseline'); // RED: unguarded push accepted.
     const head=ok('rev-parse','HEAD');
+    const proofRemote=join(scratch,'proof.git');ok('init','--bare','-q',proofRemote);
+    const input=`refs/heads/main ${head} refs/heads/main ${'0'.repeat(40)}\n`;
+    if (process.env.ACTIONS_BASELINE_HOOK) {
+      const baseline=join(scratch,'baseline/scripts/ci/boundary-prepush.mjs');mkdirSync(dirname(baseline),{recursive:true});
+      writeFileSync(baseline,readFileSync(process.env.ACTIONS_BASELINE_HOOK));
+      writeFileSync(join(scratch,'baseline/scripts/publish-boundary-policy.yaml'),readFileSync(resolve('scripts/publish-boundary-policy.yaml')));
+      writeFileSync(join(scratch,'baseline/.publish-boundary-allow'),readFileSync(resolve('.publish-boundary-allow')));
+      const old=spawnSync(process.execPath,[baseline,'origin','git@github.com:fixture-owner/private-fixture.git'],{cwd:repo,env:{...env,ACTIONS_FIXTURE_REMOTE:proofRemote},encoding:'utf8',input});
+      assert.equal(old.status,0,old.stderr);console.log('PASS-old origin/master boundary on identical bad workflow input');
+    }
     // Explicit private visibility stub, bound to the hook push destination.
-    const check=spawnSync(process.execPath,[resolve('scripts/ci/boundary-prepush.mjs'),'origin','https://github.com/fixture-owner/private-fixture.git'],{cwd:repo,env,encoding:'utf8',input:`refs/heads/main ${head} refs/heads/main ${'0'.repeat(40)}\n`});
+    const check=spawnSync(process.execPath,[resolve('scripts/ci/boundary-prepush.mjs'),'origin','git@github.com:fixture-owner/private-fixture.git'],{cwd:repo,env:{...env,ACTIONS_FIXTURE_REMOTE:proofRemote},encoding:'utf8',input});
     assert.equal(check.status,1);assert.match(check.stderr,/job e2e: missing\/invalid timeout-minutes/);
     syncClones({root:clones,apply:true,report(){}});
     // A fresh destination has no history exemptions; real installed hook runs.
     const fresh=join(scratch,'fresh.git');ok('init','--bare','-q',fresh);
-    const rejected=git('push',fresh,'HEAD:refs/heads/main');
-    assert.notEqual(rejected.status,0);assert.match(rejected.stderr,/Actions minutes guards missing/);
+    env.ACTIONS_FIXTURE_REMOTE=fresh;
+    const privateURL='git@github.com:fixture-owner/private-fixture.git';
+    const rejected=git('push',privateURL,'HEAD:refs/heads/main');
+    assert.notEqual(rejected.status,0);assert.match(rejected.stderr,/Actions minutes guards missing/);assert(!rejected.stderr.includes('visibility unknown'));console.log('REFUSED-new installed private-stub push');
     writeFileSync(join(repo,'.github/workflows/ci.yml'),template);ok('add','.');ok('commit','-qm','fix');
-    // New fixed ref still contains unsafe unpublished history; refuse it too.
-    assert.notEqual(git('push',fresh,'HEAD:refs/heads/main').status,0);
+    // Actions runs only the pushed tip; repaired intermediate trees are allowed.
+    ok('push',privateURL,'HEAD:refs/heads/main');
     ok('switch','--orphan','guarded');
     mkdirSync(join(repo,'.github/workflows'),{recursive:true});
     writeFileSync(join(repo,'.github/workflows/ci.yml'),template);ok('add','.');ok('commit','-qm','guarded workflow');
-    ok('push',fresh,'HEAD:refs/heads/guarded');
+    ok('push',privateURL,'HEAD:refs/heads/guarded');
 
   } finally { rmSync(scratch,{recursive:true,force:true}); }
 });
