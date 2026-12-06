@@ -76,3 +76,11 @@ ln -sfn "$golems_repo/.worktrees/hooks-live/scripts/agent-browser/agent-browser"
 
 Worker usage, CDP cookie access risks and tab ownership:
 [`/agent-browser`](../skills/golem-powers/agent-browser/SKILL.md).
+
+## Private Actions minutes
+
+`ci/actions-minutes-lint.mjs <repo>` enforces the private workflow budget contract;
+`--all [root]` inventories local clones read-only. The installed publication-boundary
+pre-push hook calls it when committed workflows change. `actions-minutes.mjs` meters
+owned private repos using gh and writes orc's daily status and deduplicated alerts.
+Policy, config, limits, template and M4-only install: [private-repo-ci](../standards/private-repo-ci.md).

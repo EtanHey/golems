@@ -107,7 +107,7 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
   const preflight = hook => `${executable} --version >/dev/null 2>&1 || { echo '${hook}: REFUSED: Node missing or does not start' >&2; exit 1; }\n`;
   let nodeReady;
   const version = createHash('sha256');
-  for (const file of ['boundary-prepush.mjs', 'identity-precommit.mjs', 'boundary-clones.mjs', '../publish-boundary-policy.yaml', '../../.publish-boundary-allow']) version.update(readFileSync(join(source, file)));
+  for (const file of ['boundary-prepush.mjs', 'actions-minutes-lint.mjs', 'identity-precommit.mjs', 'boundary-clones.mjs', '../publish-boundary-policy.yaml', '../../.publish-boundary-allow']) version.update(readFileSync(join(source, file)));
   const digest = version.digest('hex');
   const modernGit = supportsConfigHooks();
   const targets = new Set();
