@@ -358,3 +358,10 @@ The M4 rollout (Dec 2026) showed named rows in Login Items and showed that each
 adopted job kept running under launchd. Still **UNPROVEN**: attribution of
 spawned interpreters, TCC consent, persistence across updates, and anything on
 the M1.
+
+## Actions minutes (M4 only)
+
+`launchd/install-job.sh com.golems.actions-minutes` installs the daily 09:10 meter
+from the merged root checkout. Host admission refuses the M1; never install a second
+copy there. The lead owns post-merge installation and verifies the dashboard freshness.
+See [private-repo-ci](../standards/private-repo-ci.md) for local config and UNKNOWN states.

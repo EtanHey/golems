@@ -72,7 +72,13 @@
     "scripts/lib/worktree-archive.py",
     "scripts/lib/worktree-census-lexical.ts",
     "scripts/lib/worktree-delete-check.py",
-    "scripts/lib/portable-stat.sh"
+    "scripts/lib/portable-stat.sh",
+    "scripts/ci/actions-minutes-lint.mjs",
+    "scripts/actions-minutes.mjs",
+    "standards/private-repo-ci.md",
+    "templates/github-actions/private-repo-ci.yml",
+    "scripts/lib/vendor/actions-yaml.generated.mjs",
+    "scripts/lib/vendor/actions-yaml.generated.LICENSE"
   ],
   "excluded_parts": [
     "docs.local",

@@ -148,6 +148,8 @@ try {
   const input = readFileSync(0, 'utf8').trim();
   if (!input) throw new Error('missing pre-push ref evidence');
   const parent = parentHistory(process.argv[3]);
+  const minutes = await import('./actions-minutes-lint.mjs');
+  let minutesVisibility;
   let checked = 0;
   for (const row of input.split('\n')) {
     const fields = row.split(/\s+/);
@@ -160,6 +162,20 @@ try {
     // Verified parent evidence additionally exempts the fetched public graph.
     const exclusions = [...advertisedExclusions(), ...(/^0+$/.test(remote) ? [] : ['^' + remote])];
     const commits = gitInput([head, ...exclusions].join('\n') + '\n', 'rev-list', '--stdin').trim().split('\n').filter(Boolean).filter(commit => !parent.commits?.has(commit));
+    // Actions executes the pushed tip, so repaired intermediate workflow trees
+    // need no history rewrite. Publication scanning below still checks history.
+    const workflowChanged = commits.some(commit => git('diff-tree', '--root', '-m', '--no-commit-id', '--name-only', '-r', commit)
+      .split('\n').some(file => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file)));
+    if (workflowChanged) minutesVisibility ??= minutes.visibility(minutes.githubRepo(process.argv[3]));
+    if (workflowChanged && minutesVisibility !== 'public') {
+      const files = git('ls-tree', '-z', head, '--', '.github/workflows/').split('\0').flatMap(row => {
+        const blob = /^\d+ blob [a-f0-9]+\t(.+)$/.exec(row);
+        return blob && /^\.github\/workflows\/[^/]+\.ya?ml$/.test(blob[1]) ? [blob[1]] : [];
+      });
+      const errors = await minutes.lintRepo({ target: minutes.githubRepo(process.argv[3]) ?? '', state: minutesVisibility, files,
+        read: file => git('show', head + ':' + file) });
+      if (errors.length) throw new Error('Actions minutes guards missing' + (minutesVisibility === 'unknown' ? '; restore gh auth/network and retry' : ''));
+    }
     // Scan merge lines new against ALL parents. Unpublished parent additions
     // are checked in their originating commits, including transient violations.
     // Neither -m nor an aggregate old-tip diff can distinguish imported public

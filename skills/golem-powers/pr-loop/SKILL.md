@@ -51,7 +51,7 @@ When stopping early, state the completed step, PR URL/state, and exact next turn
 Run the loop in this order:
 
 1. Confirm expected branch/worktree and sanitize repository state.
-2. Implement under repository law and run the relevant tests.
+2. Implement under repository law and run the relevant tests. Before opening a PR that adds or changes a private repository workflow, run `node <golems>/scripts/ci/actions-minutes-lint.mjs <repo>`; unknown visibility is treated as private. Follow `standards/private-repo-ci.md` (timeouts, cancellation, draft/path guards and daily estimates).
 3. Invoke `/never-fabricate`. Per-PR visual proof is required below; builder self-QA and real-client runs remain at the feature-batch gate. A PR touching UI files names both design skills, `frontend-design:frontend-design` and `emil-design-eng`, in a `## Design skills` section saying where each shaped a choice ([template](references/pr-creation.md#design-skills-template)); golems CI and `merge-preflight` refuse it otherwise.
 4. Run the bounded local CodeRabbit pre-commit pass when available, then commit with the ratified identity trailer.
 5. Push and open the PR as a **draft** (`gh pr create --draft`) with a [plain-words title](references/pr-creation.md#pr-title), a signed body and exactly one
