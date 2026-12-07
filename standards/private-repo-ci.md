@@ -11,6 +11,11 @@ Do not copy private workflow contents into public fixtures; use synthetic exampl
 
 - Workflow `concurrency.group` includes `github.workflow` and a ref/PR identity, with
   literal `cancel-in-progress: true`; conditional cancellation is refused deliberately. All jobs need a positive integer `timeout-minutes`.
+- Prefer our own Macs: `runs-on: [self-hosted, golems-mac]` (literal list) bills no minutes and keeps running when the
+  hosted allowance is spent, so the lint treats it as light (concurrency, timeout and the trigger rules still apply).
+  A lone `self-hosted` stays heavy, because a billed larger runner can be named that; it can't carry both labels.
+  Expressions and mapping forms stay heavy. Register a Mac runner with `~/actions-runners/register.sh <repo>`. Etan,
+  2026-12-07, when the spent allowance blocked every private merge: "Run them on our machines and bypass the blockage".
 - Any strategy/matrix, non-Linux or unknown runner, or estimated timeout × legs ×
   OS rate over 5 Linux-equivalent minutes is heavy; invalid timeouts also fail. Put a numeric
   `# minutes-per-day: N` comment immediately before its job key. Estimate all expected

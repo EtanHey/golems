@@ -90,7 +90,13 @@ export async function lintWorkflow(text, name) {
     // Any strategy is heavy even when its matrix cardinality is dynamic. Only
     // known standard Linux scalar labels are eligible for the light-job route.
     const linux = typeof job['runs-on'] === 'string' && /^(ubuntu-(latest|20\.04|22\.04|24\.04)(-arm)?|ubuntu-slim)$/.test(job['runs-on']);
-    const heavy = reusable || Object.hasOwn(job, 'strategy') || !linux || !Number.isInteger(job['timeout-minutes']) || job['timeout-minutes'] > 5;
+    // Our own Macs bill nothing (the meter charges self-hosted jobs zero), so such a job is light at any
+    // timeout or matrix. Proof is the literal pair `self-hosted` + `golems-mac`: a hosted larger runner
+    // matches only its one name label, so it can be named `self-hosted` but cannot carry both (#1497 r1).
+    // Expressions, mappings and a lone `self-hosted` stay heavy.
+    const runsOn = job['runs-on'];
+    const selfHosted = Array.isArray(runsOn) && runsOn.includes('self-hosted') && runsOn.includes('golems-mac') && runsOn.every(l => typeof l === 'string' && !l.includes('${{'));
+    const heavy = !selfHosted && (reusable || Object.hasOwn(job, 'strategy') || !linux || !Number.isInteger(job['timeout-minutes']) || job['timeout-minutes'] > 5);
     if (callee || heavy) {
       if (!/minutes-per-day:\s*(?:0|[1-9]\d*)(?:\.\d+)?(?:\s|$)/.test(comment)) fail(id, 'minutes-per-day estimate comment');
     }
