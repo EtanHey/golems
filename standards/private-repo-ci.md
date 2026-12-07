@@ -118,8 +118,11 @@ Each run overwrites `actions-minutes.md` and `.json` under the triage dashboard 
 in the private config. At 50%, 75% and 100%, it appends one addressed line per month per
 threshold to the triage inbox path set in the private config. A single-process lock, sent
 ledger and inbox readback deduplicate retries (including a crash after append). The lock
-records pid and start ISO; a dead pid or lease older than six hours is reclaimed. A
-healthy held lock exits 2 with its pid/start and leaves the existing dashboard intact.
+records pid, start ISO and a random owner token; a dead pid or lease older than six hours is
+reclaimed. Reclaim and cleanup delete the lock only while its bytes still match what that process
+read or wrote, so a newer owner's lock survives even on a reused inode; a stale lock it cannot read
+exits 2 by name and is never removed blind. A healthy held lock exits 2 with its pid/start and
+leaves the existing dashboard intact.
 Exit codes: 0 known under 50%; 3 known at least 50%; 4 known at least 75% (including
 100%); 2 UNKNOWN. An unknown collection never erases known partial totals as a green result.
 

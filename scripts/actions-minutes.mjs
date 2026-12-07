@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Read-only GitHub requests. Local status/cache/alert files are the only writes.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, renameSync, openSync, closeSync, unlinkSync, fstatSync, lstatSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync, mkdirSync, renameSync, openSync, closeSync, unlinkSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -101,28 +102,33 @@ function atomic(file, value) {
   writeFileSync(stage, value, { mode: 0o600 }); renameSync(stage, file);
 }
 class LockHeld extends Error {}
+function unlinkIfOwned(file, contents) {
+  try {
+    if (contents !== undefined && readFileSync(file, 'utf8') === contents) unlinkSync(file);
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
 function acquireLock(file, now) {
+  const contents = JSON.stringify({ pid: process.pid, started_at: new Date(now).toISOString(), token: randomUUID() }) + '\n';
   for (let attempt = 0; attempt < 3; attempt++) {
     let fd;
     try {
       fd = openSync(file, 'wx', 0o600);
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, started_at: new Date(now).toISOString() }) + '\n');
-      return fd;
+      writeFileSync(fd, contents);
+      return { fd, contents };
     } catch (error) {
       if (fd !== undefined) { closeSync(fd); throw error; }
       if (error.code !== 'EEXIST') throw error;
-      let stat, record;
-      try { stat = lstatSync(file); record = JSON.parse(readFileSync(file, 'utf8')); }
-      catch (error) { if (error.code === 'ENOENT') continue; stat ??= lstatSync(file); }
+      let stat, record, observed, unreadable;
+      try { stat = lstatSync(file); observed = readFileSync(file, 'utf8'); record = JSON.parse(observed); }
+      catch (error) { if (error.code === 'ENOENT') continue; stat ??= lstatSync(file); if (observed === undefined) unreadable = error.code ?? 'error'; }
       const valid = Number.isSafeInteger(record?.pid) && record.pid > 0 && Number.isFinite(Date.parse(record.started_at));
       const since = valid ? record.started_at : stat.mtime.toISOString();
       let dead = false;
       if (valid) { try { process.kill(record.pid, 0); } catch (error) { dead = error.code === 'ESRCH'; } }
       if (!dead && now - Date.parse(since) <= 6 * 3600000) throw new LockHeld(`lock held since ${since} by pid ${valid ? record.pid : 'UNKNOWN'}`);
-      try {
-        const current = lstatSync(file);
-        if (current.ino === stat.ino && current.dev === stat.dev) unlinkSync(file);
-      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      // Reclaim deletes only the exact bytes it read, so an unreadable stale lock is never removed blind (#1495 review).
+      if (unreadable) throw new LockHeld(`stale lock unreadable (${unreadable}) since ${since}; restore its permissions or remove ${file}`);
+      unlinkIfOwned(file, observed);
     }
   }
   throw new LockHeld('lock acquisition raced; retry later');
@@ -188,9 +194,8 @@ export async function runMeter({ home = homedir(), api = ghApi, now = Date.now()
     log(summary); return 2;
   } finally {
     if (lock !== undefined) {
-      const owned = fstatSync(lock); closeSync(lock);
-      try { const current = lstatSync(join(stateDir, 'lock')); if (owned.ino === current.ino && owned.dev === current.dev) unlinkSync(join(stateDir, 'lock')); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      closeSync(lock.fd);
+      unlinkIfOwned(join(stateDir, 'lock'), lock.contents);
     }
   }
 }
