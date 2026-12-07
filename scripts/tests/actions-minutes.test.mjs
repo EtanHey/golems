@@ -64,7 +64,7 @@ test('sum all attempts, daily per repo and completed-run cache', async () => {
 test('meter thresholds dedupe incl 100%, crash readback, unknown and exits', async () => {
   const home = mkdtempSync(join(tmpdir(),'actions-meter-'));
   const configDir=join(home,'.golems/actions-minutes');mkdirSync(configDir,{recursive:true});
-  const configPath=join(home,'.config/golems/actions-minutes.json');mkdirSync(join(home,'.config/golems'),{recursive:true});
+  const configPath=join(configDir,'config.json');
   const output=join(home,'synthetic-output');
   const config = (allowance,status='CONFIRMED') => writeFileSync(configPath,JSON.stringify({owner:'fixture-owner',dashboard_dir:output,inbox_path:inbox,allowance_minutes:allowance,allowance_confirmed:status==='CONFIRMED'}));
   const inbox = join(home,'synthetic-inbox.md');
@@ -86,15 +86,39 @@ test('meter thresholds dedupe incl 100%, crash readback, unknown and exits', asy
     assert.deepEqual(thresholds(100,100,'2026-12',[]),[50,75,100]);
   } finally { rmSync(home,{recursive:true,force:true}); }
 });
+for (const legacy of [false, true]) test(`config path: ${legacy ? 'legacy-only stays UNKNOWN' : 'new location supplies allowance and inbox'}`, async () => {
+    const home=mkdtempSync(join(tmpdir(),'actions-config-path-'));
+    const configPath=legacy ? join(home,'.config','golems','actions-minutes.json') : join(home,'.golems/actions-minutes/config.json');
+    const output=join(home,'output'), inbox=join(home,'chosen-inbox.md'), logs=[], f=fixtures();
+    try {
+      mkdirSync(dirname(configPath),{recursive:true});
+      writeFileSync(configPath,JSON.stringify({owner:'fixture-owner',dashboard_dir:output,inbox_path:inbox,allowance_minutes:8,allowance_confirmed:true}));
+      const exit=await runMeter({home,api:f.api,now,log:line=>logs.push(line)});
+      if (legacy) {
+        assert.equal(exit,2);
+        assert.match(logs[0],/UNKNOWN/);
+        assert(logs[0].includes(join(home,'.golems/actions-minutes/config.json')));
+        assert.deepEqual(f.calls,[]);
+        assert.equal(existsSync(inbox),false);
+        assert.equal(existsSync(join(output,'actions-minutes.json')),false);
+      } else {
+        assert.equal(exit,3);
+        const result=JSON.parse(readFileSync(join(output,'actions-minutes.json'),'utf8'));
+        assert.equal(result.allowance.allowance_minutes,8);
+        assert.equal(result.state,'50%');
+        assert.match(readFileSync(inbox,'utf8'),/50% of the monthly Actions allowance: 4.00\/8 min/);
+      }
+    } finally { rmSync(home,{recursive:true,force:true}); }
+});
 test('missing config/paths fail before API calls; null allowance stays unknown', async () => {
   const home=mkdtempSync(join(tmpdir(),'actions-config-'));
   const logs=[];
   const options={home,now,log:line=>logs.push(line),api(){throw Error('API must not run');}};
   try {
     assert.equal(await runMeter(options),2);
-    assert.deepEqual(logs,['actions-minutes: UNKNOWN missing configuration key: config']);
-    const directory=join(home,'.config/golems');mkdirSync(directory,{recursive:true});
-    const configPath=join(directory,'actions-minutes.json');
+    assert.deepEqual(logs,[`actions-minutes: UNKNOWN missing configuration key: config (${join(home,'.golems/actions-minutes/config.json')})`]);
+    const directory=join(home,'.golems/actions-minutes');mkdirSync(directory,{recursive:true});
+    const configPath=join(directory,'config.json');
     const config={dashboard_dir:join(home,'output'),inbox_path:join(home,'inbox.md'),allowance_minutes:null,allowance_confirmed:false};
     writeFileSync(configPath,JSON.stringify({...config,dashboard_dir:undefined}));logs.length=0;
     assert.equal(await runMeter(options),2);assert(logs[0].endsWith('dashboard_dir'));
@@ -154,4 +178,13 @@ test('real installed pre-push refuses unsafe committed private workflow; baselin
     ok('push',privateURL,'HEAD:refs/heads/guarded');
 
   } finally { rmSync(scratch,{recursive:true,force:true}); }
+});
+test('literal [self-hosted, golems-mac] jobs are light; a lone self-hosted or an expression stays heavy', async () => {
+  const wf = runsOn => `name: Self-hosted\non:\n  pull_request:\n  push:\n    branches: [main]\nconcurrency:\n  group: \${{ github.workflow }}-\${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  test:\n    runs-on: ${runsOn}\n    timeout-minutes: 30\n    strategy:\n      matrix:\n        n: [1, 2]\n    steps:\n      - run: npm test\n`;
+  assert.deepEqual(await lintWorkflow(wf('[self-hosted, golems-mac]'), 'sh.yml'), []);
+  for (const heavy of ['self-hosted', '[self-hosted]', '[self-hosted, linux]', "\${{ vars.RUNS_ON || 'golems-mac' }}", '[golems-mac]', "[self-hosted, '\${{ vars.X }}']", 'macos-14']) {
+    const errors = await lintWorkflow(wf(heavy), 'sh.yml');
+    assert(errors.some(e => e.includes('draft exclusion')), heavy);
+  }
+  assert((await lintWorkflow(wf('[self-hosted, golems-mac]').replace('    timeout-minutes: 30\n', ''), 'sh.yml')).some(e => e.includes('timeout-minutes')));
 });

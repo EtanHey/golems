@@ -9,6 +9,13 @@ import { fileURLToPath } from 'node:url';
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
 const source = dirname(fileURLToPath(import.meta.url));
 const configHooks = [['pre-push', 'golems-boundary'], ['pre-commit', 'golems-identity']];
+// Repo-relative dependency closure shared by clone hashing and installer fixtures.
+export const boundaryFiles = Object.freeze([
+  'scripts/ci/boundary-clones.mjs', 'scripts/ci/boundary-prepush.mjs',
+  'scripts/ci/actions-minutes-lint.mjs', 'scripts/ci/identity-precommit.mjs',
+  'scripts/lib/vendor/actions-yaml.generated.mjs', 'scripts/lib/vendor/actions-yaml.generated.LICENSE',
+  'scripts/publish-boundary-policy.yaml', '.publish-boundary-allow',
+]);
 
 function git(repo, ...args) {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
@@ -107,7 +114,7 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
   const preflight = hook => `${executable} --version >/dev/null 2>&1 || { echo '${hook}: REFUSED: Node missing or does not start' >&2; exit 1; }\n`;
   let nodeReady;
   const version = createHash('sha256');
-  for (const file of ['boundary-prepush.mjs', 'actions-minutes-lint.mjs', 'identity-precommit.mjs', 'boundary-clones.mjs', '../publish-boundary-policy.yaml', '../../.publish-boundary-allow']) version.update(readFileSync(join(source, file)));
+  for (const file of boundaryFiles) version.update(readFileSync(join(source, '../..', file)));
   const digest = version.digest('hex');
   const modernGit = supportsConfigHooks();
   const targets = new Set();

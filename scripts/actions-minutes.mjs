@@ -135,8 +135,9 @@ export async function runMeter({ home = homedir(), api = ghApi, now = Date.now()
   const stateDir = join(home, '.golems/actions-minutes');
   let lock, dashboard;
   try {
-    const config = readJSON(join(home, '.config/golems/actions-minutes.json'), null);
-    if (!config) { log('actions-minutes: UNKNOWN missing configuration key: config'); return 2; }
+    const configPath = join(stateDir, 'config.json');
+    const config = readJSON(configPath, null);
+    if (!config) { log(`actions-minutes: UNKNOWN missing configuration key: config (${configPath})`); return 2; }
     for (const key of ['dashboard_dir', 'inbox_path']) {
       if (typeof config[key] !== 'string' || !config[key].startsWith('/') || config[key].includes('\0')) {
         log(`actions-minutes: UNKNOWN missing/invalid configuration key: ${key}`); return 2;

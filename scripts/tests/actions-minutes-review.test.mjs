@@ -27,9 +27,9 @@ test('B4 workflow_call-only callee needs timeout/estimate, no caller concurrency
 });
 for(const event of ["schedule:\n    - cron: '0 3 * * *'",'workflow_dispatch: {}']) test(`B4 standalone ${event.split(':')[0]} can pass`,async()=>assert.deepEqual(await lintWorkflow('on:\n  '+event+'\nconcurrency:\n  group: \${{ github.workflow }}-\${{ github.ref }}\n  cancel-in-progress: true\n'+job,'standalone.yml'),[]));
 function setup() {
- const home=mkdtempSync(join(tmpdir(),'actions-review-'));const state=join(home,'.golems/actions-minutes');mkdirSync(state,{recursive:true});mkdirSync(join(home,'.config/golems'),{recursive:true});
+ const home=mkdtempSync(join(tmpdir(),'actions-review-'));const state=join(home,'.golems/actions-minutes');mkdirSync(state,{recursive:true});
  const dashboard=join(home,'output/actions-minutes.md');mkdirSync(join(home,'output'));writeFileSync(dashboard,'previous valid dashboard');
- writeFileSync(join(home,'.config/golems/actions-minutes.json'),JSON.stringify({owner:'fixture-owner',dashboard_dir:join(home,'output'),inbox_path:join(home,'inbox.md'),allowance_minutes:4,allowance_confirmed:false}));
+ writeFileSync(join(state,'config.json'),JSON.stringify({owner:'fixture-owner',dashboard_dir:join(home,'output'),inbox_path:join(home,'inbox.md'),allowance_minutes:4,allowance_confirmed:false}));
  const now=Date.parse('2026-12-06T12:00:00Z');
  const api=path=>{
   if(path==='user')return {login:'fixture-owner'};
