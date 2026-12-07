@@ -25,7 +25,7 @@ Press **Win+V** to open Windows clipboard history. Turn it on if company policy 
 
 ### Set Hex history retention
 
-1. In Hex, go to **Settings → History**. Open the retention menu (shown as **kept 7 days** with default settings) and choose **Forever** to keep transcript text on the work machine. Dictate a short test sentence and find it in History. [Hex changelog](https://anoma.ly/hex/changelog)
+1. In Hex, open the **History** pane. In its header, open the retention menu (shown as **kept 7 days** with default settings) and choose **Forever** to keep transcript text on the work machine. Dictate a short test sentence and find it in History. [Hex changelog](https://anoma.ly/hex/changelog)
 2. To keep the dictation audio as well, turn on **Settings → Labs → Keep recordings** if company policy allows. Hex documents this toggle for Windows in version 3.6.1 and later. It is off by default. [Hex Keep recordings](https://anoma.ly/hex/labs/keep-recordings)
 
 ## Add as needed
