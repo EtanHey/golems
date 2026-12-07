@@ -93,7 +93,7 @@ Enterprise $300/month. These documented plan values do not establish this accoun
 `gh api user -q .plan.name` returned no value on 2026-12-06 (plan:null).
 **Plan is reported UNKNOWN when unreadable; it never gates alerts or budget state.**
 
-Required private config `~/.config/golems/actions-minutes.json` has these keys:
+Required private config `~/.golems/actions-minutes/config.json` has these keys:
 
 - `owner`: GitHub login; if omitted, use the authenticated `gh api user` login.
 - `dashboard_dir`: absolute directory for the triage dashboard.
