@@ -1,0 +1,24 @@
+[
+  {
+    "input": {
+      "hook_event_name": "PreToolUse",
+      "cwd": "C:\\Work Area\\project",
+      "tool_name": "PowerShell",
+      "tool_input": {
+        "command": "Remove-Item -Recurse -Force ."
+      }
+    },
+    "expect": "deny"
+  },
+  {
+    "input": {
+      "hook_event_name": "PreToolUse",
+      "cwd": "C:\\Work Area\\project",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      }
+    },
+    "expect": "allow"
+  }
+]

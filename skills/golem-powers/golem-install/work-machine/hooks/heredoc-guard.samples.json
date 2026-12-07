@@ -1,0 +1,24 @@
+[
+  {
+    "input": {
+      "hook_event_name": "PreToolUse",
+      "cwd": "C:\\Work Area\\project",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "cat <<EOF\n$(Get-Date)\nEOF"
+      }
+    },
+    "expect": "deny"
+  },
+  {
+    "input": {
+      "hook_event_name": "PreToolUse",
+      "cwd": "C:\\Work Area\\project",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "cat <<'EOF'\n$(Get-Date)\nEOF"
+      }
+    },
+    "expect": "allow"
+  }
+]
