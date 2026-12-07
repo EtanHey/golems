@@ -179,3 +179,12 @@ test('real installed pre-push refuses unsafe committed private workflow; baselin
 
   } finally { rmSync(scratch,{recursive:true,force:true}); }
 });
+test('literal [self-hosted, golems-mac] jobs are light; a lone self-hosted or an expression stays heavy', async () => {
+  const wf = runsOn => `name: Self-hosted\non:\n  pull_request:\n  push:\n    branches: [main]\nconcurrency:\n  group: \${{ github.workflow }}-\${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  test:\n    runs-on: ${runsOn}\n    timeout-minutes: 30\n    strategy:\n      matrix:\n        n: [1, 2]\n    steps:\n      - run: npm test\n`;
+  assert.deepEqual(await lintWorkflow(wf('[self-hosted, golems-mac]'), 'sh.yml'), []);
+  for (const heavy of ['self-hosted', '[self-hosted]', '[self-hosted, linux]', "\${{ vars.RUNS_ON || 'golems-mac' }}", '[golems-mac]', "[self-hosted, '\${{ vars.X }}']", 'macos-14']) {
+    const errors = await lintWorkflow(wf(heavy), 'sh.yml');
+    assert(errors.some(e => e.includes('draft exclusion')), heavy);
+  }
+  assert((await lintWorkflow(wf('[self-hosted, golems-mac]').replace('    timeout-minutes: 30\n', ''), 'sh.yml')).some(e => e.includes('timeout-minutes')));
+});
