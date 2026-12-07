@@ -38,7 +38,6 @@ Press **Win+V** to open Windows clipboard history. Turn it on if company policy 
 | AI chat | ChatGPT | Only if company policy allows. Use the approved account. | `winget install --id OpenAI.ChatGPT -e` ([manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/o/OpenAI/ChatGPT)) |
 | AI chat | Claude | Only if company policy allows. Use the approved account. | `winget install --id Anthropic.Claude -e` ([manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/Anthropic/Claude)) |
 | AI chat | Grok | Only if company policy allows. Use the web app for Grok chat. | Open [Grok](https://grok.com/). |
-| Messaging | Telegram Desktop | Only if company policy allows. | `winget install --id Telegram.TelegramDesktop -e` ([manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/t/Telegram/TelegramDesktop)) |
 | Messaging | WhatsApp | Only if company policy allows. | No winget package found in the public manifest repo. Install from [WhatsApp's Microsoft Store listing](https://apps.microsoft.com/detail/9NKSQGP7F2NH). |
 | Capture | Snipping Tool | Screenshots. Press **Win+Shift+S**. | Built into Windows. [Microsoft Support](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots) |
 | Recording | OBS Studio | Only if company policy allows. For advanced screen recording. | `winget install --id OBSProject.OBSStudio -e` ([manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/o/OBSProject/OBSStudio)) |
