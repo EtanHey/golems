@@ -16,10 +16,10 @@ outside that list need separate permission.
 
 ## Keep company material on the work machine
 
-- Check that model inference, tools, session history, and output storage for this
-  run stay on the machine. If the agent sends prompts, tool output, transcripts,
-  or traces off the machine, or you cannot establish where those go, stop before
-  reading company material. Run through a local-only agent instead.
+- Your prompts and tool output go to your model provider. Before reading company
+  material, ask: "Is this agent app and its model provider approved by the company
+  for use on its code?" Continue only on a clear yes. On no or "don't know", stop.
+  Keep tools, session history, and output storage for this run on the machine.
 - Use only the user's existing authorized CLI login on that machine. Send only
   the query needed for the approved read to that repository's own Git host. Use
   read commands and explicit GET for REST calls. Use no web search with company
@@ -56,7 +56,7 @@ unavailable evidence as unknown. Distinguish a missing file from denied access.
 ## Choose the read path
 
 - **GitHub (`gh`)**. Set `GH_TELEMETRY=0` and `GH_NO_UPDATE_NOTIFIER=1` for
-  these commands. Use `gh pr list --repo <repo> --state merged --limit 50`
+  these commands (PowerShell: `$env:GH_TELEMETRY='0'`; bash: `export GH_TELEMETRY=0`). Use `gh pr list --repo <repo> --state merged --limit 50`
   as a starting sample. Check the ordering and use an explicitly scoped candidate
   list with merge timestamps if needed. Use `gh pr view <number> --repo <repo>`
   for review and change metadata, and `gh api --method GET` for paginated review
@@ -83,7 +83,9 @@ unavailable evidence as unknown. Distinguish a missing file from denied access.
 Resolve the home directory and write `agent-notes/company-reader.md` under it
 (for example, with Node's `os.homedir()` and `node:path`). Before writing, check
 the resolved destination and its parents. Stop if it would land inside any
-repository, on a synced or network drive, or through a symlink or junction.
+repository (`git -C <report dir> rev-parse --is-inside-work-tree` prints `true`,
+which includes a home folder that is itself a repo), on a synced or network drive,
+or through a symlink or junction.
 Create the report exclusively. If it already exists, leave it in place and ask
 before refreshing it. Use only this report file, with no raw-data exports.
 
