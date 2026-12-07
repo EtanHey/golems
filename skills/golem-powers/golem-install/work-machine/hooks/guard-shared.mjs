@@ -21,21 +21,115 @@ function executable(word = '') {
   return word.split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, '');
 }
 
+function readHeredocDelimiter(command, index) {
+  const stripTabs = command[index] === '-';
+  if (stripTabs) index++;
+  while (/[ \t]/.test(command[index] ?? '')) index++;
+
+  let word = '';
+  let quote = '';
+  let quoted = false;
+  let ansiQuote = false;
+  while (index < command.length) {
+    const ch = command[index];
+    const next = command[index + 1];
+    if (!quote && /[ \t\n;&|<>()]/.test(ch)) break;
+    index++;
+    if (quote && ch === quote) {
+      quote = '';
+      ansiQuote = false;
+    } else if (!quote && ch === '$' && next === "'") {
+      quote = next;
+      quoted = true;
+      ansiQuote = true;
+      index++;
+    } else if (!quote && (ch === "'" || ch === '"')) {
+      quote = ch;
+      quoted = true;
+    } else if (ch === '\\' && ansiQuote) {
+      throw new Error('Unsupported heredoc delimiter escape');
+    } else if (ch === '\\' && (!quote || (quote === '"' && /[$`"\\\n]/.test(next ?? '')))) {
+      if (next === undefined) throw new Error('Incomplete heredoc delimiter');
+      index++;
+      if (next !== '\n') {
+        quoted = true;
+        word += next;
+      }
+    } else if (!quote && ch === '$' && (next === '"' || next === '(')) {
+      throw new Error('Unsupported heredoc delimiter');
+    } else {
+      word += ch;
+    }
+  }
+  if (quote || (!word && !quoted)) throw new Error('Incomplete heredoc delimiter');
+  return { index, word, quoted, stripTabs };
+}
+
+function skipHeredocBody(command, index, { word, quoted, stripTabs }) {
+  let continued = '';
+  while (index < command.length) {
+    const start = index;
+    const newline = command.indexOf('\n', start);
+    const end = newline < 0 ? command.length : newline;
+    const line = command.slice(start, end);
+    index = end + Number(newline >= 0);
+    if (!quoted && newline >= 0 && command[end - 1] === '\\') {
+      let escapes = end;
+      while (escapes > start && command[escapes - 1] === '\\') escapes--;
+      if ((end - escapes) % 2) {
+        continued += line.slice(0, -1);
+        continue;
+      }
+    }
+    const logicalLine = continued + line;
+    if ((stripTabs ? logicalLine.replace(/^\t+/, '') : logicalLine) === word) return index;
+    continued = '';
+  }
+  throw new Error('Unterminated heredoc body');
+}
+
 // Preserve Windows path separators. Keep raw words for the PowerShell
 // environment check, and distinguish shell operators from quoted operands.
 function* shellSegments(command, { redirects = false, powershell = false } = {}) {
+  if (!powershell) command = command.replaceAll('\r\n', '\n');
+  const heredocs = [];
+  let arithmeticDepth = 0;
   let segment = [];
   let index = 0;
   while (index < command.length) {
     const ch = command[index];
+    const bashHeredoc = !powershell && arithmeticDepth === 0;
     if (separator.test(ch)) {
       if (segment.length) yield segment;
       segment = [];
       index++;
+      if (ch === '\n') {
+        // Bash reads queued bodies in redirect order after the command line.
+        for (const heredoc of heredocs) index = skipHeredocBody(command, index, heredoc);
+        heredocs.length = 0;
+      } else if (arithmeticDepth && ch === ')') {
+        arithmeticDepth--;
+      } else if (arithmeticDepth && ch === '(') {
+        arithmeticDepth++;
+      } else if (bashHeredoc && ch === '(' && command[index] === '(') {
+        arithmeticDepth = 2;
+        index++;
+      }
     } else if (/\s/.test(ch)) {
       index++;
     } else if (ch === '#') {
       while (index < command.length && command[index] !== '\n') index++;
+    } else if (bashHeredoc && ch === '<' && command[index + 1] === '<') {
+      if (command[index + 2] === '<') {
+        if (redirects) segment.push({ value: '<<<', raw: '<<<', redirect: true });
+        index += 3;
+      } else {
+        const heredoc = readHeredocDelimiter(command, index + 2);
+        // An adjacent bare file descriptor belongs to the redirection.
+        if (/\d/.test(command[index - 1] ?? '') && /^\d+$/.test(segment.at(-1)?.raw ?? '')) segment.pop();
+        heredocs.push(heredoc);
+        index = heredoc.index;
+      }
     } else if (redirects && /^[<>]$/.test(ch)) {
       const start = index++;
       while (index < command.length && command[index] === ch) index++;
@@ -48,7 +142,8 @@ function* shellSegments(command, { redirects = false, powershell = false } = {})
       while (index < command.length) {
         const char = command[index];
         const next = command[index + 1];
-        if (!quote && (separator.test(char) || /\s/.test(char) || (redirects && /^[<>]$/.test(char)))) break;
+        if (!quote && (separator.test(char) || /\s/.test(char) || (redirects && /^[<>]$/.test(char)) ||
+          (bashHeredoc && char === '<' && next === '<'))) break;
         index++;
         if (quote && char === quote) {
           if (powershell && next === quote) {
@@ -60,7 +155,7 @@ function* shellSegments(command, { redirects = false, powershell = false } = {})
         } else if (!quote && (char === '"' || char === "'")) {
           quote = char;
         } else if (!powershell && char === '\\' && next &&
-          ((quote === '"' && /^["\\]$/.test(next)) || (!quote && /^[\s;&|()'"]$/.test(next)))) {
+          ((quote === '"' && /^["\\]$/.test(next)) || (!quote && /^[\s;&|()<>'"]$/.test(next)))) {
           value += quote ? char + next : next;
           index++;
         } else {
@@ -71,6 +166,7 @@ function* shellSegments(command, { redirects = false, powershell = false } = {})
       segment.push({ value, raw: command.slice(start, index) });
     }
   }
+  if (heredocs.length) throw new Error('Missing heredoc body');
   if (segment.length) yield segment;
 }
 
