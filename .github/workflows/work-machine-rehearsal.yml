@@ -1,0 +1,71 @@
+name: Work Machine Rehearsal
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'skills/golem-powers/golem-install/**'
+      - 'skills/golem-powers/eli5/**'
+      - 'skills/golem-powers/i-have-adhd/**'
+      - 'skills/golem-powers/unslop/**'
+      - 'skills/golem-powers/grill-me/**'
+      - '.github/workflows/work-machine-rehearsal.yml'
+      - '!**/*.md'
+      # Re-include Markdown the kit copies or the user follows.
+      - 'skills/golem-powers/golem-install/SKILL.md'
+      - 'skills/golem-powers/golem-install/workflows/work-machine.md'
+      - 'skills/golem-powers/golem-install/work-machine/**/*.md'
+      - 'skills/golem-powers/eli5/**/*.md'
+      - 'skills/golem-powers/i-have-adhd/**/*.md'
+      - 'skills/golem-powers/unslop/**/*.md'
+      - 'skills/golem-powers/grill-me/**/*.md'
+      - '!**/docs/**'
+  push:
+    branches: [master]
+    paths:
+      - 'skills/golem-powers/golem-install/**'
+      - 'skills/golem-powers/eli5/**'
+      - 'skills/golem-powers/i-have-adhd/**'
+      - 'skills/golem-powers/unslop/**'
+      - 'skills/golem-powers/grill-me/**'
+      - '.github/workflows/work-machine-rehearsal.yml'
+      - '!**/*.md'
+      # Re-include Markdown the kit copies or the user follows.
+      - 'skills/golem-powers/golem-install/SKILL.md'
+      - 'skills/golem-powers/golem-install/workflows/work-machine.md'
+      - 'skills/golem-powers/golem-install/work-machine/**/*.md'
+      - 'skills/golem-powers/eli5/**/*.md'
+      - 'skills/golem-powers/i-have-adhd/**/*.md'
+      - 'skills/golem-powers/unslop/**/*.md'
+      - 'skills/golem-powers/grill-me/**/*.md'
+      - '!**/docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Two runs/day at about one billed minute per OS/tier leg (Windows × 1.667).
+  # minutes-per-day: 16
+  rehearse:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    timeout-minutes: 5
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        tier: [small, medium, large]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - run: node --test skills/golem-powers/golem-install/work-machine/install.test.mjs
+      - run: node skills/golem-powers/golem-install/work-machine/install.mjs --rehearse --tier ${{ matrix.tier }} --app claude
+      - run: node skills/golem-powers/golem-install/work-machine/install.mjs --rehearse --tier ${{ matrix.tier }} --app codex

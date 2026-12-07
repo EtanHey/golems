@@ -11,6 +11,7 @@ description: "Setup wizard + skill lister. Triggers: setup, wizard, set up/insta
 
 | Ask | Go to |
 |-----|-------|
+| work machine (company laptop, Windows or any OS) | [Work-machine setup](workflows/work-machine.md) |
 | "set up golems", "new machine", "install golems" | this page, top to bottom |
 | "run the wizard", role-aware config + repo actions | [§ Fresh-machine wizard](#fresh-machine-wizard) → [references/wizard.md](references/wizard.md) |
 | "list / search / show my skills" | [§ List installed skills](#list-installed-skills) → [references/list-skills.md](references/list-skills.md) |
