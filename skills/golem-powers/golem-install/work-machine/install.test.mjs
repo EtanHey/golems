@@ -127,11 +127,18 @@ test("tier upgrades keep opt-ins off, even if a tier attempts to select one", (t
   assert.match(run("medium", "claude", "--apply").stderr, /opt-in.*external-skill/);
 });
 
-test("Cursor copies skills and refuses tiers with unverified hook support", (t) => {
+test("Cursor rehearses and applies tiers with only their skills", (t) => {
   const { home, run } = fixture(t);
-  result(run("small", "cursor", "--apply"));
+  const rehearsal = result(run("medium", "cursor", "--rehearse"));
+  assert.equal(rehearsal.hooksSkipped, "Cursor: hooks skipped, not supported");
+  assert.equal(rehearsal.samplesChecked, 0);
+  const applied = result(run("medium", "cursor", "--apply"));
+  assert.deepEqual(applied.items.map(({ id }) => id), ["local-skill"]);
+  assert.deepEqual(applied.totals, { standingTokens: 4, onUseTokens: 10 });
+  assert.equal(applied.settings, null);
   assert.equal(fs.lstatSync(join(home, ".cursor", "skills", "local-skill", "SKILL.md")).isFile(), true);
-  assert.match(run("medium", "cursor", "--apply").stderr, /tier includes hooks/);
+  assert.deepEqual(fs.readdirSync(join(home, ".cursor")), ["skills"]);
+  assert.equal(result(run("small", "cursor", "--rehearse")).hooksSkipped, undefined);
 });
 
 test("apply preserves an existing skill with different contents", (t) => {
