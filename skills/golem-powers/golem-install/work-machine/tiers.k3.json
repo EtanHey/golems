@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "tiers": {
+    "small": [],
+    "medium": [
+      "git-guardian",
+      "secret-read-guard",
+      "heredoc-guard"
+    ],
+    "large": [
+      "git-guardian",
+      "secret-read-guard",
+      "heredoc-guard"
+    ]
+  },
+  "items": {
+    "git-guardian": {
+      "kind": "hook",
+      "source": "skills/golem-powers/golem-install/work-machine/hooks/git-guardian.mjs",
+      "why": "Block destructive Git commands and recursive deletion of repository roots or home directories.",
+      "standingTokens": 0,
+      "onUseTokens": 22,
+      "dataOut": false,
+      "hook": {
+        "event": "PreToolUse",
+        "matcher": "Bash|PowerShell"
+      }
+    },
+    "secret-read-guard": {
+      "kind": "hook",
+      "source": "skills/golem-powers/golem-install/work-machine/hooks/secret-read-guard.mjs",
+      "why": "Keep credential files and environment values out of tool output.",
+      "standingTokens": 0,
+      "onUseTokens": 18,
+      "dataOut": false,
+      "hook": {
+        "event": "PreToolUse",
+        "matcher": "Bash|PowerShell|Read|Grep|Monitor"
+      }
+    },
+    "heredoc-guard": {
+      "kind": "hook",
+      "source": "skills/golem-powers/golem-install/work-machine/hooks/heredoc-guard.mjs",
+      "why": "Block command substitution inside unquoted shell heredocs.",
+      "standingTokens": 0,
+      "onUseTokens": 25,
+      "dataOut": false,
+      "hook": {
+        "event": "PreToolUse",
+        "matcher": "Bash"
+      }
+    }
+  },
+  "optIn": [],
+  "never": []
+}
