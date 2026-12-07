@@ -118,14 +118,16 @@ function acquireLock(file, now) {
     } catch (error) {
       if (fd !== undefined) { closeSync(fd); throw error; }
       if (error.code !== 'EEXIST') throw error;
-      let stat, record, observed;
+      let stat, record, observed, unreadable;
       try { stat = lstatSync(file); observed = readFileSync(file, 'utf8'); record = JSON.parse(observed); }
-      catch (error) { if (error.code === 'ENOENT') continue; stat ??= lstatSync(file); }
+      catch (error) { if (error.code === 'ENOENT') continue; stat ??= lstatSync(file); if (observed === undefined) unreadable = error.code ?? 'error'; }
       const valid = Number.isSafeInteger(record?.pid) && record.pid > 0 && Number.isFinite(Date.parse(record.started_at));
       const since = valid ? record.started_at : stat.mtime.toISOString();
       let dead = false;
       if (valid) { try { process.kill(record.pid, 0); } catch (error) { dead = error.code === 'ESRCH'; } }
       if (!dead && now - Date.parse(since) <= 6 * 3600000) throw new LockHeld(`lock held since ${since} by pid ${valid ? record.pid : 'UNKNOWN'}`);
+      // Reclaim deletes only the exact bytes it read, so an unreadable stale lock is never removed blind (#1495 review).
+      if (unreadable) throw new LockHeld(`stale lock unreadable (${unreadable}) since ${since}; restore its permissions or remove ${file}`);
       unlinkIfOwned(file, observed);
     }
   }

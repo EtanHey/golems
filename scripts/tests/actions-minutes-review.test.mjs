@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, lstatSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, lstatSync, utimesSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lintWorkflow, lintRepo, main } from '../ci/actions-minutes-lint.mjs';
@@ -88,6 +88,15 @@ test('N3 cleanup preserves a different token with the same pid, start and inode'
   assert.equal(readFileSync(file,'utf8'),replacement);
   assert.equal(typeof owned.token,'string');assert(owned.token.length>=32);
  }finally{rmSync(f.home,{recursive:true,force:true});}
+});
+test('N3 an unreadable stale lock is refused by name, never reported as a race',async t=>{
+ if(process.getuid?.()===0)return t.skip('root reads mode-000 files');
+ const f=setup(),file=join(f.state,'lock'),logs=[];
+ try{writeFileSync(file,JSON.stringify({pid:process.pid,started_at:new Date(f.now-8*3600000).toISOString()}));
+  utimesSync(file,new Date(f.now-8*3600000),new Date(f.now-8*3600000));chmodSync(file,0o000);
+  assert.equal(await runMeter({...f,log:line=>logs.push(line)}),2);
+  assert.match(logs[0],/stale lock unreadable \(EACCES\)/);assert(existsSync(file));
+ }finally{chmodSync(file,0o600);rmSync(f.home,{recursive:true,force:true});}
 });
 test('B6 unconfirmed partial lower bound alerts despite unknown plan; retry dedupes',async()=>{
  const f=setup(),logs=[];try{
