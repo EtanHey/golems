@@ -66,6 +66,10 @@ bun run test
 it instead of a bare `bun test`, which also picks up tests from any local
 untracked folders.
 
+## Starting on a new work machine?
+
+Open the [work-machine guide](skills/golem-powers/golem-install/work-machine/GUIDE.md) with your agent to choose and adapt skills for the company and Windows.
+
 ## Packages
 
 There are 10 workspace packages under `packages/`:
