@@ -189,7 +189,9 @@ function install(flags, home, alternateHome) {
   const groups = [];
   const hooks = [];
   const files = [];
-  const items = ids.map((id) => {
+  const items = [];
+  let hooksSkipped;
+  for (const id of ids) {
     if (manifest.optIn.some((name) => name.endsWith("*") ? id.startsWith(name.slice(0, -1)) : id === name)) {
       throw new Error("Tier includes an opt-in item: " + id);
     }
@@ -204,7 +206,10 @@ function install(flags, home, alternateHome) {
       if (!within(root, join(source, "SKILL.md"))?.isFile()) throw new Error("Missing source SKILL.md for " + id);
       target = join(home, app.skills, "skills", id);
     } else if (kind === "hook") {
-      if (!app.file) throw new Error("This tier includes hooks. Choose Claude Code or Codex for the work kit.");
+      if (!app.file) {
+        hooksSkipped = "Cursor: hooks skipped, not supported";
+        continue;
+      }
       if (item.hook?.event !== "PreToolUse" || typeof item.hook.matcher !== "string" || extname(source) !== ".mjs") {
         throw new Error("Expected a Node PreToolUse hook: " + id);
       }
@@ -221,8 +226,8 @@ function install(flags, home, alternateHome) {
     }
     const copies = planFiles(source, target, kind === "hook" ? configBase : home, kind === "hook");
     files.push(...copies);
-    return { id, kind, why, standingTokens, onUseTokens, source: item.source, target, filesToCopy: copies.filter(({ copy }) => copy).length };
-  });
+    items.push({ id, kind, why, standingTokens, onUseTokens, source: item.source, target, filesToCopy: copies.filter(({ copy }) => copy).length });
+  }
   const settings = hooks.length ? planSettings(config, configBase, app.file, groups) : null;
   const totals = { standingTokens: 0, onUseTokens: 0 };
   for (const item of items) {
@@ -250,7 +255,7 @@ function install(flags, home, alternateHome) {
   }
   return {
     mode: flags.rehearse ? "rehearsal" : flags.apply ? "apply" : "dry run",
-    app: flags.app, tier: flags.tier, items, totals, samplesChecked,
+    app: flags.app, tier: flags.tier, items, totals, samplesChecked, hooksSkipped,
     estimate: "Standing tokens estimate description characters / 4. On-use tokens estimate skill bytes / 4 or hook reason text.",
     settings: settings ? { target: settings.target, backup: Boolean(settings.before && settings.add.length), add: settings.add } : null,
     optIn: manifest.optIn,
@@ -262,6 +267,7 @@ function print(report) {
   console.log(report.estimate);
   console.table(report.items.map(({ id, kind, why, standingTokens, onUseTokens }) => ({ id, kind, why, standingTokens, onUseTokens }))
     .concat({ id: "TOTAL", ...report.totals }));
+  if (report.hooksSkipped) console.log(report.hooksSkipped);
   for (const { source, target, filesToCopy } of report.items) console.log(source + " → " + target + " (" + filesToCopy + " files to copy)");
   if (report.settings) {
     const { target, backup, add } = report.settings;
