@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "tiers": {
+    "small": [
+      "pr-loop-lite",
+      "never-fabricate-work"
+    ],
+    "medium": [
+      "pr-loop-lite",
+      "never-fabricate-work",
+      "large-plan-lite"
+    ],
+    "large": [
+      "pr-loop-lite",
+      "never-fabricate-work",
+      "large-plan-lite"
+    ]
+  },
+  "items": {
+    "pr-loop-lite": {
+      "kind": "skill",
+      "source": "skills/golem-powers/golem-install/work-machine/editions/pr-loop-lite",
+      "why": "Choose evidence for each change and verify pull request readiness.",
+      "standingTokens": 31,
+      "onUseTokens": 1080,
+      "dataOut": false
+    },
+    "never-fabricate-work": {
+      "kind": "skill",
+      "source": "skills/golem-powers/golem-install/work-machine/editions/never-fabricate-work",
+      "why": "Verify claims and account for every affected surface before reporting.",
+      "standingTokens": 36,
+      "onUseTokens": 637,
+      "dataOut": false
+    },
+    "large-plan-lite": {
+      "kind": "skill",
+      "source": "skills/golem-powers/golem-install/work-machine/editions/large-plan-lite",
+      "why": "Plan multi-step work in one file with proof for each step.",
+      "standingTokens": 29,
+      "onUseTokens": 498,
+      "dataOut": false
+    }
+  },
+  "optIn": [],
+  "never": []
+}
