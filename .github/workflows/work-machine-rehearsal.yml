@@ -65,7 +65,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
+          node-version: '24.22.1'
       - run: node --test skills/golem-powers/golem-install/work-machine/install.test.mjs
       - run: node skills/golem-powers/golem-install/work-machine/install.mjs --rehearse --tier ${{ matrix.tier }} --app claude
       - run: node skills/golem-powers/golem-install/work-machine/install.mjs --rehearse --tier ${{ matrix.tier }} --app codex
