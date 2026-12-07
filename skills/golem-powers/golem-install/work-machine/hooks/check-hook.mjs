@@ -8,11 +8,11 @@ export function shell(command, cwd = 'C:\\Work\\project', tool_name = 'Bash') {
   return { hook_event_name: 'PreToolUse', tool_name, tool_input: { command }, cwd };
 }
 
-export function check(name, input, expect) {
-  const child = spawnSync(process.execPath, [fileURLToPath(new URL(`./${name}.mjs`, import.meta.url))], {
+export function check(name, input, expect, { timeout = 3000, nodeArgs = [], reason } = {}) {
+  const child = spawnSync(process.execPath, [...nodeArgs, fileURLToPath(new URL(`./${name}.mjs`, import.meta.url))], {
     input: typeof input === 'string' ? input : JSON.stringify(input),
     encoding: 'utf8',
-    timeout: 3000,
+    timeout,
   });
   assert.ifError(child.error);
   assert.equal(child.stderr, '');
@@ -22,6 +22,7 @@ export function check(name, input, expect) {
   assert.equal(output.hookEventName, 'PreToolUse');
   assert.equal(output.permissionDecision, 'deny');
   assert.match(output.permissionDecisionReason, /^[^\r\n]+$/);
+  if (reason) assert.match(output.permissionDecisionReason, reason);
 }
 
 export function samples(name) {

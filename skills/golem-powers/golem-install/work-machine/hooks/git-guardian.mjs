@@ -5,6 +5,177 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
+// BEGIN GENERATED GUARD CODE (node sync-guard-shared.mjs)
+import { readSync, writeSync } from 'node:fs';
+import { Worker, isMainThread, parentPort } from 'node:worker_threads';
+
+const separator = /^[;&|()\n]$/;
+const assignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const simplePrefixes = new Set(['then', 'do', 'busybox', 'toybox']);
+const wrapperOptions = new Map([
+  ['command', []],
+  ['env', ['-u', '--unset', '-C', '--chdir', '-S', '--split-string']],
+  ['exec', ['-a']],
+  ['nohup', []],
+  ['sudo', ['-u', '-g', '-C', '-D', '-h', '-p', '-U', '-r', '-t', '-T', '--user', '--group']],
+  ['nice', ['-n', '--adjustment']],
+  ['time', ['-f', '-o', '--format', '--output']],
+  ['timeout', ['-s', '-k', '--signal', '--kill-after']],
+  ['xargs', ['-I', '-n', '-P', '-L', '-s', '-d', '-E', '-J', '-R', '-a',
+    '--max-args', '--max-procs', '--max-lines', '--max-chars', '--delimiter', '--arg-file']],
+]);
+
+function executable(word = '') {
+  return word.split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, '');
+}
+
+// Preserve Windows path separators. Keep raw words for the PowerShell
+// environment check, and distinguish shell operators from quoted operands.
+function* shellSegments(command, { redirects = false, powershell = false } = {}) {
+  let segment = [];
+  let index = 0;
+  while (index < command.length) {
+    const ch = command[index];
+    if (separator.test(ch)) {
+      if (segment.length) yield segment;
+      segment = [];
+      index++;
+    } else if (/\s/.test(ch)) {
+      index++;
+    } else if (ch === '#') {
+      while (index < command.length && command[index] !== '\n') index++;
+    } else if (redirects && /^[<>]$/.test(ch)) {
+      const start = index++;
+      while (index < command.length && command[index] === ch) index++;
+      const raw = command.slice(start, index);
+      segment.push({ value: raw, raw, redirect: true });
+    } else {
+      const start = index;
+      let value = '';
+      let quote = '';
+      while (index < command.length) {
+        const char = command[index];
+        const next = command[index + 1];
+        if (!quote && (separator.test(char) || /\s/.test(char) || (redirects && /^[<>]$/.test(char)))) break;
+        index++;
+        if (quote && char === quote) {
+          if (powershell && next === quote) {
+            value += char;
+            index++;
+          } else {
+            quote = '';
+          }
+        } else if (!quote && (char === '"' || char === "'")) {
+          quote = char;
+        } else if (!powershell && char === '\\' && next &&
+          ((quote === '"' && /^["\\]$/.test(next)) || (!quote && /^[\s;&|()'"]$/.test(next)))) {
+          value += quote ? char + next : next;
+          index++;
+        } else {
+          value += char;
+        }
+      }
+      if (quote) throw new Error('Unterminated shell quote');
+      segment.push({ value, raw: command.slice(start, index) });
+    }
+  }
+  if (segment.length) yield segment;
+}
+
+function unwrapCommand(words) {
+  let index = 0;
+  let runtimeArgs = false;
+  while (index < words.length) {
+    const word = words[index].value;
+    const name = executable(word);
+    if (assignment.test(word) || simplePrefixes.has(name)) {
+      index++;
+      continue;
+    }
+    const wrapper = name === 'gtimeout' ? 'timeout' : name === 'gxargs' ? 'xargs' : name;
+    if (!wrapperOptions.has(wrapper)) break;
+    const start = index++;
+    runtimeArgs ||= wrapper === 'xargs';
+    const options = wrapperOptions.get(wrapper);
+    while (index < words.length) {
+      const { value, redirect } = words[index];
+      if (redirect || !value.startsWith('-') || (value === '-' && wrapper !== 'env')) break;
+      // Lookup-only forms report a command name without executing it.
+      if (wrapper === 'command' && /^-[pvV]+$/.test(value) && /[vV]/.test(value)) return { name, index: start };
+      index++;
+      if (value === '--') break;
+      const equals = value.indexOf('=');
+      const flag = value.startsWith('--') && equals >= 0 ? value.slice(0, equals) : value;
+      if (wrapper === 'env' && (flag === '-S' || flag === '--split-string' || flag.startsWith('-S'))) {
+        const splitString = flag.startsWith('-S') && flag.length > 2 ? flag.slice(2)
+          : equals >= 0 ? value.slice(equals + 1) : words[index++]?.value;
+        // GNU env appends remaining operands to the split string. They must
+        // be inspected as part of the same invocation.
+        if (!splitString || index < words.length) throw new Error('Unsupported env split string');
+        return { splitString };
+      }
+      if (options.includes(flag) && equals < 0) index++;
+    }
+    if (wrapper === 'timeout' && words[index] && !words[index].redirect) index++;
+    if (wrapper === 'env') {
+      while (words[index] && assignment.test(words[index].value)) index++;
+      if (!words[index] || words[index].redirect) return { name: 'env', index: start, runtimeArgs };
+    }
+  }
+  const word = words[index];
+  return { name: word && !word.redirect ? executable(word.value) : '', index, runtimeArgs };
+}
+
+function readPayload() {
+  // One MiB of command text can expand to six MiB of JSON escapes.
+  const limit = 8 * 1024 * 1024;
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  const chunks = [];
+  let size = 0;
+  let bytes;
+  while ((bytes = readSync(0, chunk)) > 0) {
+    size += bytes;
+    if (size > limit) throw new Error('Hook payload exceeds input limit');
+    chunks.push(Buffer.from(chunk.subarray(0, bytes)));
+  }
+  return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+}
+
+function runGuard(entry, judge, invalid) {
+  if (!isMainThread) {
+    try {
+      parentPort.postMessage(judge(readPayload()));
+    } catch {
+      parentPort.postMessage(invalid);
+    }
+    return;
+  }
+  // A worker lets the parent deny even when analysis is stuck in synchronous
+  // JavaScript or filesystem I/O. The harness receives a normal deny record.
+  const finish = (reason) => {
+    if (reason) writeSync(1, JSON.stringify({ hookSpecificOutput: {
+      hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason,
+    } }) + '\n');
+    process.exit(0);
+  };
+  const budgetMs = 150;
+  const deadline = performance.now() + budgetMs;
+  const expired = 'Blocked: guard analysis exceeded its time limit.';
+  const timeout = setTimeout(() => finish(expired), budgetMs);
+  try {
+    const worker = new Worker(entry, { stdout: true, stderr: true });
+    worker.once('message', (reason) => {
+      clearTimeout(timeout);
+      finish(performance.now() > deadline ? expired : reason);
+    });
+    worker.once('error', () => finish(invalid));
+    worker.once('exit', () => finish(invalid));
+  } catch {
+    finish(invalid);
+  }
+}
+// END GENERATED GUARD CODE
+
 const fallbackBranches = new Set(['main', 'master']);
 const invalid = 'Blocked: the Git guard could not inspect this shell input.';
 const primary = 'Blocked: pushing to the default branch requires a human.';
@@ -115,7 +286,11 @@ function gitReason(args, cwd, paths) {
   if (operation === 'reset' && options.includes('--hard')) return 'Blocked: a hard reset can discard working changes.';
   if (operation === 'clean' && !options.some((x) => x === '--dry-run' || /^-[^-]*n/.test(x)) &&
       options.some((x) => x === '--force' || /^-[^-]*f/.test(x))) return 'Blocked: forced Git clean can delete untracked work.';
-  if (operation === 'branch' && options.some((x) => /^-[^-]*D/.test(x))) return 'Blocked: forced branch deletion can discard work.';
+  if (operation === 'branch' && (options.some((x) => /^-[^-]*D/.test(x)) ||
+      (options.some((x) => x === '--delete' || /^-[^-]*d/.test(x)) &&
+       options.some((x) => x === '--force' || /^-[^-]*f/.test(x))))) {
+    return 'Blocked: forced branch deletion can discard work.';
+  }
   if (operation === 'push') return pushReason(positionals, options, repository(cwd, paths), paths, namedRemote);
 }
 
@@ -147,33 +322,19 @@ function reachesRoot(word, cwd, root, paths, style) {
   });
 }
 
-function inspect(command, cwd, root, paths, depth = 0) {
+function inspect(command, cwd, root, paths, powershell, depth = 0) {
   if (depth > 12) return invalid;
-  // The tokenizer keeps quoted words together and treats separators inside
-  // them as data. Backslashes in Windows paths remain path separators.
-  const words = command.match(/#[^\n]*|(?:'[^']*'|"(?:\\["\\]|[^"])*"|\\[ ;&|]|[^\s;&|()'"])+|&&|\|\||[;&|()\n]/g) ?? [];
-  let commandWords = [];
-  for (const word of [...words, ';']) {
-    if (!/^(?:&&|\|\||[;&|()\n])$/.test(word)) {
-      commandWords.push(word);
+  for (const words of shellSegments(command, { powershell })) {
+    const { name, index, runtimeArgs, splitString } = unwrapCommand(words);
+    if (splitString !== undefined) {
+      const denial = inspect(splitString, cwd, root, paths, powershell, depth + 1);
+      if (denial) return denial;
       continue;
     }
-    if (!commandWords.length) continue;
-    const argv = commandWords.map((part) => part.replace(/'([^']*)'|"((?:\\["\\]|[^"])*)"/g,
-      (_, single, double) => single ?? double));
-    commandWords = [];
-    while (/^(?:sudo|command|exec|then|do|[\w]+=[^ ]*)$/.test(argv[0] ?? '')) argv.shift();
-    if (argv[0] === 'env') {
-      argv.shift();
-      if (argv[0] === '-S' || argv[0] === '--split-string') {
-        const denial = inspect(argv[1] ?? '', cwd, root, paths, depth + 1);
-        if (denial) return denial;
-        continue;
-      }
-      while (/^(?:-i|--ignore-environment|[\w]+=[^ ]*)$/.test(argv[0] ?? '')) argv.shift();
+    const argv = words.slice(index + 1).map(({ value }) => value);
+    if (runtimeArgs && /^(?:git|rm|rmdir|rd|del|erase|remove-item|ri|cmd|bash|sh|zsh|pwsh|powershell)$/.test(name)) {
+      return 'Blocked: xargs supplies arguments the Git guard cannot inspect.';
     }
-    const name = (argv.shift() ?? '').split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, '');
-    if (name.startsWith('#')) continue;
     if (['cd', 'chdir', 'set-location', 'pushd'].includes(name) && argv.length) {
       cwd = paths.resolve(cwd, argv[0] === '/d' ? argv[1] ?? '.' : argv[0]);
       continue;
@@ -192,33 +353,23 @@ function inspect(command, cwd, root, paths, depth = 0) {
         const nested = /^(?:cmd|pwsh|powershell)$/.test(name) && argv.length > index + 2
           ? argv.slice(index + 1).map((arg) => arg.includes(' ') ? `"${arg}"` : arg).join(' ')
           : argv[index + 1];
-        const denial = inspect(nested, cwd, root, paths, depth + 1);
+        const denial = inspect(nested, cwd, root, paths, /^(?:pwsh|powershell)$/.test(name), depth + 1);
         if (denial) return denial;
       }
     }
   }
 }
 
-let denial;
-try {
-  const payload = JSON.parse(readFileSync(0, 'utf8'));
-  if (typeof payload?.tool_name !== 'string' || !payload.tool_name) denial = invalid;
-  else if (['Bash', 'PowerShell'].includes(payload.tool_name)) {
-    const { command, workdir } = payload.tool_input ?? {};
-    const cwd = workdir ?? payload.cwd;
-    if (typeof cwd !== 'string' || !cwd || typeof command !== 'string' ||
-        command.length > 1024 * 1024 || command.includes('\0')) denial = invalid;
-    else {
-      const paths = pathApi(cwd);
-      const root = repository(cwd, paths)?.root ?? realPath(cwd);
-      denial = inspect(command, cwd, root, paths);
-    }
-  }
-} catch {
-  denial = invalid;
+function reason(payload) {
+  if (typeof payload?.tool_name !== 'string' || !payload.tool_name) return invalid;
+  if (!['Bash', 'PowerShell'].includes(payload.tool_name)) return;
+  const { command, workdir } = payload.tool_input ?? {};
+  const cwd = workdir ?? payload.cwd;
+  if (typeof cwd !== 'string' || !cwd || typeof command !== 'string' ||
+      command.length > 1024 * 1024 || command.includes('\0')) return invalid;
+  const paths = pathApi(cwd);
+  const root = repository(cwd, paths)?.root ?? realPath(cwd);
+  return inspect(command, cwd, root, paths, payload.tool_name === 'PowerShell');
 }
-if (denial) {
-  console.log(JSON.stringify({ hookSpecificOutput: {
-    hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: denial,
-  } }));
-}
+
+runGuard(new URL(import.meta.url), reason, invalid);

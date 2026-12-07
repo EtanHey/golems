@@ -4,6 +4,20 @@ import { check, samples, shell } from './check-hook.mjs';
 const hook = 'secret-read-guard';
 samples(hook);
 
+test('shell wrappers apply the same policy as direct file readers', () => {
+  for (const prefix of ['timeout 5', 'nohup', 'time', 'nice', 'nice -n 5', 'env MODE=local', 'sudo', 'sudo -u demo']) {
+    check(hook, shell(`${prefix} cat .env`), 'deny');
+    check(hook, shell(`${prefix} cat README.md`), 'allow');
+  }
+  check(hook, shell('printf "%s\\n" .env | xargs cat'), 'deny');
+  check(hook, shell('printf "%s\\n" .env | xargs -i cat'), 'deny');
+  check(hook, shell('printf "%s\\n" README.md | xargs echo'), 'allow');
+});
+
+test('incomplete quotes deny promptly', () => {
+  check(hook, shell('echo "unfinished'), 'deny', { timeout: 200 });
+});
+
 test('test_printing_shapes_are_refused and test_lead_round3_env_tools_are_refused', () => {
   for (const command of [
     'cat .env', 'head -n 2 production.env', 'diff .env .env.example',
