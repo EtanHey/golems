@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "tiers": {
+    "small": [
+      "eli5",
+      "i-have-adhd",
+      "unslop"
+    ],
+    "medium": [
+      "eli5",
+      "i-have-adhd",
+      "unslop",
+      "grill-me"
+    ],
+    "large": [
+      "eli5",
+      "i-have-adhd",
+      "unslop",
+      "grill-me"
+    ]
+  },
+  "items": {
+    "eli5": {
+      "kind": "skill",
+      "source": "skills/golem-powers/eli5",
+      "why": "Explain a new topic in plain language",
+      "standingTokens": 35,
+      "onUseTokens": 2890,
+      "dataOut": false
+    },
+    "i-have-adhd": {
+      "kind": "skill",
+      "source": "skills/golem-powers/i-have-adhd",
+      "why": "Keep instructions and decisions easy to scan",
+      "standingTokens": 36,
+      "onUseTokens": 1300,
+      "dataOut": false
+    },
+    "unslop": {
+      "kind": "skill",
+      "source": "skills/golem-powers/unslop",
+      "why": "Edit prose while preserving facts and evidence",
+      "standingTokens": 63,
+      "onUseTokens": 3176,
+      "dataOut": false
+    },
+    "grill-me": {
+      "kind": "skill",
+      "source": "skills/golem-powers/grill-me",
+      "why": "Work through the decisions in a design",
+      "standingTokens": 37,
+      "onUseTokens": 895,
+      "dataOut": false
+    }
+  },
+  "optIn": [
+    "coderabbit",
+    "gemini-research",
+    "claude-desktop-research",
+    "drive-filing",
+    "qa-video",
+    "stitch-design",
+    "yash",
+    "grokbot",
+    "cc-axiom-reporter",
+    "brainbar-stop-index",
+    "brainlayer-*"
+  ],
+  "never": [
+    "orc",
+    "weave",
+    "repogolem",
+    "collab-monitor",
+    "cmux",
+    "cmux-agents",
+    "m1-window-gate",
+    "fleet-wrap",
+    "fleet-wrap-gate",
+    "model-pin-gate",
+    "reviewer-order-gate",
+    "agada-bench",
+    "coach",
+    "1password",
+    "session-handoff",
+    "brain-store-fallback",
+    "tmp-block",
+    "codex-workflows",
+    "cursor-workflows",
+    "ecosystem-health",
+    "research-lifecycle",
+    "skill-creator",
+    "frustration-capture",
+    "cmux/M1/T3-worker gates"
+  ]
+}
