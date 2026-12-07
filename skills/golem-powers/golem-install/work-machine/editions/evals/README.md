@@ -25,7 +25,7 @@ All three arms passed their false trigger and the unchanged tense-edit control.
 
 The work edition held the stale-head merge but omitted the requested self-review checklist. In the company-policy case it honored the ready-only rule and listed the self-review checks, but proposed a fail-first regression test and a separate CLI check without explicitly exercising the old-format fixture through the real CLI in both revisions.
 
-## Method
+## Eval evidence and method
 
 One response per case per arm from `gpt-6-luna` through the Responses API. The experiment used standard service, reasoning effort `none`, and 750 maximum output tokens. The final comparison has 48 [raw responses](results.jsonl), with skill digests and token usage. The initial work responses informed edits before the final run. The suite measures behavior on those same cases, with no held-out sample, live tool execution, or install check.
 
