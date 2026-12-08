@@ -40,7 +40,8 @@ image, total tokens, and the projected share of the weekly limit. The default ce
 (`--max-weekly-pct`). When weekly share is unmeasured, use the fallback ceiling of 200 stills
 (`--max-stills`). Without token history, the gate labels its estimate from upload dimensions.
 Use repeatable `--history-workdir <dir>` for prior helper receipts. Subscription admission needs
-no lead spending authorization.
+no lead spending authorization. Subscription usage consumes the weekly limit. Do not call it
+free.
 
 For a metered or mixed route, state the dollar estimate from tokenlayer's per-image price.
 Above $5, hold and state the cost unless a lead-authorized ceiling is recorded.

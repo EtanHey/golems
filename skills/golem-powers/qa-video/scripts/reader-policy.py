@@ -175,9 +175,14 @@ def session_arguments(workdirs):
 
 
 def read_cost(work, history):
-    model = subprocess.check_output([
-        sys.executable, Path(__file__).with_name('model-role.py'), 'claude.subagent.cheap',
-    ], text=True, timeout=5).strip()
+    try:
+        model = subprocess.check_output([
+            sys.executable, Path(__file__).with_name('model-role.py'), 'claude.subagent.cheap',
+        ], stderr=subprocess.PIPE, text=True, timeout=5).strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}, 'reader model lookup failed'
+    if not model:
+        return {}, 'reader model lookup returned no model'
     try:
         result = subprocess.run([
             os.environ.get('TOKENLAYER_BIN') or DEFAULT_TOKENLAYER, 'read-cost', '--model', model,
@@ -192,6 +197,13 @@ def read_cost(work, history):
                 or any(key not in quote or (quote[key] is not None and not nonnegative(quote[key]))
                        for key in ('tokens_per_image', 'weekly_pct_per_mtok', 'usd_per_image'))):
             return {}, 'invalid response'
+        basis = quote['route_basis']
+        for key in ('oauth', 'api_key', 'other'):
+            count = basis.get(key)
+            if type(count) is not int or count < 0:
+                return {}, f'invalid route_basis.{key} count'
+        if basis['other'] > 0:
+            return {'route_basis': basis}, 'route_basis.other > 0'
         return quote, 'route unknown' if quote['route'] == 'unknown' else None
     except subprocess.TimeoutExpired:
         return {}, 'timed out'
@@ -218,7 +230,7 @@ def subscription_cost(row):
     weekly = total / 1_000_000 * rate if rate is not None else None
     row.update(tokens_per_image=tokens, tokens_per_image_source=source,
                estimated_tokens=total, estimated_weekly_pct=weekly)
-    estimate = f'Visual cost estimate: {count} stills x {tokens:g} tokens = {total:g} tokens'
+    estimate = f'Visual cost estimate: {count} stills x {tokens:g} tokens = {total:,.0f} tokens'
     if weekly is None:
         print(f'{estimate} (basis: {source}); weekly share unmeasured; '
               f'fallback stills ceiling: {row["max_stills"]}', file=sys.stderr)
@@ -306,7 +318,9 @@ def admit(work, images, price=None, authorized_usd=None, authorized_by=None, *,
             row.update(auth, ceiling_usd=ceiling)
             if fallback:
                 price = FALLBACK_USD_PER_STILL
-                print(f'tokenlayer unavailable ({fallback}): fallback ${price:.2f}/still '
+                label = ('tokenlayer route unknown' if fallback == 'route unknown'
+                         else f'tokenlayer unavailable ({fallback})')
+                print(f'{label}: fallback ${price:.2f}/still '
                       'planning allowance, no-data fallback', file=sys.stderr)
             if price is None:
                 price = quote['usd_per_image']
