@@ -11,10 +11,14 @@ The child needs no tools for the read. This is an instruction, not removal of
 its tools, hooks, host instructions or memory. No approval-required/pausing mode.
 
 1. `default.sh plan` starts the run; extract, then `reader-policy.py admit <workdir>`
-   admits the WHOLE dense index or all targeted stills. State sheets x allowance
-   ($0.10/sheet including a retry AND the readiness request), never split to evade
-   $5 COST_HOLD. A quoted lead ceiling may be attested using --authorized-usd and
-   --authorized-by. Re-plan clears it; the policy cannot authenticate approval.
+   admits the WHOLE dense index or all targeted stills. State the estimate in
+   the unit printed by the tokenlayer-backed gate. Subscription uses stills and
+   projected weekly share, with a default ceiling of 2% or 200 stills when the
+   share is unmeasured. Metered and mixed use tokenlayer's per-image price.
+   An unavailable or unknown route uses the labelled $0.10/still no-data fallback.
+   Never split to evade admission. Above $5 on the dollar gate, hold unless a
+   quoted lead ceiling is attested using --authorized-usd and --authorized-by.
+   Re-plan clears it; the policy cannot authenticate approval.
 2. Resolve claude.subagent.cheap from standards/model-roles.json through
    scripts/model-role.py (or scripts/model-roles.mjs in a checkout). Match the
    live orchestrator_capabilities catalog, pin providerInstanceId/model and use

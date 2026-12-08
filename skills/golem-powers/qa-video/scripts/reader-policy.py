@@ -4,7 +4,9 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import re
 import sys
 import subprocess
 import tempfile
@@ -13,6 +15,10 @@ import uuid
 
 NO_READS = 'TOOLING FAILURE: no frames were read (no frames read); STOP, no QA verdict'
 MAX_IMAGE_EDGE = 2000
+DEFAULT_TOKENLAYER = Path.home() / 'Gits/tokenlayer/bin/tokenlayer'
+FALLBACK_USD_PER_STILL = .10
+MAX_WEEKLY_PCT = 2
+MAX_STILLS = 200
 # Claude Code 2.1.336's attachment input byte budget. A live read preserved
 # a 498,537-byte JPEG but converted 587,620- and 886,758-byte PNGs.
 MAX_IMAGE_BYTES = 512_000
@@ -128,12 +134,14 @@ def authorization(row):
     return amount
 
 
-def admit_cost(sheets, price=0.10, ceiling=5):
+def admit_cost(sheets, price=FALLBACK_USD_PER_STILL, ceiling=5, basis=None):
     if not math.isfinite(price) or price <= 0:
         raise ValueError('positive finite price-per-sheet-usd required')
     estimate = round(sheets*price, 6)
-    print(f'Visual cost estimate: {sheets} sheets x ${price:.2f} = ${estimate:.2f} '
-          '(planning allowance including one retry; actual billing may differ)', file=sys.stderr)
+    price_text = f'{price:.2f}' if round(price, 2) == price else str(price)
+    basis = basis or 'planning allowance including one retry; actual billing may differ'
+    print(f'Visual cost estimate: {sheets} sheets x ${price_text} = ${estimate:.2f} '
+          f'(basis: {basis})', file=sys.stderr)
     if not math.isfinite(estimate) or estimate > ceiling:
         if ceiling == 5:
             raise ValueError('COST_HOLD: estimate exceeds $5; stop and state cost before reading')
@@ -141,7 +149,123 @@ def admit_cost(sheets, price=0.10, ceiling=5):
     return estimate
 
 
-def admit(work, images, price=.10, authorized_usd=None, authorized_by=None):
+def nonnegative(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def session_arguments(workdirs):
+    sessions = {}
+    for work in dict.fromkeys(Path(directory).resolve() for directory in workdirs):
+        for path in sorted(work.rglob('helper-receipts/*.json')):
+            try:
+                row = json.loads(path.read_text())
+                session = row.get('provider_session_id')
+                if not isinstance(session, str) or not re.fullmatch(r'[0-9a-f-]{36}', session):
+                    continue
+                attachments = row.get('source_send', {}).get('attachments')
+                count = len(attachments) if isinstance(attachments, list) else row.get('read_count')
+                if type(count) is int and count > 0:
+                    sessions[session] = max(count, sessions.get(session, 0))
+            except (OSError, ValueError, AttributeError):
+                continue
+    return [arg for session, count in sessions.items() for arg in ('--session', f'{session}:{count}')]
+
+
+def read_cost(work, history):
+    try:
+        model = subprocess.check_output([
+            sys.executable, Path(__file__).with_name('model-role.py'), 'claude.subagent.cheap',
+        ], stderr=subprocess.PIPE, text=True, timeout=5).strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}, 'reader model lookup failed'
+    if not model:
+        return {}, 'reader model lookup returned no model'
+    try:
+        result = subprocess.run([
+            os.environ.get('TOKENLAYER_BIN') or DEFAULT_TOKENLAYER, 'read-cost', '--model', model,
+            *session_arguments([work, *history]),
+        ], capture_output=True, text=True, timeout=20)
+        if result.returncode:
+            return {}, f'exit {result.returncode}'
+        quote = json.loads(result.stdout)
+        if (not isinstance(quote, dict) or quote.get('route') not in
+                ('subscription', 'metered', 'mixed', 'unknown')
+                or not isinstance(quote.get('route_basis'), dict)
+                or any(key not in quote or (quote[key] is not None and not nonnegative(quote[key]))
+                       for key in ('tokens_per_image', 'weekly_pct_per_mtok', 'usd_per_image'))):
+            return {}, 'invalid response'
+        basis = quote['route_basis']
+        for key in ('oauth', 'api_key', 'other'):
+            count = basis.get(key)
+            if type(count) is not int or count < 0:
+                return {}, f'invalid route_basis.{key} count'
+        if basis['other'] > 0:
+            return {'route_basis': basis}, 'route_basis.other > 0'
+        return quote, 'route unknown' if quote['route'] == 'unknown' else None
+    except subprocess.TimeoutExpired:
+        return {}, 'timed out'
+    except OSError:
+        return {}, 'binary unavailable'
+    except ValueError:
+        return {}, 'invalid JSON'
+
+
+def subscription_cost(row):
+    count = len(row['sheets'])
+    tokens = row['tokens_per_image']
+    source = row['tokens_per_image_source']
+    if tokens is None:
+        # Apply Anthropic's approximate image-token formula to the actual upload dimensions.
+        pixels = 0
+        for image in row['sheets']:
+            _, width, height = image_dimensions(row['upload_paths'].get(image, image))
+            pixels += width * height
+        tokens = pixels / 750 / count
+        source = 'fallback estimate, no history'
+    total = tokens * count
+    rate = row['weekly_pct_per_mtok']
+    weekly = total / 1_000_000 * rate if rate is not None else None
+    row.update(tokens_per_image=tokens, tokens_per_image_source=source,
+               estimated_tokens=total, estimated_weekly_pct=weekly)
+    estimate = f'Visual cost estimate: {count} stills x {tokens:g} tokens = {total:,.0f} tokens'
+    if weekly is None:
+        print(f'{estimate} (basis: {source}); weekly share unmeasured; '
+              f'fallback stills ceiling: {row["max_stills"]}', file=sys.stderr)
+    else:
+        print(f'{estimate} ~ {weekly:g}% of the weekly limit (basis: {source}; '
+              f'tokenlayer weekly history; ceiling: {row["max_weekly_pct"]:g}%)', file=sys.stderr)
+    validate_subscription(row)
+
+
+def validate_subscription(row):
+    count = len(row['sheets'])
+    tokens = row['tokens_per_image']
+    rate = row['weekly_pct_per_mtok']
+    ceiling = row['max_weekly_pct']
+    max_stills = row['max_stills']
+    if (not count or not nonnegative(tokens) or tokens == 0
+            or row['tokens_per_image_source'] not in ('proxy_usage sessions', 'fallback estimate, no history')
+            or not nonnegative(ceiling) or not 0 < ceiling <= 100
+            or type(max_stills) is not int or max_stills < 1
+            or (rate is not None and not nonnegative(rate))):
+        raise ValueError('COST_HOLD: invalid recorded subscription estimate or ceiling')
+    total = tokens * count
+    weekly = total / 1_000_000 * rate if rate is not None else None
+    if (not nonnegative(row['estimated_tokens']) or row['estimated_tokens'] != total
+            or (weekly is not None and not nonnegative(row['estimated_weekly_pct']))
+            or row['estimated_weekly_pct'] != weekly):
+        raise ValueError('COST_HOLD: recorded subscription estimate does not match admitted stills')
+    if weekly is None and count > max_stills:
+        raise ValueError(f'COST_HOLD: {count} stills exceed fallback stills ceiling {max_stills}')
+    if weekly is not None and weekly > ceiling:
+        raise ValueError(f'COST_HOLD: estimated weekly share exceeds ceiling of {ceiling:g}%')
+
+
+def admit(work, images, price=None, authorized_usd=None, authorized_by=None, *,
+          history=(), max_weekly_pct=MAX_WEEKLY_PCT, max_stills=MAX_STILLS):
     work = Path(work).resolve()
     run_path = work/'visual/run.json'
     run = json.loads(run_path.read_text()) if run_path.is_file() else begin(work)
@@ -150,25 +274,60 @@ def admit(work, images, price=.10, authorized_usd=None, authorized_by=None):
     previous = {}
     auth = {} if authorized_usd is None and authorized_by is None else {
         'authorized_usd': authorized_usd, 'authorized_by': authorized_by}
-    authorization(auth)
     if old_path.is_file():
         old = json.loads(old_path.read_text())
         if old.get('run_id') == run['run_id']:
-            authorization(old)  # corrupt prior authorization must fail closed
+            if old.get('status') == 'ADMITTED':
+                validate_cost(old)
+                if 'upload_paths' in old:
+                    previous = old
             if not auth:
-                if old.get('status') == 'ADMITTED' and not 0 <= old['estimated_usd'] <= authorization(old):
-                    raise ValueError('COST_HOLD: recorded estimate exceeds authorization')
                 auth = {k: old[k] for k in ('authorized_usd', 'authorized_by') if k in old}
+            if price is not None:
+                price = max(price, old.get('price_per_sheet_usd', price))
             images = list(dict.fromkeys(old.get('sheets', []) + images))
-            price = max(price, old.get('price_per_sheet_usd', price))
-            if old.get('status') == 'ADMITTED' and 'upload_paths' in old:
-                previous = old
-    row = {**run, **auth, 'sheets': images, 'price_per_sheet_usd': price, 'status': 'PENDING'}
+    row = {**run, 'sheets': images, 'status': 'PENDING'}
     try:
-        row['estimated_usd'] = round(len(images)*price, 6)
-        admit_cost(len(images), price, authorization(row))
         if not images:
             raise ValueError('COST_PENDING: no sheets yet; extract then admit the whole index')
+        # Explicit prices are only used by the legacy evaluation adapter.
+        quote, fallback = read_cost(work, history) if price is None else ({}, None)
+        route = quote.get('route', 'unknown')
+        subscription = route == 'subscription'
+        tokens = quote.get('tokens_per_image') or None
+        row.update(route=route, route_basis=quote.get('route_basis'),
+                   unit='stills+weekly_pct' if subscription else 'usd',
+                   tokens_per_image=tokens, tokens_per_image_source='proxy_usage sessions' if tokens else None,
+                   fallback_reason=fallback)
+        if subscription:
+            if (not nonnegative(max_weekly_pct) or not 0 < max_weekly_pct <= 100
+                    or type(max_stills) is not int or max_stills < 1):
+                raise ValueError('COST_HOLD: positive stills ceiling and weekly ceiling in (0, 100] required')
+            row.update(weekly_pct_per_mtok=quote['weekly_pct_per_mtok'],
+                       max_weekly_pct=max_weekly_pct, max_stills=max_stills)
+            reasons = []
+            if tokens is None:
+                reasons.append('no token history')
+            if row['weekly_pct_per_mtok'] is None:
+                reasons.append('weekly share unmeasured')
+            row['fallback_reason'] = ', '.join(reasons) or None
+            if tokens is not None:
+                subscription_cost(row)
+        else:
+            ceiling = authorization(auth)
+            row.update(auth, ceiling_usd=ceiling)
+            if fallback:
+                price = FALLBACK_USD_PER_STILL
+                label = ('tokenlayer route unknown' if fallback == 'route unknown'
+                         else f'tokenlayer unavailable ({fallback})')
+                print(f'{label}: fallback ${price:.2f}/still '
+                      'planning allowance, no-data fallback', file=sys.stderr)
+            if price is None:
+                price = quote['usd_per_image']
+                if not price:
+                    raise ValueError('COST_HOLD: tokenlayer has no USD per-still estimate for this route')
+            row.update(price_per_sheet_usd=price, estimated_usd=round(len(images)*price, 6))
+            admit_cost(len(images), price, ceiling, 'tokenlayer price' if quote and not fallback else None)
         row.update(image_sha256={}, upload_paths={}, source_sha256={})
         directory = work/'visual/uploads'/run['run_id']
         for image in images:
@@ -183,13 +342,38 @@ def admit(work, images, price=.10, authorized_usd=None, authorized_by=None):
             if upload != image:
                 row['upload_paths'][image] = upload
                 row['source_sha256'][image] = source_sha
+        if subscription and tokens is None:
+            subscription_cost(row)
         row['status'] = 'ADMITTED'
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         row['status'] = 'COST_HOLD'
         save(work/'visual/cost-admission.json', row)
         raise ValueError(str(error)) from None
     save(work/'visual/cost-admission.json', row)
     return work/'visual/cost-admission.json'
+
+
+def validate_cost(row):
+    if row.get('route') == 'subscription' and row.get('unit') == 'stills+weekly_pct':
+        validate_subscription(row)
+        return
+    # Pre-tokenlayer admissions have neither route nor unit.
+    if ('route' in row or 'unit' in row) and (
+            row.get('unit') != 'usd' or row.get('route') not in ('metered', 'mixed', 'unknown')):
+        raise ValueError('COST_HOLD: route and admission unit do not match')
+    ceiling = authorization(row)
+    if 'unit' in row and row.get('ceiling_usd') != ceiling:
+        raise ValueError('COST_HOLD: recorded ceiling does not match authorization')
+    price = row['price_per_sheet_usd']
+    if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
+        raise ValueError('COST_HOLD: positive finite price-per-sheet-usd required')
+    estimate = round(len(row['sheets']) * price, 6)
+    if not nonnegative(estimate) or not nonnegative(row['estimated_usd']) or row['estimated_usd'] != estimate:
+        raise ValueError('COST_HOLD: recorded estimate does not match sheet count times price')
+    if not 0 <= row['estimated_usd'] <= ceiling:
+        if ceiling == 5:
+            raise ValueError('COST_HOLD: run estimate exceeds $5')
+        raise ValueError(f'COST_HOLD: run estimate ${row["estimated_usd"]:.2f} exceeds ${ceiling:.2f}')
 
 
 def validate(admission, images):
@@ -200,17 +384,7 @@ def validate(admission, images):
     run = json.loads((path.parent/'run.json').read_text())
     if row.get('status') != 'ADMITTED' or row.get('run_id') != run.get('run_id'):
         raise ValueError('COST_ADMISSION_REQUIRED: missing, held or stale run admission')
-    ceiling = authorization(row)
-    price = row['price_per_sheet_usd']
-    if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
-        raise ValueError('COST_HOLD: positive finite price-per-sheet-usd required')
-    estimate = round(len(row['sheets']) * price, 6)
-    if not math.isfinite(estimate) or row['estimated_usd'] != estimate:
-        raise ValueError('COST_HOLD: recorded estimate does not match sheet count times price')
-    if not 0 <= row['estimated_usd'] <= ceiling:
-        if ceiling == 5:
-            raise ValueError('COST_HOLD: run estimate exceeds $5')
-        raise ValueError(f'COST_HOLD: run estimate ${row["estimated_usd"]:.2f} exceeds ${ceiling:.2f}')
+    validate_cost(row)
     for image in images:
         image = str(Path(image).resolve())
         if image not in row['sheets']:
@@ -267,22 +441,25 @@ def main():
         p = argparse.ArgumentParser()
         p.add_argument('action'); p.add_argument('work', type=Path)
         p.add_argument('--index', type=Path)
-        p.add_argument('--price-per-sheet-usd', type=float, default=.10)
+        p.add_argument('--history-workdir', type=Path, action='append', default=[])
+        p.add_argument('--max-weekly-pct', type=float, default=MAX_WEEKLY_PCT)
+        p.add_argument('--max-stills', type=int, default=MAX_STILLS)
         p.add_argument('--authorized-usd', type=float)
         p.add_argument('--authorized-by')
         p.add_argument('images', nargs='*')
-        a = p.parse_args()
+        a = p.parse_intermixed_args()
         auth = {} if a.authorized_usd is None and a.authorized_by is None else {
             'authorized_usd': a.authorized_usd, 'authorized_by': a.authorized_by}
-        authorization(auth)
         if a.action == 'plan':
             begin(a.work, auth)
         index = a.index or a.work/'dense/index.tsv'
         if not a.images and not index.is_file() and a.action == 'plan':
+            authorization(auth)
             print('COST_PENDING: whole-run index not ready; admit after extraction, before ANY reader', file=sys.stderr)
             return
-        admit(a.work, a.images or index_images(index), a.price_per_sheet_usd,
-              a.authorized_usd, a.authorized_by)
+        admit(a.work, a.images or index_images(index), authorized_usd=a.authorized_usd,
+              authorized_by=a.authorized_by, history=a.history_workdir,
+              max_weekly_pct=a.max_weekly_pct, max_stills=a.max_stills)
     else:
         p = argparse.ArgumentParser()
         p.add_argument('work'); p.add_argument('transcript')

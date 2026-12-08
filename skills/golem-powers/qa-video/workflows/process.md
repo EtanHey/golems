@@ -174,12 +174,19 @@ is `DENSE_MAX_GB=5` by default; see provenance.md for retention controls.
 ## Phase 4: Gatherers Read the Sheets, You Judge the Text, Then Re-Densify
 
 **Admit before dispatch:** `default.sh plan` starts the current run ID. After extraction run
-`python3 "$SCRIPTS/reader-policy.py" admit "$MEDIADIR"` to count the entire dense/index.tsv,
-state sheets × price and write visual/cost-admission.json. Above $5 STOP unless a lead-authorized
-ceiling is recorded (SKILL.md cost section). The flags record an attestation the script cannot
-verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with
---authorized-by naming that lead; otherwise hold. Re-plan clears the authorization; record it
-after default.sh plan. Every helper/delegate
+`python3 "$SCRIPTS/reader-policy.py" admit "$MEDIADIR"` to count the entire dense/index.tsv
+and write visual/cost-admission.json. The gate gets the reader route and rates from
+`tokenlayer read-cost`. On subscription, report stills, estimated tokens and projected weekly
+share. The default ceiling is 2% of the weekly limit, or 200 stills when weekly share is
+unmeasured. Subscription admission needs no lead authorization.
+
+For metered or mixed routes, report the dollar estimate from tokenlayer's per-image price.
+Hold above $5 unless a lead-authorized ceiling is recorded. Hold for a quote if a metered or
+mixed route has no per-image price. If tokenlayer is unavailable or the route is unknown,
+report the labelled no-data fallback of $0.10 per still. For the dollar gate, pass
+`--authorized-usd` only when the brief quotes the lead's explicit amount, with
+`--authorized-by` naming that lead. The script records the attestation and cannot verify it.
+Re-plan clears the authorization. Record it after `default.sh plan`. Every helper/delegate
 receives opaque IDs only; the parent validates admission locally before uploads.
 A successful pointer read cannot replace gathering. If all gatherers fail, STOP with
 "no frames were read", no QA verdict; retain transcript evidence notes only.

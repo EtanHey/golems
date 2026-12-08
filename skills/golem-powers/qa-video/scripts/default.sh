@@ -59,8 +59,9 @@ EOF
   bash "$SCRIPTS/run-step.sh" "$WORKDIR" dense -- bash "$SCRIPTS/dense-windows.sh" "$VIDEO" "$WORKDIR/cues.tsv" "$WORKDIR/dense" 10
 Before any reader dispatch: run python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR" to admit the whole dense/index.tsv.
 For targeted debrief/review stills: use admit "$WORKDIR" <all moment paths> instead.
-Before any reader dispatch: estimate ALL sheets x price (default \$0.10/sheet including retry); above \$5 STOP and state cost unless a lead-authorized ceiling is recorded (SKILL.md cost section).
-Authorization flags record an attestation the script cannot verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with --authorized-by naming that lead; otherwise hold.
+State the whole-run estimate in the unit printed by the tokenlayer-backed gate. Subscription uses stills and weekly share (default 2%, or 200 stills when weekly share is unmeasured).
+Metered and mixed routes use tokenlayer prices; unavailable or unknown uses a labelled \$0.10/still fallback. Above \$5 STOP and state cost unless a lead-authorized ceiling is recorded (SKILL.md cost section).
+On the dollar gate, authorization flags record an attestation the script cannot verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with --authorized-by naming that lead; otherwise hold.
 Re-plan clears authorization; record it with reader-policy.py admit AFTER default.sh plan (this wrapper does not forward authorization flags).
 Gather: visible T3 child per window (<=8 sheets); no shell fallback.
 EOF
@@ -75,8 +76,9 @@ EOF
   (exit STILLS_READY: read transcript.srt, plan.json and debrief.md; the moment-NN-start.jpg / moment-NN-midpoint.jpg stills go to gatherers)
 Before any reader dispatch: run python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR" to admit the whole dense/index.tsv.
 For targeted debrief/review stills: use admit "$WORKDIR" <all moment paths> instead.
-Before any reader dispatch: estimate ALL stills x price (default \$0.10/still including retry); above \$5 STOP and state cost unless a lead-authorized ceiling is recorded (SKILL.md cost section).
-Authorization flags record an attestation the script cannot verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with --authorized-by naming that lead; otherwise hold.
+State the whole-run estimate in the unit printed by the tokenlayer-backed gate. Subscription uses stills and weekly share (default 2%, or 200 stills when weekly share is unmeasured).
+Metered and mixed routes use tokenlayer prices; unavailable or unknown uses a labelled \$0.10/still fallback. Above \$5 STOP and state cost unless a lead-authorized ceiling is recorded (SKILL.md cost section).
+On the dollar gate, authorization flags record an attestation the script cannot verify: pass --authorized-usd only when the brief quotes the lead's explicit dollar amount, with --authorized-by naming that lead; otherwise hold.
 Re-plan clears authorization; record it with reader-policy.py admit AFTER default.sh plan (this wrapper does not forward authorization flags).
 Gather: visible T3 child per window (<=8 stills); no shell fallback.
 EOF

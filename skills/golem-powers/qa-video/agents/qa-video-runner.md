@@ -24,10 +24,18 @@ stills. Full-pass/full-coverage/rigorous/exhaustive, visual catalogs or silent
 video select ../workflows/gems.md's exhaustive override. Never reduce coverage
 because dispatch is missing. State every unread window NOT DETERMINED.
 Run ../scripts/default.sh plan first; admit the whole index/all targeted stills
-with reader-policy.py before any reader dispatch. Default allowance $0.10 per
-sheet including one retry and readiness; hold above $5 unless the brief quotes a lead-authorized
-ceiling. --authorized-usd and --authorized-by are an unverifiable attestation;
-re-plan clears it. A parent must validate admission before every window upload.
+with reader-policy.py before any reader dispatch. The gate gets the reader route and
+rates from `tokenlayer read-cost`. On subscription, report stills, estimated tokens and
+projected weekly share. The default ceiling is 2% of the weekly limit, or 200 stills
+when weekly share is unmeasured. Subscription admission needs no lead authorization.
+
+For metered or mixed routes, report the dollar estimate from tokenlayer's per-image
+price. Hold above $5 unless the brief quotes a lead-authorized ceiling. Hold for a
+quote if a metered or mixed route has no per-image price. If tokenlayer is unavailable
+or the route is unknown, report the labelled no-data fallback of $0.10 per still.
+On the dollar gate, `--authorized-usd` and `--authorized-by` record an attestation
+the script cannot verify. Re-plan clears it. A parent must validate admission before
+every window upload.
 
 Use run-step.sh for media work and verify its exit receipt and outputs. Update
 progress.txt with phase, windows prepared/read and deadline. Preserve transcript

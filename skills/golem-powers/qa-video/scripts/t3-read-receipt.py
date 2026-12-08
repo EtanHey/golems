@@ -347,9 +347,7 @@ def verify(work, row, provider_session, *, read_thread=fresh_thread, read_hub=fr
     if current['run_id'] != admission['run_id']:
         raise ValueError('run changed during hub verification')
     return {'image_sha256': successful, 'read_count': len(successful), 'evidence_sha256': evidence_hash,
-            'hub_rows': hub_rows, 'provider_session_id': session.stem, 'model': model, 'child_link': thread['link'],
-            'window_estimated_usd': round(len(paths)*admission['price_per_sheet_usd'], 6),
-            'whole_run_estimated_usd': admission['estimated_usd'], 'authorized_ceiling_usd': policy.authorization(admission)}
+            'hub_rows': hub_rows, 'provider_session_id': session.stem, 'model': model, 'child_link': thread['link']}
 
 
 def record(work, activity_path, send_path, findings_path, *, provider_session, named_model=None,
@@ -362,6 +360,19 @@ def record(work, activity_path, send_path, findings_path, *, provider_session, n
            'findings': json.loads(Path(findings_path).read_text()), 'reader_provider': provider,
            'named_model': named_model, 'override_reason': override_reason}
     row.update(verify(work, row, provider_session, read_thread=read_thread, read_hub=read_hub))
+    # Keep the allowance at recording time. Verification checks the current admission separately.
+    count = len(row['source_send']['attachments'])
+    if admission.get('unit') == 'stills+weekly_pct':
+        row['cost_at_recording'] = {
+            'unit': admission['unit'], 'window_stills': count,
+            'whole_run_stills': len(admission['sheets']),
+            'estimated_weekly_pct': admission['estimated_weekly_pct'],
+            'max_weekly_pct': admission['max_weekly_pct'], 'max_stills': admission['max_stills'],
+        }
+    else:
+        row.update(window_estimated_usd=round(count*admission['price_per_sheet_usd'], 6),
+                   whole_run_estimated_usd=admission['estimated_usd'],
+                   authorized_ceiling_usd=policy.authorization(admission))
     key = digest(row['source_send']['runId'])[:24]
     path = work/'helper-receipts'/f't3-{key}.json'
     policy.save(path, row)

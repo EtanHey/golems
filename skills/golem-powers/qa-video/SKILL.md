@@ -33,16 +33,24 @@ for the child requests. A CLI session label alone does not prove billing. Never 
 See [T3 image reader](references/t3-image-reader.md) for the hand-off and per-window receipts.
 Legacy experiments are outside every qa-video mode; no shell inference fallback.
 
-**Before ANY reading or gatherer dispatch**, total all planned sheets/stills across batches and
-state `sheets × estimated price per sheet = estimated dollars`. Use the selected paid route's
-estimate including retries; the script's default planning allowance is **$0.10 per sheet including
-one retry**, not a provider tariff or guaranteed bill. Supply `--price-per-sheet-usd` to
-reader-policy.py admit when a different allowance is justified. CLI session usage
-may consume subscription limits or incur billing; do not call it free. The scripted route defaults
-to a $5 ceiling. Above $5, hold and state the cost unless a lead-authorized ceiling is recorded.
-Never split batches or lower the allowance to evade admission.
+**Before ANY reading or gatherer dispatch**, admit all planned sheets and stills across batches,
+then state the estimate in the unit printed by `reader-policy.py`. The gate gets the reader model's
+route and rates from `tokenlayer read-cost`. For a subscription route, state stills × tokens per
+image, total tokens, and the projected share of the weekly limit. The default ceiling is 2%
+(`--max-weekly-pct`). When weekly share is unmeasured, use the fallback ceiling of 200 stills
+(`--max-stills`). Without token history, the gate labels its estimate from upload dimensions.
+Use repeatable `--history-workdir <dir>` for prior helper receipts. Subscription admission needs
+no lead spending authorization. Subscription usage consumes the weekly limit. Do not call it
+free.
 
-The flags record an **attestation that the script cannot verify**, not authenticated lead approval.
+For a metered or mixed route, state the dollar estimate from tokenlayer's per-image price.
+Above $5, hold and state the cost unless a lead-authorized ceiling is recorded.
+If tokenlayer identifies a metered or mixed route and has no per-image price, hold for a quote.
+If tokenlayer is unavailable or the route is unknown, use its labelled no-data fallback
+allowance of $0.10 per still, including one retry. Never split batches or lower the allowance
+to evade admission.
+
+On the dollar gate, the flags record an **attestation that the script cannot verify**, not authenticated lead approval.
 Pass them only when the brief quotes the lead's explicit dollar amount, with `--authorized-by`
 naming that lead; otherwise hold. For example, only for a brief quoting a $7 authorization:
 `reader-policy.py admit <workdir> --authorized-usd 7 --authorized-by <lead>`.
