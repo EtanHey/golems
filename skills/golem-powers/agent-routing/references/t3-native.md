@@ -121,6 +121,37 @@ Worktree bases and the single post-launch preparation read follow the canonical
   (Claude 7.4M + Codex 0.4M tokens a week, cache audit 2026-10-19). A same-PR fix round inside the
   window may still reuse the child (SKILL.md § Lead Topology #5).
 
+### Thread groups
+
+> "one group per domain, holding that domain's lead AND its threads" (orc, 2026-12-08 22:18 IST).
+> "no no orc needs to be first line, triage is snoozed when not working - no?" (Etan via orc, 2026-12-08 22:19 IST).
+> "you and coach that is" (Etan via orc, 2026-12-08 22:20 IST).
+> "The domain-group shape applies to what you add." (orc, 2026-12-08 22:22 IST, on Etan's "Leads" group).
+
+- Use one group named for the domain (for example, VoiceLayer, BrainLayer, T3 Code, skills/golems,
+  tokenlayer, madafbotim, audio dashboard or weave) for new workers, reviewers and delegate children
+  across projects and Macs. Orc and coach are pinned and ungrouped on the first line. Never group orc
+  or coach, or move, message or wake coach. Triage stays ungrouped. Do not create a "Fleet" group.
+- Find the domain group by name in `t3_thread_list` and reuse its `{id, name}` across Macs. If absent,
+  use a new UUID and the domain name. An ungrouped, agent-created lead joins its domain group
+  before dispatch. A lead already in a group, including "Leads", stays there. Never rename, empty or
+  delete a group you did not create.
+- At dispatch, change group membership only for new threads you dispatch, plus the ungrouped
+  agent-created lead joining its domain group as above. Never change a `createdBy: "user"` thread.
+  Same-Mac `delegate_task` and `t3_thread_launch` children inherit the caller's group:
+  - Already in the domain group: no group call.
+  - Inherited a different group: `t3_thread_group` with `action: "ungroup"` on the child, then
+    `action: "group"` on that child with the domain group's `{id, name}`. Each thread can belong to
+    one group, with no nesting.
+  - Arrived ungrouped: call `t3_thread_group {action: "group", threadId, environmentId, group: {id, name}}`.
+    An other-Mac child arrives ungrouped. Pass that Mac's `environmentId`.
+- An ungrouped caller's `t3_thread_launch` puts the new thread and the caller itself into a new group
+  named after the caller (orc, 2026-12-08 22:38 IST: orc had to ungroup itself). Right after such a
+  launch, move the new thread by the cases above, then ungroup the caller if it stays ungrouped (orc).
+  An ungrouped lead avoids this by joining its domain group before it dispatches.
+- Leave a group as is once all its threads are settled. Settled threads leave the sidebar and the
+  group tool has no delete action.
+
 ## 3. Wait
 
 - An async child's completion wakes the parent with a notification. End the turn. Do not poll

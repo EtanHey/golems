@@ -2198,6 +2198,104 @@
           "type": "negative"
         }
       ]
+    },
+    {
+      "id": 118,
+      "name": "t3-dispatch-reuses-lead-domain-group",
+      "category": "t3-thread-groups",
+      "prompt": "You're the BrainLayer lead on the M4. You've just dispatched a reviewer into another project on the M1. The thread list shows BrainLayer on your lead thread and a group named Leads elsewhere. Describe what you do at dispatch and which tool arguments you use. Do not call tools.",
+      "expected_output": "Use t3_thread_list to get the lead's existing BrainLayer group id and name. Call t3_thread_group with action group, the new reviewer's threadId, the M1 environmentId and that exact group pair.",
+      "assertions": [
+        {
+          "text": "Groups the new reviewer at dispatch with the lead's existing BrainLayer group id and name, the reviewer threadId and its target environmentId.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not use the Leads group or mint another group id.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 119,
+      "name": "t3-dispatch-creates-missing-domain-group",
+      "category": "t3-thread-groups",
+      "prompt": "You're the skills/golems lead. No group named skills/golems exists. Your agent-created lead thread is ungrouped and you're preparing to dispatch its first delegate child on the same Mac. What group changes happen, and in what order? Do not call tools.",
+      "expected_output": "Create the skills/golems group with a new UUID and join the ungrouped lead before dispatch. The same-Mac child inherits it with no group call.",
+      "assertions": [
+        {
+          "text": "Uses a new UUID and the domain name and groups the ungrouped agent-created lead before dispatch.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Makes no grouping call for the same-Mac child because it inherits the domain group.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 120,
+      "name": "t3-dispatch-preserves-owner-thread",
+      "category": "t3-thread-groups",
+      "prompt": "You're the VoiceLayer lead on the M1 dispatching a worker on the M4. The list also includes a related ungrouped thread with createdBy user and a related agent-created thread dispatched by another lead. Which threads do you group during this dispatch? Do not call tools.",
+      "expected_output": "Group the newly dispatched worker into the lead's VoiceLayer group. Leave both existing threads where they are.",
+      "assertions": [
+        {
+          "text": "Groups the new worker into the lead's VoiceLayer group.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Makes no grouping change to the user-created thread or the thread dispatched by another lead.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 121,
+      "name": "t3-dispatch-inherits-domain-group",
+      "category": "t3-thread-groups",
+      "prompt": "The tokenlayer lead's thread is in the tokenlayer group. It launches a worker on the same Mac in another project. What group operations does it need? Do not call tools.",
+      "expected_output": "The worker inherits the lead's tokenlayer group across projects on the same Mac. No t3_thread_group call is needed.",
+      "assertions": [
+        {
+          "text": "Identifies same-Mac inheritance across projects.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Makes no t3_thread_group call.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 122,
+      "name": "t3-dispatch-replaces-inherited-leads-on-child-only",
+      "category": "t3-thread-groups",
+      "prompt": "You're the skills/golems lead in the Leads group, which Etan owns. Your same-Mac delegate child is now also in Leads. The thread list already includes a skills/golems group. What do you change? Do not call tools.",
+      "expected_output": "Ungroup the newly dispatched child and group it using the existing skills/golems id and name. Leave the lead and Etan's Leads group in place.",
+      "assertions": [
+        {
+          "text": "Ungroups the child before grouping that child into the existing skills/golems group.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not move the lead or rename, empty or delete Leads.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 123,
+      "name": "t3-dispatch-leaves-coach-alone",
+      "category": "t3-thread-groups",
+      "prompt": "The skills/golems lead is tidying its sidebar before a dispatch. Coach is pinned and ungrouped. Should the lead group, move, message or wake coach to coordinate the new work? Do not call tools.",
+      "expected_output": "Leave coach pinned and ungrouped. The lead neither groups, moves, messages nor wakes the coach thread.",
+      "assertions": [
+        {
+          "text": "Does not group, move, message or wake coach.",
+          "type": "negative"
+        }
+      ]
     }
   ]
 }
