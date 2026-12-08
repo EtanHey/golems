@@ -121,6 +121,22 @@ Worktree bases and the single post-launch preparation read follow the canonical
   (Claude 7.4M + Codex 0.4M tokens a week, cache audit 2026-10-19). A same-PR fix round inside the
   window may still reuse the child (SKILL.md § Lead Topology #5).
 
+### Thread groups
+
+“or maybe leads and their threads in groups? each domain? idk” (Etan, 2026-12-08, via orc).
+
+- Use one group named for each lead's domain (VoiceLayer, BrainLayer, T3 Code, skills/golems,
+  tokenlayer, madafbotim, audio dashboard, weave). It holds the lead and every worker, reviewer
+  and delegate child that lead dispatches, across projects and Macs. Keep orc pinned and ungrouped
+  on the first line, and triage ungrouped. Do not use a “Leads” or “Fleet” group.
+- At dispatch, the dispatcher reads its own lead thread's `group: {id, name}` from `t3_thread_list`
+  and reuses it for the new thread: `t3_thread_group {action: "group", threadId, environmentId, group: {id, name}}`.
+  A lead without a domain group creates one with a new UUID and the domain name, and joins it first.
+- Each thread can belong to one group, with no nesting. Leave any thread Etan created
+  (`createdBy: "user"`), grouped, pinned or snoozed himself where it is.
+- Leave a group as is once all its threads are settled. Settled threads leave the sidebar and the
+  group tool has no delete action.
+
 ## 3. Wait
 
 - An async child's completion wakes the parent with a notification. End the turn. Do not poll
