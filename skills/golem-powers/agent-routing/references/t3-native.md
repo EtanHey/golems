@@ -145,6 +145,10 @@ Worktree bases and the single post-launch preparation read follow the canonical
     one group, with no nesting.
   - Arrived ungrouped: call `t3_thread_group {action: "group", threadId, environmentId, group: {id, name}}`.
     An other-Mac child arrives ungrouped. Pass that Mac's `environmentId`.
+- An ungrouped caller's `t3_thread_launch` puts the new thread and the caller itself into a new group
+  named after the caller (orc, 2026-12-08 22:38 IST: orc had to ungroup itself). Right after such a
+  launch, move the new thread by the cases above, then ungroup the caller if it stays ungrouped (orc).
+  An ungrouped lead avoids this by joining its domain group before it dispatches.
 - Leave a group as is once all its threads are settled. Settled threads leave the sidebar and the
   group tool has no delete action.
 
