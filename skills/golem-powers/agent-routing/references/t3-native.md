@@ -133,7 +133,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
   across projects and Macs. Orc and coach are pinned and ungrouped on the first line. Never group orc
   or coach, or move, message or wake coach. Triage stays ungrouped. Do not create a "Fleet" group.
 - Find the domain group by name in `t3_thread_list` and reuse its `{id, name}` across Macs. If absent,
-  use a new UUID and the domain name. An ungrouped, agent-created lead may join its domain group
+  use a new UUID and the domain name. An ungrouped, agent-created lead joins its domain group
   before dispatch. A lead already in a group, including "Leads", stays there. Never rename, empty or
   delete a group you did not create.
 - At dispatch, change group membership only for new threads you dispatch, plus the ungrouped
