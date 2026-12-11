@@ -5,6 +5,48 @@ directories named `node_modules`, `.venv`, `venv`, `.build`, `dist`, `.next`,
 `__pycache__`, `.pytest_cache`, or `DerivedData`, including nested outputs.
 The main checkout is refused. No whole worktree is removed.
 
+## Worktree in use: refuse everything
+
+Before any candidate, and again under the receipt lock before each removal, the
+whole worktree is refused (nothing trimmed, exit 1, one `REFUSED<TAB><worktree><TAB><reason>`
+line on stderr, one receipt row) when either holds:
+
+1. **A process works inside it.** `lsof -nP -d cwd -F pn` lists every process's
+   current directory; any at or below the worktree (any depth, case-insensitive)
+   refuses. This catches a detached push or test suite that holds no descriptor
+   under `node_modules` at that moment, which the per-candidate `lsof +D` misses
+   (the Fri 11 Dec 2026 loss on the M1). The caller's own process chain (this
+   process and its ancestors, from `ps -A -o pid=,ppid=`) is excluded: T3 runs a
+   settle command in a subshell of a terminal shell whose cwd is the worktree being
+   settled. lsof warnings, errors or timeouts refuse. Only processes visible to the
+   current user are seen (no sudo). A worktree path that is not printable ASCII is
+   refused, since lsof escapes such names.
+2. **Another unsettled T3 thread is bound to it.** T3 gives a settle script
+   `T3CODE_PROJECT_ROOT` and `T3CODE_WORKTREE_PATH` but no thread id, and the
+   `t3 thread list` CLI hides subagent children (the shared-worktree case that
+   matters). So the script reads T3's projection read-only
+   (`$WORKTREE_GC_T3_DB`, else `$T3CODE_HOME/userdata/statev2.sqlite`, else
+   `~/.t3/userdata/statev2.sqlite`; `mode=ro`, never written), table
+   `orchestration_v2_projection_threads`. Every non-deleted row whose
+   `payload_json.worktreePath` is the worktree or inside it (compared like T3's
+   `worktree_path_key` index: trimmed, `\` to `/`, no trailing slash, lowercase)
+   and whose `settledOverride` is not `settled` refuses. That is T3's own
+   definition of settled (`ThreadSearch.ts`). Archived but unsettled threads also
+   refuse. The settling thread itself is already settled when T3 runs the script,
+   so it never blocks itself.
+   - Covered: any thread on this Mac's T3 server, subagents and side chats included.
+   - Not covered: threads on another Mac or another T3 home; a schema change in
+     T3's private table. A missing table or column, an unreadable database, or a
+     settle run (`T3CODE_WORKTREE_PATH` set) with no database refuses. A manual run
+     on a machine with no T3 state skips this check and still runs check 1.
+   - Race: a thread bound or a process started after the final check is not seen.
+     This is not filesystem fencing.
+
+A settling thread whose own provider process is still alive with its cwd in the
+worktree also refuses; that run trims nothing and T3 does not retry it.
+
+## Candidate checks
+
 The command ports the closed worktree-GC branch's conservative rules: candidates
 must be ignored, contain no tracked or nonignored files, Git metadata, notes,
 or special files. Protected names and `.build*` prefixes are compared with
@@ -21,8 +63,25 @@ guard, not a check that the entire checkout is clean, pushed or merged.
 Removal uses `shutil.rmtree(path, onexc=stop)` on Python 3.12+ and its
 `onerror` equivalent on older Python (including CI Python 3.11), stopping at the
 first error. Deletion is permanent; partial removal can occur. No Trash command runs.
-Completed removals append `absolute path<TAB>allocated bytes unlinked<TAB>directory mtime`
-to `<target repository main checkout>/docs.local/trim-builds/receipts.tsv`.
+Every non-dry run appends rows to
+`<target repository main checkout>/docs.local/trim-builds/receipts.tsv`:
+`path<TAB>bytes<TAB>mtime<TAB>trigger<TAB>outcome`.
+
+| Outcome | path | bytes, mtime |
+|---|---|---|
+| `TRIMMED` | removed directory | allocated bytes unlinked, directory mtime |
+| `REFUSED worktree: <reason>` | worktree | empty |
+| `REFUSED: <reason>` | refused candidate | empty |
+| `NOTHING: no build output found` | worktree | `0`, empty |
+
+`trigger` says who ran it: `t3-settle thread=<id> (inferred: latest settled thread
+bound to this worktree)` from T3 state, `t3-settle thread=unknown (<why>)`, or
+`manual ppid=<n> thread=unknown (no T3 settle environment)`. The thread id is
+inferred because T3 passes none. Rows written before this change have only the
+first three fields (all `TRIMMED`, trigger unknown); readers treat a 3-field row
+that way. No script reads the file today. Tabs and newlines in fields become
+spaces. A run that fails before the main checkout is known (not a linked
+checkout, main checkout refused) cannot locate the file and writes no row.
 Bytes count `lstat().st_blocks * 512` once per removed inode, excluding file
 inodes with hardlinks outside the candidate. Internal symlink targets contribute
 no bytes. This records allocated blocks unlinked by actual removal, not a move
@@ -87,7 +146,12 @@ worktree. `packages/contracts/src/t3ProjectFile.ts` defines `t3.json` and
 
 ```sh
 python3 -m unittest discover -s scripts/tests -p test_trim_builds.py
+bats scripts/tests/test-worktree-close.bats
 ```
+
+The in-use cases run a real `sleep` child with its cwd in a fixture worktree and
+use the installed lsof; the T3 cases use a fixture database under the test's
+`T3CODE_HOME`, never this Mac's real T3 state.
 
 Fixtures use disposable repositories under `docs.local/trim-builds`. Deterministic
 lsof stubs cover errors and idle/busy outcomes; a real open descriptor test also
