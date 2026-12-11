@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""T3 scheduled-task gate for orc's triage run. Exit 0 = run, 1 = skip.
+
+Runs when (a) an orc inbox file changed size since the last passing check,
+(b) a digest slot has passed since the last passing check, or (c) a T3 thread
+has gone idle (over --idle-minutes) and was not idle at the last passing check.
+Reads inbox sizes only, never their contents. See docs/scheduled-task-gates.md.
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import time as clock
+from datetime import datetime, time as dtime, timedelta
+from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True  # never leave __pycache__ in the golems checkout
+from gatelib import RUN, SKIP, default_state, finish, load_state, parse_now, parse_time  # noqa: E402
+
+NAME = 'orc-triage-gate'
+# The orchestrator repo sits beside the golems checkout this gate runs from.
+ORC_ROOT = Path(__file__).resolve().parents[2].parent / 'orchestrator'
+COLLAB = ORC_ROOT / 'docs.local' / 'collab'
+DEFAULT_INBOXES = [COLLAB / 'orc-inbox.md', COLLAB / 'orc-inbox.OUTBOX.md']
+DEFAULT_PROJECT = ORC_ROOT
+# A thread in any of these states is working or waiting on its own job, not idle.
+ACTIVE = {'queued', 'pending', 'preparing', 'starting', 'running', 'waiting'}
+# One wall-clock budget shared by every `t3 thread list` call, well inside T3's 60 s gate timeout.
+T3_BUDGET_SECONDS = 5.0
+
+
+def slot_list(text):
+    slots = []
+    for part in filter(None, (piece.strip() for piece in text.split(','))):
+        try:
+            hour, minute = (int(x) for x in part.split(':'))
+            slots.append(dtime(hour, minute))
+        except ValueError:
+            raise argparse.ArgumentTypeError('slot %r is not HH:MM' % part)
+    return slots
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(prog=NAME, description=__doc__.splitlines()[0])
+    parser.add_argument('--state', type=Path, default=default_state(NAME))
+    parser.add_argument('--inbox', type=Path, action='append',
+                        help='inbox file to watch (repeatable; default: the two orc inbox files)')
+    parser.add_argument('--slots', type=slot_list, default=slot_list('10:00'),
+                        help='comma-separated local HH:MM digest slots (default 10:00; empty disables)')
+    parser.add_argument('--idle-minutes', type=float, default=45)
+    parser.add_argument('--idle-project', action='append',
+                        help='T3 project id or path for `t3 thread list` (repeatable; default: the orchestrator repo)')
+    parser.add_argument('--exclude-title', action='append', default=[],
+                        help='exact thread title that never counts as idle (repeatable); pass the triage '
+                             "task's own title so its run thread does not re-trigger the gate")
+    parser.add_argument('--no-idle', action='store_true', help='disable condition (c)')
+    parser.add_argument('--t3-bin', help='t3 CLI (default: t3 on PATH, else ~/.t3/bin/t3)')
+    parser.add_argument('--now', help=argparse.SUPPRESS)
+    return parser.parse_args()
+
+
+def inbox_sizes(paths):
+    """Map path -> size in bytes (None when absent). Raises OSError other than not-found."""
+    sizes = {}
+    for path in paths:
+        try:
+            sizes[str(path)] = os.stat(str(path)).st_size
+        except FileNotFoundError:
+            sizes[str(path)] = None
+    return sizes
+
+
+def latest_slot(slots, now):
+    """Latest slot instant at or before now, looking back over today and yesterday."""
+    local = now.astimezone()
+    instants = []
+    for days_back in (0, 1):
+        day = local.date() - timedelta(days=days_back)
+        for slot in slots:
+            instant = datetime.combine(day, slot).astimezone()
+            if instant <= local:
+                instants.append(instant)
+    return max(instants) if instants else None
+
+
+def t3_binary(explicit):
+    if explicit:
+        return explicit
+    found = shutil.which('t3')
+    if found:
+        return found
+    return str(Path.home() / '.t3' / 'bin' / 't3')
+
+
+def valid_time(value):
+    return parse_time(value) is not None
+
+
+# Every field the idle measurement reads, with the type it must have. One record that
+# fails a check makes the whole listing untrustworthy, so the gate fails open.
+THREAD_FIELDS = {
+    'threadId': lambda v: isinstance(v, str) and bool(v),
+    'title': lambda v: isinstance(v, str),
+    'settled': lambda v: isinstance(v, bool),
+    'status': lambda v: isinstance(v, str),
+    'pendingBackgroundTasks': lambda v: isinstance(v, list),
+    'blockedOnThreadWait': lambda v: isinstance(v, bool),
+    'snoozed': lambda v: isinstance(v, bool),
+    'snoozedUntil': lambda v: v is None or valid_time(v),
+    'updatedAt': valid_time,
+}
+
+
+def list_threads(binary, project, env, deadline):
+    """`t3 thread list` for one project within the shared deadline. Raises RuntimeError on any failure."""
+    remaining = deadline - clock.monotonic()
+    if remaining <= 0:
+        raise RuntimeError('t3 thread list for %s: no time left in the %g s budget' % (project, T3_BUDGET_SECONDS))
+    try:
+        # Own process group, so a timeout also kills anything the CLI wrapper started.
+        child = subprocess.Popen([binary, 'thread', 'list', '--json', '--project', str(project)],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=env, start_new_session=True)
+    except OSError as error:
+        raise RuntimeError('t3 thread list for %s: %s' % (project, error.__class__.__name__))
+    try:
+        stdout, _stderr = child.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        child.communicate()
+        raise RuntimeError('t3 thread list for %s: over the %g s budget' % (project, T3_BUDGET_SECONDS))
+    if child.returncode != 0:
+        raise RuntimeError('t3 thread list for %s exited %d' % (project, child.returncode))
+    try:
+        threads = json.loads(stdout.decode('utf-8'))
+    except ValueError:  # UnicodeDecodeError is a ValueError too
+        raise RuntimeError('t3 thread list for %s printed no JSON' % project)
+    if not isinstance(threads, list):
+        raise RuntimeError('t3 thread list for %s did not print a list' % project)
+    for index, thread in enumerate(threads):
+        if not isinstance(thread, dict):
+            raise RuntimeError('t3 thread list for %s: record %d is not an object' % (project, index))
+        bad = sorted(name for name, check in THREAD_FIELDS.items() if name not in thread or not check(thread[name]))
+        if bad:
+            raise RuntimeError('t3 thread list for %s: record %d has missing or invalid %s'
+                               % (project, index, ', '.join(bad)))
+    return threads
+
+
+def idle_threads(binary, projects, now, idle_minutes, excluded_titles=frozenset()):
+    """Return sorted 'threadId@updatedAt' keys of idle threads. Raises RuntimeError on any failure."""
+    env = dict(os.environ)
+    env['PATH'] = os.pathsep.join([str(Path(binary).parent), env.get('PATH', '/usr/bin:/bin')])
+    cutoff = now - timedelta(minutes=idle_minutes)
+    deadline = clock.monotonic() + T3_BUDGET_SECONDS
+    keys = set()
+    for project in projects:
+        for thread in list_threads(binary, project, env, deadline):
+            if thread['settled'] or thread['title'] in excluded_titles:
+                continue
+            if thread['status'] in ACTIVE or thread['pendingBackgroundTasks'] or thread['blockedOnThreadWait']:
+                continue
+            snoozed_until = parse_time(thread['snoozedUntil'])
+            if thread['snoozed'] and (snoozed_until is None or snoozed_until > now):
+                continue
+            if parse_time(thread['updatedAt']) > cutoff:
+                continue
+            keys.add('%s@%s' % (thread['threadId'], thread['updatedAt']))
+    return sorted(keys)
+
+
+def valid_inbox(value):
+    return isinstance(value, dict) and all(
+        isinstance(path, str)
+        and (size is None or (isinstance(size, int) and not isinstance(size, bool) and size >= 0))
+        for path, size in value.items())
+
+
+def valid_seen(value):
+    return isinstance(value, list) and all(isinstance(key, str) for key in value)
+
+
+def main():
+    args = parse_args()
+    now = parse_now(args.now)
+    state, problem = load_state(args.state, now, {'inbox': valid_inbox, 'idle_seen': valid_seen})
+    reasons = []
+    if problem:
+        reasons.append('%s, running once to set a baseline' % problem)
+
+    # (a) inbox size changed since the last pass. Sizes only, never contents.
+    inboxes = args.inbox or DEFAULT_INBOXES
+    previous_sizes = state.get('inbox', {})
+    try:
+        sizes = inbox_sizes(inboxes)
+        for path, size in sorted(sizes.items()):
+            if size is not None and size != previous_sizes.get(path):
+                reasons.append('inbox changed: %s %s -> %d bytes' % (path, previous_sizes.get(path), size))
+        # No watched inbox exists, so (a) cannot see mail: say so and run once per
+        # baseline rather than silently turning the check off.
+        reported = set(previous_sizes) == set(sizes) and all(v is None for v in previous_sizes.values())
+        if all(size is None for size in sizes.values()) and not reported:
+            reasons.append('no watched inbox exists (%s), running (fail open)' % ', '.join(sorted(sizes)))
+    except OSError as error:
+        sizes = previous_sizes
+        reasons.append('inbox stat failed (%s), running (fail open)' % error.__class__.__name__)
+
+    # (b) a digest slot passed since the last pass.
+    last_pass = parse_time(state.get('last_pass_at'))
+    slot = latest_slot(args.slots, now)
+    if slot is not None and last_pass is not None and last_pass < slot:
+        reasons.append('digest slot %s is due' % slot.strftime('%Y-%m-%d %H:%M %Z'))
+
+    # (c) a thread went idle that was not idle at the last pass.
+    seen = state.get('idle_seen', [])
+    idle = seen
+    if not args.no_idle:
+        try:
+            idle = idle_threads(t3_binary(args.t3_bin), args.idle_project or [DEFAULT_PROJECT],
+                                now, args.idle_minutes, frozenset(args.exclude_title))
+            fresh = sorted(set(idle) - set(seen))
+            if fresh:
+                reasons.append('%d thread(s) idle over %g min: %s'
+                               % (len(fresh), args.idle_minutes, ', '.join(k.split('@')[0] for k in fresh)))
+        except RuntimeError as error:
+            reasons.append('%s, running (fail open)' % error)
+
+    if not reasons:
+        return finish(SKIP, 'no inbox change, no digest slot due, no newly idle thread')
+    new_state = {'version': 1, 'last_pass_at': now.isoformat(), 'inbox': sizes, 'idle_seen': idle}
+    return finish(RUN, '; '.join(reasons), args.state, new_state)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

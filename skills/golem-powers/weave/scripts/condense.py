@@ -1,0 +1,775 @@
+#!/usr/bin/env python3
+"""Stream Claude Code and Codex JSONL into private weave evidence and counts.
+
+Usage: condense.py {inventory,census,inventory-census,condense,all}
+                  --mac m1 --output-dir /caller/chosen/directory
+                  [--claude-root PATH ...] [--codex-root PATH ...]
+
+Defaults scan ~/.claude/projects, ~/.codex/sessions and ~/.codex/archived_sessions.
+Only *.jsonl files are read, including nested Claude subagents. No input is changed.
+Unknown metadata is null. session_id remains the native record id, including a
+shared parent id in Claude children. unit_id is the unique file key: the JSON
+encoding of [mac, canonical absolute source path], stable across modes/reruns
+at that location. It also appears in condensed/outcome rows; never key files by
+session_id alone. Claude <sid>/subagents/**/*.jsonl paths establish subagent status,
+the parent id and the sibling <sid>.jsonl parent file (record metadata wins).
+Missing native session ids remain null; unit_id still identifies those files.
+Repo/worktree attribution requires explicit record metadata or a cwd inside a
+recognized worktree layout; no repository basename guesses.
+
+Era evidence (scanned across the ENTIRE session, never inferred from its date):
+* t3: Claude entrypoint=t3-code; Codex session_meta originator='T3 Code';
+  an actual mcp__t3-code__/mcp__t3_code__/mcp__*t3code_app_mcp_* call; a cwd
+  under ~/.t3/worktrees/<repo>/<worktree>; or a harness-stamped '[T3 Code:'
+  forwarded user message.
+* cmux: explicit cmux workspace/surface metadata or an actual mcp__cmux__/
+  mcp__cmuxlayer__ call. A tool description or instruction mentioning cmux/T3
+  does not count. Conflicting evidence yields unknown, with evidence recorded.
+* sdk-ts alone proves only the Agent SDK, NOT T3; it remains unknown.
+* A child without its own era evidence inherits its resolved parent's era.
+  Direct evidence and conflicts are never overwritten by inheritance. Parent
+  lookup uses the Claude path or an unambiguous Codex parent_session_id.
+  era_source is direct, parent, or null; entrypoint is retained for inspection.
+  era_evidence names the matched rules (t3-tool-call, t3-worktree-cwd,
+  cmux-marker, inherited-from-parent, none, etc.). An sdk-cli/sdk-ts run with
+  <=1 distinct owner turn and ONLY cwd evidence stays unknown, labelled
+  t3-worktree-cwd-only. It cannot inherit an era over that explicit exclusion.
+  Dates never select an era or an era_hint.
+
+Claude's split assistant records are credited once per message id, taking the
+maximum of each usage counter. Codex total_token_usage is cumulative: use maxima
+within each monotonic segment, counting an explicit counter reset as a new
+segment. last_token_usage is diagnostic only (refreshes can repeat it); without
+a cumulative total, Codex usage is unavailable. Counts are recorded session-file
+usage, NOT billing: forked files can repeat history. Codex input includes cached
+input; cache_read is a subset, so do not sum all columns as a token total.
+Absent counters remain null; bytes/4 is separately labelled as an estimate.
+
+Owner filtering retains relays/repeats as kind=relay, with reasons and counts.
+Unlike the prep's broad prefix heuristic, ordinary 'You are'/'Read and follow'
+instructions are not proof of a relay. Explicit scheduler/delegate/forwarding
+wrappers, metadata, system injections and subagent prompts are filtered.
+Tool calls/results are ALWAYS retained, including owner-answer tools.
+Outcomes require structured flags/exit fields or anchored harness-written
+strings: Claude error results starting 'Exit code N' or its exact rejection
+sentence, Claude's two exact user-interrupt markers, and Codex's whole-line
+'Process exited with code N' or JSON metadata.exit_code. Interrupt markers
+are error events, never owner turns. Ordinary output words are not evidence.
+
+Bounded memory: one JSON record (default <=32 MiB), fixed SQLite page cache,
+disk-backed exact-repeat/message-id/call-id indices, streamed outputs. Oversized
+or malformed lines produce outcome rows and incompleteness counters, never a
+silent successful parse. Discovery snapshots file sizes; growing files stop at
+that boundary. A second pass for condensation uses those same snapshots so late
+era evidence applies to earlier rows. Output may not be inside a source tree.
+Each artifact and the final done.json are published by atomic rename. A valid
+done.json has processed==total; it is a completion receipt, not live/billing proof.
+The terminal prints JSON counts only, including on failure; no session text.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import uuid
+from collections import Counter
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from pathlib import Path
+
+TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
+ALIASES = {
+    "input": ("input_tokens",), "output": ("output_tokens",),
+    "cache_read": ("cache_read_input_tokens", "cached_input_tokens"),
+    "cache_write": ("cache_creation_input_tokens", "cache_write_input_tokens"),
+}
+RELAY = re.compile(
+    r"^(?:\[T3 Code:|\[Scheduled task|<task-notification>|<queue-operation>|"
+    r"<last-prompt>|<system-reminder>|<environment_context>|# AGENTS\.md instructions|"
+    r"Delegated task(?: node|:| )|Scheduled (?:task|check)(?:[: ])|"
+    r"<subagent_notification>|<agent_notification>|\[T3 scheduled|"
+    r"Note: the T3 server|Context handoff(?:[: ]))", re.I,
+)
+CLAUDE_EXIT = re.compile(r"\AExit code (-?\d+)(?:\n|\Z)")
+CODEX_EXIT = re.compile(r"^Process exited with code (-?\d+)$", re.M)
+CLAUDE_REJECTION = (
+    "The user doesn't want to take this action right now. STOP what you are doing "
+    "and wait for the user to tell you how to proceed."
+)
+INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
+
+
+def obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def string(value):
+    return value if isinstance(value, str) and value else None
+
+
+def text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(text(v) for v in value)
+    if isinstance(value, dict) and isinstance(value.get("text"), str):
+        return value["text"]
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def emit(handle, value):
+    handle.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+def digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def file_unit_id(mac, path):
+    return json.dumps([mac, str(path)], ensure_ascii=False, separators=(",", ":"))
+
+
+class DiskState:
+    """Session-local indices spill to disk instead of growing Python sets."""
+    def __init__(self, path):
+        self.db = sqlite3.connect(path)
+        self.db.execute("PRAGMA journal_mode=OFF")
+        self.db.execute("PRAGMA synchronous=OFF")  # regenerable scratch indices only
+        self.db.execute("PRAGMA cache_size=-2048")
+        self.db.execute("PRAGMA temp_store=FILE")
+        self.db.executescript("""
+            CREATE TABLE files(path TEXT PRIMARY KEY, harness TEXT, bytes INTEGER,
+                               device INTEGER, inode INTEGER, metadata TEXT,
+                               session_id TEXT, resolved INTEGER DEFAULT 0);
+            CREATE INDEX file_sessions ON files(harness,session_id);
+            CREATE TABLE seen(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key));
+        """)
+
+    def remember(self, scope, key, value=""):
+        old = self.db.execute("SELECT value FROM seen WHERE scope=? AND key=?", (scope, key)).fetchone()
+        self.db.execute("INSERT OR REPLACE INTO seen VALUES(?,?,?)", (scope, key, value))
+        return old[0] if old else None
+
+    def lookup(self, scope, key):
+        row = self.db.execute("SELECT value FROM seen WHERE scope=? AND key=?", (scope, key)).fetchone()
+        return row[0] if row else None
+
+    def reset(self):
+        self.db.execute("DELETE FROM seen")
+        self.db.commit()
+
+
+def records(path, size, limit):
+    """Yield (line, object-or-null, error-or-null, raw byte count) at a frozen EOF."""
+    with path.open("rb") as handle:
+        remaining, number = size, 0
+        while remaining:
+            chunk = handle.readline(min(limit + 1, remaining))
+            if not chunk:
+                yield number + 1, None, "source_shrank", 0
+                return
+            remaining -= len(chunk)
+            number += 1
+            length = len(chunk)
+            oversized = length > limit
+            if oversized:
+                while remaining and not chunk.endswith(b"\n"):
+                    chunk = handle.readline(min(limit, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    length += len(chunk)
+                yield number, None, "record_too_large", length
+                continue
+            try:
+                value = json.loads(chunk)
+                if not isinstance(value, dict):
+                    raise ValueError
+                yield number, value, None, length
+            except (ValueError, UnicodeError, RecursionError):
+                yield number, None, "invalid_json", length
+
+
+def call_era(name):
+    if name.startswith(("mcp__cmux__", "mcp__cmuxlayer__")):
+        return "cmux"
+    if name.startswith(("mcp__t3_code__", "mcp__t3-code__")) or "t3code_app_mcp_" in name:
+        return "t3"
+    return None
+
+
+def events(record, harness, state):
+    """Normalize native structured blocks; never parse a tool description as a call."""
+    typ = record.get("type")
+    p = obj(record.get("payload"))
+    if harness == "claude":
+        msg = obj(record.get("message"))
+        if typ in ("tool_use", "tool_result"):
+            blocks = [record]
+        elif typ in ("user", "assistant"):
+            content = msg.get("content", "")
+            blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+        elif typ in ("error", "system") and (record.get("error") or record.get("level") == "error"):
+            yield "error", None, text(record.get("error") or record.get("content")), record, None
+            return
+        else:
+            return
+        # One owner row per message even when its native content has several text blocks.
+        owner = []
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            bt = block.get("type")
+            if bt in ("tool_use", "tool_result"):
+                ident = block.get("id") if bt == "tool_use" else block.get("tool_use_id")
+                name = string(block.get("name"))
+                if bt == "tool_use" and ident and name:
+                    state.remember("call", str(ident), name)
+                if bt == "tool_result" and ident:
+                    name = name or state.lookup("call", str(ident))
+                body = block.get("input", {}) if bt == "tool_use" else block.get("content", "")
+                details = dict(block)
+                details.update(obj(record.get("toolUseResult")))
+                details["_harness"] = "claude"
+                yield "tool_call" if bt == "tool_use" else "tool_result", name, text(body), details, ident
+            elif bt in ("text", "thinking", "redacted_thinking", "refusal"):
+                body = block.get("text") or block.get("thinking") or block.get("refusal")
+                if isinstance(body, str) and body.strip():
+                    if typ == "user":
+                        if body in INTERRUPTS:
+                            yield "error", None, body, {"status": "cancelled"}, None
+                        else:
+                            owner.append(body)
+                    else:
+                        details = dict(block, stop_reason=msg.get("stop_reason"))
+                        yield "agent", None, body, details, None
+        if owner:
+            yield "owner", None, "\n".join(owner), record, None
+    else:
+        pt = p.get("type")
+        if typ == "response_item":
+            if pt == "message":
+                role = p.get("role")
+                if role in ("user", "assistant"):
+                    parts = p.get("content", [])
+                    if isinstance(parts, str):
+                        body = parts
+                    elif isinstance(parts, list):
+                        if role == "assistant":
+                            for block in parts:
+                                if isinstance(block, dict) and block.get("type") == "refusal":
+                                    yield "agent", None, text(block.get("refusal", "")), block, None
+                        body = "\n".join(b["text"] for b in parts
+                                         if isinstance(b, dict) and b.get("type") != "refusal"
+                                         and isinstance(b.get("text"), str))
+                    else:
+                        body = ""
+                    if body.strip():
+                        yield "owner" if role == "user" else "agent", None, body, p, None
+            elif pt in ("function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"):
+                is_call = pt in ("function_call", "custom_tool_call")
+                ident = p.get("call_id") or p.get("id")
+                name = string(p.get("name") or p.get("tool_name"))
+                if is_call and ident and name:
+                    state.remember("call", str(ident), name)
+                if not is_call and ident:
+                    name = name or state.lookup("call", str(ident))
+                body = p.get("arguments", p.get("input", "")) if is_call else p.get("output", "")
+                yield "tool_call" if is_call else "tool_result", name, text(body), dict(p, _harness="codex"), ident
+        elif typ == "event_msg" and pt in ("user_message", "agent_message", "error"):
+            body = p.get("message") or p.get("text")
+            if isinstance(body, str) and body.strip():
+                yield {"user_message": "owner", "agent_message": "agent", "error": "error"}[pt], None, body, p, None
+        elif typ == "event_msg" and pt in ("turn_aborted", "task_cancelled"):
+            yield "error", None, text(p), p, None
+
+
+def relay_reason(record, body, subagent):
+    msg = obj(record.get("message"))
+    if record.get("isMeta") or msg.get("role") in ("system", "developer"):
+        return "system_injection"
+    if record.get("promptSource") in ("scheduled", "schedule", "relay"):
+        return "scheduled_or_relay_metadata"
+    if subagent is True:
+        return "subagent_context"
+    if RELAY.match(body.lstrip()) or any(m in body for m in ("<command-name>", "<command-message>", "<local-command")):
+        return "relay_wrapper"
+    return None
+
+
+def counters(usage):
+    result = {}
+    for key, aliases in ALIASES.items():
+        for alias in aliases:
+            value = usage.get(alias)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                result[key] = value
+                break
+    return result
+
+
+class Usage:
+    def __init__(self, state):
+        self.state = state
+        self.totals = Counter()
+        self.present = set()
+        self.last = {}
+        self.without_id = self.resets = self.unusable = self.observations = 0
+
+    def add(self, record, harness, number):
+        if harness == "claude":
+            msg = obj(record.get("message"))
+            usage = obj(msg.get("usage"))
+            if not usage or record.get("type") != "assistant":
+                return
+            values = counters(usage)
+            ident = string(msg.get("id"))
+            if not ident:
+                self.without_id += 1
+            ident = ident or f"raw-line:{number}"
+            previous = self.state.lookup("usage", ident)
+            previous = json.loads(previous) if previous else {}
+            for key, value in values.items():
+                self.totals[key] += max(0, value - previous.get(key, 0))
+                self.present.add(key)
+                previous[key] = max(value, previous.get(key, 0))
+            self.state.remember("usage", ident, json.dumps(previous))
+        else:
+            p = obj(record.get("payload"))
+            if record.get("type") != "event_msg" or p.get("type") != "token_count":
+                return
+            info = obj(p.get("info"))
+            usage = obj(info.get("total_token_usage"))
+            values = counters(usage)
+            if not values:
+                if obj(info.get("last_token_usage")):
+                    self.unusable += 1
+                return
+            reset = any(key in self.last and value < self.last[key] for key, value in values.items())
+            if reset:
+                self.resets += 1
+                self.last = {}
+            for key, value in values.items():
+                self.totals[key] += max(0, value - self.last.get(key, 0))
+                self.present.add(key)
+                self.last[key] = value
+        if values:
+            self.observations += 1
+
+    def summary(self):
+        return {"tokens": {k: self.totals[k] if k in self.present else None for k in TOKEN_KEYS},
+                "usage_observations": self.observations,
+                "usage_without_message_id": self.without_id,
+                "cumulative_resets": self.resets,
+                "unusable_last_usage_observations": self.unusable}
+
+
+def metadata(record, meta, eras):
+    p = obj(record.get("payload"))
+    typ = record.get("type")
+    if meta["harness"] is None:
+        if typ in ("session_meta", "response_item", "event_msg", "turn_context"):
+            meta["harness"] = "codex"
+        elif typ in ("user", "assistant") and isinstance(record.get("message"), dict):
+            meta["harness"] = "claude"
+    if typ == "session_meta":
+        meta["session_id"] = string(p.get("id")) or string(p.get("session_id")) or meta["session_id"]
+        if p.get("originator") == "T3 Code":
+            eras.add("t3-originator")
+    else:
+        meta["session_id"] = meta["session_id"] or string(record.get("sessionId")) or string(record.get("session_id"))
+    if record.get("entrypoint") == "t3-code":
+        eras.add("t3-entrypoint")
+    meta["entrypoint"] = meta["entrypoint"] or string(record.get("entrypoint"))
+    for source in (record, p if typ in ("session_meta", "turn_context") else {}):
+        if any(source.get(k) for k in ("cmux_workspace_id", "cmux_surface_id", "cmuxWorkspaceId", "cmuxSurfaceId")):
+            eras.add("cmux-marker")
+        for key in ("cwd", "repo", "git_branch", "worktree_path", "parent_session_id"):
+            if meta[key] is None:
+                meta[key] = string(source.get(key))
+        cwd = string(source.get("cwd"))
+        if cwd:
+            t3_root = Path.home() / ".t3/worktrees"
+            cwd_path = Path(os.path.normpath(cwd))
+            if t3_root in cwd_path.parents:
+                eras.add("t3-worktree-cwd")
+                relative = cwd_path.relative_to(t3_root)
+                if len(relative.parts) >= 2:
+                    meta["worktree_path"] = meta["worktree_path"] or str(t3_root.joinpath(*relative.parts[:2]))
+            elif ".worktrees" in cwd_path.parts:
+                index = cwd_path.parts.index(".worktrees")
+                if len(cwd_path.parts) > index + 1:
+                    meta["worktree_path"] = meta["worktree_path"] or str(Path(*cwd_path.parts[:index + 2]))
+            else:
+                for index in range(len(cwd_path.parts) - 2):
+                    if cwd_path.parts[index:index+2] == (".claude", "worktrees"):
+                        meta["worktree_path"] = meta["worktree_path"] or str(Path(*cwd_path.parts[:index+3]))
+                        break
+        if meta["git_branch"] is None:
+            meta["git_branch"] = string(source.get("gitBranch")) or string(obj(source.get("git")).get("branch"))
+        if meta["repo"] is None:
+            meta["repo"] = string(obj(source.get("git")).get("repository_url"))
+        if meta["parent_session_id"] is None:
+            meta["parent_session_id"] = string(source.get("parentSessionId")) or string(source.get("forkedFromId"))
+        for flag in ("is_subagent", "isSidechain"):
+            if isinstance(source.get(flag), bool):
+                meta["is_subagent"] = source[flag] if meta["is_subagent"] is None else meta["is_subagent"] or source[flag]
+    spawn = obj(obj(p.get("source")).get("subagent")).get("thread_spawn")
+    if isinstance(spawn, dict):
+        meta["is_subagent"] = True
+        meta["parent_session_id"] = meta["parent_session_id"] or string(spawn.get("parent_thread_id"))
+    elif typ == "session_meta" and p.get("source") in ("cli", "exec", "vscode") and meta["is_subagent"] is None:
+        meta["is_subagent"] = False
+    ts = string(record.get("timestamp")) or (string(p.get("timestamp")) if typ == "session_meta" else None)
+    if ts:
+        meta["started_at"] = meta["started_at"] or ts
+        meta["ended_at"] = ts
+
+
+def claude_parent(path):
+    # Workflow descendants also live at <sid>/subagents/workflows/<workflow>/*.jsonl.
+    for ancestor in path.parents:
+        if ancestor.name == "subagents":
+            directory = ancestor.parent
+            return directory.parent / (directory.name + ".jsonl")
+    return None
+
+
+def scan(path, hint, size, limit, state, mac):
+    state.reset()
+    meta = dict.fromkeys(("session_id", "harness", "started_at", "ended_at", "cwd", "repo",
+                          "git_branch", "worktree_path", "parent_session_id", "is_subagent", "entrypoint"))
+    meta.update(mac=mac, path=str(path), bytes=size, records=0, owner_turns=0, harness=hint)
+    meta["unit_id"] = file_unit_id(mac, path)
+    if hint == "claude" and claude_parent(path):
+        meta["is_subagent"] = True
+    usage, eras, counts = Usage(state), set(), Counter()
+    previous_owner_candidates = 0
+    for number, record, error, _ in records(path, size, limit):
+        meta["records"] += 1
+        if error:
+            counts[error] += 1
+            continue
+        was_subagent = meta["is_subagent"]
+        metadata(record, meta, eras)
+        if was_subagent is not True and meta["is_subagent"] is True:
+            # Late metadata applies to earlier user rows, just as late era evidence does.
+            counts["subagent_context"] += previous_owner_candidates
+            meta["owner_turns"] = 0
+            counts["exact_repeat"] = 0
+            previous_owner_candidates = 0
+        usage.add(record, meta["harness"], number)
+        for kind, tool, body, details, _ in events(record, meta["harness"], state):
+            if tool and kind == "tool_call":
+                era = call_era(tool)
+                if era:
+                    eras.add(era + "-tool-call")
+            if kind == "owner":
+                if body.lstrip().startswith("[T3 Code:"):
+                    eras.add("t3-forwarded-message")
+                reason = relay_reason(record, body, meta["is_subagent"])
+                if reason:
+                    counts[reason] += 1
+                else:
+                    previous_owner_candidates += 1
+                    if state.remember("owner", digest(body)) is not None:
+                        counts["exact_repeat"] += 1
+                    else:
+                        meta["owner_turns"] += 1
+    if eras == {"t3-worktree-cwd"} and meta["entrypoint"] in ("sdk-cli", "sdk-ts") and meta["owner_turns"] <= 1:
+        eras = {"t3-worktree-cwd-only"}
+    kinds = {e.split("-", 1)[0] for e in eras if e != "t3-worktree-cwd-only"}
+    meta["era"] = next(iter(kinds)) if len(kinds) == 1 else "unknown"
+    meta["era_evidence"] = sorted(eras) if eras else ["none"]
+    meta["era_source"] = "direct" if eras else None
+    meta["filtered_owner_rows"] = dict(counts)
+    meta["parse_errors"] = sum(counts[k] for k in ("invalid_json", "record_too_large", "source_shrank"))
+    meta.update(usage.summary())
+    return meta
+
+
+def resolve_meta(path, state, trail=()):
+    """Resolve parent metadata on disk, independent of discovery/path sort order."""
+    saved = state.db.execute("SELECT metadata,resolved FROM files WHERE path=?", (str(path),)).fetchone()
+    if not saved or not saved[0] or str(path) in trail or len(trail) >= 64:
+        return None
+    meta = json.loads(saved[0])
+    if saved[1]:
+        return meta
+    explicit_parent_id = meta["parent_session_id"]
+    parent_path = claude_parent(path) if meta["harness"] == "claude" else None
+    if parent_path:
+        meta["parent_session_id"] = meta["parent_session_id"] or parent_path.stem
+    elif meta["is_subagent"] is True and meta["parent_session_id"]:
+        matches = state.db.execute(
+            "SELECT path FROM files WHERE harness=? AND session_id=? AND path!=? LIMIT 2",
+            (meta["harness"], meta["parent_session_id"], str(path))).fetchall()
+        if len(matches) == 1:
+            parent_path = Path(matches[0][0])
+    if parent_path:
+        parent = resolve_meta(parent_path, state, (*trail, str(path)))
+        if parent:
+            # Explicit parent record fields win over path-derived fallback ids.
+            if not explicit_parent_id:
+                meta["parent_session_id"] = parent["session_id"] or meta["parent_session_id"]
+            meta["parent_unit_id"] = parent["unit_id"]
+            if meta["era_evidence"] == ["none"] and parent["era"] in ("cmux", "t3"):
+                meta["era"] = parent["era"]
+                meta["era_source"] = "parent"
+                meta["era_evidence"] = ["inherited-from-parent"]
+    state.db.execute("UPDATE files SET metadata=?,resolved=1 WHERE path=?", (json.dumps(meta), str(path)))
+    return meta
+
+
+def outcomes(kind, body, details):
+    found = set()
+    if kind == "error" or details.get("is_error") is True or details.get("isError") is True:
+        found.add("tool_error" if kind == "tool_result" else "error")
+    if kind not in ("tool_result", "error", "agent"):
+        return found
+    sources = [details]
+    try:
+        if kind == "tool_result":
+            sources.append(obj(json.loads(body)))
+    except (ValueError, RecursionError):
+        pass
+    for structured in sources:
+        exit_sources = (structured, obj(structured.get("metadata"))) if details.get("_harness") == "codex" else (structured,)
+        if any(isinstance(s.get(k), int) and not isinstance(s[k], bool)
+               and s[k] != 0 for s in exit_sources for k in ("exit_code", "exitCode")):
+            found.add("nonzero_exit")
+        if structured.get("isError") is True or structured.get("is_error") is True:
+            found.add("tool_error")
+        tags = [structured.get(k) for k in ("type", "status", "stop_reason", "code")]
+        tags.extend(obj(structured.get("error")).get(k) for k in ("type", "code"))
+        if any(t in ("turn_aborted", "task_cancelled", "cancelled", "canceled", "interrupted") for t in tags):
+            found.add("cancelled")
+        if any(t in ("refusal", "permission_denied", "approval_denied", "approval_rejected") for t in tags):
+            found.add("refusal")
+    if kind == "tool_result" and details.get("_harness") == "claude" and details.get("is_error") is True:
+        match = CLAUDE_EXIT.match(body)
+        if match and int(match.group(1)) != 0:
+            found.add("nonzero_exit")
+        if body.startswith(CLAUDE_REJECTION):
+            found.add("refusal")
+    if kind == "tool_result" and details.get("_harness") == "codex":
+        if any(int(match.group(1)) != 0 for match in CODEX_EXIT.finditer(body)):
+            found.add("nonzero_exit")
+    return found
+
+
+def condense(path, meta, limit, text_limit, state, rows, owners, errors):
+    state.reset()
+    counts = Counter()
+    for number, record, error, raw_bytes in records(path, meta["bytes"], limit):
+        base = {k: meta[k] for k in ("mac", "era", "session_id", "unit_id")}
+        base.update(ts=(string(record.get("timestamp")) if record else None),
+                    raw_path=str(path), raw_line=number)
+        if error:
+            row = dict(base, kind="error", tool=None, size_bytes=raw_bytes, text=error, outcome=error)
+            emit(rows, row)
+            emit(errors, row)
+            counts["errors"] += 1
+            continue
+        for kind, tool, body, details, _ in events(record, meta["harness"], state):
+            reason = None
+            if kind == "owner":
+                reason = relay_reason(record, body, meta["is_subagent"])
+                if not reason and state.remember("owner", digest(body)) is not None:
+                    reason = "exact_repeat"
+                if reason:
+                    kind = "relay"
+                    counts[reason] += 1
+            encoded = body.encode("utf-8")
+            row = dict(base, kind=kind, tool=tool, size_bytes=len(encoded),
+                       text=encoded[:text_limit].decode("utf-8", errors="ignore"),
+                       truncated=len(encoded) > text_limit)
+            if reason:
+                row["filter_reason"] = reason
+            emit(rows, row)
+            counts[kind] += 1
+            if kind == "owner":
+                emit(owners, row)
+            for outcome in sorted(outcomes(kind, body, details)):
+                emit(errors, dict(row, kind="error", outcome=outcome))
+                counts["errors"] += 1
+    return counts
+
+
+def discover(roots, state):
+    count = 0
+    for root, harness in roots:
+        paths = [root] if root.is_file() else root.rglob("*.jsonl")
+        for path in paths:
+            if path.suffix != ".jsonl" or not path.is_file():
+                continue
+            path = path.resolve()
+            stat = path.stat()
+            cur = state.db.execute("INSERT OR IGNORE INTO files(path,harness,bytes,device,inode) VALUES(?,?,?,?,?)",
+                                   (str(path), harness, stat.st_size, stat.st_dev, stat.st_ino))
+            count += cur.rowcount
+    state.db.commit()
+    return count
+
+
+def census_add(groups, meta):
+    key = (meta["mac"], meta["era"], meta["harness"])
+    if key not in groups:
+        groups[key] = dict(mac=key[0], era=key[1], harness=key[2], sessions=0, bytes=0,
+                           sessions_without_usage=0, sessions_with_parse_errors=0,
+                           tokens={k: None for k in TOKEN_KEYS},
+                           sessions_with_counter={k: 0 for k in TOKEN_KEYS},
+                           usage_without_message_id=0, cumulative_resets=0,
+                           unusable_last_usage_observations=0)
+    group = groups[key]
+    group["sessions"] += 1
+    group["bytes"] += meta["bytes"]
+    group["sessions_without_usage"] += meta["usage_observations"] == 0
+    group["sessions_with_parse_errors"] += meta["parse_errors"] > 0
+    for field in ("usage_without_message_id", "cumulative_resets", "unusable_last_usage_observations"):
+        group[field] += meta[field]
+    for field, value in meta["tokens"].items():
+        if value is not None:
+            group["tokens"][field] = (group["tokens"][field] or 0) + value
+            group["sessions_with_counter"][field] += 1
+    group["content_token_estimate"] = {"value": group["bytes"] / 4, "method": "bytes/4", "estimate": True}
+
+
+def source_error(exc):
+    if isinstance(exc, FileNotFoundError):
+        return "source_vanished"
+    return str(exc) if isinstance(exc, ValueError) else "source_io_error"
+
+
+def run(args):
+    roots = [(p.expanduser().resolve(), h) for h, paths in
+             (("claude", args.claude_root), ("codex", args.codex_root)) for p in paths]
+    out = args.output_dir.expanduser().resolve()
+    if any(out == root or root in out.parents or out in root.parents for root, _ in roots):
+        raise ValueError("output_overlaps_source")
+    out.mkdir(parents=True, exist_ok=True)
+    # Never leave a previous success receipt beside an interrupted replacement.
+    done = out / "done.json"
+    if done.exists():
+        done.replace(out / "previous-done.json")
+    stage = out / (".condense-" + uuid.uuid4().hex)
+    stage.mkdir()
+    state = DiskState(stage / "state.sqlite3")
+    counts, groups = Counter(total=0, processed=0, bytes=0, parse_errors=0, file_errors=0), {}
+    names = []
+    try:
+        total = discover(roots, state)
+        counts["total"] = total
+        with ExitStack() as stack:
+            def output(name):
+                names.append(name)
+                return stack.enter_context((stage / name).open("w", encoding="utf-8"))
+            inventory = output("session-inventory.jsonl") if args.mode in ("all", "inventory", "inventory-census") else None
+            if args.mode in ("all", "condense"):
+                rows, owners, errors = output("sessions.jsonl"), output("owner.jsonl"), output("outcomes.jsonl")
+            else:
+                rows = owners = None
+                errors = output("outcomes.jsonl")
+            for raw_path, harness, size, device, inode in state.db.execute(
+                "SELECT path,harness,bytes,device,inode FROM files ORDER BY path"
+            ):
+                path = Path(raw_path)
+                try:
+                    stat = path.stat()
+                    if stat.st_dev != device or stat.st_ino != inode:
+                        raise ValueError("source_replaced")
+                    meta = scan(path, harness, size, args.max_record_bytes, state, args.mac)
+                    counts["parse_errors"] += meta["parse_errors"]
+                    state.db.execute("UPDATE files SET metadata=?,session_id=? WHERE path=?",
+                                     (json.dumps(meta), meta["session_id"], raw_path))
+                except (OSError, ValueError) as exc:
+                    counts["file_errors"] += 1
+                    emit(errors, dict(raw_path=raw_path, raw_line=None, kind="error",
+                                      unit_id=file_unit_id(args.mac, path),
+                                      outcome=source_error(exc)))
+            state.db.commit()
+            for raw_path, size, device, inode in state.db.execute(
+                "SELECT path,bytes,device,inode FROM files WHERE metadata IS NOT NULL ORDER BY path"
+            ):
+                path = Path(raw_path)
+                try:
+                    meta = resolve_meta(path, state)
+                    if rows:
+                        stat = path.stat()
+                        if stat.st_dev != device or stat.st_ino != inode:
+                            raise ValueError("source_replaced")
+                        counts.update(condense(path, meta, args.max_record_bytes, args.text_bytes,
+                                               state, rows, owners, errors))
+                    elif meta["parse_errors"]:
+                        # Inventory/census proof also exposes every incomplete raw offset.
+                        for number, _, error, length in records(path, size, args.max_record_bytes):
+                            if error:
+                                emit(errors, dict(raw_path=raw_path, raw_line=number, kind="error",
+                                                  unit_id=meta["unit_id"],
+                                                  outcome=error, size_bytes=length))
+                    if inventory:
+                        emit(inventory, meta)
+                    census_add(groups, meta)
+                    counts["processed"] += 1
+                    counts["bytes"] += size
+                except (OSError, ValueError) as exc:
+                    counts["file_errors"] += 1
+                    emit(errors, dict(raw_path=raw_path, raw_line=None, kind="error",
+                                      unit_id=file_unit_id(args.mac, path),
+                                      outcome=source_error(exc)))
+            if args.mode in ("all", "census", "inventory-census"):
+                handle = output("census.json")
+                json.dump({"schema_version": 1, "groups": list(groups.values()),
+                           "usage_basis": "recorded session-file usage; fork history may overlap",
+                           "input_semantics": "Codex input includes cache_read; Claude input excludes cache fields",
+                           "unknown_counters": "null means unavailable; partial coverage is sessions_with_counter",
+                           "counts": dict(counts)}, handle, indent=2)
+                handle.write("\n")
+        for name in names:
+            (stage / name).replace(out / name)
+        complete = counts.get("processed", 0) == total and not counts["file_errors"] and not counts["parse_errors"]
+        receipt = dict(schema_version=1, mode=args.mode, mac=args.mac, complete=complete,
+                       finished_at=datetime.now(timezone.utc).isoformat(), **dict(counts))
+        (stage / "done.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        (stage / "done.json").replace(done)
+        print(json.dumps(dict(counts), sort_keys=True))
+        return 0 if complete else 1
+    finally:
+        state.db.close()
+        # Only this invocation's scratch files are removed; published evidence remains.
+        (stage / "state.sqlite3").unlink(missing_ok=True)
+        stage.rmdir()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("mode", choices=("inventory", "census", "inventory-census", "condense", "all"))
+    parser.add_argument("--mac", required=True)
+    parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--claude-root", action="append", type=Path)
+    parser.add_argument("--codex-root", action="append", type=Path)
+    parser.add_argument("--text-bytes", type=int, default=4000)
+    parser.add_argument("--max-record-bytes", type=int, default=32 * 1024 * 1024)
+    args = parser.parse_args()
+    # Explicit roots select just those sources; absent roots select all defaults.
+    if args.claude_root is None and args.codex_root is None:
+        args.claude_root = [Path.home() / ".claude/projects"]
+        args.codex_root = [Path.home() / ".codex/sessions", Path.home() / ".codex/archived_sessions"]
+    args.claude_root = args.claude_root or []
+    args.codex_root = args.codex_root or []
+    if args.text_bytes < 0 or args.max_record_bytes < 1:
+        print('{"configuration_errors":1}')
+        return 2
+    try:
+        return run(args)
+    except (OSError, ValueError, sqlite3.Error):
+        print('{"run_errors":1}')
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

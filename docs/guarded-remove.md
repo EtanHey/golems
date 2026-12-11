@@ -1,0 +1,164 @@
+# Remove a directory you were told to remove
+
+git-guardian denies `rm -r` outside the few cleanups it can prove safe, and moving a folder
+to the Trash or deleting it from an interpreter one-liner is a workaround. When a ruling says a directory
+goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
+directories under your home after checks, and logs every verdict.
+
+```sh
+scripts/guarded-remove --manifest rollback.json                    # preview, prints an id
+scripts/guarded-remove --manifest rollback.json --apply --preview <id>
+```
+
+It needs Python 3.11 or newer (the removal goes through directory file descriptors) and
+refuses to run on anything older. The shebang is `/usr/bin/env python3`, which is Homebrew's
+3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
+
+Exit 0: every entry ELIGIBLE (preview) or REMOVED (apply). Exit 1: at least one entry
+refused, skipped (apply: refused at preview) or failed. Exit 2: the manifest, the preview or
+the run itself was refused; nothing was removed.
+
+## The home
+
+The home is the passwd entry's home directory for the user running the tool, never `$HOME`
+alone. If `$HOME` is unset or names anything else, the tool refuses the run (exit 2), so a
+harness that moves `$HOME` cannot move the protected roots or the receipt log.
+
+## Manifest
+
+A JSON list. Each entry names one directory:
+
+```json
+[{
+  "path": "/Users/<you>/VoiceBar-rollback.noindex/VoiceBar-2.4.12-before-2.4.13.app",
+  "kind": "app-bundle-with-release",
+  "reason": "old VoiceBar rollback copy; the release asset stays downloadable",
+  "authority": "owner ruling 2026-12-11, orc RULINGS row 55",
+  "bundle_id": "com.voicelayer.voicebar",
+  "version": "2.4.12",
+  "release": {"repo": "EtanHey/voicelayer", "tag": "v2.4.12", "asset": "VoiceBar.zip"}
+}]
+```
+
+`path`, `kind`, `reason` and `authority` are required non-empty strings; unknown fields are
+refused. Paths are literal and absolute: no `~`, `$`, glob characters, `..` or trailing
+slash. Every component must be spelled exactly as it is stored on disk: APFS opens
+`.CODEX` or a differently normalised `café` as the real folder, so a spelling that differs
+from the stored name (case or Unicode normalisation) is refused. An entry that is a
+duplicate of, or nests inside, another entry is refused, compared the way APFS compares
+names (case-folded, NFC), so a parent folder can never sweep the entries below it.
+
+## Kinds (closed list)
+
+| Kind | Eligible when |
+|---|---|
+| `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
+| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
+
+Anything else is refused. The release rule reads the zip without extracting it. `ditto`
+packs extended attributes as AppleDouble members (`._name` beside `name`); those become
+attributes on extraction, not files, so a `._name` member is ignored only when `name` is
+also in the zip. Extended attributes are not compared on either side. A release asset that
+cannot be read (for example a broken zip) refuses the entry.
+
+## Refusals (the whole entry; nothing removed)
+
+- The path, or any directory on the way to it, is a symlink; the path is missing or not a directory;
+  a component is not spelled as stored on disk.
+- Outside the home; the home itself or a top-level home directory; inside a protected root
+  (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
+  `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
+  and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
+- Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
+  inside; a mount point, or a mount inside; a special file inside (FIFO, socket, device).
+- A process has a file open under the path (`lsof -nP +D`); an lsof warning, error or timeout also refuses.
+- Any name inside (and the entry's own name) matching a deny list, compared case-insensitively:
+  - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
+  - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
+    `*.ckpt`, `*.h5`, `*.tflite`; `*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights`
+    directory or over 100 MiB
+  - backup: `*backup*`, `*.bak`, `Backups.backupdb`, `*.backupbundle`, `*.sparsebundle`,
+    `.com.apple.timemachine*`, `*.inProgress`, `.timemachine`
+  - session history: `*.jsonl` under a `sessions` or `projects` directory
+  - secret: `.env*`, `*secret*`, `*token*`, `*credential*`, `*password*`, `*.pem`, `*.key`, `id_*`,
+    `*.p12`, `*.pfx`, `*.keychain*`, `*.kdbx`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`
+
+The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
+`x.mlpackage` are all refused.
+
+The deny lists apply to `build-output` and `cache` entries in full; a `node_modules` tree with
+a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
+replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
+`node_modules` files named `*token*`, and every one of those bytes is in the public release
+asset, so removing the copy loses nothing that cannot be downloaded again. One extra,
+missing or changed file refuses the bundle. The structural refusals above still apply to it.
+
+## Preview, then apply
+
+Preview evaluates every entry and prints `verdict, bytes, kind, path, why`. It writes
+`~/.golems/guarded-remove/previews/<id>.json`, binding the sha256 of the exact manifest bytes,
+the host, and for each eligible entry the root directory's device and inode plus a digest of
+its tree identity (the root's device, and every entry's inode, mtime, size and mode). The id
+is a hash of that record. A preview from an earlier version of the tool is refused.
+
+`--apply --preview <id>` refuses unless the preview exists on this host, is under 24 hours old,
+and the manifest bytes are unchanged. It then reruns every check (including the release
+download and comparison). If any entry that was eligible at preview is no longer eligible, or
+its root or tree identity moved, nothing is removed. Entries refused at preview are skipped
+(and the run exits 1).
+
+Each removal then runs in this order, with nothing slow between the checks and the removal:
+
+1. The lsof busy check (it can take minutes on a large tree).
+2. The path is opened from `/` one component at a time with `O_NOFOLLOW` and the spelling
+   check, keeping file descriptors for the parent and the target. The structural and bundle
+   checks run on those descriptors.
+3. The root's device and inode, read from the open descriptor, must equal the preview's, and
+   the tree identity, read through the descriptor, must equal the preview's digest. The same
+   walk records every entry's device, inode and file type by relative path; because the digest
+   matched, that set is exactly the previewed tree.
+4. The path is opened from `/` again and must still reach the same parent and root inodes.
+5. The tool's own walk removes the contents through open directory descriptors, starting at
+   the root descriptor. Each entry is stat'ed through its directory's descriptor and must be
+   the recorded entry at that path (same device, inode and type); anything else, including a
+   new entry, stops the run with `tree changed during removal` and removes nothing more. A
+   directory is opened with `O_NOFOLLOW` through its parent's descriptor, its descriptor must
+   be the recorded directory, the walk recurses on that descriptor, and the emptied directory
+   is `rmdir`-ed by name only after the name is confirmed once more to be it. A file or
+   symlink is `unlink`-ed through its directory's descriptor right after its stat. Then, only if
+   the name in the held parent is still that root, `rmdir` removes the empty root. The
+   standard-library tree removal is not used.
+
+So the deletion is bound to the directories that were checked, not to the path. A directory
+renamed into the path, or into any directory below it, after step 4 is never opened: its
+contents are not touched, the run stops (exit 1, verdict FAILED), and an `rmdir` could only
+ever remove an empty directory. A parent replaced after step 4 changes nothing either,
+because the work goes through the held descriptors. The tool
+never calls `rm`, `trash` or `mv`, and never uses the Trash. A failure stops the run; later
+entries are not touched. Bytes are allocated blocks counted once per inode, as `trim-builds`
+counts them; APFS clones and snapshots mean the volume may gain less.
+
+## Receipts
+
+`~/.golems/guarded-remove/receipts.jsonl` (directory 700, file 600, append-only). The
+directory must be outside every repository: the tool runs `git rev-parse` there with every
+`GIT_*` variable removed and the C locale, and only git's own `not a git repository` answer
+(exit 128) counts. Any other exit or output refuses, and so does a work tree, a bare
+repository or Git metadata at or above the directory. One JSON row per entry per run,
+previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set, the user and
+parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why. A
+refused manifest, preview or run, including an unexpected error, is logged as a row with no
+path and exits 2.
+
+## Limits
+
+These checks are not filesystem fencing. POSIX cannot unlink through a file handle, so each
+file and symlink is unlinked by name a fraction of a millisecond after its stat: a file
+swapped in at that name inside that window is lost. Only a file can be lost this way;
+directories cannot, since every directory is opened and checked through a descriptor and
+`rmdir` removes only an empty one. An empty directory swapped in just before its `rmdir` is
+the only by-name directory removal left, and it holds nothing. A process already inside the
+checked tree can also make the run stop partway, leaving the rest of the checked tree in
+place. Run it after producers have stopped (quit the app first). Network access to GitHub (`gh`, logged in) is
+needed for the release kind.

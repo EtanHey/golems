@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Synthetic, real-CLI contracts for both harnesses in both eras."""
+import json
+import argparse
+import contextlib
+import importlib.util
+import io
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "condense.py"
+
+
+def claude(role, content, **extra):
+    return dict(type=role, timestamp="2026-10-01T10:00:00Z", sessionId="synthetic-claude",
+                message=dict(role=role, content=content), **extra)
+
+
+def codex(kind, **payload):
+    return dict(type=kind, timestamp="2026-11-01T11:00:00Z", payload=payload)
+
+
+def message(role, body):
+    return codex("response_item", type="message", role=role,
+                 content=[dict(type="input_text" if role == "user" else "output_text", text=body)])
+
+
+def usage(i, o, cached=0):
+    return codex("event_msg", type="token_count", info=dict(
+        total_token_usage=dict(input_tokens=i, output_tokens=o, cached_input_tokens=cached),
+        last_token_usage=dict(input_tokens=i, output_tokens=o, cached_input_tokens=cached)))
+
+
+class CondenseCLI(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.claude = self.base / "claude"
+        self.codex = self.base / "codex"
+        self.claude.mkdir()
+        self.codex.mkdir()
+        self.out = self.base / "out"
+
+    def write(self, root, name, rows):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+        return path
+
+    def run_cli(self, mode="all", *flags, expected=0):
+        result = subprocess.run([sys.executable, str(SCRIPT), mode, "--mac", "synthetic-mac",
+                                 "--output-dir", str(self.out), "--claude-root", str(self.claude),
+                                 "--codex-root", str(self.codex), *flags], capture_output=True, text=True)
+        self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
+        self.assertEqual(result.stderr, "")
+        terminal = json.loads(result.stdout)
+        self.assertTrue(all(isinstance(value, int) for value in terminal.values()))
+        return terminal
+
+    def rows(self, name):
+        return [json.loads(line) for line in (self.out / name).read_text().splitlines()]
+
+    def receipt(self):
+        result = json.loads((self.out / "done.json").read_text())
+        self.assertEqual(result["processed"], result["total"])
+        return result
+
+    def test_four_shapes_and_usage_coverage(self):
+        cmux = claude("assistant", [dict(type="tool_use", id="c1", name="mcp__cmuxlayer__read_screen", input={})])
+        cmux["message"].update(id="a1", usage=dict(input_tokens=10, output_tokens=2,
+            cache_read_input_tokens=20, cache_creation_input_tokens=4))
+        later = claude("assistant", [dict(type="text", text="Synthetic completion")])
+        later["message"].update(id="a1", usage=dict(input_tokens=10, output_tokens=7,
+            cache_read_input_tokens=20, cache_creation_input_tokens=4))
+        self.write(self.claude, "cmux.jsonl", [claude("user", "Synthetic request", cwd="/synthetic/repo",
+            gitBranch="feature", isSidechain=False), cmux, later, later])
+        self.write(self.claude, "t3.jsonl", [claude("user", "Synthetic task", entrypoint="t3-code")])
+        self.write(self.codex, "cmux.jsonl", [codex("session_meta", id="synthetic-codex-cmux",
+            cwd="/synthetic/tree", git=dict(branch="work", repository_url="https://example.invalid/repo")),
+            message("user", "Synthetic operator input"),
+            codex("response_item", type="function_call", call_id="f1", name="mcp__cmux__list_surfaces", arguments="{}"),
+            usage(100, 20, 40), usage(100, 20, 40), usage(170, 30, 50)])
+        self.write(self.codex, "t3.jsonl", [codex("session_meta", id="synthetic-codex-t3", originator="T3 Code"),
+            message("user", "Another synthetic operator request"), usage(8, 3)])
+        counts = self.run_cli()
+        self.assertEqual(counts["processed"], 4)
+        self.assertTrue(self.receipt()["complete"])
+        inventory = self.rows("session-inventory.jsonl")
+        groups = {(r["harness"], r["era"]): r for r in inventory}
+        self.assertEqual(set(groups), {("claude", "cmux"), ("claude", "t3"), ("codex", "cmux"), ("codex", "t3")})
+        self.assertEqual(groups["claude", "cmux"]["tokens"], dict(input=10, output=7, cache_read=20, cache_write=4))
+        self.assertEqual(groups["codex", "cmux"]["tokens"], dict(input=170, output=30, cache_read=50, cache_write=None))
+        self.assertIsNone(groups["claude", "t3"]["tokens"]["input"])
+        self.assertIsNone(groups["claude", "t3"]["repo"])
+        self.assertIsNone(groups["claude", "cmux"]["worktree_path"])
+        self.assertFalse(groups["claude", "cmux"]["is_subagent"])
+        self.assertEqual(groups["codex", "cmux"]["git_branch"], "work")
+        census = json.loads((self.out / "census.json").read_text())["groups"]
+        self.assertEqual(sum(g["sessions_without_usage"] for g in census), 1)
+        self.assertTrue(all(g["content_token_estimate"]["estimate"] for g in census))
+        self.assertEqual(sum(g["bytes"] for g in census), sum(r["bytes"] for r in inventory))
+
+    def test_owner_relays_repeats_and_tools_with_raw_offsets(self):
+        source = self.write(self.claude, "private.jsonl", [
+            claude("user", "You are testing a synthetic behavior"),
+            claude("user", "[T3 Code: synthetic forwarded message]"),
+            claude("user", "<task-notification>Synthetic child completion</task-notification>"),
+            claude("user", "You are testing a synthetic behavior"),
+            claude("assistant", [dict(type="tool_use", id="tool1", name="synthetic_exec", input=dict(cmd="synthetic"))]),
+            claude("user", [dict(type="tool_result", tool_use_id="tool1", is_error=True,
+                                 content="Exit code 7\nSynthetic command failure")],
+                   toolUseResult="Error: Exit code 7\nSynthetic command failure"),
+            claude("user", "Read and follow the synthetic spec"),
+        ])
+        self.run_cli("all", "--text-bytes", "12")
+        owners = self.rows("owner.jsonl")
+        self.assertEqual([r["raw_line"] for r in owners], [1, 7])
+        rows = self.rows("sessions.jsonl")
+        self.assertEqual([r["raw_line"] for r in rows if r["kind"] == "relay"], [2, 3, 4])
+        tools = [r for r in rows if r["kind"].startswith("tool_")]
+        self.assertEqual(len(tools), 2)
+        self.assertTrue(all(r["tool"] == "synthetic_exec" for r in tools))
+        result = tools[1]
+        self.assertEqual(result["size_bytes"], len("Exit code 7\nSynthetic command failure"))
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["raw_path"], str(source.resolve()))
+        errors = self.rows("outcomes.jsonl")
+        self.assertEqual({r["outcome"] for r in errors}, {"tool_error", "nonzero_exit"})
+        self.assertTrue(all(r["raw_line"] == 6 for r in errors))
+        self.assertEqual(self.rows("session-inventory.jsonl")[0]["owner_turns"], len(owners))
+        self.assertTrue(all(r["era"] == "t3" for r in rows))  # evidence arrived after row 1
+
+    def test_codex_custom_tools_and_mirrored_owner_event(self):
+        self.write(self.codex, "tools.jsonl", [codex("session_meta", id="synthetic-tools", originator="T3 Code"),
+            codex("event_msg", type="user_message", message="Synthetic mirror"),
+            message("user", "Synthetic mirror"),
+            codex("response_item", type="custom_tool_call", call_id="c", name="synthetic_patch", input="synthetic input"),
+            codex("response_item", type="custom_tool_call_output", call_id="c", output=dict(exit_code=2, isError=True)),
+            codex("event_msg", type="turn_aborted")])
+        self.run_cli()
+        self.assertEqual(len(self.rows("owner.jsonl")), 1)
+        tools = [r for r in self.rows("sessions.jsonl") if r["kind"].startswith("tool_")]
+        self.assertEqual([r["tool"] for r in tools], ["synthetic_patch", "synthetic_patch"])
+        self.assertIn("cancelled", {r["outcome"] for r in self.rows("outcomes.jsonl")})
+
+    def test_unknown_and_conflicting_era_do_not_guess(self):
+        self.write(self.claude, "sdk.jsonl", [claude("user", "Synthetic instructions mention T3 Code and mcp__cmux__list", entrypoint="sdk-ts")])
+        self.write(self.codex, "cli.jsonl", [codex("session_meta", id="synthetic-cli", originator="codex-tui")])
+        self.write(self.claude, "conflict.jsonl", [claude("user", "Synthetic request", entrypoint="t3-code", cmux_workspace_id="synthetic-workspace")])
+        self.run_cli("inventory")
+        inventory = self.rows("session-inventory.jsonl")
+        self.assertTrue(all(r["era"] == "unknown" for r in inventory))
+        self.assertEqual(sum(r["era_evidence"] != ["none"] for r in inventory), 1)
+        self.assertFalse((self.out / "sessions.jsonl").exists())
+
+    def test_codex_counter_reset_missing_usage_and_zero(self):
+        self.write(self.codex, "reset.jsonl", [codex("session_meta", id="synthetic-reset"), usage(100, 30), usage(10, 4), usage(10, 4)])
+        self.write(self.codex, "last-only.jsonl", [codex("event_msg", type="token_count", info=dict(last_token_usage=dict(input_tokens=50)))])
+        self.write(self.codex, "zero.jsonl", [usage(0, 0)])
+        self.run_cli("inventory-census")
+        inventory = {Path(r["path"]).name: r for r in self.rows("session-inventory.jsonl")}
+        self.assertEqual(inventory["reset.jsonl"]["tokens"]["input"], 110)
+        self.assertEqual(inventory["reset.jsonl"]["cumulative_resets"], 1)
+        self.assertIsNone(inventory["last-only.jsonl"]["tokens"]["input"])
+        self.assertEqual(inventory["zero.jsonl"]["tokens"]["input"], 0)
+        self.assertFalse((self.out / "sessions.jsonl").exists())
+
+    def test_subagent_metadata_and_mixed_blocks(self):
+        self.write(self.codex, "child.jsonl", [codex("session_meta", id="synthetic-child",
+            source=dict(subagent=dict(thread_spawn=dict(parent_thread_id="synthetic-parent")))), message("user", "Synthetic delegated prompt")])
+        self.write(self.claude, "mixed.jsonl", [claude("user", [dict(type="text", text="Synthetic operator question"),
+            dict(type="tool_result", tool_use_id="unknown", content="Synthetic result")])])
+        self.run_cli()
+        inventory = {Path(r["path"]).name: r for r in self.rows("session-inventory.jsonl")}
+        self.assertTrue(inventory["child.jsonl"]["is_subagent"])
+        self.assertEqual(inventory["child.jsonl"]["parent_session_id"], "synthetic-parent")
+        self.assertEqual(inventory["child.jsonl"]["owner_turns"], 0)
+        self.assertEqual(len(self.rows("owner.jsonl")), 1)
+        self.assertEqual(sum(r["kind"] == "tool_result" for r in self.rows("sessions.jsonl")), 1)
+
+    def test_bad_and_oversized_lines_are_incomplete_with_offsets(self):
+        path = self.write(self.codex, "bad.jsonl", [message("user", "Synthetic short message")])
+        with path.open("a") as f:
+            f.write("not-json\n" + json.dumps(dict(oversized="x" * 1024)) + "\n")
+        counts = self.run_cli("all", "--max-record-bytes", "300", expected=1)
+        self.assertEqual(counts["parse_errors"], 2)
+        self.assertFalse(self.receipt()["complete"])
+        errors = self.rows("outcomes.jsonl")
+        self.assertEqual([r["raw_line"] for r in errors], [2, 3])
+        self.assertEqual([r["outcome"] for r in errors], ["invalid_json", "record_too_large"])
+
+    def test_output_inside_source_is_rejected_before_writes(self):
+        self.out = self.claude / "bad-output"
+        self.assertEqual(self.run_cli(expected=1), dict(run_errors=1))
+        self.assertFalse(self.out.exists())
+
+    def test_unicode_byte_truncation_and_distinct_long_owners(self):
+        self.write(self.claude, "unicode.jsonl", [claude("user", "éé-first"), claude("user", "éé-second")])
+        self.run_cli("all", "--text-bytes", "3")
+        owners = self.rows("owner.jsonl")
+        self.assertEqual(len(owners), 2)
+        self.assertEqual([r["text"] for r in owners], ["é", "é"])
+        self.assertEqual(owners[0]["size_bytes"], len("éé-first".encode()))
+
+    def test_late_subagent_metadata_matches_owner_output(self):
+        self.write(self.claude, "late.jsonl", [claude("user", "Synthetic inherited prompt"),
+            claude("user", "Synthetic inherited prompt"),
+            claude("assistant", [dict(type="text", text="Synthetic child response")], isSidechain=True)])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl"), [])
+        meta = self.rows("session-inventory.jsonl")[0]
+        self.assertEqual(meta["owner_turns"], 0)
+        self.assertEqual(meta["filtered_owner_rows"]["subagent_context"], 2)
+
+    def test_large_stream_has_exact_denominator_and_empty_run_completes(self):
+        path = self.claude / "stream.jsonl"
+        with path.open("w") as handle:
+            for i in range(2500):
+                handle.write(json.dumps(claude("user", f"Synthetic turn {i}")) + "\n")
+        self.run_cli("inventory-census")
+        self.assertEqual(self.rows("session-inventory.jsonl")[0]["owner_turns"], 2500)
+        # Selecting an empty source is a valid zero-denominator run, not a missing receipt.
+        self.claude = self.base / "empty-claude"
+        self.run_cli("inventory")
+        self.assertEqual(self.receipt()["processed"], 0)
+        self.assertTrue(self.receipt()["complete"])
+
+    def test_all_three_modes_work_independently(self):
+        self.write(self.codex, "independent.jsonl", [codex("session_meta", id="synthetic-independent"),
+            message("user", "Synthetic request"), usage(20, 10)])
+        for mode in ("inventory", "census", "condense"):
+            self.out = self.base / mode
+            self.run_cli(mode)
+            self.assertTrue(self.receipt()["complete"])
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], "Synthetic request")
+
+    def test_file_units_keep_native_session_ids_and_parent_era(self):
+        parent = claude("assistant", [dict(type="tool_use", id="parent-call",
+            name="mcp__cmuxlayer__list_surfaces", input={})])
+        self.write(self.claude, "synthetic-claude.jsonl", [parent])
+        for name in ("agent-a.jsonl", "agent-b.jsonl", "workflows/synthetic-workflow/agent-c.jsonl"):
+            self.write(self.claude, f"synthetic-claude/subagents/{name}",
+                       [claude("user", "Synthetic delegated prompt")])
+        self.write(self.claude, "missing-id.jsonl", [dict(type="user", message=dict(content="Synthetic no-id input"))])
+        self.run_cli()
+        inventory = self.rows("session-inventory.jsonl")
+        self.assertEqual(len({row.get("unit_id") for row in inventory}), len(inventory))
+        children = [row for row in inventory if "/subagents/" in row["path"]]
+        self.assertEqual(len(children), 3)
+        for row in children:
+            self.assertEqual(row["session_id"], "synthetic-claude")
+            self.assertEqual(row["parent_session_id"], "synthetic-claude")
+            self.assertTrue(row["is_subagent"])
+            self.assertEqual(row["era"], "cmux")
+            self.assertEqual(row["era_source"], "parent")
+            self.assertEqual(row["owner_turns"], 0)
+        no_id = next(row for row in inventory if row["path"].endswith("missing-id.jsonl"))
+        self.assertIsNone(no_id["session_id"])
+        self.assertTrue(all(row.get("unit_id") for row in self.rows("sessions.jsonl")))
+        first_ids = {row["path"]: row["unit_id"] for row in inventory}
+        self.out = self.base / "repeat-out"
+        self.run_cli("inventory")
+        self.assertEqual(first_ids, {row["path"]: row["unit_id"] for row in self.rows("session-inventory.jsonl")})
+
+    def test_parent_cannot_overwrite_direct_or_conflicting_era(self):
+        self.write(self.claude, "synthetic-claude.jsonl", [claude("user", "Synthetic parent", entrypoint="t3-code")])
+        self.write(self.claude, "synthetic-claude/subagents/direct.jsonl", [claude("assistant", [
+            dict(type="tool_use", id="direct-call", name="mcp__cmux__list_surfaces", input={})])])
+        self.write(self.claude, "synthetic-claude/subagents/conflict.jsonl", [claude("user", "Synthetic conflict",
+            entrypoint="t3-code", cmux_workspace_id="synthetic-workspace")])
+        self.write(self.claude, "absent-parent/subagents/orphan.jsonl", [claude("assistant", "Synthetic orphan")])
+        self.run_cli("inventory")
+        by_name = {Path(row["path"]).name: row for row in self.rows("session-inventory.jsonl")}
+        self.assertEqual(by_name["direct.jsonl"]["era"], "cmux")
+        self.assertEqual(by_name["conflict.jsonl"]["era"], "unknown")
+        self.assertEqual(by_name["orphan.jsonl"]["era"], "unknown")
+        self.assertEqual(by_name["orphan.jsonl"]["parent_session_id"], "absent-parent")
+
+    def test_hyphenated_t3_calls_and_worktree_cwd(self):
+        self.write(self.claude, "hyphen.jsonl", [claude("assistant", [dict(type="tool_use", id="t3-call",
+            name="mcp__t3-code__delegate_task", input={})], entrypoint="sdk-ts")])
+        t3cwd = str(Path.home() / ".t3/worktrees/repo/branch/subdirectory")
+        self.write(self.claude, "cwd.jsonl", [claude("user", "Synthetic worktree", cwd=t3cwd)])
+        self.write(self.claude, "ordinary.jsonl", [claude("user", "Synthetic ordinary", cwd="/synthetic/repo")])
+        self.run_cli("inventory")
+        by_name = {Path(row["path"]).name: row for row in self.rows("session-inventory.jsonl")}
+        self.assertEqual(by_name["hyphen.jsonl"]["era"], "t3")
+        self.assertEqual(by_name["hyphen.jsonl"]["entrypoint"], "sdk-ts")
+        self.assertEqual(by_name["cwd.jsonl"]["era"], "t3")
+        self.assertEqual(by_name["cwd.jsonl"]["worktree_path"], str(Path.home() / ".t3/worktrees/repo/branch"))
+        self.assertEqual(by_name["ordinary.jsonl"]["era"], "unknown")
+
+    def test_outcomes_ignore_ordinary_cancellation_and_refusal_words(self):
+        self.write(self.codex, "ordinary-output.jsonl", [
+            codex("response_item", type="function_call_output", call_id="ordinary", output="Synthetic report: cancelled=0; refused=0; refusal scenarios passed"),
+            codex("response_item", type="function_call_output", call_id="example", output="Example code: exit_code = 7; permission denied is sample text"),
+            codex("response_item", type="function_call_output", call_id="object", output=dict(error="Synthetic example field", exit_code=0))])
+        self.run_cli()
+        self.assertEqual(self.rows("outcomes.jsonl"), [])
+        self.assertEqual(sum(row["kind"] == "tool_result" for row in self.rows("sessions.jsonl")), 3)
+
+    def test_structured_harness_refusals_cancellations_and_tool_exits(self):
+        self.write(self.codex, "structured.jsonl", [
+            codex("response_item", type="function_call_output", call_id="failed", output=dict(exit_code=9)),
+            codex("event_msg", type="task_cancelled"),
+            codex("response_item", type="message", role="assistant", content=[dict(type="refusal", refusal="Synthetic model refusal")]),
+            codex("response_item", type="message", role="assistant", content=[dict(type="refusal", refusal="Synthetic model refusal")])])
+        self.run_cli()
+        errors = self.rows("outcomes.jsonl")
+        by_line = {n: {row["outcome"] for row in errors if row["raw_line"] == n} for n in range(1, 5)}
+        self.assertEqual(by_line[1], {"nonzero_exit"})
+        self.assertIn("cancelled", by_line[2])
+        self.assertIn("refusal", by_line[3])
+        self.assertIn("refusal", by_line[4])
+
+    def test_codex_explicit_non_subagent_source_and_repo_worktree(self):
+        self.write(self.codex, "main.jsonl", [codex("session_meta", id="synthetic-main", source="cli", cwd="/synthetic/repo/.worktrees/branch/src")])
+        self.run_cli("inventory")
+        meta = self.rows("session-inventory.jsonl")[0]
+        self.assertFalse(meta["is_subagent"])
+        self.assertEqual(meta["worktree_path"], "/synthetic/repo/.worktrees/branch")
+
+    def test_claude_bash_exit_shape(self):
+        self.write(self.claude, "bash-exit.jsonl", [claude("user", [dict(type="tool_result",
+            tool_use_id="synthetic-bash", is_error=True, content="Exit code 7\nSynthetic command failure")],
+            toolUseResult="Error: Exit code 7\nSynthetic command failure")])
+        self.run_cli()
+        self.assertEqual({r["outcome"] for r in self.rows("outcomes.jsonl")}, {"tool_error", "nonzero_exit"})
+
+    def test_claude_harness_rejection_shape(self):
+        rejection = "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed."
+        self.write(self.claude, "rejection.jsonl", [claude("user", [dict(type="tool_result",
+            tool_use_id="synthetic-rejection", is_error=True, content=rejection)], toolUseResult="Error: "+rejection)])
+        self.run_cli()
+        self.assertIn("refusal", {r["outcome"] for r in self.rows("outcomes.jsonl")})
+
+    def test_claude_interrupt_markers_are_outcomes_not_owner_turns(self):
+        markers = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
+        self.write(self.claude, "interrupt.jsonl", [claude("user", marker) for marker in markers])
+        self.run_cli()
+        self.assertEqual(self.rows("session-inventory.jsonl")[0]["owner_turns"], 0)
+        self.assertEqual(self.rows("owner.jsonl"), [])
+        self.assertEqual([r["raw_line"] for r in self.rows("outcomes.jsonl") if r["outcome"] == "cancelled"], [1, 2])
+
+    def test_codex_classic_metadata_exit_shape(self):
+        self.write(self.codex, "classic.jsonl", [codex("response_item", type="function_call_output",
+            call_id="synthetic-classic", output=json.dumps(dict(output="Synthetic failure", metadata=dict(exit_code=3))))])
+        self.run_cli()
+        self.assertEqual({r["outcome"] for r in self.rows("outcomes.jsonl")}, {"nonzero_exit"})
+
+    def test_codex_unified_exec_exit_line_shape(self):
+        self.write(self.codex, "unified.jsonl", [codex("response_item", type="function_call_output",
+            call_id="synthetic-unified", output="Chunk ID: synthetic\nWall time: 0.01 seconds\nProcess exited with code -9\nOutput:\nSynthetic failure")])
+        self.run_cli()
+        self.assertEqual({r["outcome"] for r in self.rows("outcomes.jsonl")}, {"nonzero_exit"})
+
+    def test_sdk_oneshot_cwd_only_is_unknown_with_named_evidence(self):
+        cwd = str(Path.home()/".t3/worktrees/synthetic-repo/synthetic-branch")
+        for entry in ("sdk-cli", "sdk-ts"):
+            self.write(self.claude, entry+".jsonl", [claude("user", "Synthetic one-shot", entrypoint=entry, cwd=cwd)])
+        self.run_cli("inventory")
+        for row in self.rows("session-inventory.jsonl"):
+            self.assertEqual(row["era"], "unknown")
+            self.assertEqual(row["era_evidence"], ["t3-worktree-cwd-only"])
+
+    def test_named_evidence_and_sdk_multiturn_control(self):
+        cwd = str(Path.home()/".t3/worktrees/synthetic-repo/synthetic-branch")
+        self.write(self.claude, "multi.jsonl", [claude("user", "Synthetic first", entrypoint="sdk-ts", cwd=cwd),
+            claude("user", "Synthetic second")])
+        self.write(self.claude, "tool.jsonl", [claude("assistant", [dict(type="tool_use", id="synthetic",
+            name="mcp__t3-code__delegate_task", input={})])])
+        self.write(self.claude, "none.jsonl", [claude("user", "Synthetic unknown")])
+        self.run_cli("inventory")
+        rows={Path(r['path']).name:r for r in self.rows('session-inventory.jsonl')}
+        self.assertEqual(rows['multi.jsonl']['era'], 't3')
+        self.assertEqual(rows['multi.jsonl']['era_evidence'], ['t3-worktree-cwd'])
+        self.assertEqual(rows['tool.jsonl']['era_evidence'], ['t3-tool-call'])
+        self.assertEqual(rows['none.jsonl']['era_evidence'], ['none'])
+
+    def test_claude_native_worktree_path(self):
+        self.write(self.claude, 'native-tree.jsonl', [claude('user', 'Synthetic native tree',
+            cwd='/synthetic/repo/.claude/worktrees/branch/src')])
+        self.run_cli('inventory')
+        self.assertEqual(self.rows('session-inventory.jsonl')[0]['worktree_path'],
+                         '/synthetic/repo/.claude/worktrees/branch')
+
+    def test_pass_two_vanished_file_is_not_published(self):
+        source=self.write(self.claude, 'vanish.jsonl', [claude('user', 'Synthetic vanishing input')])
+        spec=importlib.util.spec_from_file_location('condense_under_test', SCRIPT)
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original=module.resolve_meta
+        def vanish(path, state, trail=()):
+            result=original(path, state, trail)
+            source.unlink()
+            return result
+        args=argparse.Namespace(mode='all', mac='synthetic-mac', output_dir=self.out,
+            claude_root=[self.claude], codex_root=[], max_record_bytes=32*1024*1024, text_bytes=4000)
+        with patch.object(module, 'resolve_meta', side_effect=vanish), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(module.run(args), 1)
+        self.assertEqual(self.rows('session-inventory.jsonl'), [])
+        self.assertEqual(json.loads((self.out/'census.json').read_text())['groups'], [])
+        self.assertEqual(self.rows('outcomes.jsonl')[0]['outcome'], 'source_vanished')
+
+
+if __name__ == "__main__":
+    unittest.main()

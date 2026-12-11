@@ -357,6 +357,7 @@ A lead in a T3 thread dispatches child work through the T3 MCP, not panes. The l
 - Standalone gathers, recons and audits follow the temporary window while it is active and § Gathering after the reset.
 - Skills, hooks, agent definitions, and global agent settings are skillCreator-domain work. If skillCreator is not already in the loop, stop and request its audit before patching.
 - **A lane blocked by a guard never changes that guard.** No edit to the gate, its allowlist, policy or tests to get its own action through. It reports the block (the exact command and the refusal) to its lead, and the gate's owner decides. (Etan, 2026-11-13, via orc, after a lane opened a PR widening the human-confirm gate to post its own approved comment.)
+- **A directory a ruling says must go** is removed with golems `scripts/guarded-remove` (preview, then `--apply --preview <id>`; golems `docs/guarded-remove.md`), never `rm -r`, the Trash or an interpreter one-liner. What it refuses stays, reported to the lead with its reason.
 
 - Superseded placement: "**The M1 Pro becomes a TEST RIG only.** Development stays on the MBP. … Nothing changes on the M1 for this yet." (Etan 2026-10-18, via orc collab) The 2026-10-28 placement below now governs.
 - M1 placement (Etan, 2026-10-28): "I want the m1 pro to be used for tests." Full suites, E2E and XCUITest default to M1 Pro: ≥10 GiB guard, max 3 heavy lanes outside the temporary window, never during a sync window, PHX admission required. Quick focused unit tests stay local.
