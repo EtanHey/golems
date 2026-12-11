@@ -214,6 +214,20 @@ formats (digest-if-present + keyword-grep excerpts), so a miner reads a uniform
 context file regardless of source. The whole thing is wrapped by this skill's
 reproducible harness:
 
+For a whole-corpus pass, `scripts/condense.py inventory-census --mac m1
+--output-dir /private/run/census-m1` streams the native Claude/Codex JSONLs once
+into `session-inventory.jsonl` and `census.json`. The individual `inventory` and
+`census` modes are also available; repeated `--claude-root` / `--codex-root`
+select inputs. `condense` writes `sessions.jsonl`, an owner-only `owner.jsonl`,
+and `outcomes.jsonl` with raw file/line citations. Tools stay in the evidence;
+relays and exact owner repeats remain counted as relay rows. Usage counters are
+recorded tokens, with missing coverage and the separate bytes/4 estimate stated.
+Era requires explicit session evidence (`sdk-ts` alone stays `unknown`). Outputs
+stay outside source trees; `done.json` is atomically published with processed/total
+and `complete` (false for malformed/oversized input). The older per-miner entry
+below remains supported. Full adapter and bounded-memory rules: `condense.py`'s
+docstring; terminal output contains counts only.
+
 ```bash
 # WD = the SCRATCH run dir. digests/ + findings/ + mine-context/ are BULKY and
 # fully REGENERABLE (re-run discover/prepare), so they may live in gitignored
