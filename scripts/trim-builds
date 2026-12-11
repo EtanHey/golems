@@ -177,13 +177,40 @@ def settle_env():
     return T3.settle_env()
 
 
-def t3_threads(root):
+class BindingRefused(ValueError):
+    """The worktree is refused because of T3 thread bindings; exit status BOUND."""
+
+
+# trim-builds exits 4 when it refused the worktree over T3 bindings, so
+# settle-worktree files nothing (a thread bound after its pre-check).
+BOUND = 4
+READ_ERRORS = (OSError, sqlite3.Error, T3.Unreadable)
+_read = {}
+
+
+def bindings(root, fresh=False):
+    """T3.threads(root), read once per check: the first call reads, later ones reuse it.
+
+    fresh=True reads again (the check repeated under the receipt lock). A failed
+    read is reused too, so a locked database costs one timeout, not one per caller.
+    """
+    if fresh or 'value' not in _read:
+        try:
+            _read['value'] = T3.threads(root)
+        except READ_ERRORS as error:
+            _read['value'] = error
+    if isinstance(_read['value'], BaseException):
+        raise _read['value']
+    return _read['value']
+
+
+def t3_threads(root, fresh=False):
     """(unsettled ids, settled ids) of T3 threads bound at or inside root; None without T3 state.
 
     Matching (written form or realpath of both paths) lives in lib/t3-bindings.py.
     T3's "settled" is settledOverride == "settled".
     """
-    bound = T3.threads(root)
+    bound = bindings(root, fresh)
     if bound is None:
         return None
     return (sorted(t['id'] for t in bound if not t['settled']),
@@ -204,8 +231,8 @@ def trigger(root):
     if settle_path(root) is None:
         return f't3-settle thread=unknown (T3CODE_WORKTREE_PATH is another path: {env_path})'
     try:
-        found = T3.others(root, env_path)
-    except (OSError, sqlite3.Error) as error:
+        found = T3.others(root, env_path, bindings(root))
+    except READ_ERRORS as error:
         return f't3-settle thread=unknown (T3 state unreadable: {error})'
     if found is None:
         return f't3-settle thread=unknown (no T3 state at {t3_state()})'
@@ -221,41 +248,44 @@ def ids(threads):
     return ','.join(threads[:5]) + ('...' if len(threads) > 5 else '')
 
 
-def bound_elsewhere(root):
+def bound_elsewhere(root, fresh=False):
     """Refuse when any non-deleted T3 thread other than the settling one is bound to root."""
     try:
-        found = T3.others(root, settle_path(root))
-    except (OSError, sqlite3.Error) as error:
-        raise ValueError(f'cannot read T3 thread bindings: {error}')
+        found = T3.others(root, settle_path(root), bindings(root, fresh))
+    except READ_ERRORS as error:
+        raise BindingRefused(f'cannot read T3 thread bindings: {error}')
     if found is None:
         if settle_env() is not None:
-            raise ValueError(f'T3 settle run but no T3 state at {t3_state()}')
+            raise BindingRefused(f'T3 settle run but no T3 state at {t3_state()}')
         return
     settler, rest, ambiguous = found
     if ambiguous:
-        raise ValueError(f'cannot tell which thread is settling: {ambiguous}; bound T3 threads ({ids(rest)})')
+        raise BindingRefused(f'cannot tell which thread is settling: {ambiguous}; bound T3 threads ({ids(rest)})')
     if rest:
-        raise ValueError(f'another T3 thread is bound to worktree ({ids(rest)})')
+        raise BindingRefused(f'another T3 thread is bound to worktree ({ids(rest)})')
     if settler is None and settle_env() is not None:
-        raise ValueError('cannot tell which thread is settling: no settled thread bound by T3CODE_WORKTREE_PATH in T3 state')
+        raise BindingRefused('cannot tell which thread is settling: no settled thread bound by T3CODE_WORKTREE_PATH in T3 state')
 
 
-def in_use(root):
-    """Refuse the whole worktree while anything else may still use it."""
+def in_use(root, fresh=False):
+    """Refuse the whole worktree while anything else may still use it.
+
+    One T3 read per call (fresh=True for the repeat under the receipt lock).
+    """
     users = cwd_users(root)
     if users:
         raise ValueError('in use: process working directory inside worktree (pid '
                          + ','.join(map(str, users[:10])) + ('...' if len(users) > 10 else '') + ')')
     try:
-        threads = t3_threads(root)
-    except (OSError, sqlite3.Error) as error:
-        raise ValueError(f'cannot read T3 thread bindings: {error}')
+        threads = t3_threads(root, fresh)
+    except READ_ERRORS as error:
+        raise BindingRefused(f'cannot read T3 thread bindings: {error}')
     if threads is None:
         if settle_env() is not None:
-            raise ValueError(f'T3 settle run but no T3 state at {t3_state()}')
+            raise BindingRefused(f'T3 settle run but no T3 state at {t3_state()}')
         return
     if threads[0]:
-        raise ValueError('in use: unsettled T3 thread bound to worktree (' + ids(threads[0]) + ')')
+        raise BindingRefused('in use: unsettled T3 thread bound to worktree (' + ids(threads[0]) + ')')
     if settle_env() is not None:
         bound_elsewhere(root)
 
@@ -328,7 +358,7 @@ def main():
         print(f'REFUSED\t{root}\t{error}', file=sys.stderr)
         if not args.dry_run:
             record(owner, root, '', '', who, f'REFUSED worktree: {error}')
-        return 1
+        return BOUND if isinstance(error, BindingRefused) else 1
     failed = False
     seen = 0
     if args.dry_run:
@@ -348,7 +378,7 @@ def main():
                 fcntl.flock(out, fcntl.LOCK_EX)
                 if identity(root) != owner:
                     raise ValueError('checkout identity changed')
-                in_use(root)
+                in_use(root, fresh=True)
                 size, mtime = validate(root, target)
                 unused(target)
                 if any(c in str(target) for c in '\t\r\n'):
@@ -361,6 +391,8 @@ def main():
             if not args.dry_run and not any(c in str(target) for c in '\t\r\n'):
                 record(owner, target, '', '', who, f'REFUSED: {error}')
             failed = True
+            if isinstance(error, BindingRefused):
+                return BOUND
     if not seen and not args.dry_run and not record(owner, root, 0, '', who, 'NOTHING: no build output found'):
         failed = True
     return int(failed)

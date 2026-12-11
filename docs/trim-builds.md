@@ -8,8 +8,10 @@ The main checkout is refused. No whole worktree is removed.
 ## Worktree in use: refuse everything
 
 Before any candidate, and again under the receipt lock before each removal, the
-whole worktree is refused (nothing trimmed, exit 1, one `REFUSED<TAB><worktree><TAB><reason>`
-line on stderr, one receipt row) when any of these holds:
+whole worktree is refused (nothing trimmed, one `REFUSED<TAB><worktree><TAB><reason>`
+line on stderr, one receipt row) when any of these holds. The exit status is 4
+when the refusal comes from T3 bindings (checks 2 and 3, or T3 state that cannot
+be read) and 1 otherwise; `settle-worktree` files nothing after a 4.
 
 1. **A process works inside it.** `lsof -nP -d cwd -F pn` lists every process's
    current directory; any at or below the worktree (any depth, case-insensitive)
@@ -43,10 +45,16 @@ line on stderr, one receipt row) when any of these holds:
 3. **Another T3 thread is bound to it (settle runs).** See
    [Settle refuses when another thread is bound](#settle-refuses-when-another-thread-is-bound).
    - Covered: any thread on this Mac's T3 server, subagents and side chats included.
-   - Not covered: threads on another Mac or another T3 home; a schema change in
-     T3's private table. A missing table or column, an unreadable database, or a
-     settle run (`T3CODE_WORKTREE_PATH` set) with no database refuses. A manual run
-     on a machine with no T3 state skips this check and still runs check 1.
+   - Not covered: threads on another Mac or another T3 home. A missing table or
+     column, an unreadable database, or a settle run (`T3CODE_WORKTREE_PATH` set)
+     with no database refuses. So does any non-deleted row whose record cannot be
+     read, naming its thread id (`unreadable T3 thread record (<ids>)`): invalid
+     JSON, no `worktreePath` key (T3's schema requires it, so a missing key means
+     the payload changed shape, as after a key rename), or a field of the wrong
+     type (`worktreePath`, `settledOverride`, `settledAt`, `lineage` and its
+     `parentThreadId`, `rootThreadId`, `relationshipToParent`, `sideChat`). This
+     holds for manual runs too. Deleted rows are not read. A manual run on a
+     machine with no T3 state skips this check and still runs check 1.
    - Race: a thread bound or a process started after the final check is not seen.
      This is not filesystem fencing.
 
@@ -69,18 +77,56 @@ way T3 chose it: a settled, non-deleted thread whose written `worktreePath` equa
 path verbatim, `:802` and `packages/shared/src/projectScripts.ts:46-47`), minus a
 child whose parent shares the path (T3 skips its script, `:810-816`).
 
-- Exactly one such thread: it is the settler; every other bound thread refuses.
+- Exactly one such thread: it is the settler; every other bound thread refuses,
+  except the settler's own chain (below).
 - More than one: refuse, naming them (`cannot tell which thread is settling: N
   settled threads bound by T3CODE_WORKTREE_PATH could be the settling one (...)`).
 - None, in a settle run: refuse (`cannot tell which thread is settling`).
 - A manual run (`T3CODE_WORKTREE_PATH` unset) has no settler, so any bound thread
   refuses; with no T3 state at all the check passes, as in check 2.
 
+**The settler's own subagents and side chats count as the settler.** T3's
+storage cleanup treats a parent and the threads below it whose every link up to
+it is a subagent or a side chat (same `rootThreadId`) as ONE owner, and can remove
+that worktree once the settle script returns, whatever its exit status (T3
+nightly 6068, `apps/server/src/storageCleanup.ts:241-268` `worktreeOwner`, used at
+`:1525` and `:1596-1597`; removal at `:2148-2160`). Refusing there would mean the
+`docs.local` files are never filed, then removed. So a bound thread is not
+"other" when it is settled, has the settler's exact written `worktreePath`, and
+each link from it up to the settler is a settled thread on that same path linked
+by `relationshipToParent == "subagent"` or `sideChat == true`. Everything else
+sharing the path still refuses:
+
+- a fork (`relationshipToParent == "fork"`) or a thread below a fork: T3 keeps
+  that worktree as "shared by N threads" (`:1596-1597`);
+- an UNSETTLED subagent or side chat: T3 keeps the worktree while it runs
+  (`:1599-1600`, `threadIdle` `:176-193`). An unsettled child that is idle does
+  not stop T3's removal under its age, merge or settled-days rules, and T3 skips
+  the child's own settle script while its parent shares the path
+  (`ThreadSettlementService.ts:810-816`), so that worktree is retried only by the
+  nightly collector. Delegated children auto-settle when their work is done
+  (`ThreadSettlementService.ts:363-375`), which keeps this window short;
+- a child bound through a symlink or another spelling of the path (T3 groups by
+  realpath, `:1442`, `:1508`; this check folds only the exact written path);
+- an unrelated sibling, settled or not.
+
 A refusal prints `REFUSED<TAB><worktree><TAB><reason>` with the other thread ids,
 appends one receipt row (`trigger` as below, outcome `REFUSED worktree: <reason>`),
 and makes `settle-worktree` exit nonzero without running `worktree-close`. A
-passing check writes no row. The trim run then repeats check 3 under the receipt
-lock before each removal.
+passing check writes no row. The trim run then repeats checks 2 and 3 under the
+receipt lock before each removal.
+
+**A thread that binds later still stops filing.** If the trim refuses over T3
+bindings (exit 4: a thread bound after the first check), `settle-worktree` stops
+before `worktree-close`. Right before filing it runs `--settle-check` again, so a
+thread bound after the trim also stops it. A trim failure for any other reason (a
+busy candidate, a process working in the worktree) still files, as before. A
+thread bound between that last check and `worktree-close` is not seen; filing only
+copies.
+
+Each check reads T3 state once: `trigger` and the first check share one read, and
+only the repeat under the receipt lock reads again, so a locked database (10 s
+timeout per read) delays a refusal by one timeout per check.
 
 **Afterwards the worktree is kept as it was.** Nothing is trimmed or filed. It is
 retried at the next settle of a thread bound to it, or picked up by the nightly
@@ -121,10 +167,11 @@ A run that cannot write its receipt row exits nonzero, an empty run included.
 `trigger` says who ran it: `t3-settle thread=<id> (the one settled thread bound by
 T3CODE_WORKTREE_PATH)` from T3 state, `t3-settle thread=unknown (<why>)` (including
 the ambiguous case), or `manual ppid=<n> thread=unknown (no T3 settle environment)`.
-The thread id is identified from T3 state because T3 passes none. Rows written
-before this change say `(inferred: latest settled thread bound to this worktree)`. Rows written before this change have only the
-first three fields (all `TRIMMED`, trigger unknown); readers treat a 3-field row
-that way. No script reads the file today. Tabs and newlines in fields become
+The thread id is identified from T3 state because T3 passes none. Rows from
+#1511 (before settle identified the settler this way) say `(inferred: latest
+settled thread bound to this worktree)`. Rows from before receipts had a trigger
+column have only the first three fields (all `TRIMMED`, trigger unknown); readers
+treat a 3-field row that way. No script reads the file today. Tabs and newlines in fields become
 spaces. A run that fails before the main checkout is known (not a linked
 checkout, main checkout refused) cannot locate the file and writes no row.
 Bytes count `lstat().st_blocks * 512` once per removed inode, excluding file

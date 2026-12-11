@@ -360,6 +360,82 @@ assert_settle_refused() {
   grep -Fx keep "$destination/files/docs.local/note"
 }
 
+# lsof stub that inserts a settled sibling (same path by T3's key) at its Nth call
+# whose arguments contain $2 (default: any), then runs the real lsof.
+late_binding_lsof() {
+  local nth="$1" match="${2:-}"
+  mkdir -p "$TEST_ROOT/bin"
+  : > "$TEST_ROOT/lsof-calls"
+  cat > "$TEST_ROOT/bin/lsof" <<SH
+#!/usr/bin/env bash
+case "\$*" in *"$match"*) printf x >> "$TEST_ROOT/lsof-calls";; esac
+if [[ "\$(wc -c < "$TEST_ROOT/lsof-calls" | tr -d ' ')" == "$nth" && ! -e "$TEST_ROOT/inserted" ]]; then
+  sqlite3 "\$WORKTREE_GC_T3_DB" "INSERT INTO orchestration_v2_projection_threads VALUES ('late-sibling',json_object('worktreePath','\$T3CODE_WORKTREE_PATH/','settledOverride','settled','settledAt',datetime('now')),NULL)"
+  touch "$TEST_ROOT/inserted"
+fi
+exec /usr/sbin/lsof "\$@"
+SH
+  chmod +x "$TEST_ROOT/bin/lsof"
+  export PATH="$TEST_ROOT/bin:$PATH"
+}
+
+@test "settle files nothing when a thread binds after the check and the trim refuses" {
+  prepare_settle
+  # Inserted at the trim's first lsof; its fresh T3 read under the receipt lock
+  # (before any removal) sees it, so the refusal names the candidate.
+  late_binding_lsof 1
+  run_settle
+  [ -e "$TEST_ROOT/inserted" ]
+  [ "$status" -eq 4 ]
+  [[ "$output" == *"REFUSED	$t3tree/node_modules	another T3 thread is bound to worktree (late-sibling)"* ]] || return 1
+  [[ "$output" == *"settle-worktree: kept $t3tree; nothing filed"* ]] || return 1
+  [[ "$output" != *"worktree-close:"* ]] || return 1
+  [ -f "$t3tree/node_modules/output" ]
+  [ ! -e "$destination" ]
+}
+
+@test "settle files nothing when a thread binds after the trim" {
+  prepare_settle
+  # The second lsof +D runs under the receipt lock after the trim's last T3 read.
+  late_binding_lsof 2 '+D'
+  run_settle
+  [ -e "$TEST_ROOT/inserted" ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *TRIMMED* ]] || return 1
+  [[ "$output" == *"REFUSED	$t3tree	another T3 thread is bound to worktree (late-sibling)"* ]] || return 1
+  [[ "$output" == *"settle-worktree: kept $t3tree; nothing filed"* ]] || return 1
+  [ ! -e "$destination" ]
+  [ -f "$t3tree/docs.local/note" ]
+}
+
+@test "settle trims and files when the settler's only other thread is its settled subagent" {
+  prepare_settle
+  # T3's storage cleanup counts this pair as one owner and can remove the
+  # worktree after the script returns (storageCleanup.ts:241-268), so file it.
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage',json_object('parentThreadId',NULL,'rootThreadId','fixture'))"
+  add_t3_thread child "$t3tree" "'settledOverride','settled','settledAt',datetime('now'),'lineage',json_object('parentThreadId','fixture','rootThreadId','fixture','relationshipToParent','subagent')"
+  run_settle
+  [ "$status" -eq 0 ]
+  [[ "$output" == *TRIMMED* ]] || return 1
+  [ ! -e "$t3tree/node_modules" ]
+  grep -Fx keep "$destination/files/docs.local/note"
+}
+
+@test "settle refuses both steps when a settled fork shares the settler's path" {
+  prepare_settle
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage',json_object('parentThreadId',NULL,'rootThreadId','fixture'))"
+  add_t3_thread fork "$t3tree" "'settledOverride','settled','settledAt',datetime('now'),'lineage',json_object('parentThreadId','fixture','rootThreadId','fixture','relationshipToParent','fork')"
+  run_settle
+  assert_settle_refused 'another T3 thread is bound to worktree (fork)' 't3-settle thread=fixture (the one settled thread'
+}
+
+@test "settle refuses both steps when a thread record cannot be read" {
+  prepare_settle
+  sqlite3 "$WORKTREE_GC_T3_DB" "INSERT INTO orchestration_v2_projection_threads VALUES ('broken','{broken',NULL)"
+  run_settle
+  assert_settle_refused 'cannot read T3 thread bindings: unreadable T3 thread record (broken)' 't3-settle thread=unknown (T3 state unreadable'
+}
+
 @test "path close finds the linked worktree owner from a foreign cwd" {
   prepare_close
   other="$(make_fixture_repo other)"
