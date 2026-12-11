@@ -15,12 +15,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 ADAPTER = ROOT / "scripts/hooks/codex-policy-hook.py"
+# Codex 0.177.1 strips the denial's final period; older output keeps it.
+# Match the complete policy wording without that presentation punctuation.
 TMP_DENIAL = ("Blocked: files in /tmp get wiped, so this work would be lost. "
-              "Save it under the repo's docs.local/ or .worktrees/ instead.")
+              "Save it under the repo's docs.local/ or .worktrees/ instead")
 GIT_DENIAL = ("Blocked: this git command can destroy work (force-push). "
-              "Use a safe alternative, or ask the lead.")
+              "Use a safe alternative, or ask the lead")
 SECRET_DENIAL = ("Blocked: this git command can destroy work (changing secret files). "
-                 "Use a safe alternative, or ask the lead.")
+                 "Use a safe alternative, or ask the lead")
 _cases_spec = importlib.util.spec_from_file_location("codex_hook_cases", ROOT / "scripts/tests/test_codex_policy_hook.py")
 _cases = importlib.util.module_from_spec(_cases_spec)
 _cases_spec.loader.exec_module(_cases)
