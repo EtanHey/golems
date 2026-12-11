@@ -238,15 +238,15 @@ class CondenseCLI(unittest.TestCase):
         parent = claude("assistant", [dict(type="tool_use", id="parent-call",
             name="mcp__cmuxlayer__list_surfaces", input={})])
         self.write(self.claude, "synthetic-claude.jsonl", [parent])
-        for name in ("a", "b"):
-            self.write(self.claude, f"synthetic-claude/subagents/agent-{name}.jsonl",
+        for name in ("agent-a.jsonl", "agent-b.jsonl", "workflows/synthetic-workflow/agent-c.jsonl"):
+            self.write(self.claude, f"synthetic-claude/subagents/{name}",
                        [claude("user", "Synthetic delegated prompt")])
         self.write(self.claude, "missing-id.jsonl", [dict(type="user", message=dict(content="Synthetic no-id input"))])
         self.run_cli()
         inventory = self.rows("session-inventory.jsonl")
         self.assertEqual(len({row.get("unit_id") for row in inventory}), len(inventory))
         children = [row for row in inventory if "/subagents/" in row["path"]]
-        self.assertEqual(len(children), 2)
+        self.assertEqual(len(children), 3)
         for row in children:
             self.assertEqual(row["session_id"], "synthetic-claude")
             self.assertEqual(row["parent_session_id"], "synthetic-claude")

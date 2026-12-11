@@ -11,7 +11,7 @@ Unknown metadata is null. session_id remains the native record id, including a
 shared parent id in Claude children. unit_id is the unique file key: the JSON
 encoding of [mac, canonical absolute source path], stable across modes/reruns
 at that location. It also appears in condensed/outcome rows; never key files by
-session_id alone. Claude <sid>/subagents/*.jsonl paths establish subagent status,
+session_id alone. Claude <sid>/subagents/**/*.jsonl paths establish subagent status,
 the parent id and the sibling <sid>.jsonl parent file (record metadata wins).
 Missing native session ids remain null; unit_id still identifies those files.
 Repo/worktree attribution requires explicit record metadata or a cwd inside a
@@ -410,9 +410,11 @@ def metadata(record, meta, eras):
 
 
 def claude_parent(path):
-    if path.parent.name == "subagents":
-        directory = path.parent.parent
-        return directory.parent / (directory.name + ".jsonl")
+    # Workflow descendants also live at <sid>/subagents/workflows/<workflow>/*.jsonl.
+    for ancestor in path.parents:
+        if ancestor.name == "subagents":
+            directory = ancestor.parent
+            return directory.parent / (directory.name + ".jsonl")
     return None
 
 
@@ -477,7 +479,7 @@ def resolve_meta(path, state, trail=()):
     explicit_parent_id = meta["parent_session_id"]
     parent_path = claude_parent(path) if meta["harness"] == "claude" else None
     if parent_path:
-        meta["parent_session_id"] = meta["parent_session_id"] or path.parent.parent.name
+        meta["parent_session_id"] = meta["parent_session_id"] or parent_path.stem
     elif meta["is_subagent"] is True and meta["parent_session_id"]:
         matches = state.db.execute(
             "SELECT path FROM files WHERE harness=? AND session_id=? AND path!=? LIMIT 2",
