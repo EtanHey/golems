@@ -164,9 +164,30 @@ test('waiting policy: ordinary wakes and pushes preserve watch; stop is distinct
 test('waiting policy: native T3 overrides timers and cheap watcher prescriptions', () => {
   const policy = waitingPolicy();
   for (const text of ['T3 parent-owned native watch takes precedence',
-    'no timer wake, Monitor, scheduled PR poll or watcher child', 'unwatch before handback',
+    'no repeating timer wake, Monitor, scheduled PR poll or watcher child', 'unwatch before handback',
     'BLOCKED', 'named blocker', 'next owner']) assert.ok(policy.includes(text), text);
   assert.ok(!policy.includes('**Two states only'));
+});
+// Root cause 2026-12-11: three stalls in one lane in 36 h (a push that died with its worker's turn,
+// a rerun job that never got a runner) and a lead watching a BEHIND PR for 2.5 h.
+test('waiting policy: every wait names success, failure and a time bound, and acts when it passes', () => {
+  const exits = policyParagraph('**Every wait names its exits.**');
+  for (const text of ['**success**', '**failure**', '**time bound**', 'the first failed check',
+    'the process gone with no status or result file', 'BEHIND its base: update the branch now, never wait',
+    'a check queued over 20 minutes']) assert.ok(exits.includes(text), text);
+  const policy = waitingPolicy();
+  for (const text of ['act in that turn', 'report BLOCKED with a named blocker and next owner',
+    'Never set a fresh bound to keep waiting',
+    'one owned one-shot wake at that time', 'The one deadline wake per wait (above) is not a polling turn',
+    'act on the wait\'s exits (update, rerun or report BLOCKED), re-arming only after acting']) {
+    assert.ok(policy.includes(text), text);
+  }
+  assert.ok(!policy.includes('re-arm if waiting continues or escalate'), 'a deadline never just re-arms');
+  const detached = policyParagraph('**A push or suite outlives the turn that starts it.**');
+  for (const text of ['detached', 'result file the lead can read', 'A job with no result file counts as gone'])
+    assert.ok(detached.includes(text), text);
+  const plan = doc('skills/golem-powers/large-plan/SKILL.md').replace(/\s+/g, ' ');
+  assert.ok(plan.includes('Every wait, PR or not, names its success, failure and time bound'), 'large-plan points here');
 });
 test('waiting policy: offline checker is diagnostic and cannot override runtime', () => {
   const policy = waitingPolicy();

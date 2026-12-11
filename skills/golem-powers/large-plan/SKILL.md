@@ -127,7 +127,9 @@ When a round has parallel phases, the orchestrator dispatches through its harnes
 4. **PR waiting:** the owning parent finishes existing feedback and branch fixes/pushes, calls
    `watch_pull_request`, inspects its `watching:true` receipt, and ends the turn. Immediately link
    created/taken-over/pushed PRs; ordinary wakes/pushes retain the watch. No routine list or rearm,
-   timer, Monitor or child for PR waiting. On a PR-watch wake, follow the [waiting policy](../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns).
+   repeating timer, Monitor or child for PR waiting. Every wait, PR or not, names its success, failure
+   and time bound, and a worker's push or suite outlives its turn; both rules live in the waiting policy.
+   On a PR-watch wake, follow the [waiting policy](../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns).
 5. **Leads never do ops themselves** (Etan 2026-10-19, via orc). **Uncovered non-PR waits / non-T3 fallback:** a deploy, install, restart or reconnect hop remains a
    `deploy-local-prod` dispatch (`/agent-routing` § Lead Topology #7). Native T3 PR monitoring above
    takes precedence over the historical cheap-watcher rule. For a file/job no completion event covers,
@@ -265,7 +267,7 @@ Fleet law for claim/guard/DONE/harvest-close lives in canon #7; this workflow ke
 | **Phase worktree isolation** | `delegate_task` `isolation: "worktree"`, from the parent's committed HEAD | `Agent(isolation="worktree")` — auto-creates + cleans up | Use the [worktree launch guard](../agent-routing/references/worktree-launch.md); create from its verified commit, then pass the absolute path |
 | **Collab file monitoring** | With a collab, the lead's one name waiter also watches `collab.md` for lines addressed to it (awareness only, not a polling turn; `/collab-monitor` § Lanes with a collab); dispatch and verify the artifact on the completion wake | Native Monitor per `/collab-monitor`; re-arm after expiry and compaction | None for Codex seats ("Codex seats must not poll collabs"); read `collab.md` once on the process-exit wake |
 | **Worker liveness** | Completion notification wakes the parent | Process-exit notification or a scheduled process/registry check | `skills/golem-powers/codex-workflows/scripts/codex-workflows.sh watch --run-id <run-id>`; read the finished log once, never poll `read_screen` |
-| **PR waiting** | T3 owning parent uses the `watch_pull_request` `watching:true` receipt; no routine list or rearm, timer or child. Unwatch before handback; see `/pr-loop`'s [waiting policy](../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns) | `/pr-loop` review loop | `/pr-loop` review loop |
+| **PR waiting** | T3 owning parent uses the `watch_pull_request` `watching:true` receipt; no routine list or rearm, repeating timer or child; one one-shot wake at the wait's time bound. Unwatch before handback; see `/pr-loop`'s [waiting policy](../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns) | `/pr-loop` review loop | `/pr-loop` review loop |
 | **Watch cleanup (plan done)** | At each child's terminal state (PR merged or handed off), `task_cancel` its taskId; `unwatch_pull_request` its PR; then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. See /agent-routing § Goal Contract for provider release timing and the worktree caveat. | `TaskStop` the returned Monitor task ID | End the process-exit watch; there is no collab watch to stop |
 | **Background phase execution** | `delegate_task` `mode: "async"` | `Agent(run_in_background=true)` | `nohup codex --full-auto "..." > phase.log 2>&1 &` |
 
