@@ -148,6 +148,7 @@ jobs:
           python -m pytest scripts/tests/test_git_guardian_trash_move.py -q
           python -m pytest scripts/tests/test_git_guardian_branch_moves.py -q
           python -m pytest scripts/tests/test_git_guardian_glob_move.py -q
+          python -m pytest scripts/tests/test_guarded_remove.py -q
           python -m pytest scripts/tests/test_heavy_suite_lock.py -q
           python -m pytest scripts/tests/test_heavy_suite_nested_records.py -q
           python -m pytest scripts/tests/test_heavy_suite_optin.py -q
@@ -163,6 +164,7 @@ jobs:
           python -m pytest scripts/tests/test_writer_locks.py -q
           python -m pytest scripts/tests/test_pyyaml_runtime.py -q
           python -m pytest scripts/tests/test_run_skill_tests.py -q
+          python -m pytest scripts/tests/test_scheduled_task_gates.py -q
           python -m pytest scripts/tests/test_stalker_admission.py -q
           python -m pytest scripts/tests/test_stalker_runtime_context.py -q
           python -m pytest scripts/tests/test_status_collab_settle_guidance.py -q
