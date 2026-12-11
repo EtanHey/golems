@@ -372,6 +372,18 @@
       "bug_sha": "b634e9b462f5467af138bde36fb143c9581ffe0c",
       "fix_sha": "fdbbf21d88b3dbba30646482e856003945e524ca",
       "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_retina_admission.py"
+    },
+    {
+      "id": "weave-indexed-followups",
+      "metric": "weave loop CLI selects index matches plus a blind sample instead of every mined session",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "eaa0c12abb7c10e127687d889ebb8da278e626f4",
+      "fix_sha": "ebd11c1a8bcff359a16c677dc5b4a0191d00b5d8",
+      "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_weave_loop.py WeaveLoop.test_default_index_avoids_requeueing_entire_corpus",
+      "timeout_s": 30
     }
   ]
 }
