@@ -42,7 +42,10 @@ is independent of K and flat-vs-staged; CLI `batches --size` counts sessions:
 - ~5 keeps RAM and token-rate sane next to a live fleet.
 - The convergence gate should have quiesced the fleet first, so 5–8 is safe.
 - Regroup the manifest for dispatch as described in `run-lifecycle.md` § Dispatch;
-  loop until the corpus is exhausted. The existing runner has not migrated to K batching.
+  loop until the corpus is exhausted. `weave-run.py batches` now defaults to 10
+  sessions per slice. `weave-run.py run` executes 8-12 receipt-backed units per wave
+  (default 10) with identical instructions and disk resume; wave width is distinct
+  from the number of sessions assigned inside each unit.
 
 ## Fan-out prompt shape (cache economics)
 

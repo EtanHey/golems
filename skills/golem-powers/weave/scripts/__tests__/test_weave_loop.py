@@ -18,6 +18,11 @@ class WeaveLoop(unittest.TestCase):
                     for label in ["worker-a", "center", "worker-b"]]
         (self.wd / "batch-manifest.json").write_text(json.dumps(
             {"batches": [{"sessions": sessions}]}))
+        self.index = self.wd / "index.jsonl"
+        self.index.write_text(''.join(json.dumps(dict(session_id=label, text=body)) + "\n"
+            for label, body in [("center", "changed new question"),
+                                ("worker-a", "other material"), ("worker-b", "unrelated")]))
+        (self.wd / "condensed-index.jsonl").write_text(self.index.read_text())
         self.bank = self.wd / "questions.md"
         self.bank.write_text("# Synthetic bank\n\nA1. What worked?\n")
 
@@ -44,6 +49,25 @@ class WeaveLoop(unittest.TestCase):
             Path(item["out"]).write_text("".join(json.dumps(row) + "\n"
                 for row in rows.get(item["key"], [])))
 
+    def test_default_index_avoids_requeueing_entire_corpus(self):
+        self.cli("init")
+        first = self.next()
+        self.receipts(first, {first[0]["key"]: [dict(id="s#1", new_questions=["changed?"])]})
+        self.cli("ingest", "--round", "1")
+        self.cli("questions", "--bank", str(self.bank))
+        selected = [i["target"] for i in self.next()]
+        self.assertIn("center", selected)
+        self.assertEqual(len(selected), 2)  # one match and one blind non-match
+
+    def test_question_index_excludes_unmatched_sessions(self):
+        self.cli("init")
+        first = self.next()
+        self.receipts(first, {first[0]["key"]: [dict(id="s#1", new_questions=["changed?"])]})
+        self.cli("ingest", "--round", "1")
+        self.cli("questions", "--bank", str(self.bank), "--index", str(self.index),
+                 "--blind-sample-size", "0", "--seed", "19")
+        self.assertEqual([i["target"] for i in self.next()], ["center"])
+
     def test_expanding_fixture_and_two_dry_rounds(self):
         self.cli("init")
         first = self.next()
@@ -54,9 +78,9 @@ class WeaveLoop(unittest.TestCase):
         self.receipts(first, {first[0]["key"]: [dict(id="synthetic#1", title="Claim",
             followups=followups, verified=False, new_questions=["What changed?"])]})
         self.cli("ingest", "--round", "1")
-        self.cli("questions", "--bank", str(self.bank))
+        self.cli("questions", "--bank", str(self.bank), "--index", str(self.index), "--blind-sample-size", "3")
         original = self.bank.read_text()
-        self.cli("questions", "--bank", str(self.bank))
+        self.cli("questions", "--bank", str(self.bank), "--index", str(self.index), "--blind-sample-size", "3")
         self.assertEqual(self.bank.read_text(), original)
         self.assertTrue(original.startswith("# Synthetic bank\n\nA1. What worked?\n"))
         self.assertIn("round=1; finding=synthetic#1; session=center", original)
@@ -206,7 +230,7 @@ class WeaveLoop(unittest.TestCase):
         self.cli("ingest", "--round", "1")
         self.cli("next", rc=2)  # Bank processing is required before advancing.
         original = self.bank.read_text()
-        self.cli("questions", "--bank", str(self.bank))
+        self.cli("questions", "--bank", str(self.bank), "--index", str(self.index), "--blind-sample-size", "3")
         self.assertEqual(self.bank.read_text(), original)
         self.assertEqual(self.state()["bank_growth"], 0)
         self.assertEqual([i["target"] for i in self.next()], ["branch-a", "branch-b", "branch-c"])
@@ -245,7 +269,7 @@ class WeaveLoop(unittest.TestCase):
         self.receipts(items, {items[0]["key"]: [dict(id="old#1", title="Legacy", disposition="KEEP")]})
         self.cli("ingest", "--round", "1")
         self.assertEqual(len(self.state()["scheduled"]), 3)
-        self.assertEqual(self.state()["dry_streak"], 1)
+        self.assertEqual(self.state()["dry_streak"], 0)
         self.cli("ingest", "--round", "1", rc=2)
 
     def test_bank_dedup_across_fresh_runs(self):
@@ -254,7 +278,7 @@ class WeaveLoop(unittest.TestCase):
             items = self.next()
             self.receipts(items, {items[0]["key"]: [dict(id="s#1", new_questions=["New question?"])]})
             self.cli("ingest", "--round", "1")
-            self.cli("questions", "--bank", str(self.bank))
+            self.cli("questions", "--bank", str(self.bank), "--index", str(self.index), "--blind-sample-size", "3")
             growth = self.state()["bank_growth"]
             if self.wd.name == "fresh":
                 self.assertEqual(growth, 0)

@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import re
+import random
 import sys
 import uuid
 from collections import Counter
@@ -176,7 +177,7 @@ def ingest(state, number):
                     processed=False)
     current.update(ingested=True, new_keys=len(state["scheduled"]) - before,
                    unverified=len(state["unverified"]))
-    dry = bool(current["items"]) and current["new_keys"] == 0 and not state["unverified"]
+    dry = bool(current["items"]) and not rows and current["new_keys"] == 0 and not state["unverified"]
     # A question awaiting the bank and carried work both prevent premature synthesis.
     if any(not q["processed"] for q in state["questions"].values()) or state["pending"]:
         dry = False
@@ -186,7 +187,35 @@ def ingest(state, number):
         state.update(status="DRY_STOP", stop_reason="two-dry-rounds")
 
 
-def questions(state, bank):
+def select_sessions(state, question, index, sample_size, seed):
+    """Search condensed JSONL rows, then sample unseen non-matches blindly.
+
+    Rows identify a manifest label via label/session_id/session. All other
+    fields are searchable; each row may describe only a fragment of a session.
+    """
+    words = set(re.findall(r"\w+", norm(question))) - {
+        "what", "which", "when", "where", "why", "how", "the", "a", "an", "is", "did", "was"}
+    matches = set()
+    for line in index.read_text().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        label = row.get("label", row.get("session_id", row.get("session")))
+        if not isinstance(label, str):
+            raise ValueError("index row requires label or session_id")
+        body = json.dumps({k: v for k, v in row.items()
+                           if k not in {"label", "session_id", "session"}}, ensure_ascii=False)
+        if words & set(re.findall(r"\w+", norm(body))):
+            matches.add(label)
+    pool = set(state["sessions"])
+    matches &= pool
+    others = sorted(pool - matches)
+    rng = random.Random(f"{seed}:{norm(question)}")
+    sample = rng.sample(others, min(sample_size, len(others)))
+    return sorted(matches), sorted(sample)
+
+
+def questions(state, bank, index, sample_size=1, seed=0):
     with bank.open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         handle.seek(0)
@@ -204,7 +233,9 @@ def questions(state, bank):
                     additions.append(f"- {q['text']} <!-- {marker}; round={q['round']}; "
                                      f"finding={q['finding']}; session={q['session']} -->\n")
                 state["bank_growth"] += 1
-                for label in state["mined"]:
+                matches, sample = select_sessions(state, q["text"], index, sample_size, seed)
+                q["selection"] = dict(index=str(index), seed=seed, matches=matches, blind_sample=sample)
+                for label in matches + sample:
                     enqueue(state, "regather", label, q["text"], q["parent_key"])
             q["processed"] = True
         if additions:
@@ -220,6 +251,9 @@ def main():
     parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--round", type=int)
     parser.add_argument("--bank", type=Path)
+    parser.add_argument("--index", type=Path, help="condensed JSONL index (default: WORKDIR/condensed-index.jsonl)")
+    parser.add_argument("--blind-sample-size", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-items-per-round", type=int, default=0)
     parser.add_argument("--max-rounds", type=int, default=0)
     parser.add_argument("--confirmation-top-n", type=int, default=5)
@@ -249,7 +283,10 @@ def main():
                 elif args.command == "questions":
                     if not args.bank:
                         raise ValueError("questions requires --bank")
-                    questions(state, args.bank)
+                    if args.blind_sample_size < 0:
+                        raise ValueError("negative blind sample size")
+                    questions(state, args.bank, args.index or args.workdir / "condensed-index.jsonl",
+                              args.blind_sample_size, args.seed)
             if args.command != "status":
                 temporary = path.with_suffix(".new")
                 temporary.write_text(json.dumps(state, indent=2) + "\n")

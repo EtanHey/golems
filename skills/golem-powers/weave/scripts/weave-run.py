@@ -7,7 +7,7 @@ It exists so a weave is never again untracked WIP: discover → prepare → batc
 
 Delegation model (the orchestrator wields this; workers do the mining):
   - ONE miner agent = ONE session (not five shards of one session).
-  - Parallelism = N different sessions at once (default batch size 5).
+  - Parallelism = N different sessions at once (default batch size 10).
   - Centerpiece sessions (the orchestrator's own JSONLs) are mined first/deepest.
 
 Subcommands:
@@ -17,7 +17,7 @@ Subcommands:
   prepare   --workdir DIR [--digest-min-mb 0.5]
               per session: (large Claude) run session-miner.py → digest, then
               prepare-mine-context.py → workdir/mine-context/<label>.md
-  batches   --workdir DIR [--size 5]
+  batches   --workdir DIR [--size 10]
               centerpieces-first batch plan → workdir/batch-manifest.json
   status    --workdir DIR
               which sessions have findings files yet (done vs need)
@@ -202,6 +202,8 @@ def batches(args) -> int:
     sessions = load_manifest(wd)
     need = [s for s in sessions if not _has_findings(wd, s["label"])]
     size = args.size
+    if not 8 <= size <= 12:
+        raise ValueError("batch size must be 8..12")
     plan = [need[i:i + size] for i in range(0, len(need), size)]
     out = wd / "batch-manifest.json"
     out.write_text(json.dumps({
@@ -274,7 +276,20 @@ def main() -> int:
 
     b = sub.add_parser("batches"); b.set_defaults(func=batches)
     b.add_argument("--workdir", required=True)
-    b.add_argument("--size", type=int, default=5)
+    b.add_argument("--size", type=int, default=10)
+
+    run = sub.add_parser("run", help="receipt-backed waves; worker JSON protocol in batch_runner.py")
+    from batch_runner import execute
+    run.set_defaults(func=execute)
+    run.add_argument("--workdir", required=True)
+    run.add_argument("--units", required=True, help="JSON array of objects with unique id")
+    run.add_argument("--instructions", required=True, help="identical instructions for all units")
+    run.add_argument("--size", type=int, default=10)
+    run.add_argument("--usage", default="~/.config/tokenlayer/usage.json")
+    run.add_argument("--pool", required=True, help="vendors key or claude:ACCOUNT_ID")
+    run.add_argument("--used-threshold", type=float, default=95)
+    run.add_argument("--resume", action="store_true")
+    run.add_argument("--worker", nargs=argparse.REMAINDER, required=True)
 
     s = sub.add_parser("status"); s.set_defaults(func=status)
     s.add_argument("--workdir", required=True)
@@ -286,7 +301,11 @@ def main() -> int:
     a.add_argument("--strict", action="store_true")
 
     args = p.parse_args()
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"weave-run: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

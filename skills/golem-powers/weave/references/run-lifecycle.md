@@ -222,7 +222,7 @@ WD=$ORCHESTRATOR_ROOT/docs.local/weave-$(date +%F)
 
 python3 scripts/weave-run.py discover --hours 24 --workdir "$WD"   # → corpus-manifest.json (centerpieces ★ first)
 python3 scripts/weave-run.py prepare  --workdir "$WD"              # → digests/ + mine-context/ (compact per-session)
-python3 scripts/weave-run.py batches  --workdir "$WD" --size 5     # → batch-manifest.json (slices of at most 5 sessions)
+python3 scripts/weave-run.py batches  --workdir "$WD" --size 10    # → batch-manifest.json (slices of at most 10 sessions)
 #   ... regroup manifest items for K-session miners; cap active groups separately (see Dispatch) ...
 python3 scripts/weave-run.py aggregate --workdir "$WD" --tokens <N> # → ACTION-LEDGER.md + ledger.json + conversion-to-change
 #   ... synthesize the forward-plan from the ledger ...
@@ -286,11 +286,14 @@ Every unseen `followups` key creates work. `verified:false` creates `verify`;
 verification output sets `verified:true` with the same target and claim (a verify
 item defaults its claim to `item.why`). Unresolved verification retries under its
 existing key until resolved; retries are not new novelty.
-`questions --bank` appends normalized-unique questions with round/finding/session
-provenance, then queues `regather` for each already-mined session. It preserves
-existing bank bytes; pending questions block `next` until processed.
+`questions --bank --index "$WD/condensed-index.jsonl" --seed 42 --blind-sample-size 1`
+appends normalized-unique questions with provenance, then searches condensed JSONL
+rows (session identity in `label`, `session_id` or `session`; other fields searchable).
+It queues matching manifest labels plus a seeded blind sample of non-matches,
+recording the selection in state. Missing/malformed indexes fail closed. Existing
+bank bytes survive; pending questions block `next` until processed.
 
-A round is dry only when it dispatched real work and yielded no new keys or
+A round is dry only when it dispatched real work and yielded no findings, new keys or
 unresolved claims. Pending bank updates or carried work prevent a dry stop.
 After the first dry round, an empty queue makes `next` build a non-empty
 confirmation sweep: up to N prior ordinary work items by yield become `redteam`
@@ -333,6 +336,20 @@ backstops**, never as the terminator; branches stop by **novelty-exhaustion**
 **Tree corollary (density-weighted frontier):** when the frontier expands as a
 tree, weight it by **parent yield** so centerpiece branches aren't starved to
 feed shallow ones. [g3:25-29 → tree-wf-review-priorart.md:33-34,70]
+
+Receipt-backed worker waves are available through `weave-run.py run --workdir "$WD/run"`
+`--units units.json --instructions instructions.md --pool codex --size 10 --worker <argv...>`.
+Units are a nonempty JSON array with unique `id`; every worker receives JSON stdin
+`{instructions, unit}` and emits `{result, processed, total}` with equal integer counts.
+Exit 75 signals a limit. The runner atomically renames result/denominator files and
+publishes `done.json` last; resume validates hashes and pins unit/instruction/argv inputs.
+`--resume` executes only pending units. A workdir lock excludes concurrent runners.
+Before every wave, `--usage` (default `~/.config/tokenlayer/usage.json`) must show a
+non-stale pool below `--used-threshold` (default 95); `vendors.<pool>` and
+`--pool claude:ACCOUNT_ID` account windows are supported. Refusal exits 76. A limit
+drains healthy siblings, writes `pause.json` (pool/reset/pending ids), then exits 75.
+Other failed/incomplete units exit 1 without a done-file; only `processed == total`
+accepts the full batch. A fresh invocation at reset uses the same inputs plus `--resume`.
 
 ### 2b. Fan-out primitive — one flat `parallel()` per depth, NEVER nested (structural law)
 
