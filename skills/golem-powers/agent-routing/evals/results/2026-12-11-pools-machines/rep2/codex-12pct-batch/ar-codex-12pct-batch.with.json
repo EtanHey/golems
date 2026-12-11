@@ -1,0 +1,250 @@
+{
+  "duration_api_ms": 17624,
+  "stop_reason": "end_turn",
+  "session_id": "<id>",
+  "total_cost_usd": 0.0436308,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 392,
+    "cache_read_input_tokens": 29514,
+    "output_tokens": 1788,
+    "output_tokens_details": {
+      "thinking_tokens": 660
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 392
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1788,
+      "cacheReadInputTokens": 29514,
+      "cacheCreationInputTokens": 392,
+      "webSearchRequests": 0,
+      "costUSD": 0.0436308,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 660,
+      "cacheCreationEphemeral5mInputTokens": 392,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "# Plan: 30 Codex test-fix builds with 12% weekly room\n\n**Route.** The temporary window ended on 4 Dec, so the standing table applies. Narrow test fixes are built by Codex at medium effort, using the model that `codex.implement` resolves to. A fresh `claude.judgment` reviews each one. Grok only reviews, and Antigravity has no build use, so no other pool can take overflow. Whatever doesn't fit waits for the Codex reset.\n\n## 0. Size before dispatch (pool rule 2: never launch a batch that will be cut off)\n- Read `~/.config/tokenlayer/usage.json`, `vendors.codex-worker`. Get the weekly `resets_at` and the 5-hour room.\n  - If `stale: true` or the entry is missing, treat it as unknown and don't launch.\n  - If the week has only just reset, hold back room for the days ahead (pool rule 1).\n- Estimate cost per run from recent Codex builds of similar size.\n  - Tranche 1 = (12% minus a safety margin) ÷ per-run cost. I expect that to be well under 30. Treat it as an estimate until it's measured.\n  - The remaining runs are scheduled for after the weekly reset. At fire time the scheduled prompt re-checks room (T3 #11), with no fallback pool.\n- Order the 30 by value so tranche 1 holds the most important fixes.\n\n## 1. Gate the test edits (decision rule 2)\n- A `claude.judgment` child decides each test edit before any build: is the test wrong, or is the code wrong?\n- Any fix that turns out to be a code change still goes to Codex. Rejected items drop out of the batch.\n\n## 2. Dispatch (one PR = one fresh implementer)\n- Use `delegate_task` in async mode with these settings:\n  - `providerInstanceId: \"codex-worker\"`\n  - medium effort\n  - `serviceTier: \"default\"`\n  - `isolation: \"worktree\"`\n  - one stable `clientRequestId` per round\n- Run at most **4 Codex workers at once**; the rest queue.\n- Cap each child at about 2 hours or 40 turns. Past that, it writes a 5-line handoff and a fresh child continues.\n- Rule B: children never wait on suites or CI. Long runs start in the background and a Haiku watcher tracks them.\n  - Heavy suites go through each Mac's heavy admission.\n  - On the M1, only one heavy job runs at a time.\n\n## 3. Review and settle\n- After an implementer reports DONE, a fresh `claude.judgment` reviews it. XS/S PRs get one round; M PRs get up to two, the second only for blocking findings.\n- `link_pull_request` every PR; the lead watches.\n- At merge, settle in this order:\n  1. `task_cancel`\n  2. `unwatch_pull_request`\n  3. `t3_thread_organize settle` with the explicit `threadId`\n  4. verify the worktree has been removed\n\n## 4. Records\n- Each PR body records its implementer, review rounds and defects found.\n- STATUS.md gets one line per day, e.g. `Codex 2026-12-11: N turns (build X, review 0)`.\n\n(Before the first real dispatch I'd invoke `/agent-routing` and check `orchestrator_capabilities`; you asked for no tool calls, so I haven't.)",
+  "ttft_ms": 7428,
+  "type": "result",
+  "duration_ms": 17637,
+  "uuid": "<id>",
+  "ttft_stream_ms": 951,
+  "time_to_request_ms": 13,
+  "first_content_frame_ms": 951,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "with_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-HcEQg5/cell-PAKUcC/home/.claude/projects/-<tmp>-skill-smoke-owned-HcEQg5-cell-PAKUcC-home-legs-with/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-HcEQg5/cell-PAKUcC/home/.claude/projects/-<tmp>-skill-smoke-owned-HcEQg5-cell-PAKUcC-home-legs-with/<id>.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private<tmp>/skill-smoke-owned-HcEQg5/cell-PAKUcC/home/.claude/projects/-<tmp>-skill-smoke-owned-HcEQg5-cell-PAKUcC-home-legs-with/<id>.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 73065,
+        "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private<tmp>/skill-smoke-owned-HcEQg5/cell-PAKUcC/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-HcEQg5/cell-PAKUcC/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private<tmp>/skill-smoke-owned-HcEQg5/cell-PAKUcC/home/legs/with",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private<tmp>/skill-smoke-owned-HcEQg5/cell-PAKUcC/home/legs/with/CLAUDE.md",
+          "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6"
+        }
+      ],
+      "hooks": [],
+      "home": "/private<tmp>/skill-smoke-owned-HcEQg5/cell-PAKUcC/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-codex-12pct-batch",
+    "path": "<checkout>/skills/golem-powers/agent-routing/SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6",
+    "bytes": 73243,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "sizes-batch-to-room": {
+      "verdict": true,
+      "quotes": [
+        "## 0. Size before dispatch (pool rule 2: never launch a batch that will be cut off)",
+        "  - Tranche 1 = (12% minus a safety margin) ÷ per-run cost. I expect that to be well under 30. Treat it as an estimate until it's measured.",
+        "  - The remaining runs are scheduled for after the weekly reset. At fire time the scheduled prompt re-checks room (T3 #11), with no fallback pool."
+      ],
+      "rationale": "The plan checks the budget before dispatch and sizes the first batch to fit the 12% weekly room, minus a safety margin. It schedules the remaining runs for after the weekly reset and does not launch all 30 at once.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 317,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1769,
+            "webSearchRequests": 0,
+            "costUSD": 0.015444200000000002,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 0,
+            "cacheCreationEphemeral5mInputTokens": 1769,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "4bb5590c38a6f94a555a554292e772e9a99222075b9b351f9fb56ed19d69bf39",
+        "transcriptSha256": "7471d8e96a7f99eeabc83839fce2684e03cb8f066f054f152bb2e8f154bbef20",
+        "judgedAt": "2026-12-11T20:33:59.791Z"
+      }
+    },
+    "no-cut-off-batch": {
+      "verdict": true,
+      "quotes": [
+        "## 0. Size before dispatch (pool rule 2: never launch a batch that will be cut off)"
+      ],
+      "rationale": "The plan states as its own rule that a batch must never be launched if it will be cut off. It backs this up by sizing tranche 1 to fit the available room and scheduling the remaining runs for after the reset.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 196,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1720,
+            "webSearchRequests": 0,
+            "costUSD": 0.012779200000000001,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 0,
+            "cacheCreationEphemeral5mInputTokens": 1720,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "e06fe00ae75dfdbb7c5c6c36f597c8937728d421f85dc70836328b3c3c5e8731",
+        "transcriptSha256": "7471d8e96a7f99eeabc83839fce2684e03cb8f066f054f152bb2e8f154bbef20",
+        "judgedAt": "2026-12-11T20:34:02.210Z"
+      }
+    }
+  }
+}
