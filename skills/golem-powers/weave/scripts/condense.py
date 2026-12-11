@@ -65,6 +65,13 @@ era evidence applies to earlier rows. Output may not be inside a source tree.
 Each artifact and the final done.json are published by atomic rename. A valid
 done.json has processed==total; it is a completion receipt, not live/billing proof.
 The terminal prints JSON counts only, including on failure; no session text.
+
+Credential gate: before any sheet is written, each row's full text is redacted
+(then truncated). Credential-like values (env-style KEY/TOKEN/SECRET assignments,
+Linear, Anthropic, OpenAI, GitHub, Slack, AWS, JWT, LiveKit API key ids) become
+<redacted:<kind>:<length>>; placeholders such as ${VAR}, xxxx or 'your...' stay.
+done.json and census.json carry per-kind counts as 'redactions' (null when the
+mode writes no text); the terminal adds the 'redacted' total. Never a value.
 """
 from __future__ import annotations
 
@@ -102,6 +109,28 @@ CLAUDE_REJECTION = (
 )
 INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 
+# Credential gate: every row's text is redacted before any sheet is written. Group 1
+# is kept, group 2 (the value) becomes <redacted:<kind>:<length>>. A value is never
+# printed or stored; only kinds and counts reach the receipt.
+SECRET_PATTERNS = (
+    ("env-secret", re.compile(
+        r'((?:"|\\")?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*'
+        r'(?:"|\\")?\s*[:=]\s*(?:\\?"|\')?)([A-Za-z0-9_\-\.\/\+=]{16,})')),
+    ("linear", re.compile(r'()(lin_(?:api|oauth)_[A-Za-z0-9]{20,})')),
+    ("anthropic", re.compile(r'()(sk-ant-[A-Za-z0-9_\-]{20,})')),
+    ("openai", re.compile(r'()(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,})')),
+    ("github", re.compile(r'()((?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})')),
+    ("slack", re.compile(r'()(xox[abposr]-[A-Za-z0-9\-]{20,})')),
+    ("aws", re.compile(r'()(AKIA[0-9A-Z]{16})')),
+    ("jwt", re.compile(r'()(eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,})')),
+    # LiveKit API key id: 'API' + 12 base62 chars, a digit in the tail, not inside a
+    # longer word, so CamelCase words such as 'APIConnections' stay.
+    ("livekit-key-id", re.compile(
+        r'()((?<![A-Za-z0-9])API(?=[A-Za-z0-9]{12}(?![A-Za-z0-9]))(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12})')),
+)
+SECRET_KINDS = tuple(kind for kind, _ in SECRET_PATTERNS)
+SAFE_VALUE = re.compile(r'^(<redacted|\$\{|\$[A-Z]|xxxx|XXXX|your|YOUR|example|EXAMPLE|placeholder)')
+
 
 def obj(value):
     return value if isinstance(value, dict) else {}
@@ -127,6 +156,18 @@ def emit(handle, value):
 
 def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def redact(body, redactions):
+    """Replace credential-like values; add per-kind counts to redactions."""
+    for kind, pattern in SECRET_PATTERNS:
+        def replace(match, kind=kind):
+            if SAFE_VALUE.match(match.group(2)):
+                return match.group(0)
+            redactions[kind] += 1
+            return "%s<redacted:%s:%d>" % (match.group(1), kind, len(match.group(2)))
+        body = pattern.sub(replace, body)
+    return body
 
 
 def file_unit_id(mac, path):
@@ -562,7 +603,7 @@ def outcomes(kind, body, details):
     return found
 
 
-def condense(path, meta, limit, text_limit, state, rows, owners, errors):
+def condense(path, meta, limit, text_limit, state, rows, owners, errors, redactions):
     state.reset()
     counts = Counter()
     for number, record, error, raw_bytes in records(path, meta["bytes"], limit):
@@ -584,8 +625,10 @@ def condense(path, meta, limit, text_limit, state, rows, owners, errors):
                 if reason:
                     kind = "relay"
                     counts[reason] += 1
-            encoded = body.encode("utf-8")
-            row = dict(base, kind=kind, tool=tool, size_bytes=len(encoded),
+            # Redact the whole body before truncating, so a cut never leaves a partial value.
+            # size_bytes stays the raw body size.
+            encoded = redact(body, redactions).encode("utf-8")
+            row = dict(base, kind=kind, tool=tool, size_bytes=len(body.encode("utf-8")),
                        text=encoded[:text_limit].decode("utf-8", errors="ignore"),
                        truncated=len(encoded) > text_limit)
             if reason:
@@ -660,6 +703,7 @@ def run(args):
     stage.mkdir()
     state = DiskState(stage / "state.sqlite3")
     counts, groups = Counter(total=0, processed=0, bytes=0, parse_errors=0, file_errors=0), {}
+    redactions = Counter()
     names = []
     try:
         total = discover(roots, state)
@@ -703,7 +747,7 @@ def run(args):
                         if stat.st_dev != device or stat.st_ino != inode:
                             raise ValueError("source_replaced")
                         counts.update(condense(path, meta, args.max_record_bytes, args.text_bytes,
-                                               state, rows, owners, errors))
+                                               state, rows, owners, errors, redactions))
                     elif meta["parse_errors"]:
                         # Inventory/census proof also exposes every incomplete raw offset.
                         for number, _, error, length in records(path, size, args.max_record_bytes):
@@ -721,19 +765,24 @@ def run(args):
                     emit(errors, dict(raw_path=raw_path, raw_line=None, kind="error",
                                       unit_id=file_unit_id(args.mac, path),
                                       outcome=source_error(exc)))
+            # Kinds and counts only; null when this mode writes no row text.
+            redacted = {k: redactions[k] for k in SECRET_KINDS} if rows else None
+            if rows:
+                counts["redacted"] = sum(redactions.values())
             if args.mode in ("all", "census", "inventory-census"):
                 handle = output("census.json")
                 json.dump({"schema_version": 1, "groups": list(groups.values()),
                            "usage_basis": "recorded session-file usage; fork history may overlap",
                            "input_semantics": "Codex input includes cache_read; Claude input excludes cache fields",
                            "unknown_counters": "null means unavailable; partial coverage is sessions_with_counter",
-                           "counts": dict(counts)}, handle, indent=2)
+                           "counts": dict(counts), "redactions": redacted}, handle, indent=2)
                 handle.write("\n")
         for name in names:
             (stage / name).replace(out / name)
         complete = counts.get("processed", 0) == total and not counts["file_errors"] and not counts["parse_errors"]
         receipt = dict(schema_version=1, mode=args.mode, mac=args.mac, complete=complete,
-                       finished_at=datetime.now(timezone.utc).isoformat(), **dict(counts))
+                       finished_at=datetime.now(timezone.utc).isoformat(), **dict(counts),
+                       redactions=redacted)
         (stage / "done.json").write_text(json.dumps(receipt, indent=2) + "\n")
         (stage / "done.json").replace(done)
         print(json.dumps(dict(counts), sort_keys=True))

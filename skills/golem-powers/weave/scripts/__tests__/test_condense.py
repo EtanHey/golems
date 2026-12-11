@@ -407,6 +407,85 @@ class CondenseCLI(unittest.TestCase):
         self.assertEqual(json.loads((self.out/'census.json').read_text())['groups'], [])
         self.assertEqual(self.rows('outcomes.jsonl')[0]['outcome'], 'source_vanished')
 
+    # Synthetic credential-shaped values, assembled from pieces so this file holds no
+    # token-shaped literal for the repo's secret scan or publish guard to read.
+    FILL = "Zq9x" * 10
+
+    def synthetic_values(self):
+        f = self.FILL
+        return {
+            "env-secret": ("SYNTHETIC_" + "TOK" + "EN=", f[:24]),
+            "linear": ("", "lin" + "_api_" + f[:24]),
+            "anthropic": ("", "sk" + "-ant-" + f[:24]),
+            "openai": ("", "sk" + "-proj-" + f[:24]),
+            "github": ("", "gh" + "p_" + f[:36]),
+            "slack": ("", "xo" + "xb-" + f[:24]),
+            "aws": ("", "AK" + "IA" + "Z9Q8" * 4),
+            "jwt": ("", "ey" + "J" + f[:22] + "." + f[:22] + "." + f[:12]),
+            "livekit-key-id": ("", "AP" + "I" + f[:12]),
+        }
+
+    def test_credential_like_values_are_redacted_before_any_sheet(self):
+        values = self.synthetic_values()
+        turns = [claude("user", "synthetic note %s%s end" % pair) for pair in values.values()]
+        livekit = values["livekit-key-id"][1]
+        # The gap the side scanner missed: a 15-char LiveKit id is too short for env-secret.
+        turns.append(claude("user", "LIVEKIT_" + "API_KEY=" + livekit))
+        github = values["github"][1]
+        turns.append(claude("assistant", [dict(type="tool_use", id="leak", name="synthetic_exec", input={})]))
+        turns.append(claude("user", [dict(type="tool_result", tool_use_id="leak", is_error=True,
+                                          content="Exit code 1\nsynthetic output " + github)]))
+        self.write(self.claude, "secrets.jsonl", turns)
+        terminal = self.run_cli()
+        expected = {kind: 1 for kind in values}
+        expected["livekit-key-id"] = 2
+        expected["github"] = 2
+        self.assertEqual(self.receipt()["redactions"], expected)
+        self.assertEqual(json.loads((self.out / "census.json").read_text())["redactions"], expected)
+        self.assertEqual(terminal["redacted"], sum(expected.values()))
+        owners = [r["text"] for r in self.rows("owner.jsonl")]
+        for (kind, (prefix, value)), text in zip(values.items(), owners):
+            self.assertEqual(text, "synthetic note %s<redacted:%s:%d> end" % (prefix, kind, len(value)))
+        self.assertEqual(owners[-1], "LIVEKIT_API_KEY=<redacted:livekit-key-id:15>")
+        outcome = self.rows("outcomes.jsonl")
+        self.assertTrue(outcome and all("<redacted:github:40>" in r["text"] for r in outcome))
+        published = "".join(p.read_text() for p in self.out.iterdir() if p.is_file())
+        for _, value in values.values():
+            self.assertNotIn(value, published)
+            self.assertNotIn(value[-12:], published)
+
+    def test_redaction_precedes_truncation(self):
+        github = self.synthetic_values()["github"][1]
+        self.write(self.claude, "cut.jsonl", [claude("user", "note " + github)])
+        self.run_cli("all", "--text-bytes", "20")
+        row = self.rows("owner.jsonl")[0]
+        self.assertEqual(row["text"], "note <redacted:githu")
+        self.assertEqual(row["size_bytes"], len("note " + github))
+        self.assertTrue(row["truncated"])
+
+    def test_livekit_rule_spares_camelcase_and_longer_words(self):
+        tail = self.FILL[:12]
+        kept = ["APIConnections", "APIKeyManager", "My" + "API" + tail, "API" + tail + "9", "API" + "Connectionsxy"]
+        body = " ".join(kept)
+        self.write(self.claude, "words.jsonl", [claude("user", body)])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], body)
+        self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
+
+    def test_placeholders_survive_and_textless_modes_report_null(self):
+        key = "SYNTHETIC_" + "SECRET="
+        kept = [key + "your" + "_value_goes_here_now", key + "x" * 24, key + "EXAMPLE" + "_value_long_enough",
+                key + "placeholder" + "_value_here", key + "${SYNTHETIC_" + "FROM_ENVIRONMENT}",
+                "already <redacted:github:40> here"]
+        self.write(self.claude, "safe.jsonl", [claude("user", line) for line in kept])
+        self.run_cli()
+        self.assertEqual([r["text"] for r in self.rows("owner.jsonl")], kept)
+        self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
+        self.out = self.base / "inventory-only"
+        terminal = self.run_cli("inventory-census")
+        self.assertIsNone(self.receipt()["redactions"])
+        self.assertNotIn("redacted", terminal)
+
 
 if __name__ == "__main__":
     unittest.main()
