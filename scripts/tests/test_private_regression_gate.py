@@ -152,6 +152,18 @@ def test_slot_honors_shared_lock_override(tmp_path, monkeypatch):
         assert lock.with_name("shared.slot0.lock").exists()
 
 
+def test_queued_line_states_max_wait(tmp_path, monkeypatch, capsys):
+    # Review r1 NB4: the installer gate can now wait ~65 min, so its QUEUED line names that patience like heavy-suite's.
+    monkeypatch.delenv("GOLEMS_HEAVY_SUITE_HELD", raising=False)
+    monkeypatch.setattr(gate.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(tmp_path / "queued.lock"))
+    monkeypatch.setattr(gate.os, "getloadavg", lambda: (0, 0, 0))
+    with gate.slot():
+        pass
+    queued = [line for line in capsys.readouterr().out.splitlines() if "QUEUED" in line]
+    assert queued == [f"private regression gate: QUEUED pid={os.getpid()} max_wait={gate.heavy_suite.DEFAULT_MAX_WAIT_SECONDS}"]
+
+
 def test_fully_absent_private_root_warns(tmp_path, capsys):
     assert gate.load_manifest(tmp_path, SHA) is None
     assert "WARN" in capsys.readouterr().out

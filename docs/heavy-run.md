@@ -19,7 +19,8 @@ admits. Missing gates are recorded in the heavy log and stderr; admission relies
 The defaults are sized for the M1, the slowest Mac and the one where performance is measured: a full VoiceLayer
 suite there runs XCTest (~1,357 s) plus ~239 s before its bun suites. A repo may still set its own run budget
 (`--timeout-seconds` / `GOLEMS_HEAVY_TIMEOUT_SECONDS`), but the job waiting behind it usually belongs to another
-repo, so the wait default must already outlast any holder's default budget. Keep `--max-wait` above the budget.
+repo, so the wait default must already outlast one holder's default budget. It covers one holder ahead, not a
+queue: a waiter queued behind another waiter on a busy slot can still time out (75). Keep `--max-wait` above the budget.
 
 It sums Darwin physical footprint (per-PID RSS fallback) or Linux RSS every two seconds and
 terminates only its new session's original process group on limit. Observed

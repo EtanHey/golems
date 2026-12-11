@@ -4,7 +4,8 @@ The M1 is the slowest Mac and the one where performance is measured. A full Voic
 ~1,357 s in XCTest plus ~239 s more before its bun suites. Two defaults must hold for that suite:
 - the run budget (SUITE START timeout=) must let it finish on a loaded M1, and
 - every waiter's patience (QUEUED max_wait=) must outlast one holder's whole budget plus kill grace, or a
-  legal suite ahead makes the waiter refuse (lane slots, 75) or start unqueued (flock head).
+  legal suite ahead makes the waiter refuse (lane slots, 75) or start unqueued (flock head). This covers one
+  holder ahead, not a queue: a waiter behind another waiter on a busy slot can still time out.
 A repo can only set its own budget, never another repo's waiter's patience, so both are defaults.
 """
 import re

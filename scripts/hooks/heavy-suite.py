@@ -34,7 +34,8 @@ DEFAULT_TIMEOUT_SECONDS = 3600
 DEFAULT_KILL_GRACE_SECONDS = 10
 # A waiter's patience must outlast one holder's whole budget plus its kill grace, or a legal suite ahead of it
 # makes the waiter refuse (lane slots, 75) or start unqueued (flock head), two heavy jobs at once on one Mac.
-# This must hold for every repo's waiter, which is why it is the default and not a per-repo knob.
+# It covers one holder ahead, not a queue: a waiter behind another waiter on a busy slot can still time out.
+# It must hold for every repo's waiter, which is why it is the default and not a per-repo knob.
 DEFAULT_MAX_WAIT_SECONDS = DEFAULT_TIMEOUT_SECONDS + 300
 
 

@@ -303,7 +303,7 @@ def slot():
     if not math.isfinite(floor) or floor < 0:
         raise ValueError("invalid heavy-suite memory floor")
     deadline = time.monotonic() + heavy_suite.DEFAULT_MAX_WAIT_SECONDS
-    print(f"private regression gate: QUEUED pid={os.getpid()}", flush=True)
+    print(f"private regression gate: QUEUED pid={os.getpid()} max_wait={heavy_suite.DEFAULT_MAX_WAIT_SECONDS}", flush=True)
     with heavy_suite.acquire_slot(1, deadline, floor, max_load, executable="private-regression-gate",
                                   strict_load=True, strict_slot=True) as (fd, index, record):
         print(f"private regression gate: SUITE START pid={os.getpid()} slot={index}", flush=True)
