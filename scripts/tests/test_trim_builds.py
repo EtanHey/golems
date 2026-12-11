@@ -276,6 +276,13 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertTrue(path.exists())
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_empty_run_fails_when_receipt_cannot_be_written(self):
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (self.main / 'docs.local').symlink_to(outside, target_is_directory=True)
+        self.assertNotEqual(self.run_trim().returncode, 0)
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_unignored_and_nested_repository_kept(self):
         path = self.output()
         (self.tree / '.gitignore').write_text('')

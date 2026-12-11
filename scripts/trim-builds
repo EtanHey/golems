@@ -276,8 +276,10 @@ def record(owner, *fields):
         with receipt_file(owner) as out:
             fcntl.flock(out, fcntl.LOCK_EX)
             write_row(out, *fields)
+        return True
     except (OSError, ValueError) as error:
         print(f'REFUSED\treceipt not written: {error}', file=sys.stderr)
+        return False
 
 
 def remove(target):
@@ -341,8 +343,8 @@ def main():
             if not args.dry_run and not any(c in str(target) for c in '\t\r\n'):
                 record(owner, target, '', '', who, f'REFUSED: {error}')
             failed = True
-    if not seen and not args.dry_run:
-        record(owner, root, 0, '', who, 'NOTHING: no build output found')
+    if not seen and not args.dry_run and not record(owner, root, 0, '', who, 'NOTHING: no build output found'):
+        failed = True
     return int(failed)
 
 

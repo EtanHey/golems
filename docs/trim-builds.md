@@ -74,6 +74,8 @@ Every non-dry run appends rows to
 | `REFUSED: <reason>` | refused candidate | empty |
 | `NOTHING: no build output found` | worktree | `0`, empty |
 
+A run that cannot write its receipt row exits nonzero, an empty run included.
+
 `trigger` says who ran it: `t3-settle thread=<id> (inferred: latest settled thread
 bound to this worktree)` from T3 state, `t3-settle thread=unknown (<why>)`, or
 `manual ppid=<n> thread=unknown (no T3 settle environment)`. The thread id is
