@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """T3 scheduled-task gate for orc's triage run. Exit 0 = run, 1 = skip.
 
-Runs when (a) an orc inbox file changed size since the last passing check,
-(b) a digest slot has passed since the last passing check, or (c) a T3 thread
-has gone idle (over --idle-minutes) and was not idle at the last passing check.
-Reads inbox sizes only, never their contents. See docs/scheduled-task-gates.md.
+Runs when (a) a `### <poster> -> @orc` heading in a watched inbox is still pending (new, or
+pending for over --repeat-minutes since it last passed), (b) a digest slot has passed since the
+last passing check, or (c) a T3 thread has gone idle (over --idle-minutes) and was not idle at
+the last passing check. --carry-from pulls another machine's OUTBOX over ssh and appends its
+addressed blocks to the inbox first. `--ack <id>` answers an item that needs no reply.
+See docs/scheduled-task-gates.md.
 """
 import argparse
 import json
@@ -19,6 +21,7 @@ import sys
 
 sys.dont_write_bytecode = True  # never leave __pycache__ in the golems checkout
 from gatelib import RUN, SKIP, default_state, finish, load_state, parse_now, parse_time  # noqa: E402
+import triage_ledger as ledgerlib  # noqa: E402
 
 NAME = 'orc-triage-gate'
 # The orchestrator repo sits beside the golems checkout this gate runs from.
@@ -30,6 +33,8 @@ DEFAULT_PROJECT = ORC_ROOT
 ACTIVE = {'queued', 'pending', 'preparing', 'starting', 'running', 'waiting'}
 # One wall-clock budget shared by every `t3 thread list` call, well inside T3's 60 s gate timeout.
 T3_BUDGET_SECONDS = 5.0
+# One wall-clock budget shared by every --carry-from pull.
+CARRY_BUDGET_SECONDS = 10.0
 
 
 def slot_list(text):
@@ -43,11 +48,34 @@ def slot_list(text):
     return slots
 
 
+def carry_arg(text):
+    try:
+        return ledgerlib.carry_source(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error))
+
+
 def parse_args():
     parser = argparse.ArgumentParser(prog=NAME, description=__doc__.splitlines()[0])
     parser.add_argument('--state', type=Path, default=default_state(NAME))
     parser.add_argument('--inbox', type=Path, action='append',
-                        help='inbox file to watch (repeatable; default: the two orc inbox files)')
+                        help='inbox file to watch (repeatable; default: the two orc inbox files). Its '
+                             'rotated *.sent-* archives in the same directory are watched too')
+    parser.add_argument('--ledger', type=Path, default=Path.home() / '.golems' / 'gates' / 'orc-triage-ledger.json',
+                        help='addressed-line ledger (default ~/.golems/gates/orc-triage-ledger.json)')
+    parser.add_argument('--repeat-minutes', type=float, default=30,
+                        help='a still-pending item passes again at most this often (default 30)')
+    parser.add_argument('--ack', action='append', metavar='ID',
+                        help='mark a ledger item answered (it needs no reply), print what was acked, exit 0')
+    parser.add_argument('--baseline', action='store_true',
+                        help='one-time adoption step: mark every addressed line already in the watched files '
+                             'answered, print the counts, exit 0 (no carry, no RUN/SKIP verdict)')
+    parser.add_argument('--carry-from', type=carry_arg, action='append', default=[], metavar='HOST:PATH',
+                        help='pull this file with `ssh HOST cat PATH` and append its @orc blocks to --carry-to '
+                             '(repeatable)')
+    parser.add_argument('--carry-to', type=Path, default=COLLAB / 'orc-inbox.md',
+                        help='inbox that carried blocks are appended to (default: orc-inbox.md)')
+    parser.add_argument('--ssh-bin', default='ssh', help='ssh client for --carry-from (default: ssh on PATH)')
     parser.add_argument('--slots', type=slot_list, default=slot_list('10:00'),
                         help='comma-separated local HH:MM digest slots (default 10:00; empty disables)')
     parser.add_argument('--idle-minutes', type=float, default=45)
@@ -59,18 +87,8 @@ def parse_args():
     parser.add_argument('--no-idle', action='store_true', help='disable condition (c)')
     parser.add_argument('--t3-bin', help='t3 CLI (default: t3 on PATH, else ~/.t3/bin/t3)')
     parser.add_argument('--now', help=argparse.SUPPRESS)
+    parser.add_argument('--lock-seconds', type=float, default=ledgerlib.LOCK_SECONDS, help=argparse.SUPPRESS)
     return parser.parse_args()
-
-
-def inbox_sizes(paths):
-    """Map path -> size in bytes (None when absent). Raises OSError other than not-found."""
-    sizes = {}
-    for path in paths:
-        try:
-            sizes[str(path)] = os.stat(str(path)).st_size
-        except FileNotFoundError:
-            sizes[str(path)] = None
-    return sizes
 
 
 def latest_slot(slots, now):
@@ -175,49 +193,148 @@ def idle_threads(binary, projects, now, idle_minutes, excluded_titles=frozenset(
     return sorted(keys)
 
 
-def valid_inbox(value):
-    return isinstance(value, dict) and all(
-        isinstance(path, str)
-        and (size is None or (isinstance(size, int) and not isinstance(size, bool) and size >= 0))
-        for path, size in value.items())
-
-
 def valid_seen(value):
     return isinstance(value, list) and all(isinstance(key, str) for key in value)
+
+
+def watched_inboxes(args):
+    inboxes = list(args.inbox or DEFAULT_INBOXES)
+    if args.carry_from and str(args.carry_to) not in {str(p) for p in inboxes}:
+        inboxes.append(args.carry_to)
+    return inboxes
+
+
+def baseline_main(args, now):
+    """One-time adoption step: every addressed line already in the watched files counts as answered."""
+    try:
+        with ledgerlib.ledger_lock(args.ledger, args.lock_seconds):
+            try:
+                ledger = ledgerlib.load_ledger(args.ledger)
+            except ledgerlib.LedgerCorrupt as error:
+                print('baseline refused: ledger %s is %s; fix or move it aside first' % (args.ledger, error),
+                      file=sys.stderr)
+                return 2
+            present, occurrences, problems = ledgerlib.read_headings(ledgerlib.watched_files(watched_inboxes(args)))
+            if problems or not present:
+                print('baseline refused: %s' % (('inbox unreadable: ' + ', '.join(problems)) if problems
+                                                else 'no watched inbox exists'), file=sys.stderr)
+                return 2
+            marked, already = ledgerlib.baseline(ledger, occurrences, now)
+            try:
+                ledgerlib.save_ledger(args.ledger, ledger)
+            except OSError as error:
+                print('baseline not saved (%s)' % error, file=sys.stderr)
+                return 2
+    except ledgerlib.LedgerBusy as error:
+        print('baseline refused: ledger %s %s; nothing changed, try again' % (args.ledger, error), file=sys.stderr)
+        return 2
+    print('baseline: %d pending @orc item(s) marked answered, %d already answered, in %s'
+          % (marked, already, ', '.join(sorted(p.name for p in present))))
+    return 0
+
+
+def ack_main(args, now):
+    failed = False
+    try:
+        with ledgerlib.ledger_lock(args.ledger, args.lock_seconds):
+            try:
+                ledger = ledgerlib.load_ledger(args.ledger)
+            except ledgerlib.LedgerCorrupt as error:
+                print('ack refused: ledger %s is %s; fix or move it aside first' % (args.ledger, error),
+                      file=sys.stderr)
+                return 2
+            for prefix in args.ack:
+                try:
+                    _item_id, message = ledgerlib.ack(ledger, prefix, now)
+                    print(message)
+                except ValueError as error:
+                    print('ack failed: %s' % error, file=sys.stderr)
+                    failed = True
+            try:
+                ledgerlib.save_ledger(args.ledger, ledger)
+            except OSError as error:
+                print('ack not saved (%s)' % error, file=sys.stderr)
+                return 2
+    except ledgerlib.LedgerBusy as error:
+        print('ack refused: ledger %s %s; nothing acked, try again' % (args.ledger, error), file=sys.stderr)
+        return 2
+    return 2 if failed else 0
+
+
+def pending_mail(args, now):
+    """Condition (a) and the carry; the caller holds the ledger lock.
+
+    Returns (ledger or None, reasons, changed). None means the ledger is unusable (fail open).
+    """
+    inboxes = watched_inboxes(args)
+    reasons = []
+    try:
+        ledger = ledgerlib.load_ledger(args.ledger)
+    except ledgerlib.LedgerCorrupt as error:
+        # Never reset it: a fresh ledger would forget what was answered and what was carried.
+        reasons.append('ledger %s is %s, running (fail open); carry skipped; fix or move it aside'
+                       % (args.ledger.name, error))
+        return None, reasons, False
+    changed = False
+    repeat = timedelta(minutes=args.repeat_minutes)
+    if args.carry_from:
+        carry_reasons, carried = ledgerlib.carry(args.carry_from, args.carry_to, args.ssh_bin, ledger, now,
+                                                 repeat, CARRY_BUDGET_SECONDS)
+        reasons.extend(carry_reasons)
+        changed = changed or carried
+    present, occurrences, problems = ledgerlib.read_headings(ledgerlib.watched_files(inboxes))
+    if problems:
+        reasons.append('inbox unreadable: %s, running (fail open)' % ', '.join(problems))
+    if not present and not problems:
+        # No watched inbox exists, so (a) cannot see mail: say so once, not every tick.
+        if not ledger['missing_reported']:
+            reasons.append('no watched inbox exists (%s), running (fail open)'
+                           % ', '.join(sorted(str(p) for p in inboxes)))
+            ledger['missing_reported'] = True
+            changed = True
+    elif ledger['missing_reported']:
+        ledger['missing_reported'] = False
+        changed = True
+    new_ids, updated = ledgerlib.update_items(ledger, occurrences, now)
+    changed = changed or updated
+    fresh, again = ledgerlib.due_items(ledger, new_ids, now, repeat)
+    if fresh:
+        reasons.append('%d new @orc item(s): %s' % (len(fresh), ledgerlib.describe(ledger, fresh)))
+    if again:
+        reasons.append('%d @orc item(s) still pending over %g min: %s'
+                       % (len(again), args.repeat_minutes, ledgerlib.describe(ledger, again)))
+    return ledger, reasons, changed
+
+
+def save_ledger_quietly(path, ledger):
+    try:
+        ledgerlib.save_ledger(path, ledger)
+    except OSError as error:
+        print('warning: ledger not saved (%s)' % error, file=sys.stderr)
 
 
 def main():
     args = parse_args()
     now = parse_now(args.now)
-    state, problem = load_state(args.state, now, {'inbox': valid_inbox, 'idle_seen': valid_seen})
-    reasons = []
-    if problem:
-        reasons.append('%s, running once to set a baseline' % problem)
-
-    # (a) inbox size changed since the last pass. Sizes only, never contents.
-    inboxes = args.inbox or DEFAULT_INBOXES
-    previous_sizes = state.get('inbox', {})
-    try:
-        sizes = inbox_sizes(inboxes)
-        for path, size in sorted(sizes.items()):
-            if size is not None and size != previous_sizes.get(path):
-                reasons.append('inbox changed: %s %s -> %d bytes' % (path, previous_sizes.get(path), size))
-        # No watched inbox exists, so (a) cannot see mail: say so and run once per
-        # baseline rather than silently turning the check off.
-        reported = set(previous_sizes) == set(sizes) and all(v is None for v in previous_sizes.values())
-        if all(size is None for size in sizes.values()) and not reported:
-            reasons.append('no watched inbox exists (%s), running (fail open)' % ', '.join(sorted(sizes)))
-    except OSError as error:
-        sizes = previous_sizes
-        reasons.append('inbox stat failed (%s), running (fail open)' % error.__class__.__name__)
+    if args.ack and args.baseline:
+        print('--ack and --baseline are separate steps; run one at a time', file=sys.stderr)
+        return 2
+    if args.ack:
+        return ack_main(args, now)
+    if args.baseline:
+        return baseline_main(args, now)
+    state, problem = load_state(args.state, now, {'idle_seen': valid_seen})
+    before = ['%s, running once to set a baseline' % problem] if problem else []
+    after = []
 
     # (b) a digest slot passed since the last pass.
     last_pass = parse_time(state.get('last_pass_at'))
     slot = latest_slot(args.slots, now)
     if slot is not None and last_pass is not None and last_pass < slot:
-        reasons.append('digest slot %s is due' % slot.strftime('%Y-%m-%d %H:%M %Z'))
+        after.append('digest slot %s is due' % slot.strftime('%Y-%m-%d %H:%M %Z'))
 
-    # (c) a thread went idle that was not idle at the last pass.
+    # (c) a thread went idle that was not idle at the last pass. Measured before the ledger is
+    # touched, so the ledger lock is never held across `t3`.
     seen = state.get('idle_seen', [])
     idle = seen
     if not args.no_idle:
@@ -226,14 +343,30 @@ def main():
                                 now, args.idle_minutes, frozenset(args.exclude_title))
             fresh = sorted(set(idle) - set(seen))
             if fresh:
-                reasons.append('%d thread(s) idle over %g min: %s'
-                               % (len(fresh), args.idle_minutes, ', '.join(k.split('@')[0] for k in fresh)))
+                after.append('%d thread(s) idle over %g min: %s'
+                             % (len(fresh), args.idle_minutes, ', '.join(k.split('@')[0] for k in fresh)))
         except RuntimeError as error:
-            reasons.append('%s, running (fail open)' % error)
+            after.append('%s, running (fail open)' % error)
+
+    # (a) an addressed @orc line is pending (new, or due again). Carry runs first. One lock covers
+    # load -> carry -> update -> save, so concurrent checks, --ack and --baseline never interleave.
+    try:
+        with ledgerlib.ledger_lock(args.ledger, args.lock_seconds):
+            ledger, mail, changed = pending_mail(args, now)
+            reasons = before + mail + after
+            if reasons and ledger is not None:
+                # Every pending item is in front of this run, so its repeat clock restarts. Nothing is answered.
+                ledgerlib.mark_passed(ledger, now)
+                changed = True
+            if changed and ledger is not None:
+                save_ledger_quietly(args.ledger, ledger)
+    except ledgerlib.LedgerBusy as error:
+        reasons = before + ['ledger %s %s, running (fail open); carry skipped, nothing saved'
+                            % (args.ledger.name, error)] + after
 
     if not reasons:
-        return finish(SKIP, 'no inbox change, no digest slot due, no newly idle thread')
-    new_state = {'version': 1, 'last_pass_at': now.isoformat(), 'inbox': sizes, 'idle_seen': idle}
+        return finish(SKIP, 'no pending @orc item due, no digest slot due, no newly idle thread')
+    new_state = {'version': 2, 'last_pass_at': now.isoformat(), 'idle_seen': idle}
     return finish(RUN, '; '.join(reasons), args.state, new_state)
 
 
