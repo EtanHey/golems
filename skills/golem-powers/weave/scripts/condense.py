@@ -69,6 +69,7 @@ RELAY = re.compile(
     r"^(?:\[T3 Code:|\[Scheduled task|<task-notification>|<queue-operation>|"
     r"<last-prompt>|<system-reminder>|<environment_context>|# AGENTS\.md instructions|"
     r"Delegated task(?: node|:| )|Scheduled (?:task|check)(?:[: ])|"
+    r"<subagent_notification>|<agent_notification>|\[T3 scheduled|"
     r"Note: the T3 server|Context handoff(?:[: ]))", re.I,
 )
 EXIT = re.compile(
@@ -202,7 +203,9 @@ def events(record, harness, state):
                 if bt == "tool_result" and ident:
                     name = name or state.lookup("call", str(ident))
                 body = block.get("input", {}) if bt == "tool_use" else block.get("content", "")
-                yield "tool_call" if bt == "tool_use" else "tool_result", name, text(body), block, ident
+                details = dict(block)
+                details.update(obj(record.get("toolUseResult")))
+                yield "tool_call" if bt == "tool_use" else "tool_result", name, text(body), details, ident
             elif bt in ("text", "thinking", "redacted_thinking"):
                 body = block.get("text") or block.get("thinking")
                 if isinstance(body, str) and body.strip():
@@ -219,9 +222,13 @@ def events(record, harness, state):
                 role = p.get("role")
                 if role in ("user", "assistant"):
                     parts = p.get("content", [])
-                    body = text(parts) if isinstance(parts, str) else "\n".join(
-                        b["text"] for b in parts if isinstance(b, dict) and isinstance(b.get("text"), str)
-                    )
+                    if isinstance(parts, str):
+                        body = parts
+                    elif isinstance(parts, list):
+                        body = "\n".join(b["text"] for b in parts
+                                         if isinstance(b, dict) and isinstance(b.get("text"), str))
+                    else:
+                        body = ""
                     if body.strip():
                         yield "owner" if role == "user" else "agent", None, body, p, None
             elif pt in ("function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"):
@@ -369,12 +376,20 @@ def scan(path, hint, size, limit, state, mac):
                           "git_branch", "worktree_path", "parent_session_id", "is_subagent"))
     meta.update(mac=mac, path=str(path), bytes=size, records=0, owner_turns=0, harness=hint)
     usage, eras, counts = Usage(state), set(), Counter()
+    previous_owner_candidates = 0
     for number, record, error, _ in records(path, size, limit):
         meta["records"] += 1
         if error:
             counts[error] += 1
             continue
+        was_subagent = meta["is_subagent"]
         metadata(record, meta, eras)
+        if was_subagent is not True and meta["is_subagent"] is True:
+            # Late metadata applies to earlier user rows, just as late era evidence does.
+            counts["subagent_context"] += previous_owner_candidates
+            meta["owner_turns"] = 0
+            counts["exact_repeat"] = 0
+            previous_owner_candidates = 0
         usage.add(record, meta["harness"], number)
         for kind, tool, body, details, _ in events(record, meta["harness"], state):
             if tool and kind == "tool_call":
@@ -387,10 +402,12 @@ def scan(path, hint, size, limit, state, mac):
                 reason = relay_reason(record, body, meta["is_subagent"])
                 if reason:
                     counts[reason] += 1
-                elif state.remember("owner", digest(body)) is not None:
-                    counts["exact_repeat"] += 1
                 else:
-                    meta["owner_turns"] += 1
+                    previous_owner_candidates += 1
+                    if state.remember("owner", digest(body)) is not None:
+                        counts["exact_repeat"] += 1
+                    else:
+                        meta["owner_turns"] += 1
     meta["era"] = next(iter(eras)) if len(eras) == 1 else "unknown"
     meta["era_evidence"] = sorted(eras)
     meta["filtered_owner_rows"] = dict(counts)
@@ -403,6 +420,8 @@ def outcomes(kind, body, details):
     found = set()
     if kind == "error" or details.get("is_error") is True or details.get("isError") is True:
         found.add("tool_error" if kind == "tool_result" else "error")
+    if kind == "agent" and details.get("type") == "refusal":
+        found.add("refusal")
     if kind not in ("tool_result", "error"):
         return found
     structured = details
@@ -410,7 +429,8 @@ def outcomes(kind, body, details):
         structured = obj(json.loads(body)) or details
     except (ValueError, RecursionError):
         pass
-    if any(isinstance(structured.get(k), int) and structured[k] != 0 for k in ("exit_code", "exitCode")):
+    if any(isinstance(structured.get(k), int) and not isinstance(structured[k], bool)
+           and structured[k] != 0 for k in ("exit_code", "exitCode")):
         found.add("nonzero_exit")
     if any(int(m.group(1)) != 0 for m in EXIT.finditer(body)):
         found.add("nonzero_exit")
@@ -419,6 +439,8 @@ def outcomes(kind, body, details):
     if CANCEL.search(body) or details.get("type") in ("turn_aborted", "task_cancelled"):
         found.add("cancelled")
     if structured.get("isError") is True or structured.get("is_error") is True:
+        found.add("tool_error")
+    if structured.get("error"):
         found.add("tool_error")
     return found
 

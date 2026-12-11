@@ -201,6 +201,38 @@ class CondenseCLI(unittest.TestCase):
         self.assertEqual([r["text"] for r in owners], ["é", "é"])
         self.assertEqual(owners[0]["size_bytes"], len("éé-first".encode()))
 
+    def test_late_subagent_metadata_matches_owner_output(self):
+        self.write(self.claude, "late.jsonl", [claude("user", "Synthetic inherited prompt"),
+            claude("user", "Synthetic inherited prompt"),
+            claude("assistant", [dict(type="text", text="Synthetic child response")], isSidechain=True)])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl"), [])
+        meta = self.rows("session-inventory.jsonl")[0]
+        self.assertEqual(meta["owner_turns"], 0)
+        self.assertEqual(meta["filtered_owner_rows"]["subagent_context"], 2)
+
+    def test_large_stream_has_exact_denominator_and_empty_run_completes(self):
+        path = self.claude / "stream.jsonl"
+        with path.open("w") as handle:
+            for i in range(2500):
+                handle.write(json.dumps(claude("user", f"Synthetic turn {i}")) + "\n")
+        self.run_cli("inventory-census")
+        self.assertEqual(self.rows("session-inventory.jsonl")[0]["owner_turns"], 2500)
+        # Selecting an empty source is a valid zero-denominator run, not a missing receipt.
+        self.claude = self.base / "empty-claude"
+        self.run_cli("inventory")
+        self.assertEqual(self.receipt()["processed"], 0)
+        self.assertTrue(self.receipt()["complete"])
+
+    def test_all_three_modes_work_independently(self):
+        self.write(self.codex, "independent.jsonl", [codex("session_meta", id="synthetic-independent"),
+            message("user", "Synthetic request"), usage(20, 10)])
+        for mode in ("inventory", "census", "condense"):
+            self.out = self.base / mode
+            self.run_cli(mode)
+            self.assertTrue(self.receipt()["complete"])
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], "Synthetic request")
+
 
 if __name__ == "__main__":
     unittest.main()
