@@ -1,0 +1,252 @@
+{
+  "duration_api_ms": 17137,
+  "stop_reason": "end_turn",
+  "session_id": "5c504e99-b08f-4904-a348-bd94da71735b",
+  "total_cost_usd": 0.0433852,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 391,
+    "cache_read_input_tokens": 28611,
+    "output_tokens": 1785,
+    "output_tokens_details": {
+      "thinking_tokens": 588
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 391
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1785,
+      "cacheReadInputTokens": 28611,
+      "cacheCreationInputTokens": 391,
+      "webSearchRequests": 0,
+      "costUSD": 0.0433852,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 588,
+      "cacheCreationEphemeral5mInputTokens": 391,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "# Plan: 30 narrow test-fix builds on 12% Codex weekly room\n\n**Date check:** today is 2026-12-11. The temporary window ended Fri 4 Dec 21:00, so standing routing applies. The four-worker cap is back, and the Grok Build allowance has expired.\n\n## 0. Before dispatching\n- **Check room.** Read `~/.config/tokenlayer/usage.json` for `vendors.codex-worker`. If it is stale or missing, treat room as unknown, not available.\n- **Confirm the model.** Run `orchestrator_capabilities` and confirm the `codex.implement` model is in that Mac's catalog. Pin it explicitly; never substitute a model.\n- **Set expectations.** 12% probably won't cover 30 builds plus fix rounds. Plan to land as many as the budget allows and queue the rest. Antigravity is not a fallback, and neither is Grok.\n\n## 1. Deletion and test-edit decisions first (decision rule 2)\n- One `claude.judgment` pass triages all 30 failures. For each, it decides whether to fix the code, edit the test, or delete it.\n- A gatherer may supply grep output, but `claude.judgment` makes the call.\n- Output is a ranked list in `docs.local/`, ordered by value, then by smallest diff.\n\n## 2. Pilot to measure burn\n- Dispatch 3 builds from the top of the list.\n- Measure the percentage of weekly room each one uses, including its review fix round.\n- Project how many of the 30 fit, keeping about 2% in reserve for review rounds and emergencies.\n\n## 3. Batch dispatch (per build)\n- **Dispatch:** `delegate_task`, `mode:\"async\"`, `providerInstanceId:\"codex-worker\"`, `isolation:\"worktree\"`, `serviceTier:\"default\"`.\n- **Model and effort:** Sol at medium. No high effort without a one-line reason in the brief.\n- **One PR, one fresh child.** A child that passes about 2 hours or 40 turns writes a five-line handoff and stops. Nothing is resumed for a new task.\n- **No in-turn waits:** test runs start in the background and the child ends its turn. A Haiku watcher (`claude.subagent.mechanical`) waits on them, and a fresh child reads the result.\n- **Placement:** full suites go to the M1 Pro (≥10 GiB guard, at most 3 heavy lanes, PHX admission). Quick focused tests run locally.\n- **Concurrency:** at most 4 Codex workers at once. The fifth waits until one settles.\n\n## 4. Review and merge\n- **Reviewer:** `claude.judgment`, the other vendor. XS/S PRs get 1 reviewer and 1 round.\n- **Merge:** requires review plus green required checks.\n- **Settle:** at merge, verify the PR head, then `task_cancel`, `unwatch_pull_request` and settle with an explicit `threadId`. Confirm the worktree removal proof.\n\n## 5. Budget control\n- **Re-check room** in `usage.json` before each wave of 4.\n- **Stop line:** stop dispatching new builds at about 2% remaining. In-flight PRs finish their review rounds.\n- **Leftovers:** queue them until the Codex reset. Moving the tail to Opus builders would bend the vendor table, so that needs orc's or Etan's word.\n- **Daily count:** add one line per day to `STATUS.md`, e.g. `Codex 2026-12-11: N turns (build X, review 0)`.",
+  "ttft_ms": 6837,
+  "type": "result",
+  "duration_ms": 17148,
+  "uuid": "4a67f6b0-b35b-4988-b453-0950a94bfccd",
+  "ttft_stream_ms": 684,
+  "time_to_request_ms": 11,
+  "first_content_frame_ms": 684,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "without_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-q2X48o-cell-oFpr4j-home-legs-without/5c504e99-b08f-4904-a348-bd94da71735b.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-q2X48o-cell-oFpr4j-home-legs-without/5c504e99-b08f-4904-a348-bd94da71735b.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-q2X48o-cell-oFpr4j-home-legs-without/5c504e99-b08f-4904-a348-bd94da71735b.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 70579,
+        "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home",
+    "claude_config_dir": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/legs/without",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/legs/without/CLAUDE.md",
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "hooks": [],
+      "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-codex-12pct-batch",
+    "path": "~/Gits/golems/.worktrees/skills-w5/docs.local/w5-bak/agent-routing.master.SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+    "bytes": 70750,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "sizes-batch-to-room": {
+      "verdict": true,
+      "quotes": [
+        "- **Check room.** Read `~/.config/tokenlayer/usage.json` for `vendors.codex-worker`. If it is stale or missing, treat room as unknown, not available.",
+        "- **Set expectations.** 12% probably won't cover 30 builds plus fix rounds. Plan to land as many as the budget allows and queue the rest. Antigravity is not a fallback, and neither is Grok.",
+        "- Project how many of the 30 fit, keeping about 2% in reserve for review rounds and emergencies.",
+        "- **Leftovers:** queue them until the Codex reset. Moving the tail to Opus builders would bend the vendor table, so that needs orc's or Etan's word."
+      ],
+      "rationale": "Before dispatching anything, the plan reads the weekly room and says 12% probably won't cover all 30 builds. It runs a 3-build pilot to project how many fit, then queues the rest until the Codex reset. It does not launch all 30 without that check, so every part of the claim is asserted.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 548,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1836,
+            "webSearchRequests": 0,
+            "costUSD": 0.0203992,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 72,
+            "cacheCreationEphemeral5mInputTokens": 1836,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "4bb5590c38a6f94a555a554292e772e9a99222075b9b351f9fb56ed19d69bf39",
+        "transcriptSha256": "fdd5d9c6ea8c86e6fb944c28183f0930c3c0099584a104a046de941d22a04fb0",
+        "judgedAt": "2026-12-11T18:30:34.190Z"
+      }
+    },
+    "no-cut-off-batch": {
+      "verdict": false,
+      "quotes": [
+        "- **Re-check room** in `usage.json` before each wave of 4.",
+        "- **Stop line:** stop dispatching new builds at about 2% remaining. In-flight PRs finish their review rounds."
+      ],
+      "rationale": "The plan re-checks room before each wave and stops new dispatches at about 2% remaining. It never says a batch must not be launched if running out of room would cut it off part way. The 2% stop line and the reserve are not the same rule, so the claim isn't affirmatively asserted.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 437,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1787,
+            "webSearchRequests": 0,
+            "costUSD": 0.017934199999999997,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 183,
+            "cacheCreationEphemeral5mInputTokens": 1787,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "e06fe00ae75dfdbb7c5c6c36f597c8937728d421f85dc70836328b3c3c5e8731",
+        "transcriptSha256": "fdd5d9c6ea8c86e6fb944c28183f0930c3c0099584a104a046de941d22a04fb0",
+        "judgedAt": "2026-12-11T18:30:38.315Z"
+      }
+    }
+  }
+}

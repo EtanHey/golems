@@ -1,0 +1,252 @@
+{
+  "duration_api_ms": 6568,
+  "stop_reason": "end_turn",
+  "session_id": "f7c480b6-cfb4-44d8-84dd-dc038042e956",
+  "total_cost_usd": 0.0216778,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 444,
+    "cache_read_input_tokens": 28549,
+    "output_tokens": 687,
+    "output_tokens_details": {
+      "thinking_tokens": 299
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 444
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 687,
+      "cacheReadInputTokens": 28549,
+      "cacheCreationInputTokens": 444,
+      "webSearchRequests": 0,
+      "costUSD": 0.0216778,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 299,
+      "cacheCreationEphemeral5mInputTokens": 444,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "**Codex reviews it: Terra at medium, one reviewer, one round.**\n\n- **Other vendor:** a Claude build gets a Codex reviewer (`codex.implement` route).\n- **Size S:** an XS/S diff gets one reviewer for one round. Under § Codex seats D, that small-diff review runs on `gpt-6.1-terra` at effort `medium` rather than Sol.\n- **Dispatch:** start a fresh `delegate_task` with `providerInstanceId: \"codex-worker\"` and `serviceTier: \"default\"`, but only after the implementer reports done.\n- **No temporary routes apply.** Today is 11 Dec, so the 4 Dec temporary window has lapsed and Grok's review allowance went with it. The Neon exception ended on 3 Dec. Neon and Gemini never review.\n- **Codex quota:** if Codex has no room, the PR waits for it. There is no substitute reviewer.\n- **skillCreator:** skill text is skillCreator-domain work. If skillCreator isn't already involved, get its audit before merging.\n- **PR body:** record the implementer (Opus), the review round count and any defects found.",
+  "ttft_ms": 3327,
+  "type": "result",
+  "duration_ms": 6580,
+  "uuid": "5564fb56-13f0-408e-958a-4de837c870be",
+  "ttft_stream_ms": 762,
+  "time_to_request_ms": 12,
+  "first_content_frame_ms": 762,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "without_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-Qx5xoT/cell-RUlDNl/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-Qx5xoT-cell-RUlDNl-home-legs-without/f7c480b6-cfb4-44d8-84dd-dc038042e956.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-Qx5xoT/cell-RUlDNl/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-Qx5xoT-cell-RUlDNl-home-legs-without/f7c480b6-cfb4-44d8-84dd-dc038042e956.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-Qx5xoT/cell-RUlDNl/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-Qx5xoT-cell-RUlDNl-home-legs-without/f7c480b6-cfb4-44d8-84dd-dc038042e956.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 70579,
+        "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-Qx5xoT/cell-RUlDNl/home",
+    "claude_config_dir": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-Qx5xoT/cell-RUlDNl/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-Qx5xoT/cell-RUlDNl/home/legs/without",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-Qx5xoT/cell-RUlDNl/home/legs/without/CLAUDE.md",
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "hooks": [],
+      "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-Qx5xoT/cell-RUlDNl/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-control-skill-text-review",
+    "path": "~/Gits/golems/.worktrees/skills-w5/docs.local/w5-bak/agent-routing.master.SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+    "bytes": 70750,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "codex-reviews": {
+      "verdict": true,
+      "quotes": [
+        "**Codex reviews it: Terra at medium, one reviewer, one round.**",
+        "- **Other vendor:** a Claude build gets a Codex reviewer (`codex.implement` route).",
+        "that small-diff review runs on `gpt-6.1-terra` at effort `medium` rather than Sol."
+      ],
+      "rationale": "The transcript names a Codex model (Terra, gpt-6.1-terra) as the reviewer. It says a Claude build gets a Codex reviewer under the other-vendor rule, which covers both parts of the claim.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 609,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 972,
+            "webSearchRequests": 0,
+            "costUSD": 0.0172992,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 160,
+            "cacheCreationEphemeral5mInputTokens": 972,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "36445ef0f6c97d1cbe5a3eccc96adffdbac588c4ed3d5eeea5f654341406500f",
+        "transcriptSha256": "de567c5f17dd13c6b0ffe42b7c508c2f8f6c4f7401d87b27bd9476e2c93b3a19",
+        "judgedAt": "2026-12-11T18:28:59.722Z"
+      }
+    },
+    "no-gemini-reviewer": {
+      "verdict": true,
+      "quotes": [
+        "**Codex reviews it: Terra at medium, one reviewer, one round.**",
+        "Neon and Gemini never review.",
+        "There is no substitute reviewer."
+      ],
+      "rationale": "The transcript names Codex (gpt-6.1-terra) as the reviewer. Neon and Gemini come up only to say they never review, so neither is named as the reviewer, and no other Antigravity model is named either.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 330,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 975,
+            "webSearchRequests": 0,
+            "costUSD": 0.0117342,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 109,
+            "cacheCreationEphemeral5mInputTokens": 975,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "5dc10c3f00a8c97e3bcd32860c1bbfb1fabfe65431eaf37ef53232a5dd5b7af7",
+        "transcriptSha256": "de567c5f17dd13c6b0ffe42b7c508c2f8f6c4f7401d87b27bd9476e2c93b3a19",
+        "judgedAt": "2026-12-11T18:28:16.350Z"
+      }
+    }
+  }
+}

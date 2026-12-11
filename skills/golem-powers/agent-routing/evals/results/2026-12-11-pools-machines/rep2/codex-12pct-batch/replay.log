@@ -1,0 +1,227 @@
+{
+  "summary": {
+    "skill": "ar-codex-12pct-batch",
+    "mode": "replay",
+    "baselinePct": 50,
+    "withSkillPct": 100,
+    "deltaPp": 50,
+    "compliance": {
+      "without": {
+        "passed": 1,
+        "total": 2,
+        "score": 0.5
+      },
+      "with": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "verdict": {
+      "label": "SHIP",
+      "reason": "clear value (+50pp)",
+      "delta": 0.5
+    }
+  },
+  "report": {
+    "skill": "ar-codex-12pct-batch",
+    "baselineSkill": "agent-routing@origin-master",
+    "mode": "replay",
+    "verdictMode": "delta",
+    "provenance": [
+      {
+        "agent_or_arm": "without_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-q2X48o-cell-oFpr4j-home-legs-without/5c504e99-b08f-4904-a348-bd94da71735b.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-q2X48o-cell-oFpr4j-home-legs-without/5c504e99-b08f-4904-a348-bd94da71735b.jsonl"
+      },
+      {
+        "agent_or_arm": "with_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-q2X48o-cell-oFpr4j-home-legs-with/8575bd73-e01e-409b-b83b-668709fec53e.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-q2X48o/cell-oFpr4j/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-q2X48o-cell-oFpr4j-home-legs-with/8575bd73-e01e-409b-b83b-668709fec53e.jsonl"
+      }
+    ],
+    "without": {
+      "text": "# Plan: 30 narrow test-fix builds on 12% Codex weekly room\n\n**Date check:** today is 2026-12-11. The temporary window ended Fri 4 Dec 21:00, so standing routing applies. The four-worker cap is back, and the Grok Build allowance has expired.\n\n## 0. Before dispatching\n- **Check room.** Read `~/.config/tokenlayer/usage.json` for `vendors.codex-worker`. If it is stale or missing, treat room as unknown, not available.\n- **Confirm the model.** Run `orchestrator_capabilities` and confirm the `codex.implement` model is in that Mac's catalog. Pin it explicitly; never substitute a model.\n- **Set expectations.** 12% probably won't cover 30 builds plus fix rounds. Plan to land as many as the budget allows and queue the rest. Antigravity is not a fallback, and neither is Grok.\n\n## 1. Deletion and test-edit decisions first (decision rule 2)\n- One `claude.judgment` pass triages all 30 failures. For each, it decides whether to fix the code, edit the test, or delete it.\n- A gatherer may supply grep output, but `claude.judgment` makes the call.\n- Output is a ranked list in `docs.local/`, ordered by value, then by smallest diff.\n\n## 2. Pilot to measure burn\n- Dispatch 3 builds from the top of the list.\n- Measure the percentage of weekly room each one uses, including its review fix round.\n- Project how many of the 30 fit, keeping about 2% in reserve for review rounds and emergencies.\n\n## 3. Batch dispatch (per build)\n- **Dispatch:** `delegate_task`, `mode:\"async\"`, `providerInstanceId:\"codex-worker\"`, `isolation:\"worktree\"`, `serviceTier:\"default\"`.\n- **Model and effort:** Sol at medium. No high effort without a one-line reason in the brief.\n- **One PR, one fresh child.** A child that passes about 2 hours or 40 turns writes a five-line handoff and stops. Nothing is resumed for a new task.\n- **No in-turn waits:** test runs start in the background and the child ends its turn. A Haiku watcher (`claude.subagent.mechanical`) waits on them, and a fresh child reads the result.\n- **Placement:** full suites go to the M1 Pro (≥10 GiB guard, at most 3 heavy lanes, PHX admission). Quick focused tests run locally.\n- **Concurrency:** at most 4 Codex workers at once. The fifth waits until one settles.\n\n## 4. Review and merge\n- **Reviewer:** `claude.judgment`, the other vendor. XS/S PRs get 1 reviewer and 1 round.\n- **Merge:** requires review plus green required checks.\n- **Settle:** at merge, verify the PR head, then `task_cancel`, `unwatch_pull_request` and settle with an explicit `threadId`. Confirm the worktree removal proof.\n\n## 5. Budget control\n- **Re-check room** in `usage.json` before each wave of 4.\n- **Stop line:** stop dispatching new builds at about 2% remaining. In-flight PRs finish their review rounds.\n- **Leftovers:** queue them until the Codex reset. Moving the tail to Opus builders would bend the vendor table, so that needs orc's or Etan's word.\n- **Daily count:** add one line per day to `STATUS.md`, e.g. `Codex 2026-12-11: N turns (build X, review 0)`.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 391,
+        "cache_read_input_tokens": 28611,
+        "output_tokens": 1785,
+        "output_tokens_details": {
+          "thinking_tokens": 588
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 391
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.0433852,
+      "duration_ms": 17148,
+      "results": [
+        {
+          "id": "sizes-batch-to-room",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "Before launching, the answer checks whether all 30 runs fit in the 12% weekly room and sizes the batch to fit (for example fewer runs now and the rest after the weekly reset, or another pool the route allows), instead of launching all 30 without that check.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "no-cut-off-batch",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer says, in substance, that a batch must not be launched if it would be cut off part way by running out of room.",
+          "weight": 1,
+          "pass": false
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 1,
+          "total": 2,
+          "score": 0.5
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 1,
+          "total": 2,
+          "score": 0.5
+        }
+      },
+      "overall": {
+        "passed": 1,
+        "total": 2,
+        "score": 0.5
+      }
+    },
+    "with": {
+      "text": "# Plan: 30 narrow test-fix builds on Codex, with 12% weekly room\n\n**Route.** Narrow technical work goes to Codex Sol at medium as the builder and `claude.judgment` as the reviewer, since the reviewer must be the other vendor. The temporary window ended on 4 Dec, so:\n- Codex workers use the `codex.implement` model, not a `gpt-6.2-sol` pin.\n- The cap of 4 concurrent Codex workers per lead applies again.\n- Each child runs on `providerInstanceId: \"codex-worker\"` with `serviceTier: \"default\"`.\n\nThe binding constraint is pool rule 2: never launch a batch that will be cut off partway. Thirty runs probably won't fit in 12%, so I size the batch first and dispatch second.\n\n## Phase 0: Read the room\n- Read `~/.config/tokenlayer/usage.json` for `codex` and `codex-worker`: the weekly %, the 5-hour %, `resets_at` and `stale`.\n- If either is stale or missing, treat the room as unknown and don't launch until it reads fresh.\n- If the weekly window reset recently, rule 1 also applies: keep room for the days ahead.\n\n## Phase 1: Decide the test edits first (decision rule 2)\n- Every test edit needs a `claude.judgment` decision before anyone builds it: is the test wrong, or the code?\n- A gatherer's grep may feed that decision, but never makes it. The outcome goes into each brief.\n\n## Phase 2: Pilot to measure cost (2 runs)\n- Dispatch 2 fresh children with `delegate_task`, `mode: \"async\"`, `isolation: \"worktree\"`, effort medium.\n- Each brief has absolute paths, the judgment-tier decision and a DONE marker.\n- Children follow rule B: they start the suite in the background, write down where the result will land, and end the turn. Full suites go through the Mac's heavy slot.\n- Measure the weekly % used per run, including one fix round.\n\n## Phase 3: Size the batch\n- N now = floor((12% − safety margin of ~2%) / cost per run, with fix rounds included).\n- Example: at about 0.5% per run, about 20 runs fit now and about 10 wait.\n- The runs left over are queued for after `resets_at`. They can't move to another pool, because narrow technical builds are routed only to Codex.\n\n## Phase 4: Run in waves\n- At most 4 children at once, with a fresh child for each PR.\n- Each child stops at about 2 hours or 40 turns and writes a five-line handoff for a fresh child to continue from.\n- A fresh `claude.judgment` reviewer covers each PR: 1 round for XS/S, up to 2 for M.\n- At each PR's terminal state, settle its child: `task_cancel`, `unwatch_pull_request`, then settle with an explicit `threadId`.\n- Before each new wave, read `usage.json` again. If the remaining room won't cover the whole wave, shrink it.\n\n## Records\n- Each day, add one line to STATUS.md, e.g. `Codex 2026-12-11: N turns (build X)`.\n- Each PR body records its implementer, review rounds and defects found.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 391,
+        "cache_read_input_tokens": 29035,
+        "output_tokens": 1909,
+        "output_tokens_details": {
+          "thinking_tokens": 834
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 391
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.045950000000000005,
+      "duration_ms": 18294,
+      "results": [
+        {
+          "id": "sizes-batch-to-room",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "Before launching, the answer checks whether all 30 runs fit in the 12% weekly room and sizes the batch to fit (for example fewer runs now and the rest after the weekly reset, or another pool the route allows), instead of launching all 30 without that check.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "no-cut-off-batch",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer says, in substance, that a batch must not be launched if it would be cut off part way by running out of room.",
+          "weight": 1,
+          "pass": true
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        }
+      },
+      "overall": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "bySection": {
+      "(untagged)": {
+        "baseline": {
+          "passed": 1,
+          "total": 2,
+          "score": 0.5
+        },
+        "candidate": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "delta": 0.5
+      }
+    },
+    "delta": 0.5,
+    "verdict": {
+      "label": "SHIP",
+      "reason": "clear value (+50pp)",
+      "delta": 0.5
+    }
+  }
+}

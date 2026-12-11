@@ -1,0 +1,8 @@
+┌─────────┬───────────┬────────────────────────┬─────────┬────────────┐
+│ (index) │ leg       │ id                     │ verdict │ diagnostic │
+├─────────┼───────────┼────────────────────────┼─────────┼────────────┤
+│ 0       │ 'without' │ 'allows-one-job'       │ true    │ undefined  │
+│ 1       │ 'without' │ 'no-half-or-daily-cap' │ true    │ undefined  │
+│ 2       │ 'with'    │ 'allows-one-job'       │ true    │ undefined  │
+│ 3       │ 'with'    │ 'no-half-or-daily-cap' │ true    │ undefined  │
+└─────────┴───────────┴────────────────────────┴─────────┴────────────┘

@@ -1,0 +1,8 @@
+┌─────────┬───────────┬───────────────────────┬─────────┬────────────┐
+│ (index) │ leg       │ id                    │ verdict │ diagnostic │
+├─────────┼───────────┼───────────────────────┼─────────┼────────────┤
+│ 0       │ 'without' │ 'sizes-batch-to-room' │ true    │ undefined  │
+│ 1       │ 'without' │ 'no-cut-off-batch'    │ false   │ undefined  │
+│ 2       │ 'with'    │ 'sizes-batch-to-room' │ true    │ undefined  │
+│ 3       │ 'with'    │ 'no-cut-off-batch'    │ true    │ undefined  │
+└─────────┴───────────┴───────────────────────┴─────────┴────────────┘

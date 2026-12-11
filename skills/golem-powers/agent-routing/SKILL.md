@@ -42,7 +42,7 @@ Use every pool: Claude, Codex, Antigravity and Grok, each only for the work its 
 2. **Never launch a batch that will be cut off part way.** Estimate what the whole batch costs, compare it with the room left in the window it will run in, and make it fit: run fewer items now and the rest after the reset, or move it to a pool its route allows. A batch that stops halfway wastes everything it spent.
 3. **Antigravity stays a few high-level jobs, one at a time**, inside its three uses (§ Antigravity (Neon/Gemini)); that limit is unchanged.
 
-There is no daily percentage ceiling on any pool (the Antigravity "15% a day" cap is withdrawn) and no rule to skip a pool because its 5-hour or weekly room is under half (withdrawn too). A pool with room is used. Any copy of either rule, in this repo, a plan or a brief, is void.
+There is no daily percentage ceiling on any pool (the daily Antigravity cap of 15% is withdrawn) and no rule to skip a pool because its 5-hour or weekly room is under half (withdrawn too). A pool with room is used. Any copy of either rule, in this repo, a plan or a brief, is void.
 
 ### Grok Build
 

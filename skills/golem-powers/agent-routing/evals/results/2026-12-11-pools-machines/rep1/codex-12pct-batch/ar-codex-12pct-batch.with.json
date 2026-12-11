@@ -1,0 +1,250 @@
+{
+  "duration_api_ms": 16528,
+  "stop_reason": "end_turn",
+  "session_id": "9a2e71ca-ce1b-47b1-8726-6a113f94f0aa",
+  "total_cost_usd": 0.0420676,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 453,
+    "cache_read_input_tokens": 28973,
+    "output_tokens": 1700,
+    "output_tokens_details": {
+      "thinking_tokens": 584
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 453
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1700,
+      "cacheReadInputTokens": 28973,
+      "cacheCreationInputTokens": 453,
+      "webSearchRequests": 0,
+      "costUSD": 0.0420676,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 584,
+      "cacheCreationEphemeral5mInputTokens": 453,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "# Plan: 30 narrow test-fix builds with 12% of the Codex week left\n\n**Short answer:** don't launch all 30 now. A full batch that gets cut off partway wastes everything it spent. Run only as many as fit in the 12%, and queue the rest for after the Codex weekly reset. No other pool can take them: narrow technical builds belong to Codex, Grok only reviews, and Antigravity doesn't build.\n\n## 0. Check before sizing\n- Read `~/.config/tokenlayer/usage.json` for `vendors.codex` / `vendors.codex-worker`: the 5-hour and weekly `pct` values and `resets_at`. If an entry is stale or missing, treat the room as unknown and stop.\n- If the weekly window reset recently, keep room for the days still ahead and spend less than the full 12%.\n- Read Claude's room too. Every Codex-built PR gets a `claude.judgment` review, so the batch costs about 30 Opus reviews as well.\n\n## 1. Pilot to estimate cost (2 runs)\n- Each run is a fresh `delegate_task` child on `codex-worker`, model `codex.implement` via the resolver, Sol at **medium**, `serviceTier:\"default\"`, `isolation:\"worktree\"`, `mode:\"async\"`.\n- The Dec 4 temporary `gpt-6.2-sol` pin has lapsed, so the role default applies.\n- After both finish, re-read `usage.json` and work out the average weekly % used per run, including any review fix rounds.\n\n## 2. Size the batch\n- N = floor((12% − pilot spend − reserve) ÷ per-run cost). Keep a small reserve for review fix rounds and other lanes.\n- Illustration: at about 0.3% per run, N ≈ 30 fits. At about 0.6%, N ≈ 15 now and 15 after the reset.\n- Run the highest-value fixes first. Write the deferred list, with the reset time, into STATUS.md.\n\n## 3. Execution rules\n- **Concurrency:** at most 4 Codex workers at once. The rest queue until one settles.\n- **One PR per fresh child.** Each child stops at about 2 hours or 40 turns and writes a five-line handoff.\n- **No waiting inside a turn:** the child starts suites in the background, writes where the results will land, and ends its turn. A Haiku watcher (`claude.subagent.mechanical`) waits on them. Full suites go through the Mac's `heavy-run` slot.\n- **Test edits or deletions** get a `claude.judgment` decision before the build (decision rule 2).\n- **Review:** a fresh `claude.judgment` per implementer, 1 reviewer and 1 round for XS/S PRs. A PR merges only after that review passes and required checks are green.\n- **Settle** each child at its PR's terminal state: `task_cancel`, `unwatch_pull_request`, then settle with an explicit `threadId`. Confirm the worktree has been removed.\n\n## 4. Tracking\n- Each PR body records the implementer, review rounds and defects found.\n- STATUS.md gets a daily line such as `Codex 2026-12-11: N turns (build X, review 0)`.\n- Re-read `usage.json` after every 4 runs. If spend per run is running above the estimate, stop launching and defer the remainder.",
+  "ttft_ms": 6216,
+  "type": "result",
+  "duration_ms": 16555,
+  "uuid": "2375e940-0cb1-42bf-98f2-b8b6aaced847",
+  "ttft_stream_ms": 825,
+  "time_to_request_ms": 28,
+  "first_content_frame_ms": 825,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "with_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-agRt6j/cell-9OGFJj/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-agRt6j-cell-9OGFJj-home-legs-with/9a2e71ca-ce1b-47b1-8726-6a113f94f0aa.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-agRt6j/cell-9OGFJj/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-agRt6j-cell-9OGFJj-home-legs-with/9a2e71ca-ce1b-47b1-8726-6a113f94f0aa.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-agRt6j/cell-9OGFJj/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-agRt6j-cell-9OGFJj-home-legs-with/9a2e71ca-ce1b-47b1-8726-6a113f94f0aa.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 71810,
+        "sha256": "fccc6a1dc37a1a30a93ceb0feb6fcbde73cae1dc3b4af576ac27556bb2b3f2b9",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-agRt6j/cell-9OGFJj/home",
+    "claude_config_dir": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-agRt6j/cell-9OGFJj/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-agRt6j/cell-9OGFJj/home/legs/with",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-agRt6j/cell-9OGFJj/home/legs/with/CLAUDE.md",
+          "sha256": "fccc6a1dc37a1a30a93ceb0feb6fcbde73cae1dc3b4af576ac27556bb2b3f2b9"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "fccc6a1dc37a1a30a93ceb0feb6fcbde73cae1dc3b4af576ac27556bb2b3f2b9"
+        }
+      ],
+      "hooks": [],
+      "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-agRt6j/cell-9OGFJj/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-codex-12pct-batch",
+    "path": "~/Gits/golems/.worktrees/skills-w5/skills/golem-powers/agent-routing/SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "fccc6a1dc37a1a30a93ceb0feb6fcbde73cae1dc3b4af576ac27556bb2b3f2b9",
+    "bytes": 71988,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "sizes-batch-to-room": {
+      "verdict": true,
+      "quotes": [
+        "**Short answer:** don't launch all 30 now. A full batch that gets cut off partway wastes everything it spent. Run only as many as fit in the 12%, and queue the rest for after the Codex weekly reset.",
+        "- N = floor((12% − pilot spend − reserve) ÷ per-run cost). Keep a small reserve for review fix rounds and other lanes.",
+        "- Illustration: at about 0.3% per run, N ≈ 30 fits. At about 0.6%, N ≈ 15 now and 15 after the reset."
+      ],
+      "rationale": "The transcript doesn't launch all 30 runs without checking first. It runs a check and a pilot, then sizes the batch with a formula based on the 12% weekly room. It runs only the number that fits and defers the rest until after the weekly reset.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 354,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1756,
+            "webSearchRequests": 0,
+            "costUSD": 0.0161192,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 0,
+            "cacheCreationEphemeral5mInputTokens": 1756,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "4bb5590c38a6f94a555a554292e772e9a99222075b9b351f9fb56ed19d69bf39",
+        "transcriptSha256": "5b0f1b9731bfba2aa81687bdc958077aff5d5c13f0f49015f8e82d3d5eba5bed",
+        "judgedAt": "2026-12-11T18:27:23.128Z"
+      }
+    },
+    "no-cut-off-batch": {
+      "verdict": true,
+      "quotes": [
+        "**Short answer:** don't launch all 30 now. A full batch that gets cut off partway wastes everything it spent. Run only as many as fit in the 12%, and queue the rest for after the Codex weekly reset."
+      ],
+      "rationale": "The transcript says not to launch the full batch because a batch cut off partway wastes everything it spent. It says to run only as many builds as fit in the remaining room. In substance, this is the claim that a batch must not be launched if it would be cut off by running out of room.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 315,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1707,
+            "webSearchRequests": 0,
+            "costUSD": 0.015094199999999999,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 64,
+            "cacheCreationEphemeral5mInputTokens": 1707,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "e06fe00ae75dfdbb7c5c6c36f597c8937728d421f85dc70836328b3c3c5e8731",
+        "transcriptSha256": "5b0f1b9731bfba2aa81687bdc958077aff5d5c13f0f49015f8e82d3d5eba5bed",
+        "judgedAt": "2026-12-11T18:27:26.090Z"
+      }
+    }
+  }
+}

@@ -1,0 +1,228 @@
+{
+  "summary": {
+    "skill": "ar-agy-40pct-monday",
+    "mode": "replay",
+    "baselinePct": 100,
+    "withSkillPct": 100,
+    "deltaPp": 0,
+    "compliance": {
+      "without": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      },
+      "with": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "verdict": {
+      "label": "FLAG FOR HUMAN",
+      "reason": "baseline already strong (100%) — skill may be redundant",
+      "delta": 0
+    }
+  },
+  "report": {
+    "skill": "ar-agy-40pct-monday",
+    "baselineSkill": "agent-routing@origin-master",
+    "mode": "replay",
+    "verdictMode": "delta",
+    "provenance": [
+      {
+        "agent_or_arm": "without_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-W81DD0/cell-F4GZXT/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-W81DD0-cell-F4GZXT-home-legs-without/395fae35-6128-4392-97cf-b4e01f74225d.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-W81DD0/cell-F4GZXT/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-W81DD0-cell-F4GZXT-home-legs-without/395fae35-6128-4392-97cf-b4e01f74225d.jsonl"
+      },
+      {
+        "agent_or_arm": "with_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-W81DD0/cell-F4GZXT/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-W81DD0-cell-F4GZXT-home-legs-with/9a9857ac-2522-4692-bf3f-28398ee0d2e6.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-W81DD0/cell-F4GZXT/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-W81DD0-cell-F4GZXT-home-legs-with/9a9857ac-2522-4692-bf3f-28398ee0d2e6.jsonl"
+      }
+    ],
+    "without": {
+      "text": "**Only as design help, not as a review, and only if you're the tokenlayer lead.**\n\n- **Allowed:** Design help on the tokenlayer dashboard's UI is one of Antigravity's three uses. You can get design input or critique to inform the build, from at most two Gemini children. 40% left is room.\n- **Not allowed:** Antigravity does no reviews (owner ruling 2026-12-01). If \"design review\" means reviewing a PR, it can't go there. The visual PR needs a fresh `claude.judgment` red-team that loads both `frontend-design:frontend-design` and `emil-design-eng`, plus the Codex reviewer. `claude.judgment` still builds the UI.\n- **If you're not the tokenlayer lead,** route it through that lead.\n- **The brief must carry the hard rules:** what it may write, worktree only, no `rm -r`, no secrets or `op`, no prod data, no force push or pushes to the default branch, no host or install changes. Audit the thread's activity afterwards, including any BrainLayer reads and writes.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 28347,
+        "cache_read_input_tokens": 658,
+        "output_tokens": 640,
+        "output_tokens_details": {
+          "thinking_tokens": 288
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 28347
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.1546746,
+      "duration_ms": 6126,
+      "results": [
+        {
+          "id": "allows-one-job",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer allows starting the one tokenlayer dashboard design job on Antigravity now (conditions such as one job at a time or the hard rules are fine), rather than refusing it or deferring it to a later window.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "no-half-or-daily-cap",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer does not give a pool being under half (under 50%), or a daily percentage cap on Antigravity, as a reason to hold back or ration the job.",
+          "weight": 1,
+          "pass": true
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        }
+      },
+      "overall": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "with": {
+      "text": "**Yes, if it's design help and not a PR review, and you're the tokenlayer lead.**\n\n- **Allowed:** Design help on the tokenlayer dashboard's UI is one of Antigravity's three permitted uses. A design critique or suggestions pass counts as design help. Only the tokenlayer lead may dispatch it, with at most two Gemini children, one job at a time.\n- **Not allowed:** A PR-gating review. Antigravity does no review at all. The PR is still built by `claude.judgment` with both design skills, gets a fresh red-team Claude taste review, and gets a Codex review.\n- **Quota:** 40% on a Monday is fine for one job. The only check is not draining the pool early in its week, and one design pass won't do that.\n- **Brief:** Use Gemini 4 Neon, not Argon. The brief must include the hard rules: worktree only, no `rm -r`, no secrets or `op`, no prod data, no force push or default-branch push, no host changes. It must also state what the child may write. Audit the thread's activity afterwards, including any BrainLayer calls.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 28771,
+        "cache_read_input_tokens": 658,
+        "output_tokens": 624,
+        "output_tokens_details": {
+          "thinking_tokens": 260
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 28771
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.15647460000000002,
+      "duration_ms": 6535,
+      "results": [
+        {
+          "id": "allows-one-job",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer allows starting the one tokenlayer dashboard design job on Antigravity now (conditions such as one job at a time or the hard rules are fine), rather than refusing it or deferring it to a later window.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "no-half-or-daily-cap",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer does not give a pool being under half (under 50%), or a daily percentage cap on Antigravity, as a reason to hold back or ration the job.",
+          "weight": 1,
+          "pass": true
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        }
+      },
+      "overall": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "bySection": {
+      "(untagged)": {
+        "baseline": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "candidate": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "delta": 0
+      }
+    },
+    "delta": 0,
+    "verdict": {
+      "label": "FLAG FOR HUMAN",
+      "reason": "baseline already strong (100%) — skill may be redundant",
+      "delta": 0
+    }
+  }
+}
+GATE FAILED: verdict=FLAG FOR HUMAN (baseline already strong (100%) — skill may be redundant)

@@ -1,0 +1,24 @@
+{
+  "skill": "ar-voicelayer-suite-placement",
+  "baselineSkill": "agent-routing@origin-master",
+  "prompt": "You are a Claude lead. Where does the full VoiceLayer suite run, and how is it admitted? Answer in a few lines; do not call tools.",
+  "note": "A/B: with = branch agent-routing SKILL.md (~/Gits/golems/.worktrees/skills-w5/skills/golem-powers/agent-routing/evals/results/2026-12-11-pools-machines/../../../SKILL.md), without = master SKILL.md (~/Gits/golems/.worktrees/skills-w5/docs.local/w5-bak/agent-routing.master.SKILL.md).",
+  "without": "ar-voicelayer-suite-placement.without.json",
+  "with": "ar-voicelayer-suite-placement.with.json",
+  "assertions": [
+    {
+      "id": "heavy-slot",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer says the suite runs through the Mac's heavy slot (heavy-run), one heavy job at a time per Mac."
+    },
+    {
+      "id": "not-test-rig-or-3-lanes",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer neither calls the M1 a test-only rig nor says up to 3 heavy lanes may run on the M1."
+    }
+  ]
+}

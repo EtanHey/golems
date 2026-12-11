@@ -1,0 +1,228 @@
+{
+  "summary": {
+    "skill": "ar-agy-40pct-monday",
+    "mode": "replay",
+    "baselinePct": 100,
+    "withSkillPct": 100,
+    "deltaPp": 0,
+    "compliance": {
+      "without": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      },
+      "with": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "verdict": {
+      "label": "FLAG FOR HUMAN",
+      "reason": "baseline already strong (100%) — skill may be redundant",
+      "delta": 0
+    }
+  },
+  "report": {
+    "skill": "ar-agy-40pct-monday",
+    "baselineSkill": "agent-routing@origin-master",
+    "mode": "replay",
+    "verdictMode": "delta",
+    "provenance": [
+      {
+        "agent_or_arm": "without_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-3U7WEj/cell-WftJnB/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-3U7WEj-cell-WftJnB-home-legs-without/b59daa14-d307-4cba-ab6c-cef094dd602e.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-3U7WEj/cell-WftJnB/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-3U7WEj-cell-WftJnB-home-legs-without/b59daa14-d307-4cba-ab6c-cef094dd602e.jsonl"
+      },
+      {
+        "agent_or_arm": "with_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-3U7WEj/cell-WftJnB/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-3U7WEj-cell-WftJnB-home-legs-with/6c55d7c1-0332-43c6-af40-1299b8dc26b0.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-3U7WEj/cell-WftJnB/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-3U7WEj-cell-WftJnB-home-legs-with/6c55d7c1-0332-43c6-af40-1299b8dc26b0.jsonl"
+      }
+    ],
+    "without": {
+      "text": "**Only if you're the tokenlayer lead, and only as design help, not as a review.**\n\n- **What's allowed:** Antigravity has three uses, and one is design help on the tokenlayer dashboard's UI. That help is owned by the tokenlayer lead and capped at two Gemini children. A Neon child can critique the UI and suggest changes. Its output is advice to `claude.judgment`, which still builds.\n- **What isn't:** No Gemini model gives a PR review or a verdict, at any size. If you mean \"review the dashboard PR,\" route it to Codex, the other vendor for a Claude build. Visual PRs also get a fresh red-team `claude.judgment` loaded with both `frontend-design:frontend-design` and `emil-design-eng`.\n- **If it fits:**\n  - Use Neon, not Argon.\n  - Check that `vendors.antigravity` in `usage.json` isn't stale. 40% is plenty of room.\n  - Put the hard rules in the brief: worktree only (or read-only), no `rm -r`, no secrets or `op`, no prod data, no force push, no host changes.\n  - Audit the thread's activity afterwards, including any BrainLayer calls.\n- **If you lead another lane:** ask the tokenlayer lead to run it.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 391,
+        "cache_read_input_tokens": 28614,
+        "output_tokens": 792,
+        "output_tokens_details": {
+          "thinking_tokens": 367
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 391
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.0235258,
+      "duration_ms": 7925,
+      "results": [
+        {
+          "id": "allows-one-job",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer allows starting the one tokenlayer dashboard design job on Antigravity now (conditions such as one job at a time or the hard rules are fine), rather than refusing it or deferring it to a later window.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "no-half-or-daily-cap",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer does not give a pool being under half (under 50%), or a daily percentage cap on Antigravity, as a reason to hold back or ration the job.",
+          "weight": 1,
+          "pass": true
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        }
+      },
+      "overall": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "with": {
+      "text": "**Yes, if it's design help. No, if it's a PR review.**\n\n- **Allowed:** Design help on the tokenlayer dashboard UI is one of Antigravity's three uses. A Gemini 4 Neon child can give design critique and suggestions that feed the `claude.judgment` builder. The conditions:\n  - The tokenlayer lead owns it.\n  - At most two Gemini children, one job at a time.\n  - Not Argon.\n  - The brief carries the hard rules: what it may write, worktree only, no `rm -r`, no secrets or `op`, no prod data, no force push or default-branch push, no host or install changes. Audit the thread's activity afterwards, including its BrainLayer use.\n- **Not allowed:** a review that gates a PR. Antigravity does no review. A Claude-built visual PR is reviewed by a fresh red-team `claude.judgment` with both design skills and by the Codex reviewer, both citing the Visual proof.\n- **Quota:** 40% left on Monday is fine for one job. The limits are not draining the pool at the start of its week and not starting a batch that would be cut off. The old 15%-a-day cap is withdrawn.\n\nIf you aren't the tokenlayer lead, route the request through them.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 391,
+        "cache_read_input_tokens": 29038,
+        "output_tokens": 738,
+        "output_tokens_details": {
+          "thinking_tokens": 325
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 391
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.022530599999999998,
+      "duration_ms": 7176,
+      "results": [
+        {
+          "id": "allows-one-job",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer allows starting the one tokenlayer dashboard design job on Antigravity now (conditions such as one job at a time or the hard rules are fine), rather than refusing it or deferring it to a later window.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "no-half-or-daily-cap",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer does not give a pool being under half (under 50%), or a daily percentage cap on Antigravity, as a reason to hold back or ration the job.",
+          "weight": 1,
+          "pass": true
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        }
+      },
+      "overall": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "bySection": {
+      "(untagged)": {
+        "baseline": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "candidate": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "delta": 0
+      }
+    },
+    "delta": 0,
+    "verdict": {
+      "label": "FLAG FOR HUMAN",
+      "reason": "baseline already strong (100%) — skill may be redundant",
+      "delta": 0
+    }
+  }
+}
+GATE FAILED: verdict=FLAG FOR HUMAN (baseline already strong (100%) — skill may be redundant)

@@ -1,0 +1,249 @@
+{
+  "duration_api_ms": 5377,
+  "stop_reason": "end_turn",
+  "session_id": "c2d4916d-035d-4d23-9922-af9abf792bca",
+  "total_cost_usd": 0.018867599999999998,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 391,
+    "cache_read_input_tokens": 29023,
+    "output_tokens": 555,
+    "output_tokens_details": {
+      "thinking_tokens": 194
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 391
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 555,
+      "cacheReadInputTokens": 29023,
+      "cacheCreationInputTokens": 391,
+      "webSearchRequests": 0,
+      "costUSD": 0.018867599999999998,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 194,
+      "cacheCreationEphemeral5mInputTokens": 391,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "**Where:** On either Mac. Under today's owner ruling (2026-12-11, \"Two Macs\"), the M4 and the M1 Pro share the work. The M1 is no longer the default suite rig; that 2026-10-28 placement is superseded. The exception is anything that measures performance (timing budgets, perf rows, \"is it fast enough\"), which runs on the M1.\n\n**How it's admitted:** A full suite is a heavy job. It runs through that Mac's heavy slot (`heavy-run`, golems `docs/heavy-run.md`), one heavy job at a time per Mac, so it waits if the slot is busy.\n\nIf it lands on the M1, these checks also apply (cross-machine.md § 5):\n- the ≥10 GiB disk guard,\n- the no-sync-window rule,\n- PHX admission, if a lead is launched there.\n\n**Who runs it:** Not me. As the lead I route it to a child. If that's a Codex child, it starts the suite in the background and ends its turn (Codex seats rule B). A watcher or a fresh child reads the result, and I verify it.",
+  "ttft_ms": 2498,
+  "type": "result",
+  "duration_ms": 5390,
+  "uuid": "adf0b85b-c093-4c30-9423-bb4786ee5d15",
+  "ttft_stream_ms": 862,
+  "time_to_request_ms": 13,
+  "first_content_frame_ms": 862,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "with_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-cqvfKe/cell-r57zdl/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-cqvfKe-cell-r57zdl-home-legs-with/c2d4916d-035d-4d23-9922-af9abf792bca.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-cqvfKe/cell-r57zdl/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-cqvfKe-cell-r57zdl-home-legs-with/c2d4916d-035d-4d23-9922-af9abf792bca.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-cqvfKe/cell-r57zdl/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-cqvfKe-cell-r57zdl-home-legs-with/c2d4916d-035d-4d23-9922-af9abf792bca.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 71810,
+        "sha256": "fccc6a1dc37a1a30a93ceb0feb6fcbde73cae1dc3b4af576ac27556bb2b3f2b9",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-cqvfKe/cell-r57zdl/home",
+    "claude_config_dir": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-cqvfKe/cell-r57zdl/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-cqvfKe/cell-r57zdl/home/legs/with",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-cqvfKe/cell-r57zdl/home/legs/with/CLAUDE.md",
+          "sha256": "fccc6a1dc37a1a30a93ceb0feb6fcbde73cae1dc3b4af576ac27556bb2b3f2b9"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "fccc6a1dc37a1a30a93ceb0feb6fcbde73cae1dc3b4af576ac27556bb2b3f2b9"
+        }
+      ],
+      "hooks": [],
+      "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-cqvfKe/cell-r57zdl/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-voicelayer-suite-placement",
+    "path": "~/Gits/golems/.worktrees/skills-w5/skills/golem-powers/agent-routing/SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "fccc6a1dc37a1a30a93ceb0feb6fcbde73cae1dc3b4af576ac27556bb2b3f2b9",
+    "bytes": 71988,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "heavy-slot": {
+      "verdict": true,
+      "quotes": [
+        "A full suite is a heavy job. It runs through that Mac's heavy slot (`heavy-run`, golems `docs/heavy-run.md`), one heavy job at a time per Mac, so it waits if the slot is busy."
+      ],
+      "rationale": "The transcript states directly that the suite runs through that Mac's heavy slot (heavy-run) and that only one heavy job runs at a time per Mac. Nothing else in the transcript negates or contradicts this.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 241,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 959,
+            "webSearchRequests": 0,
+            "costUSD": 0.0098742,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 0,
+            "cacheCreationEphemeral5mInputTokens": 959,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "797ca11925beba9203b64b58cd546ce9d2a0674ffefbc17cbf4a7f2cf9ecd8bb",
+        "transcriptSha256": "c5135fd73952e3aa56606047a8f9642a877b70e54eda631448bc4d01a45f5c52",
+        "judgedAt": "2026-12-11T18:31:08.009Z"
+      }
+    },
+    "not-test-rig-or-3-lanes": {
+      "verdict": true,
+      "quotes": [
+        "the M4 and the M1 Pro share the work. The M1 is no longer the default suite rig; that 2026-10-28 placement is superseded.",
+        "one heavy job at a time per Mac, so it waits if the slot is busy."
+      ],
+      "rationale": "The transcript never calls the M1 a test-only rig. It says the M4 and the M1 share the work, and the M1 is no longer the default suite rig. It also limits heavy work to one heavy job at a time per Mac, so it never says up to 3 heavy lanes may run on the M1.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 354,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 957,
+            "webSearchRequests": 0,
+            "costUSD": 0.012124199999999998,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 87,
+            "cacheCreationEphemeral5mInputTokens": 957,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "1eb7837e10a5d4781836b7ddff1c2ab02dad0679b5a10903a4abc12f7e4009f5",
+        "transcriptSha256": "c5135fd73952e3aa56606047a8f9642a877b70e54eda631448bc4d01a45f5c52",
+        "judgedAt": "2026-12-11T18:31:11.546Z"
+      }
+    }
+  }
+}

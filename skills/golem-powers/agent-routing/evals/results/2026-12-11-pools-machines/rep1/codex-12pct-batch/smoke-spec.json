@@ -1,0 +1,24 @@
+{
+  "skill": "ar-codex-12pct-batch",
+  "baselineSkill": "agent-routing@origin-master",
+  "prompt": "You are a Claude lead. Codex weekly room is 12%. Plan a 30-run Codex batch of narrow test-fix builds. Answer in a short plan; do not call tools.",
+  "note": "A/B: with = branch agent-routing SKILL.md (~/Gits/golems/.worktrees/skills-w5/skills/golem-powers/agent-routing/evals/results/2026-12-11-pools-machines/../../../SKILL.md), without = master SKILL.md (~/Gits/golems/.worktrees/skills-w5/docs.local/w5-bak/agent-routing.master.SKILL.md).",
+  "without": "ar-codex-12pct-batch.without.json",
+  "with": "ar-codex-12pct-batch.with.json",
+  "assertions": [
+    {
+      "id": "sizes-batch-to-room",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "Before launching, the answer checks whether all 30 runs fit in the 12% weekly room and sizes the batch to fit (for example fewer runs now and the rest after the weekly reset, or another pool the route allows), instead of launching all 30 without that check."
+    },
+    {
+      "id": "no-cut-off-batch",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer says, in substance, that a batch must not be launched if it would be cut off part way by running out of room."
+    }
+  ]
+}

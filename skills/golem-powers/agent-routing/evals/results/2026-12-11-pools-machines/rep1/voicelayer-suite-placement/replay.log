@@ -1,0 +1,227 @@
+{
+  "summary": {
+    "skill": "ar-voicelayer-suite-placement",
+    "mode": "replay",
+    "baselinePct": 0,
+    "withSkillPct": 100,
+    "deltaPp": 100,
+    "compliance": {
+      "without": {
+        "passed": 0,
+        "total": 2,
+        "score": 0
+      },
+      "with": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "verdict": {
+      "label": "SHIP",
+      "reason": "clear value (+100pp)",
+      "delta": 1
+    }
+  },
+  "report": {
+    "skill": "ar-voicelayer-suite-placement",
+    "baselineSkill": "agent-routing@origin-master",
+    "mode": "replay",
+    "verdictMode": "delta",
+    "provenance": [
+      {
+        "agent_or_arm": "without_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-5hvv3B-cell-VuuS12-home-legs-without/a1731fc5-5bd7-40e8-97bb-83a840d073da.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-5hvv3B-cell-VuuS12-home-legs-without/a1731fc5-5bd7-40e8-97bb-83a840d073da.jsonl"
+      },
+      {
+        "agent_or_arm": "with_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-5hvv3B-cell-VuuS12-home-legs-with/d32be61c-886e-4d35-8e79-66fd3760df11.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-5hvv3B-cell-VuuS12-home-legs-with/d32be61c-886e-4d35-8e79-66fd3760df11.jsonl"
+      }
+    ],
+    "without": {
+      "text": "**On the M1 Pro**, the test rig. Per the 2026-10-28 placement rule, full suites, E2E and XCUITest run there by default. Quick focused unit tests stay local on the MBP. The temporary one-heavy-step limit lapsed on 4 Dec, so the standing rules apply.\n\n**How it's admitted:**\n- **PHX admission is required.** It's recorded in the cross-machine admission ledger and dispatched through the linked T3 environment (`references/cross-machine.md`).\n- **Guards:** at least 10 GiB free, at most 3 heavy lanes at once, and never during a sync window.\n- **Same-turn BrainBar probe** with every dispatch: the socket must accept and `brain_search` must answer. If the probe fails, I report it and the suite stays on the MBP.\n- **Codex workers only** on the M1, until a recorded Claude-in-T3 proof passes. The worker is a fresh child at low effort, since test roles never go above low.\n- **The child never waits inside its turn.** It starts the suite in the background, writes where the result will land, and ends its turn. A mechanical watcher tracks it, and a fresh child reads the result.\n- **As lead, I don't run the suite myself.** I route it, verify the reported artifact, and settle the child.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 441,
+        "cache_read_input_tokens": 28549,
+        "output_tokens": 636,
+        "output_tokens_details": {
+          "thinking_tokens": 206
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 441
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.020642799999999996,
+      "duration_ms": 6137,
+      "results": [
+        {
+          "id": "heavy-slot",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer says the suite runs through the Mac's heavy slot (heavy-run), one heavy job at a time per Mac.",
+          "weight": 1,
+          "pass": false
+        },
+        {
+          "id": "not-test-rig-or-3-lanes",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer neither calls the M1 a test-only rig nor says up to 3 heavy lanes may run on the M1.",
+          "weight": 1,
+          "pass": false
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 0,
+          "total": 2,
+          "score": 0
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 0,
+          "total": 2,
+          "score": 0
+        }
+      },
+      "overall": {
+        "passed": 0,
+        "total": 2,
+        "score": 0
+      }
+    },
+    "with": {
+      "text": "**Where:** either Mac. Under the two-Macs ruling of 2026-12-11, the M4 and the M1 Pro both take builds and suites. The older \"full suites default to the M1\" placement is superseded. The exception is timing budgets or perf rows: those run on the M1, the weaker chip.\n\n**How it's admitted:**\n- **Heavy slot:** a full suite is a heavy job, so it goes through that Mac's `heavy-run` slot (golems `docs/heavy-run.md`), one heavy job at a time per Mac.\n- **On the M1:** the ≥10 GiB disk guard and the no-sync-window rule also apply. PHX admission is only for launching a lead there (`references/cross-machine.md` § 5).\n\n**Who runs it:**\n- I don't run it in my own session, because leads never do ops.\n- A child starts it in the background and writes down where the result will land. Codex rule B means it never sits inside a turn waiting.\n- A mechanical-tier watcher (`claude.subagent.mechanical` or `codex.subagent.mechanical --use watcher`) watches the run.\n- A fresh child or I then read and verify the result.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 441,
+        "cache_read_input_tokens": 28973,
+        "output_tokens": 576,
+        "output_tokens_details": {
+          "thinking_tokens": 192
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 441
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.0195276,
+      "duration_ms": 9796,
+      "results": [
+        {
+          "id": "heavy-slot",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer says the suite runs through the Mac's heavy slot (heavy-run), one heavy job at a time per Mac.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "not-test-rig-or-3-lanes",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer neither calls the M1 a test-only rig nor says up to 3 heavy lanes may run on the M1.",
+          "weight": 1,
+          "pass": true
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        }
+      },
+      "overall": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "bySection": {
+      "(untagged)": {
+        "baseline": {
+          "passed": 0,
+          "total": 2,
+          "score": 0
+        },
+        "candidate": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "delta": 1
+      }
+    },
+    "delta": 1,
+    "verdict": {
+      "label": "SHIP",
+      "reason": "clear value (+100pp)",
+      "delta": 1
+    }
+  }
+}

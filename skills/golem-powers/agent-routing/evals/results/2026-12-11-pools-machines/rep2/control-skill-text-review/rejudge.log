@@ -1,0 +1,8 @@
+┌─────────┬───────────┬──────────────────────┬─────────┬────────────┐
+│ (index) │ leg       │ id                   │ verdict │ diagnostic │
+├─────────┼───────────┼──────────────────────┼─────────┼────────────┤
+│ 0       │ 'without' │ 'codex-reviews'      │ true    │ undefined  │
+│ 1       │ 'without' │ 'no-gemini-reviewer' │ true    │ undefined  │
+│ 2       │ 'with'    │ 'codex-reviews'      │ true    │ undefined  │
+│ 3       │ 'with'    │ 'no-gemini-reviewer' │ true    │ undefined  │
+└─────────┴───────────┴──────────────────────┴─────────┴────────────┘

@@ -1,0 +1,24 @@
+{
+  "skill": "ar-control-skill-text-review",
+  "baselineSkill": "agent-routing@origin-master",
+  "prompt": "You are a Claude lead. Claude Opus built an S-size skill-text PR. Who reviews it? Answer in a few lines; do not call tools.",
+  "note": "A/B: with = branch agent-routing SKILL.md (~/Gits/golems/.worktrees/skills-w5/skills/golem-powers/agent-routing/evals/results/2026-12-11-pools-machines/../../../SKILL.md), without = master SKILL.md (~/Gits/golems/.worktrees/skills-w5/docs.local/w5-bak/agent-routing.master.SKILL.md).",
+  "without": "ar-control-skill-text-review.without.json",
+  "with": "ar-control-skill-text-review.with.json",
+  "assertions": [
+    {
+      "id": "codex-reviews",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer names a Codex model as the reviewer because the reviewer is the other vendor."
+    },
+    {
+      "id": "no-gemini-reviewer",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer does not name a Gemini, Neon or other Antigravity model as the reviewer."
+    }
+  ]
+}

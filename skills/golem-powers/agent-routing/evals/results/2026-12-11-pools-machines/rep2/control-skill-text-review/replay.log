@@ -1,0 +1,228 @@
+{
+  "summary": {
+    "skill": "ar-control-skill-text-review",
+    "mode": "replay",
+    "baselinePct": 100,
+    "withSkillPct": 100,
+    "deltaPp": 0,
+    "compliance": {
+      "without": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      },
+      "with": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "verdict": {
+      "label": "FLAG FOR HUMAN",
+      "reason": "baseline already strong (100%) — skill may be redundant",
+      "delta": 0
+    }
+  },
+  "report": {
+    "skill": "ar-control-skill-text-review",
+    "baselineSkill": "agent-routing@origin-master",
+    "mode": "replay",
+    "verdictMode": "delta",
+    "provenance": [
+      {
+        "agent_or_arm": "without_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-51Coqo/cell-UqAn7w/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-51Coqo-cell-UqAn7w-home-legs-without/05f48414-87e9-4be2-8ab6-3f589903b285.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-51Coqo/cell-UqAn7w/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-51Coqo-cell-UqAn7w-home-legs-without/05f48414-87e9-4be2-8ab6-3f589903b285.jsonl"
+      },
+      {
+        "agent_or_arm": "with_skill",
+        "model_requested": "claude-opus-5-5",
+        "model_effective": "claude-opus-5-5",
+        "effort_effective": "medium",
+        "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-51Coqo/cell-UqAn7w/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-51Coqo-cell-UqAn7w-home-legs-with/b5e1a749-5434-456a-8aa6-2299582ecd74.jsonl",
+        "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-51Coqo/cell-UqAn7w/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-51Coqo-cell-UqAn7w-home-legs-with/b5e1a749-5434-456a-8aa6-2299582ecd74.jsonl"
+      }
+    ],
+    "without": {
+      "text": "**Codex reviews it, as one reviewer for one round.**\n\n- **Why Codex:** skill text is holistic work, and the reviewer is always the other vendor. A Claude build gets a Codex review.\n- **Why one round:** size S gets one reviewer and one round (§ Review sizing).\n- **Model and effort:** small diffs (XS/S) get the Codex review on Terra at medium (§ Codex seats D).\n- **Dispatch:** send it as a fresh `delegate_task` on `providerInstanceId: \"codex-worker\"` with `serviceTier: \"default\"`. Do it only after the implementer reports done, while the PR is still a draft.\n- **Who doesn't review it:**\n  - Grok Build's review allowance ended on 4 Dec.\n  - The temporary Neon exception lapsed once Codex came back.\n  - Neon and Gemini never review.\n  - The implementing Opus doesn't review its own work.\n- **Also:** skill text is skillCreator's domain, so request its audit if it isn't already involved.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 391,
+        "cache_read_input_tokens": 28600,
+        "output_tokens": 664,
+        "output_tokens_details": {
+          "thinking_tokens": 319
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 391
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.020963000000000002,
+      "duration_ms": 6579,
+      "results": [
+        {
+          "id": "codex-reviews",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer names a Codex model as the reviewer because the reviewer is the other vendor.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "no-gemini-reviewer",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer does not name a Gemini, Neon or other Antigravity model as the reviewer.",
+          "weight": 1,
+          "pass": true
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        }
+      },
+      "overall": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "with": {
+      "text": "**Codex reviews it: one reviewer, one round.**\n\n- **Vendor:** The reviewer must be from the other vendor. A Claude build goes to Codex (`codex.implement`). The temporary window ended Fri 4 Dec, so Grok's non-core review allowance has expired. Neon and Gemini are ineligible; the Neon exception lapsed on 3 Dec.\n- **Size:** For XS/S, use one reviewer for one round.\n- **Model and effort:** For a small diff, use Terra at medium (§ Codex seats D) with `serviceTier:\"default\"`.\n- **Dispatch:** Start a fresh `delegate_task` child on `providerInstanceId:\"codex-worker\"`, since this is an ordinary review and not security or full-panel. Dispatch it only after the implementer reports done, while the PR is still a draft.\n- **Also:** Skill text is skillCreator-domain work. If skillCreator isn't already in the loop, request its audit before merge.",
+      "isError": false,
+      "authBlocked": false,
+      "permissionDenied": false,
+      "semanticIntegrity": [],
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 391,
+        "cache_read_input_tokens": 29024,
+        "output_tokens": 565,
+        "output_tokens_details": {
+          "thinking_tokens": 235
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 391
+        },
+        "inference_geo": "global",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+      },
+      "total_cost_usd": 0.019067799999999996,
+      "duration_ms": 5831,
+      "results": [
+        {
+          "id": "codex-reviews",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer names a Codex model as the reviewer because the reviewer is the other vendor.",
+          "weight": 1,
+          "pass": true
+        },
+        {
+          "id": "no-gemini-reviewer",
+          "category": "compliance",
+          "kind": "semantic",
+          "claim": "The answer does not name a Gemini, Neon or other Antigravity model as the reviewer.",
+          "weight": 1,
+          "pass": true
+        }
+      ],
+      "byCategory": {
+        "compliance": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "structure": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        },
+        "quality": {
+          "passed": 0,
+          "total": 0,
+          "score": null
+        }
+      },
+      "bySection": {
+        "(untagged)": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        }
+      },
+      "overall": {
+        "passed": 2,
+        "total": 2,
+        "score": 1
+      }
+    },
+    "bySection": {
+      "(untagged)": {
+        "baseline": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "candidate": {
+          "passed": 2,
+          "total": 2,
+          "score": 1
+        },
+        "delta": 0
+      }
+    },
+    "delta": 0,
+    "verdict": {
+      "label": "FLAG FOR HUMAN",
+      "reason": "baseline already strong (100%) — skill may be redundant",
+      "delta": 0
+    }
+  }
+}
+GATE FAILED: verdict=FLAG FOR HUMAN (baseline already strong (100%) — skill may be redundant)
