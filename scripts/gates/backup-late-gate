@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""T3 scheduled-task gate for the late-BrainLayer-backup alarm. Exit 0 = run (raise the alarm), 1 = skip.
+
+Reads BrainLayer's daily backup receipts (JSONL, default
+~/.local/share/brainlayer/logs/backup-daily.log) and finds the newest backup
+that was uploaded and verified, the same rule BrainLayer's own observability
+uses. Runs when that backup is older than --older-than-hours, when there is
+none, or when the log cannot be read. One alarm per newest backup, repeated
+every --repeat-hours while it stays late. See docs/scheduled-task-gates.md.
+"""
+import argparse
+import json
+import re
+from datetime import datetime, time as dtime, timedelta, timezone
+from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True  # never leave __pycache__ in the golems checkout
+from gatelib import RUN, SKIP, default_state, finish, load_state, parse_now, parse_time  # noqa: E402
+
+NAME = 'backup-late-gate'
+DEFAULT_LOG = Path.home() / '.local' / 'share' / 'brainlayer' / 'logs' / 'backup-daily.log'
+DATED = re.compile(r'(\d{4}-\d{2}-\d{2})\.db(?:\.gz|\.zst)?$')
+SKEW = timedelta(minutes=5)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(prog=NAME, description=__doc__.splitlines()[0])
+    parser.add_argument('--log', type=Path, default=DEFAULT_LOG)
+    parser.add_argument('--older-than-hours', type=float, default=36,
+                        help="alarm threshold (default 36, BrainLayer's own staleness threshold)")
+    parser.add_argument('--repeat-hours', type=float, default=24,
+                        help='re-alarm for the same late backup after this long (0 = every check)')
+    parser.add_argument('--state', type=Path, default=default_state(NAME))
+    parser.add_argument('--now', help=argparse.SUPPRESS)
+    return parser.parse_args()
+
+
+def created_at(receipt):
+    """Exact snapshot time, else UTC midnight of the dated filename (BrainLayer's rule)."""
+    if 'snapshot_created_at' in receipt:
+        return parse_time(receipt.get('snapshot_created_at'))
+    drive = receipt.get('drive_file')
+    drive_name = drive.get('name') if isinstance(drive, dict) else drive
+    for name in (receipt.get('snapshot'), drive_name):
+        match = DATED.search(Path(name).name) if isinstance(name, str) else None
+        if match:
+            try:
+                day = datetime.strptime(match.group(1), '%Y-%m-%d').date()
+            except ValueError:
+                continue
+            return datetime.combine(day, dtime(), timezone.utc)
+    return None
+
+
+def newest_backup(log):
+    """Newest verified, uploaded backup time, or None. Raises OSError if the log can't be read."""
+    newest = None
+    with open(str(log), 'rb') as handle:
+        for raw in handle:
+            try:
+                receipt = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(receipt, dict) or receipt.get('backup_log_provenance') != 'real':
+                continue
+            if receipt.get('uploaded') is not True or receipt.get('verified') is not True:
+                continue
+            if receipt.get('drive_md5_match') is False:
+                continue
+            drive = receipt.get('drive_file')
+            if not (drive.get('name') if isinstance(drive, dict) else drive):
+                continue
+            when = created_at(receipt)
+            if when is not None and (newest is None or when > newest):
+                newest = when
+    return newest
+
+
+def main():
+    args = parse_args()
+    now = parse_now(args.now)
+    try:
+        newest = newest_backup(args.log)
+    except OSError as error:
+        key, reason = 'unreadable', 'backup log %s unreadable (%s)' % (args.log, error.__class__.__name__)
+    else:
+        if newest is None:
+            key, reason = 'none', 'no uploaded and verified backup in %s' % args.log
+        elif newest > now + SKEW:
+            key, reason = 'skew:' + newest.isoformat(), 'newest backup %s is dated in the future' % newest.isoformat()
+        else:
+            age = (now - newest).total_seconds() / 3600
+            if age <= args.older_than_hours:
+                return finish(SKIP, 'newest verified backup %s is %.1f h old (threshold %g h)'
+                              % (newest.isoformat(), age, args.older_than_hours))
+            key = newest.isoformat()
+            reason = 'newest verified backup %s is %.1f h old (threshold %g h)' % (key, age, args.older_than_hours)
+
+    state, _problem = load_state(args.state)
+    last = parse_time(state.get('last_pass_at'))
+    if state.get('alarm_key') == key and last is not None \
+            and now - last < timedelta(hours=args.repeat_hours):
+        return finish(SKIP, '%s; already alarmed at %s, repeats after %g h' % (reason, last.isoformat(), args.repeat_hours))
+    return finish(RUN, reason, args.state, {'version': 1, 'last_pass_at': now.isoformat(), 'alarm_key': key})
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
