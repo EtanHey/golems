@@ -363,7 +363,10 @@ assert_settle_refused() {
 # lsof stub that inserts a settled sibling (same path by T3's key) at its Nth call
 # whose arguments contain $2 (default: any), then runs the real lsof.
 late_binding_lsof() {
-  local nth="$1" match="${2:-}"
+  local nth="$1" match="${2:-}" real_lsof
+  # Resolve the real lsof before the stub shadows it: it is /usr/sbin/lsof on
+  # macOS but /usr/bin/lsof on Linux CI runners.
+  real_lsof="$(command -v lsof)" || skip "lsof is required for late-binding tests"
   mkdir -p "$TEST_ROOT/bin"
   : > "$TEST_ROOT/lsof-calls"
   cat > "$TEST_ROOT/bin/lsof" <<SH
@@ -373,7 +376,7 @@ if [[ "\$(wc -c < "$TEST_ROOT/lsof-calls" | tr -d ' ')" == "$nth" && ! -e "$TEST
   sqlite3 "\$WORKTREE_GC_T3_DB" "INSERT INTO orchestration_v2_projection_threads VALUES ('late-sibling',json_object('worktreePath','\$T3CODE_WORKTREE_PATH/','settledOverride','settled','settledAt',datetime('now')),NULL)"
   touch "$TEST_ROOT/inserted"
 fi
-exec /usr/sbin/lsof "\$@"
+exec "$real_lsof" "\$@"
 SH
   chmod +x "$TEST_ROOT/bin/lsof"
   export PATH="$TEST_ROOT/bin:$PATH"
