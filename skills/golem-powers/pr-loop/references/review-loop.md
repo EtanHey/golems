@@ -198,11 +198,13 @@ line, or there is no result file. Gone is a failure: rerun it detached. The repo
 The T3 parent-owned native watch takes precedence over cheap watcher and timer prescriptions:
 no repeating timer wake, Monitor, scheduled PR poll or watcher child for T3 PR waiting. The watch does
 not fire on BEHIND, on a check that never starts, or at your time bound, so arm one owned one-shot
-wake, with its id/time recorded, at the **earlier** of the time bound and 20 minutes after the checks
-were queued (queue time already spent counts; if that moment has passed, act now). On it, make one
-bounded read and act: a check still queued gets its one rerun, and the next wake is 20 minutes after
-the rerun was queued, when a rerun still queued means BLOCKED with its runner label. If every check is
-running at the 20-minute wake, the next and last wake is the original bound, never a later one. A blocker
+wake, with its id/time recorded, at the **earliest** pending deadline: the time bound, or 20 minutes
+after a still-queued check was queued (the first run or its one rerun; queue time already spent counts;
+if that moment has passed, act now). On each wake, make one bounded read, act on what has passed, and
+re-arm only at the next earliest deadline. The bound wins: once it passes, act on the wait (update,
+rerun, re-dispatch or report BLOCKED) even if a queue mark is still ahead, and a check queued under 20
+minutes at the bound is reported, not rerun. A check queued 20 minutes gets its one rerun; a rerun
+queued 20 minutes means BLOCKED with its runner label. No wake is ever armed later than the bound. A blocker
 handoff is a valid endpoint without scheduling another PR check. For non-PR owned waits, retain a real
 completion or lane event and the same one-shot wake at the bound.
 Snooze alone, including `snoozedUntil`, is not wake evidence. Do not promise delivery from registration.

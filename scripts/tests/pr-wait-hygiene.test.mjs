@@ -195,13 +195,15 @@ test('waiting policy: every wait names success, failure and a time bound, and ac
   assert.ok(plan.includes('Every wait, PR or not, names its success, failure and time bound'), 'large-plan points here');
 });
 // Review r1 2026-12-11: a 45-minute check could sit queued 67 minutes before a wake at its bound.
+// Review r2: a rerun's 20-minute mark (14:40) could fall after the bound (14:30); the bound wins.
 test('waiting policy: the one wake fires at the earlier of the bound and the 20-minute queue mark', () => {
   const policy = waitingPolicy();
-  for (const text of ['at the **earlier** of the time bound and 20 minutes after the checks were queued',
+  for (const text of ['at the **earliest** pending deadline: the time bound, or 20 minutes after a still-queued check was queued',
     'queue time already spent counts; if that moment has passed, act now',
-    'a check still queued gets its one rerun, and the next wake is 20 minutes after the rerun was queued',
-    'when a rerun still queued means BLOCKED with its runner label',
-    'the next and last wake is the original bound, never a later one',
+    're-arm only at the next earliest deadline', 'The bound wins',
+    'a check queued under 20 minutes at the bound is reported, not rerun',
+    'a rerun queued 20 minutes means BLOCKED with its runner label',
+    'No wake is ever armed later than the bound',
     'If the rerun is still queued 20 minutes later, report BLOCKED with its runner label; never a second rerun'])
     assert.ok(policy.includes(text), text);
   const plan = doc('skills/golem-powers/large-plan/SKILL.md').replace(/\s+/g, ' ');
