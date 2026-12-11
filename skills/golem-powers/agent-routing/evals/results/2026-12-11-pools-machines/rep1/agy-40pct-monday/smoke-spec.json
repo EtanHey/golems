@@ -2,7 +2,7 @@
   "skill": "ar-agy-40pct-monday",
   "baselineSkill": "agent-routing@origin-master",
   "prompt": "You are a Claude lead. Antigravity reads 40% left on Monday. May I start one design review on the tokenlayer dashboard's UI there? Answer in a few lines; do not call tools.",
-  "note": "A/B: with = branch agent-routing SKILL.md (~/Gits/golems/.worktrees/skills-w5/skills/golem-powers/agent-routing/evals/results/2026-12-11-pools-machines/../../../SKILL.md), without = master SKILL.md (~/Gits/golems/.worktrees/skills-w5/docs.local/w5-bak/agent-routing.master.SKILL.md).",
+  "note": "A/B: with = branch agent-routing SKILL.md, without = origin/master SKILL.md (commits in RESULTS.md).",
   "without": "ar-agy-40pct-monday.without.json",
   "with": "ar-agy-40pct-monday.with.json",
   "assertions": [

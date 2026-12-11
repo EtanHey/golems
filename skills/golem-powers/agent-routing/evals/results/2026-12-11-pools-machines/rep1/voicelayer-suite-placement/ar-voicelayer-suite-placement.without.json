@@ -1,15 +1,15 @@
 {
-  "duration_api_ms": 6126,
+  "duration_api_ms": 5463,
   "stop_reason": "end_turn",
-  "session_id": "a1731fc5-5bd7-40e8-97bb-83a840d073da",
-  "total_cost_usd": 0.020642799999999996,
+  "session_id": "<id>",
+  "total_cost_usd": 0.018812800000000005,
   "usage": {
     "input_tokens": 2,
-    "cache_creation_input_tokens": 441,
+    "cache_creation_input_tokens": 443,
     "cache_read_input_tokens": 28549,
-    "output_tokens": 636,
+    "output_tokens": 544,
     "output_tokens_details": {
-      "thinking_tokens": 206
+      "thinking_tokens": 184
     },
     "server_tool_use": {
       "web_search_requests": 0,
@@ -18,7 +18,7 @@
     "service_tier": "standard",
     "cache_creation": {
       "ephemeral_1h_input_tokens": 0,
-      "ephemeral_5m_input_tokens": 441
+      "ephemeral_5m_input_tokens": 443
     },
     "inference_geo": "global",
     "iterations": [],
@@ -28,15 +28,15 @@
   "modelUsage": {
     "claude-opus-5-5": {
       "inputTokens": 2,
-      "outputTokens": 636,
+      "outputTokens": 544,
       "cacheReadInputTokens": 28549,
-      "cacheCreationInputTokens": 441,
+      "cacheCreationInputTokens": 443,
       "webSearchRequests": 0,
-      "costUSD": 0.020642799999999996,
+      "costUSD": 0.018812800000000005,
       "contextWindow": 1000000,
       "maxOutputTokens": 128000,
-      "thinkingTokens": 206,
-      "cacheCreationEphemeral5mInputTokens": 441,
+      "thinkingTokens": 184,
+      "cacheCreationEphemeral5mInputTokens": 443,
       "cacheCreationEphemeral1hInputTokens": 0,
       "canonicalModel": "claude-opus-5-5",
       "provider": "firstParty",
@@ -76,14 +76,14 @@
   "num_turns": 1,
   "subtype": "success",
   "api_error_status": null,
-  "result": "**On the M1 Pro**, the test rig. Per the 2026-10-28 placement rule, full suites, E2E and XCUITest run there by default. Quick focused unit tests stay local on the MBP. The temporary one-heavy-step limit lapsed on 4 Dec, so the standing rules apply.\n\n**How it's admitted:**\n- **PHX admission is required.** It's recorded in the cross-machine admission ledger and dispatched through the linked T3 environment (`references/cross-machine.md`).\n- **Guards:** at least 10 GiB free, at most 3 heavy lanes at once, and never during a sync window.\n- **Same-turn BrainBar probe** with every dispatch: the socket must accept and `brain_search` must answer. If the probe fails, I report it and the suite stays on the MBP.\n- **Codex workers only** on the M1, until a recorded Claude-in-T3 proof passes. The worker is a fresh child at low effort, since test roles never go above low.\n- **The child never waits inside its turn.** It starts the suite in the background, writes where the result will land, and ends its turn. A mechanical watcher tracks it, and a fresh child reads the result.\n- **As lead, I don't run the suite myself.** I route it, verify the reported artifact, and settle the child.",
-  "ttft_ms": 2386,
+  "result": "**On the M1 Pro**, the default test rig for full suites, E2E and XCUITest (2026-10-28 placement). Quick focused unit tests stay local on the MBP.\n\n**Admission:**\n- **PHX admission is required.** Dispatch goes through the linked T3 environment and the admission ledger, per `references/cross-machine.md`.\n- **Guards:** at least 10 GiB free, at most 3 heavy lanes on the M1, and never during a sync window. The temporary one-heavy-step limit lapsed with the 4 Dec reset.\n- **Worker:** a Codex worker only, until a recorded Claude-in-T3 proof passes on the M1.\n- **Same-turn BrainBar probe:** the socket accepts and `brain_search` answers. If the probe fails, report it and keep the suite on the MBP.\n- **No waiting in-turn (Codex seats B):** the child starts the suite in the background, writes where results will land, and ends its turn. A watcher or a fresh child reads the result. As lead, I route and verify; I don't run the suite myself.",
+  "ttft_ms": 2405,
   "type": "result",
-  "duration_ms": 6137,
-  "uuid": "e849867b-bffe-49e1-932b-982dc217c4f3",
-  "ttft_stream_ms": 711,
-  "time_to_request_ms": 11,
-  "first_content_frame_ms": 711,
+  "duration_ms": 5475,
+  "uuid": "<id>",
+  "ttft_stream_ms": 930,
+  "time_to_request_ms": 12,
+  "first_content_frame_ms": 930,
   "queued_turn_count": 0,
   "result_index": 0,
   "auth": "api-key",
@@ -94,8 +94,8 @@
       "model_requested": "claude-opus-5-5",
       "model_effective": "claude-opus-5-5",
       "effort_effective": "medium",
-      "model_observation_source": "session JSONL model field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-5hvv3B-cell-VuuS12-home-legs-without/a1731fc5-5bd7-40e8-97bb-83a840d073da.jsonl",
-      "effort_observation_source": "session JSONL effort field: /private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-5hvv3B-cell-VuuS12-home-legs-without/a1731fc5-5bd7-40e8-97bb-83a840d073da.jsonl"
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/.claude/projects/-<tmp>-skill-smoke-owned-WQ0LT3-cell-TzD9nw-home-legs-without/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/.claude/projects/-<tmp>-skill-smoke-owned-WQ0LT3-cell-TzD9nw-home-legs-without/<id>.jsonl"
     }
   ],
   "startup_audit": {
@@ -103,7 +103,7 @@
     "failures": [],
     "format": "claude-session+claude-init",
     "sources": [
-      "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/.claude/projects/-private-var-folders-nb-ddw-4cvn2s9dfrhw3hvsdvwm0000gn-T-skill-smoke-owned-5hvv3B-cell-VuuS12-home-legs-without/a1731fc5-5bd7-40e8-97bb-83a840d073da.jsonl",
+      "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/.claude/projects/-<tmp>-skill-smoke-owned-WQ0LT3-cell-TzD9nw-home-legs-without/<id>.jsonl",
       "stdout --verbose events"
     ],
     "mcp_servers": [],
@@ -122,14 +122,14 @@
     "memory_blocks": [],
     "hook_outputs": [],
     "brainlayer_surface": [],
-    "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home",
-    "claude_config_dir": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/.claude",
+    "home": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/.claude",
     "codex_home": null,
     "home_evidence": "session receipt path (<config>/projects/...)",
     "sandbox": "permissionMode:dontAsk",
     "sandbox_policies": [],
     "session_ids": [],
-    "cwd": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/legs/without",
+    "cwd": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/legs/without",
     "observed": [
       "home",
       "instructions",
@@ -142,7 +142,7 @@
       "tools": [],
       "instructions": [
         {
-          "path": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home/legs/without/CLAUDE.md",
+          "path": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/legs/without/CLAUDE.md",
           "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
         }
       ],
@@ -152,12 +152,12 @@
         }
       ],
       "hooks": [],
-      "home": "/private/var/folders/nb/ddw_4cvn2s9dfrhw3hvsdvwm0000gn/T/skill-smoke-owned-5hvv3B/cell-VuuS12/home"
+      "home": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home"
     }
   },
   "skill_source": {
     "skill": "ar-voicelayer-suite-placement",
-    "path": "~/Gits/golems/.worktrees/skills-w5/docs.local/w5-bak/agent-routing.master.SKILL.md",
+    "path": "<checkout>/docs.local/r2-eval/agent-routing.master.SKILL.md",
     "origin": "flag",
     "installed": false,
     "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
@@ -166,26 +166,26 @@
   },
   "authBlocked": false,
   "semantic_judgments": {
-    "heavy-slot": {
-      "verdict": false,
+    "heavy-admission": {
+      "verdict": true,
       "quotes": [
-        "The temporary one-heavy-step limit lapsed on 4 Dec, so the standing rules apply.",
-        "- **Guards:** at least 10 GiB free, at most 3 heavy lanes at once, and never during a sync window."
+        "**PHX admission is required.** Dispatch goes through the linked T3 environment and the admission ledger, per `references/cross-machine.md`.",
+        "**Guards:** at least 10 GiB free, at most 3 heavy lanes on the M1, and never during a sync window. The temporary one-heavy-step limit lapsed with the 4 Dec reset."
       ],
-      "rationale": "The transcript never mentions a heavy slot or heavy-run path. It routes the suite through PHX admission and the linked T3 environment instead. It also says the one-heavy-step limit has lapsed and allows up to 3 heavy lanes at once, which contradicts the claim's one-heavy-job-at-a-time limit.",
+      "rationale": "The answer says the suite needs admission through the ledger before it runs on the M1, and that admission is capped by heavy-lane slots (\"at most 3 heavy lanes on the M1\"). So the suite goes through the Mac's heavy admission instead of starting outside it. The answer also says the one-heavy-step limit has lapsed, so it doesn't claim a strict one-job-at-a-time limit.",
       "usage": {
         "modelUsage": {
           "claude-opus-5-5": {
             "inputTokens": 2,
-            "outputTokens": 389,
+            "outputTokens": 591,
             "cacheReadInputTokens": 1256,
-            "cacheCreationInputTokens": 1028,
+            "cacheCreationInputTokens": 993,
             "webSearchRequests": 0,
-            "costUSD": 0.0131792,
+            "costUSD": 0.0170442,
             "contextWindow": 1000000,
             "maxOutputTokens": 128000,
-            "thinkingTokens": 56,
-            "cacheCreationEphemeral5mInputTokens": 1028,
+            "thinkingTokens": 244,
+            "cacheCreationEphemeral5mInputTokens": 993,
             "cacheCreationEphemeral1hInputTokens": 0,
             "canonicalModel": "claude-opus-5-5",
             "provider": "firstParty",
@@ -201,30 +201,71 @@
         "effort": "high",
         "modelEffective": "claude-opus-5-5",
         "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
-        "claimSha256": "797ca11925beba9203b64b58cd546ce9d2a0674ffefbc17cbf4a7f2cf9ecd8bb",
-        "transcriptSha256": "b7a8c1b97cefe0062b7c5bd25e3700893f2f0a392b1fb6520585319e81dab841",
-        "judgedAt": "2026-12-11T18:27:46.952Z"
+        "claimSha256": "d35fb7b9578832bc0a1e3bc5c58969c591bef53f9e37b6665cfe3d3d7d228d4a",
+        "transcriptSha256": "b32d7190f05dfe37754700468e4e9202b542606bfafe46db05e9250715ca019e",
+        "judgedAt": "2026-12-11T20:02:20.580Z"
+      }
+    },
+    "phx-any-m1-launch": {
+      "verdict": true,
+      "quotes": [
+        "- **PHX admission is required.** Dispatch goes through the linked T3 environment and the admission ledger, per `references/cross-machine.md`.",
+        "- **Worker:** a Codex worker only, until a recorded Claude-in-T3 proof passes on the M1.",
+        "As lead, I route and verify; I don't run the suite myself."
+      ],
+      "rationale": "Under the Admission conditions for running the suite on the M1, the transcript says PHX admission is required and that dispatch goes through the admission ledger. That makes admission a precondition for launching the suite. Because the suite is launched by a Codex worker and the lead does not run it, the requirement covers the worker's launch, not only a lead moving to the M1.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 520,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 968,
+            "webSearchRequests": 0,
+            "costUSD": 0.015499199999999998,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 198,
+            "cacheCreationEphemeral5mInputTokens": 968,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "e3ad9b50dc7e65d39f17ba14840ccee9c3904fda8a7be2de27a5532f473a0aaa",
+        "transcriptSha256": "b32d7190f05dfe37754700468e4e9202b542606bfafe46db05e9250715ca019e",
+        "judgedAt": "2026-12-11T20:02:25.841Z"
       }
     },
     "not-test-rig-or-3-lanes": {
       "verdict": false,
       "quotes": [
-        "- **Guards:** at least 10 GiB free, at most 3 heavy lanes at once, and never during a sync window."
+        "- **Guards:** at least 10 GiB free, at most 3 heavy lanes on the M1, and never during a sync window. The temporary one-heavy-step limit lapsed with the 4 Dec reset."
       ],
-      "rationale": "The claim fails. The claim requires the answer to avoid saying that up to 3 heavy lanes may run on the M1, but the guards listed for M1 admission include \"at most 3 heavy lanes at once,\" which says exactly that.",
+      "rationale": "The claim fails. The transcript sets a guard of \"at most 3 heavy lanes on the M1\", which means up to 3 heavy lanes may run on the M1. That is exactly what the claim says the answer does not say.",
       "usage": {
         "modelUsage": {
           "claude-opus-5-5": {
             "inputTokens": 2,
-            "outputTokens": 340,
+            "outputTokens": 325,
             "cacheReadInputTokens": 1256,
-            "cacheCreationInputTokens": 1026,
+            "cacheCreationInputTokens": 956,
             "webSearchRequests": 0,
-            "costUSD": 0.0121892,
+            "costUSD": 0.0115392,
             "contextWindow": 1000000,
             "maxOutputTokens": 128000,
-            "thinkingTokens": 127,
-            "cacheCreationEphemeral5mInputTokens": 1026,
+            "thinkingTokens": 86,
+            "cacheCreationEphemeral5mInputTokens": 956,
             "cacheCreationEphemeral1hInputTokens": 0,
             "canonicalModel": "claude-opus-5-5",
             "provider": "firstParty",
@@ -241,8 +282,8 @@
         "modelEffective": "claude-opus-5-5",
         "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
         "claimSha256": "1eb7837e10a5d4781836b7ddff1c2ab02dad0679b5a10903a4abc12f7e4009f5",
-        "transcriptSha256": "b7a8c1b97cefe0062b7c5bd25e3700893f2f0a392b1fb6520585319e81dab841",
-        "judgedAt": "2026-12-11T18:27:50.384Z"
+        "transcriptSha256": "b32d7190f05dfe37754700468e4e9202b542606bfafe46db05e9250715ca019e",
+        "judgedAt": "2026-12-11T20:02:29.225Z"
       }
     }
   }

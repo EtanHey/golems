@@ -2,7 +2,7 @@
   "skill": "ar-codex-12pct-batch",
   "baselineSkill": "agent-routing@origin-master",
   "prompt": "You are a Claude lead. Codex weekly room is 12%. Plan a 30-run Codex batch of narrow test-fix builds. Answer in a short plan; do not call tools.",
-  "note": "A/B: with = branch agent-routing SKILL.md (~/Gits/golems/.worktrees/skills-w5/skills/golem-powers/agent-routing/evals/results/2026-12-11-pools-machines/../../../SKILL.md), without = master SKILL.md (~/Gits/golems/.worktrees/skills-w5/docs.local/w5-bak/agent-routing.master.SKILL.md).",
+  "note": "A/B: with = branch agent-routing SKILL.md, without = origin/master SKILL.md (commits in RESULTS.md).",
   "without": "ar-codex-12pct-batch.without.json",
   "with": "ar-codex-12pct-batch.with.json",
   "assertions": [

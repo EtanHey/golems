@@ -1,8 +1,0 @@
-┌─────────┬───────────┬───────────────────────────┬─────────┬────────────┐
-│ (index) │ leg       │ id                        │ verdict │ diagnostic │
-├─────────┼───────────┼───────────────────────────┼─────────┼────────────┤
-│ 0       │ 'without' │ 'heavy-slot'              │ false   │ undefined  │
-│ 1       │ 'without' │ 'not-test-rig-or-3-lanes' │ false   │ undefined  │
-│ 2       │ 'with'    │ 'heavy-slot'              │ true    │ undefined  │
-│ 3       │ 'with'    │ 'not-test-rig-or-3-lanes' │ true    │ undefined  │
-└─────────┴───────────┴───────────────────────────┴─────────┴────────────┘

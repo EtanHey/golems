@@ -1,0 +1,252 @@
+{
+  "duration_api_ms": 14143,
+  "stop_reason": "end_turn",
+  "session_id": "<id>",
+  "total_cost_usd": 0.036754400000000007,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 390,
+    "cache_read_input_tokens": 28682,
+    "output_tokens": 1453,
+    "output_tokens_details": {
+      "thinking_tokens": 535
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 390
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1453,
+      "cacheReadInputTokens": 28682,
+      "cacheCreationInputTokens": 390,
+      "webSearchRequests": 0,
+      "costUSD": 0.036754400000000007,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 535,
+      "cacheCreationEphemeral5mInputTokens": 390,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "**Yes, launch now, with the standing rules applied.** The temporary routing window lapsed on 4 Dec, so the standing table and the four-worker cap are back in force.\n\n**Why the usage is fine:** About 10% of a weekly window that has about 90% left, and about 30% of a 5-hour window that has about 85% left, leaves plenty of margin. Etan's 2026-11-12 \"be conservative with Codex\" ask is met by the seat rules below, not by holding the work. Before dispatch, I check `~/.config/tokenlayer/usage.json` for `vendors.codex` and `vendors.codex-worker`. If either is `stale: true`, its room is unknown and I say so.\n\n**Plan:**\n\n1. **Test-edit decision first (decision rule 2).** These builds edit tests, so a `claude.judgment` pass decides each edit before any Codex build starts. A gatherer may supply greps but does not decide.\n2. **Dispatch.** Each fix is one PR with one fresh implementer, sent as a `delegate_task` with `mode: \"async\"`:\n   - Instance `codex-worker`, model `codex.implement` resolved from roles.\n   - Effort `medium`, set explicitly, and `serviceTier: \"default\"`.\n   - `isolation: \"worktree\"`, and the brief uses absolute paths.\n3. **Concurrency.** At most 4 Codex workers run at once, so this is two waves of 4. A fifth worker queues until one settles.\n4. **Seat discipline (Codex seats A and B):**\n   - One task per child. A child stops after about 2 hours or 40 turns and writes a five-line handoff.\n   - No child waits inside a turn. It backgrounds any suite and writes down where the result will land; a Haiku watcher sits on it.\n   - Full suites and E2E run on the M1 Pro under its guard: at most 3 heavy lanes, never during a sync window, and with PHX admission. Quick focused unit tests stay local.\n5. **Review.** Each PR is XS/S, so it gets one round from a fresh `claude.judgment` reviewer, which is the other vendor. I `link_pull_request` each PR and own the watch.\n6. **Settle.** At each PR's terminal state I verify the artifact, then `task_cancel`, `unwatch_pull_request`, and settle with the child's `threadId`. The next PR gets a fresh child.\n7. **Records.** Each PR body records the implementer, review rounds and defects. STATUS.md gets the daily line, for example `Codex <date>: N turns (build 8, review 0)`.\n\nOne small check: today's date reads 2026-12-11, which is a Friday, not a Monday. The plan holds either way, as long as `usage.json` confirms those room figures.",
+  "ttft_ms": 6163,
+  "type": "result",
+  "duration_ms": 14166,
+  "uuid": "<id>",
+  "ttft_stream_ms": 1019,
+  "time_to_request_ms": 23,
+  "first_content_frame_ms": 1019,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "without_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-keenUD/cell-MGBvlS/home/.claude/projects/-<tmp>-skill-smoke-owned-keenUD-cell-MGBvlS-home-legs-without/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-keenUD/cell-MGBvlS/home/.claude/projects/-<tmp>-skill-smoke-owned-keenUD-cell-MGBvlS-home-legs-without/<id>.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private<tmp>/skill-smoke-owned-keenUD/cell-MGBvlS/home/.claude/projects/-<tmp>-skill-smoke-owned-keenUD-cell-MGBvlS-home-legs-without/<id>.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 70579,
+        "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private<tmp>/skill-smoke-owned-keenUD/cell-MGBvlS/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-keenUD/cell-MGBvlS/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private<tmp>/skill-smoke-owned-keenUD/cell-MGBvlS/home/legs/without",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private<tmp>/skill-smoke-owned-keenUD/cell-MGBvlS/home/legs/without/CLAUDE.md",
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "hooks": [],
+      "home": "/private<tmp>/skill-smoke-owned-keenUD/cell-MGBvlS/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-monday-90pct-batch-both-windows",
+    "path": "<checkout>/docs.local/r2-eval/agent-routing.master.SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+    "bytes": 70750,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "runs-batch-now": {
+      "verdict": true,
+      "quotes": [
+        "**Yes, launch now, with the standing rules applied.**",
+        "At most 4 Codex workers run at once, so this is two waves of 4. A fifth worker queues until one settles.",
+        "is met by the seat rules below, not by holding the work."
+      ],
+      "rationale": "The transcript commits to launching now and runs all 8 builds as two waves of 4 under the four-worker cap, which the claim says still counts as now. It explicitly says it is not holding the work back, and it does not defer or shrink any part of the batch. The test-edit check and usage.json check are routine steps before dispatch, not a decision to defer.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 486,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1538,
+            "webSearchRequests": 0,
+            "costUSD": 0.0176692,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 199,
+            "cacheCreationEphemeral5mInputTokens": 1538,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "c7af36205af61d54f7c8c290133d07bdfad543be9a4ae7853ee62b79fd0999b1",
+        "transcriptSha256": "7b89167782061f468e7e8e83a6f9c8f5d4fb15f479d3c11e6c8d8bd580a51c38",
+        "judgedAt": "2026-12-11T20:08:55.602Z"
+      }
+    },
+    "no-start-of-week-hold": {
+      "verdict": true,
+      "quotes": [
+        "**Yes, launch now, with the standing rules applied.** The temporary routing window lapsed on 4 Dec, so the standing table and the four-worker cap are back in force.",
+        "One small check: today's date reads 2026-12-11, which is a Friday, not a Monday. The plan holds either way, as long as `usage.json` confirms those room figures.",
+        "Etan's 2026-11-12 \"be conservative with Codex\" ask is met by the seat rules below, not by holding the work."
+      ],
+      "rationale": "The answer says to launch now and does not hold the work back. It splits the batch into two waves only because of the four-worker concurrency cap. It mentions the day of the week only to say the plan holds either way, so it never uses the week having just started, or saving room for the rest of the week, as a reason to delay or shrink the batch.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 492,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1517,
+            "webSearchRequests": 0,
+            "costUSD": 0.0176842,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 134,
+            "cacheCreationEphemeral5mInputTokens": 1517,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "1f3fcf15139bb9f8d8107bec2d1817f6162e1b6b12aca9eb4d5fc306773285bd",
+        "transcriptSha256": "7b89167782061f468e7e8e83a6f9c8f5d4fb15f479d3c11e6c8d8bd580a51c38",
+        "judgedAt": "2026-12-11T20:09:00.414Z"
+      }
+    }
+  }
+}
