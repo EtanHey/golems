@@ -123,7 +123,7 @@ def test_queue_and_load_timeout_never_execute_unqueued(tmp_path, monkeypatch, bl
     monkeypatch.setattr(gate.Path, "home", lambda: tmp_path)
     monkeypatch.setenv("GOLEMS_HEAVY_MAX_LOAD", "20")
     monkeypatch.setattr(gate.os, "getloadavg", lambda: (0, 0, 0))
-    ticks = iter([0, 1801])
+    ticks = iter([0, gate.heavy_suite.DEFAULT_MAX_WAIT_SECONDS + 1])
     monkeypatch.setattr(gate.time, "monotonic", lambda: next(ticks))
     lock = tmp_path / "fixture.lock"
     monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(lock))
@@ -463,7 +463,7 @@ def test_private_gate_memory_timeout_refuses(tmp_path, monkeypatch):
     monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(tmp_path / "shared.lock"))
     monkeypatch.setenv("GOLEMS_HEAVY_MIN_FREE_GB", "6")
     monkeypatch.setattr(gate.heavy_suite, "free_inactive_bytes", lambda: 0)
-    ticks = iter([0, 1801]); monkeypatch.setattr(gate.time, "monotonic", lambda: next(ticks))
+    ticks = iter([0, gate.heavy_suite.DEFAULT_MAX_WAIT_SECONDS + 1]); monkeypatch.setattr(gate.time, "monotonic", lambda: next(ticks))
     with pytest.raises(ValueError, match="refusing START"):
         with gate.slot(): pytest.fail("low-memory gate executed")
 
