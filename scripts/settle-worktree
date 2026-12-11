@@ -10,10 +10,33 @@ if [[ "$common" != "$(pwd -P)/.git" ||
   exit 2
 fi
 
+# T3 skips this script only when the PARENT thread has the identical path
+# (no realpath, no other threads), so refuse both steps first while any other
+# T3 thread (settled, archived or not; by written path or realpath) is bound.
+# The settler's own settled subagent/side-chat chain is not another thread.
+settle_check() {
+  local stage="$1" check_rc=0
+  "$scripts/trim-builds" --settle-check "$target" || check_rc=$?
+  if [[ "$check_rc" -ne 0 ]]; then
+    printf 'settle-worktree: kept %s; %s (see REFUSED above); retried at the next settle or by the nightly collector\n' "$target" "$stage" >&2
+    exit "$check_rc"
+  fi
+}
+settle_check 'nothing trimmed or filed'
+
 # Keep the settle terminal alive while both commands run. Its original cwd
 # protects the checkout from T3 storage cleanup until it sees command exit.
 trim_rc=0
 "$scripts/trim-builds" "$target" || trim_rc=$?
+# Exit 4: trim refused the worktree over T3 bindings (a thread bound after the
+# check above). Any other trim failure is per candidate or a process in the
+# worktree, and filing still runs.
+if [[ "$trim_rc" -eq 4 ]]; then
+  printf 'settle-worktree: kept %s; nothing filed (see REFUSED above); retried at the next settle or by the nightly collector\n' "$target" >&2
+  exit "$trim_rc"
+fi
+# A thread can also bind after the trim: check again right before filing.
+settle_check 'nothing filed'
 file_rc=0
 "$scripts/worktree-close" --archive-only "$target" || file_rc=$?
 case "$file_rc" in

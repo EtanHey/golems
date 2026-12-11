@@ -1,0 +1,483 @@
+"""T3 scheduled-task gates: each condition false -> skip (exit 1), true -> run (exit 0).
+
+State changes only on a passing (run) check. Every check finishes well inside
+T3's 60 s gate timeout. Fixtures only: fake `t3`, temp inboxes, temp backup logs.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+GATES = ROOT / 'scripts' / 'gates'
+BUDGET_SECONDS = 5
+TZ = 'Asia/Jerusalem'  # UTC+2 in December, no DST change near the fixture dates
+
+
+def gate(name, *args, env=None, budget=BUDGET_SECONDS):
+    started = time.monotonic()
+    result = subprocess.run([sys.executable, str(GATES / name), *map(str, args)],
+                            capture_output=True, text=True, timeout=60,
+                            env=dict(os.environ, TZ=TZ, **(env or {})))
+    elapsed = time.monotonic() - started
+    assert elapsed < budget, '%s took %.1f s' % (name, elapsed)
+    assert result.returncode in (0, 1), result.stdout + result.stderr
+    return result
+
+
+def runs(result):
+    return result.returncode == 0 and result.stdout.startswith('RUN: ')
+
+
+def skips(result):
+    return result.returncode == 1 and result.stdout.startswith('SKIP: ')
+
+
+# ---------------------------------------------------------------- orc-triage-gate
+
+def fake_t3(tmp_path, threads, exit_code=0):
+    payload = tmp_path / 'threads.json'
+    payload.write_bytes(threads if isinstance(threads, bytes) else json.dumps(threads).encode())
+    binary = tmp_path / 't3'
+    binary.write_text('#!/bin/sh\ncat "%s"\nexit %d\n' % (payload, exit_code))
+    binary.chmod(0o755)
+    return binary
+
+
+def thread(**fields):
+    base = dict(threadId='t1', title='lead thread', status='completed', settled=False, snoozed=False, snoozedUntil=None,
+                pendingBackgroundTasks=[], blockedOnThreadWait=False, waitingForInput=False,
+                updatedAt='2026-12-11T06:00:00.000Z')
+    base.update(fields)
+    return base
+
+
+@pytest.fixture
+def orc(tmp_path):
+    inbox = tmp_path / 'orc-inbox.md'
+    outbox = tmp_path / 'orc-inbox.OUTBOX.md'
+    inbox.write_text('a\n')
+    state = tmp_path / 'gates' / 'orc.state'
+
+    def check(now, threads=(), t3_exit=0, extra=()):
+        t3 = fake_t3(tmp_path, threads if isinstance(threads, bytes) else list(threads), t3_exit)
+        return gate('orc-triage-gate', '--state', state, '--inbox', inbox, '--inbox', outbox,
+                    '--t3-bin', t3, '--now', now, *extra)
+
+    check.inbox, check.outbox, check.state = inbox, outbox, state
+    return check
+
+
+def test_orc_first_check_runs_and_records_baseline(orc):
+    result = orc('2026-12-11T09:00:00+02:00')
+    assert runs(result) and 'no state yet' in result.stdout
+    saved = json.loads(orc.state.read_text())
+    assert saved['inbox'] == {str(orc.inbox): 2, str(orc.outbox): None}
+
+
+def test_orc_nothing_changed_skips_and_keeps_state(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    before = orc.state.read_bytes()
+    result = orc('2026-12-11T09:30:00+02:00')
+    assert skips(result), result.stdout
+    assert orc.state.read_bytes() == before
+
+
+def test_orc_inbox_growth_runs_once(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    with orc.inbox.open('a') as handle:
+        handle.write('new mail\n')
+    grown = orc('2026-12-11T09:10:00+02:00')
+    assert runs(grown) and 'inbox changed' in grown.stdout
+    assert skips(orc('2026-12-11T09:20:00+02:00'))
+
+
+def test_orc_outbox_appearing_runs(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    orc.outbox.write_text('reply\n')
+    assert runs(orc('2026-12-11T09:10:00+02:00'))
+
+
+def test_orc_reads_inbox_sizes_never_contents(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    with orc.inbox.open('a') as handle:
+        handle.write('secret body\n')
+    orc.inbox.chmod(0o000)
+    try:
+        result = orc('2026-12-11T09:10:00+02:00')
+    finally:
+        orc.inbox.chmod(0o600)
+    assert runs(result) and 'inbox changed' in result.stdout and 'fail open' not in result.stdout
+
+
+@pytest.mark.parametrize('last, now, due', [
+    ('2026-12-11T09:00:00+02:00', '2026-12-11T09:59:00+02:00', False),  # slot not reached
+    ('2026-12-11T09:00:00+02:00', '2026-12-11T10:30:00+02:00', True),   # slot passed since last pass
+    ('2026-12-11T10:05:00+02:00', '2026-12-11T12:00:00+02:00', False),  # already passed after the slot
+    ('2026-12-10T09:00:00+02:00', '2026-12-11T08:00:00+02:00', True),   # yesterday's slot was missed
+])
+def test_orc_digest_slot(orc, last, now, due):
+    orc(last)
+    result = orc(now)
+    assert (runs(result) and 'digest slot' in result.stdout) if due else skips(result), result.stdout
+
+
+def test_orc_extra_slot_flag(orc):
+    orc('2026-12-11T11:00:00+02:00')
+    assert skips(orc('2026-12-11T18:30:00+02:00'))
+    orc('2026-12-11T11:00:00+02:00')
+    assert runs(orc('2026-12-11T18:30:00+02:00', extra=('--slots', '10:00,18:00')))
+
+
+def test_orc_new_idle_thread_runs_once(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    idle = [thread()]  # updated 06:00Z = 08:00 local, 70 min before the check
+    first = orc('2026-12-11T09:10:00+02:00', idle)
+    assert runs(first) and 'idle over 45 min: t1' in first.stdout
+    assert skips(orc('2026-12-11T09:20:00+02:00', idle))
+    touched = [thread(updatedAt='2026-12-11T06:10:00.000Z')]
+    assert runs(orc('2026-12-11T09:30:00+02:00', touched)), 'a new idle episode fires again'
+
+
+@pytest.mark.parametrize('fields', [
+    dict(updatedAt='2026-12-11T06:50:00.000Z'),           # idle 20 min, under 45
+    dict(status='running'),
+    dict(status='waiting'),
+    dict(settled=True),
+    dict(snoozed=True, snoozedUntil='2026-12-11T20:00:00.000Z'),
+    dict(pendingBackgroundTasks=['job']),
+    dict(blockedOnThreadWait=True),
+])
+def test_orc_not_idle_threads_skip(orc, fields):
+    orc('2026-12-11T09:00:00+02:00')
+    assert skips(orc('2026-12-11T09:10:00+02:00', [thread(**fields)]))
+
+
+def test_orc_expired_snooze_counts_as_idle(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    expired = [thread(snoozed=True, snoozedUntil='2026-12-11T06:30:00.000Z')]
+    assert runs(orc('2026-12-11T09:10:00+02:00', expired))
+
+
+def test_orc_t3_failure_fails_open(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    result = orc('2026-12-11T09:10:00+02:00', t3_exit=3)
+    assert runs(result) and 'exited 3' in result.stdout and 'fail open' in result.stdout
+
+
+def test_orc_no_idle_flag_skips_t3(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    assert skips(orc('2026-12-11T09:10:00+02:00', t3_exit=3, extra=('--no-idle',)))
+
+
+def test_orc_corrupt_state_runs(orc):
+    orc.state.parent.mkdir(parents=True)
+    orc.state.write_text('{not json')
+    result = orc('2026-12-11T09:10:00+02:00')
+    assert runs(result) and 'not JSON' in result.stdout
+    assert json.loads(orc.state.read_text())['version'] == 1
+
+
+def write_state(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
+
+
+# Round 2, item 1: a corrupt or partial state is a fresh baseline (run, then rewrite), never a skip.
+@pytest.mark.parametrize('label, corrupt', [
+    ('not UTF-8', b'\xff'),
+    ('no valid last_pass_at', 'missing'),
+    ('no valid last_pass_at', 'garbage'),
+    ('in the future', '2027-12-01T10:00:00+02:00'),
+    ('field inbox', 'inbox-list'),
+    ('field idle_seen', 'seen-missing'),
+])
+def test_orc_corrupt_or_partial_state_runs_and_rewrites(orc, label, corrupt):
+    good = {'version': 1, 'last_pass_at': '2026-12-11T09:00:00+02:00',
+            'inbox': {str(orc.inbox): 2, str(orc.outbox): None}, 'idle_seen': []}
+    if isinstance(corrupt, bytes):
+        bad = corrupt
+    elif corrupt == 'missing':
+        bad = {k: v for k, v in good.items() if k != 'last_pass_at'}
+    elif corrupt == 'inbox-list':
+        bad = dict(good, inbox=[2])
+    elif corrupt == 'seen-missing':
+        bad = {k: v for k, v in good.items() if k != 'idle_seen'}
+    else:
+        bad = dict(good, last_pass_at=corrupt)
+    write_state(orc.state, bad)
+    # 09:30: no inbox change, no slot due, no idle thread. Only the bad state can make it run.
+    result = orc('2026-12-11T09:30:00+02:00')
+    assert runs(result) and label in result.stdout and 'baseline' in result.stdout, result.stdout
+    saved = json.loads(orc.state.read_text())
+    assert saved['last_pass_at'].startswith('2026-12-11T09:30') and saved['idle_seen'] == []
+    assert skips(orc('2026-12-11T09:40:00+02:00')), 'the rewritten state is a working baseline'
+
+
+def test_orc_state_without_last_pass_still_honours_due_slots(orc):
+    """Codex r1 #1: a valid object missing last_pass_at skipped the 10:00 digest two days running."""
+    write_state(orc.state, {'version': 1, 'inbox': {str(orc.inbox): 2, str(orc.outbox): None}, 'idle_seen': []})
+    assert runs(orc('2026-12-11T11:00:00+02:00'))
+    assert runs(orc('2026-12-12T11:00:00+02:00')), 'next day the 10:00 slot is due again'
+
+
+# Round 2, item 2: one wall-clock budget across every t3 call, timeout fails open.
+@pytest.mark.parametrize('script', ['sleep 30', 'exec sleep 30'])
+def test_orc_slow_t3_fails_open_inside_the_budget(orc, tmp_path, script):
+    orc('2026-12-11T09:00:00+02:00')
+    slow = tmp_path / 'slow-t3'
+    slow.write_text('#!/bin/sh\n%s\necho []\n' % script)
+    slow.chmod(0o755)
+    projects = []
+    for name in ('p1', 'p2', 'p3'):
+        projects += ['--idle-project', name]
+    result = gate('orc-triage-gate', '--state', orc.state, '--inbox', orc.inbox, '--inbox', orc.outbox,
+                  '--t3-bin', slow, '--now', '2026-12-11T09:10:00+02:00', *projects, budget=10)
+    assert runs(result) and 'budget' in result.stdout and 'fail open' in result.stdout, result.stdout
+
+
+# Round 2, item 3: a malformed record or encoding fails open; [] stays a real "no threads".
+@pytest.mark.parametrize('threads', [
+    [{'garbled': True}],
+    [{k: v for k, v in thread().items() if k != 'settled'}],
+    [{k: v for k, v in thread().items() if k != 'updatedAt'}],
+    [thread(updatedAt='not a time')],
+    [thread(status=['running'])],
+    [thread(settled='no')],
+    [thread(), 7],
+    b'\xff\xfe[]',
+])
+def test_orc_malformed_thread_listing_fails_open(orc, threads):
+    orc('2026-12-11T09:00:00+02:00')
+    result = orc('2026-12-11T09:10:00+02:00', threads)
+    assert runs(result) and 'fail open' in result.stdout, result.stdout
+
+
+def test_orc_empty_thread_listing_is_no_threads(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    assert skips(orc('2026-12-11T09:10:00+02:00', []))
+
+
+# Round 2, item 4: the triage task's own run thread never re-triggers the gate.
+def test_orc_triage_thread_is_excluded_by_title(orc):
+    exclude = ('--exclude-title', 'orc triage')
+    orc('2026-12-11T09:00:00+02:00', extra=exclude)
+    own = thread(threadId='triage-run', title='orc triage', updatedAt='2026-12-11T07:05:00.000Z')  # idle 55 min
+    assert skips(orc('2026-12-11T10:00:00+02:00', [own], extra=exclude + ('--slots', '')))
+    other = thread(threadId='lead', updatedAt='2026-12-11T07:05:00.000Z')
+    result = orc('2026-12-11T10:00:00+02:00', [own, other], extra=exclude + ('--slots', ''))
+    assert runs(result) and 'idle over 45 min: lead' in result.stdout and 'triage-run' not in result.stdout
+
+
+def test_orc_exclude_title_is_exact(orc):
+    exclude = ('--exclude-title', 'orc triage')
+    orc('2026-12-11T09:00:00+02:00', extra=exclude)
+    near = thread(title='orc triage follow-up', updatedAt='2026-12-11T07:05:00.000Z')
+    assert runs(orc('2026-12-11T10:00:00+02:00', [near], extra=exclude + ('--slots', '')))
+
+
+# Round 2, item 6: no watched inbox at all fails open once per baseline, not silently.
+def test_orc_all_inboxes_missing_reports_once(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    orc.inbox.unlink()
+    result = orc('2026-12-11T09:10:00+02:00')
+    assert runs(result) and 'no watched inbox exists' in result.stdout and 'fail open' in result.stdout
+    assert skips(orc('2026-12-11T09:20:00+02:00')), 'reported once, not every tick'
+    orc.inbox.write_text('back\n')
+    assert runs(orc('2026-12-11T09:30:00+02:00'))
+
+
+def test_orc_all_inboxes_missing_from_the_start(orc):
+    orc.inbox.unlink()
+    first = orc('2026-12-11T09:00:00+02:00')
+    assert runs(first) and 'no watched inbox exists' in first.stdout
+    assert skips(orc('2026-12-11T09:10:00+02:00'))
+
+
+# ---------------------------------------------------------------- disk-keeper-gate
+
+def test_disk_above_threshold_skips_without_state(tmp_path):
+    state = tmp_path / 'disk.state'
+    result = gate('disk-keeper-gate', '--below-gib', 0, '--path', tmp_path, '--state', state)
+    assert skips(result) and 'GiB available' in result.stdout
+    assert not state.exists()
+
+
+def test_disk_below_threshold_runs_and_records(tmp_path):
+    state = tmp_path / 'disk.state'
+    result = gate('disk-keeper-gate', '--below-gib', 10 ** 9, '--path', tmp_path, '--state', state)
+    assert runs(result)
+    stats = os.statvfs(str(tmp_path))
+    recorded = json.loads(state.read_text())['available_bytes']
+    assert abs(recorded - stats.f_bavail * stats.f_frsize) < 1024 ** 3
+
+
+def test_disk_unmeasurable_fails_open(tmp_path):
+    result = gate('disk-keeper-gate', '--path', tmp_path / 'missing', '--state', tmp_path / 'disk.state')
+    assert runs(result) and 'fail open' in result.stdout
+
+
+# ---------------------------------------------------------------- backup-late-gate
+
+def receipt(**fields):
+    base = dict(backup_log_provenance='real', uploaded=True, verified=True, drive_md5_match=True,
+                drive_file=dict(name='2026-12-11.db.gz'), snapshot='/x/2026-12-11.db.gz',
+                snapshot_created_at='2026-12-11T01:17:00+00:00')
+    base.update(fields)
+    return base
+
+
+@pytest.fixture
+def backup(tmp_path):
+    log = tmp_path / 'backup-daily.log'
+    state = tmp_path / 'backup.state'
+
+    def check(now, receipts=None, extra=()):
+        if receipts is not None:
+            log.write_text(''.join(r if isinstance(r, str) else json.dumps(r) + '\n' for r in receipts))
+        return gate('backup-late-gate', '--log', log, '--state', state, '--now', now, *extra)
+
+    check.log, check.state = log, state
+    return check
+
+
+def test_backup_fresh_skips_without_state(backup):
+    result = backup('2026-12-11T12:00:00+00:00', [receipt()])
+    assert skips(result) and '10.7 h old' in result.stdout
+    assert not backup.state.exists()
+
+
+def test_backup_late_alarms_once_then_repeats(backup):
+    late = backup('2026-12-12T20:00:00+00:00', [receipt()])  # 42.7 h
+    assert runs(late) and '42.7 h old' in late.stdout
+    assert skips(backup('2026-12-12T21:00:00+00:00'))
+    assert runs(backup('2026-12-13T20:30:00+00:00')), 'repeats after 24 h'
+
+
+def test_backup_repeat_zero_alarms_every_check(backup):
+    backup('2026-12-12T20:00:00+00:00', [receipt()])
+    assert runs(backup('2026-12-12T21:00:00+00:00', extra=('--repeat-hours', 0)))
+
+
+def test_backup_newer_backup_clears_alarm(backup):
+    backup('2026-12-12T20:00:00+00:00', [receipt()])
+    newer = receipt(snapshot_created_at='2026-12-12T19:00:00+00:00')
+    assert skips(backup('2026-12-12T21:00:00+00:00', [receipt(), newer]))
+
+
+@pytest.mark.parametrize('bad', [
+    dict(verified=False),
+    dict(uploaded=False),
+    dict(drive_md5_match=False),
+    dict(backup_log_provenance='pytest'),
+    dict(drive_file=None),
+])
+def test_backup_ignores_unproven_receipts(backup, bad):
+    newer = receipt(snapshot_created_at='2026-12-12T19:00:00+00:00', **bad)
+    assert runs(backup('2026-12-12T20:00:00+00:00', [receipt(), newer]))
+
+
+def test_backup_legacy_dated_receipt_uses_utc_midnight(backup):
+    legacy = receipt()
+    del legacy['snapshot_created_at']
+    result = backup('2026-12-11T12:00:00+00:00', [legacy])
+    assert skips(result) and '2026-12-11T00:00:00+00:00 is 12.0 h old' in result.stdout
+
+
+def test_backup_skips_garbage_lines(backup):
+    result = backup('2026-12-11T12:00:00+00:00', ['not json\n', '[1]\n', receipt(), '{"half'])
+    assert skips(result)
+
+
+def test_backup_missing_log_alarms(backup):
+    result = backup('2026-12-11T12:00:00+00:00')
+    assert runs(result) and 'unreadable' in result.stdout
+
+
+def test_backup_no_successful_receipt_alarms(backup):
+    result = backup('2026-12-11T12:00:00+00:00', [receipt(verified=False)])
+    assert runs(result) and 'no uploaded and verified backup' in result.stdout
+
+
+def test_backup_future_dated_alarms(backup):
+    result = backup('2026-12-10T12:00:00+00:00', [receipt()])
+    assert runs(result) and 'future' in result.stdout
+
+
+# Round 2, item 5: BrainLayer's own rule, the LAST successful receipt in log order.
+def test_backup_newer_unverified_receipt_alarms(backup):
+    """Claude r1 B2 / P3: a 20 h good backup, then a newer one whose Drive MD5 is false."""
+    good = receipt(snapshot_created_at='2026-12-10T16:00:00+00:00')
+    revoked = receipt(snapshot_created_at='2026-12-11T01:17:00+00:00', drive_md5_match=False)
+    result = backup('2026-12-11T12:00:00+00:00', [good, revoked])
+    assert runs(result) and 'MD5' in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize('md5', [None, 'yes', 0])
+def test_backup_md5_present_and_not_true_is_unverified(backup, md5):
+    result = backup('2026-12-11T12:00:00+00:00', [receipt(drive_md5_match=md5)])
+    assert runs(result) and 'MD5' in result.stdout, result.stdout
+
+
+def test_backup_md5_absent_counts_as_verified(backup):
+    fresh = receipt()
+    del fresh['drive_md5_match']
+    assert skips(backup('2026-12-11T12:00:00+00:00', [fresh]))
+
+
+def test_backup_last_in_log_order_wins(backup):
+    newer_first = receipt(snapshot_created_at='2026-12-11T01:17:00+00:00')
+    older_last = receipt(snapshot_created_at='2026-12-09T01:17:00+00:00')
+    result = backup('2026-12-11T12:00:00+00:00', [newer_first, older_last])
+    assert runs(result) and '2026-12-09T01:17:00+00:00' in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize('bad', [
+    dict(error_type='BackupAlreadyRunningError'),
+    dict(drive_file=dict(name='')),
+    dict(drive_file=dict(name=7)),
+])
+def test_backup_skips_receipts_brainlayer_skips(backup, bad):
+    good = receipt()
+    ignored = receipt(snapshot_created_at='2026-12-09T01:17:00+00:00', **bad)
+    assert skips(backup('2026-12-11T12:00:00+00:00', [good, ignored]))
+
+
+# Round 2, item 1 for this gate: a corrupt or future-dated state cannot suppress the alarm.
+@pytest.mark.parametrize('label, state', [
+    ('not UTF-8', b'\xff'),
+    ('in the future', {'version': 1, 'last_pass_at': '2027-12-01T00:00:00+00:00', 'alarm_key': 'none'}),
+    ('no valid last_pass_at', {'version': 1, 'alarm_key': 'none'}),
+    ('field alarm_key', {'version': 1, 'last_pass_at': '2026-12-11T11:00:00+00:00', 'alarm_key': 3}),
+])
+def test_backup_bad_state_still_alarms(backup, label, state):
+    write_state(backup.state, state)
+    result = backup('2026-12-11T12:00:00+00:00', [])
+    assert runs(result) and label in result.stdout, result.stdout
+    assert json.loads(backup.state.read_text())['alarm_key'] == 'none'
+
+
+# ---------------------------------------------------------------- all gates
+
+@pytest.mark.parametrize('name', ['orc-triage-gate', 'disk-keeper-gate', 'backup-late-gate'])
+def test_gate_leaves_no_bytecode_in_checkout(tmp_path, name):
+    copy = tmp_path / 'gates'
+    copy.mkdir()
+    for source in GATES.iterdir():
+        if source.is_file():
+            (copy / source.name).write_bytes(source.read_bytes())
+    subprocess.run([sys.executable, str(copy / name), '--help'], capture_output=True, timeout=30,
+                   env={k: v for k, v in os.environ.items() if k != 'PYTHONDONTWRITEBYTECODE'})
+    assert not (copy / '__pycache__').exists()
+
+
+@pytest.mark.parametrize('name', ['orc-triage-gate', 'disk-keeper-gate', 'backup-late-gate'])
+def test_gate_is_executable_and_documented(name):
+    path = GATES / name
+    assert os.access(str(path), os.X_OK)
+    doc = (ROOT / 'docs' / 'scheduled-task-gates.md').read_text()
+    assert '${HOME}/Gits/golems/scripts/gates/' + name in doc
