@@ -208,7 +208,7 @@ prepare_settle() {
     CREATE TABLE scheduled_tasks(thread_id TEXT,enabled INTEGER);
     CREATE TABLE projection_projects(workspace_root TEXT);
     INSERT INTO orchestration_v2_projection_threads
-      VALUES ('fixture', json_object('worktreePath','$t3tree','settledAt',datetime('now')), NULL);
+      VALUES ('fixture', json_object('worktreePath','$t3tree','settledOverride','settled','settledAt',datetime('now')), NULL);
   "
   settle_command="$(python3 - "$REPO_ROOT/docs/trim-builds.md" <<'PYFIX'
 import json, pathlib, sys
@@ -244,6 +244,21 @@ PYFIX
   [ ! -e "$t3tree/node_modules" ]
   [ -f "$t3tree/docs.local/note" ]
   [ ! -e "$destination" ]
+}
+
+@test "settle keeps build output while another process works in the worktree" {
+  prepare_settle
+  commit_fixture_file "$t3tree" unmerged.txt
+  # A detached push or suite: cwd in the worktree, no descriptor under node_modules.
+  (cd "$t3tree" && exec sleep 60) &
+  sleeper=$!
+  run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
+  kill "$sleeper"
+  wait "$sleeper" || true
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"REFUSED"*"in use: process working directory inside worktree (pid $sleeper)"* ]] || return 1
+  [ -f "$t3tree/node_modules/output" ]
+  grep -F "REFUSED worktree: in use" "$repo/docs.local/trim-builds/receipts.tsv"
 }
 
 @test "settle trims with undetermined state and filing can retry once T3 state is available" {

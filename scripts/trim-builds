@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -113,6 +114,174 @@ def unused(target):
         raise ValueError('lsof error: cannot prove candidate unused')
 
 
+def tsv_field(text):
+    """Receipt fields are one TSV cell: control characters become spaces."""
+    return ''.join(' ' if c in '\t\r\n' else c for c in str(text))
+
+
+def inside(path, root):
+    # Case-insensitive on purpose (APFS default); over-matching only refuses more.
+    path, root = path.casefold(), str(root).casefold()
+    return path == root or path.startswith(root.rstrip('/') + '/')
+
+
+def own_chain():
+    """This process and its ancestors: the caller, not a concurrent user.
+
+    T3 runs a settle command in a subshell of a terminal shell whose cwd is the
+    worktree being settled, so the caller's own chain must not count as busy.
+    """
+    result = subprocess.run(['ps', '-A', '-o', 'pid=,ppid='], capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        raise ValueError('ps failed: cannot identify the calling process chain')
+    parent = {}
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and all(field.isdigit() for field in fields):
+            parent[int(fields[0])] = int(fields[1])
+    chain, pid = set(), os.getpid()
+    while pid > 0 and pid not in chain:
+        chain.add(pid)
+        pid = parent.get(pid, 0)
+    return chain
+
+
+def cwd_users(root):
+    """Pids outside our own chain whose current directory is inside root."""
+    text = str(root)
+    if not text.isascii() or not text.isprintable() or '\\' in text:
+        raise ValueError('worktree path cannot be matched against lsof names')
+    result = subprocess.run(['lsof', '-nP', '-d', 'cwd', '-F', 'pn'], capture_output=True, text=True, timeout=30)
+    # Same contract as unused(): warnings, errors and timeouts refuse.
+    if result.stderr or result.returncode not in (0, 1) or (result.returncode == 1 and result.stdout):
+        raise ValueError('lsof error: cannot list process working directories')
+    mine, users, pid = own_chain(), set(), None
+    for line in result.stdout.splitlines():
+        if line.startswith('p'):
+            pid = int(line[1:]) if line[1:].isdigit() else None
+        elif line.startswith('n') and pid is not None and pid not in mine and inside(line[1:], root):
+            users.add(pid)
+    return sorted(users)
+
+
+def t3_state():
+    # WORKTREE_GC_T3_DB is the golems test adapter shared with worktree-gc-state.py.
+    if os.environ.get('WORKTREE_GC_T3_DB'):
+        return Path(os.environ['WORKTREE_GC_T3_DB'])
+    home = Path(os.environ.get('T3CODE_HOME') or Path.home() / '.t3')
+    return home / 'userdata' / 'statev2.sqlite'
+
+
+def t3_key(path):
+    # T3's own worktree_path_key index: trim, backslashes to slashes, no trailing slash, lower.
+    return path.strip().replace('\\', '/').rstrip('/').lower()
+
+
+def t3_threads(root):
+    """(unsettled ids, settled ids newest first) of T3 threads bound inside root.
+
+    Reads T3's projection read-only. T3's "settled" is settledOverride == "settled".
+    Subagent children are included (the `t3 thread list` CLI hides them).
+    Returns None when this machine has no T3 state at all.
+    """
+    db = t3_state()
+    if not db.exists():
+        return None
+    key = t3_key(str(root))
+    unsettled, settled = [], []
+    connection = sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10)
+    try:
+        rows = connection.execute(
+            "SELECT thread_id, deleted_at, json_extract(payload_json, '$.worktreePath'),"
+            " json_extract(payload_json, '$.settledOverride'), json_extract(payload_json, '$.settledAt')"
+            " FROM orchestration_v2_projection_threads WHERE json_valid(payload_json)").fetchall()
+    finally:
+        connection.close()
+    for thread, deleted, path, override, settled_at in rows:
+        if deleted is not None or not isinstance(path, str) or not path.strip():
+            continue
+        bound = t3_key(path)
+        if bound != key and not bound.startswith(key + '/'):
+            continue
+        if override == 'settled':
+            settled.append((str(settled_at or ''), str(thread)))
+        else:
+            unsettled.append(str(thread))
+    return sorted(unsettled), [thread for _, thread in sorted(settled, reverse=True)]
+
+
+def settle_env():
+    """T3 passes a settle script T3CODE_WORKTREE_PATH, but no thread id."""
+    return os.environ.get('T3CODE_WORKTREE_PATH')
+
+
+def trigger(root):
+    """Who ran this: the settling thread inferred from T3 state, or the manual caller."""
+    env_path = settle_env()
+    if env_path is None:
+        return f'manual ppid={os.getppid()} thread=unknown (no T3 settle environment)'
+    if Path(env_path).absolute() != root:
+        return f't3-settle thread=unknown (T3CODE_WORKTREE_PATH is another path: {env_path})'
+    try:
+        threads = t3_threads(root)
+    except (OSError, sqlite3.Error) as error:
+        return f't3-settle thread=unknown (T3 state unreadable: {error})'
+    if threads is None:
+        return f't3-settle thread=unknown (no T3 state at {t3_state()})'
+    if not threads[1]:
+        return 't3-settle thread=unknown (no settled thread bound to this worktree in T3 state)'
+    return f't3-settle thread={threads[1][0]} (inferred: latest settled thread bound to this worktree)'
+
+
+def in_use(root):
+    """Refuse the whole worktree while anything else may still use it."""
+    users = cwd_users(root)
+    if users:
+        raise ValueError('in use: process working directory inside worktree (pid '
+                         + ','.join(map(str, users[:10])) + ('...' if len(users) > 10 else '') + ')')
+    try:
+        threads = t3_threads(root)
+    except (OSError, sqlite3.Error) as error:
+        raise ValueError(f'cannot read T3 thread bindings: {error}')
+    if threads is None:
+        if settle_env() is not None:
+            raise ValueError(f'T3 settle run but no T3 state at {t3_state()}')
+        return
+    if threads[0]:
+        raise ValueError('in use: unsettled T3 thread bound to worktree (' + ','.join(threads[0][:5])
+                         + ('...' if len(threads[0]) > 5 else '') + ')')
+
+
+def receipt_file(owner):
+    # O_NOFOLLOW protects the receipt file from a final alias.
+    directory = owner / 'docs.local' / 'trim-builds'
+    if directory.resolve() != directory:
+        raise ValueError('receipt directory is a symlink')
+    directory.mkdir(parents=True, exist_ok=True)
+    if directory.resolve() != directory:
+        raise ValueError('receipt directory is a symlink')
+    receipt = directory / 'receipts.tsv'
+    return os.fdopen(os.open(receipt, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'a')
+
+
+def write_row(out, *fields):
+    out.write('\t'.join(tsv_field(field) for field in fields) + '\n')
+    out.flush()
+    os.fsync(out.fileno())
+
+
+def record(owner, *fields):
+    """Append a row that removed nothing (a refusal or an empty run)."""
+    try:
+        with receipt_file(owner) as out:
+            fcntl.flock(out, fcntl.LOCK_EX)
+            write_row(out, *fields)
+        return True
+    except (OSError, ValueError) as error:
+        print(f'REFUSED\treceipt not written: {error}', file=sys.stderr)
+        return False
+
+
 def remove(target):
     def stop(function, path, error):
         raise error
@@ -134,10 +303,20 @@ def main():
     args = parser.parse_args()
     root = args.worktree.absolute()
     owner = identity(root)
+    who = trigger(root)
+    try:
+        in_use(root)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'REFUSED\t{root}\t{error}', file=sys.stderr)
+        if not args.dry_run:
+            record(owner, root, '', '', who, f'REFUSED worktree: {error}')
+        return 1
     failed = False
+    seen = 0
     if args.dry_run:
         print('path\tbytes\treason')
     for target in candidates(root):
+        seen += 1
         try:
             if any(c in str(target) for c in '\t\r\n'):
                 raise ValueError('path cannot be represented as TSV')
@@ -146,31 +325,26 @@ def main():
             if args.dry_run:
                 print(f'{target}\t{size}\teligible: ignored allowlisted output; no tracked files or open descriptors')
                 continue
-            # Open/lock the receipt BEFORE removal; do not delete if it cannot be
-            # written. O_NOFOLLOW protects the receipt file from a final alias.
-            directory = owner / 'docs.local' / 'trim-builds'
-            if directory.resolve() != directory:
-                raise ValueError('receipt directory is a symlink')
-            directory.mkdir(parents=True, exist_ok=True)
-            if directory.resolve() != directory:
-                raise ValueError('receipt directory is a symlink')
-            receipt = directory / 'receipts.tsv'
-            with os.fdopen(os.open(receipt, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'a') as out:
+            # Open/lock the receipt BEFORE removal; do not delete if it cannot be written.
+            with receipt_file(owner) as out:
                 fcntl.flock(out, fcntl.LOCK_EX)
                 if identity(root) != owner:
                     raise ValueError('checkout identity changed')
+                in_use(root)
                 size, mtime = validate(root, target)
                 unused(target)
                 if any(c in str(target) for c in '\t\r\n'):
                     raise ValueError('path cannot be represented as TSV')
                 remove(target)
-                out.write(f'{target}\t{size}\t{mtime}\n')
-                out.flush()
-                os.fsync(out.fileno())
+                write_row(out, target, size, mtime, who, 'TRIMMED')
             print(f'TRIMMED\t{target}\t{size}\t{mtime}')
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f'REFUSED\t{target}\t{error}', file=sys.stderr)
+            if not args.dry_run and not any(c in str(target) for c in '\t\r\n'):
+                record(owner, target, '', '', who, f'REFUSED: {error}')
             failed = True
+    if not seen and not args.dry_run and not record(owner, root, 0, '', who, 'NOTHING: no build output found'):
+        failed = True
     return int(failed)
 
 

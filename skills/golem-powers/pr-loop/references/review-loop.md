@@ -127,7 +127,7 @@ green PR you own (Etan, 2026-11-01). Take the first case that applies:
 - Green: merge it under your lane's merge law.
 - Behind: update the branch yourself whenever GitHub offers it.
 - Checks or the routed review still running: keep the watch and end the turn. That is ordinary
-  waiting, not a hold.
+  waiting, not a hold, and it names its exits (below); a check queued over 20 minutes is not running.
 - Otherwise, if you are deliberately not moving it: hold it visibly (below).
 
 **Ownership outlives the thread.** A PR stays yours until it merges, closes, or you hand it off.
@@ -165,11 +165,48 @@ authorized merge; a completed notification is not approval. If blocked, report B
 and next owner, mark the PR held (above), then hand off when appropriate. For [full stop](full-stop.md), report BLOCKED to the owner instead; never convert an upstream PR to draft or post hold comments. Always unwatch before handback or terminal completion.
 Do not leave ready work idle behind another PR's red checks.
 
+**Every wait names its exits.** Before you end a turn on any wait (a PR's checks or review, a
+worker's push or suite, a release), write three things beside it in your plan or collab: what
+**success** looks like, what **failure** looks like, and a **time bound** (a clock time, about the
+job's usual length plus half). Failure always includes:
+- the first failed check: act on it now, never wait for the rest of the run;
+- the process gone with no status or result file: it died with the turn that started it, so rerun it detached;
+- a PR that is BEHIND its base: update the branch now, never wait (a watch on a BEHIND PR never fires);
+- a check queued over 20 minutes: it has no runner, so rerun that job once. If the rerun is still
+  queued 20 minutes later, report BLOCKED with its runner label; never a second rerun.
+
+When a failure shows or the bound passes, act in that turn: update the branch, rerun the job,
+re-dispatch the work, or report BLOCKED with a named blocker and next owner. Never set a fresh
+bound to keep waiting on the same thing you have not acted on.
+
+**A push or suite outlives the turn that starts it.** A worker runs any push, pre-push hook, suite
+or build that can outlast its turn detached, with its exit status (not just its output) written to
+a result file the lead can read:
+
+```sh
+: > <result>; nohup sh -c '(<cmd>); echo "exit=$?" >> <result>' > <log> 2>&1 &
+echo "pid=$!" >> <result>
+```
+
+For a heavy suite, `<cmd>` is `heavy-run -- <suite>` (it passes the exit status through); put a
+command that needs single quotes in a script. The result file then reads: **running** = the `pid=`
+process is alive (`kill -0 <pid>`) and there is no `exit=` line; **done** = an `exit=<n>` line (0
+success, anything else failure, details in `<log>`); **gone** = the process is dead with no `exit=`
+line, or there is no result file. Gone is a failure: rerun it detached. The report names both files.
+
 **Every wait needs an owned wake source.** Name the event and its owner before ending as WAITING.
 The T3 parent-owned native watch takes precedence over cheap watcher and timer prescriptions:
-no timer wake, Monitor, scheduled PR poll or watcher child for T3 PR waiting. A blocker handoff is a
-valid endpoint without scheduling another PR check. For non-PR owned waits, retain a real completion
-or lane event; if none covers the wait, use one owned one-shot wake with its id/time recorded.
+no repeating timer wake, Monitor, scheduled PR poll or watcher child for T3 PR waiting. The watch does
+not fire on BEHIND, on a check that never starts, or at your time bound, so arm one owned one-shot
+wake, with its id/time recorded, at the **earliest** pending deadline: the time bound, or 20 minutes
+after a still-queued check was queued (the first run or its one rerun; queue time already spent counts;
+if that moment has passed, act now). On each wake, make one bounded read, act on what has passed, and
+re-arm only at the next earliest deadline. The bound wins: once it passes, act on the wait (update,
+rerun, re-dispatch or report BLOCKED) even if a queue mark is still ahead, and a check queued under 20
+minutes at the bound is reported, not rerun. A check queued 20 minutes gets its one rerun; a rerun
+queued 20 minutes means BLOCKED with its runner label. No wake is ever armed later than the bound. A blocker
+handoff is a valid endpoint without scheduling another PR check. For non-PR owned waits, retain a real
+completion or lane event and the same one-shot wake at the bound.
 Snooze alone, including `snoozedUntil`, is not wake evidence. Do not promise delivery from registration.
 
 **Offline hygiene check (diagnostic only).** `node scripts/ci/pr-wait-hygiene.mjs <snapshot.json|->`
@@ -219,6 +256,7 @@ Wait in this order. Take the first option that fits:
    Replace only on the documented exit/expiry path below, cancelling the old watcher first.
 4. **Banned:**
    - `schedule_task`, `ScheduleWakeup`, `CronCreate` or `/loop` polling turns for CI or reviews.
+     The one deadline wake per wait (above) is not a polling turn.
    - Codex collab-monitor wakes: a Codex seat never arms `/collab-monitor` or its packaged fallback.
    - `sleep N; gh pr view` loops and "watch #N" loops in a big-context lead session.
    - A duplicate watcher on the same PR: a T3 watch plus a `pr-watch`, or two `pr-watch` processes.
@@ -239,7 +277,7 @@ and the default 180s settle window must stay quiet. See the
 [exit-code table](../../../../scripts/pr-watch-lib/README.md#usage-and-exits).
 Handle every terminal exit: 0 READY: proceed to the exact-head review and authorized merge path;
 10 FAILED: fix the failure; on exit 11 HEAD_MOVED, read the new head and re-arm with that SHA;
-12 MERGED: stop; on exit 20 DEADLINE: re-arm if waiting continues or escalate;
+12 MERGED: stop; on exit 20 DEADLINE: act on the wait's exits (update, rerun or report BLOCKED), re-arming only after acting;
 30 GH_ERROR: back off and report stderr. If stderr says `state file already watched`,
 another watcher already holds this state file: a watcher is already armed; do not
 re-arm. The message includes its PID (or `unknown`) for diagnosis only.
