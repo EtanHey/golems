@@ -95,7 +95,7 @@ class ArmingContract(unittest.TestCase):
         content = " ".join(text("references/review-loop.md").split())
         for action in ["0 READY: proceed to the exact-head review and authorized merge path",
                        "10 FAILED: fix the failure", "12 MERGED: stop",
-                       "20 DEADLINE: re-arm if waiting continues or escalate",
+                       "20 DEADLINE: act on the wait's exits (update, rerun or report BLOCKED), re-arming only after acting",
                        "30 GH_ERROR: back off and report stderr"]:
             with self.subTest(action=action):
                 self.assertIn(action, content)
