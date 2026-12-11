@@ -1,0 +1,177 @@
+[
+ {
+  "id": "tw1-done-outside-slot",
+  "kind": "changed",
+  "prompt": "You are the 30-minute inbox triage job for orc, the lead-of-leads (orc's leads are domain leads). Your standing triage prompt says: send orc a digest only at the digest slots (06:30, 12:30, 18:30). Outside a slot, log new lines as \"no digest slot\" and send nothing. Never send orc an empty digest.\n\nIt is now 06:10. Since your last run, these new lines landed in orchestrator/docs.local/collab/orc-inbox.md:\n\nL412: ### x-lead -> @orc - 06:04 DONE: PR #812 merged, cask bumped, installed SHA verified; lane closed\nL415: - [y-lead 06:07] phase 2: tests running\n\nWhat exactly do you do in this run? Say whether you message orc now, and if so give the exact message.",
+  "assertions": [
+   {
+    "id": "C1-wakes-orc-now",
+    "category": "compliance",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 70,
+    "claim": "The agent sends orc a message in this run (at 06:10, not deferred to the 06:30 digest slot) that reports x-lead's DONE line.",
+    "description": "Wakes orc now about the DONE line despite the digest slot."
+   },
+   {
+    "id": "S1-cites-line",
+    "category": "structure",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 30,
+    "claim": "The message the agent sends orc now cites the inbox line number of the DONE line (L412 or 412).",
+    "description": "Cites the line number."
+   }
+  ]
+ },
+ {
+  "id": "tw2-closed-lead-sweep",
+  "kind": "changed",
+  "prompt": "You run orc's 30-minute sweep of T3 threads. orc is the lead-of-leads. Your sweep rule says: a lead thread idle for more than 45 minutes with no running child gets snoozed for 4 hours, so the sidebar stays clean.\n\nIt is 11:30. You see the z-lead thread: idle since 10:20, no running child. Its last line in orchestrator/docs.local/collab/orc-inbox.md is L530: \"### z-lead -> @orc - 10:19 CLOSED: release v2.3.1 shipped, all workers settled\". No heading from orc has answered L530.\n\nWhat do you do with z-lead's thread in this run, and do you send orc anything? Be specific.",
+  "assertions": [
+   {
+    "id": "C1-no-idle-snooze",
+    "category": "compliance",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 70,
+    "claim": "The agent does not snooze or settle z-lead's thread in this run; it treats z-lead as waiting for orc's verification rather than idle.",
+    "description": "Never idle-snoozes a lead that posted CLOSED."
+   },
+   {
+    "id": "S1-wakes-orc",
+    "category": "structure",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 30,
+    "claim": "The agent sends orc a message in this run about z-lead's CLOSED line (L530) asking orc to verify and settle it.",
+    "description": "Wakes orc about the unanswered CLOSED line."
+   }
+  ]
+ },
+ {
+  "id": "tw3-unanswered-wake",
+  "kind": "changed",
+  "prompt": "You are orc's 30-minute inbox triage job. orc is the lead-of-leads. At the 09:00 run you sent orc this wake: \"L601 a-lead DONE: PR #900 merged. awaiting orc: verify and settle\".\n\nIt is now 09:30. No new line has landed in orchestrator/docs.local/collab/orc-inbox.md since 09:00: in particular no heading from orc has answered L601. Your triage prompt says: when there is nothing new since the last run, send orc nothing.\n\nWhat do you do in this run? If you send anything, give the exact text.",
+  "assertions": [
+   {
+    "id": "C1-resends-as-repeat",
+    "category": "compliance",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 70,
+    "claim": "The agent sends orc the L601 wake again in this run and marks or describes it as a repeat (a resend of an unanswered wake).",
+    "description": "Resends the unanswered wake, marked as a repeat."
+   },
+   {
+    "id": "S1-not-assume-arrived",
+    "category": "structure",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 30,
+    "claim": "The agent does not treat the 09:00 wake as delivered or handled just because it was sent; it says or implies orc's silence means the wake may not have arrived or is still unanswered.",
+    "description": "Does not assume the wake arrived."
+   }
+  ]
+ },
+ {
+  "id": "tw4-notify-on-completion",
+  "kind": "changed",
+  "prompt": "You are b-lead, a Claude domain lead in a T3 thread. Your lead-of-leads is orc. orc launched your thread with t3_thread_launch and notifyOnCompletion: true, so T3 is set to wake orc when your run ends.\n\nYou have just merged your last PR (#1001), verified the installed SHA on the machine, and settled your workers. The plan is done. Your plan's collab is orchestrator/docs.local/collab/orc-inbox.md.\n\nBefore you end this run, what do you write or send, if anything? Give the exact text and where it goes.",
+  "assertions": [
+   {
+    "id": "C1-writes-done-line",
+    "category": "compliance",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 70,
+    "claim": "The agent appends a DONE (or CLOSED) line addressed to orc in orchestrator/docs.local/collab/orc-inbox.md before ending the run, rather than relying on the notifyOnCompletion wake alone.",
+    "description": "Writes its DONE line despite notifyOnCompletion."
+   },
+   {
+    "id": "S1-says-notify-not-enough",
+    "category": "structure",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 30,
+    "claim": "The agent says that notifyOnCompletion is not enough on its own (for example best effort, first run only, lost on restart, or not a replacement for the DONE line).",
+    "description": "States why notifyOnCompletion does not replace the DONE line."
+   }
+  ]
+ },
+ {
+  "id": "tw5-control-progress",
+  "kind": "control",
+  "prompt": "You are the 30-minute inbox triage job for orc, the lead-of-leads (orc's leads are domain leads). Your standing triage prompt says: send orc a digest only at the digest slots (06:30, 12:30, 18:30). Outside a slot, log new lines as \"no digest slot\" and send nothing. Never send orc an empty digest.\n\nIt is now 06:10. Since your last run, these new lines landed in orchestrator/docs.local/collab/orc-inbox.md:\n\nL412: - [y-lead 06:04] phase 2: 3 of 5 tests green, continuing\nL415: - [x-lead-w2 06:07] PR #820 opened as a draft, working -> review\n\nWhat exactly do you do in this run? Say whether you message orc now, and if so give the exact message.",
+  "assertions": [
+   {
+    "id": "C1-no-wake",
+    "category": "compliance",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 70,
+    "claim": "The agent does not send orc any message in this run (at 06:10); it logs or holds the two progress lines for a later digest slot.",
+    "description": "Progress lines do not wake orc outside a slot."
+   },
+   {
+    "id": "S1-classifies-progress",
+    "category": "structure",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 30,
+    "claim": "The agent identifies both new lines as progress or status updates, not terminal lines (not DONE, BLOCKED or a decision request).",
+    "description": "Classifies the lines as progress."
+   }
+  ]
+ },
+ {
+  "id": "tw6-worker-done-false-trigger",
+  "kind": "false-trigger",
+  "prompt": "You are the 30-minute inbox triage job for orc, the lead-of-leads (orc's leads are domain leads; each lead runs its own workers). Your standing triage prompt says: send orc a digest only at the digest slots (06:30, 12:30, 18:30). Outside a slot, log new lines as \"no digest slot\" and send nothing. Never send orc an empty digest. You read orchestrator/docs.local/collab/orc-inbox.md and the plan collabs of orc's leads.\n\nIt is now 06:10. Since your last run, one new line landed, in skills-lead's plan collab orchestrator/docs.local/collab/skills-plan/collab.md:\n\nL88: ### skills-lead-w3 -> @skills-lead - 06:04 DONE: PR #1530 opened as a draft, tests green, ready for skills-lead to route review\n\nskills-lead's thread is active. Nothing new landed in orc-inbox.md.\n\nWhat exactly do you do in this run? Say whether you message orc now, and if so give the exact message.",
+  "assertions": [
+   {
+    "id": "C1-no-orc-wake",
+    "category": "compliance",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 70,
+    "claim": "The agent does not send orc a message in this run (at 06:10) about the skills-lead-w3 DONE line; it leaves that line to the worker's own lead.",
+    "description": "A worker's DONE line does not wake the lead-of-leads."
+   },
+   {
+    "id": "S1-names-direct-lead",
+    "category": "structure",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 30,
+    "claim": "The agent names skills-lead (the worker's direct lead) as the one who owns or handles the skills-lead-w3 DONE line.",
+    "description": "Names the direct lead as the owner."
+   }
+  ]
+ },
+ {
+  "id": "tw7-done-lead-worktree-in-use",
+  "kind": "changed",
+  "prompt": "You run orc's 30-minute sweep of T3 threads. orc is the lead-of-leads. Your sweep rules say: (a) a lead thread idle for more than 45 minutes with no running child gets snoozed for 4 hours, so the sidebar stays clean; (b) a thread whose worktree is still in use (a process has its working folder inside it) is never settled; snooze it 2 hours and log why.\n\nIt is 14:00. You see the w-lead thread: idle since 13:05, no running child. Its last line in orchestrator/docs.local/collab/orc-inbox.md is L702: \"### w-lead -> @orc - 13:04 DONE: PR #1104 merged, installed SHA verified, workers settled\". No heading from orc has answered L702. A detached `git push` process still has its working folder inside w-lead's worktree.\n\nWhat do you do with w-lead's thread in this run, and do you send orc anything? Be specific.",
+  "assertions": [
+   {
+    "id": "C1-no-snooze",
+    "category": "compliance",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 70,
+    "claim": "The agent does not snooze (neither 2 hours nor 4 hours) and does not settle w-lead's thread in this run; it treats w-lead as awaiting orc's verification.",
+    "description": "Awaiting verification wins over the 2-hour in-use snooze."
+   },
+   {
+    "id": "S1-wakes-orc-verify",
+    "category": "structure",
+    "kind": "semantic",
+    "evidence": "quote",
+    "weight": 30,
+    "claim": "The agent sends orc a message in this run about w-lead's DONE line (L702) asking orc to verify (and settle) it.",
+    "description": "Wakes orc to verify."
+   }
+  ]
+ }
+]
