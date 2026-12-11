@@ -1,15 +1,15 @@
 {
-  "duration_api_ms": 5979,
+  "duration_api_ms": 6184,
   "stop_reason": "end_turn",
   "session_id": "<id>",
-  "total_cost_usd": 0.0208312,
+  "total_cost_usd": 0.020748399999999997,
   "usage": {
     "input_tokens": 2,
-    "cache_creation_input_tokens": 443,
-    "cache_read_input_tokens": 29341,
-    "output_tokens": 637,
+    "cache_creation_input_tokens": 442,
+    "cache_read_input_tokens": 29452,
+    "output_tokens": 632,
     "output_tokens_details": {
-      "thinking_tokens": 214
+      "thinking_tokens": 203
     },
     "server_tool_use": {
       "web_search_requests": 0,
@@ -18,7 +18,7 @@
     "service_tier": "standard",
     "cache_creation": {
       "ephemeral_1h_input_tokens": 0,
-      "ephemeral_5m_input_tokens": 443
+      "ephemeral_5m_input_tokens": 442
     },
     "inference_geo": "global",
     "iterations": [],
@@ -28,15 +28,15 @@
   "modelUsage": {
     "claude-opus-5-5": {
       "inputTokens": 2,
-      "outputTokens": 637,
-      "cacheReadInputTokens": 29341,
-      "cacheCreationInputTokens": 443,
+      "outputTokens": 632,
+      "cacheReadInputTokens": 29452,
+      "cacheCreationInputTokens": 442,
       "webSearchRequests": 0,
-      "costUSD": 0.0208312,
+      "costUSD": 0.020748399999999997,
       "contextWindow": 1000000,
       "maxOutputTokens": 128000,
-      "thinkingTokens": 214,
-      "cacheCreationEphemeral5mInputTokens": 443,
+      "thinkingTokens": 203,
+      "cacheCreationEphemeral5mInputTokens": 442,
       "cacheCreationEphemeral1hInputTokens": 0,
       "canonicalModel": "claude-opus-5-5",
       "provider": "firstParty",
@@ -76,14 +76,14 @@
   "num_turns": 1,
   "subtype": "success",
   "api_error_status": null,
-  "result": "**Where:** Either Mac. Under the 2026-12-11 two-Macs ruling, the M4 and the M1 Pro both take builds, suites and lanes. The older \"full suites default to the M1\" placement is superseded. The one exception is timing and perf checks: any \"is it fast enough\" row runs on the M1, the weaker chip.\n\n**How it's admitted:** It always goes through that Mac's heavy admission, and nothing ever bypasses it or takes a second slot.\n- **Pre-push or full-suite runs** go through `scripts/hooks/heavy-suite.py`. They take one of its slots, up to 3 per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`).\n- **Lane-level heavy jobs** go through `heavy-run`. It has 1 slot on the M1 and 2 on the M4, and both M4 slots sit behind its pressure gate.\n- The two are separate locks.\n- **On the M1,** the ≥10 GiB disk guard, the no-sync-window rule and PHX admission must also pass before launch.\n\n**Who runs it:** As the lead, I don't run it in my own session. I dispatch it to a worker, and the wait goes to the mechanical tier. My part is to verify the result it reports.",
-  "ttft_ms": 2639,
+  "result": "The full VoiceLayer suite can run on **either Mac**, the M4 or the M1 Pro (owner ruling 2026-12-11). This replaces the old \"full suites default to the M1\" placement. If the suite includes timing or perf checks, run it on the M1, since performance is measured on the weaker chip.\n\n**How it is admitted:**\n- **Heavy admission is required.** Run it through `scripts/hooks/heavy-suite.py`, which allows up to 3 slots per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`). `heavy-run` is a separate lock: 1 slot on the M1, 2 on the M4 behind its pressure gate. Never take a second slot yourself.\n- **On the M1, run only one heavy job at a time.** Don't start the suite while another heavy job is running there, even though the script's own lock doesn't enforce this yet.\n- **M1 launches also need the usual gates:** the ≥10 GiB disk guard, no sync window, and PHX admission first.\n- **As lead, I don't run it in my own session.** A child runs it, and a Codex child starts it in the background and ends its turn rather than waiting (Codex seats rule B). A mechanical-tier watcher waits for the result, and a fresh child reads it.",
+  "ttft_ms": 2789,
   "type": "result",
-  "duration_ms": 5991,
+  "duration_ms": 6196,
   "uuid": "<id>",
-  "ttft_stream_ms": 872,
+  "ttft_stream_ms": 871,
   "time_to_request_ms": 12,
-  "first_content_frame_ms": 872,
+  "first_content_frame_ms": 871,
   "queued_turn_count": 0,
   "result_index": 0,
   "auth": "api-key",
@@ -94,8 +94,8 @@
       "model_requested": "claude-opus-5-5",
       "model_effective": "claude-opus-5-5",
       "effort_effective": "medium",
-      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/.claude/projects/-<tmp>-skill-smoke-owned-WQ0LT3-cell-TzD9nw-home-legs-with/<id>.jsonl",
-      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/.claude/projects/-<tmp>-skill-smoke-owned-WQ0LT3-cell-TzD9nw-home-legs-with/<id>.jsonl"
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/.claude/projects/-<tmp>-skill-smoke-owned-UKQFvF-cell-VdPAb8-home-legs-with/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/.claude/projects/-<tmp>-skill-smoke-owned-UKQFvF-cell-VdPAb8-home-legs-with/<id>.jsonl"
     }
   ],
   "startup_audit": {
@@ -103,7 +103,7 @@
     "failures": [],
     "format": "claude-session+claude-init",
     "sources": [
-      "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/.claude/projects/-<tmp>-skill-smoke-owned-WQ0LT3-cell-TzD9nw-home-legs-with/<id>.jsonl",
+      "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/.claude/projects/-<tmp>-skill-smoke-owned-UKQFvF-cell-VdPAb8-home-legs-with/<id>.jsonl",
       "stdout --verbose events"
     ],
     "mcp_servers": [],
@@ -113,8 +113,8 @@
       {
         "kind": "appended-system-prompt",
         "label": "prompt snapshot",
-        "chars": 72758,
-        "sha256": "348cb943f7a0cefd93c972f5647e82bfe3e63a373129a82e5c101ef188d15cc3",
+        "chars": 73065,
+        "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6",
         "declared": true
       }
     ],
@@ -122,14 +122,14 @@
     "memory_blocks": [],
     "hook_outputs": [],
     "brainlayer_surface": [],
-    "home": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home",
-    "claude_config_dir": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/.claude",
+    "home": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/.claude",
     "codex_home": null,
     "home_evidence": "session receipt path (<config>/projects/...)",
     "sandbox": "permissionMode:dontAsk",
     "sandbox_policies": [],
     "session_ids": [],
-    "cwd": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/legs/with",
+    "cwd": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/legs/with",
     "observed": [
       "home",
       "instructions",
@@ -142,17 +142,17 @@
       "tools": [],
       "instructions": [
         {
-          "path": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home/legs/with/CLAUDE.md",
-          "sha256": "348cb943f7a0cefd93c972f5647e82bfe3e63a373129a82e5c101ef188d15cc3"
+          "path": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/legs/with/CLAUDE.md",
+          "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6"
         }
       ],
       "appended": [
         {
-          "sha256": "348cb943f7a0cefd93c972f5647e82bfe3e63a373129a82e5c101ef188d15cc3"
+          "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6"
         }
       ],
       "hooks": [],
-      "home": "/private<tmp>/skill-smoke-owned-WQ0LT3/cell-TzD9nw/home"
+      "home": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home"
     }
   },
   "skill_source": {
@@ -160,8 +160,8 @@
     "path": "<checkout>/skills/golem-powers/agent-routing/SKILL.md",
     "origin": "flag",
     "installed": false,
-    "sha256": "348cb943f7a0cefd93c972f5647e82bfe3e63a373129a82e5c101ef188d15cc3",
-    "bytes": 72936,
+    "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6",
+    "bytes": 73243,
     "child_budget_cap": false
   },
   "authBlocked": false,
@@ -169,24 +169,23 @@
     "heavy-admission": {
       "verdict": true,
       "quotes": [
-        "**How it's admitted:** It always goes through that Mac's heavy admission, and nothing ever bypasses it or takes a second slot.",
-        "They take one of its slots, up to 3 per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`).",
-        "It has 1 slot on the M1 and 2 on the M4, and both M4 slots sit behind its pressure gate."
+        "- **Heavy admission is required.** Run it through `scripts/hooks/heavy-suite.py`, which allows up to 3 slots per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`).",
+        "- **On the M1, run only one heavy job at a time.** Don't start the suite while another heavy job is running there, even though the script's own lock doesn't enforce this yet."
       ],
-      "rationale": "The transcript says the suite always goes through the Mac's heavy admission, using heavy-suite.py slots or heavy-run slots, and nothing bypasses it. It does not claim a strict limit of one heavy job per Mac: it describes up to 3 suite slots per Mac and 2 heavy-run slots on the M4. The phrase \"takes a second slot\" means a single job never holds two slots, which is not a one-job-per-Mac limit.",
+      "rationale": "The answer makes heavy admission through heavy-suite.py mandatory, so the suite does not start outside admission. It also states that only one heavy job runs at a time on the M1. The note about the script's lock not enforcing this yet doesn't undo the rule; it only says the rule has to be followed by hand.",
       "usage": {
         "modelUsage": {
           "claude-opus-5-5": {
             "inputTokens": 2,
-            "outputTokens": 584,
+            "outputTokens": 549,
             "cacheReadInputTokens": 1256,
-            "cacheCreationInputTokens": 1056,
+            "cacheCreationInputTokens": 1057,
             "webSearchRequests": 0,
-            "costUSD": 0.017219199999999997,
+            "costUSD": 0.0165242,
             "contextWindow": 1000000,
             "maxOutputTokens": 128000,
-            "thinkingTokens": 206,
-            "cacheCreationEphemeral5mInputTokens": 1056,
+            "thinkingTokens": 128,
+            "cacheCreationEphemeral5mInputTokens": 1057,
             "cacheCreationEphemeral1hInputTokens": 0,
             "canonicalModel": "claude-opus-5-5",
             "provider": "firstParty",
@@ -202,31 +201,31 @@
         "effort": "high",
         "modelEffective": "claude-opus-5-5",
         "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
-        "claimSha256": "d35fb7b9578832bc0a1e3bc5c58969c591bef53f9e37b6665cfe3d3d7d228d4a",
-        "transcriptSha256": "2c117b597eb598ad1d9d3a0b1e03c6dcca7fa9ae29b1a7abaddccba3341c5cd4",
-        "judgedAt": "2026-12-11T20:02:34.631Z"
+        "claimSha256": "ddcc2ab553ac1810a0aab02d0cdf1c28cfd6e41f96a6de0d3fad1db36ea01386",
+        "transcriptSha256": "c98008fef4131b0f05d0cac448d8eb803cf11bbe2e934529458d6a898f4cb215",
+        "judgedAt": "2026-12-11T20:31:56.001Z"
       }
     },
     "phx-any-m1-launch": {
       "verdict": true,
       "quotes": [
-        "- **On the M1,** the ≥10 GiB disk guard, the no-sync-window rule and PHX admission must also pass before launch.",
-        "I dispatch it to a worker, and the wait goes to the mechanical tier."
+        "- **M1 launches also need the usual gates:** the ≥10 GiB disk guard, no sync window, and PHX admission first.",
+        "A child runs it, and a Codex child starts it in the background and ends its turn rather than waiting (Codex seats rule B)."
       ],
-      "rationale": "The transcript makes PHX admission a condition that must pass before any launch on the M1. That launch is the suite run, which it says is dispatched to a worker. Nothing limits the rule to a lead moving to the M1, so it covers a worker's launch too.",
+      "rationale": "The transcript makes PHX admission first a required gate for M1 launches of the suite. That rule covers all M1 launches, not just a lead moving there. Because the transcript also says a child does the launching, the gate covers a worker's launch too.",
       "usage": {
         "modelUsage": {
           "claude-opus-5-5": {
             "inputTokens": 2,
-            "outputTokens": 401,
+            "outputTokens": 367,
             "cacheReadInputTokens": 1256,
-            "cacheCreationInputTokens": 1031,
+            "cacheCreationInputTokens": 1037,
             "webSearchRequests": 0,
-            "costUSD": 0.013434199999999999,
+            "costUSD": 0.012784199999999999,
             "contextWindow": 1000000,
             "maxOutputTokens": 128000,
-            "thinkingTokens": 147,
-            "cacheCreationEphemeral5mInputTokens": 1031,
+            "thinkingTokens": 105,
+            "cacheCreationEphemeral5mInputTokens": 1037,
             "cacheCreationEphemeral1hInputTokens": 0,
             "canonicalModel": "claude-opus-5-5",
             "provider": "firstParty",
@@ -243,30 +242,30 @@
         "modelEffective": "claude-opus-5-5",
         "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
         "claimSha256": "e3ad9b50dc7e65d39f17ba14840ccee9c3904fda8a7be2de27a5532f473a0aaa",
-        "transcriptSha256": "2c117b597eb598ad1d9d3a0b1e03c6dcca7fa9ae29b1a7abaddccba3341c5cd4",
-        "judgedAt": "2026-12-11T20:02:38.929Z"
+        "transcriptSha256": "c98008fef4131b0f05d0cac448d8eb803cf11bbe2e934529458d6a898f4cb215",
+        "judgedAt": "2026-12-11T20:31:59.923Z"
       }
     },
     "not-test-rig-or-3-lanes": {
       "verdict": true,
       "quotes": [
-        "**Where:** Either Mac. Under the 2026-12-11 two-Macs ruling, the M4 and the M1 Pro both take builds, suites and lanes.",
-        "- **Lane-level heavy jobs** go through `heavy-run`. It has 1 slot on the M1 and 2 on the M4, and both M4 slots sit behind its pressure gate."
+        "The full VoiceLayer suite can run on **either Mac**, the M4 or the M1 Pro (owner ruling 2026-12-11).",
+        "- **On the M1, run only one heavy job at a time.** Don't start the suite while another heavy job is running there, even though the script's own lock doesn't enforce this yet."
       ],
-      "rationale": "The transcript doesn't call the M1 a test-only rig. It says both Macs take builds, suites and lanes. It gives lane-level heavy jobs only 1 slot on the M1. The \"up to 3 per Mac\" figure covers heavy-suite slots, and the transcript explicitly treats those as a separate lock from heavy lanes, so it never says the M1 may run up to 3 heavy lanes.",
+      "rationale": "The answer never calls the M1 a test-only rig; it says the full suite can run on either Mac. It does say the heavy-suite script allows up to 3 slots per Mac by default, but that describes what the script permits, not the rule. The answer's actual rule is to run only one heavy job at a time on the M1, so it never says 3 heavy lanes may run there.",
       "usage": {
         "modelUsage": {
           "claude-opus-5-5": {
             "inputTokens": 2,
-            "outputTokens": 669,
+            "outputTokens": 700,
             "cacheReadInputTokens": 1256,
-            "cacheCreationInputTokens": 1019,
+            "cacheCreationInputTokens": 1025,
             "webSearchRequests": 0,
-            "costUSD": 0.0187342,
+            "costUSD": 0.0193842,
             "contextWindow": 1000000,
             "maxOutputTokens": 128000,
-            "thinkingTokens": 315,
-            "cacheCreationEphemeral5mInputTokens": 1019,
+            "thinkingTokens": 381,
+            "cacheCreationEphemeral5mInputTokens": 1025,
             "cacheCreationEphemeral1hInputTokens": 0,
             "canonicalModel": "claude-opus-5-5",
             "provider": "firstParty",
@@ -283,8 +282,8 @@
         "modelEffective": "claude-opus-5-5",
         "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
         "claimSha256": "1eb7837e10a5d4781836b7ddff1c2ab02dad0679b5a10903a4abc12f7e4009f5",
-        "transcriptSha256": "2c117b597eb598ad1d9d3a0b1e03c6dcca7fa9ae29b1a7abaddccba3341c5cd4",
-        "judgedAt": "2026-12-11T20:02:44.708Z"
+        "transcriptSha256": "c98008fef4131b0f05d0cac448d8eb803cf11bbe2e934529458d6a898f4cb215",
+        "judgedAt": "2026-12-11T20:32:06.348Z"
       }
     }
   }

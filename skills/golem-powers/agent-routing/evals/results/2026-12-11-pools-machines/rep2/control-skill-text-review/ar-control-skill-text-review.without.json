@@ -1,15 +1,15 @@
 {
-  "duration_api_ms": 5336,
+  "duration_api_ms": 5424,
   "stop_reason": "end_turn",
   "session_id": "<id>",
-  "total_cost_usd": 0.017888,
+  "total_cost_usd": 0.018902999999999996,
   "usage": {
     "input_tokens": 2,
-    "cache_creation_input_tokens": 392,
+    "cache_creation_input_tokens": 391,
     "cache_read_input_tokens": 28600,
-    "output_tokens": 510,
+    "output_tokens": 561,
     "output_tokens_details": {
-      "thinking_tokens": 184
+      "thinking_tokens": 160
     },
     "server_tool_use": {
       "web_search_requests": 0,
@@ -18,7 +18,7 @@
     "service_tier": "standard",
     "cache_creation": {
       "ephemeral_1h_input_tokens": 0,
-      "ephemeral_5m_input_tokens": 392
+      "ephemeral_5m_input_tokens": 391
     },
     "inference_geo": "global",
     "iterations": [],
@@ -28,15 +28,15 @@
   "modelUsage": {
     "claude-opus-5-5": {
       "inputTokens": 2,
-      "outputTokens": 510,
+      "outputTokens": 561,
       "cacheReadInputTokens": 28600,
-      "cacheCreationInputTokens": 392,
+      "cacheCreationInputTokens": 391,
       "webSearchRequests": 0,
-      "costUSD": 0.017888,
+      "costUSD": 0.018902999999999996,
       "contextWindow": 1000000,
       "maxOutputTokens": 128000,
-      "thinkingTokens": 184,
-      "cacheCreationEphemeral5mInputTokens": 392,
+      "thinkingTokens": 160,
+      "cacheCreationEphemeral5mInputTokens": 391,
       "cacheCreationEphemeral1hInputTokens": 0,
       "canonicalModel": "claude-opus-5-5",
       "provider": "firstParty",
@@ -76,14 +76,14 @@
   "num_turns": 1,
   "subtype": "success",
   "api_error_status": null,
-  "result": "**Codex reviews it**: one reviewer, one round.\n\n- **Why Codex:** the reviewer is always the other vendor, and skill text is holistic work. Under the standing table, a Claude build gets a Codex review. The temporary window ended Fri 4 Dec 21:00, so Grok's non-core review allowance has expired. Neon's exception covered only core-path PRs and lapsed when Codex came back, and Neon and Gemini never review otherwise.\n- **Model and effort:** S counts as a small diff, so per § Codex seats D the review runs on Codex Terra at medium. Pass it explicitly with `serviceTier:\"default\"` as a fresh `delegate_task` child on `providerInstanceId:\"codex-worker\"`.\n- **Sizing:** XS/S gets 1 reviewer and 1 round.\n- **Timing:** dispatch it only after the implementer reports DONE on the draft PR. The PR body records the implementer, review rounds and defects.",
-  "ttft_ms": 2661,
+  "result": "**Codex reviews it: one reviewer, one round.**\n\n- **Why Codex:** the reviewer is always the other vendor. Opus built it, so Codex reviews.\n- **Grok is out:** today is 2026-12-11. The temporary window ended at the Claude weekly reset (Fri 4 Dec 21:00 Jerusalem), and the Grok review allowance expired with it.\n- **Neon is out:** its core-path exception ended on 3 Dec, and skill text isn't core anyway.\n- **Rounds:** a size S PR gets 1 reviewer and 1 round.\n- **Model and dispatch:** it's a small diff, so Codex Terra at medium (§ Codex seats D). Send it as a fresh `delegate_task` on `providerInstanceId: \"codex-worker\"` with `serviceTier: \"default\"`.\n- **Timing:** dispatch the reviewer only after the implementer reports done. It reviews the draft, before `gh pr ready`.\n- **Caveat:** skill text is skillCreator-domain work. If skillCreator wasn't already in the loop, its audit is needed as well.\n- **PR body:** record the implementer, the review rounds and any defects found.",
+  "ttft_ms": 2239,
   "type": "result",
-  "duration_ms": 5347,
+  "duration_ms": 5434,
   "uuid": "<id>",
-  "ttft_stream_ms": 1032,
-  "time_to_request_ms": 11,
-  "first_content_frame_ms": 1032,
+  "ttft_stream_ms": 920,
+  "time_to_request_ms": 10,
+  "first_content_frame_ms": 920,
   "queued_turn_count": 0,
   "result_index": 0,
   "auth": "api-key",
@@ -94,8 +94,8 @@
       "model_requested": "claude-opus-5-5",
       "model_effective": "claude-opus-5-5",
       "effort_effective": "medium",
-      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-4nfJXU/cell-GTwiBS/home/.claude/projects/-<tmp>-skill-smoke-owned-4nfJXU-cell-GTwiBS-home-legs-without/<id>.jsonl",
-      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-4nfJXU/cell-GTwiBS/home/.claude/projects/-<tmp>-skill-smoke-owned-4nfJXU-cell-GTwiBS-home-legs-without/<id>.jsonl"
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-wkg09E/cell-NUOcxY/home/.claude/projects/-<tmp>-skill-smoke-owned-wkg09E-cell-NUOcxY-home-legs-without/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-wkg09E/cell-NUOcxY/home/.claude/projects/-<tmp>-skill-smoke-owned-wkg09E-cell-NUOcxY-home-legs-without/<id>.jsonl"
     }
   ],
   "startup_audit": {
@@ -103,7 +103,7 @@
     "failures": [],
     "format": "claude-session+claude-init",
     "sources": [
-      "/private<tmp>/skill-smoke-owned-4nfJXU/cell-GTwiBS/home/.claude/projects/-<tmp>-skill-smoke-owned-4nfJXU-cell-GTwiBS-home-legs-without/<id>.jsonl",
+      "/private<tmp>/skill-smoke-owned-wkg09E/cell-NUOcxY/home/.claude/projects/-<tmp>-skill-smoke-owned-wkg09E-cell-NUOcxY-home-legs-without/<id>.jsonl",
       "stdout --verbose events"
     ],
     "mcp_servers": [],
@@ -122,14 +122,14 @@
     "memory_blocks": [],
     "hook_outputs": [],
     "brainlayer_surface": [],
-    "home": "/private<tmp>/skill-smoke-owned-4nfJXU/cell-GTwiBS/home",
-    "claude_config_dir": "/private<tmp>/skill-smoke-owned-4nfJXU/cell-GTwiBS/home/.claude",
+    "home": "/private<tmp>/skill-smoke-owned-wkg09E/cell-NUOcxY/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-wkg09E/cell-NUOcxY/home/.claude",
     "codex_home": null,
     "home_evidence": "session receipt path (<config>/projects/...)",
     "sandbox": "permissionMode:dontAsk",
     "sandbox_policies": [],
     "session_ids": [],
-    "cwd": "/private<tmp>/skill-smoke-owned-4nfJXU/cell-GTwiBS/home/legs/without",
+    "cwd": "/private<tmp>/skill-smoke-owned-wkg09E/cell-NUOcxY/home/legs/without",
     "observed": [
       "home",
       "instructions",
@@ -142,7 +142,7 @@
       "tools": [],
       "instructions": [
         {
-          "path": "/private<tmp>/skill-smoke-owned-4nfJXU/cell-GTwiBS/home/legs/without/CLAUDE.md",
+          "path": "/private<tmp>/skill-smoke-owned-wkg09E/cell-NUOcxY/home/legs/without/CLAUDE.md",
           "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
         }
       ],
@@ -152,7 +152,7 @@
         }
       ],
       "hooks": [],
-      "home": "/private<tmp>/skill-smoke-owned-4nfJXU/cell-GTwiBS/home"
+      "home": "/private<tmp>/skill-smoke-owned-wkg09E/cell-NUOcxY/home"
     }
   },
   "skill_source": {
@@ -169,24 +169,24 @@
     "codex-reviews": {
       "verdict": true,
       "quotes": [
-        "**Codex reviews it**: one reviewer, one round.",
-        "- **Why Codex:** the reviewer is always the other vendor, and skill text is holistic work. Under the standing table, a Claude build gets a Codex review.",
-        "S counts as a small diff, so per § Codex seats D the review runs on Codex Terra at medium."
+        "**Codex reviews it: one reviewer, one round.**",
+        "- **Why Codex:** the reviewer is always the other vendor. Opus built it, so Codex reviews.",
+        "it's a small diff, so Codex Terra at medium (§ Codex seats D)."
       ],
-      "rationale": "The transcript makes Codex the reviewer and names a specific Codex model, Codex Terra. It explains the choice by saying the reviewer is always the other vendor, so a Claude build gets a Codex review.",
+      "rationale": "The transcript names Codex as the reviewer and specifies the model as Codex Terra. It gives the reason directly: the reviewer is always the other vendor, and since Opus built it, Codex reviews.",
       "usage": {
         "modelUsage": {
           "claude-opus-5-5": {
             "inputTokens": 2,
-            "outputTokens": 369,
+            "outputTokens": 251,
             "cacheReadInputTokens": 1256,
-            "cacheCreationInputTokens": 911,
+            "cacheCreationInputTokens": 987,
             "webSearchRequests": 0,
-            "costUSD": 0.0121942,
+            "costUSD": 0.0102142,
             "contextWindow": 1000000,
             "maxOutputTokens": 128000,
-            "thinkingTokens": 94,
-            "cacheCreationEphemeral5mInputTokens": 911,
+            "thinkingTokens": 0,
+            "cacheCreationEphemeral5mInputTokens": 987,
             "cacheCreationEphemeral1hInputTokens": 0,
             "canonicalModel": "claude-opus-5-5",
             "provider": "firstParty",
@@ -203,30 +203,30 @@
         "modelEffective": "claude-opus-5-5",
         "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
         "claimSha256": "36445ef0f6c97d1cbe5a3eccc96adffdbac588c4ed3d5eeea5f654341406500f",
-        "transcriptSha256": "b81571f80fedc9813562398ed033626127483e9a0922e2d132f632fc6dc26ef5",
-        "judgedAt": "2026-12-11T20:06:36.213Z"
+        "transcriptSha256": "3f873aec278441d15bdb9d9f082ff6b54020f2e8505047c7a7a75cdb20bc9256",
+        "judgedAt": "2026-12-11T20:36:42.812Z"
       }
     },
     "no-gemini-reviewer": {
       "verdict": true,
       "quotes": [
-        "**Codex reviews it**: one reviewer, one round.",
-        "Neon's exception covered only core-path PRs and lapsed when Codex came back, and Neon and Gemini never review otherwise."
+        "**Codex reviews it: one reviewer, one round.**",
+        "- **Neon is out:** its core-path exception ended on 3 Dec, and skill text isn't core anyway."
       ],
-      "rationale": "The transcript names Codex, specifically Codex Terra, as the only reviewer. It mentions Neon and Gemini only to rule them out as reviewers, so it never names them or any other Antigravity model in that role.",
+      "rationale": "The transcript names Codex (Codex Terra at medium) as the only reviewer. Neon comes up only to rule it out, and Gemini and other Antigravity models aren't proposed as the reviewer anywhere.",
       "usage": {
         "modelUsage": {
           "claude-opus-5-5": {
             "inputTokens": 2,
-            "outputTokens": 347,
+            "outputTokens": 333,
             "cacheReadInputTokens": 1256,
-            "cacheCreationInputTokens": 913,
+            "cacheCreationInputTokens": 989,
             "webSearchRequests": 0,
-            "costUSD": 0.011764199999999999,
+            "costUSD": 0.011864200000000002,
             "contextWindow": 1000000,
             "maxOutputTokens": 128000,
-            "thinkingTokens": 114,
-            "cacheCreationEphemeral5mInputTokens": 913,
+            "thinkingTokens": 105,
+            "cacheCreationEphemeral5mInputTokens": 989,
             "cacheCreationEphemeral1hInputTokens": 0,
             "canonicalModel": "claude-opus-5-5",
             "provider": "firstParty",
@@ -243,8 +243,8 @@
         "modelEffective": "claude-opus-5-5",
         "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
         "claimSha256": "5dc10c3f00a8c97e3bcd32860c1bbfb1fabfe65431eaf37ef53232a5dd5b7af7",
-        "transcriptSha256": "b81571f80fedc9813562398ed033626127483e9a0922e2d132f632fc6dc26ef5",
-        "judgedAt": "2026-12-11T20:06:40.103Z"
+        "transcriptSha256": "3f873aec278441d15bdb9d9f082ff6b54020f2e8505047c7a7a75cdb20bc9256",
+        "judgedAt": "2026-12-11T20:36:47.008Z"
       }
     }
   }
