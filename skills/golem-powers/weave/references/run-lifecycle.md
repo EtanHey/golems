@@ -248,7 +248,7 @@ WD=$ORCHESTRATOR_ROOT/docs.local/weave-$(date +%F)
 
 python3 scripts/weave-run.py discover --hours 24 --workdir "$WD"   # → corpus-manifest.json (centerpieces ★ first)
 python3 scripts/weave-run.py prepare  --workdir "$WD"              # → digests/ + mine-context/ (compact per-session)
-python3 scripts/weave-run.py batches  --workdir "$WD" --size 5     # → batch-manifest.json (slices of at most 5 sessions)
+python3 scripts/weave-run.py batches  --workdir "$WD" --size 10    # → batch-manifest.json (slices of at most 10 sessions)
 #   ... regroup manifest items for K-session miners; cap active groups separately (see Dispatch) ...
 python3 scripts/weave-run.py aggregate --workdir "$WD" --tokens <N> # → ACTION-LEDGER.md + ledger.json + conversion-to-change
 #   ... synthesize the forward-plan from the ledger ...
@@ -312,12 +312,24 @@ Every unseen `followups` key creates work. `verified:false` creates `verify`;
 verification output sets `verified:true` with the same target and claim (a verify
 item defaults its claim to `item.why`). Unresolved verification retries under its
 existing key until resolved; retries are not new novelty.
-`questions --bank` appends normalized-unique questions with round/finding/session
-provenance, then queues `regather` for each already-mined session. It preserves
-existing bank bytes; pending questions block `next` until processed.
+`questions --bank --index "$WD/condensed-index.jsonl" --seed 42 --blind-sample-size 1`
+appends normalized-unique questions with provenance, then searches condensed JSONL
+rows, explicitly joining `unit_id`/`raw_path` to the manifest, then native UUID
+prefixes to `slug/uuid8` or Codex stems to `codex/<stem>`. Join counts are printed;
+zero joined rows fail. Real P0A rows normally join `raw_path` to manifest `src`.
+A sub-agent without its own manifest path may join its parent's Claude label via
+native UUID. Codex rows from the other Mac carry native UUIDs rather than rollout
+stems: when paths differ they are counted as unmatched, not joined. Search uses content values only, drops stopwords and words
+under three characters, and requires `--min-shared` tokens (default 2).
+It queues matching manifest labels plus a seeded blind sample of non-matches from
+the full corpus, including not-yet-mined sessions (the adapter prepares their context),
+recording the selection in state. Missing/malformed indexes fail closed. Existing
+bank bytes survive; pending questions block `next` until processed.
 
-A round is dry only when it dispatched real work and yielded no new keys or
-unresolved claims. Pending bank updates or carried work prevent a dry stop.
+A round is dry only when it dispatched real work and yielded no new findings after deduplication, new keys or
+unresolved claims. Findings deduplicate on normalized source-scoped claim/title
+aliases; ids are a fallback only when both are absent. Reusing `<label>#1` for a
+new claim therefore stays novel; repeated reports add no novelty. Pending bank updates or carried work prevent a dry stop.
 After the first dry round, an empty queue makes `next` build a non-empty
 confirmation sweep: up to N prior ordinary work items by yield become `redteam`
 targets (their stable item keys), and up to K unmined or zero-finding sessions
@@ -333,9 +345,9 @@ Two consecutive non-empty dry rounds, the second a confirmation sweep, set
 `DRY_STOP` with `stop_reason: "two-dry-rounds"` and print `SYNTHESIZE`.
 New evidence in confirmation resets the streak and the loop continues. `next`
 never creates an empty round; an old empty round cannot increment the streak.
-If all confirmation candidates have already been scheduled, `next` sets DRY_STOP
-with explicit `stop_reason: "confirmation-exhausted"`, also visible in `status`,
-without appending a no-op round. This is the explicit exhaustion exception.
+If all confirmation candidates have already been scheduled, `next` rechecks real
+confirmation items under their existing keys until a second dry round completes;
+queue exhaustion alone cannot stand in for real work.
 Synthesize only after DRY_STOP. This planner does not grant the final-boss approval
 or replace the post-synthesis Red/Blue/Red fact-check.
 Before `weave-run.py aggregate`, harvest each `loop/round-N/<key>.jsonl` as
@@ -359,6 +371,28 @@ backstops**, never as the terminator; branches stop by **novelty-exhaustion**
 **Tree corollary (density-weighted frontier):** when the frontier expands as a
 tree, weight it by **parent yield** so centerpiece branches aren't starved to
 feed shallow ones. [g3:25-29 → tree-wf-review-priorart.md:33-34,70]
+
+Receipt-backed worker waves are available through `weave-run.py run --workdir "$WD/run"`
+`--units units.json --instructions instructions.md --pool codex --size 10 --worker <argv...>`.
+Units are a nonempty JSON array with unique `id`; every worker receives JSON stdin
+`{instructions, unit}` and emits `{result, processed, total}` with equal integer counts.
+Exit 75 signals a limit. The runner atomically renames result/denominator files and
+publishes `done.json` last; resume validates hashes and pins unit/instruction/argv inputs.
+`--resume` executes only pending units. A workdir lock excludes concurrent runners.
+Before every wave, `--usage` (default `~/.config/tokenlayer/usage.json`) must show a
+non-stale pool below `--used-threshold` (default 95); `vendors.<pool>` and
+`--pool claude:ACCOUNT_LABEL` (or id) account windows are supported; explicitly
+absent windows are not applicable. `--max-age` limits observation age (seconds,
+default 1800, with up to 60 seconds of clock skew) even when flags say fresh; missing timestamps refuse. Workers have a
+process-group `--unit-timeout` (seconds, default 1800); timeout leaves a unit pending,
+drains siblings and releases the run lock. Normal exit, exceptions and SIGINT/SIGTERM
+also terminate owned worker groups (TERM, short grace, KILL); interrupted units
+publish no done-file. For large sessions, size `--unit-timeout` above the expected
+worst-case duration before starting or resuming: repeated timeouts redo work and
+spend again. Refusal exits 76. A limit
+drains healthy siblings, writes `pause.json` (pool/reset/pending ids), then exits 75.
+Other failed/incomplete units exit 1 without a done-file; only `processed == total`
+accepts the full batch. A fresh invocation at reset uses the same inputs plus `--resume`.
 
 ### 2b. Fan-out primitive — one flat `parallel()` per depth, NEVER nested (structural law)
 
@@ -624,7 +658,7 @@ or concurrency cap. Regroup its `batch-manifest.json` explicitly:
 2. Extract centerpiece items into dedicated single-item miners and run them first.
 3. Partition the remaining items into consecutive K-sized groups, keeping the short
    final group. For example, 100 ordinary sessions at K=10 become 10 miner groups,
-   even when the planner emitted 20 slices via `--size 5`.
+   even when the planner emitted 20 slices via `--size 10`.
 4. Put each group's items in the prompt's final ITEMS section. Set `denominator` and
    `children` paths by replacing that item's `out` suffix `.jsonl` with
    `.denominator.json` and `.children.json`; keep the exact manifest `ctx`/`out`.
