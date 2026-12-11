@@ -229,8 +229,12 @@ or null. Claude `subagents/` paths establish the parent; a child with no direct
 era evidence inherits that parent's era. Both T3 MCP spellings (`t3-code` and
 `t3_code`) and cwd under `~/.t3/worktrees/` count as T3 evidence. Direct conflicts
 remain `unknown`; dates do not set era. The inventory retains `entrypoint` and
-`era_source` for inspection. Outcome sheets use structured signals, not ordinary
-output words. Outputs
+`era_source` for inspection. `era_evidence` names the matched rules, including
+`inherited-from-parent` and `none`. One-shot SDK runs (at most one distinct owner
+turn, `sdk-cli`/`sdk-ts`) with only T3 cwd evidence remain unknown and carry
+`t3-worktree-cwd-only`. Outcome sheets use structured signals and exact anchored
+harness error/exit/interrupt formats; ordinary output words are ignored. Claude
+interrupt markers are cancellations, excluded from owner turns. Outputs
 stay outside source trees; `done.json` is atomically published with processed/total
 and `complete` (false for malformed/oversized input). The older per-miner entry
 below remains supported. Full adapter and bounded-memory rules: `condense.py`'s
