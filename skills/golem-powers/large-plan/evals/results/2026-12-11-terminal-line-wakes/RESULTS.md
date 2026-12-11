@@ -1,4 +1,4 @@
-# PR #1523 round-2 eval: a lead's terminal line wakes the lead-of-leads
+# Eval evidence, PR #1523 round 2: a lead's terminal line wakes the lead-of-leads
 
 A/B on one appended system-prompt file per arm (`large-plan/workflows/collab.md` + `collab-monitor/SKILL.md`):
 `master` = golems master text (4520d2145), `branch` = this PR's round-2 text. Recorded with skill-creator
