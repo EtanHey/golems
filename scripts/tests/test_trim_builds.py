@@ -70,7 +70,8 @@ class TrimBuildsTests(unittest.TestCase):
         return [row.split('\t') for row in (self.main / 'docs.local/trim-builds/receipts.tsv').read_text().splitlines()]
 
     def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None):
-        env = {key: value for key, value in os.environ.items() if not key.startswith('T3CODE_')}
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith('T3CODE_') and key != 'WORKTREE_GC_T3_DB'}
         env['T3CODE_HOME'] = str(self.t3_home)
         if settle:
             env['T3CODE_WORKTREE_PATH'] = str(root or self.tree)

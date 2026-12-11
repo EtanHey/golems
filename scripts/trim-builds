@@ -165,6 +165,9 @@ def cwd_users(root):
 
 
 def t3_state():
+    # WORKTREE_GC_T3_DB is the golems test adapter shared with worktree-gc-state.py.
+    if os.environ.get('WORKTREE_GC_T3_DB'):
+        return Path(os.environ['WORKTREE_GC_T3_DB'])
     home = Path(os.environ.get('T3CODE_HOME') or Path.home() / '.t3')
     return home / 'userdata' / 'statev2.sqlite'
 
