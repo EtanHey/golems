@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const lead = { threadId: 'lead', role: 'lead', status: 'WAITING', snoozed: true, snoozedUntil: null };
 const watch = { threadId: 'lead', watchId: 'watch-1', status: 'active' };
@@ -178,16 +180,80 @@ test('waiting policy: every wait names success, failure and a time bound, and ac
   const policy = waitingPolicy();
   for (const text of ['act in that turn', 'report BLOCKED with a named blocker and next owner',
     'Never set a fresh bound to keep waiting',
-    'one owned one-shot wake at that time', 'The one deadline wake per wait (above) is not a polling turn',
+    'arm one owned one-shot wake', 'The one deadline wake per wait (above) is not a polling turn',
     'act on the wait\'s exits (update, rerun or report BLOCKED), re-arming only after acting']) {
     assert.ok(policy.includes(text), text);
   }
   assert.ok(!policy.includes('re-arm if waiting continues or escalate'), 'a deadline never just re-arms');
   const detached = policyParagraph('**A push or suite outlives the turn that starts it.**');
-  for (const text of ['detached', 'result file the lead can read', 'A job with no result file counts as gone'])
+  for (const text of ['detached', 'exit status (not just its output)', 'result file the lead can read'])
     assert.ok(detached.includes(text), text);
+  for (const text of ['**running** = the `pid=` process is alive (`kill -0 <pid>`) and there is no `exit=` line',
+    '**done** = an `exit=<n>` line', '**gone** = the process is dead with no `exit=` line, or there is no result file',
+    'Gone is a failure: rerun it detached']) assert.ok(policy.includes(text), text);
   const plan = doc('skills/golem-powers/large-plan/SKILL.md').replace(/\s+/g, ' ');
   assert.ok(plan.includes('Every wait, PR or not, names its success, failure and time bound'), 'large-plan points here');
+});
+// Review r1 2026-12-11: a 45-minute check could sit queued 67 minutes before a wake at its bound.
+test('waiting policy: the one wake fires at the earlier of the bound and the 20-minute queue mark', () => {
+  const policy = waitingPolicy();
+  for (const text of ['at the **earlier** of the time bound and 20 minutes after the checks were queued',
+    'queue time already spent counts; if that moment has passed, act now',
+    'a check still queued gets its one rerun, and the next wake is 20 minutes after the rerun was queued',
+    'when a rerun still queued means BLOCKED with its runner label',
+    'the next and last wake is the original bound, never a later one',
+    'If the rerun is still queued 20 minutes later, report BLOCKED with its runner label; never a second rerun'])
+    assert.ok(policy.includes(text), text);
+  const plan = doc('skills/golem-powers/large-plan/SKILL.md').replace(/\s+/g, ' ');
+  assert.ok(plan.includes("the earlier of the wait's time bound and its 20-minute queue mark"), 'large-plan row agrees');
+});
+// Review r1 2026-12-11: `nohup <cmd> > file &` kept output but no exit status. Run the documented recipe itself.
+const detachedRecipe = () => {
+  const block = rawWaitingPolicy().split('**A push or suite outlives the turn that starts it.**')[1]
+    .split('```sh\n')[1].split('\n```')[0];
+  assert.ok(block.includes('echo "exit=$?"') && block.includes('echo "pid=$!"'), 'recipe records exit and pid');
+  return block;
+};
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function startDetached(dir, cmd) {
+  const result = join(dir, 'result');
+  const log = join(dir, 'log');
+  const script = detachedRecipe().replaceAll('<cmd>', cmd).replaceAll('<result>', result).replaceAll('<log>', log);
+  // The starting shell exits at once, like a worker's turn ending; the job must outlive it.
+  const started = spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(started.status, 0, started.stderr);
+  const read = () => (existsSync(result) ? readFileSync(result, 'utf8') : '');
+  const pid = Number(/^pid=(\d+)$/m.exec(read())?.[1]);
+  assert.ok(pid > 0, `pid line in ${read()}`);
+  return { pid, read, log };
+}
+async function untilExit(job) {
+  for (let i = 0; i < 100 && !/^exit=/m.test(job.read()); i += 1) await sleepMs(50);
+  return /^exit=(\d+)$/m.exec(job.read())?.[1];
+}
+test('detached recipe: the result file tells running, done (pass and fail) and gone apart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-wait-detached-'));
+  try {
+    const failing = await startDetached(join(dir, ''), 'echo failing-output; exit 7');
+    assert.equal(await untilExit(failing), '7', 'a failing job records exit=7');
+    assert.ok(!alive(failing.pid), 'done: the pid is gone and the exit line is there');
+    assert.match(readFileSync(failing.log, 'utf8'), /failing-output/);
+
+    const passDir = mkdtempSync(join(dir, 'pass-'));
+    const running = await startDetached(passDir, 'sleep 1; echo passing-output');
+    assert.ok(alive(running.pid) && !/^exit=/m.test(running.read()), 'running: pid alive, no exit line');
+    assert.equal(await untilExit(running), '0', 'a passing job records exit=0');
+
+    const goneDir = mkdtempSync(join(dir, 'gone-'));
+    const gone = await startDetached(goneDir, 'sleep 1');
+    process.kill(gone.pid, 'SIGKILL');
+    for (let i = 0; i < 40 && alive(gone.pid); i += 1) await sleepMs(50);
+    await sleepMs(1300);
+    assert.ok(!alive(gone.pid) && !/^exit=/m.test(gone.read()), 'gone: pid dead and no exit line');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 test('waiting policy: offline checker is diagnostic and cannot override runtime', () => {
   const policy = waitingPolicy();

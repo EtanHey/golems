@@ -172,22 +172,37 @@ job's usual length plus half). Failure always includes:
 - the first failed check: act on it now, never wait for the rest of the run;
 - the process gone with no status or result file: it died with the turn that started it, so rerun it detached;
 - a PR that is BEHIND its base: update the branch now, never wait (a watch on a BEHIND PR never fires);
-- a check queued over 20 minutes: it has no runner, so rerun that job once; if it queues again, report BLOCKED with its runner label.
+- a check queued over 20 minutes: it has no runner, so rerun that job once. If the rerun is still
+  queued 20 minutes later, report BLOCKED with its runner label; never a second rerun.
 
 When a failure shows or the bound passes, act in that turn: update the branch, rerun the job,
 re-dispatch the work, or report BLOCKED with a named blocker and next owner. Never set a fresh
 bound to keep waiting on the same thing you have not acted on.
 
 **A push or suite outlives the turn that starts it.** A worker runs any push, pre-push hook, suite
-or build that can outlast its turn detached (`nohup <cmd> > <result file> 2>&1 &`, or the repo's
-heavy-run slot), with its exit status written to a result file the lead can read. Its report names
-that file and what success and failure look like in it. A job with no result file counts as gone.
+or build that can outlast its turn detached, with its exit status (not just its output) written to
+a result file the lead can read:
+
+```sh
+: > <result>; nohup sh -c '(<cmd>); echo "exit=$?" >> <result>' > <log> 2>&1 &
+echo "pid=$!" >> <result>
+```
+
+For a heavy suite, `<cmd>` is `heavy-run -- <suite>` (it passes the exit status through); put a
+command that needs single quotes in a script. The result file then reads: **running** = the `pid=`
+process is alive (`kill -0 <pid>`) and there is no `exit=` line; **done** = an `exit=<n>` line (0
+success, anything else failure, details in `<log>`); **gone** = the process is dead with no `exit=`
+line, or there is no result file. Gone is a failure: rerun it detached. The report names both files.
 
 **Every wait needs an owned wake source.** Name the event and its owner before ending as WAITING.
 The T3 parent-owned native watch takes precedence over cheap watcher and timer prescriptions:
 no repeating timer wake, Monitor, scheduled PR poll or watcher child for T3 PR waiting. The watch does
-not fire on BEHIND, on a check that never starts, or at your time bound, so the bound gets one owned
-one-shot wake at that time, with its id/time recorded; on it, make one bounded read and act. A blocker
+not fire on BEHIND, on a check that never starts, or at your time bound, so arm one owned one-shot
+wake, with its id/time recorded, at the **earlier** of the time bound and 20 minutes after the checks
+were queued (queue time already spent counts; if that moment has passed, act now). On it, make one
+bounded read and act: a check still queued gets its one rerun, and the next wake is 20 minutes after
+the rerun was queued, when a rerun still queued means BLOCKED with its runner label. If every check is
+running at the 20-minute wake, the next and last wake is the original bound, never a later one. A blocker
 handoff is a valid endpoint without scheduling another PR check. For non-PR owned waits, retain a real
 completion or lane event and the same one-shot wake at the bound.
 Snooze alone, including `snoozedUntil`, is not wake evidence. Do not promise delivery from registration.
