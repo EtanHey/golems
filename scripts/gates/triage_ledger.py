@@ -2,9 +2,14 @@
 
 An item is a `### <poster> -> @orc ...` heading (also `→`). Its id is the sha256 of the
 normalized heading line, so it survives a move into a rotated `*.sent-*` archive. An item is
-answered by a later `### orc -> @<poster>` heading or by `--ack <id>`; a gate pass never
-answers anything. Runs under the macOS system python3 (3.9), so no newer syntax.
+answered by an `### orc -> @<poster>` heading that provably came after it, or by `--ack <id>`;
+a gate pass never answers anything. Runs under the macOS system python3 (3.9), so no newer syntax.
+
+Order comes only from evidence stored when a heading is first seen: the gate pass that first saw
+it and its (file, byte offset) in that pass. Current mtimes and file ranks are never used.
 """
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -13,6 +18,7 @@ import shlex
 import signal
 import subprocess
 import time as clock
+from contextlib import contextmanager
 from pathlib import Path
 
 from gatelib import parse_time, save_state
@@ -20,12 +26,18 @@ from gatelib import parse_time, save_state
 ORC = 'orc'
 HEADING = re.compile(r'^###\s+(\S+?)\s*->\s*(.*)$')
 ADDRESSEE = re.compile(r'^@([A-Za-z0-9_.-]+)[,:;]*$')
+LINES = re.compile(r'(?<=\n)')
 SHORT = 12  # id characters shown in reasons
 MIN_ACK_PREFIX = 8  # shortest id prefix --ack accepts
-LEDGER_VERSION = 1
+LEDGER_VERSION = 2
+LOCK_SECONDS = 10.0  # default wait for the ledger lock, inside T3's 60 s gate budget
 
 
 class LedgerCorrupt(Exception):
+    pass
+
+
+class LedgerBusy(Exception):
     pass
 
 
@@ -35,6 +47,11 @@ def normalize(line):
 
 def heading_id(line):
     return hashlib.sha256(normalize(line).encode('utf-8')).hexdigest()
+
+
+def block_hash(block):
+    """Content hash of a block; trailing whitespace is not content (an append may add a newline)."""
+    return hashlib.sha256(block.rstrip().encode('utf-8')).hexdigest()
 
 
 def short(item_id):
@@ -71,27 +88,50 @@ def addressed_to_orc(parsed):
 # ---------------------------------------------------------------- ledger file
 
 def empty_ledger():
-    return {'version': LEDGER_VERSION, 'items': {}, 'replies': {}, 'carried': {},
-            'carry_failed': {}, 'missing_reported': False}
+    return {'version': LEDGER_VERSION, 'pass': 0, 'items': {}, 'replies': {}, 'carried': {},
+            'pending_tail': {}, 'carry_failed': {}, 'missing_reported': False}
+
+
+def _is_int(value, low=0):
+    return type(value) is int and value >= low
 
 
 def _time_or_none(value):
     return value is None or parse_time(value) is not None
 
 
-def _valid_item(item):
+def _valid_seen(seen, last_pass):
+    return (isinstance(seen, dict) and _is_int(seen.get('pass'), 1) and seen['pass'] <= last_pass
+            and isinstance(seen.get('path'), str) and _is_int(seen.get('offset')))
+
+
+def _valid_item(item, last_pass):
     if not isinstance(item, dict):
         return False
     answered = item.get('answered')
     return (isinstance(item.get('poster'), str) and isinstance(item.get('file'), str)
             and parse_time(item.get('first_seen')) is not None and _time_or_none(item.get('last_pass'))
+            and _valid_seen(item.get('seen'), last_pass)
             and (answered is None or (isinstance(answered, dict) and isinstance(answered.get('by'), str)
                                       and parse_time(answered.get('at')) is not None)))
 
 
-def _time_map(value):
-    return isinstance(value, dict) and all(
-        isinstance(key, str) and parse_time(when) is not None for key, when in value.items())
+def _valid_reply(reply, last_pass):
+    return (isinstance(reply, dict) and parse_time(reply.get('first_seen')) is not None
+            and isinstance(reply.get('to'), list) and all(isinstance(name, str) for name in reply['to'])
+            and _valid_seen(reply.get('seen'), last_pass))
+
+
+def _valid_map(value, check):
+    return isinstance(value, dict) and all(isinstance(key, str) and check(entry) for key, entry in value.items())
+
+
+def _valid_carried(entry):
+    return isinstance(entry, dict) and parse_time(entry.get('at')) is not None and isinstance(entry.get('hash'), str)
+
+
+def _valid_tail(entry):
+    return _valid_carried(entry) and isinstance(entry.get('id'), str)
 
 
 def load_ledger(path):
@@ -110,12 +150,19 @@ def load_ledger(path):
         raise LedgerCorrupt('not JSON')
     if not isinstance(data, dict) or data.get('version') != LEDGER_VERSION:
         raise LedgerCorrupt('not a version %d ledger object' % LEDGER_VERSION)
-    items = data.get('items')
-    if not isinstance(items, dict) or not all(isinstance(k, str) and _valid_item(v) for k, v in items.items()):
+    if not _is_int(data.get('pass')):
+        raise LedgerCorrupt('pass missing or invalid')
+    last_pass = data['pass']
+    if not _valid_map(data.get('items'), lambda item: _valid_item(item, last_pass)):
         raise LedgerCorrupt('items missing or invalid')
-    for name in ('replies', 'carried', 'carry_failed'):
-        if not _time_map(data.get(name)):
-            raise LedgerCorrupt('%s missing or invalid' % name)
+    if not _valid_map(data.get('replies'), lambda reply: _valid_reply(reply, last_pass)):
+        raise LedgerCorrupt('replies missing or invalid')
+    if not _valid_map(data.get('carried'), _valid_carried):
+        raise LedgerCorrupt('carried missing or invalid')
+    if not _valid_map(data.get('pending_tail'), _valid_tail):
+        raise LedgerCorrupt('pending_tail missing or invalid')
+    if not _valid_map(data.get('carry_failed'), lambda when: parse_time(when) is not None):
+        raise LedgerCorrupt('carry_failed missing or invalid')
     if not isinstance(data.get('missing_reported'), bool):
         raise LedgerCorrupt('missing_reported missing or invalid')
     return data
@@ -124,6 +171,36 @@ def load_ledger(path):
 def save_ledger(path, ledger):
     """Atomic write: temp file in the same directory, fsync, rename (gatelib.save_state)."""
     save_state(path, ledger, indent=None)
+
+
+@contextmanager
+def ledger_lock(path, wait=LOCK_SECONDS):
+    """Exclusive flock on `<ledger>.lock`, held for one whole load -> carry -> update -> save.
+
+    Waits at most `wait` seconds; raises LedgerBusy on contention or when the lock cannot be taken.
+    The lock file is never deleted (deleting a lock file races its next holder).
+    """
+    lock_path = Path(str(path) + '.lock')
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as error:
+        raise LedgerBusy('lock %s unavailable (%s)' % (lock_path.name, error.__class__.__name__))
+    try:
+        deadline = clock.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                    raise LedgerBusy('lock %s failed (%s)' % (lock_path.name, error.__class__.__name__))
+                if clock.monotonic() >= deadline:
+                    raise LedgerBusy('busy: another check held %s for over %g s' % (lock_path.name, wait))
+                clock.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the flock
 
 
 # ---------------------------------------------------------------- watched files
@@ -150,45 +227,43 @@ def watched_files(inboxes):
 def read_headings(paths):
     """Return (present, occurrences, problems).
 
-    present: paths that exist. occurrences: dicts with id, line, poster, addressees, file,
-    rank (file age order) and index (line number). problems: 'name (ErrorClass)' strings.
+    present: paths that exist. occurrences: dicts with id, poster, addressees, file (name),
+    path and offset (byte offset of the heading line), in watched-file order then offset.
+    problems: 'name (ErrorClass)' strings.
     """
-    texts, problems = [], []
+    present, occurrences, problems = [], [], []
     for path in paths:
         try:
             with open(str(path), 'rb') as handle:
-                text = handle.read().decode('utf-8', errors='replace')
-            mtime = os.stat(str(path)).st_mtime
+                data = handle.read()
         except FileNotFoundError:
             continue
         except OSError as error:
             problems.append('%s (%s)' % (path.name, error.__class__.__name__))
             continue
-        texts.append((mtime, str(path), path, text))
-    texts.sort(key=lambda entry: (entry[0], entry[1]))  # older files first
-    occurrences = []
-    for rank, (_mtime, _name, path, text) in enumerate(texts):
-        for index, line in enumerate(text.splitlines()):
-            parsed = parse_heading(line)
-            if parsed is None:
-                continue
-            occurrences.append({'id': heading_id(line), 'poster': parsed[0], 'addressees': parsed[1],
-                                'file': path.name, 'rank': rank, 'index': index})
-    return [entry[2] for entry in texts], occurrences, problems
+        present.append(path)
+        offset = 0
+        for raw in data.split(b'\n'):
+            if raw.startswith(b'### '):
+                line = raw.decode('utf-8', errors='replace').rstrip('\r')
+                parsed = parse_heading(line)
+                if parsed is not None:
+                    occurrences.append({'id': heading_id(line), 'poster': parsed[0], 'addressees': parsed[1],
+                                        'file': path.name, 'path': str(path), 'offset': offset})
+            offset += len(raw) + 1
+    return present, occurrences, problems
 
 
-def blocks(text):
-    """(heading line, block text) for every heading addressed to @orc; a block runs to the next `### `."""
-    lines = text.splitlines(True)
+def heading_blocks(text):
+    """Every `### ` block in text: dicts with heading, block (exact text, heading to the next `### `)
+    and last (no `### ` heading follows it)."""
+    lines = [line for line in LINES.split(text) if line]
+    starts = [index for index, line in enumerate(lines) if line.startswith('### ')]
     found = []
-    for start, line in enumerate(lines):
-        if not addressed_to_orc(parse_heading(line.rstrip('\n'))):
-            continue
-        end = start + 1
-        while end < len(lines) and not lines[end].startswith('### '):
-            end += 1
-        block = ''.join(lines[start:end])
-        found.append((line.rstrip('\n'), block if block.endswith('\n') else block + '\n'))
+    for number, start in enumerate(starts):
+        end = starts[number + 1] if number + 1 < len(starts) else len(lines)
+        found.append({'heading': lines[start].rstrip('\r\n'), 'block': ''.join(lines[start:end]),
+                      'last': number + 1 == len(starts)})
     return found
 
 
@@ -239,22 +314,80 @@ def append_block(path, block):
             handle.seek(size - 1)
             if handle.read(1) != b'\n':
                 prefix = '\n'
+    if not block.endswith('\n'):
+        block += '\n'
     with open(str(path), 'a', encoding='utf-8') as handle:
         handle.write(prefix + block)
         handle.flush()
         os.fsync(handle.fileno())
 
 
+def update_copy(heading, block, item_id, content_hash):
+    """The block re-headed as an update: a new heading id, so triage sees it as a new item."""
+    marked = '%s (update of %s, rev %s)' % (heading.rstrip(), short(item_id), content_hash[:8])
+    body = block.split('\n', 1)[1] if '\n' in block else ''
+    return marked, marked + '\n' + body
+
+
+def target_hashes(carry_to):
+    """heading id -> set of block hashes already in the carry target. Raises OSError."""
+    try:
+        with open(str(carry_to), 'rb') as handle:
+            text = handle.read().decode('utf-8', errors='replace')
+    except FileNotFoundError:
+        return {}
+    found = {}
+    for entry in heading_blocks(text):
+        found.setdefault(heading_id(entry['heading']), set()).add(block_hash(entry['block']))
+    return found
+
+
+def complete_blocks(text, source, ledger, now):
+    """The @orc blocks of a pulled file that are complete, as (heading, block, id, hash).
+
+    A block is complete when another `### ` heading follows it, or when it is the last block, the
+    file ends with a newline and its hash equals the pending tail recorded for this source on the
+    previous pass. An incomplete last block is (re)recorded as the pending tail. Returns
+    (complete, changed).
+    """
+    tails, carried = ledger['pending_tail'], ledger['carried']
+    complete, changed, tail_now = [], False, None
+    for entry in heading_blocks(text):
+        if not addressed_to_orc(parse_heading(entry['heading'])):
+            continue
+        item_id, content = heading_id(entry['heading']), block_hash(entry['block'])
+        if entry['last']:
+            done = carried.get(item_id)
+            if done is not None and done['hash'] == content:
+                continue  # already carried as it stands
+            tail = tails.get(source)
+            same = tail is not None and tail['id'] == item_id and tail['hash'] == content
+            if not (same and text.endswith('\n')):
+                tail_now = tail if same else {'id': item_id, 'hash': content, 'at': now.isoformat()}
+                continue
+        complete.append((entry['heading'], entry['block'], item_id, content))
+    if tail_now is None:
+        if source in tails:
+            del tails[source]
+            changed = True
+    elif tails.get(source) != tail_now:
+        tails[source] = tail_now
+        changed = True
+    return complete, changed
+
+
 def carry(sources, carry_to, ssh_bin, ledger, now, repeat, budget):
-    """Pull each source, append new addressed blocks to carry_to. Returns (reasons, changed)."""
+    """Pull each source, append complete addressed blocks that are new or changed to carry_to.
+
+    Dedupe is by heading id AND content hash. A block the ledger or the target already holds with
+    the same content is never appended. One that differs from the copy carried earlier (or from the
+    copy already in the target) is appended once more as a marked update. The target is only ever
+    appended to. Returns (reasons, changed).
+    """
     reasons, changed = [], False
     deadline = clock.monotonic() + budget
     try:
-        with open(str(carry_to), 'rb') as handle:
-            present = {heading_id(line.decode('utf-8', errors='replace').rstrip('\r\n'))
-                       for line in handle if line.startswith(b'### ')}
-    except FileNotFoundError:
-        present = set()
+        present = target_hashes(carry_to)
     except OSError as error:
         return ['carry target %s unreadable (%s), carry skipped' % (Path(carry_to).name,
                                                                      error.__class__.__name__)], False
@@ -274,21 +407,32 @@ def carry(sources, carry_to, ssh_bin, ledger, now, repeat, budget):
         if source in ledger['carry_failed']:
             del ledger['carry_failed'][source]
             changed = True
+        complete, tail_changed = complete_blocks(text, source, ledger, now)
+        changed = changed or tail_changed
         appended = []
-        for heading, block in blocks(text):
-            item_id = heading_id(heading)
-            if item_id in ledger['carried']:
+        for heading, block, item_id, content in complete:
+            done = ledger['carried'].get(item_id)
+            if done is not None and done['hash'] == content:
                 continue
-            if item_id not in present:
+            if done is None and content in present.get(item_id, ()):
+                ledger['carried'][item_id] = {'at': now.isoformat(), 'hash': content}
+                changed = True
+                continue
+            if done is None and item_id not in present:
+                write_id, write, note = item_id, block, ''
+            else:
+                marked, write = update_copy(heading, block, item_id, content)
+                write_id, note = heading_id(marked), ', update'
+            if block_hash(write) not in present.get(write_id, ()):
                 try:
-                    append_block(carry_to, block)
+                    append_block(carry_to, write)
                 except OSError as error:
                     reasons.append('carry to %s failed (%s), running (fail open)'
                                    % (Path(carry_to).name, error.__class__.__name__))
                     break
-                present.add(item_id)
-                appended.append('%s (%s)' % (short(item_id), parse_heading(heading)[0]))
-            ledger['carried'][item_id] = now.isoformat()
+                present.setdefault(write_id, set()).add(block_hash(write))
+                appended.append('%s (%s%s)' % (short(item_id), parse_heading(heading)[0], note))
+            ledger['carried'][item_id] = {'at': now.isoformat(), 'hash': content}
             changed = True
         if appended:
             reasons.append('carried %d block(s) from %s to %s: %s'
@@ -298,51 +442,60 @@ def carry(sources, carry_to, ssh_bin, ledger, now, repeat, budget):
 
 # ---------------------------------------------------------------- pending items
 
+def later(reply, item):
+    """True only when the stored first-seen evidence proves the reply came after the item:
+    first seen in a strictly later pass, or in the same pass in the same file at a later offset.
+    Anything else (different files in one pass, or a reply seen before the item) is not proof."""
+    if reply['pass'] != item['pass']:
+        return reply['pass'] > item['pass']
+    return reply['path'] == item['path'] and reply['offset'] > item['offset']
+
+
 def update_items(ledger, occurrences, now):
-    """Record new items and replies, mark answered items. Returns (new_ids, changed)."""
+    """Record new items and replies with their first-seen evidence, mark proven answers.
+
+    Returns (new_ids, changed). A stored answer is never re-derived.
+    """
     stamp = now.isoformat()
-    changed = False
+    this_pass = ledger['pass'] + 1
+    changed = recorded = False
     new_ids = set()
     first = {}
-    for occ in occurrences:  # first occurrence of each id in (file age, line) order
-        key = (occ['rank'], occ['index'])
-        if occ['id'] not in first or key < (first[occ['id']]['rank'], first[occ['id']]['index']):
-            first[occ['id']] = occ
+    for occ in occurrences:  # occurrences come in watched-file order, then offset
+        first.setdefault(occ['id'], occ)
     for item_id, occ in first.items():
-        parsed = (occ['poster'], occ['addressees'])
-        if addressed_to_orc(parsed):
+        seen = {'pass': this_pass, 'path': occ['path'], 'offset': occ['offset']}
+        if addressed_to_orc((occ['poster'], occ['addressees'])):
             item = ledger['items'].get(item_id)
             if item is None:
                 ledger['items'][item_id] = {'poster': occ['poster'], 'file': occ['file'], 'first_seen': stamp,
-                                            'last_pass': None, 'answered': None}
+                                            'last_pass': None, 'answered': None, 'seen': seen}
                 new_ids.add(item_id)
-                changed = True
+                recorded = True
             elif item['file'] != occ['file']:
-                item['file'] = occ['file']
+                item['file'] = occ['file']  # display only; never used for order
                 changed = True
         elif occ['poster'] == ORC and item_id not in ledger['replies']:
-            ledger['replies'][item_id] = stamp
-            changed = True
+            ledger['replies'][item_id] = {'first_seen': stamp, 'to': occ['addressees'], 'seen': seen}
+            recorded = True
+    if recorded:
+        ledger['pass'] = this_pass
+        changed = True
 
-    def order(occ, seen):
-        return (parse_time(seen), occ['rank'], occ['index'])
-
-    latest_reply = {}  # poster -> (order key, reply id)
-    for item_id, occ in first.items():
-        if occ['poster'] != ORC or item_id not in ledger['replies']:
+    replies_to = {}
+    for reply_id, reply in ledger['replies'].items():
+        for poster in reply['to']:
+            replies_to.setdefault(poster, []).append((reply['seen']['pass'], reply['seen']['offset'], reply_id))
+    for poster_replies in replies_to.values():
+        poster_replies.sort()
+    for item in ledger['items'].values():
+        if item['answered'] is not None:
             continue
-        key = order(occ, ledger['replies'][item_id])
-        for poster in occ['addressees']:
-            if poster not in latest_reply or key > latest_reply[poster][0]:
-                latest_reply[poster] = (key, item_id)
-    for item_id, occ in first.items():
-        item = ledger['items'].get(item_id)
-        if item is None or item['answered'] is not None or item['poster'] not in latest_reply:
-            continue
-        reply_key, reply_id = latest_reply[item['poster']]
-        if reply_key > order(occ, item['first_seen']):
-            item['answered'] = {'by': 'orc reply ' + short(reply_id), 'at': stamp}
-            changed = True
+        for _pass, _offset, reply_id in replies_to.get(item['poster'], ()):
+            if later(ledger['replies'][reply_id]['seen'], item['seen']):
+                item['answered'] = {'by': 'orc reply ' + short(reply_id), 'at': stamp}
+                changed = True
+                break
     return new_ids, changed
 
 

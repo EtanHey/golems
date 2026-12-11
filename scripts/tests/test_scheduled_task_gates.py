@@ -3,6 +3,7 @@
 State changes only on a passing (run) check. Every check finishes well inside
 T3's 60 s gate timeout. Fixtures only: fake `t3`, temp inboxes, temp backup logs.
 """
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -432,7 +433,8 @@ def test_orc_ledger_flag_and_atomic_file(orc, tmp_path):
     post(orc.inbox, 'skills-lead -> @orc - 09:05 IST - question')
     assert runs(orc('2026-12-11T09:10:00+02:00', extra=('--ledger', ledger)))
     assert len(json.loads(ledger.read_text())['items']) == 1 and not orc.ledger.exists()
-    assert sorted(p.name for p in ledger.parent.iterdir()) == ['ledger.json'], 'no temp file left behind'
+    assert sorted(p.name for p in ledger.parent.iterdir()) == ['ledger.json', 'ledger.json.lock'], \
+        'no temp file left behind; the lock file is kept'
 
 
 def fake_ssh(tmp_path, payload=b'', exit_code=0, script=None):
@@ -481,20 +483,24 @@ def test_orc_carry_appends_once_and_is_idempotent(orc, tmp_path):
     carry = ('--carry-from', 'm1:/srv/m1/orc-inbox.OUTBOX.md', '--ssh-bin', ssh, '--carry-to', orc.inbox)
     orc('2026-12-11T09:00:00+02:00', extra=carry)
     text = orc.inbox.read_text()
-    assert text.count('### skills-lead -> @orc') == 2 and '@all' not in text and 'SECRET M1 BODY' in text
+    # The last block (23:40) has nothing after it yet: it waits one pass to prove it is complete.
+    assert text.count('### skills-lead -> @orc') == 1 and '@all' not in text and 'SECRET M1 BODY' in text
     assert text.startswith('a\n'), 'appended, never rewritten'
     argv = calls.read_text().splitlines()[0].split()
     assert argv == ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', 'm1', 'cat', '/srv/m1/orc-inbox.OUTBOX.md']
-    before = orc.inbox.read_bytes()
     second = orc('2026-12-11T09:10:00+02:00', extra=carry)
-    assert skips(second) and orc.inbox.read_bytes() == before, second.stdout
+    assert runs(second) and 'carried 1 block(s)' in second.stdout, second.stdout
+    assert orc.inbox.read_text().count('### skills-lead -> @orc') == 2
+    before = orc.inbox.read_bytes()
+    third = orc('2026-12-11T09:20:00+02:00', extra=carry)
+    assert skips(third) and orc.inbox.read_bytes() == before, third.stdout
     # The M1 rotates its OUTBOX and a re-read shows one old block again: still never appended twice.
     remote.write_bytes(M1_OUTBOX.split(b'\n\n')[0] + b'\n')
-    assert skips(orc('2026-12-11T09:20:00+02:00', extra=carry)) and orc.inbox.read_bytes() == before
+    assert skips(orc('2026-12-11T09:30:00+02:00', extra=carry)) and orc.inbox.read_bytes() == before
 
 
 def test_orc_carry_reasons_name_ids_not_bodies(orc, tmp_path):
-    ssh, _remote, _calls = fake_ssh(tmp_path, M1_OUTBOX)
+    ssh, _remote, _calls = fake_ssh(tmp_path, M1_OUTBOX + b'### skills-lead -> @all - 23:50 trailer\n')
     orc('2026-12-11T09:00:00+02:00')
     result = orc('2026-12-11T09:10:00+02:00',
                  extra=('--carry-from', 'm1:/srv/m1/orc-inbox.OUTBOX.md', '--ssh-bin', ssh, '--carry-to', orc.inbox))
@@ -535,6 +541,246 @@ def test_orc_digest_slot_still_passes_with_nothing_pending(orc):
     post(orc.inbox, 'skills-lead -> @all - 09:05 not for orc')
     result = orc('2026-12-11T10:30:00+02:00')
     assert runs(result) and 'digest slot' in result.stdout and '@orc item' not in result.stdout
+
+
+# skills-w6b round 2 (Codex r1 B1-B3): stable reply order, one ledger transaction, complete blocks only.
+
+def gate_argv(orc, now, *extra, idle=False):
+    t3 = () if idle else ('--no-idle',)
+    return [sys.executable, str(GATES / 'orc-triage-gate'), '--state', str(orc.state), '--inbox', str(orc.inbox),
+            '--inbox', str(orc.outbox), '--slots', '', '--now', now, *t3, *map(str, extra)]
+
+
+def gate_env(orc):
+    return dict(os.environ, TZ=TZ, HOME=str(orc.home))
+
+
+def wait_for(path, seconds=5):
+    end = time.monotonic() + seconds
+    while not path.exists():
+        assert time.monotonic() < end, 'latch %s never appeared' % path.name
+        time.sleep(0.01)
+
+
+def latch_script(tmp_path, name, ready, release, output):
+    """A fake binary that touches `ready`, then blocks until `release` exists (5 s cap), then prints output."""
+    binary = tmp_path / name
+    binary.write_text('#!%s\nimport time\nfrom pathlib import Path\nPath(%r).touch()\nend = time.monotonic() + 5\n'
+                      'while not Path(%r).exists() and time.monotonic() < end:\n    time.sleep(0.01)\n'
+                      'print(%r, end="")\n' % (sys.executable, str(ready), str(release), output))
+    binary.chmod(0o755)
+    return binary
+
+
+def test_orc_unrelated_append_never_answers_across_files(orc):
+    """B1: a reply in one file and a question in another, first seen together, stay unordered for good."""
+    orc.outbox.write_text('### orc -> @worker - 08:00 old reply\n')
+    post(orc.inbox, 'worker -> @orc - 08:30 new unanswered question')
+    os.utime(str(orc.outbox), (100, 100))
+    os.utime(str(orc.inbox), (200, 200))
+    first = orc('2026-12-11T09:00:00+02:00', extra=('--no-idle',))
+    assert runs(first) and '1 new @orc item(s)' in first.stdout, first.stdout
+    post(orc.outbox, 'other -> @all - unrelated status note')
+    os.utime(str(orc.outbox), (300, 300))
+    again = orc('2026-12-11T09:31:00+02:00', extra=('--no-idle',))
+    assert runs(again) and 'still pending' in again.stdout, again.stdout
+    item, = ledger_items(orc).values()
+    assert item['answered'] is None
+
+
+@pytest.mark.parametrize('reply_newer', [False, True])
+def test_orc_archive_order_is_ambiguous(orc, reply_newer):
+    """B1: archives found in one scan have no trustworthy order (rotation renames, mtimes move)."""
+    reply = orc.outbox.with_name('orc-inbox.OUTBOX.sent-20261211T0800.md')
+    question = orc.outbox.with_name('orc-inbox.OUTBOX.sent-20261211T0900.md')
+    reply.write_text('### orc -> @worker - reply\n')
+    question.write_text('### worker -> @orc - question\n')
+    os.utime(str(reply), (300, 300) if reply_newer else (100, 100))
+    os.utime(str(question), (200, 200))
+    first = orc('2026-12-11T09:00:00+02:00', extra=('--no-idle',))
+    assert runs(first) and '1 new @orc item(s)' in first.stdout, first.stdout
+    assert skips(orc('2026-12-11T09:10:00+02:00', extra=('--no-idle',)))
+    assert runs(orc('2026-12-11T09:31:00+02:00', extra=('--no-idle',))), 'still pending at the repeat cadence'
+    item, = ledger_items(orc).values()
+    assert item['answered'] is None
+
+
+def test_orc_same_file_later_reply_answers_in_the_first_scan(orc):
+    post(orc.inbox, 'worker -> @orc - question')
+    post(orc.inbox, 'orc -> @worker - answer below it')
+    orc('2026-12-11T09:00:00+02:00', extra=('--no-idle',))
+    item, = ledger_items(orc).values()
+    assert item['answered']['by'].startswith('orc reply ')
+
+
+def test_orc_stored_answer_is_never_rederived(orc):
+    orc('2026-12-11T09:00:00+02:00', extra=('--no-idle',))
+    post(orc.outbox, 'worker -> @orc - question')
+    assert runs(orc('2026-12-11T09:10:00+02:00', extra=('--no-idle',)))
+    post(orc.inbox, 'orc -> @worker - later answer')
+    assert skips(orc('2026-12-11T09:20:00+02:00', extra=('--no-idle',)))
+    answered = ledger_items(orc)
+    orc.outbox.rename(orc.outbox.with_name('orc-inbox.OUTBOX.sent-20261211T0930.md'))
+    os.utime(str(orc.inbox), (100, 100))
+    assert skips(orc('2026-12-11T09:50:00+02:00', extra=('--no-idle',)))
+    after = ledger_items(orc)
+    assert [i['answered'] for i in after.values()] == [i['answered'] for i in answered.values()]
+
+
+def test_orc_parallel_carries_append_once(orc, tmp_path):
+    """B2: two checks that both read the target before either ssh returns must not both append."""
+    barrier = tmp_path / 'barrier'
+    barrier.mkdir()
+    ssh = tmp_path / 'barrier-ssh'
+    ssh.write_text('#!%s\nimport os, time\nfrom pathlib import Path\nd = Path(%r)\n'
+                   '(d / ("ready-%%d" %% os.getpid())).touch()\nend = time.monotonic() + 2\n'
+                   'while len(list(d.glob("ready-*"))) < 2 and time.monotonic() < end:\n    time.sleep(0.01)\n'
+                   'print("### worker -> @orc - concurrent block\\nbody\\n### worker -> @all - next")\n'
+                   % (sys.executable, str(barrier)))
+    ssh.chmod(0o755)
+    carry = ('--carry-from', 'm1:/remote/outbox.md', '--ssh-bin', ssh, '--carry-to', orc.inbox)
+    argv = gate_argv(orc, '2026-12-11T09:00:00+02:00', *carry)
+    checks = [subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=gate_env(orc))
+              for _ in range(2)]
+    for check in checks:
+        out, err = check.communicate(timeout=30)
+        assert check.returncode in (0, 1), out + err
+    assert orc.inbox.read_text().count('### worker -> @orc - concurrent block') == 1
+
+
+def test_orc_ack_during_the_idle_listing_is_kept(orc, tmp_path):
+    """B2: a check paused in `t3 thread list` must not save a stale ledger over a concurrent --ack."""
+    post(orc.inbox, 'worker -> @orc - ack race')
+    assert runs(orc('2026-12-11T09:00:00+02:00', extra=('--no-idle',)))
+    item_id, = ledger_items(orc)
+    ready, release = tmp_path / 't3-ready', tmp_path / 't3-release'
+    t3 = latch_script(tmp_path, 'latch-t3', ready, release, '[]')
+    check = subprocess.Popen(gate_argv(orc, '2026-12-11T09:31:00+02:00', '--t3-bin', t3, idle=True),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=gate_env(orc))
+    wait_for(ready)
+    acked = ack(orc, '--ack', item_id, '--now', '2026-12-11T09:31:00+02:00')
+    release.touch()
+    out, err = check.communicate(timeout=30)
+    assert acked.returncode == 0, acked.stdout + acked.stderr
+    assert check.returncode in (0, 1), out + err
+    assert ledger_items(orc)[item_id]['answered']['by'] == 'ack'
+
+
+def test_orc_ack_during_a_carry_is_kept(orc, tmp_path):
+    """B2: an --ack that arrives while a check holds the ledger (carrying) lands after it, not under it."""
+    post(orc.inbox, 'worker -> @orc - ack race')
+    assert runs(orc('2026-12-11T09:00:00+02:00', extra=('--no-idle',)))
+    item_id, = ledger_items(orc)
+    ready, release = tmp_path / 'ssh-ready', tmp_path / 'ssh-release'
+    ssh = latch_script(tmp_path, 'latch-ssh', ready, release,
+                       '### m1-lead -> @orc - carried\nbody\n### m1-lead -> @all - next\n')
+    carry = ('--carry-from', 'm1:/remote/outbox.md', '--ssh-bin', ssh, '--carry-to', orc.inbox)
+    check = subprocess.Popen(gate_argv(orc, '2026-12-11T09:05:00+02:00', *carry),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=gate_env(orc))
+    wait_for(ready)
+    acker = subprocess.Popen([sys.executable, str(GATES / 'orc-triage-gate'), '--ack', item_id,
+                              '--now', '2026-12-11T09:05:00+02:00'],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=gate_env(orc))
+    try:
+        # Without the ledger lock the ack finishes at once, under the paused check. With it, the
+        # ack waits for the check, so release the check after 2 s at most.
+        acker.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    release.touch()
+    out, err = check.communicate(timeout=30)
+    ack_out, ack_err = acker.communicate(timeout=30)
+    assert acker.returncode == 0, ack_out + ack_err
+    assert check.returncode == 0 and out.startswith('RUN: '), out + err
+    items = ledger_items(orc)
+    assert items[item_id]['answered']['by'] == 'ack'
+    assert len(items) == 2 and '### m1-lead -> @orc - carried' in orc.inbox.read_text()
+
+
+def hold_lock(orc):
+    orc.ledger.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(str(orc.ledger) + '.lock', 'a')
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
+
+
+def test_orc_busy_ledger_fails_open_without_carry_or_save(orc, tmp_path):
+    ssh, _remote, calls = fake_ssh(tmp_path, b'### m1-lead -> @orc - x\nbody\n### m1-lead -> @all - y\n')
+    post(orc.inbox, 'worker -> @orc - question')
+    assert runs(orc('2026-12-11T09:00:00+02:00', extra=('--no-idle',)))
+    before = orc.ledger.read_bytes()
+    holder = hold_lock(orc)
+    try:
+        result = orc('2026-12-11T09:05:00+02:00', extra=(
+            '--no-idle', '--lock-seconds', '0.3', '--carry-from', 'm1:/x/o.md', '--ssh-bin', ssh, '--carry-to', orc.inbox))
+        acked = ack(orc, '--ack', next(iter(json.loads(before)['items'])), '--lock-seconds', '0.3')
+        based = ack(orc, '--baseline', '--inbox', orc.inbox, '--lock-seconds', '0.3')
+    finally:
+        holder.close()
+    assert runs(result) and 'busy' in result.stdout and 'fail open' in result.stdout, result.stdout
+    assert orc.ledger.read_bytes() == before and not calls.exists()
+    assert acked.returncode == 2 and 'busy' in acked.stderr, acked.stderr
+    assert based.returncode == 2 and 'busy' in based.stderr, based.stderr
+
+
+GROWING = '### worker -> @orc - growing post\nfirst body fragment'
+
+
+def carry_args(ssh, orc):
+    return ('--no-idle', '--carry-from', 'm1:/remote/outbox.md', '--ssh-bin', ssh, '--carry-to', orc.inbox)
+
+
+def test_orc_growing_post_is_carried_only_when_complete(orc, tmp_path):
+    """B3: a successful cat can catch the last block mid-append; it is carried only once it is stable."""
+    ssh, remote, _calls = fake_ssh(tmp_path, GROWING.encode())
+    orc('2026-12-11T09:00:00+02:00', extra=carry_args(ssh, orc))
+    assert 'growing post' not in orc.inbox.read_text(), 'an unterminated last block is not carried'
+    remote.write_bytes((GROWING + '; FINAL REQUIRED DETAILS\n').encode())
+    orc('2026-12-11T09:10:00+02:00', extra=carry_args(ssh, orc))
+    assert 'growing post' not in orc.inbox.read_text(), 'changed since the last pass: not stable yet'
+    third = orc('2026-12-11T09:20:00+02:00', extra=carry_args(ssh, orc))
+    assert runs(third) and 'carried 1 block(s)' in third.stdout, third.stdout
+    text = orc.inbox.read_text()
+    assert text.count('### worker -> @orc - growing post') == 1
+    assert 'first body fragment; FINAL REQUIRED DETAILS\n' in text
+    assert skips(orc('2026-12-11T09:30:00+02:00', extra=carry_args(ssh, orc)))
+
+
+def test_orc_stable_last_block_is_carried_on_the_second_pass(orc, tmp_path):
+    ssh, _remote, _calls = fake_ssh(tmp_path, b'### worker -> @orc - complete tail\nbody\n')
+    orc('2026-12-11T09:00:00+02:00', extra=carry_args(ssh, orc))
+    assert 'complete tail' not in orc.inbox.read_text()
+    second = orc('2026-12-11T09:10:00+02:00', extra=carry_args(ssh, orc))
+    assert runs(second) and 'carried 1 block(s)' in second.stdout and '1 new @orc item(s)' in second.stdout
+    before = orc.inbox.read_bytes()
+    assert skips(orc('2026-12-11T09:20:00+02:00', extra=carry_args(ssh, orc)))
+    assert orc.inbox.read_bytes() == before
+
+
+def test_orc_changed_carried_block_appends_one_update(orc, tmp_path):
+    """B3: a carried block whose body later grows is appended once more, marked, never rewritten."""
+    ssh, remote, _calls = fake_ssh(tmp_path, b'### worker -> @orc - post\npart one\n### worker -> @all - next\n')
+    orc('2026-12-11T09:00:00+02:00', extra=carry_args(ssh, orc))
+    first_copy = orc.inbox.read_text()
+    assert first_copy.count('### worker -> @orc - post') == 1
+    remote.write_bytes(b'### worker -> @orc - post\npart one\npart two\n### worker -> @all - next\n')
+    update = orc('2026-12-11T09:10:00+02:00', extra=carry_args(ssh, orc))
+    text = orc.inbox.read_text()
+    assert text.startswith(first_copy), 'appended, never rewritten'
+    added = text[len(first_copy):]
+    assert added.count('(update of ') == 1 and 'part one\npart two\n' in added, added
+    assert runs(update) and '1 new @orc item(s)' in update.stdout, update.stdout
+    assert skips(orc('2026-12-11T09:20:00+02:00', extra=carry_args(ssh, orc)))
+    assert orc.inbox.read_text() == text
+
+
+def test_orc_incomplete_copy_in_the_target_is_not_complete(orc, tmp_path):
+    """B3: the target-heading shortcut needs the same content, not just the same heading."""
+    orc.inbox.write_text('a\n### worker -> @orc - post\nfirst fragm')
+    ssh, _remote, _calls = fake_ssh(tmp_path, b'### worker -> @orc - post\nfirst fragment, then the rest\n'
+                                              b'### worker -> @all - next\n')
+    orc('2026-12-11T09:00:00+02:00', extra=carry_args(ssh, orc))
+    assert 'first fragment, then the rest' in orc.inbox.read_text()
 
 
 # ---------------------------------------------------------------- disk-keeper-gate

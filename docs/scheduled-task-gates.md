@@ -13,8 +13,9 @@ schedule does not spend an agent turn to find nothing. Each one:
 
 - needs no model, and usually finishes in about a second. The tests hold each check under 5 s. The only
   network use is orc-triage-gate's optional `--carry-from` ssh pull. Its `t3` calls share one 5 s
-  wall-clock budget and its ssh pulls share one 10 s budget, so its worst case is about 15 s plus start-up
-  (tests hold a hung `t3` under 10 s and a hung ssh under 15 s), far inside T3's 60 s;
+  wall-clock budget, it waits at most 10 s for its ledger lock, and its ssh pulls share one 10 s budget,
+  so its worst case is about 25 s plus local work and start-up (tests hold a hung `t3` under 10 s and a
+  hung ssh under 15 s), inside T3's 60 s;
 - prints one line, `RUN: <why>` or `SKIP: <why>`, which lands in T3's kept output;
 - keeps a small JSON state file under `~/.golems/gates/` (outside every repo; `--state <path>` overrides it,
   which is how the tests use temp directories) and writes it **only on a passing (RUN) check**.
@@ -27,10 +28,11 @@ schedule does not spend an agent turn to find nothing. Each one:
   object, no valid `last_pass_at`, a `last_pass_at` more than 5 minutes in the future, or a field the gate
   needs missing or of the wrong type. The check then runs (or alarms) once and rewrites the file, and its
   RUN line names the problem. A corrupt state never makes a gate skip.
-- admits **at least once**, not exactly once. There is no lock: two checks of one gate that start at the
-  same moment can both read the old state and both RUN, and the last write wins. The write itself is
-  atomic (temp file in the same directory, fsync, rename), so the file is never half-written. Extra runs
-  are the safe direction.
+- admits **at least once**, not exactly once. The state file has no lock: two checks of one gate that
+  start at the same moment can both read the old state and both RUN, and the last write wins. The write
+  itself is atomic (temp file in the same directory, fsync, rename), so the file is never half-written.
+  Extra runs are the safe direction. orc-triage-gate's ledger is different: it holds durable answers and
+  carried blocks, so it is locked (see below).
 
 They run under the macOS system `python3` (3.9) because T3's environment may not have Homebrew on `PATH`.
 
@@ -106,27 +108,50 @@ The gate reads the watched files' contents (headings only count; bodies are neve
 - **Id.** sha256 of the heading line after normalizing (`→` becomes `->`, runs of whitespace become one
   space). Not the line number and not the file: a heading that moves into a rotated `*.sent-*` archive keeps
   its id, so it is neither new nor answered. Reasons print the first 12 hex characters.
-- **Answered.** A later `### orc -> @<poster> ...` heading in any watched file answers every earlier item
-  from that poster. "Later" compares first-seen time in the ledger, then file age (older file first), then
-  line order, so a reply above the item in the same file does not count. Or `orc-triage-gate --ack <id>`
-  (an id prefix of at least 8 characters) for an item that needs no reply: it prints
-  `acked <id> (<poster>, <file>)` and exits 0; an unknown or ambiguous id exits 2. Answered is permanent.
-  **A pass never marks anything answered**, so an item orc has not answered comes back. A poster orc
-  answers under another name (a worker whose lead orc replies to) needs `--ack`.
+- **Answered.** An `### orc -> @<poster> ...` heading answers an item from that poster only when it
+  provably came after it. The proof is what the ledger stored when each heading was **first seen**: the
+  gate pass that first saw it (a counter in the ledger, advanced by each check that records a new heading)
+  and its file and byte offset in that pass. A reply answers an item when it was first seen in a strictly
+  later pass, or in the same pass in the same file at a later offset. Current file times, file order and
+  archive names are never used: they change when a file is appended to or rotated. A reply and an item
+  first seen in the same pass in **different** files (two active files, rotated archives, the first check
+  without a baseline) have no provable order, so the item stays pending (a missed answer only costs a
+  repeat run; a wrong answer would hide mail). So does an item first seen after the reply. Or
+  `orc-triage-gate --ack <id>` (an id prefix of at least 8 characters) for an item that needs no reply:
+  it prints `acked <id> (<poster>, <file>)` and exits 0; an unknown or ambiguous id exits 2. Answered is
+  permanent and stored as it was decided; it is never worked out again. **A pass never marks anything
+  answered**, so an item orc has not answered comes back. A poster orc answers under another name (a
+  worker whose lead orc replies to) needs `--ack`.
 - **Pending and repeat.** A new pending item passes at once. A still-pending item passes again once
   `--repeat-minutes` (default 30) have gone by since it last passed. Every RUN restarts the repeat clock of
   every pending item, since the run puts all of them in front of triage.
-- **Ledger.** `items` (poster, file, first seen, last pass, answered by/at), `replies` (orc reply ids and
-  first-seen times), `carried`, `carry_failed` and `missing_reported`. Written atomically (temp file in the
-  same directory, fsync, rename) whenever it changes, on SKIP too, so it survives a restart. About 1.5 MB for
-  today's 10 MB inbox; a check over it takes about 0.2 s. **A corrupt ledger fails open**: every check
-  runs with `ledger orc-triage-ledger.json is <problem>, running (fail open); carry skipped; fix or move it
-  aside`. The gate never rewrites or resets it, because a fresh ledger would forget what was answered and
-  carried. A missing ledger is a normal first run.
+- **Ledger.** Version 2: `pass` (the pass counter), `items` (poster, file, first seen, last pass, answered
+  by/at, and `seen`: the pass, path and byte offset of first sight), `replies` (orc reply ids with their
+  addressees and `seen`), `carried` (id, carried-at and content hash), `pending_tail`, `carry_failed` and
+  `missing_reported`. Written atomically (temp file in the same directory, fsync, rename) whenever it
+  changes, on SKIP too, so it survives a restart. **A corrupt ledger fails open**: every check runs with
+  `ledger orc-triage-ledger.json is <problem>, running (fail open); carry skipped; fix or move it aside`.
+  The gate never rewrites or resets it, because a fresh ledger would forget what was answered and
+  carried. A missing ledger is a normal first run; a version 1 ledger counts as corrupt.
+- **One lock per transaction.** Every check, `--ack` and `--baseline` takes an exclusive `flock` on
+  `<ledger>.lock` (kept beside the ledger, never deleted) and holds it across load, carry (the
+  already-carried decision and the append), update and save. So two checks cannot both append one block,
+  and a check cannot save an old copy of the ledger over an `--ack` made meanwhile. The `t3` listing runs
+  before the lock is taken, so the lock is never held across it. Each waits at most 10 s. A check that
+  cannot get the lock (busy, or the lock file cannot be opened) runs with `ledger ... busy ..., running
+  (fail open); carry skipped, nothing saved`; `--ack` and `--baseline` exit 2 with `... nothing acked, try
+  again`.
+- **Retention.** Nothing is pruned: `items`, `replies` and `carried` keep one entry per heading id ever
+  seen, and all `*.sent-*` archives are re-read on every check. Measured on 2026-12-12 against the live
+  9.9 MB M4 inbox (read-only, scratch ledger): `--baseline` 0.21 s, a check 0.12 to 0.19 s, ledger 2.4 MB;
+  a check that also carries from the M1 into a 9.9 MB copy, about 0.5 s. That is far inside the 60 s, but
+  it grows with the inbox. Any future compaction must keep every answered and carried id with its stored
+  evidence (or the inbox archives that hold those headings must go with them); dropping one lets a rotated
+  archive bring the item back as new or carry a block twice.
 - **Baseline (one-time, by hand).** `orc-triage-gate --baseline` records every addressed line already in
   the watched files and marks each pending one answered (`by: baseline`), then prints the counts. Without it
-  the first check reports all of history: a read-only check of the live M4 inbox on 2026-12-11 found 5698
-  addressed lines, 2407 of them with no later `orc -> @<poster>` reply.
+  the first check reports all of history: a read-only check of the live M4 inbox on 2026-12-12 found 5702
+  addressed lines, 2407 of them with no provably later `orc -> @<poster>` reply.
 - **Missing or unreadable files.** If none of the watched files exists (for example, the gate runs from a
   worktree, so the orchestrator path is wrong), condition 1 cannot see mail. The gate runs once with
   `no watched inbox exists (...), running (fail open)`, and again only after a file appears and vanishes
@@ -136,13 +161,29 @@ The gate reads the watched files' contents (headings only count; bodies are neve
 
 Triage runs on the M4, but skills-lead's OUTBOX lives on the M1. `--carry-from <ssh-host>:<path>`
 (repeatable) pulls that file with `ssh -o BatchMode=yes -o ConnectTimeout=5 <host> cat <path>` (no model;
-all pulls share one 10 s budget; a timeout kills ssh's process group) before condition 1 is checked. Each
-block addressed to `@orc` (the heading plus its body up to the next `### `) whose id is not yet in the
-ledger's `carried` list is appended to `--carry-to` (default the M4 `orc-inbox.md`; it is watched
-automatically). Appends open the file in append mode, one write per block, and never rewrite it. A block
-whose heading is already in the target (the M1 appended it there itself) is recorded without a second copy.
-Because carried ids live in the ledger, a rotated or re-read M1 OUTBOX never appends a block twice. The
-carried block is then a new pending item like any other.
+all pulls share one 10 s budget; a timeout kills ssh's process group) before condition 1 is checked. A
+block is the heading plus its body up to the next `### `. Complete blocks addressed to `@orc` are appended
+to `--carry-to` (default the M4 `orc-inbox.md`; it is watched automatically). Appends open the file in
+append mode, one write per block, and never rewrite it. The carried block is then a new pending item
+like any other.
+
+- **Complete blocks only.** A successful `cat` can catch the M1 halfway through writing its newest post,
+  so a block counts as complete only when another `### ` heading follows it in the pulled file, or when it
+  is the last block, the file ends with a newline, and its content hash is unchanged since the previous
+  pass (the ledger keeps the last block's hash as `pending_tail`). So the newest post on the M1 is carried
+  one check after it stops changing: with an hourly schedule, up to about an hour later than the posts
+  before it.
+- **Dedupe by heading id and content.** The ledger's `carried` records each block's id and content hash
+  (trailing whitespace ignored). A block already carried with the same content, or already in the target
+  with the same content (the M1 appended it there itself), is not appended again. A heading in the target
+  with different content (for example a copy the M1 was still writing) does not count as delivered.
+- **Changed blocks.** When a carried block's content later changes (it grew), the new full block is
+  appended once more, with ` (update of <id>, rev <hash>)` added to its heading line, and the new hash is
+  recorded. The changed heading gives it a new id, so it is a new pending item for triage. The earlier copy
+  in the target is never touched.
+
+Because carried ids and hashes live in the ledger, a rotated or re-read M1 OUTBOX never appends a block
+twice.
 
 If the host is unreachable, ssh fails, or the budget runs out, the reason says
 `carry from <host>:<file> failed (<why>), running at the repeat cadence (fail open)`. That passes once and
@@ -228,5 +269,9 @@ verified backup ends it.
 5 s (10 s for the hung-`t3` case, 15 s for a hung ssh). For triage's condition 1: addressed vs unaddressed
 lines, answered by a reply or `--ack`, the repeat cadence across restarts, a heading rotated into a
 `*.sent-*` file, `--baseline`, a corrupt ledger left untouched, and carry (append once, idempotent across
-runs, unreachable host at the cadence only). Fake `t3` and `ssh` scripts stand in for the real ones; each
+runs, unreachable host at the cadence only). Order of events: an unrelated append or archive times never
+answer an item across files, a stored answer is kept; two concurrent checks carry a block once, an `--ack`
+during a check's `t3` listing or carry survives, and a busy ledger fails open without carrying or saving.
+Complete blocks: a growing last post is carried only once stable, a stable tail on the second pass, a
+changed block once as a marked update, and an incomplete copy in the target does not count. Fake `t3` and `ssh` scripts stand in for the real ones; each
 test points `HOME` at a temp directory, so the real `~/.golems/gates` is never touched.

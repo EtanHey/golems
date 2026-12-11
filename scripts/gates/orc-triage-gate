@@ -87,6 +87,7 @@ def parse_args():
     parser.add_argument('--no-idle', action='store_true', help='disable condition (c)')
     parser.add_argument('--t3-bin', help='t3 CLI (default: t3 on PATH, else ~/.t3/bin/t3)')
     parser.add_argument('--now', help=argparse.SUPPRESS)
+    parser.add_argument('--lock-seconds', type=float, default=ledgerlib.LOCK_SECONDS, help=argparse.SUPPRESS)
     return parser.parse_args()
 
 
@@ -206,20 +207,26 @@ def watched_inboxes(args):
 def baseline_main(args, now):
     """One-time adoption step: every addressed line already in the watched files counts as answered."""
     try:
-        ledger = ledgerlib.load_ledger(args.ledger)
-    except ledgerlib.LedgerCorrupt as error:
-        print('baseline refused: ledger %s is %s; fix or move it aside first' % (args.ledger, error), file=sys.stderr)
-        return 2
-    present, occurrences, problems = ledgerlib.read_headings(ledgerlib.watched_files(watched_inboxes(args)))
-    if problems or not present:
-        print('baseline refused: %s' % (('inbox unreadable: ' + ', '.join(problems)) if problems
-                                        else 'no watched inbox exists'), file=sys.stderr)
-        return 2
-    marked, already = ledgerlib.baseline(ledger, occurrences, now)
-    try:
-        ledgerlib.save_ledger(args.ledger, ledger)
-    except OSError as error:
-        print('baseline not saved (%s)' % error, file=sys.stderr)
+        with ledgerlib.ledger_lock(args.ledger, args.lock_seconds):
+            try:
+                ledger = ledgerlib.load_ledger(args.ledger)
+            except ledgerlib.LedgerCorrupt as error:
+                print('baseline refused: ledger %s is %s; fix or move it aside first' % (args.ledger, error),
+                      file=sys.stderr)
+                return 2
+            present, occurrences, problems = ledgerlib.read_headings(ledgerlib.watched_files(watched_inboxes(args)))
+            if problems or not present:
+                print('baseline refused: %s' % (('inbox unreadable: ' + ', '.join(problems)) if problems
+                                                else 'no watched inbox exists'), file=sys.stderr)
+                return 2
+            marked, already = ledgerlib.baseline(ledger, occurrences, now)
+            try:
+                ledgerlib.save_ledger(args.ledger, ledger)
+            except OSError as error:
+                print('baseline not saved (%s)' % error, file=sys.stderr)
+                return 2
+    except ledgerlib.LedgerBusy as error:
+        print('baseline refused: ledger %s %s; nothing changed, try again' % (args.ledger, error), file=sys.stderr)
         return 2
     print('baseline: %d pending @orc item(s) marked answered, %d already answered, in %s'
           % (marked, already, ', '.join(sorted(p.name for p in present))))
@@ -227,37 +234,47 @@ def baseline_main(args, now):
 
 
 def ack_main(args, now):
-    try:
-        ledger = ledgerlib.load_ledger(args.ledger)
-    except ledgerlib.LedgerCorrupt as error:
-        print('ack refused: ledger %s is %s; fix or move it aside first' % (args.ledger, error), file=sys.stderr)
-        return 2
     failed = False
-    for prefix in args.ack:
-        try:
-            _item_id, message = ledgerlib.ack(ledger, prefix, now)
-            print(message)
-        except ValueError as error:
-            print('ack failed: %s' % error, file=sys.stderr)
-            failed = True
     try:
-        ledgerlib.save_ledger(args.ledger, ledger)
-    except OSError as error:
-        print('ack not saved (%s)' % error, file=sys.stderr)
+        with ledgerlib.ledger_lock(args.ledger, args.lock_seconds):
+            try:
+                ledger = ledgerlib.load_ledger(args.ledger)
+            except ledgerlib.LedgerCorrupt as error:
+                print('ack refused: ledger %s is %s; fix or move it aside first' % (args.ledger, error),
+                      file=sys.stderr)
+                return 2
+            for prefix in args.ack:
+                try:
+                    _item_id, message = ledgerlib.ack(ledger, prefix, now)
+                    print(message)
+                except ValueError as error:
+                    print('ack failed: %s' % error, file=sys.stderr)
+                    failed = True
+            try:
+                ledgerlib.save_ledger(args.ledger, ledger)
+            except OSError as error:
+                print('ack not saved (%s)' % error, file=sys.stderr)
+                return 2
+    except ledgerlib.LedgerBusy as error:
+        print('ack refused: ledger %s %s; nothing acked, try again' % (args.ledger, error), file=sys.stderr)
         return 2
     return 2 if failed else 0
 
 
-def pending_mail(args, now, reasons):
-    """Condition (a) and the carry. Appends reasons; returns the ledger to save on RUN, or None."""
+def pending_mail(args, now):
+    """Condition (a) and the carry; the caller holds the ledger lock.
+
+    Returns (ledger or None, reasons, changed). None means the ledger is unusable (fail open).
+    """
     inboxes = watched_inboxes(args)
+    reasons = []
     try:
         ledger = ledgerlib.load_ledger(args.ledger)
     except ledgerlib.LedgerCorrupt as error:
         # Never reset it: a fresh ledger would forget what was answered and what was carried.
         reasons.append('ledger %s is %s, running (fail open); carry skipped; fix or move it aside'
                        % (args.ledger.name, error))
-        return None
+        return None, reasons, False
     changed = False
     repeat = timedelta(minutes=args.repeat_minutes)
     if args.carry_from:
@@ -286,9 +303,7 @@ def pending_mail(args, now, reasons):
     if again:
         reasons.append('%d @orc item(s) still pending over %g min: %s'
                        % (len(again), args.repeat_minutes, ledgerlib.describe(ledger, again)))
-    if changed:
-        save_ledger_quietly(args.ledger, ledger)
-    return ledger
+    return ledger, reasons, changed
 
 
 def save_ledger_quietly(path, ledger):
@@ -309,20 +324,17 @@ def main():
     if args.baseline:
         return baseline_main(args, now)
     state, problem = load_state(args.state, now, {'idle_seen': valid_seen})
-    reasons = []
-    if problem:
-        reasons.append('%s, running once to set a baseline' % problem)
-
-    # (a) an addressed @orc line is pending (new, or due again). Carry runs first.
-    ledger = pending_mail(args, now, reasons)
+    before = ['%s, running once to set a baseline' % problem] if problem else []
+    after = []
 
     # (b) a digest slot passed since the last pass.
     last_pass = parse_time(state.get('last_pass_at'))
     slot = latest_slot(args.slots, now)
     if slot is not None and last_pass is not None and last_pass < slot:
-        reasons.append('digest slot %s is due' % slot.strftime('%Y-%m-%d %H:%M %Z'))
+        after.append('digest slot %s is due' % slot.strftime('%Y-%m-%d %H:%M %Z'))
 
-    # (c) a thread went idle that was not idle at the last pass.
+    # (c) a thread went idle that was not idle at the last pass. Measured before the ledger is
+    # touched, so the ledger lock is never held across `t3`.
     seen = state.get('idle_seen', [])
     idle = seen
     if not args.no_idle:
@@ -331,17 +343,29 @@ def main():
                                 now, args.idle_minutes, frozenset(args.exclude_title))
             fresh = sorted(set(idle) - set(seen))
             if fresh:
-                reasons.append('%d thread(s) idle over %g min: %s'
-                               % (len(fresh), args.idle_minutes, ', '.join(k.split('@')[0] for k in fresh)))
+                after.append('%d thread(s) idle over %g min: %s'
+                             % (len(fresh), args.idle_minutes, ', '.join(k.split('@')[0] for k in fresh)))
         except RuntimeError as error:
-            reasons.append('%s, running (fail open)' % error)
+            after.append('%s, running (fail open)' % error)
+
+    # (a) an addressed @orc line is pending (new, or due again). Carry runs first. One lock covers
+    # load -> carry -> update -> save, so concurrent checks, --ack and --baseline never interleave.
+    try:
+        with ledgerlib.ledger_lock(args.ledger, args.lock_seconds):
+            ledger, mail, changed = pending_mail(args, now)
+            reasons = before + mail + after
+            if reasons and ledger is not None:
+                # Every pending item is in front of this run, so its repeat clock restarts. Nothing is answered.
+                ledgerlib.mark_passed(ledger, now)
+                changed = True
+            if changed and ledger is not None:
+                save_ledger_quietly(args.ledger, ledger)
+    except ledgerlib.LedgerBusy as error:
+        reasons = before + ['ledger %s %s, running (fail open); carry skipped, nothing saved'
+                            % (args.ledger.name, error)] + after
 
     if not reasons:
         return finish(SKIP, 'no pending @orc item due, no digest slot due, no newly idle thread')
-    if ledger is not None:
-        # Every pending item is in front of this run, so its repeat clock restarts. Nothing is answered.
-        ledgerlib.mark_passed(ledger, now)
-        save_ledger_quietly(args.ledger, ledger)
     new_state = {'version': 2, 'last_pass_at': now.isoformat(), 'idle_seen': idle}
     return finish(RUN, '; '.join(reasons), args.state, new_state)
 
