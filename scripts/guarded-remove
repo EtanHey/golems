@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Remove exact, enumerated directories under $HOME from a manifest. Preview first; fail closed.
+"""Remove exact, enumerated directories under the passwd home from a manifest. Preview first; fail closed.
 
 Usage:
   guarded-remove --manifest FILE                  # preview: verdict per entry + preview id
   guarded-remove --manifest FILE --apply --preview ID
 
-See docs/guarded-remove.md. Exit 0 = every entry ELIGIBLE (preview) or REMOVED (apply);
-1 = at least one entry refused or failed; 2 = the manifest or the preview itself was refused.
+Needs Python 3.11+. See docs/guarded-remove.md. Exit 0 = every entry ELIGIBLE (preview) or
+REMOVED (apply); 1 = at least one entry refused, skipped or failed; 2 = the manifest or the
+preview itself was refused.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import pwd
 import shutil
 import socket
 import stat
@@ -26,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import zipfile
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache')
@@ -34,13 +37,14 @@ APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
 BUILD_OUTPUT_NAMES = frozenset(
     (Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt').read_text().split())
-# Closed list of cache directories, relative to $HOME. Exact paths only.
+# Closed list of cache directories, relative to the home. Exact paths only.
 CACHE_DIRS = frozenset((
     '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.npm/_cacache',
     '.bun/install/cache', 'Library/Caches/Homebrew', 'Library/Caches/org.swift.swiftpm',
     'Library/Developer/Xcode/DerivedData',
 ))
-# An entry equal to or inside one of these (relative to $HOME) is refused whatever its kind.
+# An entry equal to or inside one of these (relative to the home) is refused whatever its kind.
+# Compared case-folded and NFC-normalised: APFS is case- and normalisation-insensitive.
 PROTECTED_ROOTS = (
     '.claude', '.codex', '.t3', '.ssh', '.gnupg', '.aws', '.config', '.golems', '.gemini', '.docker',
     '.kube', '.local/share/keyrings', 'Library/Keychains', 'Library/Mail', 'Library/Messages',
@@ -49,10 +53,10 @@ PROTECTED_ROOTS = (
 )
 # Name patterns (case-folded fnmatch) that refuse an entry when any name inside it matches.
 DENY_PATTERNS = {
-    'database': ('*.sqlite', '*.sqlite3', '*.sqlite-*', '*.sqlite3-*', '*.db', '*.db-*', '*-wal',
-                 '*-shm', '*-journal', '*.realm', '*.duckdb', '*.lmdb'),
-    'model': ('*.gguf', '*.ggml', '*.safetensors', '*.onnx', '*.mlmodel', '*.mlmodelc', '*.mlpackage',
-              '*.pt', '*.pth', '*.ckpt', '*.h5', '*.tflite'),
+    'database': ('*.sqlite*', '*.db', '*.db-*', '*-wal', '*-shm', '*-journal', '*.realm', '*.duckdb',
+                 '*.lmdb'),
+    'model': ('*.gguf', '*.ggml', '*.safetensors', '*.onnx', '*.mlmodel*', '*.mlpackage*', '*.pt', '*.pth',
+              '*.ckpt', '*.h5', '*.tflite'),
     'backup': ('*backup*', '*.bak', 'backups.backupdb', '*.backupbundle', '*.sparsebundle',
                '.com.apple.timemachine*', '*.inprogress', '.timemachine'),
     'secret': ('.env*', '*secret*', '*token*', '*credential*', '*password*', '*.pem', '*.key',
@@ -64,7 +68,10 @@ SESSION_DIRS = {'sessions', 'projects'}
 LARGE_BIN = 100 * 1024 * 1024
 MAX_ZIP_BYTES = 4 * 1024 ** 3
 PREVIEW_MAX_AGE = 24 * 3600
+PREVIEW_VERSION = 2
 GLOB_CHARS = set('*?[]{}')
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+NOT_A_REPO = 'fatal: not a git repository'
 
 
 class Refused(Exception):
@@ -87,11 +94,26 @@ def canonical_json(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
 
 
+def fold(text):
+    """The spelling APFS treats as the same name: NFC-normalised and case-folded."""
+    return unicodedata.normalize('NFC', unicodedata.normalize('NFC', text).casefold())
+
+
+FOLDED_PROTECTED = tuple(fold(root) for root in PROTECTED_ROOTS)
+
+
+def passwd_home():
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
 def home_dir():
-    home = os.environ.get('HOME', '')
-    if not home or not os.path.isabs(home) or os.path.realpath(home) != os.path.normpath(home):
-        raise Refused('$HOME is unset, relative, or reached through a symlink')
-    return Path(os.path.normpath(home))
+    """The home from the passwd entry. $HOME must agree with it; it is never trusted on its own."""
+    home = passwd_home()
+    if not home or not os.path.isabs(home) or os.path.normpath(home) != home or os.path.realpath(home) != home:
+        raise Refused('the passwd home is not an absolute, normalized, symlink-free path')
+    if os.environ.get('HOME') != home:
+        raise Refused('$HOME is unset or differs from the passwd home; run with the real home')
+    return Path(home)
 
 
 def deny_class(name, ancestors, size=None, is_file=False):
@@ -136,13 +158,16 @@ def validate_entry(entry, home):
     try:
         rel = target.relative_to(home)
     except ValueError:
-        raise Refused('path is outside $HOME') from None
+        raise Refused('path is outside the home') from None
     if len(rel.parts) < 2:
-        raise Refused('path is $HOME itself or a top-level home directory')
-    rel_posix = rel.as_posix()
-    for root in PROTECTED_ROOTS:
-        if rel_posix == root or rel_posix.startswith(root + '/'):
+        raise Refused('path is the home itself or a top-level home directory')
+    if any(fold(part) == '.git' for part in target.parts):
+        raise Refused('path is inside Git metadata (.git)')
+    rel_folded = fold(rel.as_posix())
+    for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
+        if rel_folded == folded or rel_folded.startswith(folded + '/'):
             raise Refused(f'path is inside protected root ~/{root}')
+    rel_posix = rel.as_posix()
     if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES:
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
@@ -150,6 +175,8 @@ def validate_entry(entry, home):
     if kind == 'app-bundle-with-release':
         if not target.name.endswith('.app'):
             raise Refused('app-bundle-with-release path must end in .app')
+        if fold(rel.parts[0]) == fold('Applications'):
+            raise Refused('app-bundle-with-release never removes an installed app under ~/Applications')
         release = entry.get('release')
         if not isinstance(release, dict) or set(release) != RELEASE_KEYS or not all(
                 isinstance(release[k], str) and release[k] for k in RELEASE_KEYS):
@@ -162,80 +189,170 @@ def validate_entry(entry, home):
 
 
 def check_overlaps(paths):
-    """Refuse duplicate and nested entries: a parent entry must not sweep a child entry."""
+    """Refuse duplicate and nested entries, compared as APFS compares names (case- and
+    normalisation-insensitive): a parent entry must not sweep a child entry."""
     bad = {}
-    ordered = sorted(paths)
-    for index, first in enumerate(ordered):
-        for second in ordered[index + 1:]:
-            if first == second:
+    folded = sorted((fold(p), p) for p in paths)
+    for index, (first_key, first) in enumerate(folded):
+        for second_key, second in folded[index + 1:]:
+            if first_key == second_key:
                 bad[first] = bad[second] = 'duplicate entry'
-            elif second.startswith(first.rstrip('/') + '/'):
+            elif second_key.startswith(first_key.rstrip('/') + '/'):
                 bad[first] = bad[second] = 'entry nests inside another entry'
     return bad
 
 
-# ---------------------------------------------------------------- filesystem checks
+# ---------------------------------------------------------------- filesystem checks (fd-bound)
+
+class Bound:
+    """Open directory fds for the target's parent and the target itself, reached from / one
+    component at a time with O_NOFOLLOW. Every later check and the removal go through them."""
+
+    def __init__(self, target, parent_fd, root_fd, info):
+        self.target, self.name = target, target.name
+        self.parent_fd, self.root_fd, self.info = parent_fd, root_fd, info
+
+    def root_id(self):
+        return [self.info.st_dev, self.info.st_ino]
+
+    def close(self):
+        for fd in (self.root_fd, self.parent_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def check_spelling(dir_fd, name, where):
+    """Refuse a component whose spelling is not the stored on-disk name (APFS aliases)."""
+    names = os.listdir(dir_fd)
+    if name in names:
+        return
+    if any(fold(other) == fold(name) for other in names):
+        raise Refused(f'path spelling differs from the on-disk name at {where}')
+    raise Refused('path does not exist')
+
+
+def open_dir(name, dir_fd, where):
+    try:
+        return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise Refused('path does not exist') from None
+    except OSError as error:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
+            raise Refused(f'path is a symlink or is reached through one ({where})') from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise Refused(f'path is not a directory ({where})') from None
+        raise error
+
+
+def open_parent(target):
+    """Open target's parent from / with O_NOFOLLOW, checking each component's spelling."""
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    current = Path('/')
+    try:
+        for part in target.parts[1:-1]:
+            current = current / part
+            check_spelling(fd, part, current)
+            child = open_dir(part, fd, current)
+            os.close(fd)
+            fd = child
+        check_spelling(fd, target.name, target)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
 
 def check_path(target, home):
-    """Refuse symlinks anywhere on the path, non-directories, repos and mount points."""
-    current = Path('/')
-    for part in target.parts[1:]:
-        current = current / part
-        try:
-            info = current.lstat()
-        except FileNotFoundError:
-            raise Refused('path does not exist') from None
+    """Refuse symlinks anywhere on the path, alias spellings, non-directories, repos and mount
+    points. Returns a Bound holding the parent and target fds; the caller closes it."""
+    parent_fd = open_parent(target)
+    try:
+        info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
-            raise Refused(f'path is a symlink or is reached through one ({current})')
-    if os.path.realpath(target) != str(target):
-        raise Refused('path does not resolve to itself')
-    info = target.lstat()
-    if not stat.S_ISDIR(info.st_mode):
-        raise Refused('path is not a directory')
-    if os.path.ismount(target) or info.st_dev != target.parent.lstat().st_dev:
-        raise Refused('path is a mount point')
-    if os.path.lexists(target / '.git'):
-        raise Refused('path is a Git repository root')
-    rel_parts = target.relative_to(home).parts
-    label = deny_class(target.name, rel_parts[:-1])
-    if label:
-        raise Refused(f'path name matches the {label} deny list')
-    return info
+            raise Refused(f'path is a symlink or is reached through one ({target})')
+        if not stat.S_ISDIR(info.st_mode):
+            raise Refused('path is not a directory')
+        root_fd = open_dir(target.name, parent_fd, target)
+    except BaseException:
+        os.close(parent_fd)
+        raise
+    bound = Bound(target, parent_fd, root_fd, os.fstat(root_fd))
+    try:
+        if not os.path.samestat(info, bound.info):
+            raise Refused('path changed while it was opened')
+        if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
+            raise Refused('path is a mount point')
+        try:
+            os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
+            raise Refused('path is a Git repository root')
+        except FileNotFoundError:
+            pass
+        label = deny_class(target.name, target.relative_to(home).parts[:-1])
+        if label:
+            raise Refused(f'path name matches the {label} deny list')
+    except BaseException:
+        bound.close()
+        raise
+    return bound
 
 
-def walk_tree(target):
-    """Yield (relpath, lstat) for every entry below target, never following links."""
-    def fail(error):
-        raise error
-    for here, dirs, files in os.walk(target, followlinks=False, onerror=fail):
-        for name in sorted(dirs + files):
-            path = Path(here) / name
-            yield path.relative_to(target), path.lstat()
+def walk_fd(root_fd):
+    """Yield (relpath, lstat, dir_fd, name) for every entry below root_fd in sorted order,
+    never following links. dir_fd stays open while the caller handles the entry."""
+    def walk(fd, prefix):
+        for name in sorted(os.listdir(fd)):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            rel = prefix + name
+            yield rel, info, fd, name
+            if stat.S_ISDIR(info.st_mode):
+                child = os.open(name, DIR_FLAGS, dir_fd=fd)
+                try:
+                    if not os.path.samestat(info, os.fstat(child)):
+                        raise Refused(f'{rel} changed while it was read')
+                    yield from walk(child, rel + '/')
+                finally:
+                    os.close(child)
+    yield from walk(root_fd, '')
 
 
-def inspect_tree(target, home, release_tree):
-    """Content checks + identity. release_tree, when given, must equal the tree exactly."""
-    root_info = target.lstat()
-    ancestors = target.relative_to(home).parts
-    identity = [('.', root_info.st_ino, root_info.st_mtime_ns, root_info.st_size, root_info.st_mode)]
+def identity_row(rel, info):
+    return [rel, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode]
+
+
+def inspect_tree(bound, home, release_tree):
+    """Content checks + identity, read through the bound root fd. release_tree, when given,
+    must equal the tree exactly."""
+    root_info = bound.info
+    ancestors = bound.target.relative_to(home).parts
+    identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     seen = {}
     size = root_info.st_blocks * 512
     observed = {}
-    for rel, info in walk_tree(target):
+    for rel, info, fd, name in walk_fd(bound.root_fd):
         mode = info.st_mode
+        parts = rel.split('/')
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
             raise Refused(f'contains a special file: {rel}')
         if info.st_dev != root_info.st_dev:
             raise Refused(f'contains a mount point: {rel}')
-        if rel.name.casefold() == '.git':
+        if fold(name) == '.git':
             raise Refused(f'contains Git metadata: {rel}')
         if release_tree is None:
-            label = deny_class(rel.name, ancestors + rel.parts[:-1], info.st_size, stat.S_ISREG(mode))
+            label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode))
             if label:
                 raise Refused(f'contains {label} ({rel})')
         else:
-            observed[rel.as_posix()] = describe(target / rel, info)
-        identity.append((rel.as_posix(), info.st_ino, info.st_mtime_ns, info.st_size, mode))
+            observed[rel] = describe(fd, name, info)
+        identity.append(identity_row(rel, info))
         key = (info.st_dev, info.st_ino)
         previous = seen.get(key, (info, 0))
         seen[key] = (info, previous[1] + 1)
@@ -247,12 +364,27 @@ def inspect_tree(target, home, release_tree):
     return size, sha256_bytes(canonical_json(identity))
 
 
-def describe(path, info):
+def tree_identity(bound):
+    """The identity digest alone (stat only, no hashing), read through the bound root fd."""
+    info = os.fstat(bound.root_fd)
+    identity = [['.', info.st_dev] + identity_row('.', info)[1:]]
+    identity.extend(identity_row(rel, entry) for rel, entry, _, _ in walk_fd(bound.root_fd))
+    return sha256_bytes(canonical_json(identity))
+
+
+def describe(dir_fd, name, info):
     if stat.S_ISDIR(info.st_mode):
         return ('dir',)
     if stat.S_ISLNK(info.st_mode):
-        return ('link', os.readlink(path))
-    return ('file', sha256_file(path), bool(info.st_mode & 0o111))
+        return ('link', os.readlink(name, dir_fd=dir_fd))
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as handle:
+        if not os.path.samestat(info, os.fstat(handle.fileno())):
+            raise Refused(f'{name} changed while it was read')
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return ('file', digest.hexdigest(), bool(info.st_mode & 0o111))
 
 
 def compare_trees(observed, release):
@@ -290,6 +422,8 @@ class ReleaseCache:
                 self.trees[key] = (True, self.fetch(release))
             except Refused as error:
                 self.trees[key] = (False, str(error))
+            except Exception as error:  # a broken zip or similar: refuse, never crash
+                self.trees[key] = (False, f'release asset unreadable: {type(error).__name__}')
         ok, value = self.trees[key]
         if not ok:
             raise Refused(value)
@@ -302,9 +436,9 @@ class ReleaseCache:
             data = json.loads(view)
         except ValueError:
             raise Refused('gh release view returned unreadable JSON') from None
-        if data.get('tagName') != tag or data.get('isDraft'):
+        if not isinstance(data, dict) or data.get('tagName') != tag or data.get('isDraft'):
             raise Refused(f'{repo} {tag} is not a published release')
-        matches = [a for a in data.get('assets') or [] if a.get('name') == asset]
+        matches = [a for a in data.get('assets') or [] if isinstance(a, dict) and a.get('name') == asset]
         if len(matches) != 1:
             raise Refused(f'{repo} {tag} has no single asset named {asset}')
         digest = str(matches[0].get('digest') or '')
@@ -377,16 +511,27 @@ def zip_tree(zip_path):
     return tree
 
 
-def check_app(target, entry):
-    plist_path = target / 'Contents' / 'Info.plist'
-    info = plist_path.lstat() if os.path.lexists(plist_path) else None
-    if info is None or not stat.S_ISREG(info.st_mode):
-        raise Refused('bundle has no regular Contents/Info.plist')
-    with open(plist_path, 'rb') as handle:
+def check_app(bound, entry):
+    try:
+        contents = os.open('Contents', DIR_FLAGS, dir_fd=bound.root_fd)
+    except OSError:
+        raise Refused('bundle has no regular Contents/Info.plist') from None
+    try:
         try:
-            plist = plistlib.load(handle)
-        except Exception:
-            raise Refused('Contents/Info.plist is unreadable') from None
+            fd = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=contents)
+        except OSError:
+            raise Refused('bundle has no regular Contents/Info.plist') from None
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise Refused('bundle has no regular Contents/Info.plist')
+            try:
+                plist = plistlib.load(handle)
+            except Exception:
+                raise Refused('Contents/Info.plist is unreadable') from None
+    finally:
+        os.close(contents)
+    if not isinstance(plist, dict):
+        raise Refused('Contents/Info.plist is unreadable')
     if plist.get('CFBundleIdentifier') != entry['bundle_id']:
         raise Refused(f'bundle id {plist.get("CFBundleIdentifier")!r} != {entry["bundle_id"]!r}')
     if plist.get('CFBundleShortVersionString') != entry['version']:
@@ -406,7 +551,7 @@ def evaluate(entries, home, releases):
         except Refused as error:
             result.update(verdict='REFUSED', why=str(error))
         results.append(result)
-    for path, why in check_overlaps([p for p in targets.values()]).items():
+    for path, why in check_overlaps(list(targets.values())).items():
         for index, target in targets.items():
             if target == path:
                 results[index].update(verdict='REFUSED', why=why)
@@ -416,59 +561,118 @@ def evaluate(entries, home, releases):
             continue
         entry, target = entries[index], Path(path)
         try:
-            check_path(target, home)
-            release_tree = None
-            if entry['kind'] == 'app-bundle-with-release':
-                check_app(target, entry)
-                release_tree = releases.tree(entry['release'])
-            result['bytes'], result['tree_sha256'] = inspect_tree(target, home, release_tree)
+            with check_path(target, home) as bound:
+                release_tree = None
+                if entry['kind'] == 'app-bundle-with-release':
+                    check_app(bound, entry)
+                    release_tree = releases.tree(entry['release'])
+                result['bytes'], result['tree_sha256'] = inspect_tree(bound, home, release_tree)
+                result['root'] = bound.root_id()
             unused(target)
             result.update(verdict='ELIGIBLE', why='all checks passed')
         except Refused as error:
             result.update(verdict='REFUSED', why=str(error))
         except OSError as error:
             result.update(verdict='REFUSED', why=f'filesystem error: {type(error).__name__}: {error.strerror}')
+        except Exception as error:
+            result.update(verdict='REFUSED', why=f'unexpected error: {type(error).__name__}: {error}')
     return results
 
 
-def recheck(entry, home):
-    """Cheap repeat of the path, identity and busy checks right before deletion."""
+def confirm_root(bound):
+    """Last check before removal: the path still reaches the bound parent and root inodes."""
+    fresh = open_parent(bound.target)
+    try:
+        if not os.path.samestat(os.fstat(fresh), os.fstat(bound.parent_fd)):
+            raise Refused('a parent directory was replaced after the checks; nothing removed')
+        now = os.stat(bound.name, dir_fd=fresh, follow_symlinks=False)
+    finally:
+        os.close(fresh)
+    if not os.path.samestat(now, os.fstat(bound.root_fd)):
+        raise Refused('the path was replaced after the checks; nothing removed')
+
+
+def remove_bound(bound):
+    """Remove the checked tree through its open fds, never by re-resolving the path.
+
+    The contents go through the bound root fd, so a directory swapped in at the path is never
+    opened. The final rmdir is by name inside the bound parent and runs only while that name is
+    still the bound root; rmdir cannot remove a non-empty directory, so a late swap loses nothing.
+    """
+    if sys.version_info < (3, 11) or not shutil.rmtree.avoids_symlink_attacks:
+        raise Refused('this Python cannot remove trees through directory fds (needs 3.11+)')
+
+    def stop(function, path, error):
+        raise error
+    confirm_root(bound)
+    for name in sorted(os.listdir(bound.root_fd)):
+        info = os.stat(name, dir_fd=bound.root_fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(name, dir_fd=bound.root_fd, onexc=stop)
+            else:
+                shutil.rmtree(name, dir_fd=bound.root_fd,
+                              onerror=lambda function, path, exc_info: stop(function, path, exc_info[1]))
+        else:
+            os.unlink(name, dir_fd=bound.root_fd)
+    now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+    if not os.path.samestat(now, os.fstat(bound.root_fd)):
+        raise Refused('the path was replaced during removal; the checked tree was emptied, '
+                      'the directory now at the path was not touched')
+    os.rmdir(bound.name, dir_fd=bound.parent_fd)
+
+
+def remove_entry(entry, home, plan):
+    """lsof first (slow), then the path, bundle and identity checks on fds, then removal."""
+    unused(Path(entry['path']))
     target = validate_entry(entry, home)
-    check_path(target, home)
-    if entry['kind'] == 'app-bundle-with-release':
-        check_app(target, entry)
-    # Identity only here: the content was proven at preview and at apply start, and any
-    # change since then moves an inode, mtime or size and fails the comparison.
-    _, tree = identity_only(target)
-    unused(target)
-    return target, tree
-
-
-def identity_only(target):
-    root_info = target.lstat()
-    identity = [('.', root_info.st_ino, root_info.st_mtime_ns, root_info.st_size, root_info.st_mode)]
-    for rel, info in walk_tree(target):
-        identity.append((rel.as_posix(), info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode))
-    return None, sha256_bytes(canonical_json(identity))
+    with check_path(target, home) as bound:
+        if entry['kind'] == 'app-bundle-with-release':
+            check_app(bound, entry)
+        if bound.root_id() != plan.get('root'):
+            raise Refused('the directory at the path is not the one previewed')
+        if tree_identity(bound) != plan['tree_sha256']:
+            raise Refused('tree changed right before deletion')
+        remove_bound(bound)
 
 
 # ---------------------------------------------------------------- receipts
+
+def git_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(LC_ALL='C', LANG='C', GIT_DISCOVERY_ACROSS_FILESYSTEM='1')
+    return env
+
+
+def outside_every_repo(directory):
+    """Only git's own 'not a git repository' answer proves it; anything else refuses."""
+    try:
+        result = subprocess.run(['git', '-C', str(directory), 'rev-parse', '--is-inside-work-tree'],
+                                capture_output=True, text=True, timeout=30, env=git_env())
+    except (OSError, subprocess.SubprocessError):
+        raise Refused('cannot run git to prove the receipt directory is outside every repo') from None
+    if result.returncode == 0:
+        raise Refused('receipt directory is inside a Git work tree, a bare repository or Git metadata')
+    if result.returncode != 128 or result.stdout.strip() or not result.stderr.startswith(NOT_A_REPO):
+        raise Refused('git could not prove the receipt directory is outside every repo '
+                      f'(exit {result.returncode})')
+
 
 class Receipts:
     def __init__(self, root):
         self.root = root
 
     def prepare(self):
+        if any(fold(part) == '.git' for part in self.root.parts):
+            raise Refused('receipt directory is inside Git metadata')
+        existing = self.root
+        while not existing.exists():
+            existing = existing.parent
+        outside_every_repo(existing)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.root.is_symlink() or os.path.realpath(self.root) != str(self.root):
             raise Refused('receipt directory is reached through a symlink')
-        try:
-            inside = subprocess.run(['git', '-C', str(self.root), 'rev-parse', '--is-inside-work-tree'],
-                                    capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.SubprocessError):
-            raise Refused('cannot run git to prove the receipt directory is outside every repo') from None
-        if inside.returncode == 0 and inside.stdout.strip() == 'true':
-            raise Refused('receipt directory is inside a Git work tree')
+        outside_every_repo(self.root)
         os.chmod(self.root, 0o700)
 
     def open(self):
@@ -520,9 +724,10 @@ def print_results(results):
 def preview(raw, entries, home, state):
     results = evaluate(entries, home, ReleaseCache(state / 'work'))
     manifest_sha = sha256_bytes(raw)
-    record = {'version': 1, 'created': time.time(), 'host': socket.gethostname(), 'manifest_sha256': manifest_sha,
+    record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
+              'manifest_sha256': manifest_sha,
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
-                           'bytes': r['bytes']} for r in results]}
+                           'root': r.get('root'), 'bytes': r['bytes']} for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
     receipts = Receipts(state)
     with receipts.open() as log:
@@ -543,62 +748,56 @@ def preview(raw, entries, home, state):
     return 0 if len(eligible) == len(results) else 1
 
 
-def remove(target):
-    if not shutil.rmtree.avoids_symlink_attacks:
-        raise Refused('this Python cannot remove trees without following symlinks')
-
-    def stop(function, path, error):
-        raise error
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(target, onexc=stop)
-    else:
-        shutil.rmtree(target, onerror=lambda function, path, exc_info: stop(function, path, exc_info[1]))
-    if os.path.lexists(target):
-        raise Refused('removal did not complete')
-
-
-def apply(raw, entries, home, state, preview_id):
+def load_preview(state, preview_id, raw, count):
     if not all(c in '0123456789abcdef' for c in preview_id) or len(preview_id) != 32:
         raise Refused('preview id must be 32 lowercase hex characters')
     preview_path = state / 'previews' / f'{preview_id}.json'
     if preview_path.is_symlink() or not preview_path.is_file():
         raise Refused(f'no preview {preview_id} on this machine')
     record = json.loads(preview_path.read_text())
-    if sha256_bytes(canonical_json(record))[:32] != preview_id:
+    if not isinstance(record, dict) or sha256_bytes(canonical_json(record))[:32] != preview_id:
         raise Refused('preview record does not match its id')
+    if record.get('version') != PREVIEW_VERSION:
+        raise Refused('preview was made by another version of this tool; preview again')
     if record.get('host') != socket.gethostname():
         raise Refused('preview was made on another host')
     if time.time() - float(record.get('created', 0)) > PREVIEW_MAX_AGE:
         raise Refused('preview is older than 24 hours; preview again')
     if record.get('manifest_sha256') != sha256_bytes(raw):
         raise Refused('manifest changed since the preview')
+    planned = record.get('entries')
+    if not isinstance(planned, list) or len(planned) != count or not all(isinstance(p, dict) for p in planned):
+        raise Refused('preview record entries do not match the manifest')
+    return planned
+
+
+def apply(raw, entries, home, state, preview_id):
+    planned = load_preview(state, preview_id, raw, len(entries))
     results = evaluate(entries, home, ReleaseCache(state / 'work'))
-    planned = record['entries']
     drift = [r['path'] for r, p in zip(results, planned)
-             if p['verdict'] == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p['tree_sha256'])]
+             if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
+                                                    or r.get('root') != p.get('root'))]
     receipts = Receipts(state)
     status = 0
     with receipts.open() as log:
         if drift:
             for entry, result, plan in zip(entries, results, planned):
-                if plan['verdict'] == 'ELIGIBLE':
+                if plan.get('verdict') == 'ELIGIBLE':
                     result = dict(result, verdict='REFUSED', why='tree or verdict changed since preview; nothing removed')
                 Receipts.write(log, row('apply', entry, result, preview_id))
             raise Refused(f'tree or verdict changed since preview for {len(drift)} entr(y/ies): {", ".join(drift[:3])}; '
                           'nothing removed')
         for entry, result, plan in zip(entries, results, planned):
-            if plan['verdict'] != 'ELIGIBLE':
+            if plan.get('verdict') != 'ELIGIBLE':
                 result = dict(result, verdict='SKIPPED', why='refused at preview')
                 Receipts.write(log, row('apply', entry, result, preview_id))
                 print(f'SKIPPED\t{result["path"]}\trefused at preview')
+                status = 1
                 continue
             try:
-                target, tree = recheck(entry, home)
-                if tree != plan['tree_sha256']:
-                    raise Refused('tree changed right before deletion')
-                remove(target)
+                remove_entry(entry, home, plan)
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
-            except (Refused, OSError) as error:
+            except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
                 Receipts.write(log, row('apply', entry, result, preview_id))
                 print(f'FAILED\t{result["path"]}\t{result["why"]}', file=sys.stderr)
@@ -618,13 +817,15 @@ def main(argv=None):
     if args.apply != bool(args.preview):
         parser.error('--apply and --preview <id> go together')
     try:
+        if sys.version_info < (3, 11):
+            raise Refused('guarded-remove needs Python 3.11+ (fd-bound removal)')
         home = home_dir()
         state = home / '.golems' / 'guarded-remove'
         raw, entries = load_manifest(args.manifest)
         if args.apply:
             return apply(raw, entries, home, state, args.preview)
         return preview(raw, entries, home, state)
-    except (Refused, OSError, ValueError) as error:
+    except Exception as error:
         why = str(error) if isinstance(error, Refused) else f'{type(error).__name__}: {error}'
         print(f'REFUSED\t{why}', file=sys.stderr)
         log_refusal(args, why)
@@ -639,7 +840,7 @@ def log_refusal(args, why):
             Receipts.write(log, row('apply' if args.apply else 'preview', {}, {
                 'path': None, 'kind': None, 'bytes': None, 'verdict': 'REFUSED',
                 'why': f'manifest {args.manifest}: {why}'}, args.preview))
-    except (Refused, OSError):
+    except Exception:
         print('note: the refusal could not be written to the receipt log', file=sys.stderr)
 
 

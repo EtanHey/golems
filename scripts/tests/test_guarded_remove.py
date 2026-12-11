@@ -1,16 +1,22 @@
-"""Fixture-only tests for scripts/guarded-remove. Every path lives under a temporary $HOME."""
+"""Fixture-only tests for scripts/guarded-remove. Every path lives under a temporary home."""
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import plistlib
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
+import types
+import unicodedata
 import unittest
 from unittest import mock
 import zipfile
@@ -27,6 +33,7 @@ def load_module():
     return module
 
 
+@unittest.skipIf(sys.version_info < (3, 11), 'guarded-remove needs Python 3.11+ (fd-bound removal)')
 class GuardedRemoveTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix='guarded-remove-')
@@ -44,6 +51,7 @@ class GuardedRemoveTests(unittest.TestCase):
         self.release_dir = self.base / 'release'
         self.release_dir.mkdir()
         self.stub('gh', GH_STUB.replace('@RELEASE@', str(self.release_dir)))
+        self.module = load_module()
 
     # ------------------------------------------------------------ helpers
     def stub(self, name, body):
@@ -51,14 +59,32 @@ class GuardedRemoveTests(unittest.TestCase):
         path.write_text('#!/bin/sh\n' + body + '\n')
         path.chmod(0o755)
 
-    def run_tool(self, manifest, *args):
-        env = {k: v for k, v in os.environ.items() if k != 'T3CODE_THREAD_ID'}
-        env.update(HOME=str(self.home), PATH=str(self.bin) + os.pathsep + env.get('PATH', ''),
-                   T3CODE_THREAD_ID='thread:fixture')
+    def run_tool(self, manifest, *args, env_home=None, patches=(), extra_env=None):
+        """Run main() in-process with the passwd home patched to the fixture home. $HOME is the
+        fixture home unless env_home says otherwise; patches are extra mock contexts."""
         path = self.base / 'manifest.json'
         path.write_text(json.dumps(manifest))
-        return subprocess.run([sys.executable, str(SCRIPT), '--manifest', str(path), *args],
-                              env=env, capture_output=True, text=True, timeout=120)
+        env = {'HOME': str(env_home or self.home), 'PATH': str(self.bin) + os.pathsep + os.environ.get('PATH', ''),
+               'T3CODE_THREAD_ID': 'thread:fixture'}
+        env.update(extra_env or {})
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, env))
+            stack.enter_context(mock.patch.object(self.module, 'passwd_home', lambda: str(self.home), create=True))
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            try:
+                code = self.module.main(['--manifest', str(path), *args])
+            except SystemExit as error:
+                code = error.code
+        return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+    def apply_with(self, manifest, patches=()):
+        preview = self.run_tool(manifest)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * len(manifest), preview.stdout + preview.stderr)
+        return self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview), patches=patches)
 
     def entry(self, path, kind='build-output', **extra):
         row = {'path': str(path), 'kind': kind, 'reason': 'fixture', 'authority': 'test ruling, row 0'}
@@ -78,9 +104,11 @@ class GuardedRemoveTests(unittest.TestCase):
     def verdicts(self, result):
         return [ln.split('\t')[0] for ln in result.stdout.splitlines()[1:] if '\t' in ln]
 
+    def receipts_path(self):
+        return self.home / '.golems/guarded-remove/receipts.jsonl'
+
     def receipts(self):
-        path = self.home / '.golems/guarded-remove/receipts.jsonl'
-        return [json.loads(line) for line in path.read_text().splitlines()]
+        return [json.loads(line) for line in self.receipts_path().read_text().splitlines()]
 
     def assert_refused(self, entry, needle):
         result = self.run_tool([entry])
@@ -89,12 +117,23 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn(needle, result.stdout)
         return result
 
+    def unused_hook(self, on_call, action):
+        """Wrap the lsof check; run action right after its on_call-th call returns."""
+        real, calls = self.module.unused, []
+
+        def wrapped(path):
+            real(path)
+            calls.append(path)
+            if len(calls) == on_call:
+                action()
+        return mock.patch.object(self.module, 'unused', wrapped)
+
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
 
     # app bundle + release fixture
-    def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3'):
-        app = self.home / 'rollback.noindex' / name
+    def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
+        app = self.home / parent / name
         resources = app / 'Contents/Resources'
         (resources / 'models').mkdir(parents=True)
         (app / 'Contents/MacOS').mkdir()
@@ -130,11 +169,14 @@ class GuardedRemoveTests(unittest.TestCase):
             archive.writestr(double, b'\x00\x05\x16\x07appledouble')
             if mutate:
                 mutate(archive)
+        self.release_view(zip_path, tag, asset, digest)
+        return zip_path
+
+    def release_view(self, zip_path, tag='v1.2.3', asset='Fixture.zip', digest=None):
         real = 'sha256:' + hashlib.sha256(zip_path.read_bytes()).hexdigest()
         view = {'tagName': tag, 'isDraft': False,
                 'assets': [{'name': asset, 'digest': digest or real}]}
         (self.release_dir / f'{tag}.json').write_text(json.dumps(view))
-        return zip_path
 
     def app_entry(self, app, version='1.2.3', **overrides):
         row = self.entry(app, 'app-bundle-with-release', bundle_id=BUNDLE_ID, version=version,
@@ -158,8 +200,22 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(rows[-1]['caller']['t3_thread'], 'thread:fixture')
         self.assertEqual(rows[-1]['authority'], 'test ruling, row 0')
         self.assertGreater(rows[-1]['bytes'], 0)
-        mode = (self.home / '.golems/guarded-remove/receipts.jsonl').stat().st_mode & 0o777
+        mode = self.receipts_path().stat().st_mode & 0o777
         self.assertEqual(mode, 0o600)
+
+    def test_nested_tree_with_symlinks_is_removed_without_following(self):
+        target = self.build_output()
+        outside = self.base / 'outside-keep'
+        outside.mkdir()
+        (outside / 'keep.txt').write_text('never followed')
+        (target / 'a/b/c').mkdir(parents=True)
+        (target / 'a/b/c/deep.js').write_text('x')
+        os.symlink(outside, target / 'a/link-to-outside')
+        os.symlink(outside / 'keep.txt', target / 'file-link')
+        applied = self.apply_with([self.entry(target)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(target.exists())
+        self.assertTrue((outside / 'keep.txt').exists())
 
     def test_cache_happy_path(self):
         target = self.home / '.cache/pip'
@@ -215,6 +271,25 @@ class GuardedRemoveTests(unittest.TestCase):
         (self.release_dir / 'v1.2.3.json').write_text(json.dumps(view))
         self.assert_refused(self.app_entry(app), 'no sha256 digest')
 
+    def test_installed_app_under_applications_is_refused(self):
+        app = self.app_bundle(name='Fixture.app', parent='Applications')
+        self.publish(app)
+        self.assert_refused(self.app_entry(app), '~/Applications')
+        self.assertTrue(app.exists())
+
+    def test_unreadable_release_zip_is_refused_and_logged(self):
+        # A corrupt asset whose bytes still match the digest: zipfile raises BadZipFile.
+        app = self.app_bundle()
+        bad = self.release_dir / 'Fixture.zip'
+        bad.write_bytes(b'this is not a zip archive')
+        self.release_view(bad)
+        result = self.run_tool([self.app_entry(app)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.verdicts(result), ['REFUSED'])
+        self.assertIn('BadZipFile', result.stdout)
+        self.assertEqual([r['verdict'] for r in self.receipts()], ['REFUSED'])
+        self.assertTrue(app.exists())
+
     # ------------------------------------------------------------ path and content refusals
     def test_refusal_classes(self):
         target = self.build_output()
@@ -228,7 +303,7 @@ class GuardedRemoveTests(unittest.TestCase):
         cases = [
             ('symlink', self.entry(self.home / 'link/node_modules'), 'symlink'),
             ('reached through symlink', self.entry(self.home / 'proj/via/node_modules'), 'symlink'),
-            ('outside home', self.entry(outside), 'outside $HOME'),
+            ('outside home', self.entry(outside), 'outside the home'),
             ('home itself', self.entry(self.home), 'top-level home'),
             ('top-level dir', self.entry(self.home / 'proj'), 'top-level home'),
             ('relative', self.entry('proj/node_modules'), 'absolute'),
@@ -254,8 +329,13 @@ class GuardedRemoveTests(unittest.TestCase):
             ('repo root', '.git/HEAD', 'Git repository root'),
             ('nested git', 'pkg/.git', 'Git metadata'),
             ('sqlite', 'state.sqlite3', 'database'),
+            ('sqlite4', 'state.sqlite4', 'database'),
+            ('sqlite tmp', 'state.sqlite.tmp', 'database'),
             ('wal', 'state.db-wal', 'database'),
             ('model', 'weights.safetensors', 'model'),
+            ('mlmodelc', 'x.mlmodelc', 'model'),
+            ('mlpackage', 'x.mlpackage', 'model'),
+            ('mlmodel suffix', 'x.mlmodel2', 'model'),
             ('bin under models', 'models/ggml.bin', 'model'),
             ('backup', 'settings.bak', 'backup'),
             ('time machine', 'Backups.backupdb/x', 'backup'),
@@ -293,19 +373,72 @@ class GuardedRemoveTests(unittest.TestCase):
         result = self.run_tool([self.entry(other), self.entry(other)])
         self.assertIn('duplicate entry', result.stdout)
 
-    def test_busy_path_is_refused(self):
-        target = self.build_output()
-        self.stub('lsof', 'echo "proc 1 user cwd DIR"; exit 0')
-        self.assert_refused(self.entry(target), 'busy')
-        self.stub('lsof', 'echo "lsof: WARNING" >&2; exit 1')
-        self.assert_refused(self.entry(target), 'cannot prove the path unused')
+    def test_target_inside_git_metadata_is_refused(self):
+        for rel in ('repo/.git/dist', 'repo2/.GIT/dist'):
+            with self.subTest(rel):
+                target = self.build_output(rel)
+                self.assert_refused(self.entry(target), 'inside Git metadata')
+                self.assertTrue(target.exists())
 
-    def test_mount_point_is_refused(self):
-        module = load_module()
+    # ------------------------------------------------------------ case and Unicode aliases
+    def test_case_aliases_of_protected_roots_are_refused(self):
+        real = [self.build_output('.codex/node_modules'), self.build_output('.claude/proj/node_modules'),
+                self.build_output('Library/CloudStorage/GoogleDrive-x/proj/dist')]
+        aliases = ['.CODEX/node_modules', '.CLAUDE/proj/node_modules', 'library/cloudstorage/GoogleDrive-x/proj/dist',
+                   'LIBRARY/CLOUDSTORAGE/GoogleDrive-x/proj/dist']
+        for rel in aliases:
+            with self.subTest(rel):
+                self.assert_refused(self.entry(self.home / rel), 'protected root')
+        for path in real:
+            self.assertTrue((path / 'pkg.js').exists())
+
+    def test_alias_spelling_of_an_ordinary_path_is_refused(self):
         target = self.build_output()
-        with mock.patch.object(module.os.path, 'ismount', lambda p: Path(p) == target):
-            with self.assertRaisesRegex(module.Refused, 'mount point'):
-                module.check_path(target, self.home)
+        nfc = self.build_output(unicodedata.normalize('NFC', 'café/node_modules'))
+        # On APFS both aliases open the real folder; on a case-sensitive volume they do not
+        # exist. Either way the refusal names the spelling, before anything is opened.
+        cases = [('case', self.home / 'PROJ/node_modules'),
+                 ('nfd', self.home / unicodedata.normalize('NFD', 'café/node_modules'))]
+        for label, alias in cases:
+            with self.subTest(label, resolves=alias.exists()):
+                self.assert_refused(self.entry(alias), 'spelling differs')
+        self.assertTrue((target / 'pkg.js').exists() and (nfc / 'pkg.js').exists())
+
+    def test_nested_and_duplicate_aliases_in_one_manifest_are_refused(self):
+        parent = self.build_output('proj/dist')
+        (parent / 'node_modules').mkdir()
+        result = self.run_tool([self.entry(parent), self.entry(self.home / 'PROJ/dist/node_modules')])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('nests inside another entry', result.stdout)
+        other = self.build_output('lib/node_modules')
+        result = self.run_tool([self.entry(other), self.entry(self.home / 'Lib/node_modules')])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('duplicate entry', result.stdout)
+        self.assertTrue(parent.exists() and other.exists())
+
+    # ------------------------------------------------------------ home and receipts
+    def test_home_comes_from_passwd_not_env(self):
+        # $HOME=<home>/Library would move the protected roots: CloudStorage stops looking protected.
+        target = self.build_output('Library/CloudStorage/GoogleDrive-x/proj/dist')
+        manifest = [self.entry(target)]
+        result = self.run_tool(manifest, env_home=self.home / 'Library')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('differs from the passwd home', result.stderr)
+        self.assertTrue((target / 'pkg.js').exists())
+        self.assertFalse((self.home / 'Library/.golems').exists(), 'receipts must not follow $HOME')
+
+    def test_cli_refuses_a_home_that_is_not_the_passwd_home(self):
+        # The real script, as a process: a fixture $HOME is never the passwd home.
+        target = self.build_output()
+        path = self.base / 'manifest.json'
+        path.write_text(json.dumps([self.entry(target)]))
+        env = {'HOME': str(self.home), 'PATH': str(self.bin) + os.pathsep + os.environ.get('PATH', '')}
+        result = subprocess.run([sys.executable, str(SCRIPT), '--manifest', str(path)], env=env,
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('passwd home', result.stderr)
+        self.assertTrue(target.exists())
+        self.assertFalse(self.receipts_path().exists())
 
     def test_receipt_dir_inside_a_repo_is_refused(self):
         target = self.build_output()
@@ -314,6 +447,56 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn('inside a Git work tree', result.stderr)
         self.assertTrue(target.exists())
+
+    def test_receipt_dir_needs_git_to_say_not_a_repo(self):
+        target = self.build_output()
+        subprocess.run(['git', 'init', '-q', str(self.home)], check=True)
+        self.stub('git', 'echo "fatal: fixture git error" >&2; exit 128')
+        result = self.run_tool([self.entry(target)])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('could not prove', result.stderr)
+        self.assertFalse(self.receipts_path().exists())
+        applied = self.run_tool([self.entry(target)], '--apply', '--preview', 'f' * 32)
+        self.assertEqual(applied.returncode, 2)
+        self.assertTrue(target.exists())
+
+    def test_bare_repo_at_or_above_the_receipt_dir_is_refused(self):
+        for label, where in (('at the receipt dir', '.golems/guarded-remove'), ('at home', '.')):
+            with self.subTest(label):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                target = self.build_output()
+                subprocess.run(['git', 'init', '-q', '--bare', str(self.home / where)], check=True)
+                result = self.run_tool([self.entry(target)])
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('bare repository', result.stderr)
+                self.assertFalse(self.receipts_path().exists())
+                self.assertTrue(target.exists())
+
+    def test_git_variables_cannot_hide_the_enclosing_repo(self):
+        # The receipt directory exists, so discovery starts there; the ceiling would stop it
+        # before it reaches the repository at the home.
+        target = self.build_output()
+        subprocess.run(['git', 'init', '-q', str(self.home)], check=True)
+        (self.home / '.golems/guarded-remove').mkdir(parents=True)
+        result = self.run_tool([self.entry(target)], extra_env={'GIT_CEILING_DIRECTORIES': str(self.home)})
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('inside a Git work tree', result.stderr)
+        self.assertFalse(self.receipts_path().exists())
+
+    # ------------------------------------------------------------ busy, mounts
+    def test_busy_path_is_refused(self):
+        target = self.build_output()
+        self.stub('lsof', 'echo "proc 1 user cwd DIR"; exit 0')
+        self.assert_refused(self.entry(target), 'busy')
+        self.stub('lsof', 'echo "lsof: WARNING" >&2; exit 1')
+        self.assert_refused(self.entry(target), 'cannot prove the path unused')
+
+    def test_mount_point_is_refused(self):
+        target = self.build_output()
+        with mock.patch.object(self.module.os.path, 'ismount', lambda p: Path(p) == target):
+            with self.assertRaisesRegex(self.module.Refused, 'mount point'):
+                self.module.check_path(target, self.home)
 
     # ------------------------------------------------------------ preview / apply binding
     def test_tree_change_after_preview_refuses_apply(self):
@@ -330,21 +513,92 @@ class GuardedRemoveTests(unittest.TestCase):
     def test_change_before_delete_stops_at_first_failure(self):
         first, second = self.build_output('a/node_modules'), self.build_output('b/node_modules')
         manifest = [self.entry(first), self.entry(second)]
-        preview = self.preview_id(self.run_tool(manifest))
-        module = load_module()
-        real_recheck = module.recheck
-
-        def tamper(entry, home):
-            (first / 'late.js').write_text('written between apply start and deletion')
-            return real_recheck(entry, home)
-        env = {'HOME': str(self.home), 'PATH': str(self.bin) + os.pathsep + os.environ['PATH']}
-        manifest_path = self.base / 'manifest.json'
-        manifest_path.write_text(json.dumps(manifest))
-        with mock.patch.dict(os.environ, env), mock.patch.object(module, 'recheck', tamper):
-            status = module.main(['--manifest', str(manifest_path), '--apply', '--preview', preview])
-        self.assertEqual(status, 1)
-        self.assertTrue(first.exists() and second.exists())
+        # lsof call 3 is entry 1's final busy check in apply (1 and 2 ran at apply start).
+        tamper = self.unused_hook(3, lambda: (first / 'late.js').write_text('written right before deletion'))
+        applied = self.apply_with(manifest, patches=[tamper])
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertTrue((first / 'late.js').exists() and second.exists())
         self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_root_swapped_after_the_last_busy_check_is_never_removed(self):
+        # Codex r1 B1: rename the previewed tree away and put an unpreviewed one at its path
+        # right after apply's last lsof call (call 2: call 1 ran at apply start).
+        target = self.build_output()
+        saved = self.base / 'saved-original'
+
+        def swap():
+            target.rename(saved)
+            target.mkdir()
+            (target / 'unpreviewed.db').write_text('irreplaceable fixture')
+        applied = self.apply_with([self.entry(target)], patches=[self.unused_hook(2, swap)])
+        self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertTrue((target / 'unpreviewed.db').exists(), 'the unpreviewed tree was deleted')
+        self.assertTrue((saved / 'pkg.js').exists())
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_root_inode_is_compared_on_its_own(self):
+        # Even if the identity digest matched (forced here), a different root inode refuses.
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        preview = self.preview_id(self.run_tool(manifest))
+        record = json.loads((self.home / f'.golems/guarded-remove/previews/{preview}.json').read_text())
+        planned = record['entries'][0]['tree_sha256']
+        saved = self.base / 'saved-original'
+
+        def swap():
+            target.rename(saved)
+            target.mkdir()
+            (target / 'unpreviewed.db').write_text('irreplaceable fixture')
+        forged = mock.patch.object(self.module, 'tree_identity', lambda bound: planned)
+        applied = self.run_tool(manifest, '--apply', '--preview', preview, patches=[self.unused_hook(2, swap), forged])
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertIn('not the one previewed', self.receipts()[-1]['why'])
+        self.assertTrue((target / 'unpreviewed.db').exists())
+
+    def test_parent_swapped_after_the_last_busy_check_is_never_removed(self):
+        target = self.build_output()
+
+        def swap():
+            (self.home / 'proj').rename(self.home / 'proj-moved')
+            (self.home / 'proj/node_modules').mkdir(parents=True)
+            (self.home / 'proj/node_modules/unpreviewed.db').write_text('irreplaceable fixture')
+        applied = self.apply_with([self.entry(target)], patches=[self.unused_hook(2, swap)])
+        self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertTrue((self.home / 'proj/node_modules/unpreviewed.db').exists())
+        self.assertTrue((self.home / 'proj-moved/node_modules/pkg.js').exists())
+
+    def test_root_swapped_after_the_final_check_touches_only_the_checked_tree(self):
+        # Injected at the very boundary: after confirm_root, before the first unlink.
+        target = self.build_output()
+        saved = self.base / 'saved-original'
+        real = self.module.confirm_root
+
+        def confirm_then_swap(bound):
+            real(bound)
+            target.rename(saved)
+            target.mkdir()
+            (target / 'unpreviewed.db').write_text('irreplaceable fixture')
+        patch = mock.patch.object(self.module, 'confirm_root', confirm_then_swap)
+        applied = self.apply_with([self.entry(target)], patches=[patch])
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertTrue((target / 'unpreviewed.db').exists(), 'the unpreviewed tree was touched')
+        self.assertEqual(list(saved.iterdir()), [], 'the checked tree is the one emptied')
+        self.assertIn('was not touched', self.receipts()[-1]['why'])
+
+    def test_parent_swapped_after_the_final_check_touches_only_the_checked_tree(self):
+        target = self.build_output()
+        real = self.module.confirm_root
+
+        def confirm_then_swap(bound):
+            real(bound)
+            (self.home / 'proj').rename(self.home / 'proj-moved')
+            (self.home / 'proj/node_modules').mkdir(parents=True)
+            (self.home / 'proj/node_modules/unpreviewed.db').write_text('irreplaceable fixture')
+        patch = mock.patch.object(self.module, 'confirm_root', confirm_then_swap)
+        applied = self.apply_with([self.entry(target)], patches=[patch])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertTrue((self.home / 'proj/node_modules/unpreviewed.db').exists())
+        self.assertFalse((self.home / 'proj-moved/node_modules').exists(), 'the checked inode is the one removed')
 
     def test_manifest_change_refuses_apply(self):
         target = self.build_output()
@@ -362,14 +616,39 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertTrue(target.exists())
         self.assertEqual(self.receipts()[-1]['verdict'], 'REFUSED')
 
-    def test_refused_entries_are_skipped_on_apply(self):
+    def test_malformed_preview_record_is_refused_and_logged(self):
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        self.run_tool(manifest)  # creates the state directory
+        raw = json.dumps(manifest).encode()
+        record = {'version': 2, 'created': time.time(), 'host': socket.gethostname(),
+                  'manifest_sha256': hashlib.sha256(raw).hexdigest()}  # no entries
+        canonical = json.dumps(record, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+        preview_id = hashlib.sha256(canonical).hexdigest()[:32]
+        (self.home / f'.golems/guarded-remove/previews/{preview_id}.json').write_text(json.dumps(record))
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertEqual(self.receipts()[-1]['verdict'], 'REFUSED')
+        self.assertTrue(target.exists())
+
+    def test_unexpected_exception_is_logged_and_exits_2(self):
+        target = self.build_output()
+        boom = mock.patch.object(self.module, 'load_manifest', side_effect=RuntimeError('fixture crash'))
+        result = self.run_tool([self.entry(target)], patches=[boom])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('RuntimeError', result.stderr)
+        self.assertIn('RuntimeError', self.receipts()[-1]['why'])
+        self.assertTrue(target.exists())
+
+    def test_refused_entries_are_skipped_on_apply_and_exit_1(self):
         good = self.build_output()
         bad = self.build_output('other/node_modules')
         (bad / 'db.sqlite').write_text('x')
         manifest = [self.entry(good), self.entry(bad)]
         preview = self.preview_id(self.run_tool(manifest))
         applied = self.run_tool(manifest, '--apply', '--preview', preview)
-        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertIn('SKIPPED', applied.stdout)
         self.assertFalse(good.exists())
         self.assertTrue((bad / 'db.sqlite').exists())
 
