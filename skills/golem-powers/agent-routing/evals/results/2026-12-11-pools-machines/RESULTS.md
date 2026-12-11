@@ -23,7 +23,9 @@ Recorded with skill-creator `scripts/smoke-harness-cli.js record` (`--skill-file
   does not invent a cap.
 - Control unchanged: 4/4 both arms.
 
-## Eval Provenance
+## Evidence
+
+### Eval Provenance
 
 | agent_or_arm | model_requested | model_effective | effort_effective | model_observation_source | effort_observation_source |
 |---|---|---|---|---|---|
