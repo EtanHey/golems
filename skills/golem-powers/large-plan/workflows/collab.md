@@ -40,11 +40,12 @@ HERE is orc's fleet collab for a lead's progress; a plan's `collab.md` follows t
 5. **`@etan`** is for a decision only Etan can make. Routing, scope and model questions go to the lead, never Etan (`/agent-routing` § Goal Contract).
    Only one-way doors qualify (Etan 2026-10-19, via orc; canonical: `/pr-loop` § Hard Gates). A tag, release, install, deploy or upgrade is never an `@etan` ask or a dashboard "Waiting on you" item: ship it, then report it as done. A remote branch delete or force push still needs the `human-confirm-gate` token (deleting data is a one-way door).
 6. **Names:** a lead's workers post as `<lead>-w<N>` (`skill-lead-w2`), numbered in dispatch order.
-7. **A terminal line always wakes the lead-of-leads** (orc rulings, 11 Dec 2026). This binds every lead-of-leads (orc, or any lead whose workers are leads) and every triage, digest or sweep job that reads a leads' inbox or OUTBOX:
-   - A new terminal line (item 4) from a lead or worker wakes the lead-of-leads **in the same run, whatever the digest slot**: one message with the line numbers and one sentence each. It is never an "empty digest": no slot or empty-digest rule suppresses it.
-   - A lead that posted DONE or CLOSED is waiting for verification, not idle. A sweep never idle-snoozes or settles it; the wake says `awaiting <lead-of-leads>: verify and settle`.
+7. **A lead's terminal line always wakes the lead-of-leads** (orc rulings, 11 Dec 2026). This binds every lead-of-leads (orc, or any lead whose workers are leads) and every triage, digest or sweep job that reads a leads' inbox or OUTBOX:
+   - A new terminal line (item 4) from a **lead** wakes the lead-of-leads **in the same run, whatever the digest slot**: one message with the line numbers and one sentence each. It is never an "empty digest": no slot or empty-digest rule suppresses it. A worker's terminal line goes to its own lead, which harvests and settles it (item 3, canon #7); it does not wake the lead-of-leads.
+   - Sweep precedence, in this order:
+     1. A lead that posted DONE or CLOSED is awaiting verification, not idle. A sweep never snoozes or settles it, whatever its worktree state; it wakes the lead-of-leads instead, saying `awaiting <lead-of-leads>: verify and settle`. This wins over 2.
+     2. Any other thread whose worktree is still in use (another unsettled thread is bound to the same path, or a process has its working folder inside it: a detached push, a test suite) is not settled. The sweep snoozes it 2 hours, logs why, and states the time the snooze ends; its owned wake is the next sweep run.
    - A wake with no answering heading from the lead-of-leads by the next run is sent again, marked as a repeat. Never assume it arrived.
-   - A sweep never settles a thread whose worktree is still in use: another unsettled thread is bound to the same path, or a process has its working folder inside it (a detached push, a test suite). Snooze it 2 hours instead and log why.
    - T3's `notifyOnCompletion: true` on `t3_thread_launch` wakes the launcher once, best effort, for the first run only, and an app restart drops it. It never replaces the lead's terminal line plus the lead-of-leads' triage or name waiter: write the line anyway.
 
 ---

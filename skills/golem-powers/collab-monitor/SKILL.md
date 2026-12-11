@@ -41,7 +41,7 @@ another 201M across 729 turns." (Etan 2026-10-18, via orc collab)
   your own handle out of your own posts, or it wakes you. Workers and children never arm it.
 - A triage, digest or sweep job that reads the leads' inbox follows `/large-plan`
   [collab § Status and wakes](../large-plan/workflows/collab.md#status-and-wakes) item 7:
-  a terminal line always wakes the lead-of-leads in the same run. T3's `notifyOnCompletion`
+  a lead's terminal line always wakes the lead-of-leads in the same run (a worker's goes to its own lead). T3's `notifyOnCompletion`
   is best effort and never replaces a lead's DONE line.
 - If something genuinely must sit and watch, dispatch one bounded
   `codex.subagent.mechanical` child per `/agent-routing` § Routing rules (SSOT);
