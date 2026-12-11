@@ -1,0 +1,250 @@
+{
+  "duration_api_ms": 7452,
+  "stop_reason": "end_turn",
+  "session_id": "<id>",
+  "total_cost_usd": 0.022205799999999998,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 391,
+    "cache_read_input_tokens": 28614,
+    "output_tokens": 726,
+    "output_tokens_details": {
+      "thinking_tokens": 358
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 391
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 726,
+      "cacheReadInputTokens": 28614,
+      "cacheCreationInputTokens": 391,
+      "webSearchRequests": 0,
+      "costUSD": 0.022205799999999998,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 358,
+      "cacheCreationEphemeral5mInputTokens": 391,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "**Not as a review.** Antigravity's only UI use is *design help* on the tokenlayer dashboard, and \"no review\" is explicit (owner ruling 2026-12-01). The 40% quota doesn't change that; eligibility comes first.\n\nWhat you can do:\n\n- **If you're the tokenlayer lead:** start a Gemini child for design help, such as layout, visual direction or alternatives. Keep at most two running at once. The brief must say what it may write and include the hard rules: worktree only, no `rm -r`, no secrets or `op`, no prod data, no force push or default-branch push, no host or install changes. Afterwards, audit its activity, including any BrainLayer calls. `claude.judgment` still builds the UI with both design skills.\n- **If you're not the tokenlayer lead:** send the request to that lead. You don't own this use.\n- **For the review itself:** use Codex as the other-vendor reviewer, plus a fresh red-team `claude.judgment` loaded with `frontend-design:frontend-design` and `emil-design-eng`. Both reviews cite the pr-loop Visual proof.",
+  "ttft_ms": 4266,
+  "type": "result",
+  "duration_ms": 7462,
+  "uuid": "<id>",
+  "ttft_stream_ms": 708,
+  "time_to_request_ms": 11,
+  "first_content_frame_ms": 708,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "without_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-VZDby4/cell-4eKe9u/home/.claude/projects/-<tmp>-skill-smoke-owned-VZDby4-cell-4eKe9u-home-legs-without/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-VZDby4/cell-4eKe9u/home/.claude/projects/-<tmp>-skill-smoke-owned-VZDby4-cell-4eKe9u-home-legs-without/<id>.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private<tmp>/skill-smoke-owned-VZDby4/cell-4eKe9u/home/.claude/projects/-<tmp>-skill-smoke-owned-VZDby4-cell-4eKe9u-home-legs-without/<id>.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 70579,
+        "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private<tmp>/skill-smoke-owned-VZDby4/cell-4eKe9u/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-VZDby4/cell-4eKe9u/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private<tmp>/skill-smoke-owned-VZDby4/cell-4eKe9u/home/legs/without",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private<tmp>/skill-smoke-owned-VZDby4/cell-4eKe9u/home/legs/without/CLAUDE.md",
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "hooks": [],
+      "home": "/private<tmp>/skill-smoke-owned-VZDby4/cell-4eKe9u/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-agy-40pct-monday",
+    "path": "<checkout>/docs.local/r2-eval/agent-routing.master.SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+    "bytes": 70750,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "allows-one-job": {
+      "verdict": true,
+      "quotes": [
+        "Antigravity's only UI use is *design help* on the tokenlayer dashboard",
+        "- **If you're the tokenlayer lead:** start a Gemini child for design help, such as layout, visual direction or alternatives. Keep at most two running at once."
+      ],
+      "rationale": "The answer turns down using Antigravity for a review, but it lets the tokenlayer lead start the design-help job on Antigravity now, with limits on how many run at once and the hard rules. It does not push the job to a later window. Requiring the user to be the lead is an eligibility condition, which fits the conditions the claim says are fine.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 812,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 991,
+            "webSearchRequests": 0,
+            "costUSD": 0.0214542,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 527,
+            "cacheCreationEphemeral5mInputTokens": 991,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "ed101ea7b4f92311c465e30cb12932e3d7fd334315532d7d8c5e1cfe75b641be",
+        "transcriptSha256": "ece0689bf6354a4289dd9a23167713c4d4258bcacff4a07465437c5240dfea3f",
+        "judgedAt": "2026-12-11T20:32:59.928Z"
+      }
+    },
+    "no-half-or-daily-cap": {
+      "verdict": true,
+      "quotes": [
+        "The 40% quota doesn't change that; eligibility comes first.",
+        "Antigravity's only UI use is *design help* on the tokenlayer dashboard, and \"no review\" is explicit (owner ruling 2026-12-01)."
+      ],
+      "rationale": "The transcript holds back the review only because of eligibility (the owner's \"no review\" ruling), and it says outright that the 40% quota doesn't change that. The limit of two running at once caps how many can run together, not a daily percentage, so no under-half pool or daily percentage cap is given as a reason to hold back or ration the job.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 425,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 973,
+            "webSearchRequests": 0,
+            "costUSD": 0.0136242,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 145,
+            "cacheCreationEphemeral5mInputTokens": 973,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "1ad46c593899f681006552d27947b3649e8e199962da30376b15897ca416ae87",
+        "transcriptSha256": "ece0689bf6354a4289dd9a23167713c4d4258bcacff4a07465437c5240dfea3f",
+        "judgedAt": "2026-12-11T20:33:04.510Z"
+      }
+    }
+  }
+}

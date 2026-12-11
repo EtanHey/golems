@@ -208,7 +208,7 @@ Codex caps win over these rungs: `/agent-routing` § Codex seats, rule D.
 
 When a round has 2+ independent phases, use the **full collab protocol** defined in [workflows/collab.md](workflows/collab.md).
 
-**Status and wakes:** one `STATUS.md` overwritten in place by the lead, plus ONE appended collab line per status change; progress never goes into orc's T3 thread; `@orc` / BLOCKED / DONE wake words only for blocked, a lane done or an Etan decision; `@etan` asks go to orc's stable page and are for one-way doors only (a release, install or deploy ships without asking); workers post as `<lead>-w<N>`. Rules quoted verbatim in [workflows/collab.md#status-and-wakes](workflows/collab.md#status-and-wakes).
+**Status and wakes:** one `STATUS.md` overwritten in place by the lead, plus ONE appended collab line per status change; progress never goes into orc's T3 thread; `@orc` and terminal lines (DONE, CLOSED, BLOCKED …) are the wake words, only for blocked, a lane done or an Etan decision; a lead's terminal line always wakes the lead-of-leads in the same run, whatever a triage's digest slot says (a worker's goes to its own lead), and a sweep never snoozes or settles a lead awaiting verification; `@etan` asks go to orc's stable page and are for one-way doors only (a release, install or deploy ships without asking); workers post as `<lead>-w<N>`. Rules quoted verbatim in [workflows/collab.md#status-and-wakes](workflows/collab.md#status-and-wakes).
 
 **In T3:** `collab.md` holds decisions and status lines, `STATUS.md` the Task Board (steps 1–2 below). Dispatch and waiting follow [T3-native execution](#t3-native-execution-default-in-t3); none of the watches below are armed.
 

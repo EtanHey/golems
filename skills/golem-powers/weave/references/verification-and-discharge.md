@@ -42,6 +42,41 @@ pass. The re-score writes registry state transitions (§7 (continuity-and-regist
 
 ## 4b. Red-team fact-check — MANDATORY closing stage (anti-hallucination guard)
 
+Run `scripts/pre-verify.py findings.jsonl --out mechanical.jsonl` first. Findings
+carry `id, claim, quote, source_path, line_start, line_end` plus optional `ts, pr`.
+Quotes must match decoded JSON string values within the cited JSONL range (including
+escaped quotes/newlines/backslashes), or literal text for non-JSON sources; `ts`
+must occur on its first line. A timestamp miss reuses `QUOTE_MISSING` in the
+`timestamp` check so the mechanical verdict vocabulary stays stable.
+PR expectations use `{url, state, mergedAt?}` (or URL plus `pr_state`); `gh pr view`
+responses are cached per run, optionally on disk for five minutes with `--pr-cache`.
+Mechanical verdicts are `QUOTE_OK`, `QUOTE_MISSING`, `RANGE_INVALID`, `PR_MISMATCH`,
+or `UNCHECKED`; absent PR expectations or failed lookups remain unchecked. These
+checks leave cause and attribution to the other-vendor model verifier.
+
+For blind composition trials, `sample-slices.py inventory.jsonl --seed 42 --teams
+teams.json --questions questions.md --out team-root --lead-dir private-root` draws
+all `--centerpieces` (JSON unit-id list, falling back to session ids for legacy inventories) plus `--fraction` (default .1) within each era x
+mac stratum, rounded up to retain rare strata. Families follow `parent_unit_id`
+(or `parent_session_id`); `--max-per-family N` sets a per-stratum cap. By default it
+is floor(5% of the target draw), minimum 1. Refill from other families; report
+shortfall if the cap prevents the target. Strata record family totals/selected,
+cap, largest selected family and clipped families. Centerpieces stay mandatory;
+conflicting forced units fail and require an explicit higher cap. Lead-only `codes.json` maps random
+codes to compositions; codes use independent system randomness, and team copies
+omit the sample seed. Inventory identity uses `unit_id` when present, preserving
+repeated native `session_id` values across sub-agent files. Team folders contain
+identical slices/questions only.
+The caller must sandbox fresh team threads: same-UID folder permissions alone
+cannot enforce read isolation. `team-score.py --teams-dir team-root --out scores`
+requires every team's findings.jsonl, matches overlapping citation ranges (transitive
+components), and writes scores.json, scores.md and code-free adjudicate.jsonl. Relative sources
+resolve from each team's folder; all evidence rows in unique groups survive the
+blind export, shuffled with a recorded `team-score.py --seed` (default: independent
+random 32-bit seed).
+Optional per-team metrics.json names before/after usage files, pool and ISO start/end;
+quota cost is observed percentage-point delta, not money; resets stay unchecked.
+
 **After synthesis, before ANY finding is trusted or acted on**, a red-team
 workflow verifies **every load-bearing fact** in the ledger + synthesis against
 the **raw JSONLs**. This is non-negotiable — it is the anti-hallucination guard

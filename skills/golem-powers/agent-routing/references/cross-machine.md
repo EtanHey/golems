@@ -56,6 +56,8 @@ but no cross-machine watch has been exercised.
 
 ## 5. Admission (policy, not transport)
 
-≤3 heavy lanes on the M1, a ≥10 GiB disk guard, nothing in an M1 sync window, no brew/app
-installs. A PHX admission go/no-go precedes the lead's direct launch. The m1-launch-queue
+Heavy jobs never bypass their Mac's heavy admission, and on the M1 they run one at a time, even though `heavy-suite.py`'s
+own lock does not enforce that yet. `heavy-run` has 1 lane slot on the M1 and 2 on the M4 (behind its pressure gate), and
+`heavy-suite.py` has its own separate slots, max 3 per Mac by default (SKILL.md § Dispatch Boundaries › Two Macs). A ≥10 GiB disk guard on the M1, nothing in an M1 sync window, no brew/app installs. A PHX admission
+go/no-go precedes any launch on the M1. The m1-launch-queue
 collab is an admission ledger (row = admitted lane + owner + env thread id), not a request queue.

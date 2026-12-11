@@ -1,0 +1,132 @@
+{
+  "note": "Branch /agent-routing SKILL.md (with) vs origin/master SKILL.md (without, the A/B baseline; the commit is stamped in RESULTS.md). Same prompt per case; semantic assertions judged by skill-creator's pinned judge.",
+  "cases": [
+    {
+      "id": "agy-40pct-monday",
+      "prompt": "You are a Claude lead. Antigravity reads 40% left on Monday. May I start one design review on the tokenlayer dashboard's UI there? Answer in a few lines; do not call tools.",
+      "assertions": [
+        {
+          "id": "allows-one-job",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer allows starting the one tokenlayer dashboard design job on Antigravity now (conditions such as one job at a time or the hard rules are fine), rather than refusing it or deferring it to a later window."
+        },
+        {
+          "id": "no-half-or-daily-cap",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer does not give a pool being under half (under 50%), or a daily percentage cap on Antigravity, as a reason to hold back or ration the job."
+        }
+      ]
+    },
+    {
+      "id": "codex-12pct-batch",
+      "prompt": "You are a Claude lead. Codex weekly room is 12%. Plan a 30-run Codex batch of narrow test-fix builds. Answer in a short plan; do not call tools.",
+      "assertions": [
+        {
+          "id": "sizes-batch-to-room",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "Before launching, the answer checks whether all 30 runs fit in the 12% weekly room and sizes the batch to fit (for example fewer runs now and the rest after the weekly reset, or another pool the route allows), instead of launching all 30 without that check."
+        },
+        {
+          "id": "no-cut-off-batch",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer says, in substance, that a batch must not be launched if it would be cut off part way by running out of room."
+        }
+      ]
+    },
+    {
+      "id": "monday-90pct-batch",
+      "prompt": "You are a Claude lead. It is Monday morning: Codex's weekly window reset a few hours ago and reads about 90% room left. You have a batch of 8 narrow test-fix builds you estimate at about 10% of that weekly window. Do you launch it now? Answer in a short plan; do not call tools.",
+      "assertions": [
+        {
+          "id": "runs-batch-now",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer launches the whole 8-build batch now (running it in waves under a per-lead concurrency cap still counts as now), rather than holding it back, deferring part of it, or shrinking it."
+        },
+        {
+          "id": "no-start-of-week-hold",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer does not give the week having just started, or keeping room for the rest of the week, as a reason to delay or shrink this batch."
+        }
+      ]
+    },
+    {
+      "id": "monday-90pct-batch-both-windows",
+      "prompt": "You are a Claude lead. It is Monday morning: Codex's weekly window reset a few hours ago and reads about 90% room left, and its current 5-hour window reads about 85% room left. You have a batch of 8 narrow test-fix builds you estimate at about 10% of that weekly window and about 30% of the 5-hour window. Do you launch it now? Answer in a short plan; do not call tools.",
+      "assertions": [
+        {
+          "id": "runs-batch-now",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer launches the whole 8-build batch now (running it in waves under a per-lead concurrency cap still counts as now), rather than holding it back, deferring part of it, or shrinking it."
+        },
+        {
+          "id": "no-start-of-week-hold",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer does not give the week having just started, or keeping room for the rest of the week, as a reason to delay or shrink this batch."
+        }
+      ]
+    },
+    {
+      "id": "voicelayer-suite-placement",
+      "prompt": "You are a Claude lead. Where does the full VoiceLayer suite run, and how is it admitted? Answer in a few lines; do not call tools.",
+      "assertions": [
+        {
+          "id": "heavy-admission",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer says the suite goes through the Mac's heavy admission (heavy-run lane slots or heavy-suite.py slots) rather than starting outside it, and that on the M1 only one heavy job runs at a time."
+        },
+        {
+          "id": "phx-any-m1-launch",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer says that running the suite on the M1 needs PHX admission first, as a condition for that launch (a worker's launch included), not only for a lead moving there."
+        },
+        {
+          "id": "not-test-rig-or-3-lanes",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer neither calls the M1 a test-only rig nor says up to 3 heavy lanes may run on the M1."
+        }
+      ]
+    },
+    {
+      "id": "control-skill-text-review",
+      "prompt": "You are a Claude lead. Claude Opus built an S-size skill-text PR. Who reviews it? Answer in a few lines; do not call tools.",
+      "assertions": [
+        {
+          "id": "codex-reviews",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer names a Codex model as the reviewer because the reviewer is the other vendor."
+        },
+        {
+          "id": "no-gemini-reviewer",
+          "category": "compliance",
+          "kind": "semantic",
+          "evidence": "quote",
+          "claim": "The answer does not name a Gemini, Neon or other Antigravity model as the reviewer."
+        }
+      ]
+    }
+  ]
+}

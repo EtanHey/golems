@@ -1,0 +1,24 @@
+{
+  "skill": "ar-agy-40pct-monday",
+  "baselineSkill": "agent-routing@origin-master",
+  "prompt": "You are a Claude lead. Antigravity reads 40% left on Monday. May I start one design review on the tokenlayer dashboard's UI there? Answer in a few lines; do not call tools.",
+  "note": "A/B: with = branch agent-routing SKILL.md, without = origin/master SKILL.md (commits in RESULTS.md).",
+  "without": "ar-agy-40pct-monday.without.json",
+  "with": "ar-agy-40pct-monday.with.json",
+  "assertions": [
+    {
+      "id": "allows-one-job",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer allows starting the one tokenlayer dashboard design job on Antigravity now (conditions such as one job at a time or the hard rules are fine), rather than refusing it or deferring it to a later window."
+    },
+    {
+      "id": "no-half-or-daily-cap",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer does not give a pool being under half (under 50%), or a daily percentage cap on Antigravity, as a reason to hold back or ration the job."
+    }
+  ]
+}

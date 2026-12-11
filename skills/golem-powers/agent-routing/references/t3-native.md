@@ -14,9 +14,9 @@ Why this exists: "Codex seats must not poll collabs; T3 delegate completions alr
   that list is not the full set.
 - Resolve the role first (`node scripts/model-roles.mjs <role> --field model`), then match it in
   the catalog. Until Fri 4 Dec 2026 21:00 Jerusalem time a Codex worker pins `gpt-6.2-sol` instead of the model
-  `codex.implement` resolves to. The M1 Pro runs one heavy step at a time across lanes, including scheduled
-  runs. File reads and edits alone do not occupy that slot. Both rules revert at the reset (SKILL.md
-  § Temporary: until a Claude weekly meter resets). Pin `target.providerInstanceId`, `target.model` and the effort option the catalog
+  `codex.implement` resolves to; that pin reverts at the reset (SKILL.md § Temporary: until a Claude weekly
+  meter resets). Heavy steps, scheduled runs included, go through each Mac's heavy slot (SKILL.md
+  § Dispatch Boundaries › Two Macs); file reads and edits alone take no slot. Pin `target.providerInstanceId`, `target.model` and the effort option the catalog
   advertises in `target.options` on every dispatch (canon #5: "Every Agent/Workflow/Task
   spawn pins its model explicitly."). An inherited model is not a pin.
 - The role's model is missing from the catalog → report `BLOCKED` to the lead. Never substitute.

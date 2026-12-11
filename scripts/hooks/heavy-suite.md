@@ -70,7 +70,7 @@ Before acquiring a slot or legacy lock, the wrapper waits while uptime's
 WAIT logs are throttled to 30 seconds and report a blocking ticket's name, PID
 and identity status, a busy guard, a slot holder, or a resource gate.
 `GOLEMS_HEAVY_MAX_WAIT_SECONDS` / `--max-wait-seconds` sets one budget for slot,
-memory and load waits (default 1800 seconds). At slot expiry, an ordinary
+memory and load waits (default 3900 seconds). At slot expiry, an ordinary
 caller at the head may proceed unqueued with a loud warning. A caller still
 behind other waiters or unable to verify queue order refuses START (75).
 Load expiry proceeds to the FIFO slot attempt. The memory floor still applies.
@@ -103,7 +103,7 @@ so source and caller PRs can land independently. The deletion skip becomes activ
 after the owner updates the installed pin; these source PRs do not install it.
 
 Every launched command has an absolute execution budget: `--timeout-seconds` /
-`GOLEMS_HEAVY_TIMEOUT_SECONDS` (1800 by default, finite and > 0), followed by
+`GOLEMS_HEAVY_TIMEOUT_SECONDS` (3600 by default, finite and > 0), followed by
 `--kill-grace-seconds` / `GOLEMS_HEAVY_KILL_GRACE_SECONDS` (10 by default,
 finite and >= 0). CLI overrides environment. Invalid values return 2 before
 launch, including FORCE, HELD and unqueued paths. Timeout returns 124; caught
@@ -190,14 +190,14 @@ all its slots. A registered waiter retains its place during pressure checks.
 
 **Never run `heavy-run` while holding a lane mkdir lock yourself; `heavy-run` IS
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
-until `--max-wait` expires on M1 (1800 seconds by default).
+until `--max-wait` expires on M1 (3900 seconds by default).
 
 Before each acquisition sweep, M4 runs `~/.local/bin/m4-heavy-gate --quiet`
 when present. Nonzero results (including 1 WAIT and 2 unmeasurable), execution
 errors and gate timeout all wait/refuse; no lock is held during the gate.
 Missing gate is recorded in the heavy log and stderr; admission then relies on the slot alone. Lane admission
 uses neither the heavy-suite RAM floor nor its load gate. The 8 GiB runtime
-watchdog remains active. `--max-wait` (alias `--max-wait-seconds`, default 1800)
+watchdog remains active. `--max-wait` (alias `--max-wait-seconds`, default 3900)
 bounds the whole admission, including the pressure gate; expiry returns 75 and
 never starts unqueued. WAIT notices repeat every 30 seconds.
 

@@ -49,17 +49,20 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // orc 2026-12-02 06:59: dated temporary rule that reverts by itself at the first Claude weekly reset.
   const temp = text.split('### Temporary: until a Claude weekly meter resets')[1]?.split('\n### ')[0];
   assert.ok(temp, 'temporary meter rule is required');
-  for (const rule of ['Fri 4 Dec 2026 21:00 Jerusalem time', 'Codex is the default for builds, recon, scans, mechanical work and release chores', 'Claude reviews Codex-built PRs on core paths', 'Neon is never a reviewer', 'one heavy step at a time', 'reverts automatically', 'When it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
+  for (const rule of ['Fri 4 Dec 2026 21:00 Jerusalem time', 'Codex is the default for builds, recon, scans, mechanical work and release chores', 'Claude reviews Codex-built PRs on core paths', 'Neon is never a reviewer', 'reverts automatically', 'When it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
   // Codex r2 on #1454: the window's pin and cap are restated at every decision point that would otherwise pick
   // the role's model or the four-worker cap.
   const pinsBlock = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
   assert.match(pinsBlock, /Until Fri 4 Dec 2026 21:00 Jerusalem time.*pins `gpt-6\.2-sol`.*overriding the model that `codex\.implement` resolves to/);
   const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
-  assert.match(topology, /Until Fri 4 Dec 2026 21:00 Jerusalem time:\*\* the M1 Pro runs one heavy step at a time/);
-  assert.match(text, /9\. \*\*Who and how many:\*\*.*Until Fri 4 Dec 2026 21:00 Jerusalem time the M1 Pro runs one heavy step at a time/);
+  // 2026-12-11: the expired window no longer carries M1 placement; the standing two-Macs rule does.
+  assert.doesNotMatch(temp, /M1 Pro/);
+  assert.match(topology, /Until Fri 4 Dec 2026 21:00 Jerusalem time:\*\* run as many Codex children as the work and the Mac can carry/);
+  assert.match(text, /9\. \*\*Who and how many:\*\*.*go through each Mac's heavy slot \(§ Dispatch Boundaries › Two Macs\)/);
   assert.match(read('skills/golem-powers/agent-routing/references/t3-native.md'), /Until Fri 4 Dec 2026 21:00 Jerusalem time a Codex worker pins `gpt-6\.2-sol`/);
   const t3 = read('skills/golem-powers/agent-routing/references/t3-native.md');
-  assert.match(t3, /M1 Pro runs one heavy step at a time/);
+  assert.match(t3, /go through each Mac's heavy slot/);
+  assert.doesNotMatch(t3, /M1 Pro runs one heavy step/);
   assert.doesNotMatch(text + t3, /at most two Codex children/i);
   assert.equal(config.roles['codex.implement'].model, 'gpt-6.1-sol', 'the Codex role default resumes at reset');
   assert.match(text, /instead of the judgment seat's own context/);
@@ -222,16 +225,47 @@ test('packaged helper role matches config and caller-selected brain-worker stays
 });
 
 
-test('M1 test placement keeps admission and vendor proof gates', () => {
+test('two-Macs placement keeps admission and vendor proof gates', () => {
   const text = read('skills/golem-powers/agent-routing/SKILL.md').split('## Dispatch Boundaries')[1].split('## Lead Topology')[0];
   for (const rule of [
-    '"**The M1 Pro becomes a TEST RIG only.** Development stays on the MBP. … Nothing changes on the M1 for this yet." (Etan 2026-10-18, via orc collab)',
-    '2026-10-28', '≥10 GiB guard', 'max 3 heavy lanes', 'never during a sync window', 'PHX admission required', 'Quick focused unit tests stay local', 'stays on the MBP',
+    '**Two Macs (owner ruling 2026-12-11).**', 'Work is divided between them', 'Performance is measured on the M1',
+    'never bypass their Mac\'s heavy admission', '`heavy-run` (golems `docs/heavy-run.md`) has 1 lane slot on the M1 and 2 on the M4, both M4 slots behind its pressure gate',
+    '`scripts/hooks/heavy-suite.py` takes one of that tool\'s own slots, max 3 per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`)',
+    'The two are separate locks', 'quick focused unit tests run where you are',
+    // orc ruling 2026-12-11 22:27: the M1 runs one heavy job at a time, stated as the rule though heavy-suite.py's lock does not enforce it yet.
+    '**On the M1, heavy jobs run one at a time:**', 'That is the rule even though `heavy-suite.py`\'s own lock does not enforce it yet',
+    '≥10 GiB disk guard', 'no-sync-window rule', 'PHX admission before any launch on the M1',
+    'Deploys are the one exception: deploy hops (release, install, restart, live proof, seat reconnect) stay on the M4, and the M1 stays read-only for deploys',
   ]) assert.ok(text.includes(rule), rule);
+  // Review r1 B1/B2: no single-job-per-Mac promise the tools do not keep, and PHX is not narrowed to leads.
+  assert.doesNotMatch(text, /one at a time per Mac/);
+  assert.doesNotMatch(text, /PHX admission before a lead's launch/);
+  const hop = read('skills/golem-powers/agent-routing/SKILL.md').split('- **Deploy hops:**')[1].split('\n\n')[0];
+  assert.match(hop, /Deploy hops stay on the M4 and the M1 stays read-only for deploys \(§ Dispatch Boundaries › Two Macs, the deploy exception\)/);
+  assert.match(read('skills/golem-powers/orc/agents/deploy-local-prod.md'), /§ Dispatch Boundaries › Two Macs, the deploy exception/);
+  const admission = read('skills/golem-powers/agent-routing/references/cross-machine.md').split('## 5. Admission')[1];
+  for (const rule of ['never bypass their Mac\'s heavy admission', 'on the M1 they run one at a time', '1 lane slot on the M1 and 2 on the M4', 'max 3 per Mac by default', 'precedes any launch on the M1']) assert.ok(admission.includes(rule), rule);
+  // The superseded placements stay as history only, never as live rules.
+  assert.doesNotMatch(text, /^- M1 placement \(Etan, 2026-10-28\)/m);
+  assert.doesNotMatch(text, /max 3 heavy lanes/);
   assert.doesNotMatch(text, /^- M1 \(T3\): a lead routes a worker to the M1/m);
-  const rig = text.split('### M1 test-rig adapter')[1];
-  assert.ok(rig, 'M1 test-rig adapter sub-heading is required');
-  for (const rule of ['Codex workers only', 'recorded Claude-in-T3 proof passes', 'real `brain_search`, one skill invoked, no hook errors', 'same-turn BrainBar probe: the socket accepts and `brain_search` answers', 'failed probe is reported to the lead; the work stays on the MBP', 'Leads never move']) assert.ok(rig.includes(rule), rule);
+  const rig = text.split('### M1 dispatch adapter')[1];
+  assert.ok(rig, 'M1 dispatch adapter sub-heading is required');
+  for (const rule of ['Codex workers only', 'recorded Claude-in-T3 proof passes', 'real `brain_search`, one skill invoked, no hook errors', 'same-turn BrainBar probe: the socket accepts and `brain_search` answers', 'failed probe is reported to the lead; the work stays on the M4', 'Leads never move']) assert.ok(rig.includes(rule), rule);
+});
+
+test('pool usage states the owner rule once and withdraws the ceiling and half rules', () => {
+  const skill = read('skills/golem-powers/agent-routing/SKILL.md');
+  const pools = skill.split('### Using the pools (owner ruling 2026-12-11)')[1]?.split('\n### ')[0];
+  assert.ok(pools, 'pool usage section is required');
+  for (const rule of ['Use every pool', 'Never empty a pool at the start of its week', 'Never launch a batch that will be cut off part way', 'one at a time', 'three uses', 'no daily percentage ceiling', 'under half',
+    // Review r1 B4: sizing a batch is planning, never a brake on a running agent (fleet canon #5).
+    'the dispatcher planning before it dispatches, not a usage brake: nothing pauses, slows or refuses an agent that is already running (fleet canon #5)',
+    // Review r1 B3: the one exception agrees with § Antigravity's two-child design-help cap.
+    'The one exception is the tokenlayer dashboard\'s design help, which keeps its existing cap of at most two Gemini children at once']) assert.ok(pools.includes(rule), rule);
+  assert.doesNotMatch(pools, /limit is unchanged/);
+  assert.match(skill, /Design help only: at most two Gemini children/);
+  assert.equal(skill.split('### Using the pools').length, 2, 'the rule is stated once');
 });
 
 test('routing SSOT carries the dated flip trial, risk-sized review and the Codex model list', () => {
@@ -271,18 +305,19 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   assert.match(matrix, /3\. Code or file changes follow the temporary window when active\. After the reset, follow the Routing rules \(SSOT\) table.*Codex Sol at medium by default \(§ Codex seats D\)/);
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
   assert.equal(new Set(suite.evals.map(e => e.id)).size, suite.evals.length);
-  for (const [id, name] of [[90, 'rebalance-refactor-codex-implements-opus-reviews'], [91, 'refuse-gpt-5-6-pin'], [92, 'astra-only-on-etan-ask'], [93, 'l-data-path-opus-cursor-panel-no-argon'], [94, 'ui-pr-recorded-states-frontend-design'], [95, 'm1-test-rig-only'], [96, 'xs-ui-pr-claude-taste-plus-codex-review'], [97, 'astra-on-etan-explicit-ask']]) {
+  for (const [id, name] of [[90, 'rebalance-refactor-codex-implements-opus-reviews'], [91, 'refuse-gpt-5-6-pin'], [92, 'astra-only-on-etan-ask'], [93, 'l-data-path-opus-cursor-panel-no-argon'], [94, 'ui-pr-recorded-states-frontend-design'], [95, 'two-macs-heavy-slot'], [96, 'xs-ui-pr-claude-taste-plus-codex-review'], [97, 'astra-on-etan-explicit-ask']]) {
     const e = suite.evals.find(e => e.id === id);
     assert.equal(e?.name, name);
     assert.ok(e.prompt && e.expected_output, name);
     assert.ok(e.assertions.some(a => a.type === 'negative'), name);
   }
-  // Review r1 MAJOR: eval 92 is a lead's suggestion, not Etan's ask; eval 54 asserts MBP, not cmux.
+  // Review r1 MAJOR: eval 92 is a lead's suggestion, not Etan's ask; eval 54 asserts the M1 dispatch gates, not cmux.
   const e92 = suite.evals.find(e => e.id === 92);
   assert.match(e92.prompt, /lead/i);
   assert.match(e92.prompt, /Etan has not/);
   const e54 = suite.evals.find(e => e.id === 54);
-  assert.ok(e54.assertions.some(a => /MBP/.test(a.text) && /test work/.test(a.text)), 'eval 54 asserts MBP with the M1-proof restriction');
+  assert.ok(e54.assertions.some(a => /M1 dispatch adapter/.test(a.text) && /Claude-in-T3 proof/.test(a.text)), 'eval 54 allows the M1 under its dispatch gates');
+  assert.ok(e54.assertions.some(a => a.type === 'negative' && /test rig/.test(a.text)), 'eval 54 refuses the stale test-rig-only reading');
   assert.ok(!e54.assertions.some(a => /cmux/.test(a.text)), 'eval 54 no longer requires cmux');
 });
 
@@ -417,7 +452,7 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
 });
 
 test('weave evals exercise rejected M1 routes, lead provenance and short/multi-PR planning', () => {
-  for (const [skill, names] of [['agent-routing', ['m1-proof-dispatch', 'm1-long-running-only', 'm1-failed-brainbar-probe', 'm1-claude-startup-ready', 'lead-model-tier-change']], ['large-plan', ['short-plan-same-skeleton', 'multi-pr-invariant-chain-span']]]) {
+  for (const [skill, names] of [['agent-routing', ['m1-proof-dispatch', 'm1-takes-work-too', 'm1-failed-brainbar-probe', 'm1-claude-startup-ready', 'lead-model-tier-change']], ['large-plan', ['short-plan-same-skeleton', 'multi-pr-invariant-chain-span']]]) {
     const suite = JSON.parse(read(`skills/golem-powers/${skill}/evals/evals.json`));
     assert.equal(new Set(suite.evals.map(e => e.id)).size, suite.evals.length);
     if (skill === 'agent-routing') assert.doesNotMatch(JSON.stringify(suite.evals.find(e => e.id === 54)), /three-lane pilot/);
