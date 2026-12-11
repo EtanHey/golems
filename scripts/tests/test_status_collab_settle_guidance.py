@@ -421,3 +421,33 @@ def test_interim_parent_block_is_only_for_direct_git_worktrees():
 
 def test_allowlisted_caches_do_not_release_docs_local_hold():
     assert "Ignored caches named on the committed regenerable-paths allowlist are not preservation holds; `docs.local/` always is." in read(CONTRACT)
+
+
+def test_terminal_line_always_wakes_the_lead_of_leads():
+    # orc rulings, 11 Dec 2026: a triage logged DONE/RELEASED/CLOSED as "no digest slot" twice in 24 h.
+    status = section(read(LARGE_PLAN / "workflows/collab.md"), "## Status and wakes")
+    for word in ("DONE", "CLOSED", "RELEASED", "TAGGED", "READY", "BLOCKED", "PLAN asking for a ruling",
+                 "`@<lead-of-leads> DECISION`"):
+        assert word in status, word
+    for rule in ("in the same run, whatever the digest slot", "never an \"empty digest\"",
+                 "marked as a repeat", "worktree is still in use", "notifyOnCompletion", "write the line anyway"):
+        assert rule in status, rule
+    # PR #1523 r1 B3: only a lead's terminal line escalates; a worker's goes to its own lead (item 3, canon #7).
+    assert "from a lead or worker" not in status
+    assert "A new terminal line (item 4) from a **lead** wakes the lead-of-leads" in status
+    assert "A worker's terminal line goes to its own lead" in status
+    assert "it does not wake the lead-of-leads" in status
+    # PR #1523 r1 B1: awaiting verification wins over the 2-hour in-use snooze, stated in that order.
+    awaiting = status.index("is awaiting verification, not idle. A sweep never snoozes or settles it, whatever its worktree state")
+    in_use = status.index("The sweep snoozes it 2 hours, logs why, and states the time the snooze ends")
+    assert awaiting < in_use
+    assert "This wins over 2." in status
+    assert "its owned wake is the next sweep run" in status
+    # One owning place: the others point at it instead of copying the word list.
+    for rel in ("orc/SKILL.md", "collab-monitor/SKILL.md"):
+        text = read(SKILLS / rel)
+        assert "large-plan/workflows/collab.md#status-and-wakes" in text, rel
+        assert "TAGGED" not in text, f"{rel} copies the terminal-word list"
+    orc = read(SKILLS / "orc/SKILL.md")
+    assert "are never settled or idle-snoozed" not in orc
+    assert "wins over the 2-hour snooze" in orc
