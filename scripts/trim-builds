@@ -2,6 +2,7 @@
 """Trim exact ignored build directories in a linked checkout. Fail closed."""
 import argparse
 import fcntl
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +13,10 @@ import sys
 
 ALLOW = frozenset((Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt')
                   .read_text().splitlines())
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location('t3_bindings', Path(__file__).resolve().parent / 'lib/t3-bindings.py')
+T3 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(T3)
 PROTECT = {name.casefold() for name in ('.git', 'docs.local', '.build.noindex')}
 
 
@@ -165,72 +170,74 @@ def cwd_users(root):
 
 
 def t3_state():
-    # WORKTREE_GC_T3_DB is the golems test adapter shared with worktree-gc-state.py.
-    if os.environ.get('WORKTREE_GC_T3_DB'):
-        return Path(os.environ['WORKTREE_GC_T3_DB'])
-    home = Path(os.environ.get('T3CODE_HOME') or Path.home() / '.t3')
-    return home / 'userdata' / 'statev2.sqlite'
-
-
-def t3_key(path):
-    # T3's own worktree_path_key index: trim, backslashes to slashes, no trailing slash, lower.
-    return path.strip().replace('\\', '/').rstrip('/').lower()
-
-
-def t3_threads(root):
-    """(unsettled ids, settled ids newest first) of T3 threads bound inside root.
-
-    Reads T3's projection read-only. T3's "settled" is settledOverride == "settled".
-    Subagent children are included (the `t3 thread list` CLI hides them).
-    Returns None when this machine has no T3 state at all.
-    """
-    db = t3_state()
-    if not db.exists():
-        return None
-    key = t3_key(str(root))
-    unsettled, settled = [], []
-    connection = sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10)
-    try:
-        rows = connection.execute(
-            "SELECT thread_id, deleted_at, json_extract(payload_json, '$.worktreePath'),"
-            " json_extract(payload_json, '$.settledOverride'), json_extract(payload_json, '$.settledAt')"
-            " FROM orchestration_v2_projection_threads WHERE json_valid(payload_json)").fetchall()
-    finally:
-        connection.close()
-    for thread, deleted, path, override, settled_at in rows:
-        if deleted is not None or not isinstance(path, str) or not path.strip():
-            continue
-        bound = t3_key(path)
-        if bound != key and not bound.startswith(key + '/'):
-            continue
-        if override == 'settled':
-            settled.append((str(settled_at or ''), str(thread)))
-        else:
-            unsettled.append(str(thread))
-    return sorted(unsettled), [thread for _, thread in sorted(settled, reverse=True)]
+    return T3.state()
 
 
 def settle_env():
-    """T3 passes a settle script T3CODE_WORKTREE_PATH, but no thread id."""
-    return os.environ.get('T3CODE_WORKTREE_PATH')
+    return T3.settle_env()
+
+
+def t3_threads(root):
+    """(unsettled ids, settled ids) of T3 threads bound at or inside root; None without T3 state.
+
+    Matching (written form or realpath of both paths) lives in lib/t3-bindings.py.
+    T3's "settled" is settledOverride == "settled".
+    """
+    bound = T3.threads(root)
+    if bound is None:
+        return None
+    return (sorted(t['id'] for t in bound if not t['settled']),
+            sorted(t['id'] for t in bound if t['settled']))
+
+
+def settle_path(root):
+    """T3CODE_WORKTREE_PATH when it names root, else None."""
+    env_path = settle_env()
+    return env_path if env_path is not None and Path(env_path).absolute() == root else None
 
 
 def trigger(root):
-    """Who ran this: the settling thread inferred from T3 state, or the manual caller."""
+    """Who ran this: the settling thread identified from T3 state, or the manual caller."""
     env_path = settle_env()
     if env_path is None:
         return f'manual ppid={os.getppid()} thread=unknown (no T3 settle environment)'
-    if Path(env_path).absolute() != root:
+    if settle_path(root) is None:
         return f't3-settle thread=unknown (T3CODE_WORKTREE_PATH is another path: {env_path})'
     try:
-        threads = t3_threads(root)
+        found = T3.others(root, env_path)
     except (OSError, sqlite3.Error) as error:
         return f't3-settle thread=unknown (T3 state unreadable: {error})'
-    if threads is None:
+    if found is None:
         return f't3-settle thread=unknown (no T3 state at {t3_state()})'
-    if not threads[1]:
-        return 't3-settle thread=unknown (no settled thread bound to this worktree in T3 state)'
-    return f't3-settle thread={threads[1][0]} (inferred: latest settled thread bound to this worktree)'
+    settler, _, ambiguous = found
+    if ambiguous:
+        return f't3-settle thread=unknown ({ambiguous})'
+    if settler is None:
+        return 't3-settle thread=unknown (no settled thread bound by T3CODE_WORKTREE_PATH in T3 state)'
+    return f't3-settle thread={settler} (the one settled thread bound by T3CODE_WORKTREE_PATH)'
+
+
+def ids(threads):
+    return ','.join(threads[:5]) + ('...' if len(threads) > 5 else '')
+
+
+def bound_elsewhere(root):
+    """Refuse when any non-deleted T3 thread other than the settling one is bound to root."""
+    try:
+        found = T3.others(root, settle_path(root))
+    except (OSError, sqlite3.Error) as error:
+        raise ValueError(f'cannot read T3 thread bindings: {error}')
+    if found is None:
+        if settle_env() is not None:
+            raise ValueError(f'T3 settle run but no T3 state at {t3_state()}')
+        return
+    settler, rest, ambiguous = found
+    if ambiguous:
+        raise ValueError(f'cannot tell which thread is settling: {ambiguous}; bound T3 threads ({ids(rest)})')
+    if rest:
+        raise ValueError(f'another T3 thread is bound to worktree ({ids(rest)})')
+    if settler is None and settle_env() is not None:
+        raise ValueError('cannot tell which thread is settling: no settled thread bound by T3CODE_WORKTREE_PATH in T3 state')
 
 
 def in_use(root):
@@ -248,8 +255,9 @@ def in_use(root):
             raise ValueError(f'T3 settle run but no T3 state at {t3_state()}')
         return
     if threads[0]:
-        raise ValueError('in use: unsettled T3 thread bound to worktree (' + ','.join(threads[0][:5])
-                         + ('...' if len(threads[0]) > 5 else '') + ')')
+        raise ValueError('in use: unsettled T3 thread bound to worktree (' + ids(threads[0]) + ')')
+    if settle_env() is not None:
+        bound_elsewhere(root)
 
 
 def receipt_file(owner):
@@ -300,10 +308,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('worktree', type=Path)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--settle-check', action='store_true',
+                        help='only check T3 bindings for settle-worktree; trims nothing')
     args = parser.parse_args()
     root = args.worktree.absolute()
     owner = identity(root)
     who = trigger(root)
+    if args.settle_check:
+        try:
+            bound_elsewhere(root)
+        except ValueError as error:
+            print(f'REFUSED\t{root}\t{error}', file=sys.stderr)
+            record(owner, root, '', '', who, f'REFUSED worktree: {error}')
+            return 1
+        return 0
     try:
         in_use(root)
     except (OSError, ValueError, subprocess.SubprocessError) as error:

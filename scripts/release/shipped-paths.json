@@ -54,6 +54,7 @@
     "scripts/workspace/regenerable-paths.txt",
     "scripts/lib/worktree-repositories.mjs",
     "scripts/lib/trim-build-output-names.txt",
+    "scripts/lib/t3-bindings.py",
     "scripts/lib/worktree-gc-t3.sh",
     "scripts/lib/worktree-census-jcs.ts",
     "scripts/lib/worktree-gc-prs.py",

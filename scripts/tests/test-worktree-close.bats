@@ -291,6 +291,75 @@ PYFIX
   [ -d "$t3tree" ]
 }
 
+# Another T3 thread row: id, worktreePath, then extra json_object pairs.
+add_t3_thread() {
+  local id="$1" path="$2" extra="${3:+,$3}"
+  sqlite3 "$WORKTREE_GC_T3_DB" "INSERT INTO orchestration_v2_projection_threads
+    VALUES ('$id', json_object('worktreePath','$path'$extra), NULL);"
+}
+
+run_settle() {
+  run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
+}
+
+# Refused before both steps: nothing trimmed, nothing filed, one receipt row.
+assert_settle_refused() {
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"REFUSED	$t3tree	$1"* ]] || return 1
+  [[ "$output" == *"settle-worktree: kept $t3tree"* ]] || return 1
+  [[ "$output" != *TRIMMED* ]] || return 1
+  [ -f "$t3tree/node_modules/output" ]
+  [ ! -e "$destination" ]
+  [ -d "$t3tree" ]
+  tail -n 1 "$repo/docs.local/trim-builds/receipts.tsv" | awk -F '\t' -v want="REFUSED worktree: $1" -v who="$2" '
+    index($5, want) == 1 && index($4, who) == 1 { ok = 1 } END { exit !ok }'
+}
+
+@test "settle refuses both steps when another settled thread is bound by the same path" {
+  prepare_settle
+  # Same path by T3's key (trailing slash), so it cannot be the settler, whose
+  # written path T3 passes verbatim as T3CODE_WORKTREE_PATH.
+  add_t3_thread sibling "$t3tree/" "'settledOverride','settled','settledAt',datetime('now')"
+  run_settle
+  assert_settle_refused 'another T3 thread is bound to worktree (sibling)' 't3-settle thread=fixture (the one settled thread'
+}
+
+@test "settle refuses both steps when another thread is bound through a symlinked alias" {
+  prepare_settle
+  ln -s "$t3tree" "$TEST_ROOT/alias"
+  add_t3_thread aliased "$TEST_ROOT/alias/"
+  run_settle
+  assert_settle_refused 'another T3 thread is bound to worktree (aliased)' 't3-settle thread=fixture (the one settled thread'
+}
+
+@test "settle refuses both steps when an archived sibling is bound" {
+  prepare_settle
+  # Settled and archived, through a subdirectory of the worktree: never the settler.
+  add_t3_thread archived "$t3tree/pkg" "'settledOverride','settled','archivedAt',datetime('now')"
+  run_settle
+  assert_settle_refused 'another T3 thread is bound to worktree (archived)' 't3-settle thread=fixture (the one settled thread'
+}
+
+@test "settle refuses both steps when two settled candidates could be settling" {
+  prepare_settle
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET thread_id='first'"
+  add_t3_thread second "$t3tree" "'settledOverride','settled','settledAt',datetime('now')"
+  run_settle
+  assert_settle_refused 'cannot tell which thread is settling: 2 settled threads bound by T3CODE_WORKTREE_PATH could be the settling one (first,second)' 't3-settle thread=unknown (2 settled threads'
+}
+
+@test "settle still trims and files when only the settling thread is bound" {
+  prepare_settle
+  add_t3_thread elsewhere "$HOME/.t3/worktrees/close/topic-other" "'settledOverride','settled','settledAt',datetime('now')"
+  add_t3_thread gone "$t3tree" "'settledOverride','settled','settledAt',datetime('now')"
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET deleted_at=datetime('now') WHERE thread_id='gone'"
+  run_settle
+  [ "$status" -eq 0 ]
+  [[ "$output" == *TRIMMED* ]] || return 1
+  [ ! -e "$t3tree/node_modules" ]
+  grep -Fx keep "$destination/files/docs.local/note"
+}
+
 @test "path close finds the linked worktree owner from a foreign cwd" {
   prepare_close
   other="$(make_fixture_repo other)"

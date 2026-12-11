@@ -9,7 +9,7 @@ The main checkout is refused. No whole worktree is removed.
 
 Before any candidate, and again under the receipt lock before each removal, the
 whole worktree is refused (nothing trimmed, exit 1, one `REFUSED<TAB><worktree><TAB><reason>`
-line on stderr, one receipt row) when either holds:
+line on stderr, one receipt row) when any of these holds:
 
 1. **A process works inside it.** `lsof -nP -d cwd -F pn` lists every process's
    current directory; any at or below the worktree (any depth, case-insensitive)
@@ -28,12 +28,20 @@ line on stderr, one receipt row) when either holds:
    (`$WORKTREE_GC_T3_DB`, else `$T3CODE_HOME/userdata/statev2.sqlite`, else
    `~/.t3/userdata/statev2.sqlite`; `mode=ro`, never written), table
    `orchestration_v2_projection_threads`. Every non-deleted row whose
-   `payload_json.worktreePath` is the worktree or inside it (compared like T3's
-   `worktree_path_key` index: trimmed, `\` to `/`, no trailing slash, lowercase)
-   and whose `settledOverride` is not `settled` refuses. That is T3's own
-   definition of settled (`ThreadSearch.ts`). Archived but unsettled threads also
-   refuse. The settling thread itself is already settled when T3 runs the script,
-   so it never blocks itself.
+   `payload_json.worktreePath` is bound to the worktree (below) and whose
+   `settledOverride` is not `settled` refuses. That is T3's own definition of
+   settled (`ThreadSearch.ts`). Archived but unsettled threads also refuse. The
+   settling thread itself is already settled when T3 runs the script, so it never
+   blocks itself. In a settle run, check 3 also applies.
+
+   A thread is **bound** when its `worktreePath` is the worktree or inside it,
+   comparing each path both as written and as its realpath (symlinks in any
+   existing prefix resolved), all compared like T3's `worktree_path_key` index:
+   trimmed, `\` to `/`, no trailing slash, lowercase. A thread path that no longer
+   exists still matches by its written form. One implementation,
+   `scripts/lib/t3-bindings.py`, serves both checks and `settle-worktree`.
+3. **Another T3 thread is bound to it (settle runs).** See
+   [Settle refuses when another thread is bound](#settle-refuses-when-another-thread-is-bound).
    - Covered: any thread on this Mac's T3 server, subagents and side chats included.
    - Not covered: threads on another Mac or another T3 home; a schema change in
      T3's private table. A missing table or column, an unreadable database, or a
@@ -44,6 +52,40 @@ line on stderr, one receipt row) when either holds:
 
 A settling thread whose own provider process is still alive with its cwd in the
 worktree also refuses; that run trims nothing and T3 does not retry it.
+
+## Settle refuses when another thread is bound
+
+T3 skips the settle script only when the settling thread's PARENT has the
+identical `worktreePath` string; it does no realpath check and looks at no other
+thread (T3 nightly 6068, `apps/server/src/orchestration-v2/ThreadSettlementService.ts:775-818`,
+`runSettleScript`). So `settle-worktree` first runs `trim-builds --settle-check
+<worktree>`, which trims nothing, and refuses BOTH steps (no trim, no
+`worktree-close`) when any non-deleted T3 thread other than the settling one is
+bound to the worktree: settled, archived and unsettled threads all count.
+
+T3 passes no thread id, so the settling thread is identified from T3 state the
+way T3 chose it: a settled, non-deleted thread whose written `worktreePath` equals
+`T3CODE_WORKTREE_PATH` exactly (T3 sets that variable to the thread's projection
+path verbatim, `:802` and `packages/shared/src/projectScripts.ts:46-47`), minus a
+child whose parent shares the path (T3 skips its script, `:810-816`).
+
+- Exactly one such thread: it is the settler; every other bound thread refuses.
+- More than one: refuse, naming them (`cannot tell which thread is settling: N
+  settled threads bound by T3CODE_WORKTREE_PATH could be the settling one (...)`).
+- None, in a settle run: refuse (`cannot tell which thread is settling`).
+- A manual run (`T3CODE_WORKTREE_PATH` unset) has no settler, so any bound thread
+  refuses; with no T3 state at all the check passes, as in check 2.
+
+A refusal prints `REFUSED<TAB><worktree><TAB><reason>` with the other thread ids,
+appends one receipt row (`trigger` as below, outcome `REFUSED worktree: <reason>`),
+and makes `settle-worktree` exit nonzero without running `worktree-close`. A
+passing check writes no row. The trim run then repeats check 3 under the receipt
+lock before each removal.
+
+**Afterwards the worktree is kept as it was.** Nothing is trimmed or filed. It is
+retried at the next settle of a thread bound to it, or picked up by the nightly
+collector (`worktree-gc.sh --apply`, [Worktree cleanup safety](worktree-gc.md#nightly-collector)),
+which applies its own T3 binding guards.
 
 ## Candidate checks
 
@@ -76,10 +118,11 @@ Every non-dry run appends rows to
 
 A run that cannot write its receipt row exits nonzero, an empty run included.
 
-`trigger` says who ran it: `t3-settle thread=<id> (inferred: latest settled thread
-bound to this worktree)` from T3 state, `t3-settle thread=unknown (<why>)`, or
-`manual ppid=<n> thread=unknown (no T3 settle environment)`. The thread id is
-inferred because T3 passes none. Rows written before this change have only the
+`trigger` says who ran it: `t3-settle thread=<id> (the one settled thread bound by
+T3CODE_WORKTREE_PATH)` from T3 state, `t3-settle thread=unknown (<why>)` (including
+the ambiguous case), or `manual ppid=<n> thread=unknown (no T3 settle environment)`.
+The thread id is identified from T3 state because T3 passes none. Rows written
+before this change say `(inferred: latest settled thread bound to this worktree)`. Rows written before this change have only the
 first three fields (all `TRIMMED`, trigger unknown); readers treat a 3-field row
 that way. No script reads the file today. Tabs and newlines in fields become
 spaces. A run that fails before the main checkout is known (not a linked
@@ -119,7 +162,8 @@ entries. The terminal starts in the worktree, so the command first leaves it:
 }
 ```
 
-The command runs the existing build trimmer first, then checks the settled
+The command first refuses both steps while another T3 thread is bound
+([above](#settle-refuses-when-another-thread-is-bound)), then runs the build trimmer, then checks the settled
 binding and merged HEAD and files a verified archive synchronously. T3's
 original terminal protects the checkout from storage cleanup until the command
 returns. Filing only copies data and does not take the removal lock.
