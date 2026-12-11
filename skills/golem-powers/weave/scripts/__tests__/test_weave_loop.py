@@ -20,7 +20,7 @@ class WeaveLoop(unittest.TestCase):
             {"batches": [{"sessions": sessions}]}))
         self.index = self.wd / "index.jsonl"
         self.index.write_text(''.join(json.dumps(dict(session_id=label, text=body)) + "\n"
-            for label, body in [("center", "changed new question"),
+            for label, body in [("center", "ratchet runner new question"),
                                 ("worker-a", "other material"), ("worker-b", "unrelated")]))
         (self.wd / "condensed-index.jsonl").write_text(self.index.read_text())
         self.bank = self.wd / "questions.md"
@@ -52,7 +52,7 @@ class WeaveLoop(unittest.TestCase):
     def test_default_index_avoids_requeueing_entire_corpus(self):
         self.cli("init")
         first = self.next()
-        self.receipts(first, {first[0]["key"]: [dict(id="s#1", new_questions=["changed?"])]})
+        self.receipts(first, {first[0]["key"]: [dict(id="s#1", new_questions=["ratchet runner?"])]})
         self.cli("ingest", "--round", "1")
         self.cli("questions", "--bank", str(self.bank))
         selected = [i["target"] for i in self.next()]
@@ -62,11 +62,102 @@ class WeaveLoop(unittest.TestCase):
     def test_question_index_excludes_unmatched_sessions(self):
         self.cli("init")
         first = self.next()
-        self.receipts(first, {first[0]["key"]: [dict(id="s#1", new_questions=["changed?"])]})
+        self.receipts(first, {first[0]["key"]: [dict(id="s#1", new_questions=["ratchet runner?"])]})
         self.cli("ingest", "--round", "1")
         self.cli("questions", "--bank", str(self.bank), "--index", str(self.index),
                  "--blind-sample-size", "0", "--seed", "19")
         self.assertEqual([i["target"] for i in self.next()], ["center"])
+
+    def test_p0a_identity_and_content_selection(self):
+        uuid = "12345678-1234-5678-9abc-123456789abc"
+        stem = "rollout-2026-12-01-" + uuid
+        labels = ["golems/" + uuid[:8], "codex/" + stem] + [f"noise/{i}" for i in range(6)]
+        sessions = [dict(label=label) for label in labels]
+        (self.wd/"batch-manifest.json").write_text(json.dumps({"batches":[{"sessions":sessions}]}))
+        rows = [dict(unit_id="unit-claude", session_id=uuid, kind="message", tool=None,
+                     text="ratchet runner flaky tests", summary="reviewed changes"),
+                dict(unit_id="unit-codex", session_id=stem, kind="message", text="ratchet runner flaky tests")]
+        rows += [dict(session_id=f"noise/{i}", kind="tool", tool="summary", outcome="success",
+                      summary=body) for i, body in enumerate([
+            "To open a file and write a note", "It ran in the shell", "This is for the next run",
+            "The terminal returned to its prompt", "A reviewer opened a window", "Workers left a marker"])]
+        (self.wd/"condensed-index.jsonl").write_text(''.join(json.dumps(r)+"\n" for r in rows))
+        self.cli("init")
+        first=self.next()
+        self.receipts(first,{first[0]["key"]:[dict(id="s#1",new_questions=["Which ratchet runner tests were flaky?", "What summary did workers leave in this run?"])]})
+        self.cli("ingest","--round","1")
+        result=self.cli("questions","--bank",str(self.bank))
+        self.assertEqual(len(self.state()["pending"]),4)  # old loop queues all 8 twice
+        selected=self.state()["questions"]["which ratchet runner tests were flaky?"]["selection"]
+        negative=self.state()["questions"]["what summary did workers leave in this run?"]["selection"]
+        self.assertEqual(negative["matches"],[])
+        self.assertEqual(selected["matches"], sorted(labels[:2]))
+        self.assertIn("index_join matched=8 unmatched=0",result.stderr)
+        self.assertEqual(len(self.next()),4)  # matches + blind samples for two distinct questions
+
+    def test_content_only_matching_rejects_function_words_and_metadata(self):
+        self.cli("init")
+        import importlib.util
+        spec=importlib.util.spec_from_file_location("loop",SCRIPT)
+        loop=importlib.util.module_from_spec(spec);spec.loader.exec_module(loop)
+        labels=[f"noise/{i}" for i in range(6)]+["real"]
+        state={"sessions":{label:{"label":label} for label in labels}}
+        rows=[dict(session_id=label,kind="message",tool="summary",outcome="success",summary=body)
+              for label,body in zip(labels,["To open a file and write a note","It ran in the shell",
+                "This is for the next run","The terminal returned to its prompt","A reviewer opened a window",
+                "Workers left a marker","ratchet runner flaky tests"])]
+        self.index.write_text(''.join(json.dumps(r)+"\n" for r in rows))
+        for question in ["Which agents ignored a correction to stop?", "Did a reviewer approve code it never read?",
+                         "What summary did workers leave in this run?"]:
+            matches,_=loop.select_sessions(state,question,self.index,0,42)
+            self.assertEqual(matches,[])
+        self.assertEqual(loop.select_sessions(state,"Which ratchet runner tests were flaky?",self.index,0,42)[0],["real"])
+        self.assertEqual(loop.select_sessions(state,"flaky unusual",self.index,0,42,min_shared=1)[0],["real"])
+
+    def test_zero_join_fails_closed_and_partial_join_counts(self):
+        self.cli("init")
+        first=self.next()
+        self.receipts(first,{first[0]["key"]:[dict(id="q",new_questions=["ratchet runner?"])]})
+        self.cli("ingest","--round","1")
+        self.index.write_text(json.dumps(dict(session_id="no-manifest-identity",text="ratchet runner"))+"\n")
+        result=self.cli("questions","--bank",str(self.bank),"--index",str(self.index),rc=2)
+        self.assertIn("matched=0 unmatched=1",result.stderr)
+        self.assertFalse(next(iter(self.state()["questions"].values()))["processed"])
+        self.index.write_text(self.index.read_text()+json.dumps(dict(label="center",text="ratchet runner"))+"\n")
+        result=self.cli("questions","--bank",str(self.bank),"--index",str(self.index))
+        self.assertIn("matched=1 unmatched=1",result.stderr)
+
+    def test_repeat_findings_are_dry_after_dedup(self):
+        self.cli("init")
+        first=self.next()
+        finding=dict(id="stable-id",claim="Synthetic known finding")
+        self.receipts(first,{first[0]["key"]:[finding]})
+        self.cli("ingest","--round","1")
+        self.assertEqual(self.state()["rounds"][-1]["new_findings"],1)
+        second=self.next()
+        self.receipts(second,{item["key"]:[finding] for item in second})
+        self.cli("ingest","--round","2")
+        self.assertEqual(self.state()["dry_streak"],1)
+        third=self.next()
+        self.receipts(third,{item["key"]:[finding] for item in third})
+        self.cli("ingest","--round","3")
+        self.assertEqual(self.state()["status"],"DRY_STOP")
+        self.assertEqual(self.state()["rounds"][-1]["new_findings"],0)
+        self.assertTrue(all(i["why"]=="confirmation sweep" for i in third))
+
+    def test_claim_alias_dedup_restores_legacy_state_from_receipts(self):
+        self.cli("init")
+        first=self.next()
+        finding=dict(id="original",claim="Same synthetic claim",source_path="/synthetic/source")
+        self.receipts(first,{first[0]["key"]:[finding]})
+        self.cli("ingest","--round","1")
+        state=self.state();state.pop("known_findings")
+        (self.wd/"loop/state.json").write_text(json.dumps(state))
+        second=self.next()
+        self.receipts(second,{second[0]["key"]:[dict(finding,id="changed-id")]})
+        self.cli("ingest","--round","2")
+        self.assertEqual(self.state()["rounds"][-1]["new_findings"],0)
+        self.assertEqual(self.state()["dry_streak"],1)
 
     def test_expanding_fixture_and_two_dry_rounds(self):
         self.cli("init")
@@ -137,7 +228,7 @@ class WeaveLoop(unittest.TestCase):
         keys = [i["key"] for r in self.state()["rounds"] for i in r["items"]]
         self.assertEqual(len(keys), len(set(keys)))
 
-    def test_confirmation_exhausted_is_explicit_and_creates_no_empty_round(self):
+    def test_confirmation_exhausted_rechecks_real_work_until_two_dry_rounds(self):
         self.cli("init")
         first = self.next()
         followups = [dict(kind="redteam", target=i["key"], why="confirmation sweep") for i in first]
@@ -148,13 +239,16 @@ class WeaveLoop(unittest.TestCase):
         self.receipts(second)
         self.cli("ingest", "--round", "2")
         self.assertEqual(self.state()["dry_streak"], 1)
-        self.cli("next")
+        third = self.next()
+        self.receipts(third)
+        self.cli("ingest", "--round", "3")
         state = self.state()
         self.assertEqual(state["status"], "DRY_STOP")
-        self.assertEqual(state["stop_reason"], "confirmation-exhausted")
-        self.assertEqual(len(state["rounds"]), 2)
+        self.assertEqual(state["stop_reason"], "two-dry-rounds")
+        self.assertEqual(len(state["rounds"]), 3)
+        self.assertTrue(all(i["why"] == "confirmation sweep" for i in third))
         result = self.cli("status")
-        self.assertIn("confirmation-exhausted", result.stdout)
+        self.assertIn("two-dry-rounds", result.stdout)
         self.assertIn("SYNTHESIZE", result.stdout)
         self.assertTrue(all(r["items"] for r in state["rounds"]))
 

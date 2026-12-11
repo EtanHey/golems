@@ -6,9 +6,12 @@ Exit 75 means a pool limit; other failures remain pending without a done receipt
 """
 import concurrent.futures
 import fcntl
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
+import signal
 from pathlib import Path
 import subprocess
 
@@ -27,7 +30,21 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def pool_reading(path, pool, threshold):
+def check_age(entry, fallback, max_age):
+    if max_age is None:  # historical scoring snapshots, not launch admission
+        return
+    stamp = entry.get("observed_at", entry.get("generated_at")) or fallback.get("observed_at", fallback.get("generated_at"))
+    if not isinstance(stamp, str):
+        raise ValueError("missing observation timestamp")
+    observed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    if observed.tzinfo is None:
+        raise ValueError("observation timestamp requires timezone")
+    age = (datetime.now(timezone.utc) - observed).total_seconds()
+    if not 0 <= age <= max_age:
+        raise ValueError("observation timestamp too old or in future")
+
+
+def pool_reading(path, pool, threshold, max_age=1800):
     """Fail closed on absent/stale telemetry and any exhausted window."""
     raw = json.loads(Path(path).expanduser().read_text())
     if raw.get("stale") is True:
@@ -35,19 +52,26 @@ def pool_reading(path, pool, threshold):
     if pool.startswith("claude:"):
         account_id = pool.split(":", 1)[1]
         account = next((a for a in raw.get("accounts", [])
-                        if str(a.get("id", a.get("name"))) == account_id), None)
-        if raw.get("stale") is not False or not account or account.get("disabled"):
+                        if account_id in {str(a.get("id")), str(a.get("label")), str(a.get("name"))}), None)
+        if (raw.get("stale") is not False or not account or account.get("disabled")
+                or account.get("stale", raw.get("stale")) is not False):
             raise ValueError("missing or stale account reading")
+        check_age(account, raw, max_age)
         windows = [account.get("five_hour", {}), account.get("weekly", {})]
-        windows = [dict(pct=w.get("used_pct"), resets_at=w.get("resets_at")) for w in windows]
+        windows = [dict(w, pct=w.get("used_pct")) for w in windows if w.get("absent") is not True]
+        entry = account
     else:
         entry = raw.get("vendors", {}).get(pool)
         if not isinstance(entry, dict) or entry.get("stale") is not False:
             raise ValueError("missing or stale pool reading")
+        check_age(entry, raw, max_age)
         windows = [entry] + entry.get("windows", []) if "pct" in entry else entry.get("windows", [])
     if not windows:
         raise ValueError("missing usage windows")
     for window in windows:
+        if window.get("stale") is True:
+            raise ValueError("stale usage window")
+        check_age(window, {**raw, **entry}, max_age)
         pct = window.get("pct")
         if (type(pct) not in (int, float) or not math.isfinite(pct) or not 0 <= pct <= 100
                 or not window.get("resets_at")):
@@ -79,18 +103,28 @@ def complete(directory, fingerprint):
         return False
 
 
-def run_unit(wd, unit, instructions, worker, fingerprint):
+def run_unit(wd, unit, instructions, worker, fingerprint, timeout):
     directory = receipt_dir(wd, unit)
     directory.mkdir(parents=True, exist_ok=True)
     # Capture output: workers never stream potentially private transcript content.
     try:
-        child = subprocess.run(worker, input=json.dumps(dict(instructions=instructions, unit=unit)),
-                               capture_output=True, text=True)
+        with subprocess.Popen(worker, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, start_new_session=True) as child:
+            try:
+                output, _ = child.communicate(json.dumps(dict(instructions=instructions, unit=unit)), timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Bound the whole worker process group, including inherited pipes.
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.communicate()
+                return "timeout"
         if child.returncode == PAUSED:
             return "limit"
         if child.returncode:
             return "failed"
-        payload = json.loads(child.stdout)
+        payload = json.loads(output)
         denominator = {k: payload[k] for k in ("processed", "total")}
         if (any(type(v) is not int for v in denominator.values())
                 or denominator["processed"] != denominator["total"] or denominator["total"] < 0):
@@ -114,7 +148,7 @@ def execute(args):
 
 
 def execute_locked(args, wd):
-    if not 8 <= args.size <= 12 or not 0 < args.used_threshold <= 100 or not args.worker:
+    if not 8 <= args.size <= 12 or not 0 < args.used_threshold <= 100 or not args.worker or args.max_age <= 0 or args.unit_timeout <= 0:
         raise ValueError("run requires size 8..12, threshold (0,100], and --worker argv")
     units = json.loads(Path(args.units).read_text())
     if not isinstance(units, list) or not units:
@@ -139,7 +173,7 @@ def execute_locked(args, wd):
     wave_id = 0
     while remaining:
         try:
-            reading = pool_reading(args.usage, args.pool, args.used_threshold)
+            reading = pool_reading(args.usage, args.pool, args.used_threshold, args.max_age)
         except (OSError, ValueError, TypeError, KeyError):
             reading = dict(pool=args.pool, resets_at=None, reason="missing, invalid or stale reading")
             atomic_json(wd / "pause.json", dict(reading, pending=[u["id"] for u in remaining]))
@@ -150,7 +184,7 @@ def execute_locked(args, wd):
         wave_id += 1
         wave = remaining[:args.size]
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.size) as executor:
-            futures = [executor.submit(run_unit, wd, u, instructions, args.worker, fingerprints[u["id"]])
+            futures = [executor.submit(run_unit, wd, u, instructions, args.worker, fingerprints[u["id"]], args.unit_timeout)
                        for u in wave]
             outcomes = [f.result() for f in futures]  # drain all siblings, even after a limit
         remaining = pending()

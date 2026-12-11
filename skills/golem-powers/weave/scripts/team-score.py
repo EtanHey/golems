@@ -8,6 +8,7 @@ Team folders contain findings.jsonl and optional metrics.json:
 import argparse
 from datetime import datetime
 import json
+import random
 from pathlib import Path
 import sys
 from batch_runner import pool_reading
@@ -20,7 +21,7 @@ def citation(row):
     return str(Path(row["source_path"]).resolve()), start, end
 
 
-def score(teams):
+def score(teams, seed=0):
     records = [(team, row) for team, rows in sorted(teams.items()) for row in rows]
     cites = [citation(row) for _, row in records]
     parents = list(range(len(records)))
@@ -50,10 +51,13 @@ def score(teams):
             counts[team]["unique_count"] += len(found) == 1
         if len(found) == 1:
             # Whitelist evidence fields; do not leak team-coded ids or metadata.
-            row = group[0][1]
-            blind.append(dict(id=f"adjudication-{len(blind)+1}", **{k: row[k] for k in
-                ("claim", "quote", "source_path", "line_start", "line_end", "ts", "pr") if k in row}))
-    return dict(findings=findings, teams=counts), blind
+            evidence = [{k: row[k] for k in ("claim", "quote", "source_path", "line_start", "line_end", "ts", "pr")
+                         if k in row} for _, row in group]
+            blind.append(evidence)
+    random.Random(seed).shuffle(blind)
+    blind = [dict(id=f"adjudication-{i}", **evidence[0], evidence=evidence)
+             for i, evidence in enumerate(blind, 1)]
+    return dict(findings=findings, teams=counts, adjudication_seed=seed), blind
 
 
 def metrics(folder):
@@ -62,8 +66,8 @@ def metrics(folder):
         return result
     row = json.loads((folder / "metrics.json").read_text())
     try:
-        before = pool_reading(folder / row["before"], row["pool"], 100)
-        after = pool_reading(folder / row["after"], row["pool"], 100)
+        before = pool_reading(folder / row["before"], row["pool"], 100, max_age=None)
+        after = pool_reading(folder / row["after"], row["pool"], 100, max_age=None)
         delta = after["pct"] - before["pct"]
         if before["resets_at"] == after["resets_at"] and delta >= 0:
             result.update(cost_pct=delta, cost_state="OBSERVED")
@@ -83,6 +87,7 @@ def metrics(folder):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--seed", type=int, default=0, help="recorded blind adjudication shuffle seed")
     p.add_argument("--teams-dir", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True, help="lead-only output directory")
     args = p.parse_args()
@@ -93,8 +98,12 @@ def main():
         teams = {}
         for folder in folders:
             # A missing file is an incomplete team, never a zero-findings team.
-            teams[folder.name] = [json.loads(line) for line in (folder / "findings.jsonl").read_text().splitlines() if line.strip()]
-        result, blind = score(teams)
+            rows = [json.loads(line) for line in (folder / "findings.jsonl").read_text().splitlines() if line.strip()]
+            for row in rows:
+                source = Path(row["source_path"])
+                row["source_path"] = str((source if source.is_absolute() else folder / source).resolve())
+            teams[folder.name] = rows
+        result, blind = score(teams, args.seed)
         for folder in folders:
             result["teams"][folder.name].update(metrics(folder))
         if any(code in json.dumps(blind) for code in teams):

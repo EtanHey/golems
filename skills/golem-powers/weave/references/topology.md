@@ -39,8 +39,8 @@ is independent of K and flat-vs-staged; CLI `batches --size` counts sessions:
 - **Round 1 = 7+ miners** — the proven first-round fan-out width from the original
   May-night weave. Open wide on the first sweep (centerpieces + the densest
   per-track sessions), then narrow to ~5-concurrent batches for the tail.
-- ~5 keeps RAM and token-rate sane next to a live fleet.
-- The convergence gate should have quiesced the fleet first, so 5–8 is safe.
+- Runner waves contain 8–12 units; manual miner concurrency is a separate RAM choice.
+- Quiesce the fleet first; default CLI wave size is 10, constrained to 8–12.
 - Regroup the manifest for dispatch as described in `run-lifecycle.md` § Dispatch;
   loop until the corpus is exhausted. `weave-run.py batches` now defaults to 10
   sessions per slice. `weave-run.py run` executes 8-12 receipt-backed units per wave

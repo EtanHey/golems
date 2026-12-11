@@ -12,6 +12,31 @@ import subprocess
 import sys
 
 
+def decoded_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from decoded_strings(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from decoded_strings(child)
+
+
+def quote_in_range(quote, lines):
+    if not isinstance(quote, str) or not quote:
+        return False
+    if quote in ''.join(lines):
+        return True
+    for line in lines:
+        try:
+            if any(quote in value for value in decoded_strings(json.loads(line))):
+                return True
+        except ValueError:
+            pass  # non-JSON sources retain literal matching
+    return False
+
+
 def verify(row, base, lookup):
     checks = {}
     try:
@@ -28,7 +53,7 @@ def verify(row, base, lookup):
     except OSError:
         return dict(id=row.get("id"), verdict="UNCHECKED", checks={"source": "UNCHECKED"})
     quote = row.get("quote")
-    checks["quote"] = "QUOTE_OK" if isinstance(quote, str) and quote and quote in ''.join(lines[start-1:end]) else "QUOTE_MISSING"
+    checks["quote"] = "QUOTE_OK" if quote_in_range(quote, lines[start-1:end]) else "QUOTE_MISSING"
     if row.get("ts") is not None:
         # The timestamp belongs to the first cited raw record, not a nearby line.
         checks["timestamp"] = "QUOTE_OK" if isinstance(row["ts"], str) and row["ts"] and row["ts"] in lines[start-1] else "QUOTE_MISSING"

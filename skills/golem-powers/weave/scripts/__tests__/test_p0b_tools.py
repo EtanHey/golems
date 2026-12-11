@@ -1,5 +1,6 @@
 """Synthetic real-CLI proofs: no account, network or model calls."""
 import importlib.util
+from datetime import datetime, timezone, timedelta
 import json
 import os
 from pathlib import Path
@@ -40,7 +41,7 @@ class Tools(unittest.TestCase):
         return result
 
     def usage(self, pct=12, stale=False):
-        return self.write('usage.json', dict(vendors=dict(codex=dict(pct=pct, stale=stale,
+        return self.write('usage.json', dict(observed_at=datetime.now(timezone.utc).isoformat(), vendors=dict(codex=dict(pct=pct, stale=stale,
                           resets_at='2027-01-01T00:00:00Z'))))
 
     def setup_runner(self, units):
@@ -163,14 +164,71 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
 
     def test_account_and_mult_window_telemetry_fail_closed(self):
         runner = module('batch_runner')
-        self.write('usage.json', dict(stale=False,accounts=[dict(id='synthetic', disabled=False,
+        self.write('usage.json', dict(generated_at=datetime.now(timezone.utc).isoformat(),stale=False,accounts=[dict(id='synthetic', disabled=False,
             five_hour=dict(used_pct=10,resets_at='2027-01-01'),weekly=dict(used_pct=96,resets_at='2027-01-02'))]))
         reading = runner.pool_reading(self.wd/'usage.json','claude:synthetic',95)
         self.assertTrue(reading['refused'])
         self.assertEqual(reading['resets_at'],'2027-01-02')
-        self.write('usage.json', dict(vendors=dict(codex=dict(stale=False,pct=10,resets_at='2027-01-01',
+        self.write('usage.json', dict(observed_at=datetime.now(timezone.utc).isoformat(),vendors=dict(codex=dict(stale=False,pct=10,resets_at='2027-01-01',
             windows=[dict(pct=96,resets_at='2027-01-02')]))))
         self.assertTrue(runner.pool_reading(self.wd/'usage.json','codex',95)['refused'])
+
+    def test_real_account_label_absent_window_and_freshness(self):
+        self.setup_runner([dict(id='a')])
+        reading = dict(generated_at=datetime.now(timezone.utc).isoformat(),stale=False,accounts=[dict(
+            label='synthetic-label',active=True,status='ready',disabled=False,stale=False,
+            observed_at=datetime.now(timezone.utc).isoformat(),
+            five_hour=dict(used_pct=None,resets_at=None,absent=True),
+            weekly=dict(used_pct=12,resets_at='2027-01-02'))])
+        self.write('usage.json',reading)
+        self.run_units('--pool','claude:synthetic-label')
+        reading['accounts'][0]['stale']=True
+        runner=module('batch_runner')
+        self.write('usage.json',reading)
+        with self.assertRaises(ValueError): runner.pool_reading(self.wd/'usage.json','claude:synthetic-label',95)
+        reading['accounts'][0]['stale']=False
+        reading['accounts'][0]['observed_at']=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+        self.write('usage.json',reading)
+        with self.assertRaises(ValueError): runner.pool_reading(self.wd/'usage.json','claude:synthetic-label',95)
+
+    def test_old_timestamp_refuses_even_with_fresh_flag(self):
+        self.setup_runner([dict(id='a')])
+        reading=json.loads((self.wd/'usage.json').read_text())
+        reading['observed_at']=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+        self.write('usage.json',reading)
+        self.run_units(rc=76)
+        self.assertFalse((self.wd/'calls.jsonl').exists())
+        self.run_units('--resume','--max-age',7200)
+
+    def test_unit_timeout_finishes_sibling_and_releases_lock(self):
+        self.setup_runner([dict(id='hang'),dict(id='healthy')])
+        self.worker.write_text("import json,pathlib,subprocess,sys,time\np=json.load(sys.stdin)\nif p['unit']['id']=='hang' and not pathlib.Path(__file__).with_name('healthy').exists():\n subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])\n time.sleep(60)\nprint(json.dumps(dict(result=p['unit'],processed=1,total=1)))\n")
+        self.run_units('--unit-timeout',.5,rc=1)
+        self.assertEqual(len(list((self.wd/'run/units').glob('*/done.json'))),1)
+        batch=json.loads((self.wd/'run/batch.json').read_text())
+        self.assertIn('timeout',batch['outcomes'])
+        (self.wd/'healthy').touch()
+        self.run_units('--resume','--unit-timeout',2)
+
+    def test_preverify_decoded_jsonl_quotes_are_verbatim(self):
+        source=self.wd/'source.jsonl'
+        value='Synthetic "quote" with \\path\nand another line'
+        source.write_text(json.dumps(dict(message=dict(content=value)))+'\n'+json.dumps(dict(text='other'))+'\n')
+        findings=self.wd/'findings.jsonl'
+        row=dict(id='escaped',quote=value,source_path=str(source),line_start=1,line_end=1)
+        findings.write_text(json.dumps(row)+'\n')
+        self.cli('pre-verify.py',findings,'--out',self.wd/'verdict.jsonl')
+        self.assertEqual(json.loads((self.wd/'verdict.jsonl').read_text())['verdict'],'QUOTE_OK')
+        row.update(line_start=2,line_end=2)
+        findings.write_text(json.dumps(row)+'\n')
+        self.cli('pre-verify.py',findings,'--out',self.wd/'verdict.jsonl',rc=1)
+
+    def test_sample_accepts_repeated_native_session_ids_with_unit_ids(self):
+        sampler=module('sample-slices')
+        rows=[dict(session_id='same-native',unit_id=f'unit-{i}',era='t3',mac='m4') for i in range(3)]
+        result=sampler.sample(rows,['unit-2'],1,42)
+        self.assertEqual(result['selected'],3)
+        self.assertEqual({r['unit_id'] for r in result['sessions']},{'unit-0','unit-1','unit-2'})
 
     def test_sample_cli_is_deterministic_stratified_and_blind(self):
         rows = [dict(session_id=f'{era}-{mac}-{i}', mac=mac, era=era, harness='synthetic', path=f'/synthetic/{i}',
@@ -192,19 +250,34 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
         self.assertTrue(all(s['selected'] == 2 for s in a['strata']))
         self.assertIn('new-m1-19', [r['session_id'] for r in a['sessions']])
         codes = list(json.loads((self.wd/'one-lead/codes.json').read_text()))
+        other_codes = list(json.loads((self.wd/'two-lead/codes.json').read_text()))
+        self.assertTrue(set(codes).isdisjoint(other_codes))
         for code in codes:
             for file in (self.wd/'one'/code).iterdir():
-                self.assertEqual(file.read_text(), (self.wd/'two'/code/file.name).read_text())
+                self.assertEqual(file.read_text(), (self.wd/'two'/other_codes[0]/file.name).read_text())
+                if file.name == 'slices.json':
+                    self.assertNotIn('seed', json.loads(file.read_text()))
                 for other in codes:
                     self.assertNotIn(other, file.read_text())
                 self.assertNotIn('synthetic reader', file.read_text())
 
+    def test_adjudication_shuffle_is_seeded_and_keeps_all_evidence(self):
+        scorer=module('team-score')
+        teams={code:[dict(claim=f'finding-{i}',source_path=f'/synthetic/{i}',line_start=1,line_end=1)
+                    for i in indexes] for code,indexes in [('code-a',range(4)),('code-b',range(4,8))]}
+        first,blind=scorer.score(teams,42)
+        second,again=scorer.score(teams,42)
+        self.assertEqual(blind,again)
+        self.assertNotEqual([r['claim'] for r in blind],[f'finding-{i}' for i in range(8)])
+        self.assertEqual(first['adjudication_seed'],42)
+        self.assertNotIn('code-a',json.dumps(blind))
+
     def test_team_score_cli_overlap_unique_and_metrics(self):
         teams = self.wd / 'teams'
         teams.mkdir()
-        common = dict(claim='shared', quote='synthetic', source_path='/synthetic/source',line_start=10,line_end=12)
-        for name, rows in [('abc', [dict(common, id='abc-1'), dict(common, id='abc-2',claim='unique', line_start=30,line_end=30)]),
-                           ('xyz', [dict(common,id='xyz-1',line_start=12,line_end=14)])]:
+        common = dict(claim='shared', quote='synthetic', source_path=str(self.wd/'source'),line_start=10,line_end=12)
+        for name, rows in [('abc', [dict(common, id='abc-1'), dict(common, id='abc-2',claim='unique', line_start=30,line_end=30), dict(common,id='abc-3',claim='supporting unique',line_start=30,line_end=31)]),
+                           ('xyz', [dict(common,id='xyz-1',source_path='../../source',line_start=12,line_end=14)])]:
             folder = teams/name
             folder.mkdir()
             (folder/'findings.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
@@ -222,6 +295,8 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
         self.assertNotIn('abc', blind)
         self.assertNotIn('xyz', blind)
         self.assertEqual(len(blind.splitlines()), 1)
+        self.assertEqual(len(json.loads(blind)['evidence']),2)
+        self.assertEqual(result['adjudication_seed'],0)
 
 
 if __name__ == '__main__':

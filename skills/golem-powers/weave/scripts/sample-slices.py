@@ -11,20 +11,21 @@ import json
 import math
 from pathlib import Path
 import random
+import secrets
 import sys
 
 
 def sample(rows, centerpieces, fraction, seed):
     if not 0 < fraction <= 1:
         raise ValueError("fraction must be in (0,1]")
-    by_id = {r["session_id"]: r for r in rows}
+    by_id = {r.get("unit_id", r["session_id"]): r for r in rows}
     if len(by_id) != len(rows) or not rows:
         raise ValueError("inventory must have unique ids and be nonempty")
     if set(centerpieces) - by_id.keys():
         raise ValueError("centerpiece absent from inventory")
     strata = defaultdict(list)
     for row in rows:
-        strata[(row["era"], row["mac"])].append(row["session_id"])
+        strata[(row["era"], row["mac"])].append(row.get("unit_id", row["session_id"]))
     rng = random.Random(seed)
     chosen = set(centerpieces)
     counts = []
@@ -51,14 +52,15 @@ def layout(slices, teams, questions, out, lead_dir, seed):
     mapping = lead_dir / "codes.json"
     if mapping.exists():
         raise ValueError("codes.json already exists")
-    rng = random.Random(f"team-codes:{seed}")
     codes = {}
     for name, composition in sorted(teams.items()):
-        code = f"{rng.getrandbits(96):024x}"
+        code = secrets.token_hex(12)
+        while code in codes:
+            code = secrets.token_hex(12)
         codes[code] = dict(name=name, composition=composition)
         folder = out / code
         folder.mkdir(mode=0o700)
-        (folder / "slices.json").write_text(json.dumps(slices, indent=2) + '\n')
+        (folder / "slices.json").write_text(json.dumps({k: v for k, v in slices.items() if k != "seed"}, indent=2) + '\n')
         (folder / "questions.md").write_text(questions)
     (lead_dir / "slices.json").write_text(json.dumps(slices, indent=2) + '\n')
     with open(mapping, "x", opener=lambda path, flags: __import__('os').open(path, flags, 0o600)) as handle:
@@ -70,7 +72,7 @@ def layout(slices, teams, questions, out, lead_dir, seed):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("inventory", type=Path)
-    p.add_argument("--centerpieces", type=Path, help="JSON array of session ids")
+    p.add_argument("--centerpieces", type=Path, help="JSON array of unit ids (session ids for legacy inventories)")
     p.add_argument("--fraction", type=float, default=.1)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--teams", type=Path, required=True)

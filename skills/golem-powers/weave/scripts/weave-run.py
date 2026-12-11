@@ -286,8 +286,10 @@ def main() -> int:
     run.add_argument("--instructions", required=True, help="identical instructions for all units")
     run.add_argument("--size", type=int, default=10)
     run.add_argument("--usage", default="~/.config/tokenlayer/usage.json")
-    run.add_argument("--pool", required=True, help="vendors key or claude:ACCOUNT_ID")
+    run.add_argument("--pool", required=True, help="vendors key or claude:ACCOUNT_LABEL (id also accepted)")
     run.add_argument("--used-threshold", type=float, default=95)
+    run.add_argument("--max-age", type=float, default=1800, help="maximum observation age in seconds")
+    run.add_argument("--unit-timeout", type=float, default=1800, help="worker process-group timeout in seconds")
     run.add_argument("--resume", action="store_true")
     run.add_argument("--worker", nargs=argparse.REMAINDER, required=True)
 
