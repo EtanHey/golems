@@ -14,6 +14,7 @@ pipeline. Nothing here is imported by the packages.
 | `repogolem/` | The `repoGolem` launcher dispatcher and its installer |
 | `hooks/` | Installs the Claude Code hooks each host's `manifest.json` lists, from a pinned worktree |
 | `lib/` | Shell and TS helpers the scripts above source |
+| `gates/` | T3 scheduled-task gate scripts (orc triage, disk keeper, late backup); see `docs/scheduled-task-gates.md` |
 | `templates/` | `owner-profile.md`, the example profile `setup-golem-profiles.sh` starts from |
 | `tests/` | Tests for `scripts/`: node/bun, bats, shell and pytest. CI runs them; `bun run test` covers `packages/` only |
 

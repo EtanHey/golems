@@ -69,7 +69,7 @@ class TrimBuildsTests(unittest.TestCase):
     def rows(self):
         return [row.split('\t') for row in (self.main / 'docs.local/trim-builds/receipts.tsv').read_text().splitlines()]
 
-    def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None):
+    def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None, driver=None):
         env = {key: value for key, value in os.environ.items()
                if not key.startswith('T3CODE_') and key != 'WORKTREE_GC_T3_DB'}
         env['T3CODE_HOME'] = str(self.t3_home)
@@ -78,7 +78,7 @@ class TrimBuildsTests(unittest.TestCase):
         if not real_lsof:
             env['PATH'] = str(self.bin) + os.pathsep + env['PATH']
         # Never let an old/red implementation put fixtures in the owner's Trash.
-        driver = """
+        driver_code = """
 import runpy, subprocess, sys
 original = subprocess.run
 def guarded(command, *args, **kwargs):
@@ -89,7 +89,9 @@ subprocess.run = guarded
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 """
-        command = [sys.executable, '-c', driver, str(SCRIPT), str(root or self.tree), *args]
+        command = [sys.executable, '-c', driver_code, str(SCRIPT), str(root or self.tree), *args]
+        if driver is not None:
+            command = [sys.executable, str(driver), str(SCRIPT), str(root or self.tree), *args]
         if wrapper is None:
             return subprocess.run(command, capture_output=True, text=True, env=env)
         # T3's settle shape: a shell whose cwd is the worktree runs the command
@@ -172,16 +174,16 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         path = self.output()
         self.t3_threads(
             ('thread:settling', str(self.tree), 'settled', '2026-12-11T10:00:00Z', None),
-            ('thread:older', str(self.tree), 'settled', '2026-12-10T10:00:00Z', None),
+            ('thread:older', str(self.tree / 'pkg'), 'settled', '2026-12-10T10:00:00Z', None),
             ('thread:live-child', str(self.tree).upper() + '/', None, None, None),
             ('thread:elsewhere', str(self.base / 'other'), None, None, None),
         )
         result = self.run_trim(settle=True)
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 4, result.stderr)  # 4: refused over T3 bindings
         self.assertIn('in use: unsettled T3 thread bound to worktree (thread:live-child)', result.stderr)
         self.assertTrue(path.exists())
         _, _, _, who, outcome = self.rows()[-1]
-        self.assertEqual(who, 't3-settle thread=thread:settling (inferred: latest settled thread bound to this worktree)')
+        self.assertEqual(who, 't3-settle thread=thread:settling (the one settled thread bound by T3CODE_WORKTREE_PATH)')
         self.assertTrue(outcome.startswith('REFUSED worktree: in use: unsettled T3 thread'), outcome)
 
     def test_settled_and_deleted_bindings_allow_trim(self):
@@ -193,16 +195,182 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         result = self.run_trim(settle=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(path.exists())
-        self.assertEqual(self.rows()[-1][3:], ['t3-settle thread=thread:settling (inferred: latest settled thread bound to this worktree)', 'TRIMMED'])
+        self.assertEqual(self.rows()[-1][3:], ['t3-settle thread=thread:settling (the one settled thread bound by T3CODE_WORKTREE_PATH)', 'TRIMMED'])
+
+    def bindings(self):
+        """lib/t3-bindings.py, reading this test's fixture database."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('t3_bindings', SCRIPT.parent / 'lib/t3-bindings.py')
+        module = importlib.util.module_from_spec(spec)
+        previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.dont_write_bytecode = previous
+        module.state =lambda: self.t3_home / 'userdata' / 'statev2.sqlite'
+        return module
+
+    def test_bindings_match_written_form_or_realpath(self):
+        alias = self.base / 'alias'
+        alias.symlink_to(self.tree, target_is_directory=True)
+        self.t3_threads(
+            ('thread:alias', str(alias), None, None, None),
+            ('thread:alias-missing', str(alias / 'not-yet'), 'settled', None, None),
+            ('thread:gone', str(self.tree / 'deleted-dir'), 'settled', None, None),
+            ('thread:elsewhere', str(self.base / 'tree-other'), None, None, None),
+            ('thread:prefix', str(self.tree) + '-sibling', None, None, None),
+        )
+        bindings = self.bindings()
+        found = {t['id'] for t in bindings.threads(self.tree)}
+        self.assertEqual(found, {'thread:alias', 'thread:alias-missing', 'thread:gone'})
+        # The root given through the alias matches the same threads.
+        self.assertEqual({t['id'] for t in bindings.threads(alias)}, found)
+
+    def lineage_threads(self, *rows):
+        """Fixture rows of (thread id, worktree path, settled, lineage dict or None)."""
+        self.t3_threads()
+        connection = sqlite3.connect(self.t3_home / 'userdata' / 'statev2.sqlite')
+        for thread, path, settled, lineage in rows:
+            payload = {'worktreePath': path, 'settledOverride': 'settled' if settled else None,
+                       'settledAt': '2026-12-11T10:00:00Z' if settled else None}
+            if lineage is not None:
+                payload['lineage'] = lineage
+            connection.execute('INSERT INTO orchestration_v2_projection_threads VALUES (?, NULL, NULL, ?)',
+                               (thread, json.dumps(payload)))
+        connection.commit()
+        connection.close()
+
+    def test_settlers_own_settled_subagent_and_side_chat_chain_is_the_settler(self):
+        # T3 storageCleanup.ts:241-268 (worktreeOwner) counts a parent and its complete
+        # subagent / side-chat chain on one worktree as ONE owner and can remove the
+        # worktree after the settle script returns, so that chain must not block filing.
+        # A child sharing the parent's path is never the settler (ThreadSettlementService.ts:810-816).
+        tree, root = str(self.tree), 'thread:parent'
+        def link(parent, **extra):
+            return {'parentThreadId': parent, 'rootThreadId': root, 'relationshipToParent': None, **extra}
+        alias = self.base / 'alias'
+        alias.symlink_to(self.tree, target_is_directory=True)
+        self.lineage_threads(
+            ('thread:parent', tree, True, {'parentThreadId': None, 'rootThreadId': root, 'relationshipToParent': None}),
+            ('thread:sub', tree, True, link('thread:parent', relationshipToParent='subagent')),
+            ('thread:side', tree, True, link('thread:parent', sideChat=True)),
+            ('thread:grandchild', tree, True, link('thread:sub', relationshipToParent='subagent')),
+            # Each of these stays another thread, so the settle refuses (orc's contract).
+            ('thread:fork', tree, True, link('thread:parent', relationshipToParent='fork')),
+            ('thread:under-fork', tree, True, link('thread:fork', relationshipToParent='subagent')),
+            ('thread:running', tree, False, link('thread:parent', relationshipToParent='subagent')),
+            ('thread:alias-sub', str(alias), True, link('thread:parent', relationshipToParent='subagent')),
+            ('thread:other-root', tree, True, {**link('thread:parent', relationshipToParent='subagent'),
+                                               'rootThreadId': 'thread:elsewhere'}),
+            ('thread:sibling', tree + '/', True, None),
+        )
+        self.assertEqual(self.bindings().others(self.tree, tree), (
+            'thread:parent',
+            ['thread:alias-sub', 'thread:fork', 'thread:other-root', 'thread:running', 'thread:sibling',
+             'thread:under-fork'],
+            None))
+
+    def test_settle_with_only_its_own_settled_subagent_child_trims(self):
+        path = self.output()
+        tree = str(self.tree)
+        self.lineage_threads(
+            ('thread:parent', tree, True, {'parentThreadId': None, 'rootThreadId': 'thread:parent'}),
+            ('thread:sub', tree, True, {'parentThreadId': 'thread:parent', 'rootThreadId': 'thread:parent',
+                                        'relationshipToParent': 'subagent'}),
+        )
+        result = self.run_trim('--settle-check', settle=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_trim(settle=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.rows()[-1][3:], ['t3-settle thread=thread:parent (the one settled thread bound by T3CODE_WORKTREE_PATH)', 'TRIMMED'])
+
+    def test_unreadable_thread_records_refuse_and_name_their_ids(self):
+        # A non-deleted record whose binding cannot be read is unknown, never "not bound".
+        path = self.output()
+        tree = str(self.tree)
+        broken = {
+            'thread:not-json': '{broken',
+            'thread:no-path-key': json.dumps({'worktree_path': tree, 'settledOverride': 'settled'}),
+            'thread:path-not-text': json.dumps({'worktreePath': 7}),
+            'thread:lineage-not-object': json.dumps({'worktreePath': None, 'lineage': 'thread:x'}),
+            'thread:side-not-bool': json.dumps({'worktreePath': None, 'lineage': {'sideChat': 'yes'}}),
+        }
+        for thread, payload in broken.items():
+            with self.subTest(thread=thread):
+                self.t3_home.joinpath('userdata', 'statev2.sqlite').unlink(missing_ok=True)
+                self.t3_threads(('thread:settling', tree, 'settled', '2026-12-11T10:00:00Z', None))
+                connection = sqlite3.connect(self.t3_home / 'userdata' / 'statev2.sqlite')
+                connection.execute('INSERT INTO orchestration_v2_projection_threads VALUES (?, NULL, NULL, ?)',
+                                   (thread, payload))
+                # A deleted row is never a binding, so its record is not read.
+                connection.execute("INSERT INTO orchestration_v2_projection_threads VALUES ('thread:gone', 'x', NULL, '{')")
+                connection.commit()
+                connection.close()
+                bindings = self.bindings()
+                with self.assertRaises(bindings.Unreadable) as raised:
+                    bindings.threads(self.tree)
+                self.assertEqual(str(raised.exception), f'unreadable T3 thread record ({thread})')
+                reason = f'cannot read T3 thread bindings: unreadable T3 thread record ({thread})'
+                result = self.run_trim('--settle-check', settle=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f'REFUSED\t{self.tree}\t{reason}', result.stderr)
+                self.assertEqual(self.rows()[-1][3:], [f't3-settle thread=unknown (T3 state unreadable: unreadable T3 thread record ({thread}))',
+                                                       f'REFUSED worktree: {reason}'])
+                # A manual run (say, after T3 renames a payload key) refuses the same way.
+                result = self.run_trim()
+                self.assertEqual(result.returncode, 4, result.stderr)
+                self.assertEqual(self.rows()[-1][4], f'REFUSED worktree: {reason}')
+                self.assertTrue(path.exists())
+
+    def counted_run(self, *args):
+        """run_trim, printing how many times trim-builds opened the T3 database."""
+        driver = self.base / 'count-connects.py'
+        driver.write_text('import atexit, runpy, sqlite3, sys\n'
+                          'opened = []\n'
+                          'original = sqlite3.connect\n'
+                          'def connect(*a, **k):\n'
+                          '    opened.append(1)\n'
+                          '    return original(*a, **k)\n'
+                          'sqlite3.connect = connect\n'
+                          'atexit.register(lambda: print(f"T3-OPENS={len(opened)}", file=sys.stderr))\n'
+                          'sys.argv = sys.argv[1:]\n'
+                          'runpy.run_path(sys.argv[0], run_name="__main__")\n')
+        return self.run_trim(*args, settle=True, wrapper=None, driver=driver)
+
+    def test_each_check_reads_t3_state_once(self):
+        # Each read can wait 10 s on a locked database: the pre-checks share one
+        # read; only the repeat under the receipt lock reads again.
+        self.output()
+        self.t3_threads(('thread:settling', str(self.tree), 'settled', '2026-12-11T10:00:00Z', None))
+        result = self.counted_run('--settle-check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('T3-OPENS=1', result.stderr)
+        result = self.counted_run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('T3-OPENS=2', result.stderr)
+
+    def test_settle_check_refuses_other_bindings_without_trimming(self):
+        path = self.output()
+        self.t3_threads(('thread:settling', str(self.tree), 'settled', '2026-12-11T10:00:00Z', None))
+        result = self.run_trim('--settle-check', settle=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.main / 'docs.local/trim-builds').exists())  # a pass writes no row
+        # A manual run has no settling thread: every bound thread is another one.
+        result = self.run_trim('--settle-check')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f'REFUSED\t{self.tree}\tanother T3 thread is bound to worktree (thread:settling)', result.stderr)
+        self.assertEqual(self.rows()[-1][4], 'REFUSED worktree: another T3 thread is bound to worktree (thread:settling)')
+        self.assertTrue(path.exists())
 
     def test_unreadable_or_missing_t3_state_under_settle_refuses(self):
         path = self.output()
         result = self.run_trim(settle=True)
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 4, result.stderr)
         self.assertIn('T3 settle run but no T3 state', result.stderr)
         self.t3_threads(schema=False)
         result = self.run_trim()
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 4, result.stderr)
         self.assertIn('cannot read T3 thread bindings', result.stderr)
         self.assertTrue(path.exists())
 
