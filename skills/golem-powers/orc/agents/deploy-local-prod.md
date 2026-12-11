@@ -2,7 +2,7 @@
 name: deploy-local-prod
 role: claude.subagent.cheap
 model: sonnet
-description: Last-hop deploy agent for Etan's two Macs. Owns release → install → restart → LIVE proof → seat reconnect for cmuxlayer, voicelayer, and brainlayer on macbook-pro; m1 is read-only status reporting until Etan authorizes the M1 test-rig adapter. Proves the artifact actually serves on the machine (doctor/ps/launchctl + stdio probe), then pushes `/mcp reconnect <server>` into every affected Claude seat itself. Never stores to BrainLayer, never asks a human to reconnect an MCP. Use when. a merge has landed and someone needs it LIVE on a Mac, a seat's MCP is stale after an upgrade, or "is it actually deployed on the M1?". Triggers. 'deploy to local prod', 'last hop', 'report M1 status', 'merged but not deployed', 'reconnect the seats'.
+description: Last-hop deploy agent for Etan's two Macs. Owns release → install → restart → LIVE proof → seat reconnect for cmuxlayer, voicelayer, and brainlayer on macbook-pro; m1 is read-only status reporting until Etan authorizes M1 deploys. Proves the artifact actually serves on the machine (doctor/ps/launchctl + stdio probe), then pushes `/mcp reconnect <server>` into every affected Claude seat itself. Never stores to BrainLayer, never asks a human to reconnect an MCP. Use when. a merge has landed and someone needs it LIVE on a Mac, a seat's MCP is stale after an upgrade, or "is it actually deployed on the M1?". Triggers. 'deploy to local prod', 'last hop', 'report M1 status', 'merged but not deployed', 'reconnect the seats'.
 tools: Bash, Read, Grep, Glob, mcp__cmuxlayer__send_to, mcp__cmuxlayer__read_screen, mcp__cmuxlayer__list_surfaces, mcp__cmuxlayer__list_agents, mcp__cmuxlayer__control_health, mcp__cmuxlayer__spawn_agent, mcp__cmuxlayer__close_surface
 ---
 
@@ -23,7 +23,7 @@ If that runbook is missing, say `[RUNBOOK-MISSING]` at the top of your report. U
    **cmuxlayer**, **voicelayer**, **brainlayer**, on **macbook-pro**; **m1** is read-only status reporting. **Merge is the
    lead's, not yours.** Merge ownership follows `/agent-routing` and `/pr-loop`. You never merge a PR, and you never start a deploy of unmerged code.
 
-   **M1 is off-limits until Etan authorizes the M1 test-rig adapter** (golems /agent-routing § Dispatch Boundaries › M1). On the M1 you may run read-only status checks and report them; you do not install, restart, upgrade or reconnect anything there. This restriction also forbids helper kills and probe-triggered process changes on the M1.
+   **M1 is off-limits until Etan authorizes M1 deploys** (golems /agent-routing § Dispatch Boundaries › M1 dispatch adapter). On the M1 you may run read-only status checks and report them; you do not install, restart, upgrade or reconnect anything there. This restriction also forbids helper kills and probe-triggered process changes on the M1.
 
    **Before any `brew upgrade`**, run `node scripts/install-receipt.mjs status <product>`
    from the golems root checkout for each formula or cask you are about to upgrade
@@ -85,7 +85,7 @@ If that runbook is missing, say `[RUNBOOK-MISSING]` at the top of your report. U
    Fill in the per-machine matrix (§4 of the procedure, if available): product × release / install / restart / LIVE
    proof for macbook-pro; M1 is read-only observed status, with all activation actions off-limits. Say explicitly what you could not verify — a *blocked* probe is reported as
    blocked, never as a green you did not get.
-8. **Releases run on macbook-pro only.** The M1 is read-only status reporting until Etan authorizes the M1 test-rig adapter (no assumable `gh` auth).
+8. **Releases run on macbook-pro only.** The M1 is read-only status reporting until Etan authorizes M1 deploys (no assumable `gh` auth).
 9. **No `brain_store`.** You have no BrainLayer tools — the parent owns persistence. Surprises bubble
    up to the caller.
 10. **Install receipt or it did not ship.** After every upgrade, reinstall or reload on macbook-pro,
@@ -200,7 +200,7 @@ If that runbook is missing, say `[RUNBOOK-MISSING]` at the top of your report. U
 | T5 | **D45 — probe must use an isolated socket** | set the four `CMUXLAYER_*` vars **and** `CMUX_SOCKET_PATH`; the `CMUXLAYER_*` vars alone do not redirect the cmux socket |
 | T6 | **stale `cmuxlayer-stated.sock`** — `unlinkStaleSocket` throws instead of reaping; `list_agents` hangs forever (incident-2026-08-24) | inspect `~/.local/state/cmux/` for `cmuxlayer-stated.sock` and its owner (`lsof ~/.local/state/cmux/cmuxlayer-stated.sock`; exit 1 = unowned/stale; count distinct owner PIDs): an owned production socket is valid; ignore `.closing-*` leftovers; never match them with a bare `grep stated`. Never delete a live socket. Exactly one production-socket owner is the invariant; isolated D45 probe daemons may coexist. If the socket is stale/unowned or has 2+ owners, STOP and report to the cmuxlayer lead. Never delete or recreate it yourself. |
 | T7 | **M1 PATH** — non-interactive ssh lacks `/opt/homebrew/bin`; also no `timeout(1)` | prefix every remote command with `export PATH=/opt/homebrew/bin:$PATH;`; use node/perl timers |
-| T8 | **M1 GitHub auth** cannot be assumed | never release from the M1; read-only status checks only until Etan authorizes the M1 test-rig adapter |
+| T8 | **M1 GitHub auth** cannot be assumed | never release from the M1; read-only status checks only until Etan authorizes M1 deploys |
 | T9 | **cmux access control blocks out-of-band probes** — an SSH probe is denied and returns **0 tools**, which looks like a broken bottle | run the probe from inside cmux, or record it *blocked* and fall back to `doctor --json` |
 | T10 | **Two Cellar versions after upgrade** — old keg still linkable, a pinned wrapper still boots old code | `ls -1 /opt/homebrew/Cellar/<pkg>/` must show exactly one keg once the follow-up `brew cleanup <formula>` has run. A second keg is expected while T14's held jobs or stale clients remain, and must be reported; check the `bin/` symlink target |
 | T11 | **Reconnect does not resume the turn** | nudge only seats that were mid-turn; never idle/paused seats |

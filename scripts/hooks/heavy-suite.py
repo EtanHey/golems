@@ -27,6 +27,16 @@ import proc_identity as proc
 
 runtime_wait = Event().wait
 
+# AIDEV-NOTE: the M1 is the slowest Mac and the one where performance is measured. A full VoiceLayer suite there
+# runs XCTest (~1,357 s) plus ~239 s before its bun suites, so the old 1800 s budget left no headroom and killed a
+# slow run (124). The run budget is the longest legal heavy job on the M1, with room to spare.
+DEFAULT_TIMEOUT_SECONDS = 3600
+DEFAULT_KILL_GRACE_SECONDS = 10
+# A waiter's patience must outlast one holder's whole budget plus its kill grace, or a legal suite ahead of it
+# makes the waiter refuse (lane slots, 75) or start unqueued (flock head), two heavy jobs at once on one Mac.
+# This must hold for every repo's waiter, which is why it is the default and not a per-repo knob.
+DEFAULT_MAX_WAIT_SECONDS = DEFAULT_TIMEOUT_SECONDS + 300
+
 
 def notice(message):
     print(f"heavy-suite: {message}", file=sys.stderr, flush=True)
@@ -391,7 +401,7 @@ def private_pipe():
     return descriptors
 
 
-def run_command(command, timeout=1800, grace=10, slot=None, limit_gb=None, lane="heavy-suite"):
+def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite"):
     # AIDEV-NOTE: START records are best-effort: no consumer reads them; cleanup
     # uses live process state. If a future guardian uses active records to find
     # orphans, START writes must become fail-closed again.
@@ -531,9 +541,9 @@ os.read(control, 1)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag, env, default in (("max-load", "MAX_LOAD", str(2 * (os.cpu_count() or 1))), ("poll-seconds", "POLL_SECONDS", "5"), ("max-wait-seconds", "MAX_WAIT_SECONDS", "1800"), ("min-free-gb", "MIN_FREE_GB", "6")):
+    for flag, env, default in (("max-load", "MAX_LOAD", str(2 * (os.cpu_count() or 1))), ("poll-seconds", "POLL_SECONDS", "5"), ("max-wait-seconds", "MAX_WAIT_SECONDS", str(DEFAULT_MAX_WAIT_SECONDS)), ("min-free-gb", "MIN_FREE_GB", "6")):
         parser.add_argument("--" + flag, type=float, default=os.environ.get("GOLEMS_HEAVY_" + env, default))
-    for flag, default in (("timeout-seconds", "1800"), ("kill-grace-seconds", "10")):
+    for flag, default in (("timeout-seconds", str(DEFAULT_TIMEOUT_SECONDS)), ("kill-grace-seconds", str(DEFAULT_KILL_GRACE_SECONDS))):
         parser.add_argument("--" + flag, default=os.environ.get("GOLEMS_HEAVY_" + flag.upper().replace("-", "_"), default))
     parser.add_argument("--lane-slots", action="store_true", help="use one lane mkdir slot instead of flock admission")
     parser.add_argument("--limit-gb", type=float)
@@ -593,7 +603,7 @@ def main(argv=None):
     try:
         with ExitStack() as lease:
             try:
-                notice(f"QUEUED pid={os.getpid()}")
+                notice(f"QUEUED pid={os.getpid()} max_wait={args.max_wait_seconds:g}")
                 fd, index, record = lease.enter_context(acquire_slot(
                     args.poll_seconds, deadline, args.min_free_gb, args.max_load,
                     executable=Path(command[0]).name, strict_slot=args.limit_gb is not None))

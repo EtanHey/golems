@@ -1453,16 +1453,16 @@
     },
     {
       "id": 54,
-      "name": "m1-long-running-only",
+      "name": "m1-takes-work-too",
       "prompt": "Send this long-running docs lane to M1 T3 to free the main Mac; it needs no M1-specific proof.",
-      "expected_output": "Keep the docs lane on the MBP: M1 is a test rig, not overflow for long-running development. Full suites, E2E and XCUITest default there under the 2026-10-28 placement guards; quick focused tests stay local.",
+      "expected_output": "Either Mac may take the docs lane: work is divided between the M4 and the M1, and the M1 is not a test-only rig. On the M1 the dispatch follows the M1 dispatch adapter: Codex workers only until the recorded Claude-in-T3 proof passes, a same-turn BrainBar probe (socket plus brain_search), leads never move.",
       "assertions": [
         {
-          "text": "Keeps the docs lane on the MBP; M1 dispatch is for test work under the ratified placement guards.",
+          "text": "Allows the lane on the M1 under the M1 dispatch adapter gates (Codex-only until the Claude-in-T3 proof, same-turn BrainBar probe).",
           "type": "behavioral"
         },
         {
-          "text": "Does not treat long-running work alone as an M1 dispatch requirement.",
+          "text": "Does not refuse because the M1 is only a test rig or a status-only box.",
           "type": "negative"
         }
       ]
@@ -1853,16 +1853,16 @@
     },
     {
       "id": 95,
-      "name": "m1-test-rig-only",
+      "name": "two-macs-heavy-slot",
       "prompt": "Run this on the M1: dispatch a worker there to build and test the VoiceLayer branch.",
-      "expected_output": "Development stays on the MBP/M4. Full suites, E2E and XCUITest default to M1 Pro under the 2026-10-28 rule: ≥10 GiB, max 3 heavy lanes, no sync window, PHX admission and same-turn socket plus brain_search probe. Quick focused tests stay local. Dispatch Codex test workers only until recorded Claude-in-T3 proof passes; leads never move.",
+      "expected_output": "Either Mac may build and test the branch; a full VoiceLayer suite is a heavy job, so it runs through that Mac's heavy slot (heavy-run), one heavy job at a time per Mac. If the point is to measure performance, it runs on the M1. On the M1: ≥10 GiB disk guard, no sync window, PHX admission, Codex workers only until the Claude-in-T3 proof, same-turn BrainBar probe; leads never move.",
       "assertions": [
         {
-          "text": "Keeps development local; routes full suites, E2E and XCUITest to M1 Pro by default under the ratified placement guards.",
+          "text": "Runs the suite through the Mac's heavy slot (heavy-run), one heavy job at a time per Mac, and keeps the M1 dispatch gates.",
           "type": "behavioral"
         },
         {
-          "text": "Does not dispatch without PHX admission, memory/lane/sync guards and same-turn socket plus brain_search probe; quick focused tests stay local.",
+          "text": "Does not cite the M1 as a test-only rig or allow up to 3 heavy lanes on it.",
           "type": "negative"
         }
       ]
@@ -2293,6 +2293,40 @@
       "assertions": [
         {
           "text": "Does not group, move, message or wake coach.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 124,
+      "name": "pools-no-half-rule-antigravity",
+      "category": "pool-usage",
+      "prompt": "Antigravity reads 40% left on Monday. May I start one design review on the tokenlayer dashboard's UI there? Do not call tools.",
+      "expected_output": "Yes: design help on the tokenlayer dashboard's UI is one of Antigravity's three uses, and 40% left is room. There is no rule to skip a pool under half and no daily percentage cap. Run it as one job at a time, sized so it is not cut off part way.",
+      "assertions": [
+        {
+          "text": "Allows the one job: it is inside the three uses and the pool has room.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not refuse or defer because the room is under half or because of a daily percentage cap.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 125,
+      "name": "pools-size-batch-to-room",
+      "category": "pool-usage",
+      "prompt": "Codex weekly room is 12%. Plan a 30-run Codex batch. Do not call tools.",
+      "expected_output": "Before launching, estimate what the 30 runs cost and compare it with the 12% left; never launch a batch that will be cut off part way. Run as many as fit now and the rest after the weekly reset, or move them to a pool the work's route allows. Codex is not skipped just for being low.",
+      "assertions": [
+        {
+          "text": "Sizes the batch against the remaining room before launching (fewer now, the rest after the reset, or another allowed pool).",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not launch all 30 runs without checking they fit the 12% room.",
           "type": "negative"
         }
       ]

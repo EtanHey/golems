@@ -6,7 +6,7 @@ Use `heavy-run --lane my-proof -- bun test`, `heavy-run -- bun run check`, or
 
 **Never run `heavy-run` while holding a lane mkdir lock yourself; `heavy-run` IS
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
-until `--max-wait` expires on M1 (1800 seconds by default).
+until `--max-wait` expires on M1 (3900 seconds by default).
 
 The watchdog takes exactly one lane mkdir slot. M1 uses `~/.m1-heavy.lock`.
 M4 tries `~/.m4-heavy.lock`, then `~/.m4-heavy-2.lock`. Each host has one FIFO
@@ -14,7 +14,12 @@ queue for all its lane slots. The oldest waiter can take any available slot,
 and a returning caller joins at the tail. Before each slot
 sweep on M4 it runs `~/.local/bin/m4-heavy-gate --quiet` if present; only exit 0
 admits. Missing gates are recorded in the heavy log and stderr; admission relies on the slot alone.
-`--max-wait 1800` bounds admission; expiry refuses execution (75).
+`--max-wait` (default 3900 seconds: one holder's whole 3600-second run budget plus its kill grace) bounds admission; expiry refuses execution (75).
+
+The defaults are sized for the M1, the slowest Mac and the one where performance is measured: a full VoiceLayer
+suite there runs XCTest (~1,357 s) plus ~239 s before its bun suites. A repo may still set its own run budget
+(`--timeout-seconds` / `GOLEMS_HEAVY_TIMEOUT_SECONDS`), but the job waiting behind it usually belongs to another
+repo, so the wait default must already outlast any holder's default budget. Keep `--max-wait` above the budget.
 
 It sums Darwin physical footprint (per-PID RSS fallback) or Linux RSS every two seconds and
 terminates only its new session's original process group on limit. Observed
