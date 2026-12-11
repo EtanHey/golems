@@ -108,7 +108,8 @@ class CondenseCLI(unittest.TestCase):
             claude("user", "You are testing a synthetic behavior"),
             claude("assistant", [dict(type="tool_use", id="tool1", name="synthetic_exec", input=dict(cmd="synthetic"))]),
             claude("user", [dict(type="tool_result", tool_use_id="tool1", is_error=True,
-                                 content="Process exited with code 7; permission denied; cancelled")]),
+                                 content="Process exited with code 7; permission denied; cancelled")],
+                   toolUseResult=dict(exit_code=7, status="cancelled", error=dict(type="refusal"))),
             claude("user", "Read and follow the synthetic spec"),
         ])
         self.run_cli("all", "--text-bytes", "12")
@@ -232,6 +233,92 @@ class CondenseCLI(unittest.TestCase):
             self.run_cli(mode)
             self.assertTrue(self.receipt()["complete"])
         self.assertEqual(self.rows("owner.jsonl")[0]["text"], "Synthetic request")
+
+    def test_file_units_keep_native_session_ids_and_parent_era(self):
+        parent = claude("assistant", [dict(type="tool_use", id="parent-call",
+            name="mcp__cmuxlayer__list_surfaces", input={})])
+        self.write(self.claude, "synthetic-claude.jsonl", [parent])
+        for name in ("a", "b"):
+            self.write(self.claude, f"synthetic-claude/subagents/agent-{name}.jsonl",
+                       [claude("user", "Synthetic delegated prompt")])
+        self.write(self.claude, "missing-id.jsonl", [dict(type="user", message=dict(content="Synthetic no-id input"))])
+        self.run_cli()
+        inventory = self.rows("session-inventory.jsonl")
+        self.assertEqual(len({row.get("unit_id") for row in inventory}), len(inventory))
+        children = [row for row in inventory if "/subagents/" in row["path"]]
+        self.assertEqual(len(children), 2)
+        for row in children:
+            self.assertEqual(row["session_id"], "synthetic-claude")
+            self.assertEqual(row["parent_session_id"], "synthetic-claude")
+            self.assertTrue(row["is_subagent"])
+            self.assertEqual(row["era"], "cmux")
+            self.assertEqual(row["era_source"], "parent")
+            self.assertEqual(row["owner_turns"], 0)
+        no_id = next(row for row in inventory if row["path"].endswith("missing-id.jsonl"))
+        self.assertIsNone(no_id["session_id"])
+        self.assertTrue(all(row.get("unit_id") for row in self.rows("sessions.jsonl")))
+        first_ids = {row["path"]: row["unit_id"] for row in inventory}
+        self.out = self.base / "repeat-out"
+        self.run_cli("inventory")
+        self.assertEqual(first_ids, {row["path"]: row["unit_id"] for row in self.rows("session-inventory.jsonl")})
+
+    def test_parent_cannot_overwrite_direct_or_conflicting_era(self):
+        self.write(self.claude, "synthetic-claude.jsonl", [claude("user", "Synthetic parent", entrypoint="t3-code")])
+        self.write(self.claude, "synthetic-claude/subagents/direct.jsonl", [claude("assistant", [
+            dict(type="tool_use", id="direct-call", name="mcp__cmux__list_surfaces", input={})])])
+        self.write(self.claude, "synthetic-claude/subagents/conflict.jsonl", [claude("user", "Synthetic conflict",
+            entrypoint="t3-code", cmux_workspace_id="synthetic-workspace")])
+        self.write(self.claude, "absent-parent/subagents/orphan.jsonl", [claude("assistant", "Synthetic orphan")])
+        self.run_cli("inventory")
+        by_name = {Path(row["path"]).name: row for row in self.rows("session-inventory.jsonl")}
+        self.assertEqual(by_name["direct.jsonl"]["era"], "cmux")
+        self.assertEqual(by_name["conflict.jsonl"]["era"], "unknown")
+        self.assertEqual(by_name["orphan.jsonl"]["era"], "unknown")
+        self.assertEqual(by_name["orphan.jsonl"]["parent_session_id"], "absent-parent")
+
+    def test_hyphenated_t3_calls_and_worktree_cwd(self):
+        self.write(self.claude, "hyphen.jsonl", [claude("assistant", [dict(type="tool_use", id="t3-call",
+            name="mcp__t3-code__delegate_task", input={})], entrypoint="sdk-ts")])
+        t3cwd = str(Path.home() / ".t3/worktrees/repo/branch/subdirectory")
+        self.write(self.claude, "cwd.jsonl", [claude("user", "Synthetic worktree", cwd=t3cwd)])
+        self.write(self.claude, "ordinary.jsonl", [claude("user", "Synthetic ordinary", cwd="/synthetic/repo")])
+        self.run_cli("inventory")
+        by_name = {Path(row["path"]).name: row for row in self.rows("session-inventory.jsonl")}
+        self.assertEqual(by_name["hyphen.jsonl"]["era"], "t3")
+        self.assertEqual(by_name["hyphen.jsonl"]["entrypoint"], "sdk-ts")
+        self.assertEqual(by_name["cwd.jsonl"]["era"], "t3")
+        self.assertEqual(by_name["cwd.jsonl"]["worktree_path"], str(Path.home() / ".t3/worktrees/repo/branch"))
+        self.assertEqual(by_name["ordinary.jsonl"]["era"], "unknown")
+
+    def test_outcomes_ignore_ordinary_cancellation_and_refusal_words(self):
+        self.write(self.codex, "ordinary-output.jsonl", [
+            codex("response_item", type="function_call_output", call_id="ordinary", output="Synthetic report: cancelled=0; refused=0; refusal scenarios passed"),
+            codex("response_item", type="function_call_output", call_id="example", output="Example code: exit_code = 7; permission denied is sample text"),
+            codex("response_item", type="function_call_output", call_id="object", output=dict(error="Synthetic example field", exit_code=0))])
+        self.run_cli()
+        self.assertEqual(self.rows("outcomes.jsonl"), [])
+        self.assertEqual(sum(row["kind"] == "tool_result" for row in self.rows("sessions.jsonl")), 3)
+
+    def test_structured_harness_refusals_cancellations_and_tool_exits(self):
+        self.write(self.codex, "structured.jsonl", [
+            codex("response_item", type="function_call_output", call_id="failed", output=dict(exit_code=9)),
+            codex("event_msg", type="task_cancelled"),
+            codex("event_msg", type="refusal", message="Synthetic harness refusal"),
+            codex("response_item", type="message", role="assistant", content=[dict(type="refusal", refusal="Synthetic model refusal")])])
+        self.run_cli()
+        errors = self.rows("outcomes.jsonl")
+        by_line = {n: {row["outcome"] for row in errors if row["raw_line"] == n} for n in range(1, 5)}
+        self.assertEqual(by_line[1], {"nonzero_exit"})
+        self.assertIn("cancelled", by_line[2])
+        self.assertIn("refusal", by_line[3])
+        self.assertIn("refusal", by_line[4])
+
+    def test_codex_explicit_non_subagent_source_and_repo_worktree(self):
+        self.write(self.codex, "main.jsonl", [codex("session_meta", id="synthetic-main", source="cli", cwd="/synthetic/repo/.worktrees/branch/src")])
+        self.run_cli("inventory")
+        meta = self.rows("session-inventory.jsonl")[0]
+        self.assertFalse(meta["is_subagent"])
+        self.assertEqual(meta["worktree_path"], "/synthetic/repo/.worktrees/branch")
 
 
 if __name__ == "__main__":

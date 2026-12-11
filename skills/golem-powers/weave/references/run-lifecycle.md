@@ -223,6 +223,14 @@ and `outcomes.jsonl` with raw file/line citations. Tools stay in the evidence;
 relays and exact owner repeats remain counted as relay rows. Usage counters are
 recorded tokens, with missing coverage and the separate bytes/4 estimate stated.
 Era requires explicit session evidence (`sdk-ts` alone stays `unknown`). Outputs
+carry `unit_id`, a stable file key encoded as the JSON pair `[mac, canonical
+absolute path]`; selectors must use it because native `session_id` can be shared
+or null. Claude `subagents/` paths establish the parent; a child with no direct
+era evidence inherits that parent's era. Both T3 MCP spellings (`t3-code` and
+`t3_code`) and cwd under `~/.t3/worktrees/` count as T3 evidence. Direct conflicts
+remain `unknown`; dates do not set era. The inventory retains `entrypoint` and
+`era_source` for inspection. Outcome sheets use structured signals, not ordinary
+output words. Outputs
 stay outside source trees; `done.json` is atomically published with processed/total
 and `complete` (false for malformed/oversized input). The older per-miner entry
 below remains supported. Full adapter and bounded-memory rules: `condense.py`'s
