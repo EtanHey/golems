@@ -73,13 +73,13 @@ def load_state(path, now, fields=None):
     return data, None
 
 
-def save_state(path, data):
+def save_state(path, data, indent=1):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix='.' + path.name + '.')
     try:
         with os.fdopen(fd, 'w') as handle:
-            json.dump(data, handle, sort_keys=True, indent=1)
+            json.dump(data, handle, sort_keys=True, indent=indent)
             handle.write('\n')
             handle.flush()
             os.fsync(handle.fileno())

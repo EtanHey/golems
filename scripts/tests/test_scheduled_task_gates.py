@@ -58,25 +58,37 @@ def thread(**fields):
 
 @pytest.fixture
 def orc(tmp_path):
-    inbox = tmp_path / 'orc-inbox.md'
-    outbox = tmp_path / 'orc-inbox.OUTBOX.md'
+    collab = tmp_path / 'collab'
+    collab.mkdir()
+    inbox = collab / 'orc-inbox.md'
+    outbox = collab / 'orc-inbox.OUTBOX.md'
     inbox.write_text('a\n')
     state = tmp_path / 'gates' / 'orc.state'
+    # HOME points into tmp_path, so the default ledger (~/.golems/gates/...) never touches the real one.
+    home = tmp_path / 'home'
 
     def check(now, threads=(), t3_exit=0, extra=()):
         t3 = fake_t3(tmp_path, threads if isinstance(threads, bytes) else list(threads), t3_exit)
         return gate('orc-triage-gate', '--state', state, '--inbox', inbox, '--inbox', outbox,
-                    '--t3-bin', t3, '--now', now, *extra)
+                    '--t3-bin', t3, '--now', now, *extra, env={'HOME': str(home)})
 
     check.inbox, check.outbox, check.state = inbox, outbox, state
+    check.ledger = home / '.golems' / 'gates' / 'orc-triage-ledger.json'
+    check.home = home
     return check
+
+
+def post(path, heading, body='body line\n'):
+    """Append one `### ...` block, as an agent posting to the inbox does."""
+    with Path(path).open('a') as handle:
+        handle.write('### %s\n%s\n' % (heading, body))
 
 
 def test_orc_first_check_runs_and_records_baseline(orc):
     result = orc('2026-12-11T09:00:00+02:00')
     assert runs(result) and 'no state yet' in result.stdout
     saved = json.loads(orc.state.read_text())
-    assert saved['inbox'] == {str(orc.inbox): 2, str(orc.outbox): None}
+    assert saved['idle_seen'] == [] and saved['last_pass_at'].startswith('2026-12-11T09:00')
 
 
 def test_orc_nothing_changed_skips_and_keeps_state(orc):
@@ -85,33 +97,6 @@ def test_orc_nothing_changed_skips_and_keeps_state(orc):
     result = orc('2026-12-11T09:30:00+02:00')
     assert skips(result), result.stdout
     assert orc.state.read_bytes() == before
-
-
-def test_orc_inbox_growth_runs_once(orc):
-    orc('2026-12-11T09:00:00+02:00')
-    with orc.inbox.open('a') as handle:
-        handle.write('new mail\n')
-    grown = orc('2026-12-11T09:10:00+02:00')
-    assert runs(grown) and 'inbox changed' in grown.stdout
-    assert skips(orc('2026-12-11T09:20:00+02:00'))
-
-
-def test_orc_outbox_appearing_runs(orc):
-    orc('2026-12-11T09:00:00+02:00')
-    orc.outbox.write_text('reply\n')
-    assert runs(orc('2026-12-11T09:10:00+02:00'))
-
-
-def test_orc_reads_inbox_sizes_never_contents(orc):
-    orc('2026-12-11T09:00:00+02:00')
-    with orc.inbox.open('a') as handle:
-        handle.write('secret body\n')
-    orc.inbox.chmod(0o000)
-    try:
-        result = orc('2026-12-11T09:10:00+02:00')
-    finally:
-        orc.inbox.chmod(0o600)
-    assert runs(result) and 'inbox changed' in result.stdout and 'fail open' not in result.stdout
 
 
 @pytest.mark.parametrize('last, now, due', [
@@ -179,7 +164,7 @@ def test_orc_corrupt_state_runs(orc):
     orc.state.write_text('{not json')
     result = orc('2026-12-11T09:10:00+02:00')
     assert runs(result) and 'not JSON' in result.stdout
-    assert json.loads(orc.state.read_text())['version'] == 1
+    assert json.loads(orc.state.read_text())['version'] == 2
 
 
 def write_state(path, data):
@@ -193,18 +178,14 @@ def write_state(path, data):
     ('no valid last_pass_at', 'missing'),
     ('no valid last_pass_at', 'garbage'),
     ('in the future', '2027-12-01T10:00:00+02:00'),
-    ('field inbox', 'inbox-list'),
     ('field idle_seen', 'seen-missing'),
 ])
 def test_orc_corrupt_or_partial_state_runs_and_rewrites(orc, label, corrupt):
-    good = {'version': 1, 'last_pass_at': '2026-12-11T09:00:00+02:00',
-            'inbox': {str(orc.inbox): 2, str(orc.outbox): None}, 'idle_seen': []}
+    good = {'version': 2, 'last_pass_at': '2026-12-11T09:00:00+02:00', 'idle_seen': []}
     if isinstance(corrupt, bytes):
         bad = corrupt
     elif corrupt == 'missing':
         bad = {k: v for k, v in good.items() if k != 'last_pass_at'}
-    elif corrupt == 'inbox-list':
-        bad = dict(good, inbox=[2])
     elif corrupt == 'seen-missing':
         bad = {k: v for k, v in good.items() if k != 'idle_seen'}
     else:
@@ -236,7 +217,8 @@ def test_orc_slow_t3_fails_open_inside_the_budget(orc, tmp_path, script):
     for name in ('p1', 'p2', 'p3'):
         projects += ['--idle-project', name]
     result = gate('orc-triage-gate', '--state', orc.state, '--inbox', orc.inbox, '--inbox', orc.outbox,
-                  '--t3-bin', slow, '--now', '2026-12-11T09:10:00+02:00', *projects, budget=10)
+                  '--t3-bin', slow, '--now', '2026-12-11T09:10:00+02:00', *projects, budget=10,
+                  env={'HOME': str(orc.home)})
     assert runs(result) and 'budget' in result.stdout and 'fail open' in result.stdout, result.stdout
 
 
@@ -288,7 +270,9 @@ def test_orc_all_inboxes_missing_reports_once(orc):
     assert runs(result) and 'no watched inbox exists' in result.stdout and 'fail open' in result.stdout
     assert skips(orc('2026-12-11T09:20:00+02:00')), 'reported once, not every tick'
     orc.inbox.write_text('back\n')
-    assert runs(orc('2026-12-11T09:30:00+02:00'))
+    assert skips(orc('2026-12-11T09:30:00+02:00')), 'a file with no addressed line is not mail'
+    orc.inbox.unlink()
+    assert runs(orc('2026-12-11T09:40:00+02:00')), 'vanishing again is reported again'
 
 
 def test_orc_all_inboxes_missing_from_the_start(orc):
@@ -296,6 +280,261 @@ def test_orc_all_inboxes_missing_from_the_start(orc):
     first = orc('2026-12-11T09:00:00+02:00')
     assert runs(first) and 'no watched inbox exists' in first.stdout
     assert skips(orc('2026-12-11T09:10:00+02:00'))
+
+
+# skills-w6b: condition (a) passes only on pending addressed lines, with a ledger, repeat, carry and ack.
+
+def ledger_items(orc):
+    return json.loads(orc.ledger.read_text())['items']
+
+
+def ack(orc, *args):
+    """`orc-triage-gate --ack ...`, which exits 0 on success and 2 on a bad id (not a RUN/SKIP verdict)."""
+    return subprocess.run([sys.executable, str(GATES / 'orc-triage-gate'), *map(str, args)],
+                          capture_output=True, text=True, timeout=30,
+                          env=dict(os.environ, TZ=TZ, HOME=str(orc.home)))
+
+
+def test_orc_new_addressed_line_runs(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'skills-lead -> @orc - 09:05 IST - #1525 ready', 'SECRET BODY\n')
+    result = orc('2026-12-11T09:10:00+02:00')
+    assert runs(result) and '1 new @orc item(s)' in result.stdout and 'skills-lead' in result.stdout, result.stdout
+    assert 'orc-inbox.md' in result.stdout and 'SECRET BODY' not in result.stdout
+
+
+@pytest.mark.parametrize('heading', [
+    'skills-lead -> @all - 09:05 IST MERGED #1515',          # addressed to everyone, not orc
+    'weave-lead -> @skills-lead - 09:05 IST',                 # addressed to someone else
+    'skills-lead 09:05 IST status, no address',               # not addressed
+    'orc -> @orc - note to self',                             # orc writing to itself
+])
+def test_orc_unaddressed_or_other_lines_skip(orc, heading):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, heading)
+    with orc.inbox.open('a') as handle:
+        handle.write('plain text that mentions @orc\n')
+    assert skips(orc('2026-12-11T09:10:00+02:00')), heading
+
+
+def test_orc_arrow_and_multi_addressee_lines_count(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'voicelayer-lead → @orc - 09:01')
+    post(orc.inbox, 'weave-lead -> @skills-lead @orc - 09:02 claiming the turn')
+    result = orc('2026-12-11T09:10:00+02:00')
+    assert runs(result) and '2 new @orc item(s)' in result.stdout, result.stdout
+
+
+def test_orc_answered_line_stops_passing(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'skills-lead -> @orc - 09:05 IST - question')
+    post(orc.inbox, 'weave-lead -> @orc - 09:06 IST - question')
+    assert runs(orc('2026-12-11T09:10:00+02:00'))
+    post(orc.inbox, 'orc -> @skills-lead @weave-lead (09:15 Fri 11 Dec IST) @triage: handled', 'answer\n')
+    assert skips(orc('2026-12-11T09:50:00+02:00')), 'both answered, nothing repeats'
+    answered = [item['answered']['by'] for item in ledger_items(orc).values()]
+    assert len(answered) == 2 and all(by.startswith('orc reply ') for by in answered)
+
+
+def test_orc_reply_before_the_item_does_not_answer_it(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'orc -> @skills-lead (09:01) earlier answer')
+    post(orc.inbox, 'skills-lead -> @orc - 09:05 IST - new question')
+    assert runs(orc('2026-12-11T09:10:00+02:00'))
+    result = orc('2026-12-11T09:45:00+02:00')
+    assert runs(result) and 'still pending' in result.stdout, result.stdout
+
+
+def test_orc_reply_to_another_poster_does_not_answer(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'skills-lead -> @orc - 09:05 IST - question')
+    orc('2026-12-11T09:10:00+02:00')
+    post(orc.inbox, 'orc -> @weave-lead (09:15) other thing')
+    assert runs(orc('2026-12-11T09:45:00+02:00'))
+
+
+def test_orc_pending_survives_restart_at_the_repeat_cadence(orc):
+    """Every check is a fresh process: only the ledger on disk carries 'pending' between them."""
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'skills-lead -> @orc - 09:05 IST - question')
+    assert runs(orc('2026-12-11T09:10:00+02:00'))
+    assert skips(orc('2026-12-11T09:20:00+02:00')), 'pending, but passed 10 min ago'
+    again = orc('2026-12-11T09:41:00+02:00')
+    assert runs(again) and '1 @orc item(s) still pending over 30 min' in again.stdout, again.stdout
+    assert skips(orc('2026-12-11T09:50:00+02:00')), 'the repeat clock restarted at 09:41'
+    item, = ledger_items(orc).values()
+    assert item['answered'] is None, 'a pass never answers anything'
+
+
+def test_orc_repeat_minutes_flag(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'skills-lead -> @orc - 09:05 IST - question')
+    orc('2026-12-11T09:10:00+02:00', extra=('--repeat-minutes', '10'))
+    assert runs(orc('2026-12-11T09:21:00+02:00', extra=('--repeat-minutes', '10')))
+
+
+def test_orc_heading_moved_to_rotated_file_keeps_its_id(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.outbox, 'skills-lead -> @orc - 09:05 IST - from the outbox')
+    assert runs(orc('2026-12-11T09:10:00+02:00'))
+    (item_id, _before), = ledger_items(orc).items()
+    orc.outbox.rename(orc.outbox.with_name('orc-inbox.OUTBOX.sent-20261211T091500.md'))
+    orc.outbox.write_text('')
+    assert skips(orc('2026-12-11T09:20:00+02:00')), 'not new'
+    (moved_id, after), = ledger_items(orc).items()
+    assert moved_id == item_id and after['answered'] is None, 'same id, not answered'
+    assert after['file'] == 'orc-inbox.OUTBOX.sent-20261211T091500.md'
+    again = orc('2026-12-11T09:41:00+02:00')
+    assert runs(again) and 'orc-inbox.OUTBOX.sent-20261211T091500.md' in again.stdout, again.stdout
+
+
+def test_orc_ack_answers_an_item(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'skills-lead -> @orc - 09:06 fyi only, no reply needed')
+    assert runs(orc('2026-12-11T09:10:00+02:00'))
+    item_id, = ledger_items(orc)
+    acked = ack(orc, '--ack', item_id[:12], '--now', '2026-12-11T09:12:00+02:00')
+    assert acked.returncode == 0, acked.stderr
+    assert acked.stdout.startswith('acked %s (skills-lead, orc-inbox.md)' % item_id[:12]), acked.stdout
+    assert ledger_items(orc)[item_id]['answered']['by'] == 'ack'
+    assert skips(orc('2026-12-11T09:50:00+02:00'))
+    unknown = ack(orc, '--ack', 'deadbeefdead')
+    assert unknown.returncode == 2 and 'no ledger item' in unknown.stderr
+
+
+def test_orc_at_prefixed_poster_is_answered_by_a_reply(orc):
+    """Real run finding: 176 live headings read `### @brainlayer-lead -> @orc`; orc replies `-> @brainlayer-lead`."""
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, '@brainlayer-lead -> @orc - 09:05 question')
+    assert runs(orc('2026-12-11T09:10:00+02:00'))
+    post(orc.inbox, 'orc -> @brainlayer-lead (09:15) handled')
+    assert skips(orc('2026-12-11T09:50:00+02:00'))
+    item, = ledger_items(orc).values()
+    assert item['poster'] == 'brainlayer-lead' and item['answered']['by'].startswith('orc reply ')
+
+
+def test_orc_baseline_marks_history_answered_once(orc):
+    post(orc.inbox, 'tokenlayer-ratchet -> @orc - old report, orc never replied to this name')
+    post(orc.inbox, 'skills-lead -> @orc - old question')
+    done = ack(orc, '--baseline', '--inbox', orc.inbox, '--now', '2026-12-11T08:55:00+02:00')
+    assert done.returncode == 0 and done.stdout.startswith('baseline: 2 pending @orc item(s) marked answered')
+    assert all(item['answered']['by'] == 'baseline' for item in ledger_items(orc).values())
+    orc('2026-12-11T09:00:00+02:00')
+    assert skips(orc('2026-12-11T09:45:00+02:00')), 'history does not wake triage'
+    post(orc.inbox, 'skills-lead -> @orc - 09:50 new after the baseline')
+    result = orc('2026-12-11T09:55:00+02:00')
+    assert runs(result) and '1 new @orc item(s)' in result.stdout, result.stdout
+
+
+def test_orc_ledger_flag_and_atomic_file(orc, tmp_path):
+    ledger = tmp_path / 'elsewhere' / 'ledger.json'
+    orc('2026-12-11T09:00:00+02:00', extra=('--ledger', ledger))
+    post(orc.inbox, 'skills-lead -> @orc - 09:05 IST - question')
+    assert runs(orc('2026-12-11T09:10:00+02:00', extra=('--ledger', ledger)))
+    assert len(json.loads(ledger.read_text())['items']) == 1 and not orc.ledger.exists()
+    assert sorted(p.name for p in ledger.parent.iterdir()) == ['ledger.json'], 'no temp file left behind'
+
+
+def fake_ssh(tmp_path, payload=b'', exit_code=0, script=None):
+    """Fake ssh: records its argv, prints the remote file, exits with exit_code."""
+    remote = tmp_path / 'remote-outbox.md'
+    remote.write_bytes(payload)
+    calls = tmp_path / 'ssh-calls'
+    binary = tmp_path / 'fake-ssh'
+    body = script or 'cat "%s"\nexit %d' % (remote, exit_code)
+    binary.write_text('#!/bin/sh\necho "$@" >> "%s"\n%s\n' % (calls, body))
+    binary.chmod(0o755)
+    return binary, remote, calls
+
+
+@pytest.mark.parametrize('content', [b'{not json', b'\xff', b'[]', b'{"version": 1, "items": []}'])
+def test_orc_corrupt_ledger_fails_open_and_is_never_reset(orc, tmp_path, content):
+    ssh, _remote, calls = fake_ssh(tmp_path, b'### m1-lead -> @orc - x\n')
+    orc('2026-12-11T09:00:00+02:00')
+    orc.ledger.parent.mkdir(parents=True, exist_ok=True)
+    orc.ledger.write_bytes(content)
+    carry = ('--carry-from', 'm1:/remote/orc-inbox.OUTBOX.md', '--ssh-bin', ssh, '--carry-to', orc.inbox)
+    for now in ('2026-12-11T09:10:00+02:00', '2026-12-11T09:20:00+02:00'):
+        result = orc(now, extra=carry)
+        assert runs(result) and 'orc-triage-ledger.json is' in result.stdout and 'fail open' in result.stdout
+    assert orc.ledger.read_bytes() == content, 'the corrupt ledger is left for a human, never reset'
+    assert not calls.exists(), 'no carry without a ledger to dedupe against'
+
+
+def test_orc_unreadable_inbox_fails_open(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    orc.inbox.chmod(0o000)
+    try:
+        result = orc('2026-12-11T09:10:00+02:00')
+    finally:
+        orc.inbox.chmod(0o600)
+    assert runs(result) and 'inbox unreadable: orc-inbox.md' in result.stdout and 'fail open' in result.stdout
+
+
+M1_OUTBOX = (b'### skills-lead -> @orc - 23:28 IST ack + P6b started\nSECRET M1 BODY\n\n'
+             b'### skills-lead -> @all - 23:30 MERGED\nnot for orc\n\n'
+             b'### skills-lead -> @orc - 23:40 IST second\nline two\n')
+
+
+def test_orc_carry_appends_once_and_is_idempotent(orc, tmp_path):
+    ssh, remote, calls = fake_ssh(tmp_path, M1_OUTBOX)
+    carry = ('--carry-from', 'm1:/srv/m1/orc-inbox.OUTBOX.md', '--ssh-bin', ssh, '--carry-to', orc.inbox)
+    orc('2026-12-11T09:00:00+02:00', extra=carry)
+    text = orc.inbox.read_text()
+    assert text.count('### skills-lead -> @orc') == 2 and '@all' not in text and 'SECRET M1 BODY' in text
+    assert text.startswith('a\n'), 'appended, never rewritten'
+    argv = calls.read_text().splitlines()[0].split()
+    assert argv == ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', 'm1', 'cat', '/srv/m1/orc-inbox.OUTBOX.md']
+    before = orc.inbox.read_bytes()
+    second = orc('2026-12-11T09:10:00+02:00', extra=carry)
+    assert skips(second) and orc.inbox.read_bytes() == before, second.stdout
+    # The M1 rotates its OUTBOX and a re-read shows one old block again: still never appended twice.
+    remote.write_bytes(M1_OUTBOX.split(b'\n\n')[0] + b'\n')
+    assert skips(orc('2026-12-11T09:20:00+02:00', extra=carry)) and orc.inbox.read_bytes() == before
+
+
+def test_orc_carry_reasons_name_ids_not_bodies(orc, tmp_path):
+    ssh, _remote, _calls = fake_ssh(tmp_path, M1_OUTBOX)
+    orc('2026-12-11T09:00:00+02:00')
+    result = orc('2026-12-11T09:10:00+02:00',
+                 extra=('--carry-from', 'm1:/srv/m1/orc-inbox.OUTBOX.md', '--ssh-bin', ssh, '--carry-to', orc.inbox))
+    assert runs(result) and 'carried 2 block(s) from m1:orc-inbox.OUTBOX.md' in result.stdout, result.stdout
+    assert '2 new @orc item(s)' in result.stdout
+    assert 'SECRET M1 BODY' not in result.stdout and 'P6b' not in result.stdout
+
+
+def test_orc_carry_skips_a_block_already_in_the_inbox(orc, tmp_path):
+    """The fallback path (the M1 appends to the M4 inbox itself) must not be doubled by the pull."""
+    ssh, _remote, _calls = fake_ssh(tmp_path, M1_OUTBOX)
+    post(orc.inbox, 'skills-lead -> @orc - 23:28 IST ack + P6b started', 'SECRET M1 BODY\n')
+    orc('2026-12-11T09:00:00+02:00', extra=('--carry-from', 'm1:/x/o.md', '--ssh-bin', ssh, '--carry-to', orc.inbox))
+    assert orc.inbox.read_text().count('23:28 IST ack') == 1
+
+
+def test_orc_unreachable_host_passes_at_the_cadence_only(orc, tmp_path):
+    ssh, _remote, _calls = fake_ssh(tmp_path, exit_code=255)
+    carry = ('--carry-from', 'm1:/srv/m1/orc-inbox.OUTBOX.md', '--ssh-bin', ssh, '--carry-to', orc.inbox)
+    orc('2026-12-11T09:00:00+02:00')
+    first = orc('2026-12-11T09:10:00+02:00', extra=carry)
+    assert runs(first) and 'carry from m1:orc-inbox.OUTBOX.md failed (ssh exited 255)' in first.stdout, first.stdout
+    assert skips(orc('2026-12-11T09:20:00+02:00', extra=carry)), 'not every run'
+    assert runs(orc('2026-12-11T09:41:00+02:00', extra=carry)), 'again at the repeat cadence'
+
+
+def test_orc_hung_ssh_fails_open_inside_the_carry_budget(orc, tmp_path):
+    ssh, _remote, _calls = fake_ssh(tmp_path, script='exec sleep 30')
+    orc('2026-12-11T09:00:00+02:00')
+    result = gate('orc-triage-gate', '--state', orc.state, '--inbox', orc.inbox, '--no-idle',
+                  '--carry-from', 'm1:/x/o.md', '--ssh-bin', ssh, '--carry-to', orc.inbox,
+                  '--now', '2026-12-11T09:10:00+02:00', env={'HOME': str(orc.home)}, budget=15)
+    assert runs(result) and 'carry budget' in result.stdout and 'fail open' in result.stdout, result.stdout
+
+
+def test_orc_digest_slot_still_passes_with_nothing_pending(orc):
+    orc('2026-12-11T09:00:00+02:00')
+    post(orc.inbox, 'skills-lead -> @all - 09:05 not for orc')
+    result = orc('2026-12-11T10:30:00+02:00')
+    assert runs(result) and 'digest slot' in result.stdout and '@orc item' not in result.stdout
 
 
 # ---------------------------------------------------------------- disk-keeper-gate
