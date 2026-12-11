@@ -80,7 +80,6 @@ Order: handoff → stop monitors → final dashboard (if fleet-wide wrap) → cl
 
 | Skill | Relationship |
 |---|---|
-| `/fleet-wrap-gate` | The MECHANICAL check for step 2: at this terminal state, asserts cron-count==0 (no health-watch/`/loop`/sleep-poll cron left armed). Run `bun skills/golem-powers/fleet-wrap-gate/scripts/fleet-wrap-gate-cli.mjs <transcript\|->` before going silent; exit 3 = a cron is still armed |
 | `install-hooks.sh --status` | The live-guard check in step 1: parse the lines (hook state, drift, fail-open, E1), never trust the exit code alone |
 | `/orc` | Composition-map row "Fleet wraps / sprint close" routes here; REF9 (stop monitoring when done) is step 2 |
 | `/session-handoff` | Successor spawn happens BEFORE wrap; the outgoing agent then wraps silently |

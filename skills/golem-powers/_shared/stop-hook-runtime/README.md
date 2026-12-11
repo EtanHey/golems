@@ -1,12 +1,16 @@
 # Stop hook runtime
 
-This directory is the shared installed runtime for the three synchronous policy
+This directory is the shared installed runtime for the two synchronous policy
 Stop hooks (advisory since GO-5 E2; `monitor-law-gate` and `idle-dwell-gate`
-were deleted in E1):
+were deleted in E1, and `fleet-wrap-gate` was retired in 2026-12):
 
 - `false-green-gate`
-- `fleet-wrap-gate`
 - `qa-verdict-gate`
+
+Retiring `fleet-wrap-gate` removed only the end-of-turn Stop hook. The
+`/fleet-wrap` skill (a lead's wrap-up) and worktree removal at DONE stay.
+`scripts/hooks/install-hooks.sh --apply` removes a leftover `fleet-wrap-gate`
+registration and its dangling link; `--status` names one as `retired-registered`.
 
 `stop-hook-reader.mjs` reads the last 512 KiB of an oversized JSONL transcript
 plus one boundary byte used to discard a partial first record, preserves
@@ -18,7 +22,7 @@ this stop already follows a Stop-hook block), the reader returns a null
 transcript without reading the transcript or state, so every gate allows.
 Blocking again would only make the model retry the same stop.
 
-`stop-advisory.mjs` is how `false-green-gate` and `fleet-wrap-gate` emit a flag.
+`stop-advisory.mjs` is how `false-green-gate` emits a flag.
 By default it prints `{}` and appends one `golems.stop-advisory.v1` line (ts,
 gate, session_id, transcript_path, codes, message, cwd) to
 `~/.claude/hooks/stop-advisories.jsonl` (`STOP_ADVISORY_LOG_PATH` overrides).
@@ -46,7 +50,6 @@ The installed layout must preserve the relative imports:
 ~/.claude/hooks/
 ├── _shared/stop-hook-runtime/
 ├── false-green-gate/
-├── fleet-wrap-gate/
 └── qa-verdict-gate/
 ```
 

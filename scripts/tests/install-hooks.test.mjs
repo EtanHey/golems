@@ -1246,6 +1246,59 @@ test("tdd-guard retirement: selected manifest removes stale PreToolUse wiring on
   expect(readFileSync(fx.settingsPath, "utf8")).toBe(clean);
   expect(runDefault(fx, "--status").status).toBe(0);
 });
+// The end-of-turn fleet-wrap Stop gate is retired (2026-12). The /fleet-wrap skill and
+// worktree removal stay; only the Stop hook goes, and an installed copy must not outlive it.
+const RETIRED_FLEET_WRAP_GATE = { id: "fleet-wrap-gate", kind: "golems", event: "Stop", link: "fleet-wrap-gate",
+  source: "skills/golem-powers/fleet-wrap-gate", match: "fleet-wrap-gate-hook.mjs", timeout: 5,
+  command: "{node} {live}/skills/golem-powers/_shared/stop-hook-runtime/stop-telemetry.mjs fleet-wrap-gate -- {node} {hooks}/fleet-wrap-gate/scripts/fleet-wrap-gate-hook.mjs" };
+test("fleet-wrap-gate retirement: no shipped host names it, and update/apply prune an installed copy", () => {
+  for (const [host, entries] of Object.entries(realManifest.hosts)) {
+    expect(JSON.stringify(entries), host).not.toContain("fleet-wrap-gate");
+    expect(entries.filter((e) => e.event === "Stop" && e.kind === "golems").map((e) => e.id), host)
+      .toEqual(host === "mbp" ? ["false-green-gate", "qa-verdict-gate"] : []);
+  }
+  expect(existsSync(path.join(sourceRoot, "skills/golem-powers/fleet-wrap-gate"))).toBe(false);
+
+  const fx = pinnedManifestFixture();
+  const manifest = manifestFor();
+  manifest.hosts.mbp.push(RETIRED_FLEET_WRAP_GATE);
+  for (const [file, body] of [["skills/golem-powers/fleet-wrap-gate/scripts/fleet-wrap-gate-hook.mjs", "process.stdout.write('{}');\n"],
+    ["skills/golem-powers/_shared/stop-hook-runtime/stop-telemetry.mjs", "process.stdout.write('{}');\n"]]) {
+    mkdirSync(path.dirname(path.join(fx.repo, file)), { recursive: true });
+    writeFileSync(path.join(fx.repo, file), body);
+  }
+  writeFileSync(fx.pinnedManifest, JSON.stringify(manifest));
+  git(fx.repo, "add", "."); git(fx.repo, "commit", "-qm", "manifest with fleet-wrap-gate");
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
+  const installed = runDefault(fx, "--apply");
+  expect(installed.status, installed.out).toBe(0);
+  const before = readFileSync(fx.settingsPath, "utf8");
+  const stale = JSON.parse(before).hooks.Stop.find((g) => g.hooks.some((h) => h.command.includes("fleet-wrap-gate-hook.mjs")));
+  expect(stale).toBeDefined();
+  const link = path.join(fx.home, ".claude/hooks/fleet-wrap-gate");
+  expect(linkExists(link)).toBe(true);
+
+  git(fx.repo, "rm", "-rq", "skills/golem-powers/fleet-wrap-gate");
+  commitManifest(fx);
+  const dry = runDefault(fx, "--update");
+  expect(dry.out).toContain("would remove retired registration: fleet-wrap-gate/scripts/fleet-wrap-gate-hook.mjs (Stop)");
+  expect(readFileSync(fx.settingsPath, "utf8")).toBe(before);
+  const update = runDefault(fx, "--update", "--apply");
+  expect(update.status, update.out).toBe(0);
+  expect(update.out).toContain("removing retired registration: fleet-wrap-gate/scripts/fleet-wrap-gate-hook.mjs (Stop)");
+  expect(readFileSync(fx.settingsPath, "utf8")).not.toContain("fleet-wrap-gate");
+  expect(linkExists(link)).toBe(false);
+
+  const settings = JSON.parse(readFileSync(fx.settingsPath, "utf8"));
+  settings.hooks.Stop = [...(settings.hooks.Stop ?? []), stale];
+  writeFileSync(fx.settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+  const status = runDefault(fx, "--status");
+  expect(status.status).toBe(1);
+  expect(status.out).toContain("retired-registered: fleet-wrap-gate/scripts/fleet-wrap-gate-hook.mjs (Stop)");
+  expect(runDefault(fx, "--apply").status).toBe(0);
+  expect(readFileSync(fx.settingsPath, "utf8")).not.toContain("fleet-wrap-gate");
+  expect(runDefault(fx, "--status").status).toBe(0);
+});
 test('default manifest comes from the selected pin despite an older invoking checkout', () => {
   const fx = pinnedManifestFixture(); const first = commitManifest(fx);
   expect(runDefault(fx, '--apply').status).toBe(0);

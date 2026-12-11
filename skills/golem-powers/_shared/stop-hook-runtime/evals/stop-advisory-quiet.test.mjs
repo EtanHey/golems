@@ -11,8 +11,9 @@ import { readFixture } from "./helpers.mjs";
 setDefaultTimeout(15_000);
 
 // Stop-advisory eval 2026-10-19: false-green 3/25 useful, fleet-wrap 0/25,
-// 0/47 follow-ups responded. The two gates now log advisories instead of
+// 0/47 follow-ups responded. false-green-gate now logs advisories instead of
 // rendering them; GOLEMS_STOP_ADVISORY_RENDER=1 restores the systemMessage.
+// (fleet-wrap-gate, the other logging gate, was retired in 2026-12.)
 const here = path.dirname(fileURLToPath(import.meta.url));
 const runtimeRoot = path.resolve(here, "..");
 const powersRoot = path.resolve(runtimeRoot, "../..");
@@ -28,11 +29,6 @@ const GATES = [
     gate: "false-green-gate",
     red: path.join(powersRoot, "false-green-gate", "evals", "scope", "fixtures", "red", "22-code-fix-checkmark-no-live-probe.json"),
     green: path.join(here, "fixtures", "fp7-review-summary-no-dashboard-claim.json"),
-  },
-  {
-    gate: "fleet-wrap-gate",
-    red: path.join(powersRoot, "fleet-wrap-gate", "evals", "fixtures", "red", "01-healthwatch-cron-left-armed.json"),
-    green: path.join(powersRoot, "fleet-wrap-gate", "evals", "fixtures", "green", "02-mid-sprint-cron-armed-na.json"),
   },
 ];
 
@@ -61,7 +57,6 @@ function runHook(gate, payload, env = {}, options = {}) {
   const logPath = env.STOP_ADVISORY_LOG_PATH ?? path.join(dir, "stop-advisories.jsonl");
   const childEnv = {
     ...process.env,
-    FLEET_WRAP_GATE_TASKS_DIR: dir,
     STOP_ADVISORY_LOG_PATH: logPath,
     ...env,
   };
@@ -177,7 +172,7 @@ for (const { gate, red, green } of GATES) {
       "syncBuiltinESMExports();",
       "",
     ].join("\n"));
-    const env = { ...process.env, HOME: dir, FLEET_WRAP_GATE_TASKS_DIR: dir, STOP_ADVISORY_LOG_PATH: logPath };
+    const env = { ...process.env, HOME: dir, STOP_ADVISORY_LOG_PATH: logPath };
     delete env.GOLEMS_STOP_ADVISORY_RENDER;
     const proc = spawnSync("node", ["--import", pathToFileURL(partial).href, hookPath(gate)], {
       input: JSON.stringify(payloadFor(red)),
@@ -203,8 +198,7 @@ for (const { gate, red, green } of GATES) {
     const decisions = path.join(dir, "decisions.jsonl");
     const env = {
       ...process.env,
-      FLEET_WRAP_GATE_TASKS_DIR: dir,
-      STOP_ADVISORY_LOG_PATH: path.join(dir, "stop-advisories.jsonl"),
+        STOP_ADVISORY_LOG_PATH: path.join(dir, "stop-advisories.jsonl"),
       STOP_TELEMETRY_LOG_PATH: decisions,
     };
     delete env.GOLEMS_STOP_ADVISORY_RENDER;
