@@ -133,6 +133,46 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
                 self.assertLess(child.wait(timeout=1),0)
                 child.communicate()
 
+    def test_timeout_term_exit_race_keeps_deadline_outcome(self):
+        runner=module('batch_runner')
+        state=dict(term=False,reaped=False,calls=0,sibling='running')
+        class TermExitingWorker:
+            pid=76543210
+            returncode=None
+            def communicate(self,*args,**kwargs):
+                state['calls']+=1
+                if state['calls']==1:
+                    raise subprocess.TimeoutExpired('synthetic worker',kwargs.get('timeout'))
+                return '', ''
+            def poll(self):
+                if state['term']:
+                    state['reaped']=True
+                    self.returncode=-signal.SIGTERM
+                return self.returncode
+            def wait(self):
+                state['reaped']=True
+                return -signal.SIGTERM
+        def kill_group(_pid,sig):
+            if sig==signal.SIGTERM:
+                state['term']=True  # exits during grace while sibling completes
+            elif not state['reaped']:
+                raise PermissionError(1,'synthetic Darwin zombie-only group')
+            else:
+                raise ProcessLookupError(3,'owned leader was reaped; group gone')
+        def sibling_finishes(_grace):
+            state['sibling']='done'
+        worker=TermExitingWorker()
+        with mock.patch.object(runner.subprocess,'Popen',return_value=worker), \
+             mock.patch.object(runner.os,'killpg',side_effect=kill_group), \
+             mock.patch.object(runner.threading,'Event') as grace:
+            grace.return_value.wait.side_effect=sibling_finishes
+            outcome=runner.run_unit(self.wd,dict(id='deadline'),'synthetic',['worker'],
+                                    'fingerprint',1,runner.WorkerGroups())
+        self.assertEqual(outcome,'timeout')
+        self.assertEqual(state['sibling'],'done')
+        self.assertTrue(state['reaped'])
+        self.assertFalse(list((self.wd/'units').glob('*/done.json')))
+
     def test_family_cap_refills_5000_unit_fanout(self):
         sampler=module('sample-slices')
         rows=[dict(unit_id=f'fan-{i}',session_id=f'child-{i}',parent_session_id='parent',era='unknown',mac='m4')

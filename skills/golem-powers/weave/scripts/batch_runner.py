@@ -108,7 +108,7 @@ class WorkerGroups:
     """Own every launched process group through shutdown and receipt publication."""
     def __init__(self):
         self.lock = threading.RLock()
-        self.groups = set()
+        self.groups = {}
         self.stopping = False
 
     def launch(self, worker):
@@ -117,23 +117,27 @@ class WorkerGroups:
                 return None
             child = subprocess.Popen(worker, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, start_new_session=True)
-            self.groups.add(child.pid)
+            self.groups[child.pid] = child
             return child
 
     @staticmethod
     def terminate(groups):
         live = []
-        for pgid in groups:
+        for child in groups:
+            # Reap an exited owned leader before signalling a potentially zombie-only
+            # group: Darwin can otherwise return EPERM instead of ESRCH.
+            child.poll()
             try:
-                os.killpg(pgid, signal.SIGTERM)
-                live.append(pgid)
+                os.killpg(child.pid, signal.SIGTERM)
+                live.append(child)
             except ProcessLookupError:
                 pass
         if live:
             threading.Event().wait(0.2)
-            for pgid in live:
+            for child in live:
+                child.poll()  # TERM may have ended the leader during the grace wait
                 try:
-                    os.killpg(pgid, signal.SIGKILL)
+                    os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
 
@@ -141,13 +145,13 @@ class WorkerGroups:
         with self.lock:
             # Keep ownership while killing descendants even after their leader exits.
             if pgid in self.groups:
-                self.groups.remove(pgid)
-                self.terminate([pgid])
+                child = self.groups.pop(pgid)
+                self.terminate([child])
 
     def stop(self):
         with self.lock:
             self.stopping = True
-            owned = list(self.groups)
+            owned = list(self.groups.values())
             self.groups.clear()  # idempotent: never signal an already-terminated group again
             self.terminate(owned)
 
