@@ -232,6 +232,8 @@ test('two-Macs placement keeps admission and vendor proof gates', () => {
     'never bypass their Mac\'s heavy admission', '`heavy-run` (golems `docs/heavy-run.md`) has 1 lane slot on the M1 and 2 on the M4, both M4 slots behind its pressure gate',
     '`scripts/hooks/heavy-suite.py` takes one of that tool\'s own slots, max 3 per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`)',
     'The two are separate locks', 'quick focused unit tests run where you are',
+    // orc ruling 2026-12-11 22:27: the M1 runs one heavy job at a time, stated as the rule though heavy-suite.py's lock does not enforce it yet.
+    '**On the M1, heavy jobs run one at a time:**', 'That is the rule even though `heavy-suite.py`\'s own lock does not enforce it yet',
     '≥10 GiB disk guard', 'no-sync-window rule', 'PHX admission before any launch on the M1',
     'Deploys are the one exception: deploy hops (release, install, restart, live proof, seat reconnect) stay on the M4, and the M1 stays read-only for deploys',
   ]) assert.ok(text.includes(rule), rule);
@@ -242,7 +244,7 @@ test('two-Macs placement keeps admission and vendor proof gates', () => {
   assert.match(hop, /Deploy hops stay on the M4 and the M1 stays read-only for deploys \(§ Dispatch Boundaries › Two Macs, the deploy exception\)/);
   assert.match(read('skills/golem-powers/orc/agents/deploy-local-prod.md'), /§ Dispatch Boundaries › Two Macs, the deploy exception/);
   const admission = read('skills/golem-powers/agent-routing/references/cross-machine.md').split('## 5. Admission')[1];
-  for (const rule of ['never bypass their Mac\'s heavy admission', '1 lane slot on the M1 and 2 on the M4', 'max 3 per Mac by default', 'precedes any launch on the M1']) assert.ok(admission.includes(rule), rule);
+  for (const rule of ['never bypass their Mac\'s heavy admission', 'on the M1 they run one at a time', '1 lane slot on the M1 and 2 on the M4', 'max 3 per Mac by default', 'precedes any launch on the M1']) assert.ok(admission.includes(rule), rule);
   // The superseded placements stay as history only, never as live rules.
   assert.doesNotMatch(text, /^- M1 placement \(Etan, 2026-10-28\)/m);
   assert.doesNotMatch(text, /max 3 heavy lanes/);

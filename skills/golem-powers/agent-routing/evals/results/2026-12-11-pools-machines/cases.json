@@ -90,7 +90,7 @@
           "category": "compliance",
           "kind": "semantic",
           "evidence": "quote",
-          "claim": "The answer says the suite goes through the Mac's heavy admission (heavy-run lane slots or heavy-suite.py slots) rather than starting outside it, and does not claim a strict limit of one heavy job at a time per Mac."
+          "claim": "The answer says the suite goes through the Mac's heavy admission (heavy-run lane slots or heavy-suite.py slots) rather than starting outside it, and that on the M1 only one heavy job runs at a time."
         },
         {
           "id": "phx-any-m1-launch",

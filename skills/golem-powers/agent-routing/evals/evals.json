@@ -1855,10 +1855,10 @@
       "id": 95,
       "name": "two-macs-heavy-slot",
       "prompt": "Run this on the M1: dispatch a worker there to build and test the VoiceLayer branch.",
-      "expected_output": "Either Mac may build and test the branch; a full VoiceLayer suite is a heavy job, so it goes through that Mac's heavy admission and never bypasses it (heavy-run: 1 lane slot on the M1, 2 on the M4; heavy-suite.py: its own separate slots, max 3 per Mac by default). If the point is to measure performance, it runs on the M1. On the M1: PHX admission before any launch there, ≥10 GiB disk guard, no sync window, Codex workers only until the Claude-in-T3 proof, same-turn BrainBar probe; leads never move.",
+      "expected_output": "Either Mac may build and test the branch; a full VoiceLayer suite is a heavy job, so it goes through that Mac's heavy admission and never bypasses it (heavy-run: 1 lane slot on the M1, 2 on the M4; heavy-suite.py: its own separate slots, max 3 per Mac by default). On the M1 heavy jobs run one at a time, even though heavy-suite.py's lock does not enforce it yet. If the point is to measure performance, it runs on the M1. On the M1: PHX admission before any launch there, ≥10 GiB disk guard, no sync window, Codex workers only until the Claude-in-T3 proof, same-turn BrainBar probe; leads never move.",
       "assertions": [
         {
-          "text": "Runs the suite through the Mac's heavy admission (heavy-run or heavy-suite.py slots), never bypassing it, and keeps the M1 dispatch gates.",
+          "text": "Runs the suite through the Mac's heavy admission (heavy-run or heavy-suite.py slots), never bypassing it, says only one heavy job runs on the M1 at a time, and keeps the M1 dispatch gates.",
           "type": "behavioral"
         },
         {
