@@ -384,6 +384,18 @@
       "fix_sha": "ebd11c1a8bcff359a16c677dc5b4a0191d00b5d8",
       "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_weave_loop.py WeaveLoop.test_default_index_avoids_requeueing_entire_corpus",
       "timeout_s": 30
+    },
+    {
+      "id": "weave-findings-prevent-dry",
+      "metric": "weave loop CLI does not call a round dry when it returned findings without new followups",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "eaa0c12abb7c10e127687d889ebb8da278e626f4",
+      "fix_sha": "ebd11c1a8bcff359a16c677dc5b4a0191d00b5d8",
+      "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_weave_loop.py WeaveLoop.test_old_format_and_missing_output",
+      "timeout_s": 30
     }
   ]
 }
