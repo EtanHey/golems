@@ -1,5 +1,7 @@
 """Scratch-only CLI tests; never invoke trimming on a real checkout."""
+import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 import subprocess
@@ -29,6 +31,8 @@ class TrimBuildsTests(unittest.TestCase):
         self.bin = self.base / 'bin'
         self.bin.mkdir()
         self.lsof('exit 1')
+        # Never read this Mac's real T3 state; tests opt in to a fixture database.
+        self.t3_home = self.base / 't3-home'
 
     def git(self, root, *args):
         return subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
@@ -44,8 +48,33 @@ class TrimBuildsTests(unittest.TestCase):
         (path / 'output').write_text('rebuild me')
         return path
 
-    def run_trim(self, *args, root=None, real_lsof=False):
-        env = dict(os.environ)
+    def t3_threads(self, *rows, schema=True):
+        """Fixture T3 projection: rows of (thread id, worktree path, settledOverride, settledAt, deleted_at)."""
+        db = self.t3_home / 'userdata' / 'statev2.sqlite'
+        db.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(db)
+        if schema:
+            connection.execute('CREATE TABLE orchestration_v2_projection_threads ('
+                               'thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)')
+        else:
+            connection.execute('CREATE TABLE unrelated (x)')
+        for thread, path, override, settled_at, deleted in rows:
+            payload = {'worktreePath': path, 'settledOverride': override, 'settledAt': settled_at,
+                       'lineage': {'relationshipToParent': 'subagent'}}
+            connection.execute('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)',
+                               (thread, deleted, json.dumps(payload)))
+        connection.commit()
+        connection.close()
+
+    def rows(self):
+        return [row.split('\t') for row in (self.main / 'docs.local/trim-builds/receipts.tsv').read_text().splitlines()]
+
+    def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None):
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith('T3CODE_') and key != 'WORKTREE_GC_T3_DB'}
+        env['T3CODE_HOME'] = str(self.t3_home)
+        if settle:
+            env['T3CODE_WORKTREE_PATH'] = str(root or self.tree)
         if not real_lsof:
             env['PATH'] = str(self.bin) + os.pathsep + env['PATH']
         # Never let an old/red implementation put fixtures in the owner's Trash.
@@ -60,7 +89,14 @@ subprocess.run = guarded
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 """
-        return subprocess.run([sys.executable, '-c', driver, str(SCRIPT), str(root or self.tree), *args], capture_output=True, text=True, env=env)
+        command = [sys.executable, '-c', driver, str(SCRIPT), str(root or self.tree), *args]
+        if wrapper is None:
+            return subprocess.run(command, capture_output=True, text=True, env=env)
+        # T3's settle shape: a shell whose cwd is the worktree runs the command
+        # in a subshell that first leaves it (ProjectSetupScriptRunner wrapPosixCommand).
+        script = '( cd "$1" && shift && exec "$@" ); status=$?; exit $status'
+        return subprocess.run(['/bin/sh', '-c', script, 'sh', str(self.main), *command],
+                              capture_output=True, text=True, env=env, cwd=wrapper)
 
     def test_removes_exact_nested_outputs_and_receipts(self):
         paths = [self.output(name) for name in ('node_modules', '.venv', 'venv', '.build', 'pkg/dist', '.next', '__pycache__', '.pytest_cache', 'DerivedData')]
@@ -68,13 +104,118 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         result = self.run_trim()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(all(not path.exists() for path in paths))
-        rows = (self.main / 'docs.local/trim-builds/receipts.tsv').read_text().splitlines()
+        rows = self.rows()
         self.assertEqual(len(rows), len(paths))
-        for row in rows:
-            path, size, mtime = row.split('\t')
+        for path, size, mtime, who, outcome in rows:
             self.assertIn(Path(path), paths)
             self.assertEqual(int(size), expected[Path(path)])
             self.assertGreater(float(mtime), 0)
+            self.assertRegex(who, r'^manual ppid=\d+ thread=unknown \(no T3 settle environment\)$')
+            self.assertEqual(outcome, 'TRIMMED')
+
+    def sleeper(self, cwd):
+        child = subprocess.Popen(['sleep', '60'], cwd=cwd)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        return child
+
+    def test_process_cwd_inside_worktree_refuses_whole_worktree(self):
+        # The Fri 11 Dec shape: a push/test whose cwd is in the worktree holds no
+        # descriptor under node_modules, so the per-candidate lsof +D passes.
+        for where in ('', 'pkg/deep'):
+            with self.subTest(cwd=where or '.'):
+                paths = [self.output(name) for name in ('node_modules', 'pkg/dist')]
+                cwd = self.tree / where
+                cwd.mkdir(parents=True, exist_ok=True)
+                child = self.sleeper(cwd)
+                result = self.run_trim(real_lsof=True)
+                child.kill()
+                child.wait()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f'REFUSED\t{self.tree}\tin use: process working directory inside worktree (pid {child.pid})', result.stderr)
+                self.assertNotIn('TRIMMED', result.stdout)
+                self.assertTrue(all(path.exists() for path in paths))
+                row = self.rows()[-1]
+                self.assertEqual(row[0], str(self.tree))
+                self.assertTrue(row[4].startswith('REFUSED worktree: in use: process working directory'), row)
+                for path in paths:
+                    subprocess.run(['rm', '-r', str(path)], check=True)
+
+    def test_dry_run_also_refuses_in_use_worktree(self):
+        path = self.output()
+        child = self.sleeper(self.tree)
+        result = self.run_trim('--dry-run', real_lsof=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn(str(path), result.stdout)
+        self.assertFalse((self.main / 'docs.local/trim-builds').exists())
+        child.kill()
+
+    def test_caller_shell_inside_worktree_is_not_a_user(self):
+        # T3's settle terminal keeps its cwd in the worktree; that is the caller.
+        path = self.output()
+        result = self.run_trim(real_lsof=True, wrapper=self.tree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(path.exists())
+
+    def test_lsof_cwd_errors_refuse(self):
+        path = self.output()
+        for body in ('case "$*" in *cwd*) echo warn >&2; exit 0;; esac; exit 1',
+                     'case "$*" in *cwd*) exit 2;; esac; exit 1'):
+            with self.subTest(body=body):
+                self.lsof(body)
+                result = self.run_trim()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('cannot list process working directories', result.stderr)
+                self.assertTrue(path.exists())
+
+    def test_unsettled_thread_bound_refuses_and_settled_one_is_trigger(self):
+        path = self.output()
+        self.t3_threads(
+            ('thread:settling', str(self.tree), 'settled', '2026-12-11T10:00:00Z', None),
+            ('thread:older', str(self.tree), 'settled', '2026-12-10T10:00:00Z', None),
+            ('thread:live-child', str(self.tree).upper() + '/', None, None, None),
+            ('thread:elsewhere', str(self.base / 'other'), None, None, None),
+        )
+        result = self.run_trim(settle=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('in use: unsettled T3 thread bound to worktree (thread:live-child)', result.stderr)
+        self.assertTrue(path.exists())
+        _, _, _, who, outcome = self.rows()[-1]
+        self.assertEqual(who, 't3-settle thread=thread:settling (inferred: latest settled thread bound to this worktree)')
+        self.assertTrue(outcome.startswith('REFUSED worktree: in use: unsettled T3 thread'), outcome)
+
+    def test_settled_and_deleted_bindings_allow_trim(self):
+        path = self.output()
+        self.t3_threads(
+            ('thread:settling', str(self.tree), 'settled', '2026-12-11T10:00:00Z', None),
+            ('thread:deleted', str(self.tree), None, None, '2026-12-11T09:00:00Z'),
+        )
+        result = self.run_trim(settle=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.rows()[-1][3:], ['t3-settle thread=thread:settling (inferred: latest settled thread bound to this worktree)', 'TRIMMED'])
+
+    def test_unreadable_or_missing_t3_state_under_settle_refuses(self):
+        path = self.output()
+        result = self.run_trim(settle=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('T3 settle run but no T3 state', result.stderr)
+        self.t3_threads(schema=False)
+        result = self.run_trim()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('cannot read T3 thread bindings', result.stderr)
+        self.assertTrue(path.exists())
+
+    def test_every_run_leaves_a_receipt_row(self):
+        result = self.run_trim()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.rows()[-1][0], str(self.tree))
+        self.assertEqual(self.rows()[-1][4], 'NOTHING: no build output found')
+        path = self.output()
+        self.git(self.tree, 'add', '-f', str(path / 'output'))
+        self.assertEqual(self.run_trim().returncode, 1)
+        self.assertEqual(self.rows()[-1][0], str(path))
+        self.assertEqual(self.rows()[-1][4], 'REFUSED: candidate contains tracked files')
 
     def test_main_refused(self):
         path = self.main / 'node_modules'
@@ -133,6 +274,13 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (self.main / 'docs.local').symlink_to(outside, target_is_directory=True)
         self.assertNotEqual(self.run_trim().returncode, 0)
         self.assertTrue(path.exists())
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_empty_run_fails_when_receipt_cannot_be_written(self):
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (self.main / 'docs.local').symlink_to(outside, target_is_directory=True)
+        self.assertNotEqual(self.run_trim().returncode, 0)
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_unignored_and_nested_repository_kept(self):
