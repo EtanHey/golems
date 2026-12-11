@@ -36,10 +36,16 @@ HERE is orc's fleet collab for a lead's progress; a plan's `collab.md` follows t
    ```
    A status change is a move between the status values below, a PR opened or merged, or a blocker. A commit, a test run or a step inside a phase is not one and gets no line. Canon #7's "checkpoint before commits" is a check that your status is current; append only when it changed.
 3. **Progress never goes into orc's T3 thread** or the lead's thread as a message. A T3 child writes its report to the collab, then ends its task; its final message is one line pointing at that entry, and the `delegate_task` completion wakes the lead, which overwrites STATUS.md only: the worker's own line already recorded the change, so the lead appends no second line. It appends one only when no line for that change landed (the child ended without writing it).
-4. **Wake words only for a wake:** `@orc`, `### <lead> → orc`, or a BLOCKED/DONE line, and only for blocked, a lane done, or an Etan decision. Inside a plan, the `### @<agent> → @<listen-name> — … done|blocked` headings below are the same wake for the lead. A progress line carries no `@` tag.
+4. **Wake words only for a wake:** `@orc`, `### <lead> → orc`, or a **terminal line**, and only for blocked, a lane done, or an Etan decision. A terminal line is a heading whose first word after the time is DONE, CLOSED, RELEASED, TAGGED, READY or BLOCKED, or PLAN asking for a ruling, or a heading containing `@<lead-of-leads> DECISION` (`@orc DECISION`). Inside a plan, the `### @<agent> → @<listen-name> — … done|blocked` headings below are the same wake for the lead. A progress line carries no `@` tag.
 5. **`@etan`** is for a decision only Etan can make. Routing, scope and model questions go to the lead, never Etan (`/agent-routing` § Goal Contract).
    Only one-way doors qualify (Etan 2026-10-19, via orc; canonical: `/pr-loop` § Hard Gates). A tag, release, install, deploy or upgrade is never an `@etan` ask or a dashboard "Waiting on you" item: ship it, then report it as done. A remote branch delete or force push still needs the `human-confirm-gate` token (deleting data is a one-way door).
 6. **Names:** a lead's workers post as `<lead>-w<N>` (`skill-lead-w2`), numbered in dispatch order.
+7. **A terminal line always wakes the lead-of-leads** (orc rulings, 11 Dec 2026). This binds every lead-of-leads (orc, or any lead whose workers are leads) and every triage, digest or sweep job that reads a leads' inbox or OUTBOX:
+   - A new terminal line (item 4) from a lead or worker wakes the lead-of-leads **in the same run, whatever the digest slot**: one message with the line numbers and one sentence each. It is never an "empty digest": no slot or empty-digest rule suppresses it.
+   - A lead that posted DONE or CLOSED is waiting for verification, not idle. A sweep never idle-snoozes or settles it; the wake says `awaiting <lead-of-leads>: verify and settle`.
+   - A wake with no answering heading from the lead-of-leads by the next run is sent again, marked as a repeat. Never assume it arrived.
+   - A sweep never settles a thread whose worktree is still in use: another unsettled thread is bound to the same path, or a process has its working folder inside it (a detached push, a test suite). Snooze it 2 hours instead and log why.
+   - T3's `notifyOnCompletion: true` on `t3_thread_launch` wakes the launcher once, best effort, for the first run only, and an app restart drops it. It never replaces the lead's terminal line plus the lead-of-leads' triage or name waiter: write the line anyway.
 
 ---
 

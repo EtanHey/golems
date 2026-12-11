@@ -129,7 +129,7 @@ Four standing lines — encode in every collab gate, succession brief, and opera
 1. **One-place rule** — Every operator decision gate consolidates into **ONE surface** (voice session / VoiceBar), never fragmented across files, dashboards, and chat threads.
 2. **HOLDING(reason) heartbeat** — Whenever machinery holds for operator presence or consent, the collab carries a one-line `HOLDING(reason)` so a glance explains the silence.
 3. **Consent-override path** — Every gate that protects operator attention MUST expose a clear override. Gates protect attention, not operator authority.
-4. **30-min stall sweep** — Maintain a periodic sweep on top of event monitors. **Recreate it on every generation succession** because session-local monitors die with the outgoing orc.
+4. **30-min stall sweep** — Maintain a periodic sweep on top of event monitors. **Recreate it on every generation succession** because session-local monitors die with the outgoing orc. The sweep and any inbox triage follow [/large-plan collab § Status and wakes](../large-plan/workflows/collab.md#status-and-wakes) item 7: a lead's terminal line wakes orc in the same run, whatever the digest slot; a lead awaiting verification and a thread whose worktree is still in use are never settled or idle-snoozed.
 
 **Approval/comms doctrine (gen-18 Track 1 #7):** visual gates use `SendUserFile` and explicit operator confirmation, CI-green in-policy PRs
 are admin-merged instead of parked for the operator, and incident responses lead with operator framing before logs.
