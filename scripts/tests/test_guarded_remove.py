@@ -549,7 +549,7 @@ class GuardedRemoveTests(unittest.TestCase):
             target.rename(saved)
             target.mkdir()
             (target / 'unpreviewed.db').write_text('irreplaceable fixture')
-        forged = mock.patch.object(self.module, 'tree_identity', lambda bound: planned)
+        forged = mock.patch.object(self.module, 'tree_identity', lambda bound: (planned, {}))
         applied = self.run_tool(manifest, '--apply', '--preview', preview, patches=[self.unused_hook(2, swap), forged])
         self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
         self.assertIn('not the one previewed', self.receipts()[-1]['why'])
@@ -599,6 +599,130 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertTrue((self.home / 'proj/node_modules/unpreviewed.db').exists())
         self.assertFalse((self.home / 'proj-moved/node_modules').exists(), 'the checked inode is the one removed')
+
+    # ------------------------------------------------------------ child-level binding (post-round-2)
+    def after_final_check(self, action):
+        """Run action right after confirm_root returns: the last check before anything is removed."""
+        real = self.module.confirm_root
+
+        def confirm_then(bound):
+            real(bound)
+            action()
+        return mock.patch.object(self.module, 'confirm_root', confirm_then)
+
+    def assert_child_drift(self, applied, survivor):
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertTrue(survivor.exists(), f'unpreviewed {survivor.name} was deleted')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+        self.assertIn('tree changed during removal', self.receipts()[-1]['why'])
+
+    def test_child_directory_replaced_after_the_final_check_is_never_removed(self):
+        target = self.build_output()
+        (target / 'sub').mkdir()
+        (target / 'sub/a.js').write_text('previewed')
+
+        def swap():
+            (target / 'sub').rename(self.base / 'saved-sub')
+            (target / 'sub').mkdir()
+            (target / 'sub/keep.db').write_text('irreplaceable fixture')
+        applied = self.apply_with([self.entry(target)], patches=[self.after_final_check(swap)])
+        self.assert_child_drift(applied, target / 'sub/keep.db')
+        self.assertTrue((self.base / 'saved-sub/a.js').exists())
+
+    def test_child_directory_added_after_the_final_check_is_never_removed(self):
+        target = self.build_output()
+
+        def add():
+            (target / 'added').mkdir()
+            (target / 'added/new.db').write_text('irreplaceable fixture')
+        applied = self.apply_with([self.entry(target)], patches=[self.after_final_check(add)])
+        self.assert_child_drift(applied, target / 'added/new.db')
+
+    def test_child_file_replaced_after_the_final_check_is_never_removed(self):
+        # The swap lands before the entry's stat, so it is refused. (A swap between that stat and
+        # the unlink is the one window POSIX leaves; docs Limits says so.)
+        target = self.build_output()
+
+        def swap():
+            (target / 'pkg.js.new').write_text('unpreviewed replacement')
+            os.replace(target / 'pkg.js.new', target / 'pkg.js')
+        applied = self.apply_with([self.entry(target)], patches=[self.after_final_check(swap)])
+        self.assert_child_drift(applied, target / 'pkg.js')
+        self.assertEqual((target / 'pkg.js').read_text(), 'unpreviewed replacement')
+
+    def test_grandchild_directory_replaced_after_the_final_check_is_never_removed(self):
+        target = self.build_output()
+        (target / 'sub/deep').mkdir(parents=True)
+        (target / 'sub/deep/x.js').write_text('previewed')
+
+        def swap():
+            (target / 'sub/deep').rename(self.base / 'saved-deep')
+            (target / 'sub/deep').mkdir()
+            (target / 'sub/deep/keep.db').write_text('irreplaceable fixture')
+        applied = self.apply_with([self.entry(target)], patches=[self.after_final_check(swap)])
+        self.assert_child_drift(applied, target / 'sub/deep/keep.db')
+        self.assertTrue((self.base / 'saved-deep/x.js').exists())
+
+    def test_child_directory_swapped_for_a_symlink_before_its_open_is_not_followed(self):
+        # Swap between the removal walk's stat of 'sub' and its open: 'sub' becomes a symlink to
+        # the checked directory, moved outside the tree. O_NOFOLLOW refuses it; nothing outside
+        # the held tree is emptied.
+        target = self.build_output()
+        (target / 'sub').mkdir()
+        (target / 'sub/a.js').write_text('previewed')
+        moved = self.base / 'moved-sub'
+        real_open, state = os.open, {'armed': False, 'done': False}
+
+        def hooked_open(path, flags, *args, **kwargs):
+            if state['armed'] and not state['done'] and path == 'sub' and kwargs.get('dir_fd') is not None:
+                state['done'] = True
+                (target / 'sub').rename(moved)
+                (target / 'sub').symlink_to(moved)
+            return real_open(path, flags, *args, **kwargs)
+        applied = self.apply_with([self.entry(target)], patches=[
+            self.after_final_check(lambda: state.update(armed=True)), mock.patch.object(os, 'open', hooked_open)])
+        self.assertTrue(state['done'], 'the hook never fired')
+        self.assert_child_drift(applied, moved / 'a.js')
+        self.assertTrue((target / 'sub').is_symlink())
+
+    def test_other_directory_opened_in_place_of_a_checked_one_is_refused(self):
+        # Swap between the stat of 'sub' and its open: a different real directory whose entry is a
+        # hard link to the checked file, so a per-entry check alone would pass. The opened
+        # directory's own identity refuses it.
+        target = self.build_output()
+        (target / 'sub').mkdir()
+        (target / 'sub/a.js').write_text('previewed')
+        moved = self.base / 'moved-sub'
+        real_open, state = os.open, {'armed': False, 'done': False}
+
+        def hooked_open(path, flags, *args, **kwargs):
+            if state['armed'] and not state['done'] and path == 'sub' and kwargs.get('dir_fd') is not None:
+                state['done'] = True
+                (target / 'sub').rename(moved)
+                (target / 'sub').mkdir()
+                os.link(moved / 'a.js', target / 'sub/a.js')
+            return real_open(path, flags, *args, **kwargs)
+        applied = self.apply_with([self.entry(target)], patches=[
+            self.after_final_check(lambda: state.update(armed=True)), mock.patch.object(os, 'open', hooked_open)])
+        self.assertTrue(state['done'], 'the hook never fired')
+        self.assert_child_drift(applied, target / 'sub/a.js')
+
+    def test_directory_swapped_in_after_a_child_is_emptied_is_not_rmdired(self):
+        # Swap after 'sub' is emptied, before its name is confirmed for rmdir: the empty
+        # replacement is not the checked directory and survives.
+        target = self.build_output()
+        (target / 'sub').mkdir()
+        (target / 'sub/a.js').write_text('previewed')
+        real = self.module.remove_contents
+
+        def contents_then_swap(fd, prefix, ids):
+            real(fd, prefix, ids)
+            if prefix == 'sub/':
+                (target / 'sub').rename(self.base / 'emptied-sub')
+                (target / 'sub').mkdir()
+        applied = self.apply_with([self.entry(target)],
+                                  patches=[mock.patch.object(self.module, 'remove_contents', contents_then_swap)])
+        self.assert_child_drift(applied, target / 'sub')
 
     def test_manifest_change_refuses_apply(self):
         target = self.build_output()

@@ -21,7 +21,6 @@ import os
 from pathlib import Path
 import plistlib
 import pwd
-import shutil
 import socket
 import stat
 import subprocess
@@ -365,11 +364,20 @@ def inspect_tree(bound, home, release_tree):
 
 
 def tree_identity(bound):
-    """The identity digest alone (stat only, no hashing), read through the bound root fd."""
+    """The identity digest (stat only, no hashing) and, from the same walk, each entry's
+    (st_dev, st_ino, file type) keyed by its relative path. When the digest equals the preview's,
+    that map is exactly the previewed tree; the removal walk accepts nothing outside it."""
     info = os.fstat(bound.root_fd)
     identity = [['.', info.st_dev] + identity_row('.', info)[1:]]
-    identity.extend(identity_row(rel, entry) for rel, entry, _, _ in walk_fd(bound.root_fd))
-    return sha256_bytes(canonical_json(identity))
+    ids = {}
+    for rel, entry, _, _ in walk_fd(bound.root_fd):
+        identity.append(identity_row(rel, entry))
+        ids[rel] = entry_id(entry)
+    return sha256_bytes(canonical_json(identity)), ids
+
+
+def entry_id(info):
+    return (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
 
 
 def describe(dir_fd, name, info):
@@ -592,29 +600,56 @@ def confirm_root(bound):
         raise Refused('the path was replaced after the checks; nothing removed')
 
 
-def remove_bound(bound):
+def drift(rel):
+    return Refused(f'tree changed during removal: {rel} is not the entry that was checked; '
+                   'stopped, nothing more removed')
+
+
+def require_checked(ids, rel, info):
+    if ids.get(rel) != entry_id(info):
+        raise drift(rel)
+
+
+def remove_contents(fd, prefix, ids):
+    """Empty the open directory fd, accepting only entries in ids (the checked tree).
+
+    Each entry is stat'ed through fd and must be the checked entry at that relative path, or the
+    run stops. A directory is opened through fd with O_NOFOLLOW, its fd must be the checked
+    directory, the walk recurses on that fd, and the emptied directory is rmdir'ed by name only
+    after the name is confirmed once more to be it. Files and symlinks are unlinked through fd
+    right after their stat: POSIX has no unlink-by-handle, so that gap is the one window left.
+    """
+    for name in sorted(os.listdir(fd)):
+        rel = prefix + name
+        require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False))
+        if ids[rel][2] != stat.S_IFDIR:
+            os.unlink(name, dir_fd=fd)
+            continue
+        try:
+            child = os.open(name, DIR_FLAGS, dir_fd=fd)
+        except OSError:
+            raise drift(rel) from None
+        try:
+            require_checked(ids, rel, os.fstat(child))
+            remove_contents(child, rel + '/', ids)
+            now = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not os.path.samestat(now, os.fstat(child)):
+                raise drift(rel)
+            os.rmdir(name, dir_fd=fd)
+        finally:
+            os.close(child)
+
+
+def remove_bound(bound, ids):
     """Remove the checked tree through its open fds, never by re-resolving the path.
 
-    The contents go through the bound root fd, so a directory swapped in at the path is never
-    opened. The final rmdir is by name inside the bound parent and runs only while that name is
-    still the bound root; rmdir cannot remove a non-empty directory, so a late swap loses nothing.
+    The contents go through the bound root fd, entry by entry against ids, so neither a directory
+    swapped in at the path nor a child swapped in below it is opened or emptied. The final rmdir is
+    by name inside the bound parent and runs only while that name is still the bound root; rmdir
+    cannot remove a non-empty directory, so a late swap loses nothing.
     """
-    if sys.version_info < (3, 11) or not shutil.rmtree.avoids_symlink_attacks:
-        raise Refused('this Python cannot remove trees through directory fds (needs 3.11+)')
-
-    def stop(function, path, error):
-        raise error
     confirm_root(bound)
-    for name in sorted(os.listdir(bound.root_fd)):
-        info = os.stat(name, dir_fd=bound.root_fd, follow_symlinks=False)
-        if stat.S_ISDIR(info.st_mode):
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(name, dir_fd=bound.root_fd, onexc=stop)
-            else:
-                shutil.rmtree(name, dir_fd=bound.root_fd,
-                              onerror=lambda function, path, exc_info: stop(function, path, exc_info[1]))
-        else:
-            os.unlink(name, dir_fd=bound.root_fd)
+    remove_contents(bound.root_fd, '', ids)
     now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
     if not os.path.samestat(now, os.fstat(bound.root_fd)):
         raise Refused('the path was replaced during removal; the checked tree was emptied, '
@@ -631,9 +666,10 @@ def remove_entry(entry, home, plan):
             check_app(bound, entry)
         if bound.root_id() != plan.get('root'):
             raise Refused('the directory at the path is not the one previewed')
-        if tree_identity(bound) != plan['tree_sha256']:
+        digest, ids = tree_identity(bound)
+        if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
-        remove_bound(bound)
+        remove_bound(bound, ids)
 
 
 # ---------------------------------------------------------------- receipts

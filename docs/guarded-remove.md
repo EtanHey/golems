@@ -115,17 +115,26 @@ Each removal then runs in this order, with nothing slow between the checks and t
    check, keeping file descriptors for the parent and the target. The structural and bundle
    checks run on those descriptors.
 3. The root's device and inode, read from the open descriptor, must equal the preview's, and
-   the tree identity, read through the descriptor, must equal the preview's digest.
+   the tree identity, read through the descriptor, must equal the preview's digest. The same
+   walk records every entry's device, inode and file type by relative path; because the digest
+   matched, that set is exactly the previewed tree.
 4. The path is opened from `/` again and must still reach the same parent and root inodes.
-5. The contents are removed through the root descriptor (`shutil.rmtree(name, dir_fd=root_fd)`
-   for each child directory, `unlink` for each other entry; Python's symlink-safe
-   implementation, which the tool requires). Then, only if the name in the held parent is
-   still that root, `rmdir` removes the empty root.
+5. The tool's own walk removes the contents through open directory descriptors, starting at
+   the root descriptor. Each entry is stat'ed through its directory's descriptor and must be
+   the recorded entry at that path (same device, inode and type); anything else, including a
+   new entry, stops the run with `tree changed during removal` and removes nothing more. A
+   directory is opened with `O_NOFOLLOW` through its parent's descriptor, its descriptor must
+   be the recorded directory, the walk recurses on that descriptor, and the emptied directory
+   is `rmdir`-ed by name only after the name is confirmed once more to be it. A file or
+   symlink is `unlink`-ed through its directory's descriptor right after its stat. Then, only if
+   the name in the held parent is still that root, `rmdir` removes the empty root. The
+   standard-library tree removal is not used.
 
-So the deletion is bound to the directory that was checked, not to the path. A directory
-renamed into the path after step 4 is never opened: its contents are not touched, and the
-final `rmdir` refuses (it could only ever remove an empty directory). A parent replaced after
-step 4 changes nothing either, because the work goes through the held descriptors. The tool
+So the deletion is bound to the directories that were checked, not to the path. A directory
+renamed into the path, or into any directory below it, after step 4 is never opened: its
+contents are not touched, the run stops (exit 1, verdict FAILED), and an `rmdir` could only
+ever remove an empty directory. A parent replaced after step 4 changes nothing either,
+because the work goes through the held descriptors. The tool
 never calls `rm`, `trash` or `mv`, and never uses the Trash. A failure stops the run; later
 entries are not touched. Bytes are allocated blocks counted once per inode, as `trim-builds`
 counts them; APFS clones and snapshots mean the volume may gain less.
@@ -144,7 +153,12 @@ path and exits 2.
 
 ## Limits
 
-These checks are not filesystem fencing: a process already inside the checked tree can still
-write to it between the last identity check and the unlink of that file. Run it after
-producers have stopped (quit the app first). Network access to GitHub (`gh`, logged in) is
+These checks are not filesystem fencing. POSIX cannot unlink through a file handle, so each
+file and symlink is unlinked by name a fraction of a millisecond after its stat: a file
+swapped in at that name inside that window is lost. Only a file can be lost this way;
+directories cannot, since every directory is opened and checked through a descriptor and
+`rmdir` removes only an empty one. An empty directory swapped in just before its `rmdir` is
+the only by-name directory removal left, and it holds nothing. A process already inside the
+checked tree can also make the run stop partway, leaving the rest of the checked tree in
+place. Run it after producers have stopped (quit the app first). Network access to GitHub (`gh`, logged in) is
 needed for the release kind.
