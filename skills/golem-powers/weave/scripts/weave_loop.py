@@ -145,11 +145,10 @@ def next_round(state, args):
 
 
 def finding_keys(state, item, finding):
-    """Use stable ids and normalized, source-scoped claims as dedup aliases."""
+    """Prefer normalized source-scoped claims; use ids only for claimless rows."""
     keys = []
-    if isinstance(finding.get("id"), str) and finding["id"].strip():
-        keys.append("id:" + norm(finding["id"]))
-    claim = finding.get("claim", finding.get("title"))
+    claim = next((finding[k] for k in ("claim", "title")
+                  if isinstance(finding.get(k), str) and finding[k].strip()), None)
     if isinstance(claim, str) and claim.strip():
         target = item["target"]
         visited = set()
@@ -158,6 +157,8 @@ def finding_keys(state, item, finding):
             target = state["scheduled"][target]["target"]
         source = finding.get("source_path", target)
         keys.append(key_for("finding", source, claim))
+    elif isinstance(finding.get("id"), str) and finding["id"].strip():
+        keys.append("id:" + norm(finding["id"]))
     return keys
 
 
@@ -235,7 +236,7 @@ STOPWORDS = set("""a about above after again against all also am an and any are 
 because been before being below between both but by can could did do does doing down during
  each few for from further had has have having he her here hers herself him himself his how
  i if in into is it its itself just me more most my myself no nor not now of off on once only
- or other our ours ourselves out over own owner same she should so some such than that the
+ or other our ours ourselves out over own same she should so some such than that the
  their theirs them themselves then there these they this those through to too under until up
  very was we were what when where which while who whom why will with would you your yours
  yourself yourselves""".split())

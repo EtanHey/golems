@@ -290,7 +290,10 @@ existing key until resolved; retries are not new novelty.
 appends normalized-unique questions with provenance, then searches condensed JSONL
 rows, explicitly joining `unit_id`/`raw_path` to the manifest, then native UUID
 prefixes to `slug/uuid8` or Codex stems to `codex/<stem>`. Join counts are printed;
-zero joined rows fail. Search uses content values only, drops stopwords and words
+zero joined rows fail. Real P0A rows normally join `raw_path` to manifest `src`.
+A sub-agent without its own manifest path may join its parent's Claude label via
+native UUID. Codex rows from the other Mac carry native UUIDs rather than rollout
+stems: when paths differ they are counted as unmatched, not joined. Search uses content values only, drops stopwords and words
 under three characters, and requires `--min-shared` tokens (default 2).
 It queues matching manifest labels plus a seeded blind sample of non-matches from
 the full corpus, including not-yet-mined sessions (the adapter prepares their context),
@@ -298,8 +301,9 @@ recording the selection in state. Missing/malformed indexes fail closed. Existin
 bank bytes survive; pending questions block `next` until processed.
 
 A round is dry only when it dispatched real work and yielded no new findings after deduplication, new keys or
-unresolved claims. Findings deduplicate on stable ids or normalized source-scoped
-claim/title aliases persisted in state; repeated reports add no novelty. Pending bank updates or carried work prevent a dry stop.
+unresolved claims. Findings deduplicate on normalized source-scoped claim/title
+aliases; ids are a fallback only when both are absent. Reusing `<label>#1` for a
+new claim therefore stays novel; repeated reports add no novelty. Pending bank updates or carried work prevent a dry stop.
 After the first dry round, an empty queue makes `next` build a non-empty
 confirmation sweep: up to N prior ordinary work items by yield become `redteam`
 targets (their stable item keys), and up to K unmined or zero-finding sessions
@@ -353,9 +357,13 @@ Before every wave, `--usage` (default `~/.config/tokenlayer/usage.json`) must sh
 non-stale pool below `--used-threshold` (default 95); `vendors.<pool>` and
 `--pool claude:ACCOUNT_LABEL` (or id) account windows are supported; explicitly
 absent windows are not applicable. `--max-age` limits observation age (seconds,
-default 1800) even when flags say fresh; missing timestamps refuse. Workers have a
+default 1800, with up to 60 seconds of clock skew) even when flags say fresh; missing timestamps refuse. Workers have a
 process-group `--unit-timeout` (seconds, default 1800); timeout leaves a unit pending,
-drains siblings and releases the run lock. Refusal exits 76. A limit
+drains siblings and releases the run lock. Normal exit, exceptions and SIGINT/SIGTERM
+also terminate owned worker groups (TERM, short grace, KILL); interrupted units
+publish no done-file. For large sessions, size `--unit-timeout` above the expected
+worst-case duration before starting or resuming: repeated timeouts redo work and
+spend again. Refusal exits 76. A limit
 drains healthy siblings, writes `pause.json` (pool/reset/pending ids), then exits 75.
 Other failed/incomplete units exit 1 without a done-file; only `processed == total`
 accepts the full batch. A fresh invocation at reset uses the same inputs plus `--resume`.

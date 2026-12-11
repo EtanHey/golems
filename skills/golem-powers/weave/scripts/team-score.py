@@ -9,6 +9,7 @@ import argparse
 from datetime import datetime
 import json
 import random
+import secrets
 from pathlib import Path
 import sys
 from batch_runner import pool_reading
@@ -21,7 +22,8 @@ def citation(row):
     return str(Path(row["source_path"]).resolve()), start, end
 
 
-def score(teams, seed=0):
+def score(teams, seed=None):
+    seed = secrets.randbits(32) if seed is None else seed
     records = [(team, row) for team, rows in sorted(teams.items()) for row in rows]
     cites = [citation(row) for _, row in records]
     parents = list(range(len(records)))
@@ -87,7 +89,7 @@ def metrics(folder):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--seed", type=int, default=0, help="recorded blind adjudication shuffle seed")
+    p.add_argument("--seed", type=int, help="blind shuffle seed (default: independent random 32-bit seed)")
     p.add_argument("--teams-dir", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True, help="lead-only output directory")
     args = p.parse_args()

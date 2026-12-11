@@ -72,11 +72,11 @@ class WeaveLoop(unittest.TestCase):
         uuid = "12345678-1234-5678-9abc-123456789abc"
         stem = "rollout-2026-12-01-" + uuid
         labels = ["golems/" + uuid[:8], "codex/" + stem] + [f"noise/{i}" for i in range(6)]
-        sessions = [dict(label=label) for label in labels]
+        sessions = [dict(label=label, src="/synthetic/m1/" + (stem if label.startswith("codex/") else label.replace("/", "__")) + ".jsonl") for label in labels]
         (self.wd/"batch-manifest.json").write_text(json.dumps({"batches":[{"sessions":sessions}]}))
         rows = [dict(unit_id="unit-claude", session_id=uuid, kind="message", tool=None,
                      text="ratchet runner flaky tests", summary="reviewed changes"),
-                dict(unit_id="unit-codex", session_id=stem, kind="message", text="ratchet runner flaky tests")]
+                dict(unit_id=json.dumps(["m1", "/synthetic/m1/" + stem + ".jsonl"]), session_id=uuid, raw_path="/synthetic/m1/" + stem + ".jsonl", kind="message", text="ratchet runner flaky tests")]
         rows += [dict(session_id=f"noise/{i}", kind="tool", tool="summary", outcome="success",
                       summary=body) for i, body in enumerate([
             "To open a file and write a note", "It ran in the shell", "This is for the next run",
@@ -130,7 +130,7 @@ class WeaveLoop(unittest.TestCase):
     def test_repeat_findings_are_dry_after_dedup(self):
         self.cli("init")
         first=self.next()
-        finding=dict(id="stable-id",claim="Synthetic known finding")
+        finding=dict(id="stable-id",claim="Synthetic known finding",source_path="/synthetic/shared-source")
         self.receipts(first,{first[0]["key"]:[finding]})
         self.cli("ingest","--round","1")
         self.assertEqual(self.state()["rounds"][-1]["new_findings"],1)

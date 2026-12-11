@@ -14,6 +14,7 @@ import os
 import signal
 from pathlib import Path
 import subprocess
+import threading
 
 PAUSED = 75
 REFUSED = 76
@@ -40,7 +41,7 @@ def check_age(entry, fallback, max_age):
     if observed.tzinfo is None:
         raise ValueError("observation timestamp requires timezone")
     age = (datetime.now(timezone.utc) - observed).total_seconds()
-    if not 0 <= age <= max_age:
+    if not -60 <= age <= max_age:
         raise ValueError("observation timestamp too old or in future")
 
 
@@ -103,23 +104,68 @@ def complete(directory, fingerprint):
         return False
 
 
-def run_unit(wd, unit, instructions, worker, fingerprint, timeout):
-    directory = receipt_dir(wd, unit)
-    directory.mkdir(parents=True, exist_ok=True)
-    # Capture output: workers never stream potentially private transcript content.
-    try:
-        with subprocess.Popen(worker, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, start_new_session=True) as child:
+class WorkerGroups:
+    """Own every launched process group through shutdown and receipt publication."""
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.groups = set()
+        self.stopping = False
+
+    def launch(self, worker):
+        with self.lock:
+            if self.stopping:
+                return None
+            child = subprocess.Popen(worker, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
+            self.groups.add(child.pid)
+            return child
+
+    @staticmethod
+    def terminate(groups):
+        live = []
+        for pgid in groups:
             try:
-                output, _ = child.communicate(json.dumps(dict(instructions=instructions, unit=unit)), timeout=timeout)
-            except subprocess.TimeoutExpired:
-                # Bound the whole worker process group, including inherited pipes.
+                os.killpg(pgid, signal.SIGTERM)
+                live.append(pgid)
+            except ProcessLookupError:
+                pass
+        if live:
+            threading.Event().wait(0.2)
+            for pgid in live:
                 try:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    os.killpg(pgid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                child.communicate()
-                return "timeout"
+
+    def finish(self, pgid):
+        with self.lock:
+            # Keep ownership while killing descendants even after their leader exits.
+            if pgid in self.groups:
+                self.groups.remove(pgid)
+                self.terminate([pgid])
+
+    def stop(self):
+        with self.lock:
+            self.stopping = True
+            owned = list(self.groups)
+            self.groups.clear()  # idempotent: never signal an already-terminated group again
+            self.terminate(owned)
+
+
+def run_unit(wd, unit, instructions, worker, fingerprint, timeout, groups):
+    directory = receipt_dir(wd, unit)
+    directory.mkdir(parents=True, exist_ok=True)
+    child = None
+    try:
+        child = groups.launch(worker)
+        if child is None:
+            return "cancelled"
+        try:
+            output, _ = child.communicate(json.dumps(dict(instructions=instructions, unit=unit)), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            groups.finish(child.pid)
+            child.communicate()
+            return "timeout"
         if child.returncode == PAUSED:
             return "limit"
         if child.returncode:
@@ -129,25 +175,46 @@ def run_unit(wd, unit, instructions, worker, fingerprint, timeout):
         if (any(type(v) is not int for v in denominator.values())
                 or denominator["processed"] != denominator["total"] or denominator["total"] < 0):
             return "incomplete"
-        atomic_json(directory / "result.json", payload["result"])
-        atomic_json(directory / "denominator.json", denominator)
-        # Publish last: a crash before this rename leaves the unit pending.
-        atomic_json(directory / "done.json", dict(id=unit["id"], fingerprint=fingerprint,
-            result_sha256=digest(payload["result"]), denominator_sha256=digest(denominator)))
+        with groups.lock:
+            if groups.stopping:
+                return "cancelled"
+            atomic_json(directory / "result.json", payload["result"])
+            atomic_json(directory / "denominator.json", denominator)
+            atomic_json(directory / "done.json", dict(id=unit["id"], fingerprint=fingerprint,
+                result_sha256=digest(payload["result"]), denominator_sha256=digest(denominator)))
         return "done"
     except (OSError, ValueError, KeyError, TypeError):
         return "failed"
+    finally:
+        if child is not None:
+            groups.finish(child.pid)
+            child.wait()
 
 
 def execute(args):
     wd = Path(args.workdir).resolve()
     wd.mkdir(parents=True, exist_ok=True)
-    with (wd / ".run.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return execute_locked(args, wd)
+    groups = WorkerGroups()
+    def interrupted(signum, _frame):
+        groups.stop()
+        raise SystemExit(128 + signum)
+    previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        with (wd / ".run.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                return execute_locked(args, wd, groups)
+            finally:
+                groups.stop()
+    finally:
+        try:
+            groups.stop()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
-def execute_locked(args, wd):
+def execute_locked(args, wd, groups):
     if not 8 <= args.size <= 12 or not 0 < args.used_threshold <= 100 or not args.worker or args.max_age <= 0 or args.unit_timeout <= 0:
         raise ValueError("run requires size 8..12, threshold (0,100], and --worker argv")
     units = json.loads(Path(args.units).read_text())
@@ -183,10 +250,16 @@ def execute_locked(args, wd):
             return REFUSED
         wave_id += 1
         wave = remaining[:args.size]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.size) as executor:
-            futures = [executor.submit(run_unit, wd, u, instructions, args.worker, fingerprints[u["id"]], args.unit_timeout)
-                       for u in wave]
-            outcomes = [f.result() for f in futures]  # drain all siblings, even after a limit
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=args.size)
+        try:
+            futures = [executor.submit(run_unit, wd, u, instructions, args.worker,
+                                       fingerprints[u["id"]], args.unit_timeout, groups) for u in wave]
+            outcomes = [f.result() for f in futures]  # drain healthy siblings after a limit
+        except BaseException:
+            groups.stop()  # kill before shutdown waits for outstanding futures
+            raise
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
         remaining = pending()
         atomic_json(wd / "batch.json", dict(processed=len(units) - len(remaining), total=len(units),
                     accepted=not remaining, wave=wave_id, outcomes=outcomes))

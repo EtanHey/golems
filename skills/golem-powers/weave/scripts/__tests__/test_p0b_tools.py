@@ -226,7 +226,7 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
     def test_sample_accepts_repeated_native_session_ids_with_unit_ids(self):
         sampler=module('sample-slices')
         rows=[dict(session_id='same-native',unit_id=f'unit-{i}',era='t3',mac='m4') for i in range(3)]
-        result=sampler.sample(rows,['unit-2'],1,42)
+        result=sampler.sample(rows,['unit-2'],1,42,max_per_family=3)
         self.assertEqual(result['selected'],3)
         self.assertEqual({r['unit_id'] for r in result['sessions']},{'unit-0','unit-1','unit-2'})
 
@@ -285,7 +285,7 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
                 started_at='2026-01-01T00:00:00Z', ended_at='2026-01-01T00:01:00Z')))
             for filename, pct in [('before.json', 10), ('after.json', 13)]:
                 (folder/filename).write_text(json.dumps(dict(vendors=dict(codex=dict(pct=pct, stale=False, resets_at='2027-01-01')))))
-        self.cli('team-score.py', '--teams-dir', teams, '--out', self.wd/'score')
+        self.cli('team-score.py', '--teams-dir', teams, '--out', self.wd/'score', '--seed', 0)
         result = json.loads((self.wd/'score/scores.json').read_text())
         self.assertEqual([r['classification'] for r in result['findings']], ['found-by-all','found-by-one-team-only'])
         self.assertEqual(result['teams']['abc']['unique_count'], 1)
