@@ -36,11 +36,11 @@ This section is the single source of truth for fleet routing. Fleet canon, globa
 
 ### Using the pools (owner ruling 2026-12-11)
 
-Use every pool: Claude, Codex, Antigravity and Grok, each only for the work its route in this file allows. Before you pick or size work, read the pool's room in `~/.config/tokenlayer/usage.json` (its 5-hour and weekly windows). Only these limits apply:
+Use every pool: Claude, Codex, Antigravity and Grok, each only for the work its route in this file allows. Before you pick or size work, read the pool's room in `~/.config/tokenlayer/usage.json` (its 5-hour and weekly windows). Reading that room to size a batch is the dispatcher planning before it dispatches, not a usage brake: nothing pauses, slows or refuses an agent that is already running (fleet canon #5). Only these limits apply:
 
 1. **Never empty a pool at the start of its week.** A weekly window that has just reset keeps room for the days still ahead of it.
 2. **Never launch a batch that will be cut off part way.** Estimate what the whole batch costs, compare it with the room left in the window it will run in, and make it fit: run fewer items now and the rest after the reset, or move it to a pool its route allows. A batch that stops halfway wastes everything it spent.
-3. **Antigravity stays a few high-level jobs, one at a time**, inside its three uses (§ Antigravity (Neon/Gemini)); that limit is unchanged.
+3. **Antigravity stays a few high-level jobs, one at a time**, inside its three uses (§ Antigravity (Neon/Gemini)). The one exception is the tokenlayer dashboard's design help, which keeps its existing cap of at most two Gemini children at once.
 
 There is no daily percentage ceiling on any pool (the daily Antigravity cap of 15% is withdrawn) and no rule to skip a pool because its 5-hour or weekly room is under half (withdrawn too). A pool with room is used. Any copy of either rule, in this repo, a plan or a brief, is void.
 
@@ -301,7 +301,7 @@ This section covers one-shot read-only verifiers and the packaged agents below w
 - **Deploy hops:** release → install → restart → live probe → seat reconnect go to the
   `deploy-local-prod` sub-agent (Agent tool `subagent_type: "deploy-local-prod"`, model pinned to the
   resolved `claude.subagent.cheap` alias). The lead routes the hop and verifies the artifact it reports.
-  Which Mac a hop releases from or installs on follows that agent's own rules; every other placement follows § Dispatch Boundaries › Two Macs.
+  Deploy hops stay on the M4 and the M1 stays read-only for deploys (§ Dispatch Boundaries › Two Macs, the deploy exception); every other placement follows that bullet too.
 
 Anything that sits, polls or waits (CI, a PR, a file appearing, a sleep-then-check) is the mechanical
 tier, never the lead; a one-shot check stays a cheap verifier above. From a Claude seat, pass
@@ -367,7 +367,8 @@ A lead in a T3 thread dispatches child work through the T3 MCP, not panes. The l
 - Skills, hooks, agent definitions, and global agent settings are skillCreator-domain work. If skillCreator is not already in the loop, stop and request its audit before patching.
 - **A lane blocked by a guard never changes that guard.** No edit to the gate, its allowlist, policy or tests to get its own action through. It reports the block (the exact command and the refusal) to its lead, and the gate's owner decides. (Etan, 2026-11-13, via orc, after a lane opened a PR widening the human-confirm gate to post its own approved comment.)
 
-- **Two Macs (owner ruling 2026-12-11).** Both Macs, the M4 and the M1 Pro, are at home nearly always. Work is divided between them: either Mac takes builds, suites and lanes, and neither is a test-only rig or a status-only box. Performance is measured on the M1, the weaker chip: timing budgets, perf rows and "is it fast enough" checks run there. Heavy jobs (full suites, builds, E2E, XCUITest) run one at a time per Mac through that Mac's heavy slot (`heavy-run`, golems `docs/heavy-run.md`). A child that only reads or edits files takes no slot; quick focused unit tests run where you are. On the M1 the ≥10 GiB disk guard, the no-sync-window rule and PHX admission before a lead's launch there still hold ([references/cross-machine.md](references/cross-machine.md) § 5).
+- **Two Macs (owner ruling 2026-12-11).** Both Macs, the M4 and the M1 Pro, are at home nearly always. Work is divided between them: either Mac takes builds, suites and lanes, and neither is a test-only rig. Deploys are the one exception: deploy hops (release, install, restart, live proof, seat reconnect) stay on the M4, and the M1 stays read-only for deploys until the owner authorizes M1 deploys (`deploy-local-prod`). Performance is measured on the M1, the weaker chip: timing budgets, perf rows and "is it fast enough" checks run there.
+  **Heavy jobs** (full suites, builds, E2E, XCUITest) never bypass their Mac's heavy admission, and you never take a second slot yourself. The admission limits as they stand: `heavy-run` (golems `docs/heavy-run.md`) has 1 lane slot on the M1 and 2 on the M4, both M4 slots behind its pressure gate; a pre-push or full suite run through `scripts/hooks/heavy-suite.py` takes one of that tool's own slots, max 3 per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`). The two are separate locks, so one `heavy-run` job and up to three `heavy-suite.py` jobs can run at once on the same Mac. A child that only reads or edits files takes no slot; quick focused unit tests run where you are. On the M1 the ≥10 GiB disk guard, the no-sync-window rule and PHX admission before any launch on the M1 still hold ([references/cross-machine.md](references/cross-machine.md) § 5).
 - Superseded placements, kept as history: the 2026-10-18 ruling that made the M1 Pro a test rig only, and the 2026-10-28 ruling that defaulted every full suite to the M1 with up to 3 heavy lanes. The two-Macs rule above replaces both.
 - Dispatching to the other Mac (linked T3 environment, remote code writes, project ids, admission ledger)? Read [references/cross-machine.md](references/cross-machine.md). It replaces the m1-router launch transport.
 

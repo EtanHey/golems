@@ -229,9 +229,20 @@ test('two-Macs placement keeps admission and vendor proof gates', () => {
   const text = read('skills/golem-powers/agent-routing/SKILL.md').split('## Dispatch Boundaries')[1].split('## Lead Topology')[0];
   for (const rule of [
     '**Two Macs (owner ruling 2026-12-11).**', 'Work is divided between them', 'Performance is measured on the M1',
-    'one at a time per Mac through that Mac\'s heavy slot (`heavy-run`', 'quick focused unit tests run where you are',
-    '≥10 GiB disk guard', 'no-sync-window rule', 'PHX admission',
+    'never bypass their Mac\'s heavy admission', '`heavy-run` (golems `docs/heavy-run.md`) has 1 lane slot on the M1 and 2 on the M4, both M4 slots behind its pressure gate',
+    '`scripts/hooks/heavy-suite.py` takes one of that tool\'s own slots, max 3 per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`)',
+    'The two are separate locks', 'quick focused unit tests run where you are',
+    '≥10 GiB disk guard', 'no-sync-window rule', 'PHX admission before any launch on the M1',
+    'Deploys are the one exception: deploy hops (release, install, restart, live proof, seat reconnect) stay on the M4, and the M1 stays read-only for deploys',
   ]) assert.ok(text.includes(rule), rule);
+  // Review r1 B1/B2: no single-job-per-Mac promise the tools do not keep, and PHX is not narrowed to leads.
+  assert.doesNotMatch(text, /one at a time per Mac/);
+  assert.doesNotMatch(text, /PHX admission before a lead's launch/);
+  const hop = read('skills/golem-powers/agent-routing/SKILL.md').split('- **Deploy hops:**')[1].split('\n\n')[0];
+  assert.match(hop, /Deploy hops stay on the M4 and the M1 stays read-only for deploys \(§ Dispatch Boundaries › Two Macs, the deploy exception\)/);
+  assert.match(read('skills/golem-powers/orc/agents/deploy-local-prod.md'), /§ Dispatch Boundaries › Two Macs, the deploy exception/);
+  const admission = read('skills/golem-powers/agent-routing/references/cross-machine.md').split('## 5. Admission')[1];
+  for (const rule of ['never bypass their Mac\'s heavy admission', '1 lane slot on the M1 and 2 on the M4', 'max 3 per Mac by default', 'precedes any launch on the M1']) assert.ok(admission.includes(rule), rule);
   // The superseded placements stay as history only, never as live rules.
   assert.doesNotMatch(text, /^- M1 placement \(Etan, 2026-10-28\)/m);
   assert.doesNotMatch(text, /max 3 heavy lanes/);
@@ -245,7 +256,13 @@ test('pool usage states the owner rule once and withdraws the ceiling and half r
   const skill = read('skills/golem-powers/agent-routing/SKILL.md');
   const pools = skill.split('### Using the pools (owner ruling 2026-12-11)')[1]?.split('\n### ')[0];
   assert.ok(pools, 'pool usage section is required');
-  for (const rule of ['Use every pool', 'Never empty a pool at the start of its week', 'Never launch a batch that will be cut off part way', 'one at a time', 'three uses', 'no daily percentage ceiling', 'under half']) assert.ok(pools.includes(rule), rule);
+  for (const rule of ['Use every pool', 'Never empty a pool at the start of its week', 'Never launch a batch that will be cut off part way', 'one at a time', 'three uses', 'no daily percentage ceiling', 'under half',
+    // Review r1 B4: sizing a batch is planning, never a brake on a running agent (fleet canon #5).
+    'the dispatcher planning before it dispatches, not a usage brake: nothing pauses, slows or refuses an agent that is already running (fleet canon #5)',
+    // Review r1 B3: the one exception agrees with § Antigravity's two-child design-help cap.
+    'The one exception is the tokenlayer dashboard\'s design help, which keeps its existing cap of at most two Gemini children at once']) assert.ok(pools.includes(rule), rule);
+  assert.doesNotMatch(pools, /limit is unchanged/);
+  assert.match(skill, /Design help only: at most two Gemini children/);
   assert.equal(skill.split('### Using the pools').length, 2, 'the rule is stated once');
 });
 

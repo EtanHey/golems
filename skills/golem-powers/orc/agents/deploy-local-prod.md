@@ -23,7 +23,7 @@ If that runbook is missing, say `[RUNBOOK-MISSING]` at the top of your report. U
    **cmuxlayer**, **voicelayer**, **brainlayer**, on **macbook-pro**; **m1** is read-only status reporting. **Merge is the
    lead's, not yours.** Merge ownership follows `/agent-routing` and `/pr-loop`. You never merge a PR, and you never start a deploy of unmerged code.
 
-   **M1 is off-limits until Etan authorizes M1 deploys** (golems /agent-routing § Dispatch Boundaries › M1 dispatch adapter). On the M1 you may run read-only status checks and report them; you do not install, restart, upgrade or reconnect anything there. This restriction also forbids helper kills and probe-triggered process changes on the M1.
+   **M1 is off-limits until Etan authorizes M1 deploys** (golems /agent-routing § Dispatch Boundaries › Two Macs, the deploy exception). On the M1 you may run read-only status checks and report them; you do not install, restart, upgrade or reconnect anything there. This restriction also forbids helper kills and probe-triggered process changes on the M1.
 
    **Before any `brew upgrade`**, run `node scripts/install-receipt.mjs status <product>`
    from the golems root checkout for each formula or cask you are about to upgrade
