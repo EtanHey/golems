@@ -8,10 +8,11 @@ import json
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 RUN, SKIP = 0, 1
+SKEW = timedelta(minutes=5)  # clock-skew allowance before a time counts as "in the future"
 
 
 def default_state(name):
@@ -39,20 +40,36 @@ def parse_time(value):
     return parsed if parsed.tzinfo is not None else None
 
 
-def load_state(path):
-    """Return (state, problem). problem is None when the state file was read cleanly."""
+def load_state(path, now, fields=None):
+    """Return (state, problem). problem is None only when the state is complete and believable.
+
+    Any problem (missing, unreadable, undecodable, not a JSON object, no valid last_pass_at,
+    a last_pass_at in the future, or a field in `fields` missing or failing its check) returns
+    an empty state, so the gate treats the check as a fresh baseline: it runs and rewrites the
+    file. A corrupt state must never make a gate skip forever.
+    """
     try:
-        text = Path(path).read_text()
+        text = Path(path).read_bytes().decode('utf-8')
     except FileNotFoundError:
         return {}, 'no state yet'
     except OSError as error:
         return {}, 'state unreadable (%s)' % error.__class__.__name__
+    except UnicodeDecodeError:
+        return {}, 'state is not UTF-8'
     try:
         data = json.loads(text)
     except ValueError:
         return {}, 'state is not JSON'
     if not isinstance(data, dict):
         return {}, 'state is not a JSON object'
+    last = parse_time(data.get('last_pass_at'))
+    if last is None:
+        return {}, 'state has no valid last_pass_at'
+    if last > now + SKEW:
+        return {}, 'state last_pass_at %s is in the future' % last.isoformat()
+    for name, check in sorted((fields or {}).items()):
+        if name not in data or not check(data[name]):
+            return {}, 'state field %s is missing or invalid' % name
     return data, None
 
 

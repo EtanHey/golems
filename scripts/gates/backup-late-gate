@@ -2,11 +2,11 @@
 """T3 scheduled-task gate for the late-BrainLayer-backup alarm. Exit 0 = run (raise the alarm), 1 = skip.
 
 Reads BrainLayer's daily backup receipts (JSONL, default
-~/.local/share/brainlayer/logs/backup-daily.log) and finds the newest backup
-that was uploaded and verified, the same rule BrainLayer's own observability
-uses. Runs when that backup is older than --older-than-hours, when there is
-none, or when the log cannot be read. One alarm per newest backup, repeated
-every --repeat-hours while it stays late. See docs/scheduled-task-gates.md.
+~/.local/share/brainlayer/logs/backup-daily.log) and takes the last successful
+receipt in log order, as BrainLayer's observability_backup._daily_snapshot does.
+Runs when that copy failed its Drive MD5 check, is older than --older-than-hours,
+is missing, or the log cannot be read. One alarm per state of the backup, repeated
+every --repeat-hours while it stays bad. See docs/scheduled-task-gates.md.
 """
 import argparse
 import json
@@ -16,12 +16,11 @@ from pathlib import Path
 import sys
 
 sys.dont_write_bytecode = True  # never leave __pycache__ in the golems checkout
-from gatelib import RUN, SKIP, default_state, finish, load_state, parse_now, parse_time  # noqa: E402
+from gatelib import RUN, SKEW, SKIP, default_state, finish, load_state, parse_now, parse_time  # noqa: E402
 
 NAME = 'backup-late-gate'
 DEFAULT_LOG = Path.home() / '.local' / 'share' / 'brainlayer' / 'logs' / 'backup-daily.log'
 DATED = re.compile(r'(\d{4}-\d{2}-\d{2})\.db(?:\.gz|\.zst)?$')
-SKEW = timedelta(minutes=5)
 
 
 def parse_args():
@@ -53,9 +52,15 @@ def created_at(receipt):
     return None
 
 
-def newest_backup(log):
-    """Newest verified, uploaded backup time, or None. Raises OSError if the log can't be read."""
-    newest = None
+def last_backup(log):
+    """(time, verified) of the last successful backup in log order, or None. Raises OSError if unreadable.
+
+    Mirrors BrainLayer's observability_backup._daily_snapshot: real receipts (not
+    BackupAlreadyRunningError), walked newest last; the last one with uploaded and
+    verified true, a non-empty Drive name and a snapshot time wins. It counts as
+    verified only when drive_md5_match is absent or literally true.
+    """
+    found = None
     with open(str(log), 'rb') as handle:
         for raw in handle:
             try:
@@ -64,29 +69,35 @@ def newest_backup(log):
                 continue
             if not isinstance(receipt, dict) or receipt.get('backup_log_provenance') != 'real':
                 continue
+            if receipt.get('error_type') == 'BackupAlreadyRunningError':
+                continue
             if receipt.get('uploaded') is not True or receipt.get('verified') is not True:
                 continue
-            if receipt.get('drive_md5_match') is False:
-                continue
             drive = receipt.get('drive_file')
-            if not (drive.get('name') if isinstance(drive, dict) else drive):
+            name = drive.get('name') if isinstance(drive, dict) else drive
+            if not isinstance(name, str) or not name:
                 continue
             when = created_at(receipt)
-            if when is not None and (newest is None or when > newest):
-                newest = when
-    return newest
+            if when is None:
+                continue
+            found = (when, 'drive_md5_match' not in receipt or receipt.get('drive_md5_match') is True)
+    return found
 
 
 def main():
     args = parse_args()
     now = parse_now(args.now)
     try:
-        newest = newest_backup(args.log)
+        last = last_backup(args.log)
     except OSError as error:
         key, reason = 'unreadable', 'backup log %s unreadable (%s)' % (args.log, error.__class__.__name__)
     else:
+        newest, verified = last if last is not None else (None, False)
         if newest is None:
             key, reason = 'none', 'no uploaded and verified backup in %s' % args.log
+        elif not verified:
+            key = 'unverified:' + newest.isoformat()
+            reason = 'newest backup %s failed its Drive MD5 check (BrainLayer: db_snapshot_unverified)' % newest.isoformat()
         elif newest > now + SKEW:
             key, reason = 'skew:' + newest.isoformat(), 'newest backup %s is dated in the future' % newest.isoformat()
         else:
@@ -97,11 +108,14 @@ def main():
             key = newest.isoformat()
             reason = 'newest verified backup %s is %.1f h old (threshold %g h)' % (key, age, args.older_than_hours)
 
-    state, _problem = load_state(args.state)
-    last = parse_time(state.get('last_pass_at'))
-    if state.get('alarm_key') == key and last is not None \
-            and now - last < timedelta(hours=args.repeat_hours):
-        return finish(SKIP, '%s; already alarmed at %s, repeats after %g h' % (reason, last.isoformat(), args.repeat_hours))
+    state, problem = load_state(args.state, now, {'alarm_key': lambda v: isinstance(v, str) and bool(v)})
+    if problem:
+        reason += '; %s, alarming once to set a baseline' % problem
+    alarmed = parse_time(state.get('last_pass_at'))
+    if state.get('alarm_key') == key and alarmed is not None \
+            and now - alarmed < timedelta(hours=args.repeat_hours):
+        return finish(SKIP, '%s; already alarmed at %s, repeats after %g h'
+                      % (reason, alarmed.isoformat(), args.repeat_hours))
     return finish(RUN, reason, args.state, {'version': 1, 'last_pass_at': now.isoformat(), 'alarm_key': key})
 
 
