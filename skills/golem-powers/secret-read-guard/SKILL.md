@@ -1,6 +1,6 @@
 ---
 name: secret-read-guard
-description: Refuse provider-format secret values in any tool input and reads that would print secret files, helper output, keychain or environment.
+description: Refuse secret values in tool input, and reads that print secret files, helper output, keychain or env; masked reader.
 ---
 
 # Secret read guard
