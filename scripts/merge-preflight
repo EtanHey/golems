@@ -192,7 +192,10 @@ def admin_bypass_line(repo, branch, deadline):
             return BYPASS_UNKNOWN
         protection = watch['gh_json'](['api', f'repos/{repo}/branches/{quote(branch, safe="")}/protection'],
                                       timeout=max(.001, deadline - time.monotonic()), unprotected_ok=True)
-        classic = protection.get('required_status_checks') if isinstance(protection, dict) else 'unreadable'
+        # Only pr-watch's unprotected-404 path gives an explicit None; a missing key is unread, and so
+        # is a protected branch with no required checks (GitHub omits the key there too): fail closed.
+        classic = (protection['required_status_checks']
+                   if isinstance(protection, dict) and 'required_status_checks' in protection else 'unread')
         if classic is not None and not (isinstance(classic, dict) and classic.get('strict') is False):
             return 'admin not allowed: classic protection bypass unknown; update the branch'
         for ruleset_id in strict_ids:

@@ -388,7 +388,13 @@ class AdminBypassTests(unittest.TestCase):
         for protection, line in [
                 (dict(required_status_checks=dict(strict=True, contexts=[])),
                  'admin not allowed: classic protection bypass unknown; update the branch'),
-                ('error', 'admin not allowed: ruleset bypass unknown; update the branch')]:
+                ('error', 'admin not allowed: ruleset bypass unknown; update the branch'),
+                # Unread: only the unprotected-404 path's explicit None means no classic protection.
+                ({}, 'admin not allowed: classic protection bypass unknown; update the branch'),
+                # A real protection object with no required checks omits the key; kept fail-closed.
+                (dict(url='https://api.github.com/repos/owner/repo/branches/master/protection',
+                      enforce_admins=dict(enabled=False)),
+                 'admin not allowed: classic protection bypass unknown; update the branch')]:
             with self.subTest(protection=protection):
                 rc, lines, _ = self.gate(protection=protection)
                 self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
