@@ -796,7 +796,7 @@ TOKEN_PRINTERS_DENY = [
     ("gh auth token --hostname github.com", "GitHub CLI"),
     ("gh auth token -h github.com -u someone", "GitHub CLI"),
     ("gh auth token --no-refresh", "GitHub CLI"),
-    ("/opt/homebrew/bin/gh auth token", "GitHub CLI"),
+    ("/usr/local/bin/gh auth token", "GitHub CLI"),
     ("GH auth token", "GitHub CLI"),
     ("gh auth status -t", "GitHub CLI"),
     ("gh auth status --show-token", "GitHub CLI"),
