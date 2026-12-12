@@ -12,6 +12,8 @@ preview itself was refused.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import fcntl
 import fnmatch
 import getpass
@@ -21,6 +23,7 @@ import os
 from pathlib import Path
 import plistlib
 import pwd
+import re
 import socket
 import stat
 import subprocess
@@ -30,10 +33,35 @@ import time
 import unicodedata
 import zipfile
 
-KINDS = ('app-bundle-with-release', 'build-output', 'cache')
+KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'unreleased-bundle')
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
+UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'authority_line'}
+KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'unreleased-bundle': UNRELEASED_KEYS}
+# unreleased-bundle: the five checks, in receipt order. Every one must pass.
+UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
+# Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
+# one of them. Exact on-disk spelling (the path walk refuses any other spelling).
+ROLLBACK_STORES = frozenset((
+    'VoiceBar-rollback.noindex',
+))
+# Folders whose apps count as installed (plus ~/Applications). Searched recursively, following
+# symlinked folders (each folder once); a .app is not descended into. Hitting either bound refuses.
+SYSTEM_APP_DIRS = ('/Applications',)
+HOME_APP_DIRS = ('Applications',)
+MAX_APP_SCAN_DEPTH = 32
+MAX_APP_SCAN_DIRS = 50_000
+# Info.plist keys a build stamps its identity into (VoiceLayer's flow-bar/build-app.sh).
+COMMIT_KEY, DESCRIBE_KEY = 'GitCommit', 'GitDescribe'
+# Content deny classes that stay on for unreleased-bundle. The model list is off (bundles ship
+# models); the secret list stays on minus the three name patterns node_modules build products hit.
+UNRELEASED_DENY = frozenset(('database', 'backup', 'session history', 'secret'))
+UNRELEASED_DENY_SKIP = frozenset(('*token*', '*secret*', '*credential*'))
+MAX_AUTHORITY_BYTES = 16 * 1024 * 1024
+LAUNCH_SERVICES_JXA = ('ObjC.import("AppKit"); function run(argv) { var u = '
+                       '$.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(argv[0]); '
+                       'return u.isNil() ? "none" : "path:" + u.path.js; }')
 BUILD_OUTPUT_NAMES = frozenset(
     (Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt').read_text().split())
 # Closed list of cache directories, relative to the home. Exact paths only.
@@ -115,15 +143,19 @@ def home_dir():
     return Path(home)
 
 
-def deny_class(name, ancestors, size=None, is_file=False):
+def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=frozenset()):
+    """The first deny class the name falls in, among labels (None = every class), ignoring the
+    name patterns in skip."""
+    def on(label):
+        return labels is None or label in labels
     folded = name.casefold()
     for label, patterns in DENY_PATTERNS.items():
-        if any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns):
+        if on(label) and any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns if pattern not in skip):
             return label
     lowered = {part.casefold() for part in ancestors}
-    if is_file and folded.endswith('.bin') and (lowered & MODEL_DIRS or (size or 0) > LARGE_BIN):
+    if on('model') and is_file and folded.endswith('.bin') and (lowered & MODEL_DIRS or (size or 0) > LARGE_BIN):
         return 'model'
-    if is_file and folded.endswith('.jsonl') and lowered & SESSION_DIRS:
+    if on('session history') and is_file and folded.endswith('.jsonl') and lowered & SESSION_DIRS:
         return 'session history'
     return None
 
@@ -135,12 +167,12 @@ def validate_entry(entry, home):
     if not isinstance(entry, dict):
         raise Refused('entry is not an object')
     kind = entry.get('kind')
-    allowed = ENTRY_KEYS | (APP_KEYS if kind == 'app-bundle-with-release' else set())
+    allowed = ENTRY_KEYS | KIND_KEYS.get(kind, set())
     extra = set(entry) - allowed
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
-        if key == 'release':
+        if key in ('release', 'identity'):
             continue
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             raise Refused(f'field {key!r} must be a non-empty string')
@@ -184,7 +216,67 @@ def validate_entry(entry, home):
             raise Refused('release repo must be owner/name and asset a literal file name')
         if release['tag'] not in (entry['version'], 'v' + entry['version']):
             raise Refused('release tag does not match the bundle version')
+    if kind == 'unreleased-bundle':
+        validate_unreleased(entry, target, rel)
     return target
+
+
+def validate_unreleased(entry, target, rel):
+    """Shape of an unreleased-bundle entry: the owner record and the identity it names."""
+    if not target.name.endswith('.app'):
+        raise Refused('unreleased-bundle path must end in .app')
+    if fold(rel.parts[0]) == fold('Applications'):
+        raise Refused('unreleased-bundle never removes an installed app under ~/Applications')
+    record = entry['authority_file']
+    if any(ch in record for ch in '\0\n\r'):
+        raise Refused('authority_file contains control characters')
+    if not os.path.isabs(record) or os.path.normpath(record) != record:
+        raise Refused('authority_file must be an absolute, normalized path')
+    if fold(record).startswith(fold(str(target)) + '/'):
+        raise Refused('authority_file is inside the bundle it authorizes removing')
+    line = entry['authority_line']
+    if any(ch in line for ch in '\0\n\r'):
+        raise Refused('authority_line must be one line')
+    if entry['version'] not in line:
+        raise Refused('authority_line must name the version it rules on')
+    identity = entry.get('identity')
+    if not isinstance(identity, dict) or len(identity) != 1 or not set(identity) <= {'commit', 'tag'}:
+        raise Refused('identity must hold exactly one of "commit" or "tag"')
+    if 'commit' in identity:
+        if not isinstance(identity['commit'], str) or not re.fullmatch('[0-9a-f]{40}', identity['commit']):
+            raise Refused('identity commit must be a full 40-character lowercase hex SHA')
+    else:
+        tag = identity['tag']
+        if not isinstance(tag, str) or not tag or any(ch.isspace() for ch in tag):
+            raise Refused('identity tag must be a non-empty string with no whitespace')
+        if tag not in (entry['version'], 'v' + entry['version']):
+            raise Refused('identity tag does not match the bundle version')
+    if not names_the_bundle(line, target.name, identity):
+        raise Refused('authority_line must name this bundle: its file name, its commit (8+ hex) or its tag, '
+                      'as a whole token')
+
+
+# A token ends where no further name character follows; a trailing '.' or '-' counts only when a
+# name character comes after it ('2.4.0.' ends a sentence, '2.4.0.x' and '2.4.0-rc1' are other names).
+TOKEN_BEFORE = r'(?<![\w.+-])'
+TOKEN_AFTER = r'(?![\w+]|[.-][\w+])'
+
+
+def has_token(line, token):
+    return re.search(TOKEN_BEFORE + re.escape(token) + TOKEN_AFTER, line) is not None
+
+
+def names_the_bundle(line, file_name, identity):
+    """The ruling line names this bundle, not just its version: the bundle's file name, 8+ leading
+    hex of its commit, or its tag, each as a whole token."""
+    if has_token(line, file_name):
+        return True
+    if 'tag' in identity:
+        return has_token(line, identity['tag'])
+    # Same whole-token boundaries as the file name and the tag: '_01234567_x', '01234567.app.old' and
+    # 'Other-00b9d380-before-76d1e4ba.app' name another thing, not this commit.
+    return any(identity['commit'].startswith(match.lower())
+               for match in re.findall(TOKEN_BEFORE + r'[0-9a-fA-F]{8,40}' + TOKEN_AFTER, line))
 
 
 def check_overlaps(paths):
@@ -327,9 +419,10 @@ def identity_row(rel, info):
     return [rel, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode]
 
 
-def inspect_tree(bound, home, release_tree):
+def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset()):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
-    must equal the tree exactly."""
+    must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
+    and deny_skip drops single name patterns."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
@@ -346,7 +439,8 @@ def inspect_tree(bound, home, release_tree):
         if fold(name) == '.git':
             raise Refused(f'contains Git metadata: {rel}')
         if release_tree is None:
-            label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode))
+            label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode), deny_labels,
+                               deny_skip)
             if label:
                 raise Refused(f'contains {label} ({rel})')
         else:
@@ -519,7 +613,7 @@ def zip_tree(zip_path):
     return tree
 
 
-def check_app(bound, entry):
+def read_info_plist(bound):
     try:
         contents = os.open('Contents', DIR_FLAGS, dir_fd=bound.root_fd)
     except OSError:
@@ -540,10 +634,286 @@ def check_app(bound, entry):
         os.close(contents)
     if not isinstance(plist, dict):
         raise Refused('Contents/Info.plist is unreadable')
+    return plist
+
+
+def check_app(bound, entry):
+    plist = read_info_plist(bound)
     if plist.get('CFBundleIdentifier') != entry['bundle_id']:
         raise Refused(f'bundle id {plist.get("CFBundleIdentifier")!r} != {entry["bundle_id"]!r}')
     if plist.get('CFBundleShortVersionString') != entry['version']:
         raise Refused(f'bundle version {plist.get("CFBundleShortVersionString")!r} != {entry["version"]!r}')
+    return plist
+
+
+# ---------------------------------------------------------------- unreleased-bundle checks
+
+MAX_ANCESTORS = 4096
+
+
+def inside_by_identity(path, root_info):
+    """True when the directory root_info describes is one of path's ancestors, judged by (st_dev, st_ino)
+    while climbing '..' from path's folder, never by spelling: a firmlink spelling such as
+    /System/Volumes/Data/Users/... still lands on the target's inode. Any error refuses (fail closed)."""
+    want = (root_info.st_dev, root_info.st_ino)
+    try:
+        fd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as error:
+        raise Refused(f'cannot tell whether the authority file is inside the bundle: {error.strerror}') from None
+    try:
+        for _ in range(MAX_ANCESTORS):
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) == want:
+                return True
+            parent = os.open('..', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=fd)
+            parent_info = os.fstat(parent)
+            os.close(fd)
+            fd = parent
+            if (parent_info.st_dev, parent_info.st_ino) == (info.st_dev, info.st_ino):
+                return False
+        raise Refused('cannot tell whether the authority file is inside the bundle: too many ancestors')
+    except OSError as error:
+        raise Refused(f'cannot tell whether the authority file is inside the bundle: {error.strerror}') from None
+    finally:
+        os.close(fd)
+
+
+def check_authority(entry, bound):
+    """The owner record file holds the ruling line verbatim, outside the bound bundle. Returns
+    (record sha256, line number)."""
+    path = entry['authority_file']
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise Refused(f'authority file does not exist: {path}') from None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise Refused('authority file is a symlink') from None
+        raise Refused(f'authority file unreadable: {error.strerror}') from None
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused('authority file is not a regular file')
+        data = handle.read(MAX_AUTHORITY_BYTES + 1)
+    if len(data) > MAX_AUTHORITY_BYTES:
+        raise Refused('authority file is over the size cap')
+    if os.path.realpath(path) != path:
+        raise Refused('authority file is reached through a symlink')
+    if inside_by_identity(path, bound.info):
+        raise Refused('authority_file is inside the bundle it authorizes removing (same directory inode)')
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Refused('authority file is not UTF-8') from None
+    lines = [line[:-1] if line.endswith('\r') else line for line in text.split('\n')]
+    if entry['authority_line'] not in lines:
+        raise Refused('authority line is not in the record file verbatim')
+    return sha256_bytes(data), lines.index(entry['authority_line']) + 1
+
+
+def check_store(target, home):
+    """The target sits inside an allow-listed rollback store, and not inside another bundle."""
+    rel = target.relative_to(home).parts
+    for store in sorted(ROLLBACK_STORES):
+        depth = len(Path(store).parts)
+        if len(rel) > depth and rel[:depth] == Path(store).parts:
+            if any(fold(part).endswith('.app') for part in rel[depth:-1]):
+                raise Refused('target is inside another app bundle')
+            return
+    raise Refused(f'target is not inside an allow-listed rollback store ({", ".join(sorted(ROLLBACK_STORES))})')
+
+
+def check_identity(bound, entry):
+    """Info.plist ties the bundle to the entry's commit or tag; anything it cannot tell refuses."""
+    plist = check_app(bound, entry)
+    describe = plist.get(DESCRIBE_KEY)
+    if not isinstance(describe, str) or not describe:
+        raise Refused(f'cannot tell the build identity: Info.plist has no {DESCRIBE_KEY}')
+    identity = entry['identity']
+    if 'commit' in identity:
+        recorded = plist.get(COMMIT_KEY)
+        if not isinstance(recorded, str) or not re.fullmatch('[0-9a-fA-F]{40}', recorded):
+            raise Refused(f'cannot tell the build commit: Info.plist has no full {COMMIT_KEY}')
+        if recorded.lower() != identity['commit']:
+            raise Refused(f'Info.plist {COMMIT_KEY} {recorded} != entry commit {identity["commit"]}')
+        if describe.endswith('-dirty'):
+            raise Refused(f'built from a dirty tree ({DESCRIBE_KEY} {describe}); not the commit alone')
+        # git describe --tags --dirty --always: '<tag>' at a tag, '<tag>-<n>-g<abbrev>' after one. A bare
+        # abbreviated SHA (no tag reachable, or build-app.sh's rev-parse --short fallback) never carries
+        # -dirty, so it cannot say the tree was clean.
+        described = re.fullmatch(r'.+-[0-9]+-g([0-9a-f]{7,40})', describe)
+        at_tag = describe in (entry['version'], 'v' + entry['version'])
+        if not at_tag and not (described and identity['commit'].startswith(described.group(1))):
+            raise Refused(f'cannot tell the build was clean: {DESCRIBE_KEY} {describe!r} is neither the version tag '
+                          f'nor <tag>-<n>-g<commit prefix>')
+    elif describe != identity['tag']:
+        raise Refused(f'Info.plist {DESCRIBE_KEY} {describe!r} is not the tag {identity["tag"]!r}')
+
+
+def launch_services_app(bundle_id):
+    """The app the system launches for bundle_id, from LaunchServices: a path, or None when no app is
+    registered for it. Anything else (no osascript, an error, an odd answer) refuses."""
+    try:
+        result = subprocess.run(['osascript', '-l', 'JavaScript', '-e', LAUNCH_SERVICES_JXA, bundle_id],
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused(f'cannot tell which app the system launches (osascript {type(error).__name__})') from None
+    answer = result.stdout.strip()
+    if result.returncode != 0 or result.stderr.strip():
+        raise Refused(f'cannot tell which app the system launches (osascript exit {result.returncode})')
+    if answer == 'none':
+        return None
+    if answer.startswith('path:') and os.path.isabs(answer[5:]) and '\n' not in answer:
+        return answer[5:]
+    raise Refused('cannot tell which app the system launches (unreadable LaunchServices answer)')
+
+
+def is_target(path, bound):
+    """path is, or resolves through symlinks to, the bound target, a folder inside it or one around it."""
+    real, target = fold(os.path.realpath(path)), fold(str(bound.target))
+    if real == target or real.startswith(target + '/') or target.startswith(real.rstrip('/') + '/'):
+        return True
+    try:
+        return os.path.samestat(os.stat(path), bound.info)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR):
+            return False  # gone, or a dangling link: its resolved path above is what it can be
+        raise Refused(f'cannot tell whether {path} is the target ({error.strerror})') from None
+
+
+def installed_candidates(home):
+    """Every .app (any case) in the installed-app folders and every folder below them, following
+    symlinked folders once each. A .app is not descended into. Anything unlistable refuses, and so does
+    a tree deeper or larger than the bounds: a scan that stops early cannot rule anything out."""
+    seen, budget = set(), [MAX_APP_SCAN_DIRS]
+
+    def scan(folder, depth):
+        if depth > MAX_APP_SCAN_DEPTH:
+            raise Refused(f'{folder} is more than {MAX_APP_SCAN_DEPTH} folders deep; cannot rule out the installed app')
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise Refused(f'more than {MAX_APP_SCAN_DIRS} folders under the installed-app folders; '
+                          'cannot rule out the installed app')
+        try:
+            with os.scandir(folder) as listing:
+                entries = sorted((e.name, e.is_symlink(), e.is_dir(follow_symlinks=False)) for e in listing)
+        except OSError as error:
+            raise Refused(f'cannot list {folder} to rule out the installed app ({error.strerror})') from None
+        for name, is_link, is_dir in entries:
+            path = folder / name
+            if fold(name).endswith('.app'):
+                yield path
+                continue
+            if not (is_dir or is_link):
+                continue
+            try:
+                info = os.stat(path)
+            except OSError as error:
+                if error.errno in (errno.ENOENT, errno.ENOTDIR):
+                    continue  # a dangling link, or gone mid-scan: nothing to launch there
+                raise Refused(f'cannot read {path} to rule out the installed app ({error.strerror})') from None
+            if stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) not in seen:
+                seen.add((info.st_dev, info.st_ino))
+                yield from scan(path, depth + 1)
+
+    for folder in [Path(d) for d in SYSTEM_APP_DIRS] + [home / d for d in HOME_APP_DIRS]:
+        try:
+            info = os.stat(folder)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise Refused(f'cannot read {folder} to rule out the installed app ({error.strerror})') from None
+        if (info.st_dev, info.st_ino) not in seen:
+            seen.add((info.st_dev, info.st_ino))
+            yield from scan(folder, 0)
+
+
+def check_not_installed(bound, entry, home):
+    """The target is not the app the system would launch for the bundle id, and nothing in the
+    installed-app folders is, or resolves to, the target."""
+    launched = launch_services_app(entry['bundle_id'])
+    if launched and is_target(launched, bound):
+        raise Refused(f'target is the app the system launches for {entry["bundle_id"]} ({launched})')
+    for path in installed_candidates(home):
+        if is_target(path, bound):
+            raise Refused(f'target is the installed app {path}')
+
+
+def _process_executables_from_kernel():
+    """(pid, executable path) for every process, from the kernel (libproc). Refuses when it cannot
+    read them all; a process that exits between the listing and the lookup is skipped."""
+    try:
+        lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    except OSError:
+        raise Refused('cannot list process executables (libproc unavailable)') from None
+    count = lib.proc_listallpids(None, 0)
+    if count <= 0:
+        raise Refused('cannot list process executables (proc_listallpids failed)')
+    capacity = count + 256
+    pids = (ctypes.c_int * capacity)()
+    count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+    if count <= 0 or count >= capacity:
+        raise Refused('cannot list process executables (the process table changed size)')
+    listed = []
+    for pid in pids[:count]:
+        if pid == 0:
+            continue  # kernel_task has no executable
+        buffer = ctypes.create_string_buffer(4096)
+        if lib.proc_pidpath(pid, buffer, ctypes.sizeof(buffer)) <= 0:
+            if ctypes.get_errno() == errno.ESRCH:
+                continue
+            raise Refused(f'cannot read the executable of process {pid}')
+        listed.append((pid, os.fsdecode(buffer.value)))
+    return listed
+
+
+process_executables = _process_executables_from_kernel
+
+
+def check_no_process(target):
+    prefix = fold(str(target)) + '/'
+    for pid, executable in process_executables():
+        if any(fold(path).startswith(prefix) for path in (executable, os.path.realpath(executable))):
+            raise Refused(f'process {pid} runs {executable} from inside the bundle')
+
+
+def run_check(checks, name, check, *args):
+    """Run one unreleased-bundle check and record pass/fail; any error is a failure, never a pass."""
+    try:
+        value = check(*args)
+    except Refused as error:
+        checks[name] = f'fail: {error}'
+        return None
+    except Exception as error:
+        checks[name] = f'fail: cannot evaluate ({type(error).__name__}: {error})'
+        return None
+    checks[name] = 'pass'
+    return value
+
+
+def failed_checks(checks, names=UNRELEASED_CHECKS):
+    """Refuse unless every named check passed ('not evaluated' is not a pass)."""
+    failed = [f'{name}: {checks[name][6:] if checks[name].startswith("fail: ") else checks[name]}'
+              for name in names if checks[name] != 'pass']
+    if failed:
+        raise Refused('; '.join(failed))
+
+
+def unreleased_slow_checks(checks, bound, entry, target, home):
+    """The checks that can take long (LaunchServices waits up to 60 s). They run first, so the record and
+    the process list are read after them, not before."""
+    run_check(checks, 'identity', check_identity, bound, entry)
+    run_check(checks, 'not_installed', check_not_installed, bound, entry, home)
+    run_check(checks, 'rollback_store', check_store, target, home)
+
+
+def unreleased_late_checks(checks, bound, entry, target, result):
+    """The checks whose answer can change any moment: the owner record and the running processes.
+    On apply they are the last thing read before the removal starts."""
+    pinned = run_check(checks, 'authority', check_authority, entry, bound)
+    if pinned:
+        result['authority_sha256'], result['authority_line_number'] = pinned
+    run_check(checks, 'no_process', check_no_process, target)
 
 
 # ---------------------------------------------------------------- evaluation
@@ -569,12 +939,21 @@ def evaluate(entries, home, releases):
             continue
         entry, target = entries[index], Path(path)
         try:
+            checks = None
+            if entry['kind'] == 'unreleased-bundle':
+                checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
             with check_path(target, home) as bound:
-                release_tree = None
+                release_tree, deny_labels, deny_skip = None, None, frozenset()
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)
                     release_tree = releases.tree(entry['release'])
-                result['bytes'], result['tree_sha256'] = inspect_tree(bound, home, release_tree)
+                if checks is not None:
+                    unreleased_slow_checks(checks, bound, entry, target, home)
+                    unreleased_late_checks(checks, bound, entry, target, result)
+                    failed_checks(checks)
+                    deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
+                result['bytes'], result['tree_sha256'] = inspect_tree(bound, home, release_tree, deny_labels,
+                                                                      deny_skip)
                 result['root'] = bound.root_id()
             unused(target)
             result.update(verdict='ELIGIBLE', why='all checks passed')
@@ -658,17 +1037,32 @@ def remove_bound(bound, ids):
 
 
 def remove_entry(entry, home, plan):
-    """lsof first (slow), then the path, bundle and identity checks on fds, then removal."""
+    """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
+
+    unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
+    the store) first, then the tree identity walk, then the owner record and the process list as
+    the last reads before the removal, so neither can change unseen behind a slow check."""
     unused(Path(entry['path']))
     target = validate_entry(entry, home)
+    unreleased = entry['kind'] == 'unreleased-bundle'
     with check_path(target, home) as bound:
         if entry['kind'] == 'app-bundle-with-release':
             check_app(bound, entry)
+        if unreleased:
+            recheck = {}
+            checks = recheck['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
+            unreleased_slow_checks(checks, bound, entry, target, home)
+            failed_checks(checks, ('identity', 'not_installed', 'rollback_store'))
         if bound.root_id() != plan.get('root'):
             raise Refused('the directory at the path is not the one previewed')
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
+        if unreleased:
+            unreleased_late_checks(checks, bound, entry, target, recheck)
+            failed_checks(checks)
+            if recheck.get('authority_sha256') != plan.get('authority_sha256'):
+                raise Refused('the authority record changed since the preview')
         remove_bound(bound, ids)
 
 
@@ -735,7 +1129,17 @@ def row(mode, entry, result, preview_id):
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
-            'bytes': result.get('bytes'), 'verdict': result['verdict'], 'why': result.get('why')}
+            'bytes': result.get('bytes'), 'verdict': result['verdict'], 'why': result.get('why'),
+            **unreleased_fields(entry, result)}
+
+
+def unreleased_fields(entry, result):
+    """The owner record pin and each check's result, on unreleased-bundle rows only."""
+    if 'checks' not in result:
+        return {}
+    return {'authority_file': entry.get('authority_file'), 'authority_line': entry.get('authority_line'),
+            'authority_sha256': result.get('authority_sha256'),
+            'authority_line_number': result.get('authority_line_number'), 'checks': result['checks']}
 
 
 # ---------------------------------------------------------------- main
@@ -763,7 +1167,8 @@ def preview(raw, entries, home, state):
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
               'manifest_sha256': manifest_sha,
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
-                           'root': r.get('root'), 'bytes': r['bytes']} for r in results]}
+                           'root': r.get('root'), 'bytes': r['bytes'],
+                           'authority_sha256': r.get('authority_sha256')} for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
     receipts = Receipts(state)
     with receipts.open() as log:
@@ -812,7 +1217,8 @@ def apply(raw, entries, home, state, preview_id):
     results = evaluate(entries, home, ReleaseCache(state / 'work'))
     drift = [r['path'] for r, p in zip(results, planned)
              if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
-                                                    or r.get('root') != p.get('root'))]
+                                                    or r.get('root') != p.get('root')
+                                                    or r.get('authority_sha256') != p.get('authority_sha256'))]
     receipts = Receipts(state)
     status = 0
     with receipts.open() as log:
