@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fail-closed PreToolUse gate: refuse tool calls that would print a secret.
 
-Claude runs it on Bash, Monitor, Read and Grep; Codex runs it on Bash through
+Claude scans values on every tool, with path checks on Bash/Monitor/Read/Grep;
+Codex runs it on Bash through
 scripts/hooks/codex-policy-hook.py. The secret list is data
 (../secret-files.json); the masked reader (../scripts/masked-read.py) is the
 only sanctioned way to look at a listed file.
@@ -30,7 +31,7 @@ def masked_reader_hint():
             "(it prints the file's structure with every value replaced by <redacted len=N sha=...>).")
 
 
-def deny(reason, text=None, rule="secret-read"):
+def deny(reason, text=None, rule="secret-read", include_reader_hint=True):
     entry = {"ts": datetime.now().astimezone().isoformat(),
              "input_sha256": sha256((text or "").encode("utf-8", errors="surrogatepass")).hexdigest(),
              "rule": rule}
@@ -53,7 +54,8 @@ def deny(reason, text=None, rule="secret-read"):
     except Exception:
         hint = "Use the golems masked reader (secret-read-guard/scripts/masked-read.py) instead."
     # A reason that already names the reader (the process-listing rule) needs no file hint.
-    message = f"Blocked: {reason}." if "masked-read.py" in reason else f"Blocked: {reason}. {hint}"
+    message = (f"Blocked: {reason}." if not include_reader_hint or "masked-read.py" in reason
+               else f"Blocked: {reason}. {hint}")
     print(json.dumps({"decision": "block", "reason": message, "hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": message}}))
@@ -242,8 +244,10 @@ def directory_grep_reason(tool_input, absolute, cwd, secrets):
 def main():
     text, stage = None, "payload"
     try:
-        raw = sys.stdin.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
+        # Large Write/Edit payloads need value inspection too. Keep a hard cap
+        # (and the launcher's four-second watchdog), above the 2 MiB proof case.
+        raw = sys.stdin.read(4 * 1024 * 1024 + 1)
+        if len(raw) > 4 * 1024 * 1024:
             raise ValueError("payload exceeds inspection limit")
         stage = "JSON"
         payload = json.loads(raw)
@@ -251,12 +255,18 @@ def main():
         if not isinstance(payload, dict) or not isinstance(payload.get("tool_name"), str):
             raise ValueError("invalid tool payload")
         tool = payload["tool_name"]
-        if tool not in ("Bash", "Monitor", "Read", "Grep"):
-            print("{}")
-            return 0
         tool_input = payload.get("tool_input")
         if not isinstance(tool_input, dict):
             raise ValueError("tool_input must be an object")
+        stage = "secret values"
+        sys.path.append(str(Path(_HERE).parents[1] / "_shared"))
+        from secret_values import input_secret_reason
+        reason = input_secret_reason(tool_input)
+        if reason:
+            return deny(reason, raw, "secret-value", include_reader_hint=False)
+        if tool not in ("Bash", "Monitor", "Read", "Grep"):
+            print("{}")
+            return 0
         cwd = payload.get("cwd") or tool_input.get("cwd") or os.getcwd()
         if not isinstance(cwd, str) or not os.path.isabs(cwd):
             raise ValueError("cwd must be an absolute path")

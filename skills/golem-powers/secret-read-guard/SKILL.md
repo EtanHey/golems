@@ -1,6 +1,6 @@
 ---
 name: secret-read-guard
-description: Refuse tool calls that would print a secret file, helper output, keychain or environment; use masked reader.
+description: Refuse provider-format secret values in any tool input and reads that would print secret files, helper output, keychain or environment.
 ---
 
 # Secret read guard
@@ -10,6 +10,42 @@ Codex worker printed the Claude-proxy key with a plain `cat` of a settings
 file, and nothing stopped it.
 
 ## What it refuses
+
+**Provider-format secret values in any tool input.** Every string in
+`tool_input` is scanned, recursively through object keys, values and arrays,
+for every Claude tool: Write/Edit/MultiEdit content, Bash/Monitor commands,
+Read/Grep arguments and `mcp__*` arguments included. Other tools get this
+value scan only; the path checks below stay on Bash/Monitor/Read/Grep.
+Codex's Bash policy adapter runs the same shared scanner on the command.
+
+The single format list is `_shared/secret_values.py`: AWS access key IDs
+(`AKIA` plus exactly 16 uppercase letters/digits); Anthropic `sk-ant-`,
+OpenAI `sk-proj-` and `sk-svcacct-` with at least 40 body characters;
+classic OpenAI `sk-` with exactly 48 alphanumeric body characters; GitHub
+`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_` plus exactly 36 alphanumerics and
+`github_pat_` plus at least 60 body characters; Slack `xox[abprs]-` plus at
+least 24 body characters; and JWTs with three base64url segments, the first
+two starting `eyJ` and at least 12 characters each, the signature at least
+16 characters. Bare prefixes in prose do not match.
+
+**Placeholder carve-out:** a matching body containing `EXAMPLE`, `FAKE`,
+`DUMMY`, `PLACEHOLDER` or `REDACTED` (case-insensitive), or with one character
+occupying at least 80% of its body, is allowed. JWT body checks exclude the
+fixed `eyJ` prefixes and dots. This is an intentional heuristic exception,
+not a proof that an allowed value is safe. Synthetic denial fixtures build
+their values at runtime; ordinary edits need no literal credentials.
+
+A denial names only the format and field path (`tool_input.content`, for
+example), never the value or its body. Unknown object names use positional
+`<field:N>` labels and keys use `<key:N>` so the diagnostic itself cannot
+repeat a secret stored in a field name. The fix is to load keys per command
+in a subshell from `~/.config/golems/*.env`:
+`( set -a; . <file>; set +a; <cmd> )`. A key only the user can give goes
+through the secret card (`request_secret`), never chat or a command line.
+No provider call validates a key. The JSON inspection cap is 4 MiB so a
+2 MiB Write can be scanned inside the existing launcher budget; larger
+payloads fail closed. This scan covers literal values, not encoded or
+runtime-assembled values, unrecognized providers, or tool outputs.
 
 A Bash, Monitor, Read or Grep call that would put a secret on screen:
 
@@ -238,7 +274,8 @@ run time; most of the rest touch a listed file or the environment. Hook median
 
 ## Wiring
 
-Claude: PreToolUse on `Bash|Monitor|Read|Grep`, fail-closed launcher.
+Claude: PreToolUse on every tool (`*`), fail-closed launcher with the existing
+5-second timeout (installer watchdog: 4 seconds).
 Codex 0.171: native `PreToolUse` hook on `^Bash$` through
 `scripts/hooks/codex-policy-hook.py` (Codex has no Read tool; shell is its
 read path). Codex runs a new hook only after the owner trusts it from plain

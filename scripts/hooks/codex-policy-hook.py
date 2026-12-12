@@ -534,7 +534,9 @@ def evaluate():
     env.pop("GIT_GUARDIAN_LIB", None)
     result = {}
     # The heredoc policy judges shell expansion before Codex patch projection.
-    # secret-read-guard judges reads; a patch is a write, so it needs no projection.
+    # secret-read-guard scans Bash input values and judges reads directly,
+    # including literal patch text carried by a Bash command. The shared
+    # secret_values module runs inside that gate, before its path checks.
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
