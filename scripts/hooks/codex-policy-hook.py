@@ -512,6 +512,17 @@ def evaluate():
     ti = p.get("tool_input")
     if not isinstance(ti, dict) or not isinstance(ti.get("command"), str):
         raise ValueError("invalid command")
+    if gate == "secret-read-guard":
+        # Classify the original envelope before replacing tool_input.cwd or
+        # inspecting the filesystem. The later child still judges read paths.
+        values = load_parser("skills/golem-powers/_shared/secret_values.py", "codex_value_kinds")
+        value_reason = values.input_value_reason(ti)
+        if value_reason:
+            gate_module = load_parser(TARGETS[gate], "codex_value_denial")
+            output = StringIO()
+            with redirect_stdout(output):
+                gate_module.deny(value_reason, raw, "secret-value", include_reader_hint=False)
+            return json.loads(output.getvalue())
     cwd = p.get("cwd", os.getcwd())
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("invalid cwd")
@@ -519,7 +530,7 @@ def evaluate():
         cwd_stat = os.stat(cwd)
     except FileNotFoundError:
         return denial(
-            f"Blocked: the working directory {cwd!r} doesn't exist. "
+            "Blocked: the working directory doesn't exist. "
             "Create it from an existing directory (mkdir -p) or use an existing "
             "working directory, then retry."
         )

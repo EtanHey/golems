@@ -149,7 +149,7 @@ for (const { name, declaration, offending } of [
 
 for (const { name, value } of [
   { name: "AWS access key", value: "AK" + "IAIOSFODNN7EXAMPLE" },
-  { name: "AWS temporary access key", value: "ASIAIOSFODNN7EXAMPLE" },
+  { name: "AWS temporary access key", value: "AS" + "IAIOSFODNN7EXAMPLE" },
   { name: "GitHub classic PAT", value: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" },
   { name: "GitHub OAuth token", value: "gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" },
   { name: "GitHub server token", value: "ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" },
@@ -162,7 +162,7 @@ for (const { name, value } of [
   { name: "Stripe test key", value: "sk_test_ABCDEFGHIJKLMNOP123456" },
   { name: "Slack bot token", value: "xo" + "xb-1234567890-ABCDEFGHIJKLMNOP" },
   { name: "Slack user token", value: "xo" + "xp-1234567890-ABCDEFGHIJKLMNOP" },
-  { name: "Slack app token", value: "xapp-1234567890-ABCDEFGHIJKLMNOP" },
+  { name: "Slack app token", value: "xap" + "p-1234567890-ABCDEFGHIJKLMNOP" },
   { name: "Google API key", value: "AIzaSyABCDEFGHIJKLMNOP1234567890" },
   { name: "GitLab PAT", value: "glpat-ABCDEFGHIJKLMNOP123456" },
 ]) {

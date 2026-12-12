@@ -19,21 +19,23 @@ value scan only; the path checks below stay on Bash/Monitor/Read/Grep.
 Codex's Bash policy adapter runs the same shared scanner on the command.
 
 The single format list is `_shared/secret_values.py`: AWS access key IDs
-(`AKIA` plus exactly 16 uppercase letters/digits); Anthropic `sk-ant-`,
-OpenAI `sk-proj-` and `sk-svcacct-` with at least 40 body characters;
+(`AKIA` or `ASIA` plus exactly 16 uppercase letters/digits); Anthropic `sk-ant-`,
+OpenAI `sk-proj-`, `sk-svcacct-` and `sk-admin-` with at least 40 body characters;
 classic OpenAI `sk-` with exactly 48 alphanumeric body characters; GitHub
 `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_` plus exactly 36 alphanumerics and
-`github_pat_` plus at least 60 body characters; Slack `xox[abprs]-` plus at
+`github_pat_` plus at least 60 body characters; Slack `xox[abprs]-`, `xapp-` and `xoxe-` plus at
 least 24 body characters; and JWTs with three base64url segments, the first
 two starting `eyJ` and at least 12 characters each, the signature at least
-16 characters. Bare prefixes in prose do not match.
+16 characters, optional `=` padding, and optional underscore-delimited prefixes
+(such as GitHub stateless installation tokens). Bare prefixes in prose do not match.
 
-**Placeholder carve-out:** a matching body containing `EXAMPLE`, `FAKE`,
-`DUMMY`, `PLACEHOLDER` or `REDACTED` (case-insensitive), or with one character
-occupying at least 80% of its body, is allowed. JWT body checks exclude the
-fixed `eyJ` prefixes and dots. This is an intentional heuristic exception,
-not a proof that an allowed value is safe. Synthetic denial fixtures build
-their values at runtime; ordinary edits need no literal credentials.
+**Placeholder carve-out:** the whole body must consist only of uppercase
+`EXAMPLE`, `FAKE`, `DUMMY`, `PLACEHOLDER` or `REDACTED` words, `-`/`_`
+separators, and at most one distinct filler character repeated as needed.
+The check is case-sensitive; appending a marker to a varied body never
+exempts it. JWT checks exclude fixed `eyJ` prefixes, dots and padding. This
+is an intentional heuristic exception. Synthetic denial fixtures build
+values at runtime; ordinary edits need no literal credentials.
 
 A denial names only the format and field path (`tool_input.content`, for
 example), never the value or its body. Unknown object names use positional
@@ -41,10 +43,13 @@ example), never the value or its body. Unknown object names use positional
 repeat a secret stored in a field name. The fix is to load keys per command
 in a subshell from `~/.config/golems/*.env`:
 `( set -a; . <file>; set +a; <cmd> )`. A key only the user can give goes
-through the secret card (`request_secret`), never chat or a command line.
-No provider call validates a key. The JSON inspection cap is 4 MiB so a
-2 MiB Write can be scanned inside the existing launcher budget; larger
-payloads fail closed. This scan covers literal values, not encoded or
+through the secret card (`request_secret`) **without its `value` field**,
+never chat or a command line.
+Every deny reason, including path refusals, passes through the value masker.
+No provider call validates a key. JSON inspection is bounded by 4 MiB of
+UTF-8 bytes, 64 levels of nesting and 100,000 nodes (including object keys).
+Bounds fail closed before recursive decoding or unbounded path allocation;
+Write/Edit refusals advise splitting the content. This scan covers literal values, not encoded or
 runtime-assembled values, unrecognized providers, or tool outputs.
 
 A Bash, Monitor, Read or Grep call that would put a secret on screen:

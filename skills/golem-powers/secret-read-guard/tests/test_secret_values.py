@@ -17,14 +17,20 @@ ADAPTER = ROOT / "scripts/hooks/codex-policy-hook.py"
 
 CASES = [
     ("aws", "AWS access key ID format"),
+    ("aws-session", "AWS access key ID format"),
     ("anthropic", "Anthropic API key format"),
     ("openai-project", "OpenAI project API key format"),
     ("openai-service", "OpenAI service account API key format"),
     ("openai-classic", "OpenAI classic API key format"),
+    ("openai-admin", "OpenAI admin API key format"),
     *[("github-" + c, "GitHub token format") for c in "pousr"],
     ("github-pat", "GitHub fine-grained token format"),
     *[("slack-" + c, "Slack token format") for c in "abprs"],
+    ("slack-app", "Slack token format"),
+    ("slack-extended", "Slack token format"),
     ("jwt", "JWT format"),
+    ("jwt-padded", "JWT format"),
+    ("jwt-installation", "JWT format"),
 ]
 
 
@@ -33,14 +39,14 @@ def body(length, marker="", alphabet="aB3cD4eF5gH6jK7mN8pQ9rS2tU0vW1yZ"):
 
 
 def synthetic(case, marker=""):
-    if case == "aws":
+    if case.startswith("aws"):
         value = body(16, marker, "A1B2C3D4E5F6G7H8")
-        return "AK" + "IA" + value, value
+        return ("AS" if case == "aws-session" else "AK") + "IA" + value, value
     if case == "anthropic":
         value = body(95, marker)
         return "sk-" + "ant-" + value, value
     if case.startswith("openai"):
-        prefix = {"openai-project": "proj-", "openai-service": "svcacct-", "openai-classic": ""}[case]
+        prefix = {"openai-project": "proj-", "openai-service": "svcacct-", "openai-classic": "", "openai-admin": "admin-"}[case]
         value = body(48 if not prefix else 120, marker)
         return "sk-" + prefix + value, value
     if case.startswith("github"):
@@ -49,9 +55,12 @@ def synthetic(case, marker=""):
         return (("github_" + "pat_") if fine else ("gh" + case[-1] + "_")) + value, value
     if case.startswith("slack"):
         value = body(48, marker)
-        return "xox" + case[-1] + "-" + value, value
+        prefix = {"slack-app": "xapp-", "slack-extended": "xoxe-"}.get(case, "xox" + case[-1] + "-")
+        return prefix + value, value
     value = body(24, marker)
-    return ".".join(["ey" + "J" + value, "ey" + "J" + body(36), body(32)]), value
+    pad = "=" if case == "jwt-padded" else ""
+    prefix = "ghs_" if case == "jwt-installation" else ""
+    return prefix + ".".join(["ey" + "J" + value + pad, "ey" + "J" + body(36) + pad, body(32) + pad]), value
 
 
 @pytest.fixture
@@ -124,15 +133,15 @@ def test_other_strings_and_dictionary_keys(sandbox, case, format_name, surface):
 
 
 @pytest.mark.parametrize("case,format_name", CASES, ids=[c[0] for c in CASES])
-@pytest.mark.parametrize("marker", ["EXAMPLE", "FAKE", "DUMMY", "PLACEHOLDER", "REDACTED", "fake", "repeated"])
+@pytest.mark.parametrize("marker", ["EXAMPLE", "FAKE", "DUMMY", "PLACEHOLDER", "REDACTED", "repeated"])
 def test_placeholder_bodies_allow(sandbox, case, format_name, marker):
-    if marker == "repeated":
-        value, original = synthetic(case)
-        value = value.replace(original, "X" * len(original))
-        if case == "jwt":
-            value = ".".join(["ey" + "J" + "X" * 24, "ey" + "J" + "X" * 36, "X" * 32])
-    else:
-        value, _ = synthetic(case, marker.upper() if case == "aws" else marker)
+    value, original = synthetic(case)
+    fill = "X" * len(original) if marker == "repeated" else marker + "X" * (len(original) - len(marker))
+    value = value.replace(original, fill)
+    if case.startswith("jwt"):
+        pad = "=" if case == "jwt-padded" else ""
+        prefix = "ghs_" if case == "jwt-installation" else ""
+        value = prefix + ".".join(["ey" + "J" + fill + pad, "ey" + "J" + fill + pad, fill + pad])
     proc = run_hook(payload_for("Write", value, sandbox)[0])
     assert proc.returncode == 0
     assert json.loads(proc.stdout) == {}
@@ -152,7 +161,7 @@ def test_non_secrets_allow(sandbox, text, surface):
 
 
 def test_placeholder_before_a_secret_does_not_hide_it(sandbox):
-    placeholder, _ = synthetic("anthropic", "EXAMPLE")
+    placeholder = "sk-" + "ant-" + "EXAMPLE" + "X" * 90
     value, _ = synthetic("anthropic")
     proc = run_hook(payload_for("Write", placeholder + "\n" + value, sandbox)[0])
     assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
