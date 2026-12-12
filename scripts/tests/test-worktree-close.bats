@@ -438,6 +438,32 @@ SH
   grep -Fx keep "$destination/files/docs.local/note"
 }
 
+@test "settle trims and files when the settler's settled parent is bound through a symlinked alias" {
+  prepare_settle
+  # Reverse of the case above: the parent stores the alias, the settling subagent the real path.
+  # T3 runs this child's script (paths differ, ThreadSettlementService.ts:810-816) and
+  # worktreeOwner returns the parent (storageCleanup.ts:245-271), so T3 can remove the worktree.
+  ln -s "$t3tree" "$TEST_ROOT/alias"
+  add_t3_thread aliased-parent "$TEST_ROOT/alias" "'settledOverride','settled','settledAt',datetime('now'),'lineage',json_object('parentThreadId',NULL,'rootThreadId','aliased-parent')"
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage',json_object('parentThreadId','aliased-parent','rootThreadId','aliased-parent','relationshipToParent','subagent')) WHERE thread_id='fixture'"
+  run_settle
+  [ "$status" -eq 0 ]
+  [[ "$output" == *TRIMMED* ]] || return 1
+  [ ! -e "$t3tree/node_modules" ]
+  grep -Fx keep "$destination/files/docs.local/note"
+}
+
+@test "settle refuses both steps when the settler and an aliased subagent are each other's parent" {
+  prepare_settle
+  # No unique top: T3's worktreeOwner returns undefined and keeps the worktree as shared
+  # (storageCleanup.ts:250-251, :1653-1654), so nothing is folded.
+  ln -s "$t3tree" "$TEST_ROOT/alias"
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage',json_object('parentThreadId','aliased-child','rootThreadId','fixture','relationshipToParent','subagent'))"
+  add_t3_thread aliased-child "$TEST_ROOT/alias" "'settledOverride','settled','settledAt',datetime('now'),'lineage',json_object('parentThreadId','fixture','rootThreadId','fixture','relationshipToParent','subagent')"
+  run_settle
+  assert_settle_refused 'another T3 thread is bound to worktree (aliased-child)' 't3-settle thread=fixture (the one settled thread'
+}
+
 @test "settle refuses both steps when an unrelated settled thread is bound through a symlinked alias" {
   prepare_settle
   ln -s "$t3tree" "$TEST_ROOT/alias"

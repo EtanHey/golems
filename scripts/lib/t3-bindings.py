@@ -172,40 +172,97 @@ def settling(bound, env_path):
             if t['settled'] and t['path'] == env_path and t['parent_path'] != env_path]
 
 
+def _chain(thread, byid, top):
+    """The threads from `thread` up to `top`, or None when T3's owner walk fails on it.
+
+    The loop body of `worktreeOwner` (t3code b053e816 `storageCleanup.ts:253-269`): every
+    thread below the top links to its parent as a subagent or side chat, has the top's
+    `rootThreadId`, has its parent inside the group, and no thread repeats (a cycle).
+    """
+    current, seen, chain = thread, set(), [thread]
+    while current['id'] != top['id']:
+        if (current['id'] in seen or not current['link']
+                or current['root_thread'] != top['root_thread']):
+            return None
+        seen.add(current['id'])
+        current = byid.get(current['parent'])
+        if current is None:
+            return None
+        chain.append(current)
+    return chain
+
+
+def worktree_owner(group):
+    """T3's `worktreeOwner` (t3code b053e816 `storageCleanup.ts:245-271`), ported as is.
+
+    One thread owns itself. Otherwise the group needs exactly one top (a thread whose
+    parent is not in the group, :250-251) and every thread's walk to it must pass
+    `_chain`; else there is no owner (None) and T3 keeps the worktree as "shared by
+    N threads" (:1653-1654).
+    """
+    if len(group) == 1:
+        return group[0]
+    byid = {t['id']: t for t in group}
+    tops = [t for t in group if t['parent'] not in byid]
+    if len(tops) != 1:
+        return None
+    top = tops[0]
+    if any(_chain(t, byid, top) is None for t in group):
+        return None
+    return top
+
+
+def _top_of(thread, byid):
+    """The top above `thread` inside the group, or None on a parent cycle."""
+    seen = set()
+    while thread['parent'] in byid:
+        if thread['id'] in seen:
+            return None
+        seen.add(thread['id'])
+        thread = byid[thread['parent']]
+    return thread
+
+
 def owned(bound, settler):
     """Ids of settled threads that T3's storage cleanup counts as the settler itself.
 
-    Mirrors `worktreeOwner` in t3code b053e816 `apps/server/src/storageCleanup.ts:245-271`
-    (used for removal at :1580-1582 and :1653): a parent and the threads below it whose
-    every link up to it is a subagent (`relationshipToParent == "subagent"`) or a side
-    chat (`sideChat == true`), with the parent's `rootThreadId` (:261), are ONE
-    owner, and T3 can remove that worktree after the settle script returns whatever its
-    exit status. T3 forms that group, and looks parents up in it (:249, :265), by REAL
-    path: threads storing one checkout through different symlinked spellings are one
-    group (:1496-1508, :1561-1565). So does this: a chain member bound through a symlinked
-    alias of the settler's worktree is the settler too. Narrower than T3 on purpose: each
-    thread in the chain must be settled. An unsettled child stays another thread: T3 keeps
-    the worktree while it runs (:1656, `storageCleanupThreadIdle`). A thread inside a
-    subdirectory is another group, for which T3 keeps the worktree (:1645-1654). Forks,
-    unrelated threads, through an alias or not, never qualify; T3 keeps their worktree as
-    "shared by N threads" (:1653-1654).
-    """
-    byid = {t['id']: t for t in bound if t['real'] == settler['real']}
-    result, verdict = set(), {settler['id']: True}
+    T3 groups live threads by REAL path (t3code b053e816 `storageCleanup.ts:1496-1508`,
+    :1561-1565): threads storing one checkout through different symlinked spellings are
+    one group, whichever spelling the settler wrote. A thread inside a subdirectory is
+    another group, for which T3 keeps the worktree (:1645-1654). Case is not folded: T3's
+    `pathKey` folds it only on Windows (:357-360) and Node's `realpath` keeps the written
+    case, as `os.path.realpath` does.
 
-    def walk(thread, seen):
-        if thread['id'] in verdict:
-            return verdict[thread['id']]
-        parent = byid.get(thread['parent'])
-        ok = (thread['id'] not in seen and thread['settled'] and thread['link']
-              and thread['root_thread'] == settler['root_thread'] and parent is not None
-              and walk(parent, seen | {thread['id']}))
-        verdict[thread['id']] = ok
-        return ok
-    for thread in byid.values():
-        if thread['id'] != settler['id'] and walk(thread, frozenset()):
-            result.add(thread['id'])
-    return result
+    The group is checked first with `worktree_owner`, T3's own rule, independent of which
+    thread is settling: when T3 finds no owner (no unique top, a fork or other link, another
+    `rootThreadId`, a parent outside the group, a cycle) it keeps the worktree as shared, so
+    nothing is folded and the settle refuses. When there is an owner, the settler and every
+    thread whose walk up to that owner passes only through settled threads are one owner,
+    and T3 can remove the worktree after the settle script returns whatever its exit status
+    (removal at :1580-1582, :1653). Narrower than T3 on purpose: an unsettled thread on the
+    chain stays another thread (T3 keeps the worktree while it runs, :1656), and so does
+    every thread below it.
+
+    With no owner, the threads folded only to name the refusal precisely are those on a
+    valid settled chain to the settler's own top; the others are named. Whatever that
+    walk finds, a group with no T3 owner never comes back with nothing to name.
+    """
+    group = [t for t in bound if t['real'] == settler['real']]
+    byid = {t['id']: t for t in group}
+    top = worktree_owner(group)
+    anchor = top if top is not None else _top_of(settler, byid)
+    if anchor is None:
+        return set()
+    mine = set()
+    for thread in group:
+        chain = _chain(thread, byid, anchor)
+        if chain is not None and all(member['settled'] for member in chain):
+            mine.add(thread['id'])
+    if settler['id'] not in mine:
+        return set()
+    if top is None and mine >= set(byid):
+        return set()
+    return mine - {settler['id']}
 
 
 def others(root, env_path, bound=None):

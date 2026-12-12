@@ -280,6 +280,101 @@ runpy.run_path(sys.argv[0], run_name='__main__')
              'thread:under-fork'],
             None))
 
+    def test_aliased_parent_owns_the_settling_child_on_the_real_path(self):
+        # Review round 1, defect 1. A settled parent stores an alias, its settled subagent the
+        # real path. T3 runs the child's settle script (the parent's written path differs,
+        # ThreadSettlementService.ts:810-816) and worktreeOwner returns the parent for the
+        # real-path group (storageCleanup.ts:245-271, :1561-1565), so T3 can remove the worktree:
+        # the child's settle must file it, whichever thread is settling.
+        tree, root = str(self.tree), 'thread:parent'
+        alias = self.base / 'alias'
+        alias.symlink_to(self.tree, target_is_directory=True)
+        self.lineage_threads(
+            ('thread:parent', str(alias), True, {'parentThreadId': None, 'rootThreadId': root}),
+            ('thread:child', tree, True, {'parentThreadId': 'thread:parent', 'rootThreadId': root,
+                                         'relationshipToParent': 'subagent'}),
+        )
+        self.assertEqual(self.bindings().others(self.tree, tree), ('thread:child', [], None))
+
+    def test_alias_linked_parent_cycle_has_no_owner_and_refuses(self):
+        # Review round 1, defect 2. P (real path) and C (alias) are each other's subagent parent.
+        # T3's worktreeOwner finds no top, so it keeps the worktree as shared
+        # (storageCleanup.ts:250-251, :1653-1654); the settle must refuse and name C.
+        tree, root = str(self.tree), 'thread:parent'
+        alias = self.base / 'alias'
+        alias.symlink_to(self.tree, target_is_directory=True)
+        self.lineage_threads(
+            ('thread:parent', tree, True, {'parentThreadId': 'thread:child', 'rootThreadId': root,
+                                           'relationshipToParent': 'subagent'}),
+            ('thread:child', str(alias), True, {'parentThreadId': 'thread:parent', 'rootThreadId': root,
+                                                'relationshipToParent': 'subagent'}),
+        )
+        self.assertEqual(self.bindings().others(self.tree, tree), ('thread:parent', ['thread:child'], None))
+
+    def test_each_owner_control_refuses_alone(self):
+        # Every case shares the settled pair parent -> sub, adds one thread, and must refuse naming
+        # exactly that thread: one control per case, so no other control's refusal hides it.
+        tree, root = str(self.tree), 'thread:parent'
+        alias = self.base / 'alias'
+        alias.symlink_to(self.tree, target_is_directory=True)
+        alias2 = self.base / 'alias2'
+        alias2.symlink_to(alias, target_is_directory=True)
+        def link(parent, relationship='subagent', **extra):
+            return {'parentThreadId': parent, 'rootThreadId': root, 'relationshipToParent': relationship, **extra}
+        base = [('thread:parent', tree, True, {'parentThreadId': None, 'rootThreadId': root}),
+                ('thread:sub', str(alias), True, link('thread:parent'))]
+        cases = {
+            'fork': [('thread:x', str(alias), True, link('thread:parent', 'fork'))],
+            'unsettled child': [('thread:x', str(alias2), False, link('thread:sub'))],
+            'unrelated': [('thread:x', str(alias2), True, None)],
+            'other root': [('thread:x', str(alias), True, {**link('thread:sub'), 'rootThreadId': 'thread:elsewhere'})],
+            'missing parent': [('thread:x', str(alias), True, link('thread:never-existed'))],
+            'subdirectory': [('thread:x', str(alias / 'pkg'), True, link('thread:parent'))],
+            'missing subdirectory': [('thread:x', tree + '/gone', True, link('thread:sub'))],
+            # Neither T3 (Node realpath, pathKey folds case only on Windows) nor this folds case.
+            'case-only spelling': [('thread:x', str(self.base / 'TREE'), True, link('thread:parent'))],
+            # Two threads below an unsettled one: the settled grandchild is named too.
+            'under unsettled': [('thread:x', tree, False, link('thread:sub')),
+                                ('thread:y', str(alias2), True, link('thread:x'))],
+            # A cycle below a unique top: T3's seen set returns no owner.
+            'cycle below top': [('thread:x', str(alias), True, link('thread:y')),
+                                ('thread:y', str(alias2), True, link('thread:x'))],
+        }
+        expected = {'under unsettled': ['thread:x', 'thread:y'], 'cycle below top': ['thread:x', 'thread:y']}
+        for name, extra in cases.items():
+            with self.subTest(name):
+                self.t3_home.joinpath('userdata', 'statev2.sqlite').unlink(missing_ok=True)
+                self.lineage_threads(*base, *extra)
+                self.assertEqual(self.bindings().others(self.tree, tree),
+                                 ('thread:parent', expected.get(name, ['thread:x']), None))
+        # Alias-to-alias grandchildren are the settler's chain, settling from any spelling.
+        self.t3_home.joinpath('userdata', 'statev2.sqlite').unlink()
+        self.lineage_threads(*base, ('thread:grandchild', str(alias2), True, link('thread:sub')))
+        bindings = self.bindings()
+        self.assertEqual(bindings.others(self.tree, tree), ('thread:parent', [], None))
+        self.assertEqual(bindings.others(self.tree, str(alias2)), ('thread:grandchild', [], None))
+        self.assertEqual(bindings.others(self.tree, str(alias)), ('thread:sub', [], None))
+        # A settler linked as a fork to the group's top is not the owner's chain: T3 has no owner.
+        self.t3_home.joinpath('userdata', 'statev2.sqlite').unlink()
+        self.lineage_threads(('thread:parent', str(alias), True, {'parentThreadId': None, 'rootThreadId': root}),
+                             ('thread:fork', tree, True, link('thread:parent', 'fork')))
+        self.assertEqual(self.bindings().others(self.tree, tree), ('thread:fork', ['thread:parent'], None))
+
+    def test_missing_worktree_groups_by_written_path_like_t3(self):
+        # T3's owner key falls back to the resolved path when realpath fails (storageCleanup.ts:1504);
+        # an alias to a missing worktree is then another key, so it is another thread.
+        gone = self.base / 'gone'
+        alias = self.base / 'gone-alias'
+        alias.symlink_to(gone, target_is_directory=True)
+        self.lineage_threads(
+            ('thread:parent', str(gone), True, {'parentThreadId': None, 'rootThreadId': 'thread:parent'}),
+            ('thread:sub', str(alias), True, {'parentThreadId': 'thread:parent', 'rootThreadId': 'thread:parent',
+                                              'relationshipToParent': 'subagent'}),
+            ('thread:same', str(gone), True, {'parentThreadId': 'thread:parent', 'rootThreadId': 'thread:parent',
+                                              'relationshipToParent': 'subagent'}),
+        )
+        self.assertEqual(self.bindings().others(gone, str(gone)), ('thread:parent', ['thread:sub'], None))
+
     def deleted_threads(self, *rows):
         """Add deleted fixture rows of (thread id, worktree path, lineage dict) to the database."""
         connection = sqlite3.connect(self.t3_home / 'userdata' / 'statev2.sqlite')
