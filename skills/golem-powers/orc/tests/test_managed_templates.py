@@ -1,6 +1,8 @@
 """Public managed agents and templates must use the post-release recall modes."""
 import json
+import os
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -40,17 +42,27 @@ def test_mode_scanner_recognizes_qualified_and_multiline_calls(mode):
 
 def managed_agent_files(root):
     """Agent docs under root; hidden folders (test .scratch homes) are not managed and may vanish mid-walk."""
-    for path in root.rglob("*.md"):
-        parts = path.relative_to(root).parts
-        if "agents" in parts and not any(p.startswith(".") for p in parts):
-            yield path
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))  # never descend: they may vanish
+        here = Path(folder)
+        if "agents" in here.relative_to(root).parts:
+            yield from (here / f for f in sorted(files) if f.endswith(".md") and not f.startswith("."))
 
 
-def test_agent_walk_skips_hidden_scratch_homes(tmp_path):
+def test_agent_walk_skips_hidden_scratch_homes(tmp_path, monkeypatch):
     (tmp_path / "x/agents").mkdir(parents=True)
     (tmp_path / "x/agents/a.md").write_text("ok")
     (tmp_path / "x/tests/.scratch/h/.claude/agents").mkdir(parents=True)
     (tmp_path / "x/tests/.scratch/h/.claude/agents/b.md").write_text("gone soon")
+    real_scandir = os.scandir
+
+    def vanishing_scandir(*args, **kwargs):  # another test deletes its scratch home mid-walk
+        target = args[0] if args else "."
+        if not isinstance(target, int) and os.path.basename(os.fspath(target).rstrip(os.sep)) == ".scratch":
+            shutil.rmtree(target)
+        return real_scandir(*args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", vanishing_scandir)
     assert [p.name for p in managed_agent_files(tmp_path)] == ["a.md"]
 
 
