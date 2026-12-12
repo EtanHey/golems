@@ -50,7 +50,7 @@ No provider call validates a key. JSON inspection is bounded by 4 MiB of
 UTF-8 bytes, 64 levels of nesting and 100,000 nodes (including object keys).
 Bounds fail closed before recursive decoding or unbounded path allocation;
 Write/Edit refusals advise splitting the content. This scan covers literal values, not encoded or
-runtime-assembled values, unrecognized providers, or tool outputs.
+runtime-assembled values or unrecognized providers.
 
 A Bash, Monitor, Read or Grep call that would put a secret on screen:
 
@@ -278,6 +278,22 @@ run time; most of the rest touch a listed file or the environment. Hook median
 81 ms.
 
 ## Wiring
+
+### MCP result warnings
+
+PostToolUse (`mcp__.*`, Claude and Codex) scans `tool_response` strings,
+nested JSON and MCP text blocks with the same provider formats and placeholder
+exceptions. This detects a value that already arrived; it does not prevent,
+hide or block the result. Feedback names only the format and tool, asks the
+agent not to reuse or repeat the value, and tells it to notify its lead for
+owner rotation. The same ledger receives `{ts, tool, kind, input_sha256,
+rule: "mcp-result-value"}`; errors receive `rule: "parse-error"`, `kind: null`.
+No value, result text or user field name is logged. Inspection uses the shared
+4 MiB, 64-depth and 100,000-node caps; oversized input scans only its first
+4 MiB and logs a parse-error too. Its hash covers that inspected prefix (the
+whole envelope when within the cap). Uninspected tails may contain values.
+The separate warning-only hook fails open. Codex registration requires native
+hook trust; source/subprocess tests do not prove installed delivery.
 
 Claude: PreToolUse on every tool (`*`), fail-closed launcher with the existing
 5-second timeout (installer watchdog: 4 seconds).

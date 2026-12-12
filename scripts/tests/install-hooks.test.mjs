@@ -43,6 +43,18 @@ const git = (cwd, ...args) => {
 const UNRELATED = { $schema: "x", env: { A: "1" }, permissions: { allow: ["Bash(ls)"] } };
 const EXTERNAL = { type: "command", command: "python3 /elsewhere/brainlayer-session-start.py", timeout: 2000 };
 
+test("MCP result warnings register only PostToolUse, fail open, on both hosts", () => {
+  for (const entries of Object.values(realManifest.hosts)) {
+    const result = entries.filter(e => e.id === "secret-result-guard");
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ event: "PostToolUse", matcher: "mcp__.*", timeout: 5,
+      source: "skills/golem-powers/secret-read-guard", match: "secret-read-guard-posttooluse.py" });
+    expect(result[0].command).not.toContain("--fail-closed");
+    for (const tool of ["mcp__web__fetch", "mcp__plugin_demo_web__fetch"]) expect(new RegExp(result[0].matcher).test(tool)).toBe(true);
+    for (const tool of ["Bash", "Read"]) expect(new RegExp(result[0].matcher).test(tool)).toBe(false);
+  }
+});
+
 function manifestFor() {
   return {
     hosts: {
