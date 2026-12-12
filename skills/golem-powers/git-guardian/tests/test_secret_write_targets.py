@@ -23,13 +23,18 @@ def sandbox(tmp_path):
     return home, repo
 
 
-def hook(command, sandbox):
+def hook(command, sandbox, variables=None):
     home, repo = sandbox
     environment = {key: value for key, value in os.environ.items()
                    if key not in {'GIT_GUARDIAN_LIB', 'CLAUDE_WORKER', 'AUTONOMOUS'}
                    and not key.startswith('GIT_')}
     environment['HOME'] = str(home)
     environment['TARGET'] = str(repo / '.env.local')
+    for name, value in (variables or {}).items():
+        if value is None:
+            environment.pop(name, None)
+        else:
+            environment[name] = value
     result = subprocess.run(
         [sys.executable, str(HOOK)], cwd=repo, env=environment,
         input=json.dumps({'tool_name': 'Bash', 'cwd': str(repo),
@@ -145,3 +150,96 @@ def test_heredoc_secret_prose_does_not_taint_known_report_target(sandbox, monkey
     monkeypatch.setenv('OUT', str(sandbox[1] / 'reports/orc-inbox.md'))
     command = "cat >> \"$OUT\" <<'EOF'\nkeys and secrets, .env.local checked\nEOF"
     assert hook(command, sandbox) == (0, {})
+
+
+@pytest.mark.parametrize('binding', [None, 'notes.md'], ids=['absent', 'ordinary'])
+@pytest.mark.parametrize(('variable', 'command'), [
+    ('HOME', '(HOME=.env.local; printf x > "$HOME")'),
+    ('HOME', 'true&&HOME=.env.local&&printf x > "$HOME"'),
+    ('HOME', 'for HOME in .env.local; do printf x > "$HOME"; done'),
+    ('TMPDIR', 'read -r TMPDIR <<< .env.local; printf x > "$TMPDIR"'),
+    ('HOME', 'printf -v HOME %s .env.local; printf x > "$HOME"'),
+    ('RV_OUT', 'for RV_OUT in .env.local; do cp plain "$RV_OUT"; done'),
+    ('RV_OUT', 'mapfile RV_OUT < .env.local; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'declare RV_OUT=.env.local; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'export RV_OUT=.env.local; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'local RV_OUT=.env.local; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'typeset RV_OUT=.env.local; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'false||RV_OUT=.env.local; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'true|RV_OUT=.env.local; printf x > "$RV_OUT"'),
+    ('RV_OUT', '{ RV_OUT=.env.local; printf x > "$RV_OUT"; }'),
+    ('RV_OUT', '! RV_OUT=.env.local; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'if true; then RV_OUT=.env.local; fi; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'while false; do RV_OUT=.env.local; done; printf x > "$RV_OUT"'),
+    ('RV_OUT', 'RV_OUT=.env.local\nprintf x > "$RV_OUT"'),
+    ('RV_OUT', 'read -r RV_OUT <<< .env.local; printf x > "${RV_OUT}"'),
+    ('RV_OUT', 'printf -v RV_OUT %s .env.local; printf x > "${RV_OUT:-notes.md}"'),
+    ('HOME', 'read -r HOM\\E <<< .env.local; printf x > "$HOME"'),
+    ('HOME', "printf -v $'HOM\\x45' %s .env.local; printf x > \"$HOME\""),
+    ('HOME', 'export HOME=.env.local; bash -c \'printf x > "$HOME"\''),
+    ('HOME', 'printf -v ${V:-HOME} %s .env.local; printf x > "$HOME"'),
+])
+def test_rebound_variables_never_reuse_inherited_values(sandbox, variable, command, binding):
+    code, decision = hook(command, sandbox, {variable: binding})
+    assert code == 2
+    assert decision['decision'] == 'block'
+
+
+@pytest.mark.parametrize('separator', ['; ', '&&', '\n'], ids=['semicolon', 'and', 'newline'])
+@pytest.mark.parametrize('target', ['ordinary', 'guarded'])
+@pytest.mark.parametrize('shape', ['packet', 'printf', 'heredoc'])
+def test_same_command_literal_report_targets(sandbox, shape, target, separator):
+    ordinary = target == 'ordinary'
+    if shape == 'packet':
+        destination = 'docs.local/pkt' if ordinary else '.env.local'
+        command = (f'D={destination}{separator}cp -R "$P" "$D" && '
+                   'python3 tools/redact-secrets.py scan "$D"')
+    elif shape == 'printf':
+        destination = 'reports/orc-inbox.md' if ordinary else '.env.local'
+        command = f'INBOX={destination}{separator}printf "checked .env.local" >> "$INBOX"'
+    else:
+        destination = 'reports' if ordinary else '.env.local'
+        command = (f'C={destination}{separator}cat >> "$C/orc-inbox.md" <<\'EOF\'\n'
+                   'checked .env.local\nEOF') if ordinary else (
+                       f'C={destination}{separator}cat >> "$C" <<\'EOF\'\nchecked .env.local\nEOF')
+    code, decision = hook(command, sandbox, {'D': None, 'P': 'packet', 'INBOX': None, 'C': None})
+    if ordinary:
+        assert (code, decision) == (0, {})
+    else:
+        assert code == 2 and decision['decision'] == 'block'
+
+
+@pytest.mark.parametrize('command', [
+    'if true; then OUT=reports/log.md; fi; printf "checked .env.local" >> "$OUT"',
+    '(OUT=reports/log.md); printf "checked .env.local" >> "$OUT"',
+    'true | OUT=reports/log.md; printf "checked .env.local" >> "$OUT"',
+    'false || OUT=reports/log.md; printf "checked .env.local" >> "$OUT"',
+    'OUT=reports/first.md; OUT=reports/log.md; printf "checked .env.local" >> "$OUT"',
+    'OUT=$(printf reports/log.md); printf "checked .env.local" >> "$OUT"',
+    'OUT=reports/*; printf "checked .env.local" >> "$OUT"',
+    'OUT=reports/log.md printf "checked .env.local" >> "$OUT"',
+    'printf "checked .env.local" >> "$OUT"; OUT=reports/log.md',
+    'for OUT in reports/log.md; do printf "checked .env.local" >> "$OUT"; done',
+    'f() { OUT=reports/log.md; }; f; printf "checked .env.local" >> "$OUT"',
+    'OUT=reports/log.md; read OUT; printf "checked .env.local" >> "$OUT"',
+    "OUT=reports/log.md; read $'\\117UT'; printf 'checked .env.local' >> \"$OUT\"",
+    'printf \'lookalike; OUT=reports/log.md;\'; printf "checked .env.local" >> "$OUT"',
+    'false && OUT=reports/log.md; printf "checked .env.local" >> "$OUT"',
+    'false && OUT=reports/log.md\nprintf "checked .env.local" >> "$OUT"',
+    '# ; OUT=reports/log.md;\nprintf "OUT=reports/log.md"; printf "checked .env.local" >> "$OUT"',
+    'printf "lookalike; OUT=reports/log.md;"; printf "checked .env.local" >> "$OUT"',
+])
+@pytest.mark.parametrize('binding', [None, 'notes.md'], ids=['absent', 'ordinary'])
+def test_uncertain_assignments_stay_unknown(sandbox, command, binding):
+    code, decision = hook(command, sandbox, {'OUT': binding})
+    assert code == 2 and decision['decision'] == 'block'
+
+
+@pytest.mark.parametrize('command', [
+    'true; OUT="reports/log.md"; printf "checked .env.local" >> "$OUT"',
+    "OUT='reports/log.md'; printf 'checked .env.local' >> \"${OUT}\"",
+    'OUT=reports; printf "checked .env.local" >> "${OUT}/log.md"',
+    'true && OUT=reports/log.md && printf "checked .env.local" >> "$OUT"',
+])
+def test_literal_assignments_and_braced_paths(sandbox, command):
+    assert hook(command, sandbox, {'OUT': None}) == (0, {})

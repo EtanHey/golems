@@ -4,7 +4,7 @@
     {
       "id": "git-guardian-secret-write-targets",
       "metric": "real hook separates report data from secret write targets and names forced worktree removal",
-      "kind": "real",
+      "kind": "unit",
       "runner": "ci",
       "direction": "pass",
       "ceiling": true,

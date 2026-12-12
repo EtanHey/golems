@@ -277,7 +277,111 @@ RED_PROGRAM_REDIRECT_RE = re.compile(
 )
 
 
-def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset()):
+def secret_assignment_statements(active):
+    """Raw straight-line statements, preserving quotes and dropping comments.
+
+    Used only after the shared parser has excluded compound control flow.
+    Literal-assignment recognition needs raw spelling: quoted report argv is
+    not a shell assignment even if its decoded token looks like one.
+    """
+    statement, separator = [], ''
+    quote, ansi_quote, word_start = None, False, True
+    index = 0
+    while index < len(active):
+        char = active[index]
+        if char == '\\' and (quote != "'" or ansi_quote):
+            statement.append(active[index:index + 2])
+            word_start = False
+            index += 2
+            continue
+        if quote:
+            statement.append(char)
+            if char == quote:
+                quote, ansi_quote = None, False
+        elif char in '\'"':
+            quote = char
+            ansi_quote = char == "'" and index > 0 and active[index - 1] == '$'
+            statement.append(char)
+            word_start = False
+        elif char == '#' and word_start:
+            while index < len(active) and active[index] != '\n':
+                index += 1
+            continue
+        elif char in ';\n' or active.startswith('&&', index):
+            yield separator, ''.join(statement)
+            separator = '&&' if char == '&' else ';'
+            statement, word_start = [], True
+            index += len(separator) if char == '&' else 1
+            continue
+        else:
+            statement.append(char)
+            word_start = char.isspace() or char in '<>'
+        index += 1
+    yield separator, ''.join(statement)
+
+
+def secret_path_bindings(active, tokens, parser):
+    """Only a single, standalone literal assignment in a straight-line list.
+
+    An identifier mentioned outside a parameter expansion invalidates its
+    inherited value, regardless of shell assignment/declaration syntax. This
+    deliberately includes unfamiliar builtins rather than guessing their argv.
+    """
+    # Token spelling also catches quoted/escaped declaration targets (HOM\E,
+    # $'HOM\x45') without mistaking heredoc bodies for executable declarations.
+    outside_expansions = re.sub(
+        r'\$(?:\{[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)', '', ' '.join(tokens))
+    # Preserve parameter defaults/subscripts: ${V:-HOME} mentions HOME as a
+    # possible declaration target, rather than expanding HOME itself.
+    mentions = {}
+    for name in re.findall(r'\b[A-Za-z_][A-Za-z0-9_]*\b', outside_expansions):
+        mentions[name] = mentions.get(name, 0) + 1
+    untrusted = set(mentions)
+    operator = parser._tokens._ShellOperator
+    # Do not infer control flow through branches, groups, pipelines, functions
+    # or asynchronous lists. A conditional && assignment is only known inside
+    # that same successful chain, never after its terminating semicolon.
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if isinstance(token, operator):
+            if token == '&' and tokens[index:index + 2] == ['&', '&']:
+                index += 2
+                continue
+            if token in {'|', '||', '&', '(', ')'}:
+                return untrusted, {}
+        elif token in {'if', 'then', 'elif', 'else', 'fi', 'for', 'select', 'while',
+                       'until', 'do', 'done', 'case', 'esac', 'function', '{', '}',
+                       '!', 'coproc', 'eval', 'source', '.'}:
+            return untrusted, {}
+        index += 1
+    literal = r'[A-Za-z0-9_./:@%+,-]+'
+    assignment = re.compile(
+        r'[ \t]*(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
+        rf'(?P<value>{literal}|"{literal}"|\'{literal}\')[ \t]*')
+    bindings = {}
+    for separator, statement in secret_assignment_statements(active):
+        match = assignment.fullmatch(statement)
+        if not match:
+            continue
+        name = match['name']
+        if mentions.get(name) != 1:
+            continue
+        value = match['value'].strip('\'"')
+        # The raw match must also be an entire shell token. A lookalike in
+        # quoted report data cannot establish a shell binding.
+        word = f'{name}={value}'
+        if word in tokens:
+            position = tokens.index(word)
+            chain_end = len(tokens)
+            if separator == '&&':
+                chain_end = next((i for i in range(position + 1, len(tokens))
+                                  if isinstance(tokens[i], operator) and tokens[i] == ';'), len(tokens))
+            bindings[name] = (value, position, chain_end)
+    return untrusted, bindings
+
+
+def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset(), untrusted_variables=frozenset()):
     """Inspect literal write operands using the shared quote-aware tokenizer."""
     candidate = command.translate(str.maketrans('', '', "'\"\\"))
     guarded_context = guarded_context or bool(re.search(
@@ -285,14 +389,26 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
     if depth > 16:
         return guarded_context or any(char in candidate for char in '*?[')
     parser = _git_safety._pkg.shell_parse
-    # An in-command assignment supersedes the inherited value. Never use a
-    # stale safe environment value to clear a destination assigned here.
-    assigned = set(re.findall(r'(?:^|[\s;])([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=', candidate))
+    active = parser._strip_heredoc_bodies(command)
+    tokens = parser._shell_tokens(active, _operator_origin=True)
+    operator = parser._tokens._ShellOperator
+    mentioned, bindings = secret_path_bindings(active, tokens, parser)
+    untrusted = untrusted_variables | mentioned
+    write_position = 0
+
     def inherited_path(path):
-        variables = re.findall(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))', path)
-        if any((braced or plain) in assigned for braced, plain in variables):
-            return path
-        return os.path.expandvars(path)
+        def resolve(match):
+            name = match[1] or match[2]
+            binding = bindings.get(name)
+            if (name not in untrusted_variables and binding
+                    and binding[1] < write_position < binding[2]):
+                return binding[0]
+            if name in untrusted:
+                return match[0]
+            return os.environ.get(name, match[0])
+        # Substitution is one pass: an inherited value containing expansion
+        # syntax remains unknown instead of executing or recursively resolving.
+        return re.sub(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))', resolve, path)
 
     def guarded_target(path):
         # Resolve inherited simple variables when possible. Unknown variables
@@ -301,9 +417,6 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         if re.search(r'[$`]', resolved):
             return sensitive_path(path, cwd) or guarded_context or bool(re.search(r'[*?\[]', path))
         return sensitive_path(resolved, cwd) or bool(re.search(r'[*?\[]', resolved))
-    active = parser._strip_heredoc_bodies(command)
-    tokens = parser._shell_tokens(active, _operator_origin=True)
-    operator = parser._tokens._ShellOperator
     # Quoted redirect text is data. Executed shell strings are scanned through
     # the payload recursion below, with their operators restored by tokenizing.
 
@@ -374,19 +487,22 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         return files or args  # Uncertain/missing file argv remains fail-closed.
 
     for i, token in enumerate(tokens[:-1]):
+        write_position = i
         if isinstance(token, operator) and token.startswith('>') and guarded_target(tokens[i + 1]):
             return True
-    segments, segment = [], []
-    for token in tokens:
+    segments, segment, start = [], [], 0
+    for index, token in enumerate(tokens):
         if isinstance(token, operator) and token in (';', '|', '||', '&&', '&', '(', ')', '\n'):
-            segments.append(segment)
+            segments.append((start, segment))
             segment = []
+            start = index + 1
         else:
             segment.append(token)
-    segments.append(segment)
-    for words in segments:
+    segments.append((start, segment))
+    for start, words in segments:
+        write_position = start
         positions = parser._command_position_flags(words)
-        if any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs) for body, _, _ in
+        if any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs, untrusted) for body, _, _ in
                parser._shell_command_payloads(words, positions, [0] * len(words))):
             return True
         for i, word in enumerate(words):
@@ -445,7 +561,7 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
             break
     outer = parser.without_dollar_paren_bodies(active)
     bodies = parser._backtick_bodies(outer) + _git_safety._executed_payloads(command, active)
-    return any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs) for body in bodies)
+    return any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs, untrusted) for body in bodies)
 
 
 def classify_tool(tool_name, tool_input):
