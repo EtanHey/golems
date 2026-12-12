@@ -23,6 +23,8 @@ import sys
 import os
 import re
 import subprocess
+import shlex
+import importlib.util
 from pathlib import Path
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -71,6 +73,13 @@ try:
         shell_text_without_heredoc_bodies = (
             _git_safety.shell_text_without_heredoc_bodies
         )
+        # Share the installed secret-path registry without importing from a
+        # mutable main checkout. Missing policy dependencies fail closed.
+        secret_paths_file = Path(GIT_GUARDIAN_LIB).parent / 'secret-read-guard/hooks/secret_paths.py'
+        secret_spec = importlib.util.spec_from_file_location('guardian_secret_paths', secret_paths_file)
+        secret_paths = importlib.util.module_from_spec(secret_spec)
+        secret_spec.loader.exec_module(secret_paths)
+        secret_list = secret_paths.load()
 except BaseException:  # policy dependency uncertainty must never become allow
     _deny_policy_import_failure()
 
@@ -141,13 +150,11 @@ RED_FILE_REGEXES = [
     r'\S+\.key(?:\s|$|")',                       # *.key files
 ]
 
-# Preserve the old redirect shape inside a single quoted program word.
-RED_REDIRECT_RE = re.compile(
-    r'>{1,2}\s*["\']?(?:\S*/)?(?:\.env(?!\.example)[\w.-]*|credentials\.\w+|secrets?\.\w+|[\w.-]+\.pem|[\w.-]+\.key)(?:["\'\s;&|)]|$)'
-)
-
-def sensitive_path(path):
-    return any(re.search(p, os.path.basename(path)) for p in RED_FILE_REGEXES)
+def sensitive_path(path, cwd=None):
+    if any(re.search(p, os.path.basename(path)) for p in RED_FILE_REGEXES):
+        return True
+    absolute = os.path.join(cwd or os.getcwd(), os.path.expanduser(path))
+    return secret_list.is_secret(absolute, assume_exists=True)
 
 
 def schema_comment_safe(line):
@@ -263,31 +270,42 @@ def safe_schema_edit(tool, inputs):
         return False
 
 
+# Some interpreter programs use shell-shaped redirects as their own write
+# syntax. Inspect these only in executable program arguments, never report data.
+RED_PROGRAM_REDIRECT_RE = re.compile(
+    r'>{1,2}\s*["\']?(?:\S*/)?(?:\.env(?!\.example)[\w.-]*|credentials\.\w+|secrets?\.\w+|[\w.-]+\.pem|[\w.-]+\.key)(?:["\'\s;&|)]|$)'
+)
+
+
 def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset()):
     """Inspect literal write operands using the shared quote-aware tokenizer."""
-    # Avoid a second recursive parse for commands with no guarded path at all.
-    # Removing quote/escape characters here only widens the candidate check;
-    # the shared tokenizer below still decides the actual operand boundaries.
     candidate = command.translate(str.maketrans('', '', "'\"\\"))
     guarded_context = guarded_context or bool(re.search(
         r'\.env|credentials\.|secrets?\.|\.pem\b|\.key\b', candidate))
-    if not guarded_context and not any(char in candidate for char in '*?['):
-        return False
     if depth > 16:
-        return True
+        return guarded_context or any(char in candidate for char in '*?[')
     parser = _git_safety._pkg.shell_parse
+    # An in-command assignment supersedes the inherited value. Never use a
+    # stale safe environment value to clear a destination assigned here.
+    assigned = set(re.findall(r'(?:^|[\s;])([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=', candidate))
+    def inherited_path(path):
+        variables = re.findall(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))', path)
+        if any((braced or plain) in assigned for braced, plain in variables):
+            return path
+        return os.path.expandvars(path)
+
     def guarded_target(path):
-        # A guarded literal elsewhere in this command may bind this variable.
-        # Glob shapes here are write targets; syntax brackets elsewhere do not
-        # make an unresolved destination part of a guarded-file operation.
-        return (sensitive_path(path) or bool(re.search(r'[*?\[]', path))
-                or guarded_context and bool(re.search(r'[$`]', path)))
+        # Resolve inherited simple variables when possible. Unknown variables
+        # retain the existing conservative hold in a guarded-file context.
+        resolved = inherited_path(path)
+        if re.search(r'[$`]', resolved):
+            return sensitive_path(path, cwd) or guarded_context or bool(re.search(r'[*?\[]', path))
+        return sensitive_path(resolved, cwd) or bool(re.search(r'[*?\[]', resolved))
     active = parser._strip_heredoc_bodies(command)
     tokens = parser._shell_tokens(active, _operator_origin=True)
     operator = parser._tokens._ShellOperator
-    # Do not join words: echo '>' .env contains data in two separate words.
-    if any(not isinstance(word, operator) and RED_REDIRECT_RE.search(word) for word in tokens):
-        return True
+    # Quoted redirect text is data. Executed shell strings are scanned through
+    # the payload recursion below, with their operators restored by tokenizing.
 
     def operands_for(name, args):
         """Known option values are not operands; -- ends option processing."""
@@ -373,6 +391,17 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
             return True
         for i, word in enumerate(words):
             name = os.path.basename(word)
+            if positions[i] and name in ('awk', 'gawk', 'nawk', 'mawk', 'perl'):
+                if any(RED_PROGRAM_REDIRECT_RE.search(arg) for arg in words[i + 1:]):
+                    return True
+            if positions[i] and _git_safety.git_family(word) is not None:
+                invocation = shlex.join(words[i:])
+                split = _git_safety.split_git(invocation)
+                targets = _git_safety.restore_targets(invocation) or []
+                if split and split[0] == 'rm':
+                    targets = operands_for('rm', split[1])[0]
+                if any(guarded_target(target) for target in targets):
+                    return True
             if re.fullmatch(r'g?(cp|mv|sed|tee|install|dd|ln|truncate|rsync|sponge)', name):
                 name = name.removeprefix('g')
             if not positions[i] or name not in ('sed', 'perl', 'tee', 'cp', 'mv', 'rm', 'install', 'dd', 'ln', 'truncate', 'rsync', 'sponge'):
@@ -387,8 +416,10 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                     if guarded_target(directory):
                         return True
                     targets = [os.path.join(directory, os.path.basename(a)) for a in operands]
-                elif operands and os.path.isdir(os.path.join(cwd or os.getcwd(), operands[-1])):
-                    targets = [os.path.join(operands[-1], os.path.basename(a)) for a in operands[:-1]]
+                elif operands:
+                    destination = os.path.expanduser(inherited_path(operands[-1]))
+                    if os.path.isdir(os.path.join(cwd or os.getcwd(), destination)):
+                        targets = [os.path.join(destination, os.path.basename(a)) for a in operands[:-1]]
                 if name == 'mv':
                     sources = operands if directory is not None else operands[:-1]
                     admitted = [source for source in sources if source in admitted_move_globs]
@@ -473,7 +504,7 @@ def classify_tool(tool_name, tool_input):
         file_path = tool_input.get("file_path", "")
         basename = os.path.basename(file_path)
         # RED if touching sensitive files
-        if any(re.search(p, basename) for p in RED_FILE_REGEXES):
+        if sensitive_path(file_path):
             if safe_schema_edit(tool_name, tool_input):
                 return "YELLOW", None
             return "RED", f"Editing sensitive file: {file_path}"
@@ -498,7 +529,13 @@ def block(reason):
         if needle in (reason or ''):
             operation = name
             break
-    result_reason = f"Blocked: this git command can destroy work ({operation}). Use a safe alternative, or ask the lead."
+    subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
+    result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
+    if 'git worktree remove --force' in (reason or ''):
+        result_reason = (
+            'Blocked: forced worktree removal can destroy uncommitted work. '
+            'Preserve the work and use git worktree remove without --force, or ask the lead.'
+        )
     if (reason or '').startswith('Dangerous command: git symbolic-ref can repoint HEAD'):
         result_reason = (
             'Blocked: git symbolic-ref can repoint HEAD or alias a checked-out branch without '

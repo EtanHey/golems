@@ -146,6 +146,7 @@ def test_copied_hook_tool_and_file_policy(workspace, tmp_path):
     copied = tmp_path / 'installed/git-guardian'
     shutil.copytree(SKILL, copied, ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copytree(SKILL.parent / '_shared', copied.parent / '_shared', ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(SKILL.parent / 'secret-read-guard', copied.parent / 'secret-read-guard', ignore=shutil.ignore_patterns('__pycache__'))
     wrapper = ROOT / 'scripts/hooks/fail-open.py'
     env = {key: value for key, value in os.environ.items()
            if key not in {'CLAUDE_WORKER', 'GIT_GUARDIAN_LIB', 'AUTONOMOUS'}}

@@ -131,6 +131,7 @@ def test_copied_hook_loads_its_own_split_implementation_from_another_cwd(tmp_pat
     guardian = installed / "git-guardian"
     shutil.copytree(HOOK.parents[1], guardian, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(HOOK.parents[2] / "_shared", installed / "_shared")
+    shutil.copytree(HOOK.parents[2] / "secret-read-guard", installed / "secret-read-guard")
     shell = guardian / "git_safety_impl" / "shell.py"
     with shell.open("a") as handle:
         handle.write("\ndef dangerous_shell_reason(command, *, cwd=None, env=None, _depth=0, api=None):\n"
@@ -181,6 +182,7 @@ def _copied_hook(tmp_path):
     guardian = installed / "git-guardian"
     shutil.copytree(HOOK.parents[1], guardian, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(HOOK.parents[2] / "_shared", installed / "_shared")
+    shutil.copytree(HOOK.parents[2] / "secret-read-guard", installed / "secret-read-guard")
     home = tmp_path / "home"
     hooks = home / ".claude" / "hooks"
     hooks.mkdir(parents=True)
@@ -374,7 +376,7 @@ def test_issue425_oversized_command_denies_quickly_and_value_free(tmp_path):
     elapsed = __import__("time").perf_counter() - started
     assert result.returncode == 2, result.stdout + result.stderr
     reason = json.loads(result.stdout)["reason"]
-    assert reason == "Blocked: this git command can destroy work (a destructive operation). Use a safe alternative, or ask the lead."
+    assert reason == "Blocked: this operation can destroy work (a destructive operation). Use a safe alternative, or ask the lead."
     assert "xxxxx" not in result.stdout + result.stderr
     assert elapsed < 3, f"oversized-command deny took {elapsed:.2f}s"
 

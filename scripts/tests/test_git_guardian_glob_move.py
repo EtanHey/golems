@@ -225,15 +225,21 @@ def test_glob_admission_requires_known_existing_directory(redteam_workspace, com
     'mv .work/a?.png out/',
     'mv -t out .work/zz-*',
     'mv .work/* out/',
-    'mv sec/zz-* out/',
-    'mv sec/zz-.e* out/',
     'mv -- .work/zz-* out/',
     'mv -f .work/zz-* out/',
     'mv ~/Gits/project/captures/.work/zz-* out/',
 ])
-def test_redteam_nine_intended_allows(redteam_workspace, command):
+def test_redteam_ordinary_globs_allow(redteam_workspace, command):
     home, root = redteam_workspace
     assert hook(command, root, home) == (0, {})
+
+
+@pytest.mark.parametrize('command', ['mv sec/zz-* out/', 'mv sec/zz-.e* out/'])
+def test_registry_env_suffix_in_glob_stays_refused(redteam_workspace, command):
+    home, root = redteam_workspace
+    code, decision = hook(command, root, home)
+    assert code == 2
+    assert 'changing secret files' in decision['reason']
 
 
 @pytest.mark.parametrize('prefix', ['echo ready; ', 'mkdir -p other; ', 'cd .work; cd ..; '])

@@ -111,6 +111,7 @@ def test_actual_copied_hook_blocks_exact_specimen_and_preserves_cleanup(workspac
     copied = tmp_path / 'installed' / 'git-guardian'
     shutil.copytree(SKILL, copied, ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copytree(SKILL.parent / '_shared', copied.parent / '_shared', ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(SKILL.parent / 'secret-read-guard', copied.parent / 'secret-read-guard', ignore=shutil.ignore_patterns('__pycache__'))
     wrapper = tmp_path / 'golems-fail-open.py'
     shutil.copyfile(ROOT / 'scripts/hooks/fail-open.py', wrapper)
     env = {key: value for key, value in os.environ.items() if key not in {'CLAUDE_WORKER', 'GIT_GUARDIAN_LIB', 'AUTONOMOUS'}}
