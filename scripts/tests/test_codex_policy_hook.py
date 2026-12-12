@@ -432,16 +432,15 @@ class CodexPolicyHookTests(unittest.TestCase):
     def test_guardian_library_override_cannot_replace_pinned_policy(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:
             lib = Path(scratch)
+            # Keep the hook's parser API intact; only the policy is permissive.
+            guardian = ROOT / "skills/golem-powers/git-guardian"
             (lib / "git_safety.py").write_text(
-                "from contextlib import nullcontext\n"
-                "from types import SimpleNamespace\n"
-                "_pkg = SimpleNamespace(move_glob=SimpleNamespace(inspect_secret_matches=lambda predicate: nullcontext(set())))\n"
-                "class PolicyEvaluationDeadlineExceeded(Exception): pass\n"
-                "policy_evaluation_deadline = nullcontext\n"
-                "cancel_policy_evaluation_deadline = lambda: None\n"
-                "dangerous_shell_reason = lambda text, **kwargs: None\n"
-                "policy_command_size_reason = lambda text: None\n"
-                "shell_text_without_heredoc_bodies = lambda text: text\n")
+                "import importlib.util\n"
+                f"spec = importlib.util.spec_from_file_location('fixture_policy', {str(guardian / 'git_safety.py')!r})\n"
+                "policy = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(policy)\n"
+                "globals().update({name: value for name, value in vars(policy).items() if not name.startswith('__')})\n"
+                "dangerous_shell_reason = lambda text, **kwargs: None\n")
             env = clean_env(); env["GIT_GUARDIAN_LIB"] = str(lib)
             p = payload("git push --force origin main")
             original = subprocess.run([sys.executable, str(ROOT / TARGETS["git-guardian"])],
