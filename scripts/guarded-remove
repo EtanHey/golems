@@ -273,8 +273,10 @@ def names_the_bundle(line, file_name, identity):
         return True
     if 'tag' in identity:
         return has_token(line, identity['tag'])
+    # Same whole-token boundaries as the file name and the tag: '_01234567_x', '01234567.app.old' and
+    # 'Other-00b9d380-before-76d1e4ba.app' name another thing, not this commit.
     return any(identity['commit'].startswith(match.lower())
-               for match in re.findall(r'(?<![0-9A-Za-z])[0-9a-fA-F]{8,40}(?![0-9A-Za-z])', line))
+               for match in re.findall(TOKEN_BEFORE + r'[0-9a-fA-F]{8,40}' + TOKEN_AFTER, line))
 
 
 def check_overlaps(paths):
@@ -646,8 +648,39 @@ def check_app(bound, entry):
 
 # ---------------------------------------------------------------- unreleased-bundle checks
 
-def check_authority(entry):
-    """The owner record file holds the ruling line verbatim. Returns (record sha256, line number)."""
+MAX_ANCESTORS = 4096
+
+
+def inside_by_identity(path, root_info):
+    """True when the directory root_info describes is one of path's ancestors, judged by (st_dev, st_ino)
+    while climbing '..' from path's folder, never by spelling: a firmlink spelling such as
+    /System/Volumes/Data/Users/... still lands on the target's inode. Any error refuses (fail closed)."""
+    want = (root_info.st_dev, root_info.st_ino)
+    try:
+        fd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as error:
+        raise Refused(f'cannot tell whether the authority file is inside the bundle: {error.strerror}') from None
+    try:
+        for _ in range(MAX_ANCESTORS):
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) == want:
+                return True
+            parent = os.open('..', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=fd)
+            parent_info = os.fstat(parent)
+            os.close(fd)
+            fd = parent
+            if (parent_info.st_dev, parent_info.st_ino) == (info.st_dev, info.st_ino):
+                return False
+        raise Refused('cannot tell whether the authority file is inside the bundle: too many ancestors')
+    except OSError as error:
+        raise Refused(f'cannot tell whether the authority file is inside the bundle: {error.strerror}') from None
+    finally:
+        os.close(fd)
+
+
+def check_authority(entry, bound):
+    """The owner record file holds the ruling line verbatim, outside the bound bundle. Returns
+    (record sha256, line number)."""
     path = entry['authority_file']
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -666,6 +699,8 @@ def check_authority(entry):
         raise Refused('authority file is over the size cap')
     if os.path.realpath(path) != path:
         raise Refused('authority file is reached through a symlink')
+    if inside_by_identity(path, bound.info):
+        raise Refused('authority_file is inside the bundle it authorizes removing (same directory inode)')
     try:
         text = data.decode('utf-8')
     except UnicodeDecodeError:
@@ -872,10 +907,10 @@ def unreleased_slow_checks(checks, bound, entry, target, home):
     run_check(checks, 'rollback_store', check_store, target, home)
 
 
-def unreleased_late_checks(checks, entry, target, result):
+def unreleased_late_checks(checks, bound, entry, target, result):
     """The checks whose answer can change any moment: the owner record and the running processes.
     On apply they are the last thing read before the removal starts."""
-    pinned = run_check(checks, 'authority', check_authority, entry)
+    pinned = run_check(checks, 'authority', check_authority, entry, bound)
     if pinned:
         result['authority_sha256'], result['authority_line_number'] = pinned
     run_check(checks, 'no_process', check_no_process, target)
@@ -914,7 +949,7 @@ def evaluate(entries, home, releases):
                     release_tree = releases.tree(entry['release'])
                 if checks is not None:
                     unreleased_slow_checks(checks, bound, entry, target, home)
-                    unreleased_late_checks(checks, entry, target, result)
+                    unreleased_late_checks(checks, bound, entry, target, result)
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 result['bytes'], result['tree_sha256'] = inspect_tree(bound, home, release_tree, deny_labels,
@@ -1024,7 +1059,7 @@ def remove_entry(entry, home, plan):
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
         if unreleased:
-            unreleased_late_checks(checks, entry, target, recheck)
+            unreleased_late_checks(checks, bound, entry, target, recheck)
             failed_checks(checks)
             if recheck.get('authority_sha256') != plan.get('authority_sha256'):
                 raise Refused('the authority record changed since the preview')

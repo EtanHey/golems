@@ -1250,6 +1250,50 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_refused(self.candidate_entry(app, authority_file=str(inside)), 'inside the bundle')
         self.assertTrue(inside.exists())
 
+    # ------------------------------------------------------------ after review round 2 (#1529)
+    def test_r2_commit_hex_must_be_a_whole_token(self):
+        app = self.candidate()
+        other = '76d1e4ba' + COMMIT[8:]
+        other_app = self.candidate(name='VoiceBar-other-candidate.app', commit=other)
+        refused = [
+            ('hex inside an underscored word', app, '- row 7: remove 1.3.0 unrelated_01234567_suffix', {}),
+            ('hex starting another file name', app, '- row 7: remove 1.3.0 01234567.app.old', {}),
+            ('hex inside another bundle file name', other_app,
+             '- row 7: remove 1.3.0 VoiceBar-2.4-00b9d380-before-76d1e4ba.app', {'identity': {'commit': other}}),
+        ]
+        for label, target, line, overrides in refused:
+            with self.subTest(label):
+                self.assert_refused(self.entry_with_line(target, line, **overrides), 'must name this bundle')
+                self.assertTrue(target.exists())
+        with self.subTest('control: first 8 hex as a standalone word'):
+            result = self.run_tool([self.entry_with_line(app, '- row 7: remove 1.3.0 built from 01234567 today')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_r2_record_inside_the_target_through_a_firmlink_spelling_is_refused(self):
+        # /private is a firmlink: /System/Volumes/Data/private/... is the same directory under another
+        # spelling that realpath keeps, so only an inode comparison sees the record is inside the bundle.
+        app = self.candidate()
+        inside = app / 'Contents/Resources/RULINGS.md'
+        inside.write_text(AUTH_LINE + '\n')
+        alias = '/System/Volumes/Data' + str(inside)
+        if not (os.path.exists(alias) and os.path.realpath(alias) == alias
+                and os.path.samestat(os.stat(alias), os.stat(inside))):
+            self.skipTest('no firmlink spelling of the scratch tree on this machine')
+        self.assert_refused(self.candidate_entry(app, authority_file=alias), 'inside the bundle')
+        self.assertTrue(inside.exists())
+
+    def test_r2_ancestry_is_judged_by_inode_and_fails_closed(self):
+        app = self.candidate()
+        outside = self.record()
+        alias = self.base / 'alias-of-app'
+        alias.symlink_to(app)
+        info = os.stat(app)
+        self.assertTrue(self.module.inside_by_identity(str(alias / 'Contents/Info.plist'), info))
+        self.assertTrue(self.module.inside_by_identity(str(app / 'Contents/Resources/models/vad.onnx'), info))
+        self.assertFalse(self.module.inside_by_identity(str(outside), info))
+        with self.assertRaisesRegex(self.module.Refused, 'cannot tell'):
+            self.module.inside_by_identity(str(self.base / 'missing/RULINGS.md'), info)
+
     def test_n3_secret_deny_list_stays_on_except_build_product_names(self):
         refused = ('.env', '.env.production', 'deploy.pem', 'signing.key', 'id_ed25519', 'cert.p12', 'cert.pfx',
                    'login.keychain-db', 'vault.kdbx', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'db-password.txt')

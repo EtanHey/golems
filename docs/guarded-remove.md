@@ -99,8 +99,12 @@ are not evaluated.
    bundle, not just its version: the bundle's file name, at least 8 leading hex digits of the
    `identity` commit, or the `identity` tag, each as a whole token. A token ends where no name
    character follows, so `2.4.0.` ending a sentence counts and `2.4.0.x`, `v2.4.0-rc1`,
-   `x01234567` or `<name>.app.old` do not. `authority_file` must not lie inside the bundle (the
-   removal would delete its own record); there is no allow-list of record folders. The receipt row
+   `x01234567`, `name_01234567_x`, `01234567.app.old`, `<other>-01234567.app` or `<name>.app.old`
+   do not. `authority_file` must not lie inside the bundle (the removal would delete its own
+   record), judged by climbing `..` from the record's folder and comparing each folder's device and
+   inode with the bundle's, so another spelling of the same folder (a firmlink such as
+   `/System/Volumes/Data/Users/...`) is still caught; a folder that cannot be read refuses. There is
+   no allow-list of record folders. The receipt row
    records `authority_file`, `authority_line`, the line number and the record's sha256. The
    preview binds that sha256: if the record's bytes change before apply, even with the line
    kept, nothing is removed.
