@@ -38,10 +38,24 @@ def test_mode_scanner_recognizes_qualified_and_multiline_calls(mode):
     assert recall_modes(text) == [mode, mode]
 
 
+def managed_agent_files(root):
+    """Agent docs under root; hidden folders (test .scratch homes) are not managed and may vanish mid-walk."""
+    for path in root.rglob("*.md"):
+        parts = path.relative_to(root).parts
+        if "agents" in parts and not any(p.startswith(".") for p in parts):
+            yield path
+
+
+def test_agent_walk_skips_hidden_scratch_homes(tmp_path):
+    (tmp_path / "x/agents").mkdir(parents=True)
+    (tmp_path / "x/agents/a.md").write_text("ok")
+    (tmp_path / "x/tests/.scratch/h/.claude/agents").mkdir(parents=True)
+    (tmp_path / "x/tests/.scratch/h/.claude/agents/b.md").write_text("gone soon")
+    assert [p.name for p in managed_agent_files(tmp_path)] == ["a.md"]
+
+
 def test_all_managed_agent_recall_modes_are_valid():
-    for path in SKILLS.rglob("*.md"):
-        if "agents" not in path.relative_to(SKILLS).parts:
-            continue
+    for path in managed_agent_files(SKILLS):
         text = path.read_text()
         invalid = set(recall_modes(text)) - VALID_MODES
         assert not invalid, f"{path.name}: unsupported recall modes {sorted(invalid)}"
