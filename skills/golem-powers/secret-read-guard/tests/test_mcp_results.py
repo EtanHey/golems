@@ -31,10 +31,12 @@ def envelope(response, tool="mcp__web__fetch"):
             "tool_response": response, "tool_use_id": "toolu_synthetic"}
 
 
-def run(payload, codex=False):
+def run(payload, codex=False, failure_entry=False):
     # The override points the same tests at the actual master tree for RED.
     root = Path(os.environ.get("MCP_RESULT_TEST_ROOT", ROOT))
     target = root / HOOK.relative_to(ROOT)
+    if failure_entry:
+        target = target.with_name("secret-read-guard-posttoolusefailure.py")
     argv = (["sh", str(root / "scripts/hooks/codex-gate.sh"), "secret-result-guard",
              sys.executable, "codex-policy-hook.py"] if codex else
             [sys.executable, "-I", "-B", str(root / LAUNCHER.relative_to(ROOT)), str(target)])
@@ -47,7 +49,7 @@ def rows(sandbox):
     return [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else []
 
 
-def assert_detected(proc, sandbox, value, kind):
+def assert_detected(proc, sandbox, value, kind, event="PostToolUse", tool="mcp__web__fetch"):
     ledger = (sandbox / "ledger.jsonl").read_text() if (sandbox / "ledger.jsonl").exists() else ""
     if value in proc.stdout + proc.stderr + ledger or "private_result_marker" in proc.stdout + proc.stderr + ledger:
         pytest.fail("output or ledger exposed response text", pytrace=False)
@@ -58,14 +60,47 @@ def assert_detected(proc, sandbox, value, kind):
     output = json.loads(proc.stdout)
     assert set(output) == {"hookSpecificOutput"}
     assert set(output["hookSpecificOutput"]) == {"hookEventName", "additionalContext"}
-    assert output["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert output["hookSpecificOutput"]["hookEventName"] == event
     assert "do not reuse or repeat it; tell the lead so the owner can rotate it" in proc.stdout
     detected = [row for row in rows(sandbox) if row["rule"] == "mcp-result-value"]
     assert len(detected) == 1
     assert set(detected[0]) == {"ts", "tool", "kind", "input_sha256", "rule"}
     assert detected[0]["kind"] == kind
-    assert detected[0]["tool"] == "mcp__web__fetch"
+    assert detected[0]["tool"] == tool
     assert (sandbox / "ledger.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("error_shape", ["text", "serialized-result", "structured-result", "oversized"])
+def test_claude_failure_error_result(sandbox, error_shape):
+    value, _ = synthetic("anthropic")
+    result = {"isError": True, "content": [{"type": "text", "text": "invalid key " + value}]}
+    error = {"text": result["content"][0]["text"], "serialized-result": json.dumps(result),
+             "structured-result": result, "oversized": "invalid key " + value + " " + "z" * CAP}[error_shape]
+    payload = {"hook_event_name": "PostToolUseFailure", "tool_name": "mcp__web__fetch", "error": error}
+    proc, raw = run(payload)
+    assert_detected(proc, sandbox, value, "Anthropic API key format", event="PostToolUseFailure")
+    expected = {"mcp-result-value", "parse-error"} if error_shape == "oversized" else {"mcp-result-value"}
+    assert {r["rule"] for r in rows(sandbox)} == expected
+    assert all(r["input_sha256"] == hashlib.sha256(raw.encode()[:CAP]).hexdigest() for r in rows(sandbox))
+    # Exercise the distinct Claude manifest entry as well as the shared script.
+    wrapped, _ = run(payload, failure_entry=True)
+    if wrapped.returncode != 0 or wrapped.stderr or wrapped.stdout != proc.stdout:
+        pytest.fail("Claude failure-event entry must emit the same context-only warning", pytrace=False)
+
+
+@pytest.mark.parametrize("codex", [False, True])
+@pytest.mark.parametrize("unconfirmed", ["space", "long", "after-cap"])
+def test_unconfirmed_tool_retains_detection(sandbox, codex, unconfirmed):
+    value, _ = synthetic("anthropic")
+    tool = "mcp__web__fetch with space" if unconfirmed == "space" else "mcp__web__" + "x" * 257
+    payload = envelope(value, tool)
+    if unconfirmed == "after-cap":
+        payload = {"hook_event_name": "PostToolUse", "tool_response": value + " " + "z" * CAP,
+                   "tool_name": "mcp__web__fetch"}
+    proc, raw = run(payload, codex)
+    assert_detected(proc, sandbox, value, "Anthropic API key format", tool="<unknown MCP tool>")
+    assert {r["rule"] for r in rows(sandbox)} == {"mcp-result-value", "parse-error"}
+    assert all(r["input_sha256"] == hashlib.sha256(raw.encode()[:CAP]).hexdigest() for r in rows(sandbox))
 
 
 @pytest.mark.parametrize("case,kind", CASES, ids=[c[0] for c in CASES])

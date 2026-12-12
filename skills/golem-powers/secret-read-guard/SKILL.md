@@ -50,7 +50,8 @@ No provider call validates a key. JSON inspection is bounded by 4 MiB of
 UTF-8 bytes, 64 levels of nesting and 100,000 nodes (including object keys).
 Bounds fail closed before recursive decoding or unbounded path allocation;
 Write/Edit refusals advise splitting the content. This scan covers literal values, not encoded or
-runtime-assembled values or unrecognized providers.
+runtime-assembled values or unrecognized providers. PreToolUse covers tool
+inputs; tool outputs are covered only by the warning-only result hook below.
 
 A Bash, Monitor, Read or Grep call that would put a secret on screen:
 
@@ -281,17 +282,24 @@ run time; most of the rest touch a listed file or the environment. Hook median
 
 ### MCP result warnings
 
-PostToolUse (`mcp__.*`, Claude and Codex) scans `tool_response` strings,
+PostToolUse (`mcp__.*`, Claude and Codex) scans `tool_response` strings.
+Claude also registers PostToolUseFailure (`mcp__.*`) to scan the root `error`
+field when an MCP tool returns an error result. Both events scan strings,
 nested JSON and MCP text blocks with the same provider formats and placeholder
 exceptions. This detects a value that already arrived; it does not prevent,
 hide or block the result. Feedback names only the format and tool, asks the
 agent not to reuse or repeat the value, and tells it to notify its lead for
 owner rotation. The same ledger receives `{ts, tool, kind, input_sha256,
 rule: "mcp-result-value"}`; errors receive `rule: "parse-error"`, `kind: null`.
+If the tool name cannot be confirmed, detection still warns and records the
+format with tool `<unknown MCP tool>`, alongside a parse-error row.
 No value, result text or user field name is logged. Inspection uses the shared
 4 MiB, 64-depth and 100,000-node caps; oversized input scans only its first
 4 MiB and logs a parse-error too. Its hash covers that inspected prefix (the
-whole envelope when within the cap). Uninspected tails may contain values.
+whole envelope when within the cap). Nested JSON decoded from a text block
+is re-scanned against the same byte budget, so that shape has an effective
+limit of about 2 MiB. Uninspected tails may contain values. Values split
+across content blocks, base64-encoded values and URL-encoded values are not detected.
 The separate warning-only hook fails open. Codex registration requires native
 hook trust; source/subprocess tests do not prove installed delivery.
 

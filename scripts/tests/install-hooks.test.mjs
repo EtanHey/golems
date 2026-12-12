@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  E1_DELETED, hookDriftPaths, MIN_HOOK_PYTHON, REPAIR_REASON, failClosedCommand, pathPython, permissionGuardCommand, pinnedFingerprints, resolveHookPython,
+  E1_DELETED, desiredHooks, hookDriftPaths, MIN_HOOK_PYTHON, REPAIR_REASON, failClosedCommand, pathPython, permissionGuardCommand, pinnedFingerprints, resolveHookPython,
 } from "../hooks/install-hooks.mjs";
 
 // Every test builds a git fixture and spawns node; a cold CI runner needs headroom.
@@ -43,15 +43,26 @@ const git = (cwd, ...args) => {
 const UNRELATED = { $schema: "x", env: { A: "1" }, permissions: { allow: ["Bash(ls)"] } };
 const EXTERNAL = { type: "command", command: "python3 /elsewhere/brainlayer-session-start.py", timeout: 2000 };
 
-test("MCP result warnings register only PostToolUse, fail open, on both hosts", () => {
+test("MCP result warnings register PostToolUse and PostToolUseFailure, fail open, on both hosts", () => {
   for (const entries of Object.values(realManifest.hosts)) {
-    const result = entries.filter(e => e.id === "secret-result-guard");
-    expect(result).toHaveLength(1);
-    expect(result[0]).toMatchObject({ event: "PostToolUse", matcher: "mcp__.*", timeout: 5,
-      source: "skills/golem-powers/secret-read-guard", match: "secret-read-guard-posttooluse.py" });
-    expect(result[0].command).not.toContain("--fail-closed");
-    for (const tool of ["mcp__web__fetch", "mcp__plugin_demo_web__fetch"]) expect(new RegExp(result[0].matcher).test(tool)).toBe(true);
-    for (const tool of ["Bash", "Read"]) expect(new RegExp(result[0].matcher).test(tool)).toBe(false);
+    const result = entries.filter(e => ["secret-result-guard", "secret-result-failure-guard"].includes(e.id));
+    expect(result).toHaveLength(2);
+    expect(result.map(e => e.event)).toEqual(["PostToolUse", "PostToolUseFailure"]);
+    expect(new Set(result.map(e => e.match)).size).toBe(2);
+    for (const e of result) {
+      expect(e).toMatchObject({ matcher: "mcp__.*", timeout: 5,
+        source: "skills/golem-powers/secret-read-guard" });
+      expect(e.command).toContain(e.match);
+      expect(e.command).not.toContain("--fail-closed");
+      for (const tool of ["mcp__web__fetch", "mcp__plugin_demo_web__fetch"]) expect(new RegExp(e.matcher).test(tool)).toBe(true);
+      for (const tool of ["Bash", "Read"]) expect(new RegExp(e.matcher).test(tool)).toBe(false);
+    }
+    const managed = result.map(e => ({ ...e, cmd: e.command }));
+    const once = desiredHooks({}, managed);
+    expect(desiredHooks(once, managed)).toEqual(once);
+    for (const e of result) {
+      expect(once[e.event]).toEqual([{ matcher: "mcp__.*", hooks: [{ type: "command", command: e.command, timeout: 5 }] }]);
+    }
   }
 });
 

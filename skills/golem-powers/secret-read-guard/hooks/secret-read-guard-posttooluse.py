@@ -48,6 +48,7 @@ class Inspection:
         self.tool = None
         self.event = None
         self.response = False
+        self.failure = False
         self.nodes = 0
         self.bytes = 0
 
@@ -138,16 +139,18 @@ class PrefixReader:
                     if self.at >= len(self.raw) or self.raw[self.at] != '"':
                         raise ValueError("missing key")
                     key = self.string(selected, depth + 1)
-                    if root and key in ("tool_name", "tool_response", "hook_event_name"):
+                    if root and key in ("tool_name", "tool_response", "error", "hook_event_name"):
                         # Duplicated envelope fields are ambiguous; never trust
                         # one tool name while the harness trusts another.
                         if key in seen:
                             raise ValueError("duplicate envelope key")
                         seen.add(key)
                     self.take(":")
-                child_selected = selected or (root and key == "tool_response")
+                child_selected = selected or (root and key in ("tool_response", "error"))
                 if root and key == "tool_response":
                     self.state.response = True
+                if root and key == "error":
+                    self.state.failure = True
                 value = self.value(child_selected, depth + 1)
                 if root and key == "tool_name":
                     self.state.tool = value
@@ -193,7 +196,9 @@ def main():
             raise ValueError("expected envelope")
         reader.value(root=True)
         reader.space()
-        if reader.at != len(text) or not state.response or state.event != "PostToolUse":
+        event_has_result = ((state.event == "PostToolUse" and state.response) or
+                            (state.event == "PostToolUseFailure" and state.failure))
+        if reader.at != len(text) or not event_has_result:
             raise ValueError("invalid envelope")
     except Exception:
         # Never include an exception message: decoders can quote result text.
@@ -207,12 +212,12 @@ def main():
     if error:
         ledger("parse-error", raw, tool)
     output = {}
-    if state.kind and tool != "<unknown MCP tool>" and state.event == "PostToolUse":
+    if state.kind and state.event in ("PostToolUse", "PostToolUseFailure"):
         ledger("mcp-result-value", raw, tool, state.kind)
         message = mask_values(
             f"a key-shaped value ({state.kind}) arrived from {tool}; "
             "do not reuse or repeat it; tell the lead so the owner can rotate it")
-        output = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}
+        output = {"hookSpecificOutput": {"hookEventName": state.event, "additionalContext": message}}
     print(json.dumps(output))
     return 0
 
