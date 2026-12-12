@@ -4,8 +4,8 @@ Status: upstream bytes copied without edits; usage policy is a separate DRAFT.
 
 | Owner | Source | Pinned commit | License |
 | --- | --- | --- | --- |
-| Anthropic | https://github.com/anthropics/claude-plugins-official | 0fbfda5a91f4adc311daca25acc99132f40f0b6e | Apache-2.0, frontend-design/LICENSE.txt |
-| Emil Kowalski | https://github.com/emilkowalski/skills | 64eb3deb9a5fbfa041faf783e0bc3fd635872e9c | MIT, LICENSE in each skill |
+| Anthropic | https://github.com/anthropics/claude-plugins-official | c976f697a0dd0ea98e9836908c6954f490674239 | Apache-2.0, frontend-design/LICENSE.txt |
+| Emil Kowalski | https://github.com/emilkowalski/skills | 8191efe18fc813cc77854c0b7dc10960d18130fa | MIT, LICENSE in each skill |
 
 Only the five named Emil skills are included. `animate` references `pick-ui-library`,
 which is not installed: use existing repo dependencies and never fetch it. Several vendored
