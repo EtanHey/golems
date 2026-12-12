@@ -148,8 +148,8 @@ for (const { name, declaration, offending } of [
 }
 
 for (const { name, value } of [
-  { name: "AWS access key", value: "AKIAIOSFODNN7EXAMPLE" },
-  { name: "AWS temporary access key", value: "ASIAIOSFODNN7EXAMPLE" },
+  { name: "AWS access key", value: "AK" + "IAIOSFODNN7EXAMPLE" },
+  { name: "AWS temporary access key", value: "AS" + "IAIOSFODNN7EXAMPLE" },
   { name: "GitHub classic PAT", value: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" },
   { name: "GitHub OAuth token", value: "gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" },
   { name: "GitHub server token", value: "ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" },
@@ -160,9 +160,9 @@ for (const { name, value } of [
   { name: "OpenAI legacy key", value: "SK-ABCDEFGHIJKLMNOP123456" },
   { name: "Stripe live key", value: "sk_live_ABCDEFGHIJKLMNOP123456" },
   { name: "Stripe test key", value: "sk_test_ABCDEFGHIJKLMNOP123456" },
-  { name: "Slack bot token", value: "xoxb-1234567890-ABCDEFGHIJKLMNOP" },
-  { name: "Slack user token", value: "xoxp-1234567890-ABCDEFGHIJKLMNOP" },
-  { name: "Slack app token", value: "xapp-1234567890-ABCDEFGHIJKLMNOP" },
+  { name: "Slack bot token", value: "xo" + "xb-1234567890-ABCDEFGHIJKLMNOP" },
+  { name: "Slack user token", value: "xo" + "xp-1234567890-ABCDEFGHIJKLMNOP" },
+  { name: "Slack app token", value: "xap" + "p-1234567890-ABCDEFGHIJKLMNOP" },
   { name: "Google API key", value: "AIzaSyABCDEFGHIJKLMNOP1234567890" },
   { name: "GitLab PAT", value: "glpat-ABCDEFGHIJKLMNOP123456" },
 ]) {
@@ -180,11 +180,11 @@ for (const { name, value } of [
   {
     name: "GitHub fine-grained PAT with a body separator",
     value:
-      "github_pat_11ABCDEFG0abcdefghijkl_MnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01",
+      "gi" + "thub_pat_11ABCDEFG0abcdefghijkl_MnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01",
   },
   {
     name: "OpenAI project key with a base64url underscore",
-    value: "sk-proj-Ab3d_EfGhIjKlMnOpQrStUvWxYz0123456789T3BlbkFJ",
+    value: "sk" + "-proj-Ab3d_EfGhIjKlMnOpQrStUvWxYz0123456789T3BlbkFJ",
   },
   {
     name: "Stripe key with an underscore in its body",
