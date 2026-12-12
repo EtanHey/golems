@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fail-closed PreToolUse gate: refuse tool calls that would print a secret.
 
-Claude runs it on Bash, Monitor, Read and Grep; Codex runs it on Bash through
+Claude scans values on every tool, with path checks on Bash/Monitor/Read/Grep;
+Codex runs it on Bash through
 scripts/hooks/codex-policy-hook.py. The secret list is data
 (../secret-files.json); the masked reader (../scripts/masked-read.py) is the
 only sanctioned way to look at a listed file.
@@ -23,6 +24,10 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
+sys.path.append(str(Path(_HERE).parents[1] / "_shared"))
+from secret_values import (InspectionLimit, MAX_INPUT_BYTES, check_json_depth,
+                           input_value_reason, mask_values)
+
 
 def masked_reader_hint():
     from secret_paths import MASKED_READER
@@ -30,7 +35,7 @@ def masked_reader_hint():
             "(it prints the file's structure with every value replaced by <redacted len=N sha=...>).")
 
 
-def deny(reason, text=None, rule="secret-read"):
+def deny(reason, text=None, rule="secret-read", include_reader_hint=True):
     entry = {"ts": datetime.now().astimezone().isoformat(),
              "input_sha256": sha256((text or "").encode("utf-8", errors="surrogatepass")).hexdigest(),
              "rule": rule}
@@ -55,7 +60,8 @@ def deny(reason, text=None, rule="secret-read"):
     # A reason that already names the reader (the process-listing rule) or the
     # per-command key load (a token printer) needs no file hint.
     own_hint = "masked-read.py" in reason or "( set -a; . ~/.config/golems/" in reason
-    message = f"Blocked: {reason}." if own_hint else f"Blocked: {reason}. {hint}"
+    message = f"Blocked: {reason}." if not include_reader_hint or own_hint else f"Blocked: {reason}. {hint}"
+    message = mask_values(message)
     print(json.dumps({"decision": "block", "reason": message, "hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": message}}))
@@ -243,22 +249,37 @@ def directory_grep_reason(tool_input, absolute, cwd, secrets):
 
 def main():
     text, stage = None, "payload"
+    tool = None
     try:
-        raw = sys.stdin.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            raise ValueError("payload exceeds inspection limit")
+        # Large Write/Edit payloads need value inspection too. Keep a hard cap
+        # (and the launcher's four-second watchdog), above the 2 MiB proof case.
+        stream = getattr(sys.stdin, "buffer", None)
+        raw_bytes = (stream.read(MAX_INPUT_BYTES + 1) if stream is not None else
+                     sys.stdin.read(MAX_INPUT_BYTES + 1).encode("utf-8", errors="surrogatepass"))
+        # Only selects recovery advice; this partial envelope is never trusted
+        # as policy input. The byte/depth limits apply before JSON decoding.
+        if b'"Write"' in raw_bytes[:1024] or b'"Edit"' in raw_bytes[:1024] or b'"MultiEdit"' in raw_bytes[:1024]:
+            tool = "Write"
+        if len(raw_bytes) > MAX_INPUT_BYTES:
+            raise InspectionLimit("payload exceeds inspection limit")
+        raw = raw_bytes.decode("utf-8")
+        check_json_depth(raw)
         stage = "JSON"
         payload = json.loads(raw)
         stage = "payload"
         if not isinstance(payload, dict) or not isinstance(payload.get("tool_name"), str):
             raise ValueError("invalid tool payload")
         tool = payload["tool_name"]
-        if tool not in ("Bash", "Monitor", "Read", "Grep"):
-            print("{}")
-            return 0
         tool_input = payload.get("tool_input")
         if not isinstance(tool_input, dict):
             raise ValueError("tool_input must be an object")
+        stage = "secret values"
+        value_reason = input_value_reason(tool_input)
+        if value_reason:
+            return deny(value_reason, raw, "secret-value", include_reader_hint=False)
+        if tool not in ("Bash", "Monitor", "Read", "Grep"):
+            print("{}")
+            return 0
         cwd = payload.get("cwd") or tool_input.get("cwd") or os.getcwd()
         if not isinstance(cwd, str) or not os.path.isabs(cwd):
             raise ValueError("cwd must be an absolute path")
@@ -287,9 +308,11 @@ def main():
     except BaseException as exc:  # noqa: BLE001 - fail closed, including the policy deadline
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
-        cause = str(exc)[:80] if type(exc) is ValueError else type(exc).__name__
+        cause = str(exc)[:80] if type(exc) in (ValueError, InspectionLimit) else type(exc).__name__
+        advice = ("Split the content or use a smaller tool call" if tool in ("Write", "Edit", "MultiEdit")
+                  else "Split the command or name files literally")
         return deny(f"secret-read-guard could not check this call ({stage}: {cause}), so it fails closed. "
-                    "Split the command or name files literally", text, "parse-error")
+                    + advice, text, "parse-error")
 
 
 if __name__ == "__main__":
