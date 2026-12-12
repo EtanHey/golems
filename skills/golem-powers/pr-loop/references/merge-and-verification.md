@@ -74,7 +74,7 @@ Security analyzers always gate readiness and never qualify as advisory.
 
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 
-A PR that adds or changes a Codex hook definition needs Etan to approve it with /hooks in plain codex on each Mac after install. Ask him first and merge only when he is there; merge-preflight refuses it until `--codex-hooks-owner-present`.
+A PR that adds or changes a Codex hook definition needs the owner's `/hooks` approval in plain `codex` on each Mac after install; an agent never approves a hook. Ask the owner first and merge only while the owner is there; merge-preflight refuses it until `--codex-hooks-owner-present`.
 
 `--admin` is allowed only to skip the up-to-date rule, with every required check reported and
 green at that exact head, with the preflight OK lines and `ADMIN-ELIGIBLE: BEHIND only` recorded in the DONE report. It cannot

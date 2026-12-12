@@ -131,7 +131,7 @@ Rollout to other repos is a follow-up; this change wires golems only.
 
 ## Hard Gates
 
-- A PR that adds or changes a Codex hook definition needs Etan to approve it with /hooks in plain codex on each Mac after install. Ask him first and merge only when he is there; merge-preflight refuses it until `--codex-hooks-owner-present`.
+- A PR that adds or changes a Codex hook definition needs the owner's `/hooks` approval in plain `codex` on each Mac after install; an agent never approves a hook. Ask the owner first and merge only while the owner is there; merge-preflight refuses it until `--codex-hooks-owner-present`.
 
 - Never run `vercel deploy`/`vercel --prod`/`npx vercel`; Vercel deploys follow golems [standards/vercel-deploys.md](../../../standards/vercel-deploys.md) — only the deploy agent deploys, after `node scripts/vercel-budget.mjs` passes.
 
