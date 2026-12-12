@@ -2,11 +2,14 @@
 """Read-only exact-head required-check receipt; never merges or waits."""
 import argparse
 import base64
+import io
 import json
 import re
 import runpy
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -174,6 +177,96 @@ def ui_skills_gate(repo, pr, before, deadline):
     return proc.returncode == 0
 
 
+CODEX_PLAN = r'''
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [source, home, python] = process.argv.slice(1);
+const manifest = JSON.parse(readFileSync(path.join(source, 'scripts/hooks/manifest.json'), 'utf8'));
+const { planCodexHooks } = await import(pathToFileURL(path.join(source, 'scripts/hooks/codex-hooks-install.mjs')));
+const hosts = manifest.codex_hosts ?? {};
+if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) throw Error('invalid codex_hosts');
+const result = {};
+for (const host of Object.keys(hosts).sort()) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(host)) throw Error('invalid Codex host');
+  const plan = planCodexHooks({ manifest, host, live: '/planned-live', python,
+    codexHome: path.join(home, host), refused: [] });
+  if (!plan || typeof plan.next !== 'string') throw Error('missing Codex plan');
+  result[host] = JSON.parse(plan.next).hooks;
+}
+console.log(JSON.stringify(result));
+'''
+
+
+def revision_archive(repo, ref, deadline):
+    if not isinstance(ref, str) or not re.fullmatch(r'[0-9a-f]{40}', ref):
+        raise ValueError('missing full revision SHA')
+    proc = subprocess.run(['gh', 'api', f'repos/{repo}/tarball/{ref}'], capture_output=True,
+                          timeout=max(.001, deadline - time.monotonic()))
+    if proc.returncode:
+        raise ValueError(f'could not read revision {ref}')
+    return proc.stdout
+
+
+def planned_codex_definitions(archive, directory, deadline):
+    """Run the revision's own planner, with no installed config or inherited secrets."""
+    source, home = directory / 'source', directory / 'home'
+    source.mkdir(parents=True)
+    home.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(archive)) as snapshot:
+        for member in snapshot:
+            # GitHub's tarball has one root component. Never extract links/devices.
+            relative = Path(*Path(member.name).parts[1:])
+            if relative.is_absolute() or '..' in relative.parts:
+                raise ValueError('unsafe revision archive path')
+            if member.isfile() and relative.parts:
+                target = source / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(snapshot.extractfile(member).read())
+    proc = subprocess.run(['node', '--input-type=module', '-e', CODEX_PLAN,
+                           str(source), str(home), sys.executable], capture_output=True, text=True,
+                          env={'HOME': str(home), 'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},
+                          timeout=max(.001, deadline - time.monotonic()))
+    if proc.returncode:
+        raise ValueError('revision planner failed')
+    result = json.loads(proc.stdout)
+    if not isinstance(result, dict):
+        raise ValueError('invalid revision planner output')
+    return result
+
+
+def codex_hooks_gate(repo, before, owner_present, deadline):
+    if repo.lower() != 'etanhey/golems':
+        return True
+    if owner_present:
+        print('OWNER-STEP receipt: --codex-hooks-owner-present')
+    try:
+        scratch = Path.cwd() / 'docs.local' / 'codex-hook-preflight'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as temporary:
+            plans = {}
+            for side, field in (('base', 'baseRefOid'), ('head', 'headRefOid')):
+                try:
+                    archive = revision_archive(repo, before.get(field), deadline)
+                    plans[side] = planned_codex_definitions(archive, Path(temporary) / side, deadline)
+                except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
+                        subprocess.TimeoutExpired) as error:
+                    print(f'NOT READY: OWNER-STEP cannot compute {side} Codex hook definitions ({error})')
+                    return False
+        changed = sorted(host for host in plans['base'].keys() | plans['head'].keys()
+                         if plans['base'].get(host) != plans['head'].get(host))
+        if not changed:
+            return True
+        prefix = 'OWNER-STEP acknowledged' if owner_present else 'NOT READY: OWNER-STEP'
+        print(f'{prefix}: codex hook definitions change on {", ".join(changed)}; '
+              'Etan approves them with /hooks in plain codex on each Mac after install, '
+              'so merge only when he is there')
+        return owner_present
+    except OSError:
+        print('NOT READY: OWNER-STEP cannot create isolated Codex planning directory')
+        return False
+
+
 BYPASS_MODES = {'always', 'pull_requests_only', 'exempt'}
 BYPASS_UNKNOWN = 'admin not allowed: ruleset bypass unknown; update the branch'
 
@@ -221,7 +314,7 @@ def admin_bypass_line(repo, branch, deadline):
     return 'ADMIN-ELIGIBLE: BEHIND only'
 
 
-def preflight(repo, pr, head, advisory_ruling=None):
+def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=False):
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
     read = watch['gh_json']
@@ -254,8 +347,9 @@ def preflight(repo, pr, head, advisory_ruling=None):
     if advisory and (ok or not advisory_ruling):
         ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
+    ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
     after = read_pr()
-    stable_fields = ('headRefOid', 'baseRefName', 'state', 'isDraft')
+    stable_fields = ('headRefOid', 'baseRefOid', 'baseRefName', 'state', 'isDraft')
     if any(before.get(field) != after.get(field) for field in stable_fields):
         print('NOT READY: PR head/base/state/draft changed during reads')
         ok = False
@@ -283,6 +377,8 @@ def main():
     parser.add_argument('pr', type=int)
     parser.add_argument('--head', required=True)
     parser.add_argument('--advisory-ruling', help='URL or short reference for the disposition of advisory failures')
+    parser.add_argument('--codex-hooks-owner-present', action='store_true',
+                        help='acknowledge Etan is present for /hooks approval on each Mac after install')
     args = parser.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.repo) or args.pr <= 0 or not re.fullmatch(r'[0-9a-f]{40}', args.head):
         parser.error('expected owner/repo, positive PR and full lowercase head SHA')
@@ -291,7 +387,7 @@ def main():
         if not args.advisory_ruling or len(args.advisory_ruling.splitlines()) != 1:
             parser.error('--advisory-ruling must be a nonempty, single-line reference')
     try:
-        return preflight(args.repo, args.pr, args.head, args.advisory_ruling)
+        return preflight(args.repo, args.pr, args.head, args.advisory_ruling, args.codex_hooks_owner_present)
     except (watch['GhCommandError'], KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'NOT READY: {error}', file=sys.stderr)
         return 2
