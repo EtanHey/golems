@@ -55,12 +55,102 @@ names (case-folded, NFC), so a parent folder can never sweep the entries below i
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
+| `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 
 Anything else is refused. The release rule reads the zip without extracting it. `ditto`
 packs extended attributes as AppleDouble members (`._name` beside `name`); those become
 attributes on extraction, not files, so a `._name` member is ignored only when `name` is
 also in the zip. Extended attributes are not compared on either side. A release asset that
 cannot be read (for example a broken zip) refuses the entry.
+
+## `unreleased-bundle`: five checks
+
+There is no release asset to compare against, so the owner's ruling, the build identity and
+the bundle's place on disk stand in for it. Every check runs on every preview and apply, and
+all five run once more right before the deletion, in an order that keeps the answers that can
+change at any moment fresh: first the slow ones (`identity`, then `not_installed`, whose
+LaunchServices lookup can take up to 60 s, then `rollback_store`), then the tree identity walk,
+and last `authority` (the record's bytes and line) and `no_process`. Only the root
+re-confirmation sits between those two and the removal, so a record edited or a process started
+during a slow check is still seen. Each check's result (`pass`, `fail: <why>` or
+`not evaluated`) goes into the receipt row; any failure, or any check that cannot be
+evaluated, refuses the entry. When the path itself is refused (a symlink, missing), the five
+are not evaluated.
+
+```json
+[{
+  "path": "/Users/<you>/<rollback store>/<App>-<version>-candidate.app",
+  "kind": "unreleased-bundle",
+  "reason": "<why this candidate build can go>",
+  "authority": "<who ruled, where>",
+  "authority_file": "/Users/<you>/<path to the record file holding the ruling>",
+  "authority_line": "<the ruling line, verbatim; names <version> and this bundle>",
+  "bundle_id": "<CFBundleIdentifier>",
+  "version": "<version>",
+  "identity": {"commit": "<40-character commit SHA>"}
+}]
+```
+
+1. **`authority`, owner authority pinned to a record.** `authority_file` (an absolute path)
+   and `authority_line` are required; the free-text `authority` alone is refused for this
+   kind. The record is opened without following a symlink, must be a regular UTF-8 file under
+   16 MiB reached by no symlink, and must hold `authority_line` as one whole line, verbatim
+   (a trailing `\r` is ignored). The line must contain the entry's `version` and name this
+   bundle, not just its version: the bundle's file name, at least 8 leading hex digits of the
+   `identity` commit, or the `identity` tag, each as a whole token. A token ends where no name
+   character follows, so `2.4.0.` ending a sentence counts and `2.4.0.x`, `v2.4.0-rc1`,
+   `x01234567`, `name_01234567_x`, `01234567.app.old`, `<other>-01234567.app` or `<name>.app.old`
+   do not. `authority_file` must not lie inside the bundle (the removal would delete its own
+   record), judged by climbing `..` from the record's folder and comparing each folder's device and
+   inode with the bundle's, so another spelling of the same folder (a firmlink such as
+   `/System/Volumes/Data/Users/...`) is still caught; a folder that cannot be read refuses. There is
+   no allow-list of record folders. The receipt row
+   records `authority_file`, `authority_line`, the line number and the record's sha256. The
+   preview binds that sha256: if the record's bytes change before apply, even with the line
+   kept, nothing is removed.
+2. **`identity`, tied to a commit or a tag.** `identity` holds exactly one of `commit` (a full
+   40-character lowercase SHA) or `tag` (which must be `version` or `v` + `version`).
+   `Contents/Info.plist` must carry the entry's `CFBundleIdentifier` and
+   `CFBundleShortVersionString` and the build stamps VoiceLayer's `flow-bar/build-app.sh`
+   writes: for a commit, `GitCommit` must be a full SHA equal to it and `GitDescribe` must not
+   end in `-dirty` and must be what `git describe --tags --dirty --always` prints for that
+   commit: the version tag (`version` or `v` + `version`) or `<tag>-<n>-g<abbrev>` with
+   `<abbrev>` a prefix of the commit. A bare abbreviated SHA (no tag reachable, or
+   `build-app.sh`'s `rev-parse --short` fallback when `describe` fails) never carries `-dirty`,
+   so it cannot say the tree was clean and is refused. For a tag, `GitDescribe` must equal the
+   tag exactly (a build made after the tag reads `<tag>-<n>-g<sha>` and is refused). A missing
+   or short stamp refuses: the tool cannot tell what the bundle is.
+3. **`not_installed`, not the installed app.** LaunchServices is asked which app the system
+   launches for `bundle_id` (`osascript -l JavaScript`, `NSWorkspace
+   URLForApplicationWithBundleIdentifier`, the bundle id passed as an argument). If that app
+   is the target, resolves to it through symlinks, or is the same directory, the entry is
+   refused. Every `.app` anywhere under `/Applications` and `~/Applications` is checked the
+   same way: the scan walks every folder below them, follows symlinked folders (each folder
+   once, so a link cycle ends), matches the `.app` extension in any case (`Fixture.APP`), and
+   does not descend into a `.app`. A folder it cannot list, or a link it cannot read for any
+   reason but "gone" or "dangling", refuses, and so does a scan deeper than 32 folders or larger
+   than 50,000 folders: a scan that stops early cannot rule anything out. (On the M4 the real
+   scan is 743 folders, 11 deep, 66 `.app`s, under 0.1 s.) No answer from LaunchServices (no
+   `osascript`, an error, an unreadable answer) refuses; an explicit "no app registered" passes.
+4. **`no_process`, nothing running from inside.** The kernel's executable path for every
+   process (`libproc`: `proc_listallpids`, `proc_pidpath`) is compared with the target,
+   directly and resolved; any process whose executable is inside the bundle refuses. A process
+   that exits mid-listing is skipped; any other unreadable process refuses. The `lsof` busy
+   check below runs as for every kind.
+5. **`rollback_store`, inside a rollback store.** The target must sit inside a folder on
+   `ROLLBACK_STORES` in the script (relative to the home, exact spelling), today only
+   `VoiceBar-rollback.noindex`, and not inside another `.app` there (the extension compared in
+   any case, so `Outer.APP/Contents/<target>.app` is refused).
+
+The content deny lists stay on for this kind for user data a build never produces
+(`database`, `backup`, `session history`) and for secrets, minus three name patterns: `*token*`,
+`*secret*` and `*credential*` are dropped, because a real VoiceBar bundle holds hundreds of
+`node_modules` files named that way (type definitions such as `credentials.d.ts`), all build
+products. The rest of the secret list (`.env*`, `*password*`, `*.pem`, `*.key`, `id_*`, `*.p12`,
+`*.pfx`, `*.keychain*`, `*.kdbx`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`) still refuses; the
+real rollback store has no file matching any of them. The `model` list is off: an app bundle
+ships models (`silero_vad.onnx`), and the commit or tag rebuilds them. All the structural
+refusals below still apply.
 
 ## Refusals (the whole entry; nothing removed)
 
@@ -147,7 +237,9 @@ directory must be outside every repository: the tool runs `git rev-parse` there 
 (exit 128) counts. Any other exit or output refuses, and so does a work tree, a bare
 repository or Git metadata at or above the directory. One JSON row per entry per run,
 previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set, the user and
-parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why. A
+parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why;
+`unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,
+`authority_sha256` and `checks` (each of the five checks and its result). A
 refused manifest, preview or run, including an unexpected error, is logged as a row with no
 path and exits 2.
 
@@ -161,4 +253,8 @@ directories cannot, since every directory is opened and checked through a descri
 the only by-name directory removal left, and it holds nothing. A process already inside the
 checked tree can also make the run stop partway, leaving the rest of the checked tree in
 place. Run it after producers have stopped (quit the app first). Network access to GitHub (`gh`, logged in) is
-needed for the release kind.
+needed for the release kind. `unreleased-bundle` needs macOS (`osascript` and `libproc`);
+elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
+refused. A process started from a symlink inside the bundle that points outside it runs the
+outside executable and is not counted; the identity check reads the build's own stamps and
+cannot prove a bundle's files were not edited after the build.
