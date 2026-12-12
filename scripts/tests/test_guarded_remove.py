@@ -25,7 +25,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'guarded-remove'
 BUNDLE_ID = 'com.example.fixture'
 COMMIT = '0123456789abcdef0123456789abcdef01234567'
 STORE = 'VoiceBar-rollback.noindex'
-AUTH_LINE = '- row 7: remove the Fixture 1.3.0 candidate build from the rollback store'
+AUTH_LINE = '- row 7: remove the Fixture 1.3.0 candidate build (01234567, tag v1.3.0) from the rollback store'
 
 
 def load_module():
@@ -865,7 +865,7 @@ class GuardedRemoveTests(unittest.TestCase):
         app = self.candidate()
         cases = [
             ('free-text authority only', {'authority_file': None, 'authority_line': None}, "'authority_file'"),
-            ('line not in record', {'authority_line': '- row 8: remove the Fixture 1.3.0 build'},
+            ('line not in record', {'authority_line': '- row 8: remove the Fixture 1.3.0 build 01234567'},
              'not in the record file verbatim'),
             ('line is a fragment of a record line', {'authority_line': AUTH_LINE[:-6]}, 'not in the record file verbatim'),
             ('record file missing', {'authority_file': str(self.base / 'records/MISSING.md')}, 'does not exist'),
@@ -934,7 +934,8 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def test_unreleased_bundle_identity_refusals(self):
         cases = [
-            ('commit mismatch', {}, {'identity': {'commit': 'f' * 40}}, 'GitCommit'),
+            ('commit mismatch', {}, {'identity': {'commit': 'f' * 40},
+                                     'authority_line': AUTH_LINE.replace('01234567', 'ffffffff')}, 'GitCommit'),
             ('no GitCommit', {'commit': None}, {}, 'cannot tell'),
             ('short GitCommit', {'commit': COMMIT[:7]}, {}, 'cannot tell'),
             ('no GitDescribe', {'describe': None}, {}, 'cannot tell'),
@@ -1029,11 +1030,260 @@ class GuardedRemoveTests(unittest.TestCase):
     def test_unreleased_bundle_refusal_records_every_check(self):
         app = self.candidate(store='Downloads-old')
         self.processes.append((7, str(app / 'Contents/MacOS/Fixture')))
-        self.assert_refused(self.candidate_entry(app, authority_line='- row 7: remove 1.3.0, edited'), 'authority')
+        edited = '- row 7: remove 1.3.0 (01234567), edited'
+        self.assert_refused(self.candidate_entry(app, authority_line=edited), 'authority')
         checks = self.checks_of(self.receipts()[-1])
         self.assertEqual({k: v[:4] for k, v in checks.items()}, {
             'authority': 'fail', 'identity': 'pass', 'not_installed': 'pass', 'no_process': 'fail',
             'rollback_store': 'fail'})
+
+    # ------------------------------------------------------------ review round 1 (#1529)
+    def after_call(self, name, on_call, action):
+        """Wrap module function name; run action right after its on_call-th call in this run returns."""
+        real, calls = getattr(self.module, name), []
+
+        def wrapped(*args, **kwargs):
+            value = real(*args, **kwargs)
+            calls.append(1)
+            if len(calls) == on_call:
+                action()
+            return value
+        return mock.patch.object(self.module, name, wrapped)
+
+    def late_changes(self):
+        return [
+            ('process started', lambda app: self.processes.append((99, str(app / 'Contents/MacOS/Fixture'))),
+             'process 99'),
+            ('record edited, line kept', lambda app: self.record(lines=(AUTH_LINE, '- row 9: later')),
+             'authority record changed since the preview'),
+            ('record edited, line gone', lambda app: self.record(lines=('- row 7: keep it',)), 'not in the record'),
+        ]
+
+    def assert_late_change_refused(self, slow_check, on_call):
+        for index, (label, change, needle) in enumerate(self.late_changes()):
+            with self.subTest(label, during=slow_check):
+                self.processes[:] = [(1, '/sbin/launchd')]
+                app = self.candidate(name=f'Slow-{slow_check}-{index}.app')
+                entry = self.candidate_entry(app)
+                applied = self.apply_with([entry], patches=[self.after_call(slow_check, on_call, lambda: change(app))])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertTrue((app / 'Contents/Info.plist').exists(), 'the bundle was removed')
+                self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+                self.assertIn(needle, self.receipts()[-1]['why'])
+
+    def test_b1_change_during_the_launchservices_lookup_refuses_the_removal(self):
+        # Apply's LaunchServices calls: 1 = re-evaluation, 2 = remove_entry's final round (up to 60 s).
+        self.assert_late_change_refused('launch_services_app', 2)
+
+    def test_b1_change_during_the_final_tree_walk_refuses_the_removal(self):
+        self.assert_late_change_refused('tree_identity', 1)
+
+    def test_b1_late_checks_are_the_last_reads_before_removal(self):
+        # The real order inside remove_entry, traced: the record and the process list are read after
+        # LaunchServices and the tree walk, and only the root confirmation sits between them and removal.
+        trace = []
+        names = ('unused', 'check_identity', 'launch_services_app', 'check_store', 'tree_identity',
+                 'check_authority', 'check_no_process', 'confirm_root')
+
+        def tracer(name):
+            real = getattr(self.module, name)
+
+            def traced(*args, **kwargs):
+                trace.append(name)
+                return real(*args, **kwargs)
+            return mock.patch.object(self.module, name, traced)
+        app = self.candidate()
+        applied = self.apply_with([self.candidate_entry(app)], patches=[tracer(n) for n in names])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        last_unused = len(trace) - 1 - trace[::-1].index('unused')
+        self.assertEqual(trace[last_unused:], [
+            'unused', 'check_identity', 'launch_services_app', 'check_store', 'tree_identity',
+            'check_authority', 'check_no_process', 'confirm_root'])
+        self.assertFalse(app.exists())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'libproc is macOS only')
+    def test_b1_real_process_started_during_the_launchservices_lookup_refuses(self):
+        # Codex's reproduction, on the real kernel listing: a copy of /bin/sleep starts from inside
+        # the bundle while remove_entry waits on LaunchServices. It must still be seen.
+        app = self.candidate()
+        sleeper = app / 'Contents/MacOS/Fixture'
+        sleeper.write_bytes(Path('/bin/sleep').read_bytes())
+        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True)
+        children = []
+
+        def start():
+            children.append(subprocess.Popen([str(sleeper), '30']))
+        real = self.module._process_executables_from_kernel
+        try:
+            applied = self.apply_with([self.candidate_entry(app)], patches=[
+                mock.patch.object(self.module, 'process_executables', real),
+                self.after_call('launch_services_app', 2, start)])
+        finally:
+            for child in children:
+                child.kill()
+                child.wait()
+        self.assertEqual(len(children), 1, 'the hook never fired')
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertIn(f'process {children[0].pid} runs', self.receipts()[-1]['why'])
+        self.assertTrue(sleeper.exists())
+
+    def assert_linked_refused(self, app, needle='installed app'):
+        result = self.assert_refused(self.candidate_entry(app), needle)
+        self.assertTrue(self.checks_of(self.receipts()[-1])['not_installed'].startswith('fail'), result.stdout)
+        self.assertTrue(app.exists())
+
+    def test_b2_installed_app_scan_reaches_every_place_an_app_can_be_linked(self):
+        app = self.candidate()
+        vendor_real = self.base / 'vendor-real'
+        cases = [
+            ('two folders deep', lambda: ((self.system_apps / 'Vendor/Tools').mkdir(parents=True),
+                                          os.symlink(app, self.system_apps / 'Vendor/Tools/Fixture.app'))),
+            ('five folders deep in ~/Applications',
+             lambda: ((self.home / 'Applications/a/b/c/d/e').mkdir(parents=True),
+                      os.symlink(app, self.home / 'Applications/a/b/c/d/e/Fixture.app'))),
+            ('under a symlinked folder', lambda: (vendor_real.mkdir(), os.symlink(app, vendor_real / 'Fixture.app'),
+                                                  os.symlink(vendor_real, self.system_apps / 'Vendor'))),
+            ('uppercase .APP', lambda: os.symlink(app, self.system_apps / 'Fixture.APP')),
+            ('mixed-case .App two deep', lambda: ((self.system_apps / 'Vendor/Tools').mkdir(parents=True),
+                                                  os.symlink(app, self.system_apps / 'Vendor/Tools/Fixture.App'))),
+        ]
+        for label, prepare in cases:
+            with self.subTest(label):
+                for leftover in (self.system_apps, self.home / 'Applications', vendor_real):
+                    if leftover.is_symlink():
+                        leftover.unlink()
+                    elif leftover.exists():
+                        shutil.rmtree(leftover)
+                self.system_apps.mkdir()
+                prepare()
+                self.assert_linked_refused(app)
+
+    def test_b2_symlink_cycles_end_and_the_scan_still_finds_the_app(self):
+        app = self.candidate()
+        (self.system_apps / 'Vendor/Tools').mkdir(parents=True)
+        os.symlink(self.system_apps, self.system_apps / 'Vendor/Tools/back-to-top')
+        os.symlink(self.system_apps / 'Vendor', self.system_apps / 'Vendor/self')
+        result = self.run_tool([self.candidate_entry(app)])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        os.symlink(app, self.system_apps / 'Vendor/Tools/Fixture.app')
+        self.assert_linked_refused(app)
+
+    def test_b2_a_scan_that_hits_its_bounds_refuses(self):
+        app = self.candidate()
+        (self.system_apps / 'a/b/c/d').mkdir(parents=True)
+        with mock.patch.object(self.module, 'MAX_APP_SCAN_DEPTH', 3, create=True):
+            self.assert_linked_refused(app, 'folders deep')
+        for index in range(5):
+            (self.system_apps / f'wide-{index}').mkdir()
+        with mock.patch.object(self.module, 'MAX_APP_SCAN_DIRS', 4, create=True):
+            self.assert_linked_refused(app, 'more than 4 folders')
+
+    def test_b3_unlistable_folder_in_the_scan_refuses(self):
+        app = self.candidate()
+        vendor = self.system_apps / 'Vendor'
+        vendor.mkdir()
+        os.symlink(app, vendor / 'Fixture.app')
+        vendor.chmod(0)
+        self.addCleanup(vendor.chmod, 0o755)
+        self.assert_linked_refused(app, 'cannot list')
+        vendor.chmod(0o755)
+        self.assert_linked_refused(app)
+
+    def test_b3_candidate_that_cannot_be_read_refuses(self):
+        # A link whose target sits behind an unreadable folder: it might be the target, so it refuses.
+        app = self.candidate()
+        locked = self.base / 'locked'
+        (locked / 'inner.app').mkdir(parents=True)
+        os.symlink(locked / 'inner.app', self.system_apps / 'Other.app')
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        self.assert_linked_refused(app, 'cannot tell whether')
+        locked.chmod(0o755)
+        result = self.run_tool([self.candidate_entry(app)])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_b4_uppercase_enclosing_bundle_is_refused(self):
+        for index, outer in enumerate(('Outer.APP', 'Other.App')):
+            with self.subTest(outer):
+                app = self.candidate(name=f'Fixture-{index}.app', store=f'{STORE}/{outer}/Contents')
+                self.assert_refused(self.candidate_entry(app), 'inside another app')
+                self.assertTrue(app.exists())
+
+    def entry_with_line(self, app, line, **overrides):
+        entry = self.candidate_entry(app, authority_line=line, **overrides)
+        self.record(lines=(line,))
+        return entry
+
+    def test_n1_ruling_line_must_name_this_bundle(self):
+        app = self.candidate()
+        tag = {'identity': {'tag': 'v1.3.0'}}
+        refused = [
+            ('version only', '- row 7: remove the Fixture 1.3.0 candidate', {}),
+            # Four-part versions are built at runtime: the publication guard refuses literal dotted quads.
+            ('a longer version', '- row 7: Do NOT remove ' + '.'.join('1301') + ' yet', {}),
+            ('tag inside a longer tag', '- row 7: Do NOT remove v' + '.'.join('1301') + ' yet', tag),
+            ('tag with a suffix', '- row 7: remove v1.3.0-rc1 (1.3.0)', tag),
+            ('commit prefix too short', '- row 7: remove 1.3.0 0123456', {}),
+            ('commit prefix inside a longer token', '- row 7: remove 1.3.0 x0123456789', {}),
+            ('another commit', '- row 7: remove 1.3.0 89abcdef01', {}),
+            ('another bundle file name', '- row 7: remove 1.3.0 Fixture-1.3.0-candidate.app.old', {}),
+            ('a longer version, letter suffix', '- row 7: Do NOT remove 1.3.0.x yet', {}),
+        ]
+        for label, line, overrides in refused:
+            with self.subTest(label):
+                self.assert_refused(self.entry_with_line(app, line, **overrides), 'must name this bundle')
+                self.assertTrue(app.exists())
+        accepted = [
+            ('file name', '- row 7: remove ~/VoiceBar-rollback.noindex/Fixture-1.3.0-candidate.app.', {}),
+            ('12-hex commit', '- row 7: remove 1.3.0 (0123456789AB)', {}),
+            ('tag ending a sentence', '- row 7: remove the 1.3.0 build at v1.3.0.', tag),
+        ]
+        for label, line, overrides in accepted:
+            with self.subTest(label):
+                result = self.run_tool([self.entry_with_line(app, line, **overrides)])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_n2_record_inside_the_target_bundle_is_refused(self):
+        app = self.candidate()
+        inside = app / 'Contents/Resources/RULINGS.md'
+        inside.write_text(AUTH_LINE + '\n')
+        self.assert_refused(self.candidate_entry(app, authority_file=str(inside)), 'inside the bundle')
+        self.assertTrue(inside.exists())
+
+    def test_n3_secret_deny_list_stays_on_except_build_product_names(self):
+        refused = ('.env', '.env.production', 'deploy.pem', 'signing.key', 'id_ed25519', 'cert.p12', 'cert.pfx',
+                   'login.keychain-db', 'vault.kdbx', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'db-password.txt')
+        for index, name in enumerate(refused):
+            with self.subTest(name):
+                app = self.candidate(name=f'Deny-{index}.app')
+                (app / 'Contents/Resources' / name).write_text('fixture secret')
+                self.assert_refused(self.candidate_entry(app), 'contains secret')
+                self.assertTrue((app / 'Contents/Resources' / name).exists())
+        app = self.candidate(name='BuildProducts.app')
+        types_dir = app / 'Contents/Resources/node_modules/@types/x'
+        types_dir.mkdir(parents=True)
+        for name in ('secret-manager.d.ts', 'credentials.d.ts', 'tokenizer.d.ts', 'js-tokens.js'):
+            (types_dir / name).write_text('export {}')
+        result = self.run_tool([self.candidate_entry(app)])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_n4_describe_must_be_tag_or_describe_of_the_commit(self):
+        refused = [
+            ('rev-parse --short fallback', '0123456'),
+            ('describe --always, no tag', '0123456789ab'),
+            ('describe of another commit', 'v1.2.0-5-gdeadbee'),
+            ('another tag', 'v1.2.0'),
+        ]
+        for index, (label, describe) in enumerate(refused):
+            with self.subTest(label):
+                app = self.candidate(name=f'Describe-{index}.app', describe=describe)
+                self.assert_refused(self.candidate_entry(app), 'cannot tell the build was clean')
+                self.assertTrue(app.exists())
+        for index, describe in enumerate(('v1.3.0', '1.3.0', 'v1.2.0-5-g0123456', 'v1.2.0-5-g0123456789abcdef')):
+            with self.subTest(describe):
+                app = self.candidate(name=f'Clean-{index}.app', describe=describe)
+                result = self.run_tool([self.candidate_entry(app)])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'libproc is macOS only')
     def test_real_process_list_refuses_a_bundle_with_a_live_process(self):
