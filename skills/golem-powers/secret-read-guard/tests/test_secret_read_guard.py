@@ -785,3 +785,325 @@ def test_r3_embedded_claude_rg(world, grep_policy, monkeypatch):
     clean.mkdir()
     assert grep_judge(grep_policy, world, clean) is None
     assert observed[0][0][0] == "rg" and observed[0][1] == str(binary)
+
+
+# Token printers: CLI subcommands whose stdout is a stored credential, refused
+# like claude-proxy-token in every shape the helper rule covers. The commands
+# are inert text here; no CLI runs and no token exists.
+TOKEN_PRINTERS_DENY = [
+    # GitHub CLI: `gh auth token` (any flags), `gh auth status -t` / `--show-token`.
+    ("gh auth token", "GitHub CLI"),
+    ("gh auth token --hostname github.com", "GitHub CLI"),
+    ("gh auth token -h github.com -u someone", "GitHub CLI"),
+    ("gh auth token --no-refresh", "GitHub CLI"),
+    ("/usr/local/bin/gh auth token", "GitHub CLI"),
+    ("GH auth token", "GitHub CLI"),
+    ("gh auth status -t", "GitHub CLI"),
+    ("gh auth status --show-token", "GitHub CLI"),
+    ("gh auth status -a -h github.com -t", "GitHub CLI"),
+    ("gh auth status -at", "GitHub CLI"),
+    ("gh auth status --hostname github.com --show-token", "GitHub CLI"),
+    # Every wrapper and shape the helper rule already covers.
+    ("env GH_HOST=github.com gh auth token", "GitHub CLI"),
+    ("GH_DEBUG=1 gh auth token", "GitHub CLI"),
+    ("command gh auth token", "GitHub CLI"),
+    ("exec gh auth token", "GitHub CLI"),
+    ("sudo -u me gh auth token", "GitHub CLI"),
+    ("timeout 5 gh auth token", "GitHub CLI"),
+    ("nohup gh auth token", "GitHub CLI"),
+    ("gh auth token | head -c 4", "GitHub CLI"),
+    ("gh auth token | pbcopy", "GitHub CLI"),
+    ("X=$(gh auth token) && echo ok", "GitHub CLI"),
+    ("GH_TOKEN=$(gh auth token) gh api user", "GitHub CLI"),
+    ("echo `gh auth token`", "GitHub CLI"),
+    ("cat <(gh auth token)", "GitHub CLI"),
+    ("bash -c 'gh auth token'", "GitHub CLI"),
+    ("sh -c \"gh auth status -t\"", "GitHub CLI"),
+    ("zsh <<< 'gh auth token'", "GitHub CLI"),
+    ("bash <<'EOF'\ngh auth token\nEOF", "GitHub CLI"),
+    ("eval gh auth token", "GitHub CLI"),
+    ("echo 'gh auth token' | sh", "GitHub CLI"),
+    ("echo token | xargs gh auth", "GitHub CLI"),
+    ("echo auth token | xargs gh", "GitHub CLI"),
+    ("echo -t | xargs gh auth status", "GitHub CLI"),
+    ("find . -maxdepth 0 -exec gh auth token \\;", "GitHub CLI"),
+    ("S=token; gh auth $S", "GitHub CLI"),
+    ("gh auth \"$UNSET_SUBCOMMAND\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; print(subprocess.check_output(['gh', 'auth', 'token']))\"", "GitHub CLI"),
+    ("node -e \"console.log(require('child_process').execSync('gh auth token').toString())\"", "GitHub CLI"),
+    ("python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['gh', 'auth', 'status', '-t'])\nEOF", "GitHub CLI"),
+    # AWS CLI: `configure get` of a secret-named key, `configure export-credentials`.
+    ("aws configure get aws_secret_access_key", "AWS CLI"),
+    ("aws configure get aws_session_token", "AWS CLI"),
+    ("aws configure get aws_secret_access_key --profile dev", "AWS CLI"),
+    ("aws --profile dev configure get aws_secret_access_key", "AWS CLI"),
+    ("aws configure get profile.dev.aws_secret_access_key", "AWS CLI"),
+    ("aws configure get AWS_SECRET_ACCESS_KEY", "AWS CLI"),
+    ("aws configure get my_client_secret", "AWS CLI"),
+    ("aws configure get some_token", "AWS CLI"),
+    ("aws configure export-credentials", "AWS CLI"),
+    ("aws configure export-credentials --format env", "AWS CLI"),
+    ("aws configure export-credentials --profile dev --format process", "AWS CLI"),
+    ("eval \"$(aws configure export-credentials --format env)\"", "AWS CLI"),
+    ("env AWS_PROFILE=dev aws configure get aws_session_token", "AWS CLI"),
+    ("bash -c 'aws configure export-credentials --format env-no-export'", "AWS CLI"),
+    ("echo aws_secret_access_key | xargs aws configure get", "AWS CLI"),
+    ("aws configure get \"$KEY_NAME_ONLY_AT_RUN_TIME\"", "AWS CLI"),
+    ("python3 -c \"import subprocess; subprocess.run(['aws', 'configure', 'get', 'aws_secret_access_key'])\"",
+     "AWS CLI"),
+    # Vercel CLI: `env pull` written to stdout.
+    ("vercel env pull /dev/stdout", "Vercel CLI"),
+    ("vercel env pull -", "Vercel CLI"),
+    ("vercel env pull --environment production /dev/stdout", "Vercel CLI"),
+    ("vercel env pull --yes /dev/stderr", "Vercel CLI"),
+    ("vercel env pull /dev/fd/1", "Vercel CLI"),
+    ("vc env pull /dev/stdout", "Vercel CLI"),
+    ("npx vercel env pull /dev/stdout", "Vercel CLI"),
+    ("npx -y vercel@50.25.0 env pull -", "Vercel CLI"),
+    ("bunx vercel env pull /dev/stdout", "Vercel CLI"),
+    ("pnpm dlx vercel env pull /dev/stdout", "Vercel CLI"),
+    ("bun x vercel env pull -", "Vercel CLI"),
+    ("vercel env pull /dev/stdout | grep -c KEY", "Vercel CLI"),
+    ("bash -c 'vercel env pull /dev/stdout'", "Vercel CLI"),
+    ("echo /dev/stdout | xargs vercel env pull", "Vercel CLI"),
+    ("OUT=/dev/stdout; vercel env pull \"$OUT\"", "Vercel CLI"),
+    ("node -e \"require('child_process').execSync('vercel env pull /dev/stdout', {stdio: 'inherit'})\"",
+     "Vercel CLI"),
+]
+
+TOKEN_PRINTERS_ALLOW = [
+    "gh auth status",
+    "gh auth status -h github.com",
+    "gh auth status --active --hostname github.com",
+    "gh auth login",
+    "gh auth login --hostname github.com --git-protocol https",
+    "gh auth refresh -s workflow",
+    "gh auth switch",
+    "gh auth",
+    "gh pr view 12 --json state",
+    "echo 12 | xargs gh pr view",
+    "gh api user --jq .login",
+    "aws configure get region",
+    "aws configure get output",
+    "aws configure get region --profile dev",
+    "aws configure get aws_access_key_id",  # an identifier, not a secret
+    "aws configure list",  # masks all but the last 4 characters (AWS CLI reference, configure list)
+    "aws configure list --profile dev",
+    "aws configure list-profiles",
+    "aws configure set region us-east-1",
+    "aws s3 ls",
+    "vercel env pull",
+    "vercel env pull .env.local",
+    "vercel env pull --environment production .env.production.local",
+    "npx vercel env pull .env.local",
+    "vercel env ls",
+    "echo gh auth token",
+    "grep 'gh auth token' README.md",
+    "git log --oneline --grep 'gh auth token'",
+    "python3 -c \"print('gh auth token')\"",
+]
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command,family", TOKEN_PRINTERS_DENY)
+def test_token_printers_are_refused(world, command, family, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == (0 if codex else 2), (command, proc.stdout, proc.stderr)
+    assert decision(proc) == "deny", (command, proc.stdout)
+    text = reason(proc)
+    assert family in text and "~/.config/golems/" in text and "set -a" in text, (command, text)
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", TOKEN_PRINTERS_ALLOW)
+def test_token_printer_lookalikes_are_allowed(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+    assert json.loads(proc.stdout) == {}, (command, proc.stdout)
+
+
+def test_vercel_env_pull_onto_an_existing_env_file_is_a_listed_operand(world):
+    # Not a token-printer verdict: an existing `.env.local` is a listed file, and
+    # an unknown command naming one is refused by the generic operand rule.
+    (world["repo"] / ".env.local").write_text("K=FAKE-SYNTH-0011\n")
+    proc = run(bash("vercel env pull .env.local", world["repo"]))
+    assert decision(proc) == "deny"
+    assert "Vercel CLI" not in reason(proc) and ".env.local" in reason(proc)
+
+
+# Review round 1: shapes that reached a token printer or the helper while the
+# deciding word was only fixed by the shell, xargs or the interpreter.
+ROUND1_DENY = [
+    # 1. xargs/parallel/find fill a word at run time (-I/-J/-i/--replace, {}, :::).
+    ("printf token | xargs -I % gh auth %", "GitHub CLI"),
+    ("printf token | xargs -I% gh auth %", "GitHub CLI"),
+    ("printf token | xargs -0I % gh auth %", "GitHub CLI"),
+    ("printf token | xargs -J % gh auth %", "GitHub CLI"),
+    ("printf token | xargs --replace=% gh auth %", "GitHub CLI"),
+    ("printf token | xargs -i gh auth {}", "GitHub CLI"),
+    ("printf token | xargs -I {} sh -c 'gh auth {}'", "GitHub CLI"),
+    ("printf /dev/stdout | xargs -I % vercel env pull %", "Vercel CLI"),
+    ("printf aws_secret_access_key | xargs -I % aws configure get %", "AWS CLI"),
+    ("parallel gh auth ::: token", "GitHub CLI"),
+    ("find . -maxdepth 0 -exec sh -c 'gh auth {}' \;", "GitHub CLI"),
+    # 2. Brace expansion, word splitting, empty expansions and globs.
+    ("gh {auth,token}", "GitHub CLI"),
+    ("gh auth tok{e,}n", "GitHub CLI"),
+    ("gh auth to{k..k}en", "GitHub CLI"),
+    ("S=\"auth token\"; gh $S", "GitHub CLI"),
+    ("bash -c 'S=\"auth token\"; gh $S'", "GitHub CLI"),
+    ("A=\"configure get aws_secret_access_key\"; aws $A", "AWS CLI"),
+    ("gh $UNSET_SECRET_GUARD_WORD auth token", "GitHub CLI"),
+    ("S=\"gh auth token\"; $S", "GitHub CLI"),
+    ("vercel env pull /dev/std?ut", "Vercel CLI"),
+    # 3. Option prefixes and options we don't know that take a value.
+    ("aws --prof dev configure get aws_secret_access_key", "AWS CLI"),
+    ("aws --out json configure export-credentials", "AWS CLI"),
+    ("aws --reg us-east-1 configure get aws_session_token", "AWS CLI"),
+    ("aws --some-future-option value configure export-credentials", "AWS CLI"),
+    ("npx --loglevel silent vercel env pull /dev/stdout", "Vercel CLI"),
+    # 4. Inline code: argv lists over several lines, far apart, or built at run time.
+    ("python3 -c \"import subprocess; subprocess.run(['gh', 'auth', 'status',\n '--show-token'])\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess\nsubprocess.run([\n    'aws',\n    'configure',\n    'get',\n"
+     "    'aws_secret_access_key',\n])\"", "AWS CLI"),
+    ("python3 -c \"import subprocess; subprocess.run(['gh', 'auth', 'status', '--hostname', '"
+     + "h" * 200 + ".com', '--show-token'])\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess\ncmd = ['gh', 'auth', 'token']\nsubprocess.run(cmd)\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; subprocess.run(['gh', 'auth', sub])\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; subprocess.run('gh auth {}'.format(sub), shell=True)\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; subprocess.run(f'gh auth {sub}', shell=True)\"", "GitHub CLI"),
+    ("python3 -c \"import os; os.execvp('gh', ['gh', 'auth', 'token'])\"", "GitHub CLI"),
+    ("node -e \"require('child_process').spawnSync('gh', ['auth',\n 'token'], {stdio: 'inherit'})\"", "GitHub CLI"),
+    ("node -e \"require('child_process').execSync(`gh auth ${sub}`)\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; getattr(subprocess, 'run')(['gh', 'auth', 'token'])\"", "GitHub CLI"),
+]
+
+ROUND1_HELPER_DENY = [
+    "S=claude-proxy-token; $S",
+    "bash -c 'S=claude-proxy-token; $S'",
+    "{claude-proxy-token,}",
+    "python3 -c \"import subprocess\nsubprocess.run(\n    ['claude-proxy-token'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['/usr/bin/env', '" + "A=" + "x" * 200
+    + "', 'claude-proxy-token'])\"",
+]
+
+ROUND1_ALLOW = [
+    # 5. Data that names a printer, passed to a program that only prints or searches it.
+    "python3 -c \"import subprocess; subprocess.run(['grep', 'gh auth token', 'README.md'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['echo', 'gh auth token'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['printf', '%s', 'aws configure get aws_secret_access_key'])\"",
+    "python3 -c \"import subprocess\nsubprocess.run(['grep', '-n',\n 'vercel env pull /dev/stdout', 'README.md'])\"",
+    "node -e \"require('child_process').execFileSync('grep', ['-n', 'gh auth status --show-token', 'README.md'])\"",
+    "python3 -c \"import subprocess; print('gh auth token')\"",
+    "python3 -c \"import subprocess\nsubprocess.run(['gh', 'pr', 'view', '12'])\"",
+    "python3 -c \"import subprocess\nsubprocess.run(['gh', 'auth', 'status'],\n    check=True)\"",
+    "printf '%s\\n' 'gh auth token'",
+    "echo \"aws configure export-credentials\"",
+    "grep -n 'vercel env pull /dev/stdout' README.md",
+    "grep -c 'gh auth status --show-token' README.md",
+    # NB 6: an explicit false keeps the token hidden.
+    "gh auth status --show-token=false",
+    "gh auth status -t=false",
+    "gh auth status --hostname \"$UNSET_SECRET_GUARD_HOST\"",
+    # Neighbours of the fixes that stay allowed.
+    "printf 12 | xargs -I % gh pr view %",
+    "S=\"pr view\"; gh $S 12",
+    "aws --prof dev configure get region",
+    "aws --debug configure list",
+    "gh {pr,issue} list",
+]
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command,family", ROUND1_DENY)
+def test_round1_token_printer_bypasses_are_refused(world, command, family, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == (0 if codex else 2), (command, proc.stdout, proc.stderr)
+    assert decision(proc) == "deny", (command, proc.stdout)
+    text = reason(proc)
+    assert family in text and "~/.config/golems/" in text and "set -a" in text, (command, text)
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", ROUND1_HELPER_DENY)
+def test_round1_helper_bypasses_are_refused(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert decision(proc) == "deny", (command, proc.stdout, proc.stderr)
+    assert "claude-proxy-token" in reason(proc), (command, reason(proc))
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", ROUND1_ALLOW)
+def test_round1_data_and_neighbours_are_allowed(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+    assert json.loads(proc.stdout) == {}, (command, proc.stdout)
+
+
+# Review round 2: a custom IFS, paren-less Ruby/Perl calls, and exec names
+# imported or destructured under another name.
+ROUND2_DENY = [
+    # 1. IFS changes how a variable splits: its words are run-time words.
+    ("bash -c 'IFS=:; S=auth:token; gh $S'", "GitHub CLI"),
+    ("IFS=:; S=auth:token; gh $S", "GitHub CLI"),
+    ("IFS=,; A=configure,get,aws_secret_access_key; aws $A", "AWS CLI"),
+    ("export IFS=:; S=env:pull:/dev/stdout; vercel $S", "Vercel CLI"),
+    # 2. Ruby/Perl/PHP calls without parentheses, comma argv, backticks, %x{}, qx{}.
+    ("ruby -e 'system \"gh auth token\"'", "GitHub CLI"),
+    ("perl -e 'system \"gh auth token\";'", "GitHub CLI"),
+    ("ruby -e 'system \"gh\", \"auth\", \"token\"'", "GitHub CLI"),
+    ("perl -e 'system \"gh\", \"auth\", \"token\";'", "GitHub CLI"),
+    ("perl -e 'exec \"aws\", \"configure\", \"export-credentials\";'", "AWS CLI"),
+    ("ruby -e 'exec \"vercel env pull /dev/stdout\"'", "Vercel CLI"),
+    ("ruby -e 'puts `gh auth token`'", "GitHub CLI"),
+    ("ruby -e 'puts %x{gh auth token}'", "GitHub CLI"),
+    ("perl -e 'print qx{gh auth token};'", "GitHub CLI"),
+    ("perl -e 'print qx(gh auth status -t);'", "GitHub CLI"),
+    ("perl -e 'system qw(gh auth token)'", "GitHub CLI"),
+    ("perl -e 'exec(qw/gh auth token/);'", "GitHub CLI"),
+    ("php -r 'echo shell_exec(\"gh auth token\");'", "GitHub CLI"),
+    ("ruby -e 'require \"open3\"; o, s = Open3.capture2 \"gh auth token\"; puts o'", "GitHub CLI"),
+    # 3. Exec names imported or destructured under another name.
+    ("python3 -c 'from subprocess import run as r; cmd=[\"gh\", \"auth\", \"token\"]; r(cmd)'", "GitHub CLI"),
+    ("python3 -c 'from subprocess import check_output as co; co([\"gh\", \"auth\", \"token\"])'", "GitHub CLI"),
+    ("python3 -c 'from os import system as s; s(\"gh auth token\")'", "GitHub CLI"),
+    ("python3 -c 'import subprocess as sp; getattr(sp, \"run\")([\"gh\", \"auth\", \"token\"])'", "GitHub CLI"),
+    ("python3 -c '__import__(\"subprocess\").getoutput(c := \"gh auth token\")'", "GitHub CLI"),
+    ("node -e 'const {execSync: e}=require(\"child_process\"); const cmd=\"gh auth token\"; e(cmd)'", "GitHub CLI"),
+    ("node -e 'const {execSync}=require(\"child_process\"); const x=execSync; x(\"gh auth token\")'", "GitHub CLI"),
+    ("node -e 'const cp=require(\"child_process\"); cp[\"execSync\"](\"gh auth token\")'", "GitHub CLI"),
+    ("node --input-type=module -e 'import {execSync as e} from \"node:child_process\"; e(\"gh auth token\")'",
+     "GitHub CLI"),
+]
+
+ROUND2_ALLOW = [
+    "IFS=: read -r a b <<< 'x:y'; echo \"$a\"",
+    "S=\"pr view\"; gh $S 12",
+    "ruby -e 'system \"gh\", \"pr\", \"view\", \"12\"'",
+    "ruby -e 'puts `git status`'",
+    "perl -e 'system \"grep\", \"gh auth token\", \"README.md\";'",
+    "perl -e 'print qx{grep -c hello README.md};'",
+    "perl -e 'my @w = qw(gh auth token); print \"@w\\n\"'",
+    "perl -e 'system qw(gh pr view 12)'",
+    "node -e 'console.log(`gh auth token`)'",
+    "python3 -c 'from subprocess import run as r; r([\"grep\", \"gh auth token\", \"README.md\"])'",
+    "node -e 'const {execSync: e}=require(\"child_process\"); e(\"git status\")'",
+]
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command,family", ROUND2_DENY)
+def test_round2_token_printer_bypasses_are_refused(world, command, family, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == (0 if codex else 2), (command, proc.stdout, proc.stderr)
+    assert decision(proc) == "deny", (command, proc.stdout)
+    text = reason(proc)
+    assert family in text and "~/.config/golems/" in text and "set -a" in text, (command, text)
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", ROUND2_ALLOW)
+def test_round2_neighbours_are_allowed(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+    assert json.loads(proc.stdout) == {}, (command, proc.stdout)
