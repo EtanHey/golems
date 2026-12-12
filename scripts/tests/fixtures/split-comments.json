@@ -11489,23 +11489,6 @@
     "skills/golem-powers/drive-filing/scripts/rollup.test.mjs": {
       "70161f6ad696e5ad8422447bc9b3228d6d66bb4eb22a37c9aad70a6d3707c06e": 1
     },
-    "skills/golem-powers/fleet-wrap-gate/evals/fleet-wrap-gate-test-parts/cases01.mjs": {},
-    "skills/golem-powers/fleet-wrap-gate/evals/fleet-wrap-gate-test-parts/cases02.mjs": {},
-    "skills/golem-powers/fleet-wrap-gate/evals/fleet-wrap-gate-test-parts/common.mjs": {
-      "08d852c92c77c59ce0330ea649e7b612873265a8851e46190037213084497d01": 1,
-      "0f9e1b32368f7ee4b708628f7f7034501656ffb9b2ae3e55be28bf632140836b": 1,
-      "10b0da853d52b7123f06a3330708c2f9a1625ec0bb55f0de5424e482a4a50cdc": 1,
-      "150787bab194944f916e395db77d419b41c70382ce13990de60d5ecd57680189": 1,
-      "251805f06d08d159bb799b98b63dc42b199d2d2615464aba856ef9e49902c3c8": 1,
-      "31bcdfc6d88235ff9349bb0607c2640b339ad3101cb96f451d6a3ffe04382053": 1,
-      "3fa36cec7df7bd890541ee4c971ac893d0850ea55bcd0db7b5e81e7f60d97e11": 1,
-      "8186a3bcd478436c05f1a37ab3e7ed1726fae8b6e251ace2b9f81932523f77d6": 1,
-      "b956c7522431bf5a0e9b9e43c0138b6f405cda5418f69c75ac946634d41fe475": 1,
-      "dc47f7914f9bb1a8f77d8bd745a0b3c01a05c2399930fb2f29281baf8e7c38b7": 1
-    },
-    "skills/golem-powers/fleet-wrap-gate/evals/fleet-wrap-gate.test.mjs": {
-      "70161f6ad696e5ad8422447bc9b3228d6d66bb4eb22a37c9aad70a6d3707c06e": 1
-    },
     "skills/golem-powers/git-guardian/tests/_test_git_safety_parts/__init__.py": {},
     "skills/golem-powers/git-guardian/tests/_test_git_safety_parts/cases01.py": {
       "027c9cce535a78c02b24b4d8c8971f12b3d83aef73dbbd6750b1f878b41cc8e6": 1,
