@@ -544,7 +544,8 @@ def test_manifest_registers_the_guard_for_claude_and_codex():
         assert len(rows) == 1, host
         row = rows[0]
         assert row["event"] == "PreToolUse" and "--fail-closed" in row["command"]
-        assert set(row["matcher"].split("|")) == {"Bash", "Monitor", "Read", "Grep"}
+        assert row["matcher"] == "*"
+        assert row["timeout"] == 5
     for host, entries in manifest["codex_hosts"].items():
         assert [e["matcher"] for e in entries if e["gate"] == "secret-read-guard"] == ["^Bash$"], host
 
