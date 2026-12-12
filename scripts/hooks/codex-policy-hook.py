@@ -583,6 +583,14 @@ def evaluate():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["secret-result-guard"]:
+        # PostToolUse has a different fail-open contract and a 4 MiB prefix
+        # budget. Do not send it through evaluate()/gate_result(): those are
+        # fail-closed PreToolUse adapters limited to Bash and apply_patch.
+        result_hook = load_parser(
+            "skills/golem-powers/secret-read-guard/hooks/secret-read-guard-posttooluse.py",
+            "codex_mcp_result")
+        sys.exit(result_hook.main())
     if sys.argv[1:2] == ["permission-request"]:
         print(json.dumps(permission_denial(), separators=(",", ":")))
         sys.exit(0)
