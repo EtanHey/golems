@@ -27,6 +27,8 @@ REASON_FILE = "it would print a file that holds a secret ({path})"
 REASON_DYNAMIC = ("it prints a file whose name is only known when it runs ({word}), so it can't be checked; "
                   "run the lookup first, then name the file literally")
 REASON_HELPER = "it runs {name}, whose output is a live secret"
+REASON_TOKEN = ("it runs {what}, which prints a stored {family} token. To use a key, load it for one "
+                "command in a subshell: ( set -a; . ~/.config/golems/<name>.env; set +a; <command> )")
 REASON_KEYCHAIN = "it would print a keychain password (security {sub} {flag})"
 REASON_ENV = "it would print environment variables, which can hold secrets ({what})"
 REASON_CODE = ("inline {lang} code here touches the environment or names a secret file ({what}); "
@@ -177,6 +179,14 @@ OPEN_CALL = re.compile(r"\b(open|read_text|read_bytes|readFileSync|readFile|fope
                        r"File\.read|IO\.read|Path|load|loads|slurp)\s*\(")
 EXEC_CALL = re.compile(r"\b(subprocess|check_output|Popen|os\.system|popen|execSync|execFileSync|spawnSync|"
                        r"spawn|exec|system|run)\b")
+# Token printers named inside inline code (subprocess.run(['gh', 'auth', 'token'])).
+# Loose on separators (quotes, commas, spaces); judged only after an exec call.
+CODE_TOKEN_PRINTER = re.compile(
+    r"\bgh\W+auth\W+(?:token\b|status\b[^\n]{0,120}?(?:--show-token|(?<![\w-])-[a-z]*t\b))"
+    r"|\baws\b[^\n]{0,80}?\bconfigure\W+(?:export-credentials\b"
+    r"|get\b[^\n]{0,120}?(?:secret|token|passw|credential|api_?key))"
+    r"|\b(?:vercel|vc)\W+env\W+pull\b[^\n]{0,120}?(?:/dev/(?:stdout|stderr|tty|fd/\d+)|(?<![\w./-])-(?![\w-]))",
+    re.I)
 PATHLIKE = re.compile(r"[^\s'\"`()<>;|&,=:{}\[\]]+")
 REDIRECT_RE = re.compile(r"^\d*(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)$")
 HEREDOC_OPS = frozenset(("<<", "<<-"))
@@ -456,6 +466,14 @@ def _search_hits_root(ctx, path):
     return False
 
 
+class _CodeToken(str):
+    """A code_mentions hit that is already a whole refusal reason (a token printer)."""
+
+
+def _code_reason(lang, found):
+    return str(found) if isinstance(found, _CodeToken) else REASON_CODE.format(lang=lang, what=found)
+
+
 def code_mentions(ctx, text, cwds):
     """Secret names, helpers or env dumps inside inline interpreter code."""
     s = ctx.secrets
@@ -467,6 +485,12 @@ def code_mentions(ctx, text, cwds):
         # all. Aliases (`e=os.environ; print(e)`) and names built at run time
         # leave no name to match; a script file is the sanctioned place.
         return "an environment read (" + found.group(0) + ")"
+    printer = re.search(EXEC_CALL.pattern + r"[\s\S]{0,160}?(?:" + CODE_TOKEN_PRINTER.pattern + ")", text, re.I)
+    if printer:
+        named = CODE_TOKEN_PRINTER.search(printer.group(0)).group(0)
+        family = {"gh": "GitHub CLI", "aw": "AWS CLI"}.get(named[:2].lower(), "Vercel CLI")
+        named = re.sub(r"(?:['\"`,\[\]]|\s)+", " ", named).strip()
+        return _CodeToken(REASON_TOKEN.format(what="inline code calling " + named, family=family))
     for token in PATHLIKE.findall(text):
         token = token.rstrip(".,")
         if not token:
@@ -696,7 +720,7 @@ def _judge_tokens(ctx, tokens, cwds, depth):
         # Inline code (-c, -e, heredoc and here-string bodies) is judged by what it names.
         found = code_mentions(ctx, code, cwds)
         if found:
-            return REASON_CODE.format(lang="interpreter", what=found), cwds
+            return _code_reason("interpreter", found), cwds
     return None, cwds
 
 
@@ -802,7 +826,7 @@ def _judge_piped_code(ctx, producer, consumer, cwds, depth):
     if shell:
         return judge(ctx, text, cwds, depth + 1)
     found = code_mentions(ctx, text, cwds)
-    return REASON_CODE.format(lang=cmd, what=found) if found else None
+    return _code_reason(cmd, found) if found else None
 
 
 def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
@@ -987,10 +1011,159 @@ def _is_masked_reader(ctx, word, cwds):
         return False
 
 
+# Token printers: CLI subcommands whose stdout is a stored credential. Options
+# that take a value, per CLI, so the subcommand words are found.
+GH_VALUES = frozenset(("-h", "--hostname", "-u", "--user", "--jq", "--json", "--template", "-q"))
+AWS_VALUES = frozenset(("--profile", "--region", "--output", "--endpoint-url", "--query", "--color", "--ca-bundle",
+                        "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format", "--sso-session",
+                        "--services", "--format"))
+VERCEL_VALUES = frozenset(("--environment", "--git-branch", "--cwd", "-Q", "--global-config", "-A",
+                           "--local-config", "-S", "--scope", "-t", "--token"))
+# Package runners: `npx vercel ...`, `pnpm dlx vercel ...`, `bun x vercel ...`.
+RUNNERS = frozenset(("npx", "bunx", "pnpx"))
+RUNNER_SUBS = {"pnpm": ("dlx", "exec"), "yarn": ("dlx", "exec"), "bun": ("x",), "npm": ("exec", "x")}
+RUNNER_VALUES = frozenset(("-p", "--package", "--registry", "--cache"))
+DEVICE_STDOUT = re.compile(r"^/dev/(stdout|stderr|tty|fd/\d+)$|^/proc/(self|\d+)/fd/\d+$")
+
+
+def _literal_words(ctx, args, cwds):
+    """argv with each word's value where known; DYNAMIC where it only exists at run time."""
+    out = []
+    for word in args:
+        if word is DYNAMIC or not isinstance(word, str) or "`" in word:
+            out.append(DYNAMIC)
+        elif "$" not in word:
+            out.append(word)
+        else:
+            values = _expand_vars(ctx, word, cwds)
+            out.append(values[0] if values and len(values) == 1 else DYNAMIC)
+    return out
+
+
+def _cli_positionals(words, values):
+    """Positional words of a CLI argv, skipping option values; run-time words stay DYNAMIC."""
+    out, i, options = [], 0, True
+    while i < len(words):
+        word = words[i]
+        if word is DYNAMIC:
+            out.append(DYNAMIC)
+        elif options and word == "--":
+            options = False
+        elif options and word.startswith("-") and word != "-":
+            if "=" not in word and word in values:
+                i += 1
+        else:
+            out.append(word)
+        i += 1
+    return out
+
+
+def _runner_target(name, words):
+    """(command, its argv) a package runner would run, or None."""
+    start = 0
+    if name in RUNNER_SUBS:
+        free = _cli_positionals(words, RUNNER_VALUES)
+        if not free or free[0] is DYNAMIC or _canon(free[0]) not in RUNNER_SUBS[name]:
+            return None
+        start = words.index(free[0]) + 1
+    elif name not in RUNNERS:
+        return None
+    i = start
+    while i < len(words):
+        word = words[i]
+        if word is DYNAMIC:
+            return DYNAMIC, words[i + 1:]
+        if word == "--" or not word.startswith("-") or word == "-":
+            if word == "--":
+                i += 1
+                continue
+            package = re.sub(r"(?<=.)@[^/]*$", "", word)
+            return os.path.basename(package), words[i + 1:]
+        i += 2 if ("=" not in word and word in RUNNER_VALUES) else 1
+    return None
+
+
+def _token_printer_reason(ctx, cmd, args, cwds, depth=0):
+    """Refusal reason when argv runs a CLI subcommand that prints a stored token.
+
+    Fail-closed where the decisive word (subcommand, flag, key, output file)
+    only exists at run time: xargs input, $(...), an unset variable.
+    """
+    words = _literal_words(ctx, args, cwds)
+    name = _canon(cmd)
+    if depth == 0:
+        target = _runner_target(name, words)
+        if target is not None:
+            run_cmd, run_args = target
+            if run_cmd is DYNAMIC:
+                return None
+            return _token_printer_reason(ctx, run_cmd, run_args, cwds, depth + 1)
+
+    def fold(word):
+        return DYNAMIC if word is DYNAMIC else _canon(word)
+
+    def shown(free, n):
+        return " ".join("<run-time word>" if w is DYNAMIC else w for w in [cmd] + free[:n])
+
+    def positionals(values):
+        # xargs/find input lands after the literal words and could be any of
+        # the missing subcommand words: pad so each decisive slot is DYNAMIC.
+        free = _cli_positionals(words, values)
+        if free and free[-1] is DYNAMIC:
+            free += [DYNAMIC] * 2
+        return free
+
+    if name == "gh":
+        free = [fold(w) for w in positionals(GH_VALUES)]
+        if len(free) < 2 or free[0] not in ("auth", DYNAMIC):
+            return None
+        if free[1] in ("token", DYNAMIC):
+            return REASON_TOKEN.format(what=shown(free, 2), family="GitHub CLI")
+        if free[1] == "status":
+            for word in words:
+                if word is DYNAMIC:
+                    return REASON_TOKEN.format(what=shown(free, 2) + " <run-time option>", family="GitHub CLI")
+                if word.startswith("--show-token"):
+                    return REASON_TOKEN.format(what=shown(free, 2) + " " + word, family="GitHub CLI")
+                if word.startswith("-") and not word.startswith("--"):
+                    letters = word[1:].split("h", 1)[0]  # -h takes a value: `-ht` is host "t"
+                    if "t" in letters:
+                        return REASON_TOKEN.format(what=shown(free, 2) + " " + word, family="GitHub CLI")
+        return None
+    if name == "aws":
+        free = [fold(w) for w in positionals(AWS_VALUES)]
+        if len(free) < 2 or free[0] not in ("configure", DYNAMIC):
+            return None
+        if free[1] in ("export-credentials", DYNAMIC):
+            return REASON_TOKEN.format(what=shown(free, 2), family="AWS CLI")
+        if free[1] == "get":
+            for key in free[2:]:
+                if key is DYNAMIC or ctx.secrets.secret_var_re.search(key):
+                    shown_key = "<run-time word>" if key is DYNAMIC else key
+                    return REASON_TOKEN.format(what=shown(free, 2) + " " + shown_key, family="AWS CLI")
+        return None
+    if name in ("vercel", "vc"):
+        free = positionals(VERCEL_VALUES)
+        folded = [fold(w) for w in free]
+        if len(folded) < 2 or folded[0] not in ("env", DYNAMIC) or folded[1] not in ("pull", DYNAMIC):
+            return None
+        targets = free[2:3] if folded[1] == "pull" else [DYNAMIC]
+        for target in targets:
+            paths = [] if target is DYNAMIC else (resolve(ctx, target, cwds) or [])
+            if (target is DYNAMIC or STDOUT_TARGETS.match(target)
+                    or any(DEVICE_STDOUT.match(p) for p in paths)):
+                return REASON_TOKEN.format(what=shown(free, 3), family="Vercel CLI")
+        return None
+    return None
+
+
 def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
     s = ctx.secrets
     if s.is_helper(cmd):
         return REASON_HELPER.format(name=cmd)
+    reason = _token_printer_reason(ctx, cmd, args, cwds)
+    if reason:
+        return reason
     if interpreter or cmd in SHELLS or cmd in ("source", ".", "exec"):
         for word in args:
             if s.is_helper(word):

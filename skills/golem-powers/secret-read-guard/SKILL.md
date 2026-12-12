@@ -91,7 +91,32 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   Clean trees allow on either path. Enumeration fails closed after 2 seconds,
   40,000 entries or 2 MiB of names, or on a tool error. Brace/class and
   specimen pre-checks apply only when the path is not a directory.
-- **A secret helper:** running `claude-proxy-token` (the `apiKeyHelper`).
+- **A secret helper or token printer**, whose stdout is a stored credential:
+  - `claude-proxy-token` (the `apiKeyHelper`);
+  - GitHub CLI: `gh auth token` (any flags), `gh auth status -t` /
+    `--show-token`;
+  - AWS CLI: `aws configure get <key>` where the key names a secret
+    (`aws_secret_access_key`, `aws_session_token`, anything matching
+    `secret_var_re`: token, secret, password, api key, credential...), and
+    `aws configure export-credentials` (any format);
+  - Vercel CLI: `vercel env pull` / `vc env pull` written to stdout
+    (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `-`).
+
+  Refused through every wrapper and shape the helper rule covers: `env`,
+  `sudo`, `timeout`, `command`, `exec`, `VAR=x` prefixes, `$(...)`,
+  backticks, `<(...)`, pipes, `bash -c`, heredocs and here-strings fed to a
+  shell, `eval`, `find -exec`, package runners (`npx`, `bunx`, `pnpm dlx`,
+  `bun x`), and inline interpreter code that runs one
+  (`subprocess.run(['gh', 'auth', 'token'])`). A deciding word known only at
+  run time (xargs input, an unset variable) fails closed. The refusal names
+  the CLI and points at the per-command load:
+  `( set -a; . ~/.config/golems/<name>.env; set +a; <command> )`.
+  Still allowed: `gh auth status` without `-t`, `gh auth login`/`refresh`/
+  `switch`, `aws configure get region`/`output`/`aws_access_key_id`,
+  `aws configure list` (the AWS CLI reference shows it masking keys to
+  `****************ABCD`), `aws configure set`, and `vercel env pull
+  [file]`, which writes a file. An existing `.env.local` named as that file
+  is a listed operand, so the generic operand rule refuses it.
 - **The keychain:** `security find-generic-password` / `find-internet-password`
   with `-w` or `-g`, and `security dump-keychain`.
 - **Environment dumps, in any form or pipeline, no exceptions:** `env` with no
@@ -203,6 +228,11 @@ Specific gaps known today:
   has). A start folder too big to walk inside the bound is refused; name a
   narrower folder.
 
+- Token printers are matched by CLI name and subcommand. A `gh alias` or
+  shell alias for `auth token`, a renamed binary, a command name only known
+  at run time (`$CLI auth token`), and other credential-printing
+  subcommands (`aws sts get-session-token`, `aws ecr get-login-password`,
+  `git credential fill`, `gh auth git-credential get`) are not covered.
 - Interpreter **scripts** (`python3 tool.py`) are not read; only their operands
   and inline code are checked. Languages with only file runners (`go run`)
   are the same.
