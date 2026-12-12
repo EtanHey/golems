@@ -34,6 +34,10 @@ MUTATORS = [
     'C=read; $(printf %s "$C") "${P}T" <<< .env',
     'C=read; `printf %s "$C"` "${P}T" <<< .env',
     'printf -v "${P}T" %s .env; bash -c \'echo x > "$OUT"\'',
+    'printf -v"${P}T" %s .env',
+    'printf -vOUT %s .env',
+    'builtin printf -v "${P}T" %s .env',
+    'builtin read "${P}T" <<< .env',
 ]
 
 WRITES = [

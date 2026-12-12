@@ -388,9 +388,10 @@ def secret_bindings_uncertain(tokens, parser):
         name = os.path.basename(word)
         if name in {'read', 'mapfile', 'readarray', 'getopts', 'declare',
                     'typeset', 'export', 'readonly', 'local', 'unset',
-                    'eval', 'source', '.', 'trap'}:
+                    'eval', 'source', '.', 'trap', 'builtin'}:
             return True
-        if name == 'printf' and '-v' in tokens[index + 1:]:
+        # printf -vNAME joins the target name to the option.
+        if name == 'printf' and any(str(t).startswith('-v') for t in tokens[index + 1:]):
             return True
     return False
 
