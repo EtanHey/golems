@@ -9,8 +9,14 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import shell_parse  # noqa: E402
+# Import, then take _shared back off sys.path: left at the front it shadows a
+# copied hook's own _shared in later tests on the same worker (#1527).
+_SHARED = str(Path(__file__).resolve().parents[1])
+sys.path.insert(0, _SHARED)
+try:
+    import shell_parse  # noqa: E402
+finally:
+    sys.path.remove(_SHARED)
 
 
 @pytest.mark.parametrize("leading", ("", "cd . && "))

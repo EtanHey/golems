@@ -289,7 +289,9 @@ def test_review_round2_ordinary_find_filters_still_run(world, command, codex):
 
 
 def test_review_round2_find_walk_fails_closed_past_its_bound(world, monkeypatch):
-    sys.path[:0] = [str(SKILL / "hooks"), str(ROOT / "skills/golem-powers/_shared")]
+    # monkeypatch restores sys.path; a leaked _shared shadowed later tests (#1527).
+    monkeypatch.syspath_prepend(str(ROOT / "skills/golem-powers/_shared"))
+    monkeypatch.syspath_prepend(str(SKILL / "hooks"))
     import secret_paths
     import secret_shell
     import shell_parse

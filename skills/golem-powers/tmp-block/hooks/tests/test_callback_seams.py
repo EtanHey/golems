@@ -1,5 +1,6 @@
 """Live facade callbacks, with shared-origin checks preserved across copies."""
 import importlib.util
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -8,14 +9,35 @@ import pytest
 
 
 HOOK = Path(__file__).resolve().parents[1] / "tmp-block-pretooluse.py"
+_POLICY_FILES = ("harness_paths.py", "shell_parse.py")
 
 
+def _drop_foreign_policy_dirs(own_root):
+    """Keep only this test's copies of the policy modules importable (#1527).
+
+    Another test on the same worker can leave the repo's _shared (or any dir
+    holding these files) ahead of where the hook puts its own _shared, which is
+    after the stdlib; the hook's origin check then denies, correctly.
+    """
+    own = os.path.realpath(own_root) + os.sep
+    sys.path[:] = [
+        entry for entry in sys.path
+        if not entry
+        or os.path.realpath(entry).startswith(own)
+        or not any(os.path.isfile(os.path.join(entry, name)) for name in _POLICY_FILES)
+    ]
+
+
+@pytest.mark.parametrize("polluted", [False, True], ids=["clean", "polluted"])
 @pytest.mark.parametrize("registered", [False, True])
 @pytest.mark.parametrize("seam", ["classifier", "prefixes"])
-def test_callbacks_remain_live_in_two_copies(tmp_path, registered, seam):
+def test_callbacks_remain_live_in_two_copies(tmp_path, registered, seam, polluted):
     saved_modules, saved_path = dict(sys.modules), list(sys.path)
     facades = []
     try:
+        if polluted:
+            # What a leaky earlier test leaves behind: the repo's _shared first.
+            sys.path.insert(0, str(HOOK.parents[2] / "_shared"))
         for label in ("a", "b"):
             powers = tmp_path / label
             for leaf in ("tmp-block", "_shared"):
@@ -25,6 +47,7 @@ def test_callbacks_remain_live_in_two_copies(tmp_path, registered, seam):
             # in the unchanged harness's four two-copy import specimens.
             for name in ("harness_paths", "shell_parse"):
                 sys.modules.pop(name, None)
+            _drop_foreign_policy_dirs(tmp_path)
             spec = importlib.util.spec_from_file_location(
                 "callback_" + label, powers / "tmp-block/hooks/tmp-block-pretooluse.py")
             facade = importlib.util.module_from_spec(spec)
@@ -62,6 +85,7 @@ def test_callbacks_remain_live_in_two_copies(tmp_path, registered, seam):
         assert a.find_temp_targets("Write", {"file_path": path}) == [("Write", path, 0)]
         for name in ("harness_paths", "shell_parse"):
             sys.modules.pop(name, None)
+        _drop_foreign_policy_dirs(tmp_path)
         spec = importlib.util.spec_from_file_location("callback_reentrant", a.__file__)
         again = importlib.util.module_from_spec(spec)
         if registered:
