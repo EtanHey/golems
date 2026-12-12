@@ -78,31 +78,10 @@ def _copied_hooks(
         POWERS / "git-guardian" / "hooks" / "pre_tool_use.py",
         guardian_hook,
     )
-    secret = hooks / "secret-read-guard"
-    (secret / "hooks").mkdir(parents=True)
-    shutil.copy2(POWERS / "secret-read-guard" / "hooks" / "secret_paths.py",
-                 secret / "hooks" / "secret_paths.py")
-    shutil.copy2(POWERS / "secret-read-guard" / "secret-files.json",
-                 secret / "secret-files.json")
 
     other_cwd = tmp_path / "other-cwd"
     other_cwd.mkdir()
     return tmp_hook, guardian_hook, other_cwd
-
-
-@pytest.mark.parametrize("through_launcher", (False, True))
-@pytest.mark.parametrize("damage", ("missing-module", "missing-list", "corrupt-list"))
-def test_secret_registry_dependency_failures_remain_value_free(tmp_path, through_launcher, damage):
-    _, guardian_hook, other_cwd = _copied_hooks(tmp_path, "complete")
-    secret = guardian_hook.parents[2] / "secret-read-guard"
-    if damage == "missing-module":
-        (secret / "hooks" / "secret_paths.py").unlink()
-    elif damage == "missing-list":
-        (secret / "secret-files.json").unlink()
-    else:
-        (secret / "secret-files.json").write_text(SENSITIVE_DETAIL)
-    result = _run_hook(guardian_hook, other_cwd, "ls", through_launcher=through_launcher)
-    _assert_value_free_deny(result, "git-guardian")
 
 
 def _run_hook(

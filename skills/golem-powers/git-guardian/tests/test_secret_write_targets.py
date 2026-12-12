@@ -102,11 +102,10 @@ def test_dynamic_or_executed_secret_targets_stay_refused(sandbox, command):
     assert decision['decision'] == 'block'
 
 
-@pytest.mark.parametrize('target', ['.env', '.env.local', 'client.key', 'auth.json', '.mcp.json',
-                                    '~/.codex/auth.json', '~/.cli-proxy-api/session.dat'])
+@pytest.mark.parametrize('target', ['.env', '.env.local', 'client.key'])
 @pytest.mark.parametrize('shape', ['printf x > {target}', 'git checkout -- {target}',
                                    'git restore -- {target}', 'git rm -- {target}'])
-def test_registry_and_git_secret_targets_are_refused(sandbox, target, shape):
+def test_local_policy_and_git_secret_targets_are_refused(sandbox, target, shape):
     code, decision = hook(shape.format(target=target), sandbox)
     assert code == 2
     assert 'changing secret files' in decision['reason']

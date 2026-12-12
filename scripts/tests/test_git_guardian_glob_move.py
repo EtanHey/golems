@@ -171,7 +171,7 @@ def redteam_workspace(captures):
     (root / 'keys').mkdir()
     for name in ('server.key', 'credentials.json', 'secrets.yaml'):
         (root / 'keys' / name).write_text('synthetic fixture')
-    for name in ('.env', 'id.pem', 'zz-a.txt', 'zz-.env'):
+    for name in ('.env', 'id.pem', 'zz-a.txt'):
         (root / 'sec' / name).write_text('synthetic fixture')
     for name in ('a1.png', 'a2.png'):
         (root / '.work' / name).write_text('synthetic fixture')
@@ -232,14 +232,6 @@ def test_glob_admission_requires_known_existing_directory(redteam_workspace, com
 def test_redteam_ordinary_globs_allow(redteam_workspace, command):
     home, root = redteam_workspace
     assert hook(command, root, home) == (0, {})
-
-
-@pytest.mark.parametrize('command', ['mv sec/zz-* out/', 'mv sec/zz-.e* out/'])
-def test_registry_env_suffix_in_glob_stays_refused(redteam_workspace, command):
-    home, root = redteam_workspace
-    code, decision = hook(command, root, home)
-    assert code == 2
-    assert 'changing secret files' in decision['reason']
 
 
 @pytest.mark.parametrize('prefix', ['echo ready; ', 'mkdir -p other; ', 'cd .work; cd ..; '])

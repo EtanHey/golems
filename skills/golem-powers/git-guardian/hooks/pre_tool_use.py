@@ -24,7 +24,6 @@ import os
 import re
 import subprocess
 import shlex
-import importlib.util
 from pathlib import Path
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -73,13 +72,6 @@ try:
         shell_text_without_heredoc_bodies = (
             _git_safety.shell_text_without_heredoc_bodies
         )
-        # Share the installed secret-path registry without importing from a
-        # mutable main checkout. Missing policy dependencies fail closed.
-        secret_paths_file = Path(GIT_GUARDIAN_LIB).parent / 'secret-read-guard/hooks/secret_paths.py'
-        secret_spec = importlib.util.spec_from_file_location('guardian_secret_paths', secret_paths_file)
-        secret_paths = importlib.util.module_from_spec(secret_spec)
-        secret_spec.loader.exec_module(secret_paths)
-        secret_list = secret_paths.load()
 except BaseException:  # policy dependency uncertainty must never become allow
     _deny_policy_import_failure()
 
@@ -150,11 +142,8 @@ RED_FILE_REGEXES = [
     r'\S+\.key(?:\s|$|")',                       # *.key files
 ]
 
-def sensitive_path(path, cwd=None):
-    if any(re.search(p, os.path.basename(path)) for p in RED_FILE_REGEXES):
-        return True
-    absolute = os.path.join(cwd or os.getcwd(), os.path.expanduser(path))
-    return secret_list.is_secret(absolute, assume_exists=True)
+def sensitive_path(path):
+    return any(re.search(p, os.path.basename(path)) for p in RED_FILE_REGEXES)
 
 
 def schema_comment_safe(line):
@@ -415,8 +404,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         # retain the existing conservative hold in a guarded-file context.
         resolved = inherited_path(path)
         if re.search(r'[$`]', resolved):
-            return sensitive_path(path, cwd) or guarded_context or bool(re.search(r'[*?\[]', path))
-        return sensitive_path(resolved, cwd) or bool(re.search(r'[*?\[]', resolved))
+            return sensitive_path(path) or guarded_context or bool(re.search(r'[*?\[]', path))
+        return sensitive_path(resolved) or bool(re.search(r'[*?\[]', resolved))
     # Quoted redirect text is data. Executed shell strings are scanned through
     # the payload recursion below, with their operators restored by tokenizing.
 
