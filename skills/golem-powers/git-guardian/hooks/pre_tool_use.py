@@ -259,8 +259,8 @@ def safe_schema_edit(tool, inputs):
         return False
 
 
-# Some interpreter programs use shell-shaped redirects as their own write
-# syntax. Inspect these only in executable program arguments, never report data.
+# Keep master's whole-word redirect scan for every command except proven
+# echo/printf report data. Unknown runners may execute any argument.
 RED_PROGRAM_REDIRECT_RE = re.compile(
     r'>{1,2}\s*["\']?(?:\S*/)?(?:\.env(?!\.example)[\w.-]*|credentials\.\w+|secrets?\.\w+|[\w.-]+\.pem|[\w.-]+\.key)(?:["\'\s;&|)]|$)'
 )
@@ -370,7 +370,32 @@ def secret_path_bindings(active, tokens, parser):
     return untrusted, bindings
 
 
-def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset(), untrusted_variables=frozenset()):
+def secret_bindings_uncertain(tokens, parser):
+    """Unknown assignment targets invalidate *all* destination knowledge.
+
+    This bounded model does not interpret builtin option grammars or execute
+    expanded command names. Even literal targets of assignment-capable builtins
+    remain conservative; only standalone assignments establish known values.
+    """
+    if any(re.search(r'\$\{[^}]*:?=', word) for word in tokens):
+        return True
+    positions = parser._command_position_flags(tokens)
+    for index, word in enumerate(tokens):
+        if not positions[index]:
+            continue
+        if re.search(r'[$`]', word):
+            return True
+        name = os.path.basename(word)
+        if name in {'read', 'mapfile', 'readarray', 'getopts', 'declare',
+                    'typeset', 'export', 'readonly', 'local', 'unset',
+                    'eval', 'source', '.', 'trap'}:
+            return True
+        if name == 'printf' and '-v' in tokens[index + 1:]:
+            return True
+    return False
+
+
+def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset(), untrusted_variables=frozenset(), uncertain_bindings=False):
     """Inspect literal write operands using the shared quote-aware tokenizer."""
     candidate = command.translate(str.maketrans('', '', "'\"\\"))
     guarded_context = guarded_context or bool(re.search(
@@ -381,12 +406,15 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
     active = parser._strip_heredoc_bodies(command)
     tokens = parser._shell_tokens(active, _operator_origin=True)
     operator = parser._tokens._ShellOperator
+    uncertain_bindings = uncertain_bindings or secret_bindings_uncertain(tokens, parser)
     mentioned, bindings = secret_path_bindings(active, tokens, parser)
     untrusted = untrusted_variables | mentioned
     write_position = 0
 
     def inherited_path(path):
         def resolve(match):
+            if uncertain_bindings:
+                return match[0]
             name = match[1] or match[2]
             binding = bindings.get(name)
             if (name not in untrusted_variables and binding
@@ -406,8 +434,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         if re.search(r'[$`]', resolved):
             return sensitive_path(path) or guarded_context or bool(re.search(r'[*?\[]', path))
         return sensitive_path(resolved) or bool(re.search(r'[*?\[]', resolved))
-    # Quoted redirect text is data. Executed shell strings are scanned through
-    # the payload recursion below, with their operators restored by tokenizing.
+    # Uncertain writes retain master's unresolved-target verdict. The flag is
+    # inherited by nested payloads, so they cannot revive stale environment data.
 
     def operands_for(name, args):
         """Known option values are not operands; -- ends option processing."""
@@ -491,14 +519,31 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
     for start, words in segments:
         write_position = start
         positions = parser._command_position_flags(words)
-        if any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs, untrusted) for body, _, _ in
+        if any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs, untrusted, uncertain_bindings) for body, _, _ in
                parser._shell_command_payloads(words, positions, [0] * len(words))):
             return True
+        # Exempt only a bare pure-data writer with explicit ordinary stdout.
+        # Pipes, descriptor duplication and wrappers retain the whole-word scan.
+        commands = [i for i, position in enumerate(positions) if position]
+        piped = (start > 0 and tokens[start - 1] == '|'
+                 or start + len(words) < len(tokens) and tokens[start + len(words)] == '|')
+        report_data = (len(commands) == 1 and words[commands[0]] in {'echo', 'printf'}
+                       and not piped)
+        stdout = False
+        for index, word in enumerate(words):
+            if isinstance(word, operator) and word.startswith('>'):
+                descriptor = words[index - 1] if index and words[index - 1].isdigit() else '1'
+                if word not in {'>', '>>'} or index + 1 >= len(words):
+                    report_data = False
+                elif descriptor == '1':
+                    stdout = True
+                    if guarded_target(words[index + 1]):
+                        report_data = False
+        if not (report_data and stdout):
+            if any(not isinstance(word, operator) and RED_PROGRAM_REDIRECT_RE.search(word) for word in words):
+                return True
         for i, word in enumerate(words):
             name = os.path.basename(word)
-            if positions[i] and name in ('awk', 'gawk', 'nawk', 'mawk', 'perl'):
-                if any(RED_PROGRAM_REDIRECT_RE.search(arg) for arg in words[i + 1:]):
-                    return True
             if positions[i] and _git_safety.git_family(word) is not None:
                 invocation = shlex.join(words[i:])
                 split = _git_safety.split_git(invocation)
@@ -550,7 +595,7 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
             break
     outer = parser.without_dollar_paren_bodies(active)
     bodies = parser._backtick_bodies(outer) + _git_safety._executed_payloads(command, active)
-    return any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs, untrusted) for body in bodies)
+    return any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs, untrusted, uncertain_bindings) for body in bodies)
 
 
 def classify_tool(tool_name, tool_input):

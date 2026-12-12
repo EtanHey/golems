@@ -171,7 +171,7 @@ def redteam_workspace(captures):
     (root / 'keys').mkdir()
     for name in ('server.key', 'credentials.json', 'secrets.yaml'):
         (root / 'keys' / name).write_text('synthetic fixture')
-    for name in ('.env', 'id.pem', 'zz-a.txt'):
+    for name in ('.env', 'id.pem', 'zz-a.txt', 'zz-.env'):
         (root / 'sec' / name).write_text('synthetic fixture')
     for name in ('a1.png', 'a2.png'):
         (root / '.work' / name).write_text('synthetic fixture')
@@ -225,11 +225,13 @@ def test_glob_admission_requires_known_existing_directory(redteam_workspace, com
     'mv .work/a?.png out/',
     'mv -t out .work/zz-*',
     'mv .work/* out/',
+    'mv sec/zz-* out/',
+    'mv sec/zz-.e* out/',
     'mv -- .work/zz-* out/',
     'mv -f .work/zz-* out/',
     'mv ~/Gits/project/captures/.work/zz-* out/',
 ])
-def test_redteam_ordinary_globs_allow(redteam_workspace, command):
+def test_redteam_nine_intended_allows(redteam_workspace, command):
     home, root = redteam_workspace
     assert hook(command, root, home) == (0, {})
 
