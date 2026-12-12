@@ -9,7 +9,7 @@
     {
       "url": "https://github.com/anthropics/claude-plugins-official.git",
       "ref": "refs/heads/main",
-      "commit": "0fbfda5a91f4adc311daca25acc99132f40f0b6e",
+      "commit": "c976f697a0dd0ea98e9836908c6954f490674239",
       "skillsRoot": "plugins/frontend-design/skills",
       "pluginMetadata": "plugins/frontend-design/.claude-plugin/plugin.json",
       "version": "1.1.1"
@@ -17,7 +17,7 @@
     {
       "url": "https://github.com/emilkowalski/skills.git",
       "ref": "refs/heads/main",
-      "commit": "64eb3deb9a5fbfa041faf783e0bc3fd635872e9c"
+      "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa"
     }
   ],
   "skills": [
@@ -54,18 +54,18 @@
     "anthropic/frontend-design/LICENSE.txt": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
     "anthropic/frontend-design/SKILL.md": "d91970639e9f5c37682ac7ab60094d35f1c7c1f38d731bd56396563aee10c1d3",
     "emilkowalski/emil-design-eng/LICENSE": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b",
-    "emilkowalski/emil-design-eng/SKILL.md": "cdbfe467e6c9a4940c3a19e795cecf1ba659378d7412e06c245c6ae49da47da6",
+    "emilkowalski/emil-design-eng/SKILL.md": "890c640904144ceb5ebc6cd6ba82453fb2f35f9df2b3dec14930c42a2f11e4d7",
     "emilkowalski/animate/LICENSE": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b",
     "emilkowalski/animate/RECIPES.md": "129cddcba35dedacd307ef2de7f2c71e6d23efd9c1756dde44168241207581f9",
-    "emilkowalski/animate/SKILL.md": "4ce49ea635ec175b45552bae070ea07b2d6aa5367047994250c1c095b71c8585",
+    "emilkowalski/animate/SKILL.md": "ed1e7bf7433aa59516eeca9bd76f55fd2feb8ff9c40fcb04ee679a135ba571a6",
     "emilkowalski/review-animations/LICENSE": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b",
-    "emilkowalski/review-animations/SKILL.md": "9ceb5072ce5d5e51b07efa60817c66d06fc6492b7900b44dff5ff0f8f7bcf188",
+    "emilkowalski/review-animations/SKILL.md": "2528efb498ee4740a33039c2101b5aa2b800deeb969bf87c28fb20daac062b1a",
     "emilkowalski/review-animations/STANDARDS.md": "2d2c28e9fe98dd55a879bafa1684827c812eb31f6b63fe578141d3978ddc664e",
     "emilkowalski/improve-animations/AUDIT.md": "90312d201cd8ce7dc8add4147570cd47cdb6c901e9980951d9f7b4851b738524",
     "emilkowalski/improve-animations/LICENSE": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b",
     "emilkowalski/improve-animations/PLAN-TEMPLATE.md": "e25250c49937e183cca5bc42a057d9f5407a0cacd30d0aad1a4b6d59d7b2a844",
-    "emilkowalski/improve-animations/SKILL.md": "632be90e04261192112571b05abd5708fbb846808a4a7780717ee206daa6c6f6",
+    "emilkowalski/improve-animations/SKILL.md": "08167a984f84fcadc798ae4e140f1042dafd3bd93669288292643582ea4af948",
     "emilkowalski/find-animation-opportunities/LICENSE": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b",
-    "emilkowalski/find-animation-opportunities/SKILL.md": "331479e0d867f90d637ef3ef1bdbbd38498d144ab493442afdfbc138abc751b4"
+    "emilkowalski/find-animation-opportunities/SKILL.md": "57ddad0d9e50785571717619d3f1757219bdd70c972492f400e84c9736c869e4"
   }
 }
