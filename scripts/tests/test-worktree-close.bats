@@ -424,6 +424,30 @@ SH
   grep -Fx keep "$destination/files/docs.local/note"
 }
 
+@test "settle trims and files when the settler's settled subagent is bound through a symlinked alias" {
+  prepare_settle
+  # T3 groups owners by real path (storageCleanup.ts:1496-1508, :1561-1565), so this child
+  # is the settler's own chain and T3 can remove the worktree after the script returns (#1522).
+  ln -s "$t3tree" "$TEST_ROOT/alias"
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage',json_object('parentThreadId',NULL,'rootThreadId','fixture'))"
+  add_t3_thread aliased-child "$TEST_ROOT/alias/" "'settledOverride','settled','settledAt',datetime('now'),'lineage',json_object('parentThreadId','fixture','rootThreadId','fixture','relationshipToParent','subagent')"
+  run_settle
+  [ "$status" -eq 0 ]
+  [[ "$output" == *TRIMMED* ]] || return 1
+  [ ! -e "$t3tree/node_modules" ]
+  grep -Fx keep "$destination/files/docs.local/note"
+}
+
+@test "settle refuses both steps when an unrelated settled thread is bound through a symlinked alias" {
+  prepare_settle
+  ln -s "$t3tree" "$TEST_ROOT/alias"
+  sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage',json_object('parentThreadId',NULL,'rootThreadId','fixture'))"
+  add_t3_thread aliased-child "$TEST_ROOT/alias/" "'settledOverride','settled','settledAt',datetime('now'),'lineage',json_object('parentThreadId','fixture','rootThreadId','fixture','relationshipToParent','subagent')"
+  add_t3_thread aliased-unrelated "$TEST_ROOT/alias" "'settledOverride','settled','settledAt',datetime('now')"
+  run_settle
+  assert_settle_refused 'another T3 thread is bound to worktree (aliased-unrelated)' 't3-settle thread=fixture (the one settled thread'
+}
+
 @test "settle refuses both steps when a settled fork shares the settler's path" {
   prepare_settle
   sqlite3 "$WORKTREE_GC_T3_DB" "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage',json_object('parentThreadId',NULL,'rootThreadId','fixture'))"

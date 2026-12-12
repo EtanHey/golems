@@ -241,9 +241,11 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         connection.close()
 
     def test_settlers_own_settled_subagent_and_side_chat_chain_is_the_settler(self):
-        # T3 storageCleanup.ts:241-268 (worktreeOwner) counts a parent and its complete
+        # T3 storageCleanup.ts:245-271 (worktreeOwner) counts a parent and its complete
         # subagent / side-chat chain on one worktree as ONE owner and can remove the
         # worktree after the settle script returns, so that chain must not block filing.
+        # T3 groups those threads by real path (storageCleanup.ts:1496-1508, :1561-1565),
+        # so a chain member bound through a symlinked alias is still the settler (#1522).
         # A child sharing the parent's path is never the settler (ThreadSettlementService.ts:810-816).
         tree, root = str(self.tree), 'thread:parent'
         def link(parent, **extra):
@@ -255,20 +257,74 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             ('thread:sub', tree, True, link('thread:parent', relationshipToParent='subagent')),
             ('thread:side', tree, True, link('thread:parent', sideChat=True)),
             ('thread:grandchild', tree, True, link('thread:sub', relationshipToParent='subagent')),
+            ('thread:alias-sub', str(alias), True, link('thread:parent', relationshipToParent='subagent')),
+            ('thread:alias-side', str(alias) + '/', True, link('thread:alias-sub', sideChat=True)),
             # Each of these stays another thread, so the settle refuses (orc's contract).
             ('thread:fork', tree, True, link('thread:parent', relationshipToParent='fork')),
             ('thread:under-fork', tree, True, link('thread:fork', relationshipToParent='subagent')),
             ('thread:running', tree, False, link('thread:parent', relationshipToParent='subagent')),
-            ('thread:alias-sub', str(alias), True, link('thread:parent', relationshipToParent='subagent')),
+            ('thread:alias-running', str(alias), False, link('thread:parent', relationshipToParent='subagent')),
+            ('thread:alias-fork', str(alias), True, link('thread:parent', relationshipToParent='fork')),
+            # A subdirectory is another T3 group: T3 keeps the worktree for it (:1645-1654).
+            ('thread:subdir-sub', tree + '/pkg', True, link('thread:parent', relationshipToParent='subagent')),
+            ('thread:alias-subdir-sub', str(alias / 'pkg'), True, link('thread:parent', relationshipToParent='subagent')),
             ('thread:other-root', tree, True, {**link('thread:parent', relationshipToParent='subagent'),
                                                'rootThreadId': 'thread:elsewhere'}),
             ('thread:sibling', tree + '/', True, None),
+            ('thread:alias-sibling', str(alias), True, None),
         )
         self.assertEqual(self.bindings().others(self.tree, tree), (
             'thread:parent',
-            ['thread:alias-sub', 'thread:fork', 'thread:other-root', 'thread:running', 'thread:sibling',
+            ['thread:alias-fork', 'thread:alias-running', 'thread:alias-sibling', 'thread:alias-subdir-sub',
+             'thread:fork', 'thread:other-root', 'thread:running', 'thread:sibling', 'thread:subdir-sub',
              'thread:under-fork'],
             None))
+
+    def deleted_threads(self, *rows):
+        """Add deleted fixture rows of (thread id, worktree path, lineage dict) to the database."""
+        connection = sqlite3.connect(self.t3_home / 'userdata' / 'statev2.sqlite')
+        for thread, path, lineage in rows:
+            payload = json.dumps({'worktreePath': path, 'settledOverride': None, 'settledAt': None,
+                                  'lineage': lineage}) if path is not None else '{broken'
+            connection.execute("INSERT INTO orchestration_v2_projection_threads VALUES (?, '2026-12-11T09:00:00Z', NULL, ?)",
+                               (thread, payload))
+        connection.commit()
+        connection.close()
+
+    def test_deleted_parents_are_read_like_t3_getthread(self):
+        # T3's getThread reads a row whatever its deleted_at (ProjectionStore.ts:7251-7268), and
+        # the settle script is skipped for a child whose parent, deleted or not, has the child's
+        # exact worktreePath (ThreadSettlementService.ts:810-816). #1521.
+        tree, root = str(self.tree), 'thread:parent'
+        def link(parent, relationship='subagent'):
+            return {'parentThreadId': parent, 'rootThreadId': root, 'relationshipToParent': relationship}
+        self.lineage_threads(
+            ('thread:parent', tree, True, {'parentThreadId': None, 'rootThreadId': root}),
+            # Under a deleted intermediate parent on the same path: T3 never runs its script.
+            ('thread:grandchild', tree, True, link('thread:deleted-mid')),
+        )
+        self.deleted_threads(('thread:deleted-mid', tree, link('thread:parent')))
+        bindings = self.bindings()
+        bound = bindings.threads(self.tree)
+        self.assertEqual([t['id'] for t in bindings.settling(bound, tree)], ['thread:parent'])
+        # The grandchild is not the settler's chain in T3 either: its parent is not in the
+        # live group, so T3 sees two tops and keeps the worktree as shared (storageCleanup.ts:250-251, :1653-1654).
+        self.assertEqual(bindings.others(self.tree, tree), ('thread:parent', ['thread:grandchild'], None))
+
+        # A deleted parent on another path does not skip the child's script.
+        self.t3_home.joinpath('userdata', 'statev2.sqlite').unlink()
+        self.lineage_threads(('thread:child', tree, True, link('thread:deleted-elsewhere')))
+        self.deleted_threads(('thread:deleted-elsewhere', str(self.base / 'elsewhere'), {'parentThreadId': None}))
+        self.assertEqual(self.bindings().others(self.tree, tree), ('thread:child', [], None))
+
+        # An unreadable deleted parent fails T3's getThread, so its binding is unknown: refuse and name it.
+        self.t3_home.joinpath('userdata', 'statev2.sqlite').unlink()
+        self.lineage_threads(('thread:child', tree, True, link('thread:deleted-broken')))
+        self.deleted_threads(('thread:deleted-broken', None, None), ('thread:deleted-unrelated', None, None))
+        bindings = self.bindings()
+        with self.assertRaises(bindings.Unreadable) as raised:
+            bindings.threads(self.tree)
+        self.assertEqual(str(raised.exception), 'unreadable T3 thread record (thread:deleted-broken)')
 
     def test_settle_with_only_its_own_settled_subagent_child_trims(self):
         path = self.output()
