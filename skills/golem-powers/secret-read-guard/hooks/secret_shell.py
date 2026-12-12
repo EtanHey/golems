@@ -182,7 +182,23 @@ EXEC_CALL = re.compile(r"\b(subprocess|check_output|Popen|os\.system|popen|execS
 # Calls in inline code that run a program: the last dotted name before `(`.
 EXEC_NAMES = frozenset("""run call check_call check_output Popen getoutput getstatusoutput system popen popen2
 popen3 execSync execFileSync spawnSync spawn exec execFile execv execve execvp execvpe execl execlp execle
-spawnv spawnve spawnvp spawnvpe spawnl spawnlp posix_spawn posix_spawnp""".split())
+spawnv spawnve spawnvp spawnvpe spawnl spawnlp posix_spawn posix_spawnp
+shell_exec passthru proc_open readpipe capture2 capture2e capture3 popen2e pipeline_r pipeline_w
+execa execaSync execaCommand execaCommandSync""".split())
+# Modules whose members run programs. Importing one under another name, or
+# importing its members (`from subprocess import run as r`, `const {execSync: e}
+# = require('child_process')`), leaves calls we cannot name: every literal is then
+# judged as a command.
+EXEC_MODULE_ALIAS = re.compile(
+    r"\bfrom\s+(?:subprocess|os|pty|commands|popen2|asyncio|sh|plumbum)\s+import\b"
+    r"|\bimport\s+(?:subprocess|os|pty|commands|popen2|asyncio|sh|plumbum)\s+as\b"
+    r"|\b(?:__import__|import_module)\b"
+    r"|\{[^{}]*\}\s*=\s*(?:require\s*\(|await\s+import\s*\(|import\s*\()"
+    r"|\bimport\b[^;\n]*\bfrom\s*['\"`](?:node:)?(?:child_process|execa|shelljs|zx|cross-spawn)['\"`]"
+    r"|\brequire\s*\(\s*['\"`](?:node:)?(?:child_process|execa|shelljs|zx|cross-spawn)['\"`]\s*\)(?!\s*\.\s*\w+\s*\()")
+# Shell text Ruby, Perl and PHP run in place: %x{...}, qx{...} (backticks below).
+_QX_OPEN = re.compile(r"(?:%x|\bqx)\s*([{(\[<]|[^\w\s{(\[<])")
+_QX_CLOSE = {"{": "}", "(": ")", "[": "]", "<": ">"}
 # A word only known at run time, written into shell text (xargs/find input,
 # a non-literal element of an inline-code argv list).
 RUNTIME_WORD = "__secret_guard_run_time_word__"
@@ -207,6 +223,8 @@ class Context:
         self.alias_dirs = set()
         # Patterns for words a wrapper fills in at run time (xargs -I %, find {}).
         self.runtime_marks = ()
+        # The command names IFS, so variable word splitting is unknown.
+        self.ifs_changed = False
 
 
 def _brace_expand(word, limit=64):
@@ -619,6 +637,27 @@ def _code_call(toks, i):
     return "argv", words
 
 
+def _qx_bodies(text):
+    """Bodies of %x{...} / qx{...} (any delimiter), as written."""
+    out = []
+    for m in _QX_OPEN.finditer(text):
+        close = _QX_CLOSE.get(m.group(1), m.group(1))
+        end = text.find(close, m.end())
+        out.append(text[m.end():] if end < 0 else text[m.end():end])
+    return out
+
+
+class _InlineCode(str):
+    """Inline code with the interpreter that runs it (for backtick meaning)."""
+    lang = ""
+
+
+def _inline(code, cmd):
+    code = _InlineCode(code)
+    code.lang = cmd
+    return code
+
+
 def _import_context(text, start):
     """Is the name at `start` an import, not a call (import subprocess, const {exec} = ...)?"""
     before = text[:start]
@@ -636,8 +675,10 @@ def _code_exec_reason(ctx, text, cwds, depth):
     call without a literal program (a variable argv, getattr, an alias), every
     literal list or string in it is judged as a command it may run.
     """
-    toks = _code_tokens(_unmark_braces(ctx, text))
-    unparsed = False
+    plain = _unmark_braces(ctx, text)
+    toks = _code_tokens(plain)
+    unparsed = bool(EXEC_MODULE_ALIAS.search(plain))
+    lang = getattr(text, "lang", "")
 
     def run(call):
         kind, value = call
@@ -646,6 +687,17 @@ def _code_exec_reason(ctx, text, cwds, depth):
             value = shlex.join(value)
         return judge(ctx, value, cwds, depth + 1)
 
+    # Ruby, Perl and PHP run backticks, %x{} and qx{} as shell; in JavaScript
+    # a backtick is a template string. Unknown interpreter: judged as shell.
+    shell_texts = _qx_bodies(plain)
+    if not re.match(r"(node|nodejs|bun|deno|ts-node|tsx)$", lang):
+        shell_texts += [value for kind, value, start in toks
+                        if kind == "str" and plain[start:start + 3].lstrip("rRbBuUfF")[:1] == "`"]
+    for shell_text in shell_texts:
+        reason = judge(ctx, shell_text, cwds, depth + 1)
+        if reason:
+            return reason
+
     for k, (kind, value, start) in enumerate(toks):
         if kind != "word":
             continue
@@ -653,9 +705,16 @@ def _code_exec_reason(ctx, text, cwds, depth):
         if name not in EXEC_NAMES and name != "subprocess":
             continue
         if _import_context(text, start):
+            # from subprocess import run as r; const {execSync: e} = ...: the
+            # name it is called by may differ, so judge every literal.
+            unparsed = unparsed or name in EXEC_NAMES
             continue
-        if name in EXEC_NAMES and k + 1 < len(toks) and toks[k + 1][:2] == ("punct", "("):
-            call = _code_call(toks, k + 2)
+        nxt = toks[k + 1] if k + 1 < len(toks) else None
+        paren = nxt is not None and nxt[:2] == ("punct", "(")
+        bare = nxt is not None and nxt[0] == "str"
+        if name in EXEC_NAMES and (paren or bare):
+            # system("gh", "auth"), and paren-less Ruby/Perl: system "gh", "auth", "token"
+            call = _code_call(toks, k + 2 if paren else k + 1)
             if call is None:
                 unparsed = True
                 continue
@@ -668,7 +727,8 @@ def _code_exec_reason(ctx, text, cwds, depth):
         return None
     for k, (kind, value, start) in enumerate(toks):
         prev = toks[k - 1][1] if k else ""
-        if kind == "str" and (k == 0 or prev in ("(", "[", "=", ";") or prev.endswith("=")):
+        prev_exec = k and toks[k - 1][0] == "word" and prev.rsplit(".", 1)[-1] in EXEC_NAMES
+        if kind == "str" and (k == 0 or prev in ("(", "[", "=", ";") or prev.endswith("=") or prev_exec):
             call = _code_call(toks, k - 1 if prev == "[" else k)
             reason = run(call) if call else None
             if reason:
@@ -768,7 +828,7 @@ def _inline_code(ctx, args, redirects, cmd="", cwds=()):
             codes.append(_heredoc_body(getattr(ctx, "raw", "") or "", target, cmd))
         elif op == "<<<" and not script:
             codes.append(str(target))
-    return [code for code in codes if code]
+    return [_inline(code, cmd) for code in codes if code]
 
 
 _ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
@@ -828,6 +888,9 @@ def judge(ctx, command, cwds, depth=0):
     if depth == 0:
         ctx.vars = {}
         ctx.aliases, ctx.alias_dirs = set(), set()
+        # Word splitting follows IFS; once the command names it anywhere
+        # (IFS=:, read IFS, export IFS), a split variable's words are unknown.
+        ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
     outer_raw, ctx.raw = getattr(ctx, "raw", None), command
     try:
         return _judge_command(ctx, command, cwds, depth)
@@ -1024,7 +1087,7 @@ def _judge_piped_code(ctx, producer, consumer, cwds, depth):
         return None
     if shell:
         return judge(ctx, text, cwds, depth + 1)
-    found = code_mentions(ctx, text, cwds, depth)
+    found = code_mentions(ctx, _inline(text, cmd), cwds, depth)
     return _code_reason(cmd, found) if found else None
 
 
@@ -1257,7 +1320,7 @@ def _literal_words(ctx, args, cwds):
     """argv as the shell would pass it, where knowable; DYNAMIC where it only exists at run time.
 
     The parser drops quotes, so quoting is assumed absent (fail-closed): a
-    variable's value is split on whitespace and globbed, a literal word is
+    variable's value is split on whitespace (DYNAMIC once the command sets IFS) and globbed, a literal word is
     brace-expanded and globbed. A word xargs/find fill in, a backtick, an
     unset or many-valued variable, or a {a..z} sequence is DYNAMIC.
     """
@@ -1272,7 +1335,7 @@ def _literal_words(ctx, args, cwds):
             continue
         if "$" in word:
             values = _expand_vars(ctx, plain, cwds)
-            if values is None or len(values) != 1:
+            if values is None or len(values) != 1 or getattr(ctx, "ifs_changed", False):
                 out.append(DYNAMIC)
                 continue
             pieces = values[0].split()

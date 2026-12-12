@@ -1037,3 +1037,68 @@ def test_round1_data_and_neighbours_are_allowed(world, command, codex):
     proc = run(bash(command, world["repo"]), codex=codex)
     assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
     assert json.loads(proc.stdout) == {}, (command, proc.stdout)
+
+
+# Review round 2: a custom IFS, paren-less Ruby/Perl calls, and exec names
+# imported or destructured under another name.
+ROUND2_DENY = [
+    # 1. IFS changes how a variable splits: its words are run-time words.
+    ("bash -c 'IFS=:; S=auth:token; gh $S'", "GitHub CLI"),
+    ("IFS=:; S=auth:token; gh $S", "GitHub CLI"),
+    ("IFS=,; A=configure,get,aws_secret_access_key; aws $A", "AWS CLI"),
+    ("export IFS=:; S=env:pull:/dev/stdout; vercel $S", "Vercel CLI"),
+    # 2. Ruby/Perl/PHP calls without parentheses, comma argv, backticks, %x{}, qx{}.
+    ("ruby -e 'system \"gh auth token\"'", "GitHub CLI"),
+    ("perl -e 'system \"gh auth token\";'", "GitHub CLI"),
+    ("ruby -e 'system \"gh\", \"auth\", \"token\"'", "GitHub CLI"),
+    ("perl -e 'system \"gh\", \"auth\", \"token\";'", "GitHub CLI"),
+    ("perl -e 'exec \"aws\", \"configure\", \"export-credentials\";'", "AWS CLI"),
+    ("ruby -e 'exec \"vercel env pull /dev/stdout\"'", "Vercel CLI"),
+    ("ruby -e 'puts `gh auth token`'", "GitHub CLI"),
+    ("ruby -e 'puts %x{gh auth token}'", "GitHub CLI"),
+    ("perl -e 'print qx{gh auth token};'", "GitHub CLI"),
+    ("perl -e 'print qx(gh auth status -t);'", "GitHub CLI"),
+    ("php -r 'echo shell_exec(\"gh auth token\");'", "GitHub CLI"),
+    ("ruby -e 'require \"open3\"; o, s = Open3.capture2 \"gh auth token\"; puts o'", "GitHub CLI"),
+    # 3. Exec names imported or destructured under another name.
+    ("python3 -c 'from subprocess import run as r; cmd=[\"gh\", \"auth\", \"token\"]; r(cmd)'", "GitHub CLI"),
+    ("python3 -c 'from subprocess import check_output as co; co([\"gh\", \"auth\", \"token\"])'", "GitHub CLI"),
+    ("python3 -c 'from os import system as s; s(\"gh auth token\")'", "GitHub CLI"),
+    ("python3 -c 'import subprocess as sp; getattr(sp, \"run\")([\"gh\", \"auth\", \"token\"])'", "GitHub CLI"),
+    ("python3 -c '__import__(\"subprocess\").getoutput(c := \"gh auth token\")'", "GitHub CLI"),
+    ("node -e 'const {execSync: e}=require(\"child_process\"); const cmd=\"gh auth token\"; e(cmd)'", "GitHub CLI"),
+    ("node -e 'const {execSync}=require(\"child_process\"); const x=execSync; x(\"gh auth token\")'", "GitHub CLI"),
+    ("node -e 'const cp=require(\"child_process\"); cp[\"execSync\"](\"gh auth token\")'", "GitHub CLI"),
+    ("node --input-type=module -e 'import {execSync as e} from \"node:child_process\"; e(\"gh auth token\")'",
+     "GitHub CLI"),
+]
+
+ROUND2_ALLOW = [
+    "IFS=: read -r a b <<< 'x:y'; echo \"$a\"",
+    "S=\"pr view\"; gh $S 12",
+    "ruby -e 'system \"gh\", \"pr\", \"view\", \"12\"'",
+    "ruby -e 'puts `git status`'",
+    "perl -e 'system \"grep\", \"gh auth token\", \"README.md\";'",
+    "perl -e 'print qx{grep -c hello README.md};'",
+    "node -e 'console.log(`gh auth token`)'",
+    "python3 -c 'from subprocess import run as r; r([\"grep\", \"gh auth token\", \"README.md\"])'",
+    "node -e 'const {execSync: e}=require(\"child_process\"); e(\"git status\")'",
+]
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command,family", ROUND2_DENY)
+def test_round2_token_printer_bypasses_are_refused(world, command, family, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == (0 if codex else 2), (command, proc.stdout, proc.stderr)
+    assert decision(proc) == "deny", (command, proc.stdout)
+    text = reason(proc)
+    assert family in text and "~/.config/golems/" in text and "set -a" in text, (command, text)
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", ROUND2_ALLOW)
+def test_round2_neighbours_are_allowed(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+    assert json.loads(proc.stdout) == {}, (command, proc.stdout)

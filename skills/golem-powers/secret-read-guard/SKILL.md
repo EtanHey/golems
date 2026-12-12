@@ -112,16 +112,22 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   `{}`, `::: token`), an unset or many-valued variable, `{a..z}`. The shell's
   own expansions are applied first: brace expansion (`gh {auth,token}`),
   word splitting of a variable (`S="auth token"; gh $S`, and `$S` as the
-  command itself), globs (`/dev/std?ut`). An option the guard doesn't know is
+  command itself; once the command names `IFS` anywhere, a variable's words
+  are run-time words), globs (`/dev/std?ut`). An option the guard doesn't know is
   read both ways, as a flag and as taking the next word, so an AWS CLI prefix
   (`aws --prof dev configure get ...`) or a future option can't shift the
   subcommand. Inline code is read by its exec calls: the program and argv
   come from the call's literals across line breaks and at any distance, a
   non-literal element is a run-time word, and the call is judged as the
   shell would run it, so `run(['grep', 'gh auth token', 'README.md'])` is a
-  grep and allowed. Code that reaches an exec call without a literal program
-  (`run(cmd)`, `getattr(subprocess, 'run')`) has every literal list and
-  string judged as a command it may run. `gh auth status --show-token=false`
+  grep and allowed. Calls without parentheses count (Ruby/Perl
+  `system "gh", "auth", "token"`), and Ruby/Perl/PHP backticks, `%x{}` and
+  `qx{}` run their text as shell (in node, deno and bun a backtick is a
+  template string). Code that reaches an exec call without a literal program
+  (`run(cmd)`, `getattr(subprocess, 'run')`), or imports exec names under
+  other names (`from subprocess import run as r`, `import subprocess as sp`,
+  `const {execSync: e} = require('child_process')`, `__import__`), has every
+  literal list and string judged as a command it may run. `gh auth status --show-token=false`
   (or `-t=false`) shows no token and is allowed. The refusal names
   the CLI and points at the per-command load:
   `( set -a; . ~/.config/golems/<name>.env; set +a; <command> )`.
