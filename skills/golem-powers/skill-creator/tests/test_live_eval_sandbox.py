@@ -84,7 +84,8 @@ def test_cleanup_is_truthful_and_preserves_work(sandbox, state):
     elif state == "locked":
         assert "locked" in result.stderr
     elif state == "unmerged":
-        assert f"git worktree remove --force {path}" in result.stderr
+        assert f"git worktree remove {path}" in result.stderr
+        assert "--force" not in result.stderr
 
 
 def test_create_after_cleanup_uses_current_head(sandbox):

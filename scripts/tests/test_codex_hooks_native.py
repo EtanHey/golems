@@ -21,7 +21,7 @@ TMP_DENIAL = ("Blocked: files in /tmp get wiped, so this work would be lost. "
               "Save it under the repo's docs.local/ or .worktrees/ instead")
 GIT_DENIAL = ("Blocked: this git command can destroy work (force-push). "
               "Use a safe alternative, or ask the lead")
-SECRET_DENIAL = ("Blocked: this git command can destroy work (changing secret files). "
+SECRET_DENIAL = ("Blocked: this operation can destroy work (changing secret files). "
                  "Use a safe alternative, or ask the lead")
 _cases_spec = importlib.util.spec_from_file_location("codex_hook_cases", ROOT / "scripts/tests/test_codex_policy_hook.py")
 _cases = importlib.util.module_from_spec(_cases_spec)

@@ -317,7 +317,7 @@ def test_temp_root_refused_message(command):
     code, output = run(command)
     assert code == 2
     assert json.loads(output)['reason'] == (
-        'Blocked: this git command can destroy work (deleting files). '
+        'Blocked: this operation can destroy work (deleting files). '
         'Use a safe alternative, or ask the lead. '
         'That path is a temporary root ($TMPDIR, /tmp or /var/folders/…/T); '
         'deleting it breaks every process using it. '
