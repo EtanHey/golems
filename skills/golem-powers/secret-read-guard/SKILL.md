@@ -164,7 +164,7 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   grep and allowed. Calls without parentheses count (Ruby/Perl
   `system "gh", "auth", "token"`), and Ruby/Perl/PHP backticks, `%x{}` and
   `qx{}` run their text as shell (in node, deno and bun a backtick is a
-  template string). Code that reaches an exec call without a literal program
+  template string), as does a Perl `qw()` list given to an exec name. Code that reaches an exec call without a literal program
   (`run(cmd)`, `getattr(subprocess, 'run')`), or imports exec names under
   other names (`from subprocess import run as r`, `import subprocess as sp`,
   `const {execSync: e} = require('child_process')`, `__import__`), has every

@@ -1059,6 +1059,8 @@ ROUND2_DENY = [
     ("ruby -e 'puts %x{gh auth token}'", "GitHub CLI"),
     ("perl -e 'print qx{gh auth token};'", "GitHub CLI"),
     ("perl -e 'print qx(gh auth status -t);'", "GitHub CLI"),
+    ("perl -e 'system qw(gh auth token)'", "GitHub CLI"),
+    ("perl -e 'exec(qw/gh auth token/);'", "GitHub CLI"),
     ("php -r 'echo shell_exec(\"gh auth token\");'", "GitHub CLI"),
     ("ruby -e 'require \"open3\"; o, s = Open3.capture2 \"gh auth token\"; puts o'", "GitHub CLI"),
     # 3. Exec names imported or destructured under another name.
@@ -1081,6 +1083,8 @@ ROUND2_ALLOW = [
     "ruby -e 'puts `git status`'",
     "perl -e 'system \"grep\", \"gh auth token\", \"README.md\";'",
     "perl -e 'print qx{grep -c hello README.md};'",
+    "perl -e 'my @w = qw(gh auth token); print \"@w\\n\"'",
+    "perl -e 'system qw(gh pr view 12)'",
     "node -e 'console.log(`gh auth token`)'",
     "python3 -c 'from subprocess import run as r; r([\"grep\", \"gh auth token\", \"README.md\"])'",
     "node -e 'const {execSync: e}=require(\"child_process\"); e(\"git status\")'",

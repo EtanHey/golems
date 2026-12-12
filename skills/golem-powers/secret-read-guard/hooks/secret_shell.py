@@ -199,6 +199,8 @@ EXEC_MODULE_ALIAS = re.compile(
 # Shell text Ruby, Perl and PHP run in place: %x{...}, qx{...} (backticks below).
 _QX_OPEN = re.compile(r"(?:%x|\bqx)\s*([{(\[<]|[^\w\s{(\[<])")
 _QX_CLOSE = {"{": "}", "(": ")", "[": "]", "<": ">"}
+# A Perl exec name given a qw() word list: system qw(gh auth token).
+_QW_EXEC = re.compile(r"\b(\w+)\s*\(?\s*qw\s*([{(\[<]|[^\w\s{(\[<])")
 # A word only known at run time, written into shell text (xargs/find input,
 # a non-literal element of an inline-code argv list).
 RUNTIME_WORD = "__secret_guard_run_time_word__"
@@ -638,10 +640,13 @@ def _code_call(toks, i):
 
 
 def _qx_bodies(text):
-    """Bodies of %x{...} / qx{...} (any delimiter), as written."""
+    """Bodies of %x{...} / qx{...} (any delimiter), as written.
+
+    Also the word list a Perl exec name runs: system qw(gh auth token).
+    """
     out = []
-    for m in _QX_OPEN.finditer(text):
-        close = _QX_CLOSE.get(m.group(1), m.group(1))
+    for m in list(_QX_OPEN.finditer(text)) + [m for m in _QW_EXEC.finditer(text) if m.group(1) in EXEC_NAMES]:
+        close = _QX_CLOSE.get(m.group(m.lastindex), m.group(m.lastindex))
         end = text.find(close, m.end())
         out.append(text[m.end():] if end < 0 else text[m.end():end])
     return out
