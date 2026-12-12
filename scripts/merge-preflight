@@ -184,10 +184,14 @@ def admin_bypass_line(repo, branch, deadline):
     # caller bypass it (golems master: bypass_actors [], current_user_can_bypass "never").
     try:
         rules = watch['api_list'](f'repos/{repo}/rules/branches/{quote(branch, safe="")}', None, deadline)
-        strict_ids = sorted({rule.get('ruleset_id') for rule in rules
-                             if rule.get('type') == 'required_status_checks'
-                             and isinstance(rule.get('parameters'), dict)
-                             and rule['parameters'].get('strict_required_status_checks_policy') is True})
+        status_rules = [rule for rule in rules if rule.get('type') == 'required_status_checks']
+        # A status rule whose strict flag reads back missing or non-boolean may be strict: never skip it.
+        if any(not isinstance(rule.get('parameters'), dict)
+               or type(rule['parameters'].get('strict_required_status_checks_policy')) is not bool
+               for rule in status_rules):
+            return BYPASS_UNKNOWN
+        strict_ids = sorted({rule.get('ruleset_id') for rule in status_rules
+                             if rule['parameters']['strict_required_status_checks_policy']})
         if not strict_ids or any(type(ruleset_id) is not int for ruleset_id in strict_ids):
             return BYPASS_UNKNOWN
         protection = watch['gh_json'](['api', f'repos/{repo}/branches/{quote(branch, safe="")}/protection'],

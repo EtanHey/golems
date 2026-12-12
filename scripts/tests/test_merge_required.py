@@ -370,7 +370,13 @@ class AdminBypassTests(unittest.TestCase):
                 ('ruleset_403', dict(ruleset='error')),
                 ('rules_error', dict(rules='error')),
                 ('strict_not_from_a_ruleset', dict(rules=[])),
-                ('ruleset_id_missing', dict(rules=[dict(STRICT_RULES[0], ruleset_id=None)]))]:
+                ('ruleset_id_missing', dict(rules=[dict(STRICT_RULES[0], ruleset_id=None)])),
+                # A second strict ruleset whose flag reads back unset must not be skipped while ruleset 7 grants bypass.
+                *[(f'second_rule_{name}', dict(rules=STRICT_RULES + [dict(STRICT_RULES[0], ruleset_id=8, parameters=params)]))
+                  for name, params in [('flag_missing', dict(required_status_checks=[dict(context='suite')])),
+                                       ('flag_null', dict(strict_required_status_checks_policy=None)),
+                                       ('flag_string', dict(strict_required_status_checks_policy='true')),
+                                       ('parameters_missing', None)]]]:
             with self.subTest(case=name):
                 rc, lines, _ = self.gate(**fixture)
                 self.assertEqual(rc, 0)
