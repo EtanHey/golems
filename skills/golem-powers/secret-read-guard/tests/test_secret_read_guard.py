@@ -928,3 +928,112 @@ def test_vercel_env_pull_onto_an_existing_env_file_is_a_listed_operand(world):
     proc = run(bash("vercel env pull .env.local", world["repo"]))
     assert decision(proc) == "deny"
     assert "Vercel CLI" not in reason(proc) and ".env.local" in reason(proc)
+
+
+# Review round 1: shapes that reached a token printer or the helper while the
+# deciding word was only fixed by the shell, xargs or the interpreter.
+ROUND1_DENY = [
+    # 1. xargs/parallel/find fill a word at run time (-I/-J/-i/--replace, {}, :::).
+    ("printf token | xargs -I % gh auth %", "GitHub CLI"),
+    ("printf token | xargs -I% gh auth %", "GitHub CLI"),
+    ("printf token | xargs -0I % gh auth %", "GitHub CLI"),
+    ("printf token | xargs -J % gh auth %", "GitHub CLI"),
+    ("printf token | xargs --replace=% gh auth %", "GitHub CLI"),
+    ("printf token | xargs -i gh auth {}", "GitHub CLI"),
+    ("printf token | xargs -I {} sh -c 'gh auth {}'", "GitHub CLI"),
+    ("printf /dev/stdout | xargs -I % vercel env pull %", "Vercel CLI"),
+    ("printf aws_secret_access_key | xargs -I % aws configure get %", "AWS CLI"),
+    ("parallel gh auth ::: token", "GitHub CLI"),
+    ("find . -maxdepth 0 -exec sh -c 'gh auth {}' \;", "GitHub CLI"),
+    # 2. Brace expansion, word splitting, empty expansions and globs.
+    ("gh {auth,token}", "GitHub CLI"),
+    ("gh auth tok{e,}n", "GitHub CLI"),
+    ("gh auth to{k..k}en", "GitHub CLI"),
+    ("S=\"auth token\"; gh $S", "GitHub CLI"),
+    ("bash -c 'S=\"auth token\"; gh $S'", "GitHub CLI"),
+    ("A=\"configure get aws_secret_access_key\"; aws $A", "AWS CLI"),
+    ("gh $UNSET_SECRET_GUARD_WORD auth token", "GitHub CLI"),
+    ("S=\"gh auth token\"; $S", "GitHub CLI"),
+    ("vercel env pull /dev/std?ut", "Vercel CLI"),
+    # 3. Option prefixes and options we don't know that take a value.
+    ("aws --prof dev configure get aws_secret_access_key", "AWS CLI"),
+    ("aws --out json configure export-credentials", "AWS CLI"),
+    ("aws --reg us-east-1 configure get aws_session_token", "AWS CLI"),
+    ("aws --some-future-option value configure export-credentials", "AWS CLI"),
+    ("npx --loglevel silent vercel env pull /dev/stdout", "Vercel CLI"),
+    # 4. Inline code: argv lists over several lines, far apart, or built at run time.
+    ("python3 -c \"import subprocess; subprocess.run(['gh', 'auth', 'status',\n '--show-token'])\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess\nsubprocess.run([\n    'aws',\n    'configure',\n    'get',\n"
+     "    'aws_secret_access_key',\n])\"", "AWS CLI"),
+    ("python3 -c \"import subprocess; subprocess.run(['gh', 'auth', 'status', '--hostname', '"
+     + "h" * 200 + ".com', '--show-token'])\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess\ncmd = ['gh', 'auth', 'token']\nsubprocess.run(cmd)\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; subprocess.run(['gh', 'auth', sub])\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; subprocess.run('gh auth {}'.format(sub), shell=True)\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; subprocess.run(f'gh auth {sub}', shell=True)\"", "GitHub CLI"),
+    ("python3 -c \"import os; os.execvp('gh', ['gh', 'auth', 'token'])\"", "GitHub CLI"),
+    ("node -e \"require('child_process').spawnSync('gh', ['auth',\n 'token'], {stdio: 'inherit'})\"", "GitHub CLI"),
+    ("node -e \"require('child_process').execSync(`gh auth ${sub}`)\"", "GitHub CLI"),
+    ("python3 -c \"import subprocess; getattr(subprocess, 'run')(['gh', 'auth', 'token'])\"", "GitHub CLI"),
+]
+
+ROUND1_HELPER_DENY = [
+    "S=claude-proxy-token; $S",
+    "bash -c 'S=claude-proxy-token; $S'",
+    "{claude-proxy-token,}",
+    "python3 -c \"import subprocess\nsubprocess.run(\n    ['claude-proxy-token'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['/usr/bin/env', '" + "A=" + "x" * 200
+    + "', 'claude-proxy-token'])\"",
+]
+
+ROUND1_ALLOW = [
+    # 5. Data that names a printer, passed to a program that only prints or searches it.
+    "python3 -c \"import subprocess; subprocess.run(['grep', 'gh auth token', 'README.md'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['echo', 'gh auth token'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['printf', '%s', 'aws configure get aws_secret_access_key'])\"",
+    "python3 -c \"import subprocess\nsubprocess.run(['grep', '-n',\n 'vercel env pull /dev/stdout', 'README.md'])\"",
+    "node -e \"require('child_process').execFileSync('grep', ['-n', 'gh auth status --show-token', 'README.md'])\"",
+    "python3 -c \"import subprocess; print('gh auth token')\"",
+    "python3 -c \"import subprocess\nsubprocess.run(['gh', 'pr', 'view', '12'])\"",
+    "python3 -c \"import subprocess\nsubprocess.run(['gh', 'auth', 'status'],\n    check=True)\"",
+    "printf '%s\\n' 'gh auth token'",
+    "echo \"aws configure export-credentials\"",
+    "grep -n 'vercel env pull /dev/stdout' README.md",
+    "grep -c 'gh auth status --show-token' README.md",
+    # NB 6: an explicit false keeps the token hidden.
+    "gh auth status --show-token=false",
+    "gh auth status -t=false",
+    "gh auth status --hostname \"$UNSET_SECRET_GUARD_HOST\"",
+    # Neighbours of the fixes that stay allowed.
+    "printf 12 | xargs -I % gh pr view %",
+    "S=\"pr view\"; gh $S 12",
+    "aws --prof dev configure get region",
+    "aws --debug configure list",
+    "gh {pr,issue} list",
+]
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command,family", ROUND1_DENY)
+def test_round1_token_printer_bypasses_are_refused(world, command, family, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == (0 if codex else 2), (command, proc.stdout, proc.stderr)
+    assert decision(proc) == "deny", (command, proc.stdout)
+    text = reason(proc)
+    assert family in text and "~/.config/golems/" in text and "set -a" in text, (command, text)
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", ROUND1_HELPER_DENY)
+def test_round1_helper_bypasses_are_refused(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert decision(proc) == "deny", (command, proc.stdout, proc.stderr)
+    assert "claude-proxy-token" in reason(proc), (command, reason(proc))
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", ROUND1_ALLOW)
+def test_round1_data_and_neighbours_are_allowed(world, command, codex):
+    proc = run(bash(command, world["repo"]), codex=codex)
+    assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+    assert json.loads(proc.stdout) == {}, (command, proc.stdout)

@@ -108,7 +108,21 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   shell, `eval`, `find -exec`, package runners (`npx`, `bunx`, `pnpm dlx`,
   `bun x`), and inline interpreter code that runs one
   (`subprocess.run(['gh', 'auth', 'token'])`). A deciding word known only at
-  run time (xargs input, an unset variable) fails closed. The refusal names
+  run time fails closed: xargs/find/parallel input (`xargs -I % gh auth %`,
+  `{}`, `::: token`), an unset or many-valued variable, `{a..z}`. The shell's
+  own expansions are applied first: brace expansion (`gh {auth,token}`),
+  word splitting of a variable (`S="auth token"; gh $S`, and `$S` as the
+  command itself), globs (`/dev/std?ut`). An option the guard doesn't know is
+  read both ways, as a flag and as taking the next word, so an AWS CLI prefix
+  (`aws --prof dev configure get ...`) or a future option can't shift the
+  subcommand. Inline code is read by its exec calls: the program and argv
+  come from the call's literals across line breaks and at any distance, a
+  non-literal element is a run-time word, and the call is judged as the
+  shell would run it, so `run(['grep', 'gh auth token', 'README.md'])` is a
+  grep and allowed. Code that reaches an exec call without a literal program
+  (`run(cmd)`, `getattr(subprocess, 'run')`) has every literal list and
+  string judged as a command it may run. `gh auth status --show-token=false`
+  (or `-t=false`) shows no token and is allowed. The refusal names
   the CLI and points at the per-command load:
   `( set -a; . ~/.config/golems/<name>.env; set +a; <command> )`.
   Still allowed: `gh auth status` without `-t`, `gh auth login`/`refresh`/
@@ -230,7 +244,9 @@ Specific gaps known today:
 
 - Token printers are matched by CLI name and subcommand. A `gh alias` or
   shell alias for `auth token`, a renamed binary, a command name only known
-  at run time (`$CLI auth token`), and other credential-printing
+  at run time (`$CLI auth token`, `xargs -I % %`, `sh -c "$CODE"`,
+  `run([cmd, 'auth', 'token'])`), an argv built across statements
+  (`a = ['gh']; a += ['auth', 'token']`), and other credential-printing
   subcommands (`aws sts get-session-token`, `aws ecr get-login-password`,
   `git credential fill`, `gh auth git-credential get`) are not covered.
 - Interpreter **scripts** (`python3 tool.py`) are not read; only their operands
