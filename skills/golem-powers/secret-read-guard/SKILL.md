@@ -132,7 +132,52 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   Clean trees allow on either path. Enumeration fails closed after 2 seconds,
   40,000 entries or 2 MiB of names, or on a tool error. Brace/class and
   specimen pre-checks apply only when the path is not a directory.
-- **A secret helper:** running `claude-proxy-token` (the `apiKeyHelper`).
+- **A secret helper or token printer**, whose stdout is a stored credential:
+  - `claude-proxy-token` (the `apiKeyHelper`);
+  - GitHub CLI: `gh auth token` (any flags), `gh auth status -t` /
+    `--show-token`;
+  - AWS CLI: `aws configure get <key>` where the key names a secret
+    (`aws_secret_access_key`, `aws_session_token`, anything matching
+    `secret_var_re`: token, secret, password, api key, credential...), and
+    `aws configure export-credentials` (any format);
+  - Vercel CLI: `vercel env pull` / `vc env pull` written to stdout
+    (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `-`).
+
+  Refused through every wrapper and shape the helper rule covers: `env`,
+  `sudo`, `timeout`, `command`, `exec`, `VAR=x` prefixes, `$(...)`,
+  backticks, `<(...)`, pipes, `bash -c`, heredocs and here-strings fed to a
+  shell, `eval`, `find -exec`, package runners (`npx`, `bunx`, `pnpm dlx`,
+  `bun x`), and inline interpreter code that runs one
+  (`subprocess.run(['gh', 'auth', 'token'])`). A deciding word known only at
+  run time fails closed: xargs/find/parallel input (`xargs -I % gh auth %`,
+  `{}`, `::: token`), an unset or many-valued variable, `{a..z}`. The shell's
+  own expansions are applied first: brace expansion (`gh {auth,token}`),
+  word splitting of a variable (`S="auth token"; gh $S`, and `$S` as the
+  command itself; once the command names `IFS` anywhere, a variable's words
+  are run-time words), globs (`/dev/std?ut`). An option the guard doesn't know is
+  read both ways, as a flag and as taking the next word, so an AWS CLI prefix
+  (`aws --prof dev configure get ...`) or a future option can't shift the
+  subcommand. Inline code is read by its exec calls: the program and argv
+  come from the call's literals across line breaks and at any distance, a
+  non-literal element is a run-time word, and the call is judged as the
+  shell would run it, so `run(['grep', 'gh auth token', 'README.md'])` is a
+  grep and allowed. Calls without parentheses count (Ruby/Perl
+  `system "gh", "auth", "token"`), and Ruby/Perl/PHP backticks, `%x{}` and
+  `qx{}` run their text as shell (in node, deno and bun a backtick is a
+  template string), as does a Perl `qw()` list given to an exec name. Code that reaches an exec call without a literal program
+  (`run(cmd)`, `getattr(subprocess, 'run')`), or imports exec names under
+  other names (`from subprocess import run as r`, `import subprocess as sp`,
+  `const {execSync: e} = require('child_process')`, `__import__`), has every
+  literal list and string judged as a command it may run. `gh auth status --show-token=false`
+  (or `-t=false`) shows no token and is allowed. The refusal names
+  the CLI and points at the per-command load:
+  `( set -a; . ~/.config/golems/<name>.env; set +a; <command> )`.
+  Still allowed: `gh auth status` without `-t`, `gh auth login`/`refresh`/
+  `switch`, `aws configure get region`/`output`/`aws_access_key_id`,
+  `aws configure list` (the AWS CLI reference shows it masking keys to
+  `****************ABCD`), `aws configure set`, and `vercel env pull
+  [file]`, which writes a file. An existing `.env.local` named as that file
+  is a listed operand, so the generic operand rule refuses it.
 - **The keychain:** `security find-generic-password` / `find-internet-password`
   with `-w` or `-g`, and `security dump-keychain`.
 - **Environment dumps, in any form or pipeline, no exceptions:** `env` with no
@@ -244,6 +289,13 @@ Specific gaps known today:
   has). A start folder too big to walk inside the bound is refused; name a
   narrower folder.
 
+- Token printers are matched by CLI name and subcommand. A `gh alias` or
+  shell alias for `auth token`, a renamed binary, a command name only known
+  at run time (`$CLI auth token`, `xargs -I % %`, `sh -c "$CODE"`,
+  `run([cmd, 'auth', 'token'])`), an argv built across statements
+  (`a = ['gh']; a += ['auth', 'token']`), and other credential-printing
+  subcommands (`aws sts get-session-token`, `aws ecr get-login-password`,
+  `git credential fill`, `gh auth git-credential get`) are not covered.
 - Interpreter **scripts** (`python3 tool.py`) are not read; only their operands
   and inline code are checked. Languages with only file runners (`go run`)
   are the same.
