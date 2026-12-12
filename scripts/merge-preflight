@@ -174,6 +174,53 @@ def ui_skills_gate(repo, pr, before, deadline):
     return proc.returncode == 0
 
 
+BYPASS_MODES = {'always', 'pull_requests_only', 'exempt'}
+BYPASS_UNKNOWN = 'admin not allowed: ruleset bypass unknown; update the branch'
+
+
+def admin_bypass_line(repo, branch, deadline):
+    """The admin line for a strict, BEHIND, all-green PR; fails closed on anything unread."""
+    # AIDEV-NOTE: `gh pr merge --admin` past BEHIND works only when every strict ruleset lets the
+    # caller bypass it (golems master: bypass_actors [], current_user_can_bypass "never").
+    try:
+        rules = watch['api_list'](f'repos/{repo}/rules/branches/{quote(branch, safe="")}', None, deadline)
+        status_rules = [rule for rule in rules if rule.get('type') == 'required_status_checks']
+        # A status rule whose strict flag reads back missing or non-boolean may be strict: never skip it.
+        if any(not isinstance(rule.get('parameters'), dict)
+               or type(rule['parameters'].get('strict_required_status_checks_policy')) is not bool
+               for rule in status_rules):
+            return BYPASS_UNKNOWN
+        strict_ids = sorted({rule.get('ruleset_id') for rule in status_rules
+                             if rule['parameters']['strict_required_status_checks_policy']})
+        if not strict_ids or any(type(ruleset_id) is not int for ruleset_id in strict_ids):
+            return BYPASS_UNKNOWN
+        protection = watch['gh_json'](['api', f'repos/{repo}/branches/{quote(branch, safe="")}/protection'],
+                                      timeout=max(.001, deadline - time.monotonic()), unprotected_ok=True)
+        # Only pr-watch's unprotected-404 path gives an explicit None; a missing key is unread, and so
+        # is a protected branch with no required checks (GitHub omits the key there too): fail closed.
+        classic = (protection['required_status_checks']
+                   if isinstance(protection, dict) and 'required_status_checks' in protection else 'unread')
+        if classic is not None and not (isinstance(classic, dict) and classic.get('strict') is False):
+            return 'admin not allowed: classic protection bypass unknown; update the branch'
+        for ruleset_id in strict_ids:
+            ruleset = watch['gh_json'](['api', f'repos/{repo}/rulesets/{ruleset_id}'],
+                                       timeout=max(.001, deadline - time.monotonic()))
+            # bypass_actors is hidden from callers without write access to the ruleset (e.g. GITHUB_TOKEN).
+            actors = ruleset.get('bypass_actors') if isinstance(ruleset, dict) else None
+            if not isinstance(actors, list):
+                return BYPASS_UNKNOWN
+            if not actors:
+                return f'admin not allowed: ruleset {ruleset_id} has no bypass actor; update the branch'
+            mode = ruleset.get('current_user_can_bypass')
+            if not isinstance(mode, str):
+                return BYPASS_UNKNOWN
+            if mode not in BYPASS_MODES:
+                return f'admin not allowed: ruleset {ruleset_id} grants the caller no bypass; update the branch'
+    except (watch['GhCommandError'], KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
+        return BYPASS_UNKNOWN
+    return 'ADMIN-ELIGIBLE: BEHIND only'
+
+
 def preflight(repo, pr, head, advisory_ruling=None):
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
@@ -218,9 +265,10 @@ def preflight(repo, pr, head, advisory_ruling=None):
         ok = False
     if not strict:
         print('admin not allowed: up-to-date not required')
+    elif ok and not advisory and after.get('mergeStateStatus') == 'BEHIND':
+        print(admin_bypass_line(repo, before['baseRefName'], deadline))
     else:
-        print('ADMIN-ELIGIBLE: BEHIND only' if ok and not advisory and after.get('mergeStateStatus') == 'BEHIND'
-              else 'admin not allowed')
+        print('admin not allowed')
     if ok and advisory:
         names = ', '.join(sorted(set(advisory)))
         print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
