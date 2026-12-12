@@ -132,3 +132,16 @@ def test_copy_into_variable_directory_keeps_the_source_basename(sandbox, monkeyp
     code, _ = hook('cp .env.local "$OUT"', sandbox)
     assert code == 2
     assert hook('cp plain "$OUT"', sandbox) == (0, {})
+
+
+def test_scanner_name_does_not_taint_variable_copy_target(sandbox, monkeypatch):
+    monkeypatch.setenv('PACKET', str(sandbox[1] / 'packet'))
+    monkeypatch.setenv('DEST', str(sandbox[1] / 'dest'))
+    command = 'cp -R "$PACKET" "$DEST"; python3 tools/redact-secrets.py scan "$DEST"'
+    assert hook(command, sandbox) == (0, {})
+
+
+def test_heredoc_secret_prose_does_not_taint_known_report_target(sandbox, monkeypatch):
+    monkeypatch.setenv('OUT', str(sandbox[1] / 'reports/orc-inbox.md'))
+    command = "cat >> \"$OUT\" <<'EOF'\nkeys and secrets, .env.local checked\nEOF"
+    assert hook(command, sandbox) == (0, {})
