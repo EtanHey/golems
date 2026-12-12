@@ -23,6 +23,9 @@ import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'guarded-remove'
 BUNDLE_ID = 'com.example.fixture'
+COMMIT = '0123456789abcdef0123456789abcdef01234567'
+STORE = 'VoiceBar-rollback.noindex'
+AUTH_LINE = '- row 7: remove the Fixture 1.3.0 candidate build from the rollback store'
 
 
 def load_module():
@@ -51,7 +54,18 @@ class GuardedRemoveTests(unittest.TestCase):
         self.release_dir = self.base / 'release'
         self.release_dir.mkdir()
         self.stub('gh', GH_STUB.replace('@RELEASE@', str(self.release_dir)))
+        # LaunchServices answer for unreleased-bundle: no app registered for the bundle id.
+        self.stub('osascript', 'echo none')
         self.module = load_module()
+        # A fake process list and fake /Applications: tests never read the real ones.
+        self.processes = [(1, '/sbin/launchd')]
+        self.system_apps = self.base / 'SystemApplications'
+        self.system_apps.mkdir()
+        for name, value in (('process_executables', lambda: list(self.processes)),
+                            ('SYSTEM_APP_DIRS', (str(self.system_apps),))):
+            patch = mock.patch.object(self.module, name, value, create=True)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     # ------------------------------------------------------------ helpers
     def stub(self, name, body):
@@ -775,6 +789,275 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn('SKIPPED', applied.stdout)
         self.assertFalse(good.exists())
         self.assertTrue((bad / 'db.sqlite').exists())
+
+    # ------------------------------------------------------------ unreleased-bundle
+    def candidate(self, name='Fixture-1.3.0-candidate.app', store=STORE, commit=COMMIT, describe='v1.3.0',
+                  version='1.3.0', plist=None):
+        """A local candidate build: no release, identity stamped in Info.plist the way build-app.sh does."""
+        app = self.home / store / name
+        (app / 'Contents/MacOS').mkdir(parents=True)
+        (app / 'Contents/Resources/models').mkdir(parents=True)
+        fields = {'CFBundleIdentifier': BUNDLE_ID, 'CFBundleShortVersionString': version}
+        if commit is not None:
+            fields['GitCommit'] = commit
+        if describe is not None:
+            fields['GitDescribe'] = describe
+        fields.update(plist or {})
+        with open(app / 'Contents/Info.plist', 'wb') as handle:
+            plistlib.dump(fields, handle)
+        binary = app / 'Contents/MacOS/Fixture'
+        binary.write_text('#!/bin/sh\n')
+        binary.chmod(0o755)
+        # Build products the model/secret name lists would refuse; the owner record covers them.
+        (app / 'Contents/Resources/models/vad.onnx').write_bytes(b'weights')
+        (app / 'Contents/Resources/js-tokens.js').write_text('module.exports = 1')
+        return app
+
+    def record(self, lines=(AUTH_LINE,)):
+        path = self.base / 'records/RULINGS.md'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('# Rulings\n\n' + '\n'.join(lines) + '\n')
+        return path
+
+    def candidate_entry(self, app, **overrides):
+        row = self.entry(app, 'unreleased-bundle', bundle_id=BUNDLE_ID, version='1.3.0',
+                         identity={'commit': COMMIT}, authority_file=str(self.record()),
+                         authority_line=AUTH_LINE)
+        row.update(overrides)
+        return row
+
+    def checks_of(self, receipt):
+        return receipt['checks']
+
+    def test_unreleased_bundle_with_all_five_checks_is_eligible_and_removed(self):
+        app = self.candidate()
+        # Another copy is installed: the system launches that one, not the candidate.
+        installed = self.system_apps / 'Fixture.app'
+        installed.mkdir()
+        self.stub('osascript', f'echo "path:{installed}"')
+        entry = self.candidate_entry(app)
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        self.assertTrue(app.exists(), 'preview must not delete')
+        record_sha = hashlib.sha256(Path(entry['authority_file']).read_bytes()).hexdigest()
+        preview_row = self.receipts()[-1]
+        self.assertEqual(preview_row['authority_sha256'], record_sha)
+        self.assertEqual(preview_row['authority_line'], AUTH_LINE)
+        self.assertEqual(preview_row['authority_file'], entry['authority_file'])
+        self.assertEqual(preview_row['authority_line_number'], 3)
+        self.assertEqual(self.checks_of(preview_row), dict.fromkeys(
+            ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store'), 'pass'))
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(app.exists())
+        self.assertTrue(installed.exists() and (self.home / STORE).exists())
+        removed = self.receipts()[-1]
+        self.assertEqual(removed['verdict'], 'REMOVED')
+        self.assertEqual(removed['authority_sha256'], record_sha)
+        self.assertEqual(set(self.checks_of(removed).values()), {'pass'})
+
+    def test_unreleased_bundle_tied_to_a_tag_is_eligible(self):
+        app = self.candidate()
+        result = self.run_tool([self.candidate_entry(app, identity={'tag': 'v1.3.0'})])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_unreleased_bundle_authority_refusals(self):
+        app = self.candidate()
+        cases = [
+            ('free-text authority only', {'authority_file': None, 'authority_line': None}, "'authority_file'"),
+            ('line not in record', {'authority_line': '- row 8: remove the Fixture 1.3.0 build'},
+             'not in the record file verbatim'),
+            ('line is a fragment of a record line', {'authority_line': AUTH_LINE[:-6]}, 'not in the record file verbatim'),
+            ('record file missing', {'authority_file': str(self.base / 'records/MISSING.md')}, 'does not exist'),
+            ('line does not name the version', {'authority_line': '# Rulings'}, 'must name the version'),
+            ('relative record path', {'authority_file': 'records/RULINGS.md'}, 'absolute'),
+        ]
+        for label, overrides, needle in cases:
+            with self.subTest(label):
+                entry = self.candidate_entry(app)
+                entry.update(overrides)
+                entry = {k: v for k, v in entry.items() if v is not None}
+                self.assert_refused(entry, needle)
+                self.assertTrue(app.exists())
+
+    def test_unreleased_bundle_record_symlink_is_refused(self):
+        app = self.candidate()
+        real = self.record()
+        link = self.base / 'records/LINK.md'
+        os.symlink(real, link)
+        self.assert_refused(self.candidate_entry(app, authority_file=str(link)), 'symlink')
+
+    def test_unreleased_bundle_record_changed_so_the_line_is_gone(self):
+        app = self.candidate()
+        entry = self.candidate_entry(app)
+        self.record(lines=('- row 7: keep everything',))  # the ruling line was edited away
+        self.assert_refused(entry, 'not in the record file verbatim')
+        self.assertTrue(app.exists())
+
+    def test_unreleased_bundle_record_changed_after_preview_refuses_apply(self):
+        app = self.candidate()
+        entry = self.candidate_entry(app)
+        preview = self.preview_id(self.run_tool([entry]))
+        # Same ruling line, other bytes: the record the preview pinned is not the record now.
+        self.record(lines=(AUTH_LINE, '- row 9: an unrelated later ruling'))
+        applied = self.run_tool([entry], '--apply', '--preview', preview)
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertIn('changed since preview', applied.stderr)
+        self.assertTrue(app.exists())
+        # And the line removed after preview: refused the same way.
+        self.record(lines=('- row 7: keep everything',))
+        applied = self.run_tool([entry], '--apply', '--preview', preview)
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertTrue(app.exists())
+
+    def test_unreleased_bundle_checks_rerun_right_before_deletion(self):
+        # Changes land after apply's re-evaluation, at its last busy check (lsof call 2).
+        cases = [
+            ('process started', lambda app: self.processes.append((99, str(app / 'Contents/MacOS/Fixture'))),
+             'process 99'),
+            ('record edited, line kept', lambda app: self.record(lines=(AUTH_LINE, '- row 9: later')),
+             'authority record changed since the preview'),
+            ('record edited, line gone', lambda app: self.record(lines=('- row 7: keep it',)), 'not in the record'),
+            ('now the launched app', lambda app: self.stub('osascript', f'echo "path:{app}"'), 'system launches'),
+        ]
+        for index, (label, change, needle) in enumerate(cases):
+            with self.subTest(label):
+                self.processes[:] = [(1, '/sbin/launchd')]
+                self.stub('osascript', 'echo none')
+                app = self.candidate(name=f'Late-{index}.app')
+                entry = self.candidate_entry(app)
+                applied = self.apply_with([entry], patches=[self.unused_hook(2, lambda: change(app))])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertTrue((app / 'Contents/Info.plist').exists())
+                self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+                self.assertIn(needle, self.receipts()[-1]['why'])
+
+    def test_unreleased_bundle_identity_refusals(self):
+        cases = [
+            ('commit mismatch', {}, {'identity': {'commit': 'f' * 40}}, 'GitCommit'),
+            ('no GitCommit', {'commit': None}, {}, 'cannot tell'),
+            ('short GitCommit', {'commit': COMMIT[:7]}, {}, 'cannot tell'),
+            ('no GitDescribe', {'describe': None}, {}, 'cannot tell'),
+            ('dirty build', {'describe': 'v1.3.0-dirty'}, {}, 'dirty'),
+            ('tag not the described ref', {'describe': 'v1.3.0-2-g0123456'}, {'identity': {'tag': 'v1.3.0'}},
+             'GitDescribe'),
+            ('tag not the version', {}, {'identity': {'tag': 'v9.9.9'}}, 'tag does not match'),
+            ('version mismatch', {'version': '1.2.9'}, {}, 'bundle version'),
+            ('bundle id mismatch', {}, {'bundle_id': 'com.example.other'}, 'bundle id'),
+            ('both commit and tag', {}, {'identity': {'commit': COMMIT, 'tag': 'v1.3.0'}}, 'exactly one'),
+            ('no identity', {}, {'identity': {}}, 'exactly one'),
+            ('unreadable plist', {'plist': None}, {}, 'unreadable'),
+        ]
+        for index, (label, build, overrides, needle) in enumerate(cases):
+            with self.subTest(label):
+                build = dict(build)
+                broken = 'plist' in build and build.pop('plist') is None
+                app = self.candidate(name=f'Fixture-{index}.app', **build)
+                if broken:
+                    (app / 'Contents/Info.plist').write_text('not a plist')
+                self.assert_refused(self.candidate_entry(app, **overrides), needle)
+                self.assertTrue(app.exists())
+
+    def test_unreleased_bundle_that_is_the_installed_app_is_refused(self):
+        app = self.candidate()
+        link = self.system_apps / 'Fixture.app'
+        nested = self.system_apps / 'Utilities'
+        nested.mkdir()
+        cases = [
+            ('LaunchServices names the target', lambda: self.stub('osascript', f'echo "path:{app}"'),
+             'system launches'),
+            ('LaunchServices names a symlink to the target',
+             lambda: (os.symlink(app, link), self.stub('osascript', f'echo "path:{link}"')), 'system launches'),
+            ('/Applications symlink to the target', lambda: os.symlink(app, link), 'installed app'),
+            ('/Applications/Utilities symlink to the target', lambda: os.symlink(app, nested / 'Fixture.app'),
+             'installed app'),
+            ('~/Applications symlink to the target',
+             lambda: ((self.home / 'Applications').mkdir(), os.symlink(app, self.home / 'Applications/Fixture.app')),
+             'installed app'),
+            ('LaunchServices lookup fails', lambda: self.stub('osascript', 'echo boom >&2; exit 1'), 'cannot tell'),
+            ('LaunchServices answer unreadable', lambda: self.stub('osascript', 'echo maybe'), 'cannot tell'),
+        ]
+        for label, prepare, needle in cases:
+            with self.subTest(label):
+                for leftover in (link, nested / 'Fixture.app', self.home / 'Applications/Fixture.app'):
+                    if leftover.is_symlink():
+                        leftover.unlink()
+                self.stub('osascript', 'echo none')
+                prepare()
+                result = self.assert_refused(self.candidate_entry(app), needle)
+                self.assertTrue(app.exists())
+                self.assertTrue(self.checks_of(self.receipts()[-1])['not_installed'].startswith('fail'), result.stdout)
+
+    def test_unreleased_bundle_with_a_running_process_is_refused(self):
+        app = self.candidate()
+        self.processes.append((4242, str(app / 'Contents/MacOS/Fixture')))
+        self.assert_refused(self.candidate_entry(app), 'process 4242')
+        self.assertEqual(self.checks_of(self.receipts()[-1])['no_process'][:4], 'fail')
+        self.assertTrue(app.exists())
+
+    def test_unreleased_bundle_process_list_unavailable_is_refused(self):
+        app = self.candidate()
+
+        def broken():
+            raise self.module.Refused('cannot list process executables (fixture)')
+        with mock.patch.object(self.module, 'process_executables', broken):
+            self.assert_refused(self.candidate_entry(app), 'cannot list process executables')
+        self.assertTrue(app.exists())
+
+    def test_unreleased_bundle_outside_the_rollback_store_is_refused(self):
+        cases = [
+            ('other folder', self.candidate(store='Downloads-old'), 'rollback store'),
+            ('store spelled differently', self.candidate(store='VoiceBar-rollback'), 'rollback store'),
+            ('inside another app', self.candidate(store=STORE + '/Outer.app/Contents'), 'inside another app'),
+        ]
+        for label, app, needle in cases:
+            with self.subTest(label):
+                self.assert_refused(self.candidate_entry(app), needle)
+                self.assertEqual(self.checks_of(self.receipts()[-1])['rollback_store'][:4], 'fail')
+                self.assertTrue(app.exists())
+
+    def test_unreleased_bundle_keeps_the_user_data_deny_lists(self):
+        for index, rel in enumerate(('Contents/Resources/state.sqlite', 'Contents/Resources/prefs.bak',
+                                     'Contents/sessions/1.jsonl')):
+            with self.subTest(rel):
+                app = self.candidate(name=f'Data-{index}.app')
+                (app / rel).parent.mkdir(parents=True, exist_ok=True)
+                (app / rel).write_text('user data')
+                self.assert_refused(self.candidate_entry(app), 'contains')
+                self.assertTrue((app / rel).exists())
+
+    def test_unreleased_bundle_refusal_records_every_check(self):
+        app = self.candidate(store='Downloads-old')
+        self.processes.append((7, str(app / 'Contents/MacOS/Fixture')))
+        self.assert_refused(self.candidate_entry(app, authority_line='- row 7: remove 1.3.0, edited'), 'authority')
+        checks = self.checks_of(self.receipts()[-1])
+        self.assertEqual({k: v[:4] for k, v in checks.items()}, {
+            'authority': 'fail', 'identity': 'pass', 'not_installed': 'pass', 'no_process': 'fail',
+            'rollback_store': 'fail'})
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'libproc is macOS only')
+    def test_real_process_list_refuses_a_bundle_with_a_live_process(self):
+        # The real kernel listing, unpatched: a copy of /bin/sleep running from inside the fixture
+        # bundle must refuse it, and the bundle must pass once that process has exited.
+        app = self.candidate()
+        sleeper = app / 'Contents/MacOS/Fixture'
+        # A plain byte copy (copy2 would carry the restricted flag), re-signed ad hoc: the kernel
+        # kills a platform binary that runs from outside its sealed location.
+        sleeper.write_bytes(Path('/bin/sleep').read_bytes())
+        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True)
+        real = self.module._process_executables_from_kernel
+        child = subprocess.Popen([str(sleeper), '30'])
+        try:
+            listed = dict(real())
+            self.assertEqual(os.path.realpath(listed[child.pid]), str(sleeper))
+            with mock.patch.object(self.module, 'process_executables', real):
+                with self.assertRaisesRegex(self.module.Refused, f'process {child.pid} runs'):
+                    self.module.check_no_process(app)
+        finally:
+            child.kill()
+            child.wait()
+        with mock.patch.object(self.module, 'process_executables', real):
+            self.module.check_no_process(app)
 
 
 GH_STUB = r'''
