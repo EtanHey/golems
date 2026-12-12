@@ -67,9 +67,14 @@ done.json has processed==total; it is a completion receipt, not live/billing pro
 The terminal prints JSON counts only, including on failure; no session text.
 
 Credential gate: before any sheet is written, each row's full text is redacted
-(then truncated). Credential-like values (env-style KEY/TOKEN/SECRET assignments,
-Linear, Anthropic, OpenAI, GitHub, Slack, AWS, JWT, LiveKit API key ids) become
-<redacted:<kind>:<length>>; placeholders such as ${VAR}, xxxx or 'your...' stay.
+(then truncated), and so are the inventory's cwd/repo/git_branch/worktree_path.
+Credential-like values (upper-case KEY/TOKEN/SECRET/PASSWORD settings, any-case
+password/secret/token/api_key and camelCase ...Token/...Secret assignments, quoted
+or not, at any JSON escape depth; Linear, Anthropic, OpenAI, GitHub, Slack, AWS,
+JWT, LiveKit API key ids; URL user:password@) become <redacted:<kind>:<length>>.
+Whole-value placeholders (${VAR}, xxxx, your_token_here), file paths and, for
+lower-case keywords, plain words or dotted identifiers stay. Text blocks the
+harness split are joined without the newline when a value runs across the seam.
 done.json and census.json carry per-kind counts as 'redactions' (null when the
 mode writes no text); the terminal adds the 'redacted' total. Never a value.
 """
@@ -109,27 +114,58 @@ CLAUDE_REJECTION = (
 )
 INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 
-# Credential gate: every row's text is redacted before any sheet is written. Group 1
-# is kept, group 2 (the value) becomes <redacted:<kind>:<length>>. A value is never
-# printed or stored; only kinds and counts reach the receipt.
+# Credential gate: every row's text, and the free-text inventory fields, are redacted
+# before any sheet is written. The named group 'val' becomes <redacted:<kind>:<length>>;
+# everything around it stays. A value is never printed or stored; only kinds and counts
+# reach the receipt. Patterns stay linear: a name is only tried at a word start and is
+# matched atomically (lookahead + backreference; CI still runs Python 3.9).
+# A credential name, its closing quote (any JSON escape depth), ':' or '=', and an
+# optional opening quote that selects the quoted value form below.
+_ASSIGN = r"""\\*["']?\s*[:=]\s*(?:\\*(?P<q>["']))?"""
+
+
+def _value(least):
+    # Quoted: everything up to the closing quote or whitespace ('!', ',', '(' included).
+    # Unquoted: up to whitespace, a quote or a delimiter. Both keep JSON-escaped '\/'.
+    return (r"""(?P<val>(?(q)(?:[^"'\\\s]|\\/){%d,}|(?:[^\s"'`\\,;<>(){}\[\]]|\\/){%d,}))"""
+            % (least, least))
+
+
 SECRET_PATTERNS = (
-    ("env-secret", re.compile(
-        r'((?:"|\\")?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*'
-        r'(?:"|\\")?\s*[:=]\s*(?:\\?"|\')?)([A-Za-z0-9_\-\.\/\+=]{16,})')),
-    ("linear", re.compile(r'()(lin_(?:api|oauth)_[A-Za-z0-9]{20,})')),
-    ("anthropic", re.compile(r'()(sk-ant-[A-Za-z0-9_\-]{20,})')),
-    ("openai", re.compile(r'()(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,})')),
-    ("github", re.compile(r'()((?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})')),
-    ("slack", re.compile(r'()(xox[abposr]-[A-Za-z0-9\-]{20,})')),
-    ("aws", re.compile(r'()(AKIA[0-9A-Z]{16})')),
-    ("jwt", re.compile(r'()(eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,})')),
-    # LiveKit API key id: 'API' + 12 base62 chars, a digit in the tail, not inside a
+    # Vendor shapes and URL credentials run first, so a generic assignment rule never
+    # swallows a URL host after 'x-access-token:' (they see '<redacted' and skip).
+    # An explicit LiveKit key assignment needs no digit in the id's tail.
+    ("livekit-key-id", re.compile(r"(?P<name>LIVEKIT_API_KEY)\W{1,6}(?P<val>API[A-Za-z0-9]{12})(?![A-Za-z0-9])")),
+    ("linear", re.compile(r"(?P<val>lin_(?:api|oauth)_[A-Za-z0-9]{20,})")),
+    ("anthropic", re.compile(r"(?P<val>sk-ant-[A-Za-z0-9_\-]{20,})")),
+    ("openai", re.compile(r"(?P<val>sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,})")),
+    ("github", re.compile(r"(?P<val>(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})")),
+    ("slack", re.compile(r"(?P<val>xox[abposr]-[A-Za-z0-9\-]{20,})")),
+    ("aws", re.compile(r"(?P<val>AKIA[0-9A-Z]{16})")),
+    ("jwt", re.compile(r"(?P<val>eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})")),
+    # Bare LiveKit API key id: 'API' + 12 base62 chars, a digit in the tail, not inside a
     # longer word, so CamelCase words such as 'APIConnections' stay.
     ("livekit-key-id", re.compile(
-        r'()((?<![A-Za-z0-9])API(?=[A-Za-z0-9]{12}(?![A-Za-z0-9]))(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12})')),
+        r"(?P<val>(?<![A-Za-z0-9])API(?=[A-Za-z0-9]{12}(?![A-Za-z0-9]))(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12})")),
+    # The password part of user:password@host in a URL.
+    ("url-cred", re.compile(r"""https?://[^/\s:@"'<>]{1,64}:(?P<val>[^@\s/"'<>]{8,})(?=@)""")),
+    # Upper-case setting names: FOO_TOKEN=..., bare PASSWORD=..., X-API-KEY: ...
+    ("env-secret", re.compile(
+        r"(?P<name>(?<![A-Za-z0-9_])(?=[A-Z0-9_]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))"
+        r"(?=(?P<run>[A-Z0-9_]+))(?P=run))" + _ASSIGN + _value(16))),
+    # Any-case bare keyword or camelCase tail: password: ..., "token": ..., apiKey=, clientSecret=
+    ("bare-secret", re.compile(
+        r"(?P<name>(?<![A-Za-z0-9_])(?i:password|passwd|secret|token|api_?key)"
+        r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _value(12))),
 )
-SECRET_KINDS = tuple(kind for kind, _ in SECRET_PATTERNS)
-SAFE_VALUE = re.compile(r'^(<redacted|\$\{|\$[A-Z]|xxxx|XXXX|your|YOUR|example|EXAMPLE|placeholder)')
+SECRET_KINDS = tuple(dict.fromkeys(kind for kind, _ in SECRET_PATTERNS))
+SAFE_PREFIX = re.compile(r"<redacted|\[REDACTED|\$\{|\$[A-Z]|\*\*\*")
+# A placeholder is the whole value: 'xxxx...' or 'your_token_here', never 'your' + a secret.
+PLACEHOLDER = re.compile(r"[xX*]{4,}[xX*_\-]*|(?i:your|example|placeholder|changeme|replace)[A-Za-z_\-.]*")
+WORDISH = re.compile(r"[A-Za-z_][A-Za-z_]*(?:\.[A-Za-z_][A-Za-z_]*)*")
+PATH_NAME = re.compile(r"(?:PATH|FILE|DIR|LOCATION)S?$")
+PATH_VALUE = re.compile(r"(?:~|\.\.?|/(?:Users|home|etc|var|opt|private|tmp|usr|Library|Volumes))/")
+META_TEXT = ("cwd", "repo", "git_branch", "worktree_path")
 
 
 def obj(value):
@@ -144,7 +180,7 @@ def text(value):
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return "\n".join(text(v) for v in value)
+        return join_blocks([text(v) for v in value])
     if isinstance(value, dict) and isinstance(value.get("text"), str):
         return value["text"]
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -158,16 +194,55 @@ def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def keep(kind, match):
+    """True for placeholders, file paths and code identifiers that only look like values."""
+    value = match.group("val")
+    if SAFE_PREFIX.match(value) or PLACEHOLDER.fullmatch(value):
+        return True
+    if kind in ("env-secret", "bare-secret"):
+        if PATH_VALUE.match(value) or (kind == "env-secret" and PATH_NAME.search(match.group("name"))):
+            return True
+        # Plain words and dotted identifiers (config.secret, process.env.TOKEN) are code.
+        if kind == "bare-secret" and WORDISH.fullmatch(value):
+            return True
+    return False
+
+
 def redact(body, redactions):
     """Replace credential-like values; add per-kind counts to redactions."""
     for kind, pattern in SECRET_PATTERNS:
         def replace(match, kind=kind):
-            if SAFE_VALUE.match(match.group(2)):
+            if keep(kind, match):
                 return match.group(0)
             redactions[kind] += 1
-            return "%s<redacted:%s:%d>" % (match.group(1), kind, len(match.group(2)))
+            whole, start = match.group(0), match.start()
+            return "%s<redacted:%s:%d>%s" % (whole[:match.start("val") - start], kind, len(match.group("val")),
+                                             whole[match.end("val") - start:])
         body = pattern.sub(replace, body)
     return body
+
+
+def redact_meta(meta, redactions):
+    """Inventory rows carry record text too (a repository URL can embed a token)."""
+    return dict(meta, **{k: redact(meta[k], redactions) for k in META_TEXT if isinstance(meta.get(k), str)})
+
+
+def splits_credential(left, right):
+    """True when a credential runs across the seam between two native text blocks."""
+    left, right = left[-256:], right[:256]
+    seam, glued = len(left), left + right
+    return any(m.start("val") < seam < m.end("val") and not keep(kind, m)
+               for kind, pattern in SECRET_PATTERNS for m in pattern.finditer(glued))
+
+
+def join_blocks(parts):
+    """Join native text blocks with newlines, but never cut a value the blocks split."""
+    out, tail = [], ""
+    for part in parts:
+        sep = ("" if splits_credential(tail, part) else "\n") if out else ""
+        out.extend((sep, part))
+        tail = (tail + sep + part)[-256:]
+    return "".join(out)
 
 
 def file_unit_id(mac, path):
@@ -289,7 +364,7 @@ def events(record, harness, state):
                         details = dict(block, stop_reason=msg.get("stop_reason"))
                         yield "agent", None, body, details, None
         if owner:
-            yield "owner", None, "\n".join(owner), record, None
+            yield "owner", None, join_blocks(owner), record, None
     else:
         pt = p.get("type")
         if typ == "response_item":
@@ -304,9 +379,9 @@ def events(record, harness, state):
                             for block in parts:
                                 if isinstance(block, dict) and block.get("type") == "refusal":
                                     yield "agent", None, text(block.get("refusal", "")), block, None
-                        body = "\n".join(b["text"] for b in parts
-                                         if isinstance(b, dict) and b.get("type") != "refusal"
-                                         and isinstance(b.get("text"), str))
+                        body = join_blocks([b["text"] for b in parts
+                                            if isinstance(b, dict) and b.get("type") != "refusal"
+                                            and isinstance(b.get("text"), str)])
                     else:
                         body = ""
                     if body.strip():
@@ -756,7 +831,7 @@ def run(args):
                                                   unit_id=meta["unit_id"],
                                                   outcome=error, size_bytes=length))
                     if inventory:
-                        emit(inventory, meta)
+                        emit(inventory, redact_meta(meta, redactions))
                     census_add(groups, meta)
                     counts["processed"] += 1
                     counts["bytes"] += size
@@ -766,8 +841,8 @@ def run(args):
                                       unit_id=file_unit_id(args.mac, path),
                                       outcome=source_error(exc)))
             # Kinds and counts only; null when this mode writes no row text.
-            redacted = {k: redactions[k] for k in SECRET_KINDS} if rows else None
-            if rows:
+            redacted = {k: redactions[k] for k in SECRET_KINDS} if rows or inventory else None
+            if redacted is not None:
                 counts["redacted"] = sum(redactions.values())
             if args.mode in ("all", "census", "inventory-census"):
                 handle = output("census.json")

@@ -410,6 +410,23 @@ class CondenseCLI(unittest.TestCase):
     # Synthetic credential-shaped values, assembled from pieces so this file holds no
     # token-shaped literal for the repo's secret scan or publish guard to read.
     FILL = "Zq9x" * 10
+    TAIL = "Qw8e" * 6
+    KINDS = ("env-secret", "bare-secret", "livekit-key-id", "linear", "anthropic", "openai", "github",
+             "slack", "aws", "jwt", "url-cred")
+
+    def published(self):
+        return "".join(p.read_text() for p in self.out.iterdir() if p.is_file())
+
+    def assert_unpublished(self, *pieces):
+        text = self.published()
+        for piece in pieces:
+            self.assertNotIn(piece, text)
+
+    def module(self):
+        spec = importlib.util.spec_from_file_location("condense_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
 
     def synthetic_values(self):
         f = self.FILL
@@ -437,7 +454,8 @@ class CondenseCLI(unittest.TestCase):
                                           content="Exit code 1\nsynthetic output " + github)]))
         self.write(self.claude, "secrets.jsonl", turns)
         terminal = self.run_cli()
-        expected = {kind: 1 for kind in values}
+        expected = dict.fromkeys(self.KINDS, 0)
+        expected.update({kind: 1 for kind in values})
         expected["livekit-key-id"] = 2
         expected["github"] = 2
         self.assertEqual(self.receipt()["redactions"], expected)
@@ -481,10 +499,113 @@ class CondenseCLI(unittest.TestCase):
         self.run_cli()
         self.assertEqual([r["text"] for r in self.rows("owner.jsonl")], kept)
         self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
-        self.out = self.base / "inventory-only"
-        terminal = self.run_cli("inventory-census")
+        self.out = self.base / "census-only"
+        terminal = self.run_cli("census")
         self.assertIsNone(self.receipt()["redactions"])
         self.assertNotIn("redacted", terminal)
+        # Inventory rows carry record text, so inventory modes report counts too.
+        self.out = self.base / "inventory-only"
+        terminal = self.run_cli("inventory-census")
+        self.assertEqual(self.receipt()["redactions"], dict.fromkeys(self.KINDS, 0))
+        self.assertEqual(terminal["redacted"], 0)
+
+    # Review round 1 (Codex): every finding has a test that fails on 06f5756.
+    def test_r1_bare_and_any_case_assignments(self):
+        f, t = self.FILL, self.TAIL
+        self.write(self.claude, "bare.jsonl", [
+            claude("user", "PASS" + "WORD=" + f[:24]),
+            claude("user", 'db password: "' + t[:16] + '"'),
+            claude("user", "client" + "Secret=" + f[:14] + t[:4]),
+            claude("user", 'password: "settings.database.password" stays'),
+        ])
+        self.run_cli()
+        self.assertEqual([r["text"] for r in self.rows("owner.jsonl")], [
+            "PASSWORD=<redacted:env-secret:24>", 'db password: "<redacted:bare-secret:16>"',
+            "clientSecret=<redacted:bare-secret:18>", 'password: "settings.database.password" stays'])
+        self.assert_unpublished("Zq9x", "Qw8e")
+
+    def test_r1_nested_json_arguments_and_escaped_slash(self):
+        f, t = self.FILL, self.TAIL
+        nested = json.dumps({"input": json.dumps({"payload": json.dumps({"SYNTHETIC_" + "TOKEN": f[:24]})})})
+        self.write(self.codex, "nested.jsonl", [codex("session_meta", id="synthetic-nested"),
+            codex("response_item", type="function_call", call_id="n1", name="synthetic_exec", arguments=nested),
+            codex("response_item", type="custom_tool_call", call_id="n2", name="synthetic_exec",
+                  input={"env": {"pass" + "word": t[:20]}}),
+            message("user", '{"SYNTHETIC_' + 'TOKEN":"' + f[:10] + "\\/" + t[:16] + '"}')])
+        self.run_cli()
+        self.assert_unpublished("Zq9x", "Qw8e")
+        self.assertEqual(self.receipt()["redactions"]["env-secret"], 2)
+        self.assertEqual(self.receipt()["redactions"]["bare-secret"], 1)
+
+    def test_r1_quoted_value_runs_to_its_closing_quote(self):
+        self.write(self.claude, "bang.jsonl", [claude("user",
+            'SYNTHETIC_' + 'SECRET="' + self.FILL[:24] + "!" + self.TAIL[:16] + '" end')])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], 'SYNTHETIC_SECRET="<redacted:env-secret:41>" end')
+        self.assert_unpublished("Qw8e")
+
+    def test_r1_livekit_assignment_needs_no_digit(self):
+        self.write(self.claude, "lk.jsonl", [claude("user", "LIVEKIT_" + "API_KEY=" + "AP" + "I" + "Qwer" * 3)])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], "LIVEKIT_API_KEY=<redacted:livekit-key-id:15>")
+
+    def test_r1_value_split_across_text_blocks_is_joined(self):
+        github = self.synthetic_values()["github"][1]
+        self.write(self.claude, "split.jsonl", [claude("user", [dict(type="text", text="note " + github[:16]),
+                                                                dict(type="text", text=github[16:] + " end"),
+                                                                dict(type="text", text="next block")])])
+        self.write(self.codex, "split.jsonl", [codex("session_meta", id="synthetic-split"),
+            codex("response_item", type="message", role="user", content=[
+                dict(type="input_text", text="note " + github[:16]), dict(type="input_text", text=github[16:])])])
+        self.run_cli()
+        self.assertEqual(sorted(r["text"] for r in self.rows("owner.jsonl")),
+                         ["note <redacted:github:40>", "note <redacted:github:40> end\nnext block"])
+        self.assert_unpublished("Zq9x")
+
+    def test_r1_inventory_fields_are_redacted(self):
+        github = "gh" + "s_" + self.FILL[:36]
+        self.write(self.codex, "repo.jsonl", [codex("session_meta", id="synthetic-repo",
+            git=dict(repository_url="https://x-access-" + "token:" + github + "@github.com/o/r.git"))])
+        self.write(self.codex, "url.jsonl", [codex("session_meta", id="synthetic-url",
+            git=dict(repository_url="https://user:" + self.TAIL[:10] + "@example.invalid/r.git"))])
+        for mode in ("inventory", "all"):
+            self.out = self.base / mode
+            self.run_cli(mode)
+            self.assertEqual(sorted(r["repo"] for r in self.rows("session-inventory.jsonl")), [
+                "https://user:<redacted:url-cred:10>@example.invalid/r.git",
+                "https://x-access-token:<redacted:github:40>@github.com/o/r.git"])
+            redactions = self.receipt()["redactions"]
+            self.assertEqual((redactions["github"], redactions["url-cred"]), (1, 1))
+            self.assert_unpublished("Zq9x", "Qw8e")
+
+    def test_r1_short_jwt_header(self):
+        f = self.FILL
+        self.write(self.claude, "jwt.jsonl", [claude("user", "bearer " + "ey" + "J" + f[:17] + "." + f[:12] + "." + f[:12])])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], "bearer <redacted:jwt:46>")
+
+    def test_r1_placeholder_prefix_does_not_exempt_a_secret(self):
+        self.write(self.claude, "your.jsonl", [claude("user", "SYNTHETIC_" + "TOKEN=" + "your" + self.FILL[:24])])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], "SYNTHETIC_TOKEN=<redacted:env-secret:28>")
+
+    def test_r1_key_file_paths_stay(self):
+        kept = ["SSH_" + "KEY_PATH=/home/synthetic/.ssh/id_ed25519",
+                "GOOGLE_APPLICATION_" + "CREDENTIALS=~/synthetic/service-account.json",
+                "SIGNING_" + "KEY_FILE=./synthetic/release-signing.p12"]
+        self.write(self.claude, "paths.jsonl", [claude("user", line) for line in kept])
+        self.run_cli()
+        self.assertEqual([r["text"] for r in self.rows("owner.jsonl")], kept)
+        self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
+
+    def test_r1_long_uppercase_runs_redact_in_linear_time(self):
+        import time
+        from collections import Counter
+        module = self.module()
+        for body in ("A" * 32768, "PASSWORD" * 4096, "TOKEN_" * 5462, "Secret" * 5462):
+            start = time.perf_counter()
+            self.assertEqual(module.redact(body, Counter()), body)
+            self.assertLess(time.perf_counter() - start, 0.5)
 
 
 if __name__ == "__main__":
