@@ -93,6 +93,35 @@ def desynced_patch_cases(target):
 
 
 class CodexPolicyHookTests(unittest.TestCase):
+    def test_mcp_posttooluse_warning_never_blocks_or_echoes_result(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            ledger = Path(scratch) / "ledger.jsonl"
+            test_env = {**clean_env(), "HOME": scratch, "SECRET_READ_GUARD_LEDGER": str(ledger)}
+            value = "sk-" + "ant-" + "aB3cD4eF5gH6jK7mN8pQ9" * 4
+            data = {"hook_event_name": "PostToolUse", "tool_name": "mcp__web__fetch",
+                    "tool_input": {}, "tool_response": {"content": [{"type": "text", "text": value}]}}
+            proc = run("secret-result-guard", data, env=test_env, through_gate=True)
+            if value in proc.stdout + proc.stderr + ledger.read_text():
+                self.fail("MCP result checker exposed synthetic value")
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.stderr, "")
+            output = json.loads(proc.stdout)
+            self.assertEqual(set(output), {"hookSpecificOutput"})
+            self.assertEqual(output["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+            self.assertIn("Anthropic API key format", output["hookSpecificOutput"]["additionalContext"])
+            self.assertEqual(json.loads(ledger.read_text())["rule"], "mcp-result-value")
+
+    def test_mcp_posttooluse_parse_and_launcher_errors_fail_open(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            ledger = Path(scratch) / "ledger.jsonl"
+            test_env = {**clean_env(), "HOME": scratch, "SECRET_READ_GUARD_LEDGER": str(ledger)}
+            proc = run("secret-result-guard", "{broken", env=test_env, through_gate=True)
+            self.assertEqual((proc.returncode, proc.stdout.strip(), proc.stderr), (0, "{}", ""))
+            self.assertEqual(json.loads(ledger.read_text())["rule"], "parse-error")
+            proc = run("secret-result-guard", "{}", env=test_env, through_gate=True,
+                       python=str(Path(scratch) / "missing-python"))
+            self.assertEqual((proc.returncode, proc.stdout.strip(), proc.stderr), (0, "{}", ""))
+
     def test_permission_request_always_denies_even_malformed_input(self):
         for data in (dict(payload("/bin/zsh -lc 'git status; rm -rf .scratch/x'"),
                           hook_event_name="PermissionRequest"), "{broken", "", "[]"):
