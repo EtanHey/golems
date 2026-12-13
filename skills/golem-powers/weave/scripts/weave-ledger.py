@@ -21,11 +21,25 @@ Derived from the 2026-05-29 harness `aggregate_ledger.py`, generalized:
 Input: a directory of `*.jsonl` files, one finding object per line:
   {"id","title","detail","evidence","type","track","disposition","importance","recurring"}
   (empty files are valid — a mined session that yielded nothing.)
+Convergence also requires `applied_receipt`: {"kind": "merged-pr",
+  "state": "merged", "artifact": "<PR URL>", "proof": "<proof path or URL>",
+  "verified": true, "check": {"executed": true, "result": "passed"}}.
+  Installed artifacts use kind "installed-artifact", state "installed", and an
+  artifact identifying the installed version. These are caller-verified receipts;
+  this offline aggregator validates their fields, not remote PR or machine state.
+  Missing, skipped or failed checks leave the finding open. A verified receipt
+  certifies every deduped finding citing it; receipt reuse is reported separately.
+  FOLLOW-UP or DEEP-RESEARCH rows convert when their follow-up landed, not when proposed.
 
 Usage:
   python3 weave-ledger.py --findings-dir DIR [--out-dir DIR]
                           [--title "Weave Action-Ledger — DATE"]
                           [--tokens N] [--strict]
+  python3 weave-ledger.py rescore --rows ROWS.jsonl [LATE.jsonl ...]
+                          --landings LANDINGS.jsonl --out DIR [--offline]
+
+Rescore folds updates and reports landed / rejected / open with owners. Live
+checks validate applied receipts; --offline trusts their recorded fields.
 """
 from __future__ import annotations
 
@@ -35,9 +49,14 @@ import glob
 import json
 import os
 import sys
+import re
+import subprocess
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
-# Canonical disposition vocabulary. Each maps to a conversion class.
-#   converged  = became a real change (counts toward conversion-to-change)
+# Canonical proposed disposition vocabulary. Conversion candidates additionally
+# need a verified applied receipt; the disposition alone never proves a change.
+#   converged  = candidate for conversion, subject to the receipt check below
 #   open       = dispatched/filed but not yet landed (in flight)
 #   dropped    = consciously not pursued — REASON REQUIRED in `detail`/`reason`
 #   confirm    = validated good behavior ("what-worked") — not a change, excluded
@@ -95,17 +114,54 @@ def load_findings(find_dir: str):
 
 
 def dedup(rows):
-    """Dedup by (track, normalized title first 50 chars); keep highest importance."""
+    """Dedup by track/title; prefer proved application, then highest importance."""
     seen = {}
     for r in rows:
         key = (r.get("track"), (r.get("title", "")[:50]).lower().strip())
-        if key not in seen or r.get("importance", 0) > seen[key].get("importance", 0):
+        rank = (applied_receipt_key(r) is not None, r.get("importance", 0))
+        if key not in seen or rank > (
+                applied_receipt_key(seen[key]) is not None, seen[key].get("importance", 0)):
             seen[key] = r
     return list(seen.values())
 
 
 def conversion_class(disp: str) -> str:
     return DISPOSITION_CLASS.get(disp, "open")
+
+
+def applied_receipt_key(row):
+    """Return a verified applied artifact's identity, or None (fail closed)."""
+    receipt = row.get("applied_receipt")
+    if not isinstance(receipt, dict) or receipt.get("verified") is not True:
+        return None
+    kind = receipt.get("kind")
+    states = {"merged-pr": "merged", "installed-artifact": "installed"}
+    if not isinstance(kind, str) or kind not in states or receipt.get("state") != states[kind]:
+        return None
+    for field in ("artifact", "proof"):
+        if not isinstance(receipt.get(field), str) or not receipt[field].strip():
+            return None
+    check = receipt.get("check")
+    if (not isinstance(check, dict) or check.get("executed") is not True
+            or check.get("result") != "passed"):
+        return None
+    return kind, receipt["artifact"].strip()
+
+
+def classify_findings(findings):
+    """Keep proposed dispositions intact; count each certified finding once."""
+    classes = collections.Counter()
+    for row in findings:
+        cls = conversion_class(row["disposition"])
+        if cls in ("converged", "open") and row["disposition"] in DISPOSITION_CLASS:
+            receipt = applied_receipt_key(row)
+            if receipt is None:
+                cls = "open"
+            else:
+                cls = "converged"
+        row["conversion_class"] = cls
+        classes[cls] += 1
+    return classes
 
 
 def audit_dispositions(findings):
@@ -130,7 +186,11 @@ def build(find_dir, out_dir, title, tokens, strict):
     by_track = collections.Counter(r["track"] for r in findings)
     by_type = collections.Counter(r["type"] for r in findings)
     by_disp = collections.Counter(r["disposition"] for r in findings)
-    by_class = collections.Counter(conversion_class(r["disposition"]) for r in findings)
+    by_class = classify_findings(findings)
+    receipt_counts = collections.Counter(
+        applied_receipt_key(r) for r in findings if r["conversion_class"] == "converged"
+    )
+    reused_receipts = sum(count > 1 for count in receipt_counts.values())
     recurring = [r for r in findings if r.get("recurring")]
     high = sorted(
         [r for r in findings if r.get("importance", 0) >= 8],
@@ -167,6 +227,7 @@ def build(find_dir, out_dir, title, tokens, strict):
         "recurring_count": len(recurring),
         "high_importance_count": len(high),
         "converged": converged,
+        "receipts_covering_multiple_findings": reused_receipts,
         "open": open_,
         "dropped": dropped,
         "confirmations": confirm,
@@ -199,7 +260,8 @@ def build(find_dir, out_dir, title, tokens, strict):
     L.append("## Conversion-to-change (the only metric that matters)\n")
     L.append(
         f"- **Conversion-to-change (spec §4, ÷ total): {pct_strict}** — {converged} of "
-        f"{total} findings became a real change (MERGED-PR / PR-FILED / PR-FIX / SKILL-NEW / SKILL-EDIT). "
+        f"{total} findings have verified applied receipts (merged PR or installed artifact, "
+        "with proof and an executed passing check). "
         "A weave with 0% conversion is token-waste, full stop.\n"
     )
     L.append(
@@ -208,10 +270,11 @@ def build(find_dir, out_dir, title, tokens, strict):
         "can't be 'converted').\n"
     )
     L.append(
-        f"- **In flight (open):** {open_} (DEEP-RESEARCH / FOLLOW-UP) · "
-        f"**Dropped (with reason):** {dropped} (REJECTED / PARKED / DUPLICATE) · "
+        f"- **In flight (open):** {open_} (proposed or awaiting verified application) · "
+        f"**Dropped:** {dropped} (REJECTED / PARKED / DUPLICATE, with reason) · "
         f"**Confirmations (what-worked, excluded):** {confirm} (KEEP)\n"
     )
+    L.append(f"- **Receipts covering more than one finding:** {reused_receipts}\n")
     if cost_per_converted:
         L.append(
             f"- **Token cost per acted-on finding:** ~{round(cost_per_converted):,} "
@@ -268,6 +331,7 @@ def build(find_dir, out_dir, title, tokens, strict):
     print(f"LEDGER: {len(findings)} deduped / {len(rows)} raw ({malformed} malformed) from {files} files ({empty} empty)")
     print(f"CONVERSION-TO-CHANGE: strict(÷total)={pct_strict}  refined(÷actionable)={pct}  "
           f"(converged={converged} open={open_} dropped={dropped} confirm={confirm} total={total} actionable={actionable})")
+    print(f"RECEIPTS COVERING MORE THAN ONE FINDING: {reused_receipts}")
     if cost_per_converted:
         print(f"TOKENS-PER-CONVERTED: ~{round(cost_per_converted):,}")
     print(f"by_track: {dict(by_track)}")
@@ -283,8 +347,192 @@ def build(find_dir, out_dir, title, tokens, strict):
     return 0
 
 
+def read_rows(paths, source_dirs=None):
+    rows = []
+    for path in paths:
+        with open(path) as source:
+            for number, line in enumerate(source, 1):
+                if line.strip():
+                    item = json.loads(line)
+                    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+                        raise ValueError(f"{path}:{number}: row needs an id")
+                    rows.append(item)
+                    if source_dirs is not None:
+                        source_dirs[item["id"]] = Path(path).resolve().parent
+    return rows
+
+
+def fold_updates(rows):
+    bases, updates = {}, []
+    for row in rows:
+        if row.get("update"):
+            updates.append(row)
+        elif row["id"] in bases:
+            raise ValueError(f"duplicate base id: {row['id']}")
+        else:
+            bases[row["id"]] = dict(row)
+    for update in updates:
+        base = update.get("base_row_id")
+        if base not in bases:
+            raise ValueError(f"update {update['id']} has missing base: {base}")
+        bases[base].update({k: v for k, v in update.items()
+                            if k not in {"id", "update", "base_row_id"}})
+    return list(bases.values()), len(updates)
+
+
+def read_pr(url):
+    try:
+        result = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeCommit,baseRefName"],
+                                capture_output=True, text=True, timeout=30)
+        answer = json.loads(result.stdout) if result.returncode == 0 else {}
+        if not isinstance(answer, dict):
+            return {}
+        repo = url.rsplit("/pull/", 1)[0]
+        default = subprocess.run(["gh", "repo", "view", repo, "--json", "defaultBranchRef"],
+                                 capture_output=True, text=True, timeout=30)
+        info = json.loads(default.stdout) if default.returncode == 0 else {}
+        ref = info.get("defaultBranchRef") if isinstance(info, dict) else None
+        answer["default_branch"] = ref.get("name") if isinstance(ref, dict) else None
+        return answer
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def verify_application(receipt, directory, offline, answers):
+    """Return a copied canonical receipt and reason; never mutate input rows."""
+    if not isinstance(receipt, dict):
+        return receipt, "no applied_receipt"
+    checked = dict(receipt)
+    if offline:
+        reason = "recorded passing receipt" if applied_receipt_key({"applied_receipt": checked}) else "applied_receipt is unverified or incomplete"
+        return checked, reason
+    checked.update(verified=False, check={"executed": False, "result": "skipped"})
+    if not all(isinstance(checked.get(k), str) and checked[k].strip() for k in ("kind", "artifact", "proof")):
+        return checked, "applied_receipt requires kind, artifact and proof"
+    checked["check"] = {"executed": True, "result": "failed"}
+    if checked["kind"] == "installed-artifact":
+        if applied_receipt_key({"applied_receipt": receipt}) is None:
+            return checked, "recorded installed receipt is unverified or incomplete"
+        directory = directory.resolve()
+        proof = Path(checked["proof"])
+        if not proof.is_absolute():
+            proof = directory / proof
+        try:
+            proof = proof.resolve()
+            if not proof.is_relative_to(directory):
+                return checked, "installed proof must stay inside the findings directory"
+            if not proof.is_file():
+                return checked, "installed proof file missing"
+        except (OSError, RuntimeError):
+            return checked, "installed proof path is inaccessible"
+        checked["state"] = "installed"
+    elif checked["kind"] == "merged-pr":
+        # A commit URL pins both the expected repository and full merge SHA.
+        pr = re.fullmatch(r"https://([^/]+)/([^/]+/[^/]+)/pull/[0-9]+", checked["artifact"])
+        proof = re.fullmatch(r"https://([^/]+)/([^/]+/[^/]+)/commit/([0-9a-f]{40})", checked["proof"])
+        if not pr or not proof or pr.groups() != proof.groups()[:2]:
+            return checked, "merged-pr proof must pin a commit URL in the PR repository"
+        url = checked["artifact"]
+        if url not in answers:
+            answers[url] = read_pr(url)
+        answer = answers[url]
+        if not isinstance(answer, dict) or answer.get("state") != "MERGED":
+            return checked, "PR is not confirmed MERGED"
+        expected_base = checked.get("base", answer.get("default_branch"))
+        if not isinstance(expected_base, str) or not expected_base or answer.get("baseRefName") != expected_base:
+            return checked, "PR base does not match the receipt base or repository default branch"
+        merge = answer.get("mergeCommit")
+        if not isinstance(merge, dict) or merge.get("oid") != proof[3]:
+            return checked, "PR merge SHA mismatch"
+        checked["state"] = "merged"
+    else:
+        return checked, "unknown applied_receipt kind"
+    checked.update(verified=True, check={"executed": True, "result": "passed"})
+    return checked, "verified applied receipt"
+
+
+def rescore(paths, landings_path, output, offline=False):
+    source_dirs = {}
+    raw = read_rows(paths, source_dirs)
+    rows, folded = fold_updates(raw)
+    evidence, ids = {}, {r["id"] for r in rows}
+    for entry in read_rows([landings_path]):
+        if entry["id"] not in ids or entry["id"] in evidence:
+            raise ValueError(f"unknown or duplicate landing id: {entry['id']}")
+        evidence[entry["id"]] = entry
+    inputs = {Path(p).resolve() for p in [*paths, landings_path]}
+    out = Path(output)
+    if any((out / name).resolve() in inputs for name in ("convergence.json", "CONVERGENCE.md")):
+        raise ValueError("output would overwrite a read-only input")
+    violations = []
+    counts = dict.fromkeys(("landed", "rejected", "open"), 0)
+    owners, results, answers, receipts = collections.defaultdict(list), [], {}, collections.Counter()
+    if not offline:
+        candidates = [evidence.get(r["id"], {}).get("applied_receipt", r.get("applied_receipt")) for r in rows]
+        urls = sorted({r["artifact"] for r in candidates if isinstance(r, dict)
+                       and r.get("kind") == "merged-pr" and isinstance(r.get("artifact"), str)
+                       and re.fullmatch(r"https://[^/]+/[^/]+/[^/]+/pull/[0-9]+", r["artifact"])})
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            answers.update(zip(urls, pool.map(read_pr, urls)))
+    for row in rows:
+        entry = evidence.get(row["id"], {})
+        disp = row.get("fable_final_disposition") or row.get("disposition")
+        owner = entry.get("owner") or row.get("track") or "unassigned"
+        if not isinstance(owner, str):
+            raise ValueError(f"owner/track must be a string: {row['id']}")
+        item = dict(row, final_disposition=disp, owner=owner, actionable=disp != "KEEP")
+        rejection = entry.get("rejected")
+        reason = (rejection.get("reason") if isinstance(rejection, dict) else rejection) if "rejected" in entry else (row.get("reason") or row.get("detail"))
+        if not isinstance(disp, str) or disp not in DISPOSITION_CLASS:
+            state, reason = "open", "unknown or non-string disposition"
+            violations.append(dict(id=row["id"], kind="invalid-disposition", value=disp))
+        elif disp == "KEEP":
+            state, reason = "excluded", "KEEP confirmation"
+        elif "rejected" in entry or conversion_class(disp) == "dropped":
+            state = "rejected" if isinstance(reason, str) and reason.strip() else "open"
+            reason = reason if state == "rejected" else "rejection requires a reason string or {reason} object"
+        else:
+            applied = entry.get("applied_receipt", row.get("applied_receipt"))
+            checked, reason = verify_application(applied, source_dirs[row["id"]], offline, answers)
+            if applied is not None:
+                item["applied_receipt"] = checked
+            key = applied_receipt_key({"applied_receipt": checked})
+            state = "landed" if key else "open"
+            if key:
+                receipts[key] += 1
+        item.update(state=state, reason=reason)
+        results.append(item)
+        if state != "excluded":
+            counts[state] += 1
+        if state == "open":
+            owners[owner].append(item)
+    report = dict(counts=counts, actionable=sum(counts.values()), raw=len(raw), total=len(rows),
+                  updates_folded=folded, receipts_covering_multiple_findings=sum(n > 1 for n in receipts.values()),
+                  open_by_owner=dict(owners), rows=results, violations=violations)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "convergence.json").write_text(json.dumps(report, indent=2) + "\n")
+    lines = ["# Weave convergence", "", f"Actionable: {report['actionable']} | " + " | ".join(f"{k}: {v}" for k, v in counts.items()),
+             f"Rows: {len(rows)}; updates folded: {folded}", "", "## Open by owner"]
+    for owner in sorted(owners):
+        lines += ["", f"### {owner}"] + [f"- {r['id']}: {r['reason']}" for r in owners[owner]]
+    lines += ["", "## Every row", ""] + [f"- {r['id']}: {r['state']} | {r['owner']} | {r['reason']}" for r in results]
+    (out / "CONVERGENCE.md").write_text("\n".join(lines) + "\n")
+    print(f"CONVERGENCE: {counts}; actionable={report['actionable']}; updates_folded={folded}")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    if sys.argv[1:2] == ["rescore"]:
+        p.add_argument("--rows", nargs="+", action="extend", required=True)
+        p.add_argument("--landings", required=True)
+        p.add_argument("--out", required=True)
+        p.add_argument("--offline", action="store_true", help="trust recorded applied_receipt fields; no live checks")
+        args = p.parse_args(sys.argv[2:])
+        try:
+            return rescore(args.rows, args.landings, args.out, args.offline)
+        except (OSError, ValueError) as exc:
+            p.error(str(exc))
     p.add_argument("--findings-dir", required=True, help="dir of per-session findings *.jsonl")
     p.add_argument("--out-dir", default=None, help="where to write ledger.json + ACTION-LEDGER.md (default: --findings-dir's parent)")
     p.add_argument("--title", default="Weave Action-Ledger", help="ledger H1 title")

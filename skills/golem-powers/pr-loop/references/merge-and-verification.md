@@ -342,6 +342,17 @@ obtained, the PR stays merged, not yet delivered, and the receipt names the gap.
 every PR in the batch; until it exists, report each PR as merged, not yet delivered, and name the receipt
 still owed.
 
+**Release timing.** Record timestamps from one clock for batch merge, main CI and full-suite
+terminal states, tag, registry availability, tap update and each host's installed probe; mark
+inapplicable milestones explicitly. Derive critical-path wall time from those intervals without
+adding overlapping waits. A release-speed target is still missed if any mandatory dependency
+alone exceeds it.
+
+**Release freezes.** Record the freeze owner, included commit range, required per-host installed
+receipts and release event. After verifying those receipts, the release owner posts the same
+receipt to release the freeze; no separate ceremonial announcement adds a gate. Excluded PRs
+stay outside that release and get their own named batch.
+
 **Single-PR batch:** a PR that alone ships to users runs this gate itself, before its release/install,
 and before its merge when merging is what deploys it.
 
@@ -402,7 +413,10 @@ cadence only after per-PR visual proof passes; builder self-QA is queued for the
 **Per-PR stop:** attach desktop and 390 px before/after screenshots, one GIF per
 animation/interaction, and e2e screenshot diffs using the PR-body Visual proof
 template. Reviewers must inspect and cite those artifacts before merge. This
-artifact gate does not replace the builder running-session batch gate below.
+artifact gate does not replace the builder running-session batch gate below. Each visual finding
+links the exact picture/state, the requested behaviour it checks, its severity under the existing
+BLOCKING/NON-BLOCKING rules, and the smallest fix. Before relaying a visual PASS, the lead opens
+the artifacts and checks the interaction against the request; unread artifacts cannot earn PASS.
 
 **The rule:** the BUILDER clicks INTO a real running session and screenshots it. Mechanical checks (PID running, commit-matches, server responds)
 are NOT a functional pass — "generated" ≠ "verified."
