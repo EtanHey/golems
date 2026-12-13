@@ -76,7 +76,9 @@ def git_env_hook(tmp_path, request):
     git = shutil.which("git")
     local_names = subprocess.check_output(
         [git, "rev-parse", "--local-env-vars"], text=True).splitlines()
-    clean_env = {k: v for k, v in os.environ.items() if k not in local_names}
+    # Replacing HOME also replaces the receipt store; never inherit outer admission.
+    clean_env = {k: v for k, v in os.environ.items()
+                 if k not in local_names and not k.startswith("GOLEMS_HEAVY_")}
     home, bin_dir, decoy = (tmp_path / name for name in ("home", "bin", "decoy"))
     home.mkdir(); bin_dir.mkdir(); decoy.mkdir()
     hook_runtime(bin_dir)
