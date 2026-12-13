@@ -62,10 +62,29 @@ Design eval cases as structured JSON in `evals/evals.json`:
 ```
 
 Cover: happy path, edge cases, failure modes, interaction with other skills.
+Before tuning, freeze the held-out cases, reference-input hashes, harness version,
+loaded-instruction manifest for each arm, decision threshold, stopping rule,
+allowed regressions and minimum evidence. Keep a **NO CLAIM** outcome; never
+move the bar or choose a favorable rerun after seeing scores. Tuning on a held-out
+case retires it as holdout evidence. A baseline carrying repo skills is not bare.
+Use the same authorized representative inputs across arms; private wording stays
+in authorized private artifacts, with documented synthetic equivalents publicly.
+
+Reviewer benchmarks freeze an independently confirmed defect inventory with a
+private trigger and acceptance check per defect; disputed gold stays unscored.
+Deduplicate by trigger, affected path and violated invariant, then reconcile all
+rounds as initially reported, confirmed, refuted, duplicate or initially missed,
+retaining the revision that changed each status. Report unique confirmed defects,
+false positives and their review cost, duplicates, precision and known-defect
+recall separately. Finding volume earns no credit without confirmation. Repeat
+runs and report variance and confidence intervals; do not rank differences inside
+the uncertainty.
 See [references/scoring-rubric.md](references/scoring-rubric.md) for scoring methodology.
 
 ### 3. RED — Baseline Measurement (without skill)
 
+- Freeze the baseline text as well as the candidate for version comparisons;
+  retain the no-skill baseline when measuring the skill's added value.
 - Run each eval WITHOUT the skill loaded
 - Score baseline performance across all eval cases
 - Document baseline scores
@@ -75,6 +94,14 @@ See [references/scoring-rubric.md](references/scoring-rubric.md) for scoring met
 
 - Run each eval WITH the skill loaded
 - Score delta between with_skill and without_skill
+- Apply the frozen decision rule to paired fail-to-pass and pass-to-fail cases;
+  report positive, negative and control confusion counts separately. Retain every
+  timeout, interruption and skipped run. Implementation-role completion requires
+  the contracted artifact; reconnaissance or TASK_INCOMPLETE is noncompletion.
+- For latency comparisons, prove the metrics listener ready before the first call;
+  retain observed per-turn arrays and mark missing samples NOT MEASURED. Interleave
+  repeated arms with load samples. One run at unequal load is descriptive, not a
+  causal speedup. A harness or input repair requires fresh runs of both arms.
 - **Gate:** Delta <10% = marginal, consider retiring. Delta >30% = clearly valuable.
 - Maximum 3 iterations before flagging for human review
 
@@ -103,6 +130,14 @@ See [workflows/live-eval.md](workflows/live-eval.md) for the full live eval work
 ### 6. SHIP — Package and Document
 
 - Ensure every skill ships with its evals (no eval = no ship)
+- Before trimming text, inventory trigger fixtures, contract assertions, generated
+  copies and lint exemptions. Rerun semantic invariant cases and stale-exemption
+  lint; remove obsolete markers only while their rule stays covered elsewhere.
+  Changing an assertion to accept a removed boundary does not prove preservation.
+  Keep a separate must-pass set for default service tier, supported model options,
+  staging/sentinels, append-only coordination and independent final review. Record
+  which provider saw each boundary and retain failing controls; aggregate gains
+  or fewer bytes cannot waive a boundary regression.
 - `brain_store` eval results, delta scores, issues found
 - Update skill metadata (version, last-eval-date, compliance-score)
 - Follow [workflows/create-skill.md](workflows/create-skill.md) and
@@ -138,6 +173,9 @@ Carry this one-line instruction in the body:
 ## Eval Methodology
 
 **with_skill vs without_skill comparison is MANDATORY.** No exceptions.
+For assertion format, scoring weights, thresholds, model floor and iteration cap,
+follow the skill-creator repo's `AGENTS.md` § Evaluation Contract; for cell,
+semantic-judge, auth and cost controls, follow its § Live Testing.
 
 ### Eval Auth — API Keys, Never a Login
 
@@ -163,6 +201,11 @@ login (Etan's ruling, 2026-11-25: the API keys are paid credits, not for fleet w
 Ordinary research workers and section verifiers are NOT eval judges: they run as
 normal subscription-backed T3 children. Only evals, judges and benches bill API keys
 under this rule; fact verification in the research lifecycle is ordinary fleet work.
+
+A paid-eval receipt records the original projected cost, authorized hard reserve,
+actual attributable spend (including failed arms and judges), and interrupted or
+unpriced calls still reserving capacity. Compare actual spend to the estimate;
+the receipt grants no additional spending authority.
 
 ### Eval Result Provenance — Validity Gate
 
@@ -203,6 +246,10 @@ retained history that cannot carry the claim, and exit 1 means invalid input.
 Run the mechanical provenance check in
 [workflows/audit-skill.md](workflows/audit-skill.md) before scoring. An invalid
 result is not evidence and receives no score, delta, or verdict.
+
+Record documented provider family-to-tier normalization separately from a
+cross-family fallback, retaining requested family, observed tier and the provider
+observation. Unknown normalization is NON_COMPARABLE, never inferred.
 
 The requested alias is insufficient: cmuxlayer `spawn_agent.model` has a
 confirmed defect that silently drops non-alias models while reporting them
