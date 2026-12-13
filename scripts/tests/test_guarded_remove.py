@@ -880,6 +880,36 @@ class GuardedRemoveTests(unittest.TestCase):
                 self.assert_refused(entry, needle)
                 self.assertTrue(app.exists())
 
+    def test_unreleased_bundle_reports_all_authority_line_problems(self):
+        app = self.candidate()
+        for line in ('Remove an obsolete candidate', 'Remove\nan obsolete candidate'):
+            with self.subTest(line=line):
+                entry = self.entry_with_line(app, line)
+                result = self.assert_refused(entry, 'must name the version it rules on')
+                self.assertIn('must name this bundle:', result.stdout)
+                self.assertIn('example authority_line: ', result.stdout)
+                if '\n' in line:
+                    self.assertIn('authority_line must be one line', result.stdout)
+                self.assertEqual(result.stdout.count('REFUSED\t'), 1)
+                self.assertTrue(app.exists(), 'preview must not delete')
+
+    def test_unreleased_bundle_suggested_authority_line_passes_preview(self):
+        app = self.candidate(name='Fixture candidate.app')
+        entry = self.entry_with_line(app, 'Remove an obsolete candidate')
+        refused = self.assert_refused(entry, 'must name the version it rules on')
+        example = json.JSONDecoder().raw_decode(
+            refused.stdout.split('example authority_line: ', 1)[1])[0]
+        self.assertTrue(self.module.has_token(example, entry['version']))
+        self.assertTrue(self.module.has_token(example, app.name))
+        entry['authority_line'] = example
+        # A suggestion is not owner authority: the record must contain it verbatim too.
+        self.record(lines=(example,))
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'])
+        self.assertEqual(self.receipts()[-1]['checks']['authority'], 'pass')
+        self.assertTrue(app.exists(), 'preview must not delete')
+
     def test_unreleased_bundle_record_symlink_is_refused(self):
         app = self.candidate()
         real = self.record()
