@@ -50,7 +50,7 @@ When stopping early, state the completed step, PR URL/state, and exact next turn
 
 Run the loop in this order:
 
-1. Confirm expected branch/worktree and sanitize repository state.
+1. Confirm expected branch/worktree and sanitize repository state. Give every checkout-sensitive command an explicit working directory or `git -C`; a prior call's `cd` does not carry over. If a read used the wrong checkout, invalidate it and repeat the affected reads in the intended checkout.
 2. Implement under repository law and run the relevant tests. Before opening a PR that adds or changes a private repository workflow, run `node <golems>/scripts/ci/actions-minutes-lint.mjs <repo>`; unknown visibility is treated as private. Follow `standards/private-repo-ci.md` (timeouts, cancellation, draft/path guards and daily estimates).
 3. Invoke `/never-fabricate`. Per-PR visual proof is required below; builder self-QA and real-client runs remain at the feature-batch gate. A PR touching UI files names both design skills, `frontend-design:frontend-design` and `emil-design-eng`, in a `## Design skills` section saying where each shaped a choice ([template](references/pr-creation.md#design-skills-template)); golems CI and `merge-preflight` refuse it otherwise.
 4. Run the bounded local CodeRabbit pre-commit pass when available, then commit with the ratified identity trailer.
@@ -106,9 +106,54 @@ Before opening the PR, name the change kind and put its proof in the body. The p
 | Audio or timing the user hears | Live verification in a real client: play it and write what was heard and when | The observed result; "not verified live" is a caveat, never a pass |
 | Regression (a bug that came back, or could) | In a repo with a ratchet table (golems, skill-creator): a ratchet row through the real CLI, FAIL at the bug SHA and PASS at the fix SHA (`unit` rows never count). Elsewhere: a fail-first test on the real code with a real fixture, not a mock | The base failure output and the branch pass, or the row's FAIL/PASS SHAs |
 | Order of events (races, interleavings, retries, rollback) | In-process race over a few states: a fail-first race test that forces the interleaving with a latch, gate or injected delay (no sleep-and-hope). A multi-phase procedure or protocol with concurrent actors and crash or rollback points, too many states to cover by test: a TLA+/TLC spec whose bug configs violate and fixed configs pass | Base failure and branch pass, or the TLC run with each config's expected result |
-| Daemon, socket, MCP or protocol | A real client session on the real binary at the feature-batch gate; unit tests, `socat` and `curl` are insufficient | The real-client transcript |
-| CI workflow or hosted tooling | One real run on the hosted service (a real push, a real posted comment) beyond the unit tests | The run link, or `unverified until rollout: <what>` |
+| Daemon, socket, MCP or protocol | A real client session on the real binary at the feature-batch gate; unit tests, `socat` and `curl` are insufficient. After a transport update, exercise both a previously connected client and a fresh client through the installed transport; report disconnected seats or zero attached clients before a live claim | The real-client transcripts, including continuity and fresh connection |
+| CI workflow or hosted tooling | One real run on the hosted service beyond unit tests. Trigger/path-filter edits cover a normal PR, an allowed stacked base and an excluded-path control at the pinned head. For discovery edits, map suite files to their executing command/job and exclusions; demonstrate a new intended suite is discovered and a documentation example excluded | Run links and coverage; an unstarted required workflow or skipped real step is `NOT_RUN`, never a pass; declared exclusions are non-applicability |
 | No behaviour change (docs, comments, typo, pure rename) | The repo's fast checks; nothing more | `Proof: none needed (no behaviour change)` |
+
+### Proof validity
+
+Apply only the rows relevant to the claimed behaviour:
+
+- **Isolation before execution:** bind every archive, socket, journal and audio endpoint/data root to an owned
+  synthetic test instance and verify those bindings before tests. Never touch the resident service or kill an
+  existing listener to discover isolation failure. Expand setup/type-generation script chains before calling
+  them read-only; resets, seeds or writes invoke the existing shared-data window and preservation rules.
+- **Setup and attribution:** before a fresh worktree's full suite, check only required interpreter features,
+  runner/platform dependencies, service readiness and socket-path length. Record `SETUP_FAILED` separately;
+  repair setup once before repeating the suite. This preflight never installs a model, wakes a resident app or
+  runs another suite. Suspected environmental/pre-existing failures need the same focused command at base and
+  candidate with matched interpreter, dependencies and host conditions; distinguish baseline failure,
+  candidate regression and blocked-before-evaluation.
+- **Pin what ran:** derive base/candidate SHAs, loaded source path/revision, final check revision, exact
+  arguments and input hashes from the proof checkout at runtime. Include executed-case count and the
+  discriminating assertion. Source shadowing, a checkout/input change or a candidate label differing from
+  executed source invalidates the receipt; name the invalid field. If a selector, fixture, dispatcher or
+  helper changes after RED, rerun the final check revision on both bug source and candidate; the earlier
+  receipt is superseded.
+- **Nonempty comparisons:** parity receipts name expected/exercised case counts, behavioural categories and
+  every skip, with a nonempty collection control. Zero comparisons, all abstentions, an empty identity parser
+  or a skipped-only run is `INCONCLUSIVE`. Preserve targeted fix-removed controls and record
+  surviving/unexecuted mutants. A semantic acceptance must fail controls omitting each required output field.
+  When rewriting or relaxing an assertion, cite the changed accepted requirement, account for
+  retained/replaced/retired protection and run a defect variant against its replacement; lowering a bound or
+  deleting a check cannot alone close the regression.
+- **Numeric and load acceptance:** keep baseline, target and observed values separate, with units, sample
+  count, workload identity and every individual failure/retry. Changed limits or datasets get a new
+  comparison. Load/race claims include base/candidate failure counts over repetitions, load workers and a
+  negative control exercising the original ordering hazard, not a nearby helper. Latency tables retain
+  individual timings, central/tail metrics, quantile estimator, warm/cold state and per-case regressions on
+  the same real turns; first-sound and body-completion endpoints stay separate. A better median with worse p90
+  is adjudicated against the declared tail budget. Results support only the measured workload/sample; changed
+  final code needs a rerun or evidence the changed files cannot affect that path. Timeout changes derive from
+  measured samples, platform slowdown, cleanup grace and rounding; they never relax the product latency target
+  and are revalidated for a changed workload/platform.
+- **Private fixtures:** public CI uses synthetic records only; an explicitly required private-data run fails
+  if its manifest/files are absent. A skip cannot count as passed real-data proof.
+- **Unavailable or substituted proof:** before declaring acceptance untestable, inspect existing fixture,
+  headless and public-call seams and attempt the smallest discriminating case; record the failed seam. Do not
+  add a production abstraction solely for a preferred test shape. A substitute names the unmet original
+  criterion, authorized scope amendment and narrower behaviour established. Offscreen output cannot prove
+  installed interaction; a denied guard action remains denied.
 
 ## Visual proof
 
@@ -116,6 +161,16 @@ Etan, 2026-10-28, via orc/PHX: "the cloud reviewers get actual proof of changes 
 
 Every visual PR requires before/after screenshots at desktop AND 390 px width,
 one GIF per animation/interaction, and e2e screenshot diffs before merge.
+Record actual viewport and image dimensions and inspect for nonblank captures;
+DOM presence or a requested phone width cannot validate a blank/wrong-size image.
+For a new screen or sign-in transition, exercise the normal entry path as well as
+any direct URL, including applicable empty-data/signed-out states and the resulting
+signed-in state. A direct URL alone proves reachability only when that is the
+explicit product contract. Menu/state-machine proof drives each documented event
+through the actual app binding; an unexecuted code trace remains `UNVERIFIED`.
+Before native e2e, identify the run's owned app bundle/process and use an isolated
+artifact. Stop if it targets a protected resident daily-driver or another lane's
+process, unless the mission explicitly authorizes that restart.
 **When you're done, close the browser you opened** (Etan, 2026-11-01: no background reaper; the skill closes it). Close your own tabs and quit any browser you started: agent browser → `page.close()` then `agent-browser release <lease>`; a headless or Playwright browser → `browser.close()`; T3 preview → `t3_preview_close`; a cmux browser pane → `close_surface`; a temporary browser profile → quit that instance. Never leave a window open on Etan's screen.
 Use the [PR-body template](references/pr-creation.md#visual-proof-template).
 Links must be reviewable GitHub attachments or committed files; ignored paths
@@ -211,7 +266,7 @@ bug: tell ci-hygiene.
 | You just merged #N | Fast-forward the root checkout (`merge --ff-only`); report if it fails; re-read AGENTS.md/CLAUDE.md if they changed |
 | You just merged a guarded golems PR (`guarded-paths.sh "<merge>^1" "<merge>"` exit 0) | After the root fast-forward, dispatch `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR>` to `deploy-local-prod` and verify its receipt URL and freshness PASS; exit 2 is a stop ([Update Tracking](references/merge-and-verification.md#after-merge-update-tracking-mandatory) step 1b) |
 | Last PR of the batch merged | Run the feature-batch gate (heavy/e2e, real-client, visual QA, release gate to `CLEAN`) before any done claim |
-| `BLOCKED` while `gh pr checks` is all green | A superseded run of a required check may still count: list and re-run it per [BLOCKED with every check green](references/merge-and-verification.md#blocked-with-every-check-green), re-check at the same head, then merge under Merge Authority (a ruleset-only self-review block never waits) |
+| `BLOCKED` while `gh pr checks` is all green | Diagnose the exact required-check and protection state at the same head; see [BLOCKED with every check green](references/merge-and-verification.md#blocked-with-every-check-green). A missing required approval stays blocked until an eligible reviewer supplies it; only a verified settings error needs an authorized settings correction and verification. Admin may skip only the up-to-date rule after exact-head required checks and independent review pass, under [Merge Authority](references/pr-creation.md#merge-authority) |
 | Linked-worktree merge cleanup fails | Verify whether the remote merge already succeeded before any retry |
 | PR is stacked | Preserve the base branch until children are retargeted |
 | Work stops before endpoint | Report stop-state and next turn; do not say done |
