@@ -43,6 +43,14 @@ STATE: line-hash cache per target file under STAMP_LINT_STATE_DIR
 
 ENV: STAMP_LINT_DISABLED=1 (skip) · STAMP_LINT_NOW="HH:MM" or ISO (pin clock,
 tests) · STAMP_LINT_STATE_DIR (override cache dir, tests).
+
+OPT-IN APPEND (separate from the advisory hook):
+  python3 stamp-lint.py append PATH --author SEAT [--started-at AWARE_ISO]
+Reads the body from stdin, generates a machine-local clock header under an
+exclusive file lock, appends without rewriting history, and emits JSON containing the read-back span
+and byte offset. Optional elapsed seconds come from the recorded start instant.
+Caller-stamped headers are refused; labelled event times in prose are preserved.
+Append errors exit nonzero; hook errors remain silent and advisory.
 """
 
 import os
@@ -61,7 +69,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 TOLERANCE_MIN = 10
 # FUTURE fires only inside this look-ahead window. The circular midnight wrap
@@ -237,7 +245,63 @@ def _artifact_findings(new_lines):
     return out
 
 
+def _append():
+    import argparse
+    parser = argparse.ArgumentParser(description="Append a clock-generated collab entry")
+    parser.add_argument('command', choices=['append'])
+    parser.add_argument('path')
+    parser.add_argument('--author', required=True)
+    parser.add_argument('--started-at')
+    args = parser.parse_args()
+    if not re.fullmatch(r'[\w.@-]+', args.author):
+        raise ValueError('author must be a single seat name, without a stamp')
+    body = sys.stdin.read()
+    if re.search(r'^#{1,6}\s+[^\n]*\d{1,2}:\d{2}', body, re.MULTILINE):
+        raise ValueError('body must not supply a stamped message header')
+    started = None
+    if args.started_at:
+        started = datetime.fromisoformat(args.started_at.replace('Z', '+00:00'))
+        if started.utcoffset() is None:
+            raise ValueError('started-at must include a timezone')
+        if started > datetime.now(timezone.utc):
+            raise ValueError('started-at is later than the write clock')
+    # Lock the target inode; all append-command writers serialize on this file.
+    # Do not replace it: prior bytes and the shared lock identity must survive.
+    with open(args.path, 'a+b') as target:
+        fcntl.flock(target, fcntl.LOCK_EX)
+        now = datetime.now(timezone.utc)
+        elapsed = (now - started).total_seconds() if started else None
+        if elapsed is not None and elapsed < 0:
+            raise ValueError('started-at is later than the write clock')
+        target.seek(0, os.SEEK_END)
+        offset = target.tell()
+        separator = ''
+        if offset:
+            target.seek(-1, os.SEEK_END)
+            if target.read(1) != b'\n':
+                separator = '\n'
+        stamp = now.astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
+        text = separator + f'### {args.author} ({stamp})\n'
+        if elapsed is not None:
+            text += f'Elapsed: {elapsed:g} seconds\n'
+        text += body
+        if not text.endswith('\n'):
+            text += '\n'
+        span = text.encode('utf-8')
+        target.write(span)
+        target.flush()
+        os.fsync(target.fileno())
+        target.seek(offset)
+        actual = target.read(len(span))
+        if actual != span:
+            raise OSError('appended span failed read-back verification')
+        print(json.dumps({'offset': offset, 'appended': actual.decode('utf-8')}), flush=True)
+
+
 def main():
+    if sys.argv[1:2] == ['append']:
+        _append()
+        return
     if os.environ.get("STAMP_LINT_DISABLED") == "1":
         return
     try:
@@ -347,7 +411,10 @@ def _lint(payload, tool_input, file_path, state_dir, cache_available, lock_timed
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except Exception as exc:
+        if sys.argv[1:2] == ['append']:
+            print(f'append failed: {exc}', file=sys.stderr)
+            sys.exit(1)
         # advisory lint: fail open and silent, never break the write
         sys.exit(0)
     sys.exit(0)
