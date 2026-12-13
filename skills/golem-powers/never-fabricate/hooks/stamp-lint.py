@@ -46,8 +46,8 @@ tests) · STAMP_LINT_STATE_DIR (override cache dir, tests).
 
 OPT-IN APPEND (separate from the advisory hook):
   python3 stamp-lint.py append PATH --author SEAT [--started-at AWARE_ISO]
-Reads the body from stdin, generates a UTC header under an exclusive file lock,
-appends without rewriting history, and emits JSON containing the read-back span
+Reads the body from stdin, generates a machine-local clock header under an
+exclusive file lock, appends without rewriting history, and emits JSON containing the read-back span
 and byte offset. Optional elapsed seconds come from the recorded start instant.
 Caller-stamped headers are refused; labelled event times in prose are preserved.
 Append errors exit nonzero; hook errors remain silent and advisory.
@@ -263,6 +263,8 @@ def _append():
         started = datetime.fromisoformat(args.started_at.replace('Z', '+00:00'))
         if started.utcoffset() is None:
             raise ValueError('started-at must include a timezone')
+        if started > datetime.now(timezone.utc):
+            raise ValueError('started-at is later than the write clock')
     # Lock the target inode; all append-command writers serialize on this file.
     # Do not replace it: prior bytes and the shared lock identity must survive.
     with open(args.path, 'a+b') as target:
@@ -278,7 +280,8 @@ def _append():
             target.seek(-1, os.SEEK_END)
             if target.read(1) != b'\n':
                 separator = '\n'
-        text = separator + f'### {args.author} ({now.isoformat()})\n'
+        stamp = now.astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
+        text = separator + f'### {args.author} ({stamp})\n'
         if elapsed is not None:
             text += f'Elapsed: {elapsed:g} seconds\n'
         text += body

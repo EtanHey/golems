@@ -392,8 +392,9 @@ def test_append_generates_clock_header_and_reads_back(tmp_path, monkeypatch):
     receipt = json.loads(output.getvalue())
     appended = path.read_bytes()[len(prior):]
     assert path.read_bytes().startswith(prior)
-    assert appended == (b'\n### seat (2026-12-13T12:30:00+00:00)\n'
-                        b'Elapsed: 1800 seconds\nEvent time: 09:15 UTC\n')
+    expected_header = FrozenClock.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
+    assert appended == (f'\n### seat ({expected_header})\n'
+                        'Elapsed: 1800 seconds\nEvent time: 09:15 UTC\n').encode()
     assert receipt['appended'] == appended.decode()
     assert receipt['offset'] == len(prior)
 
@@ -430,11 +431,12 @@ def test_append_cli_preserves_event_and_ignores_hook_clock(tmp_path):
     receipt = json.loads(result.stdout)
     assert path.read_text() == receipt['appended']
     assert path.read_text().endswith('Event time: 09:15 UTC\n')
-    from datetime import datetime, timezone
+    from datetime import datetime
     stamp = path.read_text().splitlines()[0].split('(', 1)[1].rstrip(')')
-    observed = datetime.fromisoformat(stamp)
-    assert observed.utcoffset().total_seconds() == 0
-    assert abs((datetime.now(timezone.utc) - observed).total_seconds()) < 10
+    local_now = datetime.now().astimezone()
+    observed = datetime.strptime(stamp.rsplit(' ', 1)[0], '%Y-%m-%d %H:%M:%S')
+    assert stamp.endswith(' ' + local_now.strftime('%Z'))
+    assert abs((local_now.replace(tzinfo=None) - observed).total_seconds()) < 10
 
 
 def test_append_cli_invalid_inputs_fail_without_changing_history(tmp_path):
@@ -573,3 +575,29 @@ def test_read_only_state_dir_does_not_flood_old_warnings(tmp_path):
         assert warning_text(result) == ''
     finally:
         state.chmod(0o700)
+
+
+def test_append_cli_header_passes_real_lint(tmp_path):
+    path = collab(tmp_path)
+    path.parent.mkdir(parents=True)
+    result = subprocess.run(
+        [sys.executable, str(HOOK), 'append', str(path), '--author', 'seat'],
+        input='body', text=True, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert path.read_text() == json.loads(result.stdout)['appended']
+    # Pin away from midnight so the old +00:00 offset always triggers.
+    lint = run_hook(tmp_path, path, '10:37',
+                    tool_response={'type': 'create'}, write_file=False)
+    assert warning_text(lint) == ''
+
+
+def test_append_cli_future_start_does_not_create_target(tmp_path):
+    path = collab(tmp_path)
+    path.parent.mkdir(parents=True)
+    result = subprocess.run(
+        [sys.executable, str(HOOK), 'append', str(path), '--author', 'seat',
+         '--started-at', '2999-01-01T00:00:00+00:00'],
+        input='body', text=True, capture_output=True, timeout=5)
+    assert result.returncode != 0
+    assert 'started-at is later than the write clock' in result.stderr
+    assert not path.exists()
