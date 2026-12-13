@@ -90,6 +90,8 @@ Historical, superseded on 2026-12-01: easy gathers once went to Antigravity Flas
 
 A task that must RUN COMMANDS (shell, ffmpeg/media conversion, builds, tests, installs, or file writes) never goes to a read-only gatherer profile (agy `gatherer`, no shell). The brief names the execution profile and required tool access.
 
+**No silent substitutes.** Before you dispatch a generic sub-agent in place of the worker the route names (a Codex implementer or reviewer, for example), check that worker's provider, model and execution surface first (§ T3-native dispatch #1). A substitute must itself be eligible under these Routing rules for the same work, and its brief names the swap and why.
+
 **No Gemini builds (owner ruling 2026-12-01).** The 2026-11-20 permission for Gemini 4 Neon and Hydrogen to build is withdrawn. No Gemini model on Antigravity (Neon, Hydrogen, Flash, Argon or any other, plain or Orchestrator) runs commands, builds, tests, installs, fixes or writes files, in any profile (`shell-worker` and `video-qa` included), except the narration scripts and dashboard design help that § Antigravity (Neon/Gemini) allows, under the hard rules there.
 
 ### Antigravity (Neon/Gemini)
@@ -425,6 +427,8 @@ execution profile and required tool access, matched to the task under § Executi
 implementer's goal only within its own PR (its review rounds); a new PR gets a fresh implementer (§ Lead Topology #5). A lane may
 close only as verified `DONE`, file-backed `BLOCKED`/`NOT_GREEN`, or `TRANSFERRED` with successor
 evidence. A DONE marker is only a prompt to verify the contracted artifact.
+
+**Brief, then hand over:** the goal gives the worker the facts the lead already holds and the acceptance criteria; tracing, log reading, reproducing and the fix itself are the worker's job, within the brief's limits. Once a lead has decided to delegate, it dispatches; it does not do that discovery or the work in its own context first. A one-line lookup the lead needs only to write the brief (a branch name, a path) is not that discovery, and the lead may still do it inline.
 
 **Stay on task:** a worker reads only its brief, the files it names, and repo instruction files. Never read other agents' reports, inboxes, briefs or collab threads not addressed to it unless the brief explicitly allows it.
 

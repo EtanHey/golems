@@ -15,6 +15,7 @@ describe("healthcheck", () => {
     expect(names).toContain("Ollama");
     expect(names).toContain("State File");
     expect(names).toContain("Launchd Jobs");
+    expect(names).toContain("Git fetch bloat");
     expect(names).not.toContain("Railway Cloud");
   });
 

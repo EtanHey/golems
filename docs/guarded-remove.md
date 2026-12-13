@@ -104,7 +104,11 @@ are not evaluated.
    record), judged by climbing `..` from the record's folder and comparing each folder's device and
    inode with the bundle's, so another spelling of the same folder (a firmlink such as
    `/System/Volumes/Data/Users/...`) is still caught; a folder that cannot be read refuses. There is
-   no allow-list of record folders. The receipt row
+   no allow-list of record folders. If the ruling line fails its one-line, version or bundle-name
+   checks, one refusal lists every failing line check and prints a JSON-quoted
+   `example authority_line` built from this entry's bundle file name and version. The existing
+   checks still apply: the example is a wording aid, and the owner's record must contain the
+   chosen line verbatim before preview can pass. The receipt row
    records `authority_file`, `authority_line`, the line number and the record's sha256. The
    preview binds that sha256: if the record's bytes change before apply, even with the line
    kept, nothing is removed.
