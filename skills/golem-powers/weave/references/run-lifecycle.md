@@ -633,6 +633,31 @@ Disposition → conversion class (what `weave-ledger.py` enforces): **converged*
 denominator) = `KEEP`. (`PR-FILED` = PR opened but not yet merged;
 `FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.)
 
+
+### Re-score verified rows
+
+```bash
+python3 scripts/weave-ledger.py rescore --rows rows-verified.jsonl rows-late-verified.jsonl \
+  --landings landings.jsonl --out convergence/
+```
+
+Update rows amend their `base_row_id` and count once; supplied fields overwrite
+base fields. `fable_final_disposition` wins when set. Landings JSONL joins by
+base `id`, with optional `owner`, `applied_receipt`, or `rejected: {reason}`.
+Rows may also carry `applied_receipt` directly. The receipt uses the build-mode
+contract. Live merged-PR checks use `artifact` as the PR URL and `proof` as an
+immutable commit URL in that repository; `gh pr view` must confirm MERGED and the
+exact merge SHA before `verified/check` pass. Installed receipts require a proof
+file (relative paths resolve beside the landings file). `--offline` trusts the
+recorded receipt fields without network or filesystem proof checks.
+
+Each non-KEEP row is **landed**, **rejected with an explicit reason**, or **open
+with its owner** (landings owner, then track, then unassigned). Unreasoned drops
+stay open; KEEP is retained as excluded. `CONVERGENCE.md` and `convergence.json`
+contain the three counts, every folded row, and open rows by owner. Inputs are
+read only; only `--out` is written. Shared receipts certify every citing finding
+and their reuse is reported separately.
+
 Rules (inherit `/never-fabricate` + the `session-miner` discipline): verbatim
 evidence with a `[line N]` or `digest §N` cite; miners cite the **raw `type:user`
 turn**, not the `brain_store` paraphrase line [g1:70 → 2026-06-01.md:37]; no

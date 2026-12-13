@@ -144,5 +144,112 @@ class LedgerCLI(unittest.TestCase):
         self.assertEqual(metrics["receipts_covering_multiple_findings"], 0)
 
 
+class RescoreCLI(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="weave-rescore-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text(f"#!{sys.executable}\nimport json\nfrom pathlib import Path\n"
+                      f"root=Path({str(self.root)!r})\n"
+                      "with (root/'calls').open('a') as out: out.write('x')\n"
+                      "print((root/'answer.json').read_text())\n")
+        gh.chmod(0o755)
+        self.answer()
+
+    def answer(self, state="MERGED", sha="a" * 40):
+        (self.root / "answer.json").write_text(json.dumps(dict(state=state, mergeCommit=dict(oid=sha))))
+
+    def score(self, rows, entries=(), late=(), offline=True, ok=True):
+        paths = []
+        for name, content in (("rows", rows), ("late", late), ("landings", entries)):
+            path = self.root / (name + ".jsonl")
+            path.write_text("".join(json.dumps(r) + "\n" for r in content))
+            paths.append(path)
+        before = [p.read_bytes() for p in paths]
+        command = [sys.executable, str(LEDGER), "rescore", "--rows", str(paths[0]),
+                   "--rows", str(paths[1]), "--landings", str(paths[2]), "--out", str(self.root / "out")]
+        result = subprocess.run(command + (["--offline"] if offline else []), text=True,
+                                capture_output=True, env={**os.environ, "PATH": str(self.bin)})
+        self.assertEqual([p.read_bytes() for p in paths], before)
+        if not ok:
+            self.assertNotEqual(result.returncode, 0)
+            return result
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({p.name for p in (self.root / "out").iterdir()}, {"convergence.json", "CONVERGENCE.md"})
+        return json.loads((self.root / "out/convergence.json").read_text())
+
+    def test_live_merge_check_sets_receipt_only_after_sha_matches(self):
+        applied = dict(receipt(), proof="https://github.com/example/project/commit/" + "a" * 40,
+                       verified=False, check=dict(executed=False, result="skipped"))
+        entries = [dict(id=n, applied_receipt=applied) for n in ("one", "two")]
+        doc = self.score([row(n) for n in ("one", "two")], entries, offline=False)
+        self.assertEqual(doc["counts"], dict(landed=2, rejected=0, open=0))
+        self.assertEqual(doc["receipts_covering_multiple_findings"], 1)
+        self.assertEqual((self.root / "calls").read_text(), "x")
+        verified = doc["rows"][0]["applied_receipt"]
+        self.assertIs(verified["verified"], True)
+        self.assertEqual(verified["check"], dict(executed=True, result="passed"))
+        for state, sha in (("CLOSED", "a" * 40), ("MERGED", "b" * 40)):
+            with self.subTest(state=state, sha=sha):
+                self.answer(state, sha)
+                doc = self.score([row("one")], entries[:1], offline=False)
+                self.assertEqual(doc["counts"]["open"], 1)
+                self.assertIs(doc["rows"][0]["applied_receipt"]["verified"], False)
+                self.assertTrue(doc["rows"][0]["reason"])
+
+    def test_offline_trusts_recorded_receipt_fields_without_gh_or_file_lookup(self):
+        doc = self.score([row("one", applied_receipt=receipt("installed-artifact"))])
+        self.assertEqual(doc["counts"]["landed"], 1)
+        self.assertFalse((self.root / "calls").exists())
+        doc = self.score([row("one", applied_receipt=dict(receipt(), verified=False))])
+        self.assertEqual(doc["counts"]["open"], 1)
+
+    def test_live_installed_receipt_checks_proof_file(self):
+        applied = receipt("installed-artifact", artifact="skill@v2")
+        applied["proof"] = "installed.md"
+        doc = self.score([row("one")], [dict(id="one", applied_receipt=applied)], offline=False)
+        self.assertEqual(doc["counts"]["open"], 1)
+        self.assertIn("proof", doc["rows"][0]["reason"])
+        (self.root / "installed.md").write_text("Installed and checked\n")
+        doc = self.score([row("one")], [dict(id="one", applied_receipt=applied)], offline=False)
+        self.assertEqual(doc["counts"]["landed"], 1)
+
+    def test_updates_fold_and_fable_final_disposition_wins(self):
+        doc = self.score([row("one", "KEEP", track="old"), row("two", "PR-FIX")], late=[
+            dict(id="one-r3", update=True, base_row_id="one", disposition="KEEP",
+                 fable_final_disposition="SKILL-EDIT", track="new"),
+            dict(id="two-r3", update=True, base_row_id="two", fable_final_disposition="KEEP")])
+        self.assertEqual((doc["total"], doc["updates_folded"], doc["actionable"]), (2, 2, 1))
+        self.assertEqual(doc["rows"][0]["id"], "one")
+        self.assertEqual(doc["rows"][0]["final_disposition"], "SKILL-EDIT")
+        self.assertEqual(doc["rows"][0]["owner"], "new")
+
+    def test_partition_rejection_reason_and_owner(self):
+        doc = self.score([row("one", track="skills"), row("two", "REJECTED", detail="Finding text"),
+                          row("three", "PARKED", reason="Deferred"), row("four", "KEEP")],
+                         [dict(id="one", owner="alice"), dict(id="two", rejected=dict(reason="Covered"))])
+        self.assertEqual(doc["counts"], dict(landed=0, rejected=2, open=1))
+        self.assertEqual(sum(doc["counts"].values()), doc["actionable"])
+        self.assertEqual(doc["open_by_owner"]["alice"][0]["id"], "one")
+        doc = self.score([row("one", "REJECTED", track="tools", detail="Not a reason")])
+        self.assertEqual(doc["rows"][0]["state"], "open")
+        self.assertIn("reason", doc["rows"][0]["reason"])
+        self.assertIn("tools", doc["open_by_owner"])
+
+    def test_legacy_receipt_shapes_are_not_used(self):
+        doc = self.score([row("one", landed=dict(pr_url="url", merge_sha="sha")),
+                          row("two", installed=dict(artifact="tool", version_or_sha="v1", proof="x"))])
+        self.assertEqual(doc["counts"]["open"], 2)
+
+    def test_orphan_update_and_duplicate_ids_are_input_errors(self):
+        for rows in ([dict(id="one-r3", update=True, base_row_id="one")], [row("one"), row("one")]):
+            with self.subTest(rows=rows):
+                self.score(rows, ok=False)
+                self.assertFalse((self.root / "out").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
