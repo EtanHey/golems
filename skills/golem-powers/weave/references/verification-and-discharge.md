@@ -13,11 +13,16 @@ Read this after mining, when aggregating the ledger, re-scoring prior work, fact
   token-waste, full stop") — it keeps `KEEP` confirmations in the denominator so
   the ratio can't be flattered by reclassifying findings as "not actionable."
 - **conversion-to-change (refined) = converged ÷ ACTIONABLE**, where actionable =
-  converged + open (`DEEP-RESEARCH`,`FOLLOW-UP`) + dropped (`REJECTED`,`PARKED`,
+  converged + proposed + open (`DEEP-RESEARCH`,`FOLLOW-UP`) + dropped (`REJECTED`,`PARKED`,
   `DUPLICATE`); `KEEP` is excluded because you can't "convert" a validated
   what-worked. The refined number is informative, but the **strict ÷-total number
   is the one that governs the SHIP/RETIRE decision** (see `EVAL.md`).
-  (converged = `MERGED-PR`+`PR-FILED`+`PR-FIX`+`SKILL-NEW`+`SKILL-EDIT`.)
+  Since **2026-12-13**, converged means a verified merged PR or an installed
+  artifact with a receipt file. `PR-FILED`, `PR-FIX`, `SKILL-NEW`, and `SKILL-EDIT`
+  without landing evidence are **proposed**, reported separately and included in
+  actionable. `MERGED-PR` without evidence is proposed and flagged; invalid
+  evidence is open with a reason. A rejection needs an explicit `reason`;
+  descriptive finding text does not supply one.
 - **token cost per acted-on finding** = weave tokens ÷ converged (`--tokens N`).
   Report **tok/converted WITH the verification machinery in the denominator** —
   red-team + re-score + boss cost is part of the weave, not free. [g1:101 → 2026-06-06-evening.md:56]
@@ -32,13 +37,52 @@ letting "we produced N nice docs" pass for progress.
 
 ### 4a. Re-score of the prior run — a PERMANENT stage (the number that can't be gamed)
 
-Every weave re-scores the **prior** run: **proposed-converged ÷ actually-landed**,
+Every weave re-scores the **prior** run: **actually-landed ÷ actionable**,
 `gh`/git verified. This is "the only number that can't be gamed" — the spine
 finding was that weaves AUDIT/PROPOSE but don't LAND (true conversion ~9%, not the
 claimed 34%). Prefer **LIVE REPRODUCTION** (pipe real payloads into the installed
 hooks/gates) over transcript archaeology — it found a "wrong-emitter" defect in one
 pass. The re-score writes registry state transitions (§7 (continuity-and-registry.md)). [g1:15-16,76 →
 2026-05-31.md:20-23,108; 2026-06-06-evening.md:15-18,43-44]
+
+Run the evidence-backed convergence pass with:
+
+```bash
+python3 scripts/weave-ledger.py rescore --rows rows-verified.jsonl rows-late-verified.jsonl \
+  --landings landings.jsonl --out convergence/
+```
+
+Rows are read only. `fable_final_disposition` wins when set; rows carrying `update`
+amend their explicit `base_row_id` (only supplied fields overwrite the base) and
+are counted once. Missing bases or duplicate base/landing IDs are input errors.
+The landings JSONL joins by base `id`, with optional `owner` and one of:
+
+- `landed: {pr_url, merge_sha}`: the PR must be `MERGED` and its merge commit must
+  equal `merge_sha`. Unique URLs are checked once per run in batches of up to four
+  read-only `gh pr view <url> --json state,mergeCommit` calls.
+- `installed: {artifact, version_or_sha, proof}`: all fields must be nonempty;
+  `proof` must be a file. Relative receipt paths resolve beside `landings.jsonl`
+  (beside the findings files for `build`).
+- `rejected: {reason}`: a nonempty reason closes the row without a landing.
+
+Every non-`KEEP` row enters exactly one state: `landed`, `rejected`, or `open`.
+`REJECTED`/`PARKED`/`DUPLICATE` can also use the row's explicit `reason`; without
+one they stay open. Invalid landing evidence stays open even if a rejection was
+also supplied. `KEEP` remains in the output as excluded. Owner comes from the
+landings entry, then the row's `track`, then `unassigned`.
+`CONVERGENCE.md` and `convergence.json` contain the counts, owner-grouped open
+list with reasons, and every folded row. Only `--out` is written.
+
+For deterministic tests/CI, either mode accepts `--offline gh-answers.json`, a
+JSON object keyed by PR URL with recorded `gh` answers, for example:
+
+```json
+{"https://github.com/example/project/pull/1": {"state": "MERGED", "mergeCommit": {"oid": "full-merge-sha"}}}
+```
+
+A missing or malformed answer leaves that landing open with a reason; offline
+mode never falls through to the network. Historical flag-only `build` invocations
+and metric fields remain supported; explicit `build` is also accepted.
 
 ## 4b. Red-team fact-check — MANDATORY closing stage (anti-hallucination guard)
 

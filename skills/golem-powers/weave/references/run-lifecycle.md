@@ -626,12 +626,19 @@ system-reminder injections, slash/local-command expansions (`<command-name>`, `<
 `<last-prompt>`, or `<task-notification>`. What remains is operator speech. Zero-correction sessions
 still belong in the denominator.
 
-Disposition → conversion class (what `weave-ledger.py` enforces): **converged** =
-`MERGED-PR`/`PR-FILED`/`PR-FIX`/`SKILL-NEW`/`SKILL-EDIT`; **open** =
-`DEEP-RESEARCH`/`FOLLOW-UP`; **dropped** (reason REQUIRED) =
-`REJECTED`/`PARKED`/`DUPLICATE`; **confirmation** (excluded from the refined
-denominator) = `KEEP`. (`PR-FILED` = PR opened but not yet merged;
-`FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.)
+Disposition → conversion class (definition changed **2026-12-13**):
+**converged** requires verified landing evidence, regardless of the proposal label:
+`landed: {pr_url, merge_sha}` checked against a live merged PR and its exact merge
+commit, or `installed: {artifact, version_or_sha, proof}` with an existing receipt
+file. **Proposed** = `PR-FILED`/`PR-FIX`/`SKILL-NEW`/`SKILL-EDIT` without landing
+evidence; `MERGED-PR` without evidence is proposed and flagged. Invalid evidence is
+**open** and reported with its reason. **Open** also includes
+`DEEP-RESEARCH`/`FOLLOW-UP` (`FOLLOW-UP-FILED` is an alias). **Dropped** =
+`REJECTED`/`PARKED`/`DUPLICATE`, with an explicit `reason` required; otherwise open
+and flagged. **Confirmation** = `KEEP`, excluded from the refined denominator.
+Proposals remain in the actionable denominator. `fable_final_disposition` wins
+when set. `rescore` folds rows carrying `update` into their `base_row_id` before
+classifying, so an amendment never adds a finding.
 
 Rules (inherit `/never-fabricate` + the `session-miner` discipline): verbatim
 evidence with a `[line N]` or `digest §N` cite; miners cite the **raw `type:user`

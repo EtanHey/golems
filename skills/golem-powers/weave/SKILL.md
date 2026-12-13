@@ -66,7 +66,7 @@ and verified change is not convergence.
 
 1. Enter through the fleet-canon-#7 claim/guard contract; `/collab-monitor` owns the concrete watcher.
 2. Converge, discover, prepare, batch, mine, and verify files on disk.
-3. Aggregate the ledger; report both strict and refined conversion metrics.
+3. Aggregate the ledger; report strict and refined conversion metrics using verified landings only, with proposals counted separately (definition changed 2026-12-13).
 4. Re-score the prior run, red-team every load-bearing claim, and propagate corrections.
 5. Discharge every edit, emit verified intent briefs and grill carryover, then run the delta wave.
 6. Update the committed retro and rule registry, perform full relay, and exit only through the final boss.
