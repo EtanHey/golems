@@ -213,7 +213,7 @@ def test_pre_push_delete_only_real_git(tmp_path, push_args, runs_suite):
 def test_helper_pre_push_input(tmp_path, ref_input, skips):
     marker = tmp_path / "suite-ran"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOLEMS_HEAVY_")}
-    env.update(HOME=str(tmp_path), GOLEMS_HEAVY_FORCE="1", GOLEMS_HEAVY_PRE_PUSH="1",
+    env.update(HOME=str(tmp_path), GOLEMS_HEAVY_MIN_FREE_GB="0", GOLEMS_HEAVY_MAX_LOAD="99999", GOLEMS_HEAVY_PRE_PUSH="1",
                PYTHONIOENCODING="utf-8:strict")
     result = subprocess.run([
         sys.executable, str(ROOT / "scripts/hooks/heavy-suite.py"), "--",
@@ -231,7 +231,7 @@ def test_helper_pre_push_input(tmp_path, ref_input, skips):
 def test_non_hook_command_preserves_stdin(tmp_path):
     payload = f"(delete) {'0' * 40} refs/heads/old {'a' * 40}\n"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOLEMS_HEAVY_")}
-    env.update(HOME=str(tmp_path), GOLEMS_HEAVY_FORCE="1")
+    env.update(HOME=str(tmp_path), GOLEMS_HEAVY_MIN_FREE_GB="0", GOLEMS_HEAVY_MAX_LOAD="99999")
     result = subprocess.run([
         sys.executable, str(ROOT / "scripts/hooks/heavy-suite.py"), "--",
         sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
@@ -244,7 +244,7 @@ def test_non_hook_command_preserves_stdin(tmp_path):
 def test_pre_push_with_closed_stdin_runs_suite(tmp_path):
     marker = tmp_path / "suite-ran"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOLEMS_HEAVY_")}
-    env.update(HOME=str(tmp_path), GOLEMS_HEAVY_FORCE="1", GOLEMS_HEAVY_PRE_PUSH="1")
+    env.update(HOME=str(tmp_path), GOLEMS_HEAVY_MIN_FREE_GB="0", GOLEMS_HEAVY_MAX_LOAD="99999", GOLEMS_HEAVY_PRE_PUSH="1")
     result = subprocess.run([
         sys.executable, str(ROOT / "scripts/hooks/heavy-suite.py"), "--",
         sys.executable, "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()",
