@@ -627,11 +627,15 @@ system-reminder injections, slash/local-command expansions (`<command-name>`, `<
 still belong in the denominator.
 
 Disposition → conversion class (what `weave-ledger.py` enforces): **converged** =
-`MERGED-PR`/`PR-FILED`/`PR-FIX`/`SKILL-NEW`/`SKILL-EDIT`; **open** =
+findings with a verified `applied_receipt` for a merged PR or installed artifact,
+with artifact/proof references and an executed passing check; **open** = proposed
+application without that receipt, including `PR-FILED` and `SKILL-EDIT`, or pending
 `DEEP-RESEARCH`/`FOLLOW-UP`; **dropped** (reason REQUIRED) =
 `REJECTED`/`PARKED`/`DUPLICATE`; **confirmation** (excluded from the refined
 denominator) = `KEEP`. (`PR-FILED` = PR opened but not yet merged;
-`FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.)
+`FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.) Skipped checks never
+certify application; the offline aggregator validates recorded fields, live
+`rescore` verifies state, and receipt reuse is reported separately.
 
 ### Re-score verified rows
 
