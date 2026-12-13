@@ -152,20 +152,25 @@ class RescoreCLI(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         gh = self.bin / "gh"
-        gh.write_text(f"#!{sys.executable}\nimport json\nfrom pathlib import Path\n"
+        gh.write_text(f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
                       f"root=Path({str(self.root)!r})\n"
-                      "with (root/'calls').open('a') as out: out.write('x')\n"
-                      "print((root/'answer.json').read_text())\n")
+                      "if sys.argv[1:3] == ['repo', 'view']:\n"
+                      " print(json.dumps({'defaultBranchRef': {'name': 'master'}}))\n"
+                      "else:\n"
+                      " with (root/'calls').open('a') as out: out.write('x')\n"
+                      " print((root/'answer.json').read_text())\n")
         gh.chmod(0o755)
         self.answer()
 
-    def answer(self, state="MERGED", sha="a" * 40):
-        (self.root / "answer.json").write_text(json.dumps(dict(state=state, mergeCommit=dict(oid=sha))))
+    def answer(self, state="MERGED", sha="a" * 40, base="master"):
+        (self.root / "answer.json").write_text(json.dumps(dict(state=state, mergeCommit=dict(oid=sha), baseRefName=base)))
 
-    def score(self, rows, entries=(), late=(), offline=True, ok=True):
+    def score(self, rows, entries=(), late=(), offline=True, ok=True, findings_dir=None):
         paths = []
         for name, content in (("rows", rows), ("late", late), ("landings", entries)):
-            path = self.root / (name + ".jsonl")
+            directory = findings_dir if findings_dir is not None and name != "landings" else self.root
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / (name + ".jsonl")
             path.write_text("".join(json.dumps(r) + "\n" for r in content))
             paths.append(path)
         before = [p.read_bytes() for p in paths]
@@ -234,10 +239,74 @@ class RescoreCLI(unittest.TestCase):
         self.assertEqual(doc["counts"], dict(landed=0, rejected=2, open=1))
         self.assertEqual(sum(doc["counts"].values()), doc["actionable"])
         self.assertEqual(doc["open_by_owner"]["alice"][0]["id"], "one")
-        doc = self.score([row("one", "REJECTED", track="tools", detail="Not a reason")])
+        doc = self.score([row("one", "REJECTED", track="tools")])
         self.assertEqual(doc["rows"][0]["state"], "open")
         self.assertIn("reason", doc["rows"][0]["reason"])
         self.assertIn("tools", doc["open_by_owner"])
+
+    def test_failed_installed_receipt_with_existing_log_stays_open(self):
+        proof = self.root / "failed-install.log"
+        proof.write_text("FAIL: installed version mismatch\n")
+        applied = dict(receipt("installed-artifact", artifact="skill@v2"), proof=str(proof),
+                       state="failed", verified=False, check=dict(executed=True, result="failed"))
+        variants = [applied,
+                    dict(receipt("installed-artifact"), proof=str(proof), verified=False),
+                    dict(receipt("installed-artifact"), proof=str(proof), state="failed"),
+                    dict(receipt("installed-artifact"), proof=str(proof), check=dict(executed=True, result="failed"))]
+        for candidate in variants:
+            with self.subTest(receipt=candidate):
+                doc = self.score([row("one", applied_receipt=candidate)], offline=False)
+                self.assertEqual(doc["counts"], dict(landed=0, rejected=0, open=1))
+                self.assertIs(doc["rows"][0]["applied_receipt"]["verified"], False)
+
+    def test_installed_proof_must_stay_inside_findings_directory(self):
+        with tempfile.TemporaryDirectory(prefix="unrelated-proof-") as other:
+            outside = Path(other) / "README.md"
+            outside.write_text("Unrelated file\n")
+            link = self.root / "escape.md"
+            link.symlink_to(outside)
+            relative = os.path.relpath(outside, self.root)
+            for proof in (str(outside), relative, str(link)):
+                with self.subTest(proof=proof):
+                    applied = dict(receipt("installed-artifact"), proof=proof)
+                    doc = self.score([row("one", applied_receipt=applied)], offline=False)
+                    self.assertEqual(doc["counts"]["open"], 1)
+                    self.assertIn("findings directory", doc["rows"][0]["reason"])
+
+    def test_installed_relative_proof_is_beside_findings_not_landings(self):
+        findings = self.root / "findings"
+        findings.mkdir()
+        (findings / "installed.md").write_text("Installed and checked\n")
+        applied = dict(receipt("installed-artifact"), proof="installed.md")
+        doc = self.score([row("one", applied_receipt=applied)], offline=False, findings_dir=findings)
+        self.assertEqual(doc["counts"]["landed"], 1)
+
+    def test_live_pr_requires_default_or_explicit_base(self):
+        applied = dict(receipt(), proof="https://github.com/example/project/commit/" + "a" * 40)
+        self.answer(base="parent-branch")
+        doc = self.score([row("one", applied_receipt=applied)], offline=False)
+        self.assertEqual(doc["counts"]["open"], 1)
+        self.assertIn("base", doc["rows"][0]["reason"])
+        applied["base"] = "parent-branch"
+        doc = self.score([row("one", applied_receipt=applied)], offline=False)
+        self.assertEqual(doc["counts"]["landed"], 1)
+
+    def test_unknown_and_non_string_dispositions_are_open_violations(self):
+        for disp in (["PR-FIX"], {"kind": "PR-FIX"}, 42, "MERGED", "KEPP"):
+            with self.subTest(disposition=disp):
+                doc = self.score([row("one", disp, applied_receipt=receipt())])
+                self.assertEqual(doc["counts"]["open"], 1)
+                self.assertEqual(len(doc["violations"]), 1)
+
+    def test_detail_reason_and_string_rejection_match_supported_closure(self):
+        doc = self.score([row("one", "DUPLICATE", detail="Covered by another row"), row("two")],
+                         [dict(id="two", rejected="Covered by another PR")])
+        self.assertEqual(doc["counts"]["rejected"], 2)
+
+    def test_rescore_is_discoverable_in_help(self):
+        result = subprocess.run([sys.executable, str(LEDGER), "--help"], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("rescore --rows", result.stdout)
 
     def test_legacy_receipt_shapes_are_not_used(self):
         doc = self.score([row("one", landed=dict(pr_url="url", merge_sha="sha")),

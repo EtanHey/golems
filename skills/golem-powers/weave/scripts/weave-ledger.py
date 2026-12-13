@@ -35,6 +35,11 @@ Usage:
   python3 weave-ledger.py --findings-dir DIR [--out-dir DIR]
                           [--title "Weave Action-Ledger — DATE"]
                           [--tokens N] [--strict]
+  python3 weave-ledger.py rescore --rows ROWS.jsonl [LATE.jsonl ...]
+                          --landings LANDINGS.jsonl --out DIR [--offline]
+
+Rescore folds updates and reports landed / rejected / open with owners. Live
+checks validate applied receipts; --offline trusts their recorded fields.
 """
 from __future__ import annotations
 
@@ -342,7 +347,7 @@ def build(find_dir, out_dir, title, tokens, strict):
     return 0
 
 
-def read_rows(paths):
+def read_rows(paths, source_dirs=None):
     rows = []
     for path in paths:
         with open(path) as source:
@@ -352,6 +357,8 @@ def read_rows(paths):
                     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
                         raise ValueError(f"{path}:{number}: row needs an id")
                     rows.append(item)
+                    if source_dirs is not None:
+                        source_dirs[item["id"]] = Path(path).resolve().parent
     return rows
 
 
@@ -375,9 +382,18 @@ def fold_updates(rows):
 
 def read_pr(url):
     try:
-        result = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeCommit"],
+        result = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeCommit,baseRefName"],
                                 capture_output=True, text=True, timeout=30)
-        return json.loads(result.stdout) if result.returncode == 0 else {}
+        answer = json.loads(result.stdout) if result.returncode == 0 else {}
+        if not isinstance(answer, dict):
+            return {}
+        repo = url.rsplit("/pull/", 1)[0]
+        default = subprocess.run(["gh", "repo", "view", repo, "--json", "defaultBranchRef"],
+                                 capture_output=True, text=True, timeout=30)
+        info = json.loads(default.stdout) if default.returncode == 0 else {}
+        ref = info.get("defaultBranchRef") if isinstance(info, dict) else None
+        answer["default_branch"] = ref.get("name") if isinstance(ref, dict) else None
+        return answer
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {}
 
@@ -395,11 +411,20 @@ def verify_application(receipt, directory, offline, answers):
         return checked, "applied_receipt requires kind, artifact and proof"
     checked["check"] = {"executed": True, "result": "failed"}
     if checked["kind"] == "installed-artifact":
+        if applied_receipt_key({"applied_receipt": receipt}) is None:
+            return checked, "recorded installed receipt is unverified or incomplete"
+        directory = directory.resolve()
         proof = Path(checked["proof"])
         if not proof.is_absolute():
             proof = directory / proof
-        if not proof.is_file():
-            return checked, "installed proof file missing"
+        try:
+            proof = proof.resolve()
+            if not proof.is_relative_to(directory):
+                return checked, "installed proof must stay inside the findings directory"
+            if not proof.is_file():
+                return checked, "installed proof file missing"
+        except (OSError, RuntimeError):
+            return checked, "installed proof path is inaccessible"
         checked["state"] = "installed"
     elif checked["kind"] == "merged-pr":
         # A commit URL pins both the expected repository and full merge SHA.
@@ -413,6 +438,9 @@ def verify_application(receipt, directory, offline, answers):
         answer = answers[url]
         if not isinstance(answer, dict) or answer.get("state") != "MERGED":
             return checked, "PR is not confirmed MERGED"
+        expected_base = checked.get("base", answer.get("default_branch"))
+        if not isinstance(expected_base, str) or not expected_base or answer.get("baseRefName") != expected_base:
+            return checked, "PR base does not match the receipt base or repository default branch"
         merge = answer.get("mergeCommit")
         if not isinstance(merge, dict) or merge.get("oid") != proof[3]:
             return checked, "PR merge SHA mismatch"
@@ -424,7 +452,8 @@ def verify_application(receipt, directory, offline, answers):
 
 
 def rescore(paths, landings_path, output, offline=False):
-    raw = read_rows(paths)
+    source_dirs = {}
+    raw = read_rows(paths, source_dirs)
     rows, folded = fold_updates(raw)
     evidence, ids = {}, {r["id"] for r in rows}
     for entry in read_rows([landings_path]):
@@ -435,6 +464,7 @@ def rescore(paths, landings_path, output, offline=False):
     out = Path(output)
     if any((out / name).resolve() in inputs for name in ("convergence.json", "CONVERGENCE.md")):
         raise ValueError("output would overwrite a read-only input")
+    violations = []
     counts = dict.fromkeys(("landed", "rejected", "open"), 0)
     owners, results, answers, receipts = collections.defaultdict(list), [], {}, collections.Counter()
     if not offline:
@@ -452,15 +482,18 @@ def rescore(paths, landings_path, output, offline=False):
             raise ValueError(f"owner/track must be a string: {row['id']}")
         item = dict(row, final_disposition=disp, owner=owner, actionable=disp != "KEEP")
         rejection = entry.get("rejected")
-        reason = rejection.get("reason") if isinstance(rejection, dict) else row.get("reason")
-        if disp == "KEEP":
+        reason = (rejection.get("reason") if isinstance(rejection, dict) else rejection) if "rejected" in entry else (row.get("reason") or row.get("detail"))
+        if not isinstance(disp, str) or disp not in DISPOSITION_CLASS:
+            state, reason = "open", "unknown or non-string disposition"
+            violations.append(dict(id=row["id"], kind="invalid-disposition", value=disp))
+        elif disp == "KEEP":
             state, reason = "excluded", "KEEP confirmation"
         elif "rejected" in entry or conversion_class(disp) == "dropped":
             state = "rejected" if isinstance(reason, str) and reason.strip() else "open"
-            reason = reason if state == "rejected" else "rejection requires a reason"
+            reason = reason if state == "rejected" else "rejection requires a reason string or {reason} object"
         else:
             applied = entry.get("applied_receipt", row.get("applied_receipt"))
-            checked, reason = verify_application(applied, Path(landings_path).resolve().parent, offline, answers)
+            checked, reason = verify_application(applied, source_dirs[row["id"]], offline, answers)
             if applied is not None:
                 item["applied_receipt"] = checked
             key = applied_receipt_key({"applied_receipt": checked})
@@ -475,7 +508,7 @@ def rescore(paths, landings_path, output, offline=False):
             owners[owner].append(item)
     report = dict(counts=counts, actionable=sum(counts.values()), raw=len(raw), total=len(rows),
                   updates_folded=folded, receipts_covering_multiple_findings=sum(n > 1 for n in receipts.values()),
-                  open_by_owner=dict(owners), rows=results)
+                  open_by_owner=dict(owners), rows=results, violations=violations)
     out.mkdir(parents=True, exist_ok=True)
     (out / "convergence.json").write_text(json.dumps(report, indent=2) + "\n")
     lines = ["# Weave convergence", "", f"Actionable: {report['actionable']} | " + " | ".join(f"{k}: {v}" for k, v in counts.items()),
