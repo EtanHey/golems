@@ -27,8 +27,9 @@ Convergence also requires `applied_receipt`: {"kind": "merged-pr",
   Installed artifacts use kind "installed-artifact", state "installed", and an
   artifact identifying the installed version. These are caller-verified receipts;
   this offline aggregator validates their fields, not remote PR or machine state.
-  Missing, skipped or failed checks leave the finding open. Each (kind, artifact)
-  receipt counts once; further findings sharing it are dropped from conversion.
+  Missing, skipped or failed checks leave the finding open. A verified receipt
+  certifies every deduped finding citing it; receipt reuse is reported separately.
+  FOLLOW-UP or DEEP-RESEARCH rows convert when their follow-up landed, not when proposed.
 
 Usage:
   python3 weave-ledger.py --findings-dir DIR [--out-dir DIR]
@@ -139,8 +140,7 @@ def applied_receipt_key(row):
 
 
 def classify_findings(findings):
-    """Keep proposed dispositions intact; account for each applied receipt once."""
-    seen = set()
+    """Keep proposed dispositions intact; count each certified finding once."""
     classes = collections.Counter()
     for row in findings:
         cls = conversion_class(row["disposition"])
@@ -148,11 +148,8 @@ def classify_findings(findings):
             receipt = applied_receipt_key(row)
             if receipt is None:
                 cls = "open"
-            elif receipt in seen:
-                cls = "dropped"
             else:
                 cls = "converged"
-                seen.add(receipt)
         row["conversion_class"] = cls
         classes[cls] += 1
     return classes
@@ -181,6 +178,10 @@ def build(find_dir, out_dir, title, tokens, strict):
     by_type = collections.Counter(r["type"] for r in findings)
     by_disp = collections.Counter(r["disposition"] for r in findings)
     by_class = classify_findings(findings)
+    receipt_counts = collections.Counter(
+        applied_receipt_key(r) for r in findings if r["conversion_class"] == "converged"
+    )
+    reused_receipts = sum(count > 1 for count in receipt_counts.values())
     recurring = [r for r in findings if r.get("recurring")]
     high = sorted(
         [r for r in findings if r.get("importance", 0) >= 8],
@@ -217,6 +218,7 @@ def build(find_dir, out_dir, title, tokens, strict):
         "recurring_count": len(recurring),
         "high_importance_count": len(high),
         "converged": converged,
+        "receipts_covering_multiple_findings": reused_receipts,
         "open": open_,
         "dropped": dropped,
         "confirmations": confirm,
@@ -249,7 +251,7 @@ def build(find_dir, out_dir, title, tokens, strict):
     L.append("## Conversion-to-change (the only metric that matters)\n")
     L.append(
         f"- **Conversion-to-change (spec §4, ÷ total): {pct_strict}** — {converged} of "
-        f"{total} findings have distinct verified applied receipts (merged PR or installed artifact, "
+        f"{total} findings have verified applied receipts (merged PR or installed artifact, "
         "with proof and an executed passing check). "
         "A weave with 0% conversion is token-waste, full stop.\n"
     )
@@ -260,9 +262,10 @@ def build(find_dir, out_dir, title, tokens, strict):
     )
     L.append(
         f"- **In flight (open):** {open_} (proposed or awaiting verified application) · "
-        f"**Dropped:** {dropped} (REJECTED / PARKED / DUPLICATE, with reason, or repeated receipt) · "
+        f"**Dropped:** {dropped} (REJECTED / PARKED / DUPLICATE, with reason) · "
         f"**Confirmations (what-worked, excluded):** {confirm} (KEEP)\n"
     )
+    L.append(f"- **Receipts covering more than one finding:** {reused_receipts}\n")
     if cost_per_converted:
         L.append(
             f"- **Token cost per acted-on finding:** ~{round(cost_per_converted):,} "
@@ -319,6 +322,7 @@ def build(find_dir, out_dir, title, tokens, strict):
     print(f"LEDGER: {len(findings)} deduped / {len(rows)} raw ({malformed} malformed) from {files} files ({empty} empty)")
     print(f"CONVERSION-TO-CHANGE: strict(÷total)={pct_strict}  refined(÷actionable)={pct}  "
           f"(converged={converged} open={open_} dropped={dropped} confirm={confirm} total={total} actionable={actionable})")
+    print(f"RECEIPTS COVERING MORE THAN ONE FINDING: {reused_receipts}")
     if cost_per_converted:
         print(f"TOKENS-PER-CONVERTED: ~{round(cost_per_converted):,}")
     print(f"by_track: {dict(by_track)}")

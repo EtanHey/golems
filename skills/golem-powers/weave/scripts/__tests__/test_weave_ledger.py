@@ -92,7 +92,7 @@ class LedgerCLI(unittest.TestCase):
                 metrics = self.ledger([row("unproved", applied_receipt=item)])["metrics"]
                 self.assertEqual((metrics["converged"], metrics["open"]), (0, 1))
 
-    def test_duplicate_receipt_counts_once_and_preserves_denominators(self):
+    def test_shared_receipt_counts_each_finding_and_preserves_denominators(self):
         applied = receipt()
         rows = [row("proposed"), row("applied", applied_receipt=applied),
                 row("duplicate", applied_receipt=copy.deepcopy(applied)),
@@ -101,24 +101,35 @@ class LedgerCLI(unittest.TestCase):
                 row("rejected", "REJECTED", reason="Out of scope"), row("confirmed", "KEEP")]
         metrics = self.ledger(rows)["metrics"]
         self.assertEqual(metrics["by_conversion_class"],
-                         dict(open=2, converged=1, dropped=2, confirm=1))
+                         dict(open=2, converged=2, dropped=1, confirm=1))
         self.assertEqual((metrics["deduped"], metrics["actionable"]), (6, 5))
-        self.assertEqual(metrics["conversion_to_change_strict"], 0.1667)
-        self.assertEqual(metrics["conversion_to_change"], 0.1667)
-        self.assertEqual(metrics["conversion_to_change_actionable"], 0.2)
+        self.assertEqual(metrics["conversion_to_change_strict"], 0.3333)
+        self.assertEqual(metrics["conversion_to_change"], 0.3333)
+        self.assertEqual(metrics["conversion_to_change_actionable"], 0.4)
+        self.assertEqual(metrics["receipts_covering_multiple_findings"], 1)
+
+    def test_one_pr_receipt_certifies_three_findings(self):
+        metrics = self.ledger([
+            row(name, applied_receipt=receipt()) for name in ("one", "two", "three")
+        ])["metrics"]
+        self.assertEqual((metrics["converged"], metrics["dropped"]), (3, 0))
+        self.assertEqual(metrics["receipts_covering_multiple_findings"], 1)
+        self.assertEqual(metrics["conversion_to_change"], 1.0)
 
     def test_duplicate_identity_ignores_proof_and_disposition(self):
         first = receipt()
         second = dict(receipt(), proof="proofs/another-check.txt")
         metrics = self.ledger([row("one", applied_receipt=first),
                                row("two", "PR-FIX", applied_receipt=second)])["metrics"]
-        self.assertEqual(metrics["converged"], 1)
+        self.assertEqual(metrics["converged"], 2)
+        self.assertEqual(metrics["receipts_covering_multiple_findings"], 1)
 
     def test_invalid_receipt_does_not_reserve_duplicate_identity(self):
         metrics = self.ledger([
             row("skipped", applied_receipt=dict(receipt(), check=dict(executed=False, result="passed"))),
             row("applied", applied_receipt=receipt())])["metrics"]
         self.assertEqual((metrics["converged"], metrics["open"]), (1, 1))
+        self.assertEqual(metrics["receipts_covering_multiple_findings"], 0)
 
     def test_existing_routing_violations_still_fail_strict(self):
         document = self.ledger([row("unknown", "UNRECOGNIZED"), row("no-reason", "REJECTED")],
@@ -130,6 +141,7 @@ class LedgerCLI(unittest.TestCase):
                                row("drop", "PARKED", reason="Deferred", applied_receipt=receipt())])["metrics"]
         self.assertEqual(metrics["converged"], 0)
         self.assertEqual((metrics["confirmations"], metrics["dropped"]), (1, 1))
+        self.assertEqual(metrics["receipts_covering_multiple_findings"], 0)
 
 
 if __name__ == "__main__":
