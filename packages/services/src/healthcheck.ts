@@ -70,11 +70,24 @@ async function checkLaunchdJobs(): Promise<HealthStatus> {
   }
 }
 
+async function checkFetchBloat(): Promise<HealthStatus> {
+  const name = "Git fetch bloat";
+  const script = join(import.meta.dir, "../../../scripts/git-fetch-bloat-check");
+  try {
+    const result = await $`${script}`.quiet().nothrow();
+    const detail = (result.stdout.toString() + result.stderr.toString()).trim();
+    return { name, ok: result.exitCode === 0, detail: detail || (result.exitCode ? "Scan failed" : "Clean") };
+  } catch (err) {
+    return { name, ok: false, detail: String(err) };
+  }
+}
+
 function getHealthChecks(): HealthCheck[] {
   return [
     { name: "Ollama", run: checkOllama },
     { name: "State File", run: checkStateFile },
     { name: "Launchd Jobs", run: checkLaunchdJobs },
+    { name: "Git fetch bloat", run: checkFetchBloat },
   ];
 }
 
