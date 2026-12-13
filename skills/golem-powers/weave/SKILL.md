@@ -33,6 +33,23 @@ and verified change is not convergence.
   flat frontier per depth; never nest `parallel()` calls.
 - Rounds create rounds; stop after 2 non-empty dry rounds, the second a confirmation sweep (or explicit confirmation exhaustion); synthesis last; caps are backstops ([§2a](references/run-lifecycle.md#2a-phase-recursion-loop--no-fixed-round-cap-2026-07-10)). A zero-agent work batch is a coverage defect.
 - Disk artifacts outrank agent receipts. Missing miner outputs are re-mined.
+- Coverage claims start with a source census: authorized host/home/provider trees,
+  plain/compressed representations, and present, indexed, archived, missing or
+  excluded sources. Keep missing transcripts and excluded alternate homes visible
+  in the denominator; a provider-only sweep cannot establish all-history coverage.
+- Separate live-tail from historical-backfill coverage by host, logical session,
+  format and modification window. Report discovered, admitted, checkpointed,
+  indexed and excluded-old-file counts; a live canary proves no historical coverage.
+- Tool-call aggregates retain the exact input-file manifest, date/mtime cutoff,
+  excluded-file counts and calls observed outside the selection. Keep a raw-to-canonical
+  namespace map and raw spellings; replay the cutoff to reproduce the population.
+- An index gap permits a bounded source chase only within the task's explicitly
+  authorized redacted corpus and cited coordinates. Preserve passage provenance
+  and report the index gap; prior recoveries grant no access to private session
+  homes or unmasked live jobs.
+- Usage, attribution, retention and convergence comparisons follow the measurement
+  contracts in [verification and discharge](references/verification-and-discharge.md#measurement-contracts).
+  Missing counters and unjoined identities remain unknown, never observed zero.
 - Every finding needs cited evidence and a disposition. "Never landed" claims
   require live `gh`/git verification.
 - After synthesis, run the mandatory Red/Blue/Red fact-check until dry, apply
