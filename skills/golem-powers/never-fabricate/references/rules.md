@@ -183,6 +183,11 @@ can observe that state.** This is R7 tool-adequacy applied to the machine itself
 | "a pane can't open" | An actual failed `spawn_agent` call | Assumption — call it first |
 | "battery/power is X" | `pmset -g batt` / `batt` output | Memory of an earlier reading |
 
+**Delivery claims:** a missing local config file is one fact about one delivery method, not
+proof that a message, upload, notification or report cannot be sent. Say a channel is
+"blocked" only after checking every authorized method; otherwise name which methods you
+checked and which you did not.
+
 **Evidence:** gen-10 fabricated a "2.1GB cmux leak" and wasted a recovery round —
 real RSS was 290MB (`ps` read at the time). gen-11 boot doc rule 2: never claim a
 pane "can't open" without calling `spawn_agent` first; never claim a leak without
