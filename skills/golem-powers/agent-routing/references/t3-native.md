@@ -114,6 +114,10 @@ Worktree bases and the single post-launch preparation read follow the canonical
 - The task prompt is the child's whole context; it gets no parent history. A payload over a few
   lines goes to a file, sent as `Read and follow <absolute path>`, and names the skills the child
   invokes.
+- Record instruction visibility as verified, absent or unknown from actual child-load evidence.
+  A file on disk or a child's self-report does not certify expanded startup context. Carry essential
+  boundaries in the brief even when injection is unobservable; an unlogged expansion stays unknown
+  and cannot establish a provider compliance violation.
 - **Cold child = fresh child.** Prompt-cache windows are Claude ~60 min and Codex ~30 min (Dara A.,
   2026-10-19). If the lead has been idle longer than the child's window, dispatch a FRESH child with a
   compact checkpoint (brief path, PR URL and head SHA, open findings) instead of a `t3_thread_send` or
@@ -161,10 +165,19 @@ Worktree bases and the single post-launch preparation read follow the canonical
 - If a timer wake is unavoidable (a Monitor `timeout_ms`, `ScheduleWakeup` `delaySeconds`, a cron or
   background-watcher interval), keep the delay inside the seat's cache window: ≤50 min on a Claude
   seat, ≤25 min on a Codex seat. Never 3600 s: wakes past the window cost Claude 7.4M tokens a week
-  (20 busts; 35 Monitor arms at 3600 s, cache audit 2026-10-19). Prefer the completion notification.
+  (20 busts; 35 Monitor arms at 3600 s, cache audit 2026-10-19). Prefer the completion notification. A one-shot `schedule_task` for a duty at a set time is not a polling timer and is outside this delay cap.
 
 ## 4. On wake: verify, relay, settle
 
+- A lifecycle proof links launch, first wait, completion, interruption and recovery receipts for
+  the current task path. Report the first failed transition and surviving owned descendants;
+  spawn success or historical cmux results cannot certify the current T3 lifecycle.
+- Session/helper launch receipts bind the owning task and PID to native process birth identity,
+  not an executable basename or PPID alone. Retain ownership-unknown processes for investigation.
+  Harvest and settle through the owning harness before claiming helper release. For footprint
+  claims, measure process counts and physical/compressed bytes at launch, completion, harvest and
+  terminal settle; report survivors with their owning session. Completion alone is not release,
+  and matching executable names never justify consolidating authentication-isolated servers.
 - Read the report (`task_status` summary). A DONE line is a prompt to verify, not a receipt.
 - Task completion comes from `status`, `workState` and `summary` only. `workState` of `working` or
   `waiting_for_children` means the task is not finished ("a completed turn with live nested work is
@@ -237,3 +250,4 @@ Worktree bases and the single post-launch preparation read follow the canonical
 - Model per role: `standards/model-roles.json`; effort per `/large-plan` phase.
 - Codex child limits (one task per fresh child, about 2 h or 40 turns, never waiting inside a turn,
   no task that is only reading or running scripts or tests, effort caps): SKILL.md § Codex seats. Not restated here.
+- Timed duties (a reading, publish or cutoff at a set time): [large-plan § At every turn end (lead)](../../large-plan/SKILL.md#at-every-turn-end-lead). Not restated here.

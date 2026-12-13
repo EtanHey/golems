@@ -265,6 +265,137 @@ RED_PROGRAM_REDIRECT_RE = re.compile(
     r'>{1,2}\s*["\']?(?:\S*/)?(?:\.env(?!\.example)[\w.-]*|credentials\.\w+|secrets?\.\w+|[\w.-]+\.pem|[\w.-]+\.key)(?:["\'\s;&|)]|$)'
 )
 
+# sed options that change neither the program nor where it writes. GNU
+# abbreviations of long options (--exp=, --fi) are not listed, so they refuse.
+SED_INERT_LONG_OPTIONS = {'--in-place', '--regexp-extended', '--quiet', '--silent', '--separate',
+                          '--null-data', '--zero-terminated', '--posix', '--unbuffered', '--sandbox'}
+SED_SAFE_S_FLAGS = set('gpIi0123456789')
+
+
+def sed_regex_brackets_closed(regex):
+    """Bracket expressions close inside the regex and hold no backslash.
+
+    The substitution scan ends the regex at the first unescaped delimiter; sed
+    does not end it inside [...]. When no bracket holds the delimiter or a
+    backslash, the two readings agree, so the scan's split is sed's split.
+    """
+    index = 0
+    while index < len(regex):
+        char = regex[index]
+        if char == '\\':
+            index += 2
+            continue
+        if char != '[':
+            index += 1
+            continue
+        index += 1
+        if index < len(regex) and regex[index] == '^':
+            index += 1
+        if index < len(regex) and regex[index] == ']':
+            index += 1
+        while True:
+            if index >= len(regex) or regex[index] == '\\':
+                return False
+            if regex[index] == ']':
+                index += 1
+                break
+            if regex[index] == '[' and index + 1 < len(regex) and regex[index + 1] in ':=.':
+                end = regex.find(regex[index + 1] + ']', index + 2)
+                if end < 0 or '\\' in regex[index:end]:
+                    return False
+                index = end + 2
+                continue
+            index += 1
+    return True
+
+
+def sed_substitutions_only(script):
+    """True only for one or more s/<re>/<replacement>/<flags> commands.
+
+    Commands are separated by ';' or newlines; flags are limited to g, p, I/i
+    and digits, so no w/W/e/r/R command or w/e flag can write, read or run
+    anything beyond the in-place input. Addresses, blocks, comments and any
+    shell expansion left in the word (the tokenizer drops quoting) refuse.
+    """
+    if '`' in script or re.search(r'\$[A-Za-z0-9_{(\[@*#?$!\'"-]', script):
+        return False
+    index, count = 0, 0
+    while True:
+        while index < len(script) and script[index] in ' \t;\n':
+            index += 1
+        if index == len(script):
+            return count > 0
+        if script[index] != 's' or index + 1 >= len(script) or script[index + 1] in '\\\n':
+            return False
+        delimiter = script[index + 1]
+        index += 2
+        parts = []
+        for _ in range(2):
+            start = index
+            while index < len(script) and script[index] != delimiter:
+                if script[index] == '\\':
+                    index += 1
+                elif script[index] == '\n' and not parts:
+                    return False
+                index += 1
+            if index >= len(script):
+                return False
+            parts.append(script[start:index])
+            index += 1
+        if not sed_regex_brackets_closed(parts[0]):
+            return False
+        while index < len(script) and script[index] in SED_SAFE_S_FLAGS:
+            index += 1
+        while index < len(script) and script[index] in ' \t':
+            index += 1
+        if index < len(script) and script[index] not in ';\n':
+            return False
+        count += 1
+
+
+def sed_writes_only_inputs(args):
+    """True when a backup-free in-place sed program writes nothing but its inputs.
+
+    args keep empty words (`-i ''`). Every -e value, or the single positional
+    script, must be substitutions only, alone and joined as sed joins them.
+    A -f script file is never read, so it refuses; so does any option not
+    known to be inert, and any option after the first operand (BSD stops
+    option parsing there, GNU does not, so the program would be ambiguous).
+    """
+    scripts, operands, index, options_done = [], [], 0, False
+    while index < len(args):
+        arg = args[index]
+        if type(arg) is not str:
+            return False  # Shell operators (a str subclass) keep the refusal.
+        if options_done or arg == '-' or not arg.startswith('-'):
+            operands.append(arg)
+        elif operands:
+            return False
+        elif arg == '--':
+            options_done = True
+        elif arg in ('-e', '--expression'):
+            if index + 1 >= len(args):
+                return False
+            index += 1
+            scripts.append(args[index])
+        elif arg.startswith('--expression='):
+            scripts.append(arg.partition('=')[2])
+        elif arg.startswith('-e'):
+            scripts.append(arg[2:])
+        elif arg == '-i':
+            if index + 1 >= len(args) or args[index + 1] != '':
+                return False
+            index += 1
+        elif not (arg in SED_INERT_LONG_OPTIONS or re.fullmatch(r'-[Enrsuz]+', arg)):
+            return False
+        index += 1
+    if not scripts:
+        if not operands:
+            return False
+        scripts = operands[:1]
+    return (all(sed_substitutions_only(script) for script in scripts)
+            and sed_substitutions_only('\n'.join(scripts)))
+
 
 def secret_assignment_statements(active):
     """Raw straight-line statements, preserving quotes and dropping comments.
@@ -309,17 +440,93 @@ def secret_assignment_statements(active):
     yield separator, ''.join(statement)
 
 
+# External programs run as child processes: nothing in their argv can declare
+# or rebind a variable of the calling shell. A sed/awk/perl program or a commit
+# message is data, so a name it happens to spell is not a declaration target.
+EXTERNAL_DATA_PROGRAMS = frozenset({
+    'sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk', 'perl', 'grep', 'egrep', 'fgrep', 'rg', 'git',
+})
+
+
+def external_data_word_indexes(tokens, parser):
+    """Token indexes that are argv data of a bare external program.
+
+    Only the first non-assignment command word of a segment qualifies, so a
+    wrapper (env, command, builtin, exec, sudo, xargs) keeps every mention.
+    Words holding an expansion stay counted: ${X:=v} and $((X=1)) assign in
+    this shell whatever program receives the result. A word directly before a
+    redirection operator stays counted too ({fd}>file assigns fd).
+    """
+    operator = parser._tokens._ShellOperator
+    data, start = set(), 0
+    for end in range(len(tokens) + 1):
+        if end < len(tokens) and not (isinstance(tokens[end], operator)
+                                      and tokens[end] in (';', '|', '||', '&&', '&', '(', ')', '\n')):
+            continue
+        segment = tokens[start:end]
+        positions = parser._command_position_flags(segment)
+        command = next((i for i, flag in enumerate(positions)
+                        if flag and not re.match(r'[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=', segment[i])), None)
+        if (command is not None and not isinstance(segment[command], operator)
+                and not re.search(r'[$`]', segment[command])
+                and os.path.basename(segment[command]) in EXTERNAL_DATA_PROGRAMS):
+            for index in range(command + 1, len(segment)):
+                word, following = segment[index], segment[index + 1] if index + 1 < len(segment) else ''
+                if (isinstance(word, operator) or re.search(r'[$`]', word)
+                        or isinstance(following, operator) and following.startswith(('<', '>'))):
+                    continue
+                data.add(start + index)
+        start = end + 1
+    return data
+
+
+def admitted_glob_target(pattern, cwd):
+    """A `*`/`?` glob in the last path component that cannot name a secret file.
+
+    Both halves use the guard's own sensitive_path rule:
+    - the pattern: the text after its last wildcard must fix the name's
+      extension (`*.png`, not `*`, `.env*` or `*key*`), and the pattern read
+      with each wildcard run as '', 'x' or '.x' must not be a secret name
+      (`*.pem`, `credentials*.json`, `*.env` stay refused);
+    - the disk: every name it matches now (hidden names included, as with
+      dotglob) must be a non-secret regular file. A matched directory, an
+      unreadable listing or more than move_glob's bound keeps the refusal.
+    The directory part must be literal and no component of it secret-named.
+    Uncertain cwd (None) keeps the refusal for relative patterns.
+    """
+    directory, name = os.path.split(pattern)
+    if (not name or pattern.startswith('~') or re.search(r'[*?\[]', directory)
+            or any(sensitive_path(part) for part in directory.split('/') if part)
+            or cwd is None or not os.path.isabs(cwd)):
+        return False
+    if not re.search(r'\.[^.*?]', re.split(r'[*?]', name)[-1]):
+        return False
+    if any(sensitive_path(re.sub(r'[*?]+', filler, name)) for filler in ('', 'x', '.x')):
+        return False
+    expansion = _git_safety._pkg.move_glob.expand_move_glob(pattern, cwd, {})
+    if expansion is None:
+        return False
+    for match in expansion[0]:
+        if sensitive_path(match) or os.path.islink(match) or not os.path.isfile(match):
+            return False
+    return True
+
+
 def secret_path_bindings(active, tokens, parser):
     """Only a single, standalone literal assignment in a straight-line list.
 
     An identifier mentioned outside a parameter expansion invalidates its
     inherited value, regardless of shell assignment/declaration syntax. This
     deliberately includes unfamiliar builtins rather than guessing their argv.
+    Argv data of a bare external program (external_data_word_indexes) is the
+    one exception: a child process cannot rebind this shell's variables.
     """
     # Token spelling also catches quoted/escaped declaration targets (HOM\E,
     # $'HOM\x45') without mistaking heredoc bodies for executable declarations.
+    data_words = external_data_word_indexes(tokens, parser)
     outside_expansions = re.sub(
-        r'\$(?:\{[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)', '', ' '.join(tokens))
+        r'\$(?:\{[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)', '',
+        ' '.join(token for index, token in enumerate(tokens) if index not in data_words))
     # Preserve parameter defaults/subscripts: ${V:-HOME} mentions HOME as a
     # possible declaration target, rather than expanding HOME itself.
     mentions = {}
@@ -398,6 +605,20 @@ def secret_bindings_uncertain(tokens, parser):
 
 def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset(), untrusted_variables=frozenset(), uncertain_bindings=False):
     """Inspect literal write operands using the shared quote-aware tokenizer."""
+    # Globs are expanded only for the top-level command in a known cwd. Nested
+    # payloads may run elsewhere (ssh, docker, cd inside sh -c), and any cd,
+    # pushd, popd or chdir spelling makes the expansion directory uncertain.
+    glob_cwd = (cwd if depth == 0 and cwd and os.path.isabs(cwd)
+                and not re.search(r'(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])', command) else None)
+    # The glob is judged on a disk snapshot taken now. The move path asks
+    # move_history.snapshot_is_current; its history exists only inside the rm
+    # scanner's with_history pass, which has returned before this scan runs
+    # (calling it here always answers False). Admit only the case where it
+    # answers True with no earlier history: syntax it trusts, and the glob in
+    # the first command of the line (glob_first_segment below), so nothing
+    # earlier on the line can create or rename a match.
+    if glob_cwd and _git_safety._pkg.move_history.command_syntax_uncertain(command):
+        glob_cwd = None
     candidate = command.translate(str.maketrans('', '', "'\"\\"))
     guarded_context = guarded_context or bool(re.search(
         r'\.env|credentials\.|secrets?\.|\.pem\b|\.key\b', candidate))
@@ -428,13 +649,17 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         # syntax remains unknown instead of executing or recursively resolving.
         return re.sub(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))', resolve, path)
 
-    def guarded_target(path):
+    def guarded_target(path, glob_ok=False):
         # Resolve inherited simple variables when possible. Unknown variables
         # retain the existing conservative hold in a guarded-file context.
         resolved = inherited_path(path)
         if re.search(r'[$`]', resolved):
             return sensitive_path(path) or guarded_context or bool(re.search(r'[*?\[]', path))
-        return sensitive_path(resolved) or bool(re.search(r'[*?\[]', resolved))
+        if sensitive_path(resolved):
+            return True
+        if re.search(r'[*?\[]', resolved):
+            return not (glob_ok and admitted_glob_target(resolved, glob_cwd))
+        return False
     # Uncertain writes retain master's unresolved-target verdict. The flag is
     # inherited by nested payloads, so they cannot revive stale environment data.
 
@@ -495,7 +720,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                                      or name == 'sed' and (arg.startswith('--file=') or arg.startswith('-f') and len(arg) > 2)):
                 program_seen = True
             elif parsing_options and arg.startswith('-') and arg != '-':
-                if name == 'sed' and arg == '-i' and index + 1 < len(args) and (not args[index + 1] or args[index + 1].startswith('.')):
+                if (name == 'sed' and re.fullmatch(r'-[^-]*[iI]', arg) and index + 1 < len(args)
+                        and (not args[index + 1] or args[index + 1].startswith('.'))):
                     index += 1  # BSD's separate backup suffix, including ''.
             elif not program_seen:
                 program_seen = True
@@ -503,6 +729,38 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 files.append(arg)
             index += 1
         return files or args  # Uncertain/missing file argv remains fail-closed.
+
+    def first_command_args():
+        """The line's first command's arguments, keeping empty words.
+
+        The scanner's tokens drop empty words (`-i ''` reads as `-i`), so the
+        sed checks re-read the line's first command keeping them; glob
+        admission is limited to that command (glob_first_segment).
+        """
+        lexer = parser._impl_module('tokens')
+        keep_empty = lexer._preserve_empty_words.set(True)
+        try:
+            first = parser._shell_tokens(active, _operator_origin=True)
+        finally:
+            lexer._preserve_empty_words.reset(keep_empty)
+        end = next((index for index, word in enumerate(first) if isinstance(word, operator)
+                    and word in (';', '|', '||', '&&', '&', '(', ')', '\n')), len(first))
+        return first[1:end]
+
+    def inplace_backup(args):
+        """False only when the in-place sed edit certainly writes no backup file.
+
+        A backup (BSD sed -i/-I SUFFIX, attached or separate; GNU sed -iSUFFIX
+        or --in-place=SUFFIX) is another write destination the input glob
+        check never saw. Suffix-less under both sed flavours: exact `-i ''`
+        and `--in-place`. A bare `-i` before anything else is BSD's suffix.
+        """
+        for index, arg in enumerate(args):
+            if arg == '-i' and index + 1 < len(args) and args[index + 1] == '':
+                continue
+            if arg.startswith('--in-place=') or re.match(r'-[^-]*[iI]', arg):
+                return True
+        return False
 
     for i, token in enumerate(tokens[:-1]):
         write_position = i
@@ -558,7 +816,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
             if not positions[i] or name not in ('sed', 'perl', 'tee', 'cp', 'mv', 'rm', 'install', 'dd', 'ln', 'truncate', 'rsync', 'sponge'):
                 continue
             args = words[i + 1:]
-            inplace = (name == 'sed' and any(a == '--in-place' or a.startswith('--in-place=') or a.startswith('-i') for a in args)
+            # BSD sed spells in-place -I too, and inside clusters (-Ei, -nI).
+            inplace = (name == 'sed' and any(a == '--in-place' or a.startswith('--in-place=') or re.match(r'-[^-]*[iI]', a) for a in args)
                        or name == 'perl' and any(a.startswith('-') and not a.startswith('--') and 'i' in a[1:] for a in args))
             operands, directory = operands_for(name, args)
             if name in ('cp', 'mv', 'install', 'ln', 'rsync'):
@@ -591,7 +850,19 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 targets = inplace_files(name, args)
             else:
                 targets = []
-            if any(guarded_target(a) for a in targets):
+            # Glob admission: only rm and backup-free in-place sed whose program
+            # is substitutions only (review r2: any other program may write or
+            # delete paths it names; perl programs are unbounded, never
+            # admitted), as the first word of the line's first command (no
+            # wrapper such as env -C, sudo or xargs, nor a prefix assignment,
+            # that could move or defer the expansion), with real file operands.
+            following = tokens[start + len(words)] if start + len(words) < len(tokens) else None
+            glob_first_segment = start == 0 and i == 0 and following in (None, ';', '&&')
+            glob_ok = glob_first_segment and (
+                name == 'rm' or name == 'sed' and inplace and targets is not args
+                and not inplace_backup(first_command_args())
+                and sed_writes_only_inputs(first_command_args()))
+            if any(guarded_target(a, glob_ok) for a in targets):
                 return True
             break
     outer = parser.without_dollar_paren_bodies(active)

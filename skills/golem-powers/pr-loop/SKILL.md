@@ -50,7 +50,7 @@ When stopping early, state the completed step, PR URL/state, and exact next turn
 
 Run the loop in this order:
 
-1. Confirm expected branch/worktree and sanitize repository state.
+1. Confirm expected branch/worktree and sanitize repository state. Give every checkout-sensitive command an explicit working directory or `git -C`; a prior Codex execution call's `cd` does not carry over. If a read used the wrong checkout, invalidate it and repeat the affected reads in the intended checkout.
 2. Implement under repository law and run the relevant tests. Before opening a PR that adds or changes a private repository workflow, run `node <golems>/scripts/ci/actions-minutes-lint.mjs <repo>`; unknown visibility is treated as private. Follow `standards/private-repo-ci.md` (timeouts, cancellation, draft/path guards and daily estimates).
 3. Invoke `/never-fabricate`. Per-PR visual proof is required below; builder self-QA and real-client runs remain at the feature-batch gate. A PR touching UI files names both design skills, `frontend-design:frontend-design` and `emil-design-eng`, in a `## Design skills` section saying where each shaped a choice ([template](references/pr-creation.md#design-skills-template)); golems CI and `merge-preflight` refuse it otherwise.
 4. Run the bounded local CodeRabbit pre-commit pass when available, then commit with the ratified identity trailer.
@@ -93,6 +93,9 @@ Who reviews, how many, and the panel: `/agent-routing` § Routing rules (SSOT), 
 - **Fast CI** is the repo's required PR checks. Any heavy/e2e suite configured as a required check remains a per-PR gate. Other heavy/e2e suites, daemon real-client runs, visual self-QA and the release gate run at the [feature-batch gate](references/merge-and-verification.md#feature-batch-gate): before the batch is released, installed or declared done. A PR that alone ships to users is a single-PR batch and runs that gate itself.
 - **Bots** run after the inner loop and are advisory. No Cursor or Bugbot; never dispatch or request them. Answer already-posted findings; a real finding after merge gets fixed in a NEW PR (canon #9).
 - **Parallel-safe:** tests and builds take their own ports and temp dirs per run; no global one-at-a-time locks.
+- **Merge queue:** two or more approved PRs on one strict up-to-date base get one exclusive driver (default: their owning lead; across leads, they agree one driver or orc names it). Post the order and each merge in the shared merge-turns log the lead names.
+- **Queue updates:** only the driver updates or merges these PRs, one branch at a time. Require a clean merge of master, with no conflict resolution or other commits; otherwise return it to its reviewer. Merge only at that updated head with required checks green, then take the next; never use the admin exception for this queue.
+- **Guarded queue merges:** overlap the next PR's Mac table with the previous merge's live receipt using a lease PR that stays unchanged during the receipt; follow the [queue receipt mechanics](references/merge-and-verification.md#merge-queue-receipts).
 
 ## Pick the proof
 
@@ -106,9 +109,55 @@ Before opening the PR, name the change kind and put its proof in the body. The p
 | Audio or timing the user hears | Live verification in a real client: play it and write what was heard and when | The observed result; "not verified live" is a caveat, never a pass |
 | Regression (a bug that came back, or could) | In a repo with a ratchet table (golems, skill-creator): a ratchet row through the real CLI, FAIL at the bug SHA and PASS at the fix SHA (`unit` rows never count). Elsewhere: a fail-first test on the real code with a real fixture, not a mock | The base failure output and the branch pass, or the row's FAIL/PASS SHAs |
 | Order of events (races, interleavings, retries, rollback) | In-process race over a few states: a fail-first race test that forces the interleaving with a latch, gate or injected delay (no sleep-and-hope). A multi-phase procedure or protocol with concurrent actors and crash or rollback points, too many states to cover by test: a TLA+/TLC spec whose bug configs violate and fixed configs pass | Base failure and branch pass, or the TLC run with each config's expected result |
-| Daemon, socket, MCP or protocol | A real client session on the real binary at the feature-batch gate; unit tests, `socat` and `curl` are insufficient | The real-client transcript |
-| CI workflow or hosted tooling | One real run on the hosted service (a real push, a real posted comment) beyond the unit tests | The run link, or `unverified until rollout: <what>` |
+| Daemon, socket, MCP or protocol | A real client session on the real binary at the feature-batch gate; unit tests, `socat` and `curl` are insufficient. After a transport update, exercise both a previously connected client and a fresh client through the installed transport; report disconnected seats or zero attached clients before a live claim | The real-client transcripts, including continuity and fresh connection |
+| CI workflow or hosted tooling | One real run on the hosted service beyond unit tests. Trigger/path-filter edits cover a normal PR, an allowed stacked base and an excluded-path control at the pinned head. For discovery edits, map suite files to their executing command/job and exclusions; demonstrate a new intended suite is discovered and a documentation example excluded | Run links and coverage; an unstarted required workflow or skipped real step is `NOT_RUN`, never a pass; declared exclusions are non-applicability |
 | No behaviour change (docs, comments, typo, pure rename) | The repo's fast checks; nothing more | `Proof: none needed (no behaviour change)` |
+
+### Proof validity
+
+Apply only the rows relevant to the claimed behaviour:
+
+- **Isolation before execution:** bind every archive, socket, journal and audio endpoint/data root to an owned
+  synthetic test instance and verify those bindings before tests. Never touch the resident service or kill an
+  existing listener to discover isolation failure. Expand setup/type-generation script chains before calling
+  them read-only; resets, seeds or writes need the target repo's exclusive-window and data-preservation rules;
+  if it defines none, stop and ask the lead.
+- **Setup and attribution:** before a fresh worktree's full suite, check only required interpreter features,
+  runner/platform dependencies, service readiness and socket-path length. Record `SETUP_FAILED` separately;
+  repair setup once before repeating the suite. This preflight never installs a model, wakes a resident app or
+  runs another suite. Suspected environmental/pre-existing failures need the same focused command at base and
+  candidate with matched interpreter, dependencies and host conditions; distinguish baseline failure,
+  candidate regression and blocked-before-evaluation.
+- **Pin what ran:** derive base/candidate SHAs, loaded source path/revision, final check revision, exact
+  arguments and input hashes from the proof checkout at runtime. Include executed-case count and the
+  discriminating assertion. Source shadowing, a checkout/input change or a candidate label differing from
+  executed source invalidates the receipt; name the invalid field. If a selector, fixture, dispatcher or
+  helper changes after RED, rerun the final check revision on both bug source and candidate; the earlier
+  receipt is superseded.
+- **Nonempty comparisons:** parity receipts name expected/exercised case counts, behavioural categories and
+  every skip, with a nonempty collection control. Zero comparisons, all abstentions, an empty identity parser
+  or a skipped-only run is `INCONCLUSIVE`. Preserve targeted fix-removed controls and record
+  surviving/unexecuted mutants. A semantic acceptance must fail controls omitting each required output field.
+  When rewriting or relaxing an assertion, cite the changed accepted requirement, account for
+  retained/replaced/retired protection and run a defect variant against its replacement; lowering a bound or
+  deleting a check cannot alone close the regression.
+- **Numeric and load acceptance:** keep baseline, target and observed values separate, with units, sample
+  count, workload identity and every individual failure/retry. Changed limits or datasets get a new
+  comparison. Load/race claims include base/candidate failure counts over repetitions, load workers and a
+  negative control exercising the original ordering hazard, not a nearby helper. Latency tables retain
+  individual timings, central/tail metrics, quantile estimator, warm/cold state and per-case regressions on
+  the same real turns; first-sound and body-completion endpoints stay separate. A better median with worse p90
+  is adjudicated against the declared tail budget. Results support only the measured workload/sample; changed
+  final code needs a rerun or evidence the changed files cannot affect that path. Timeout changes derive from
+  measured samples, platform slowdown, cleanup grace and rounding; they never relax the product latency target
+  and are revalidated for a changed workload/platform.
+- **Private fixtures:** public CI uses synthetic records only; an explicitly required private-data run fails
+  if its manifest/files are absent. A skip cannot count as passed real-data proof.
+- **Unavailable or substituted proof:** before declaring acceptance untestable, inspect existing fixture,
+  headless and public-call seams and attempt the smallest discriminating case; record the failed seam. Do not
+  add a production abstraction solely for a preferred test shape. A substitute names the unmet original
+  criterion, authorized scope amendment and narrower behaviour established. Offscreen output cannot prove
+  installed interaction; a denied guard action remains denied.
 
 ## Visual proof
 
@@ -116,6 +165,16 @@ Etan, 2026-10-28, via orc/PHX: "the cloud reviewers get actual proof of changes 
 
 Every visual PR requires before/after screenshots at desktop AND 390 px width,
 one GIF per animation/interaction, and e2e screenshot diffs before merge.
+Record actual viewport and image dimensions and inspect for nonblank captures;
+DOM presence or a requested phone width cannot validate a blank/wrong-size image.
+For a new screen or sign-in transition, exercise the normal entry path as well as
+any direct URL, including applicable empty-data/signed-out states and the resulting
+signed-in state. A direct URL alone proves reachability only when that is the
+explicit product contract. Menu/state-machine proof drives each documented event
+through the actual app binding; an unexecuted code trace remains `UNVERIFIED`.
+Before native e2e, identify the run's owned app bundle/process and use an isolated
+artifact. Stop if it targets a protected resident daily-driver or another lane's
+process, unless the mission explicitly authorizes that restart.
 **When you're done, close the browser you opened** (Etan, 2026-11-01: no background reaper; the skill closes it). Close your own tabs and quit any browser you started: agent browser → `page.close()` then `agent-browser release <lease>`; a headless or Playwright browser → `browser.close()`; T3 preview → `t3_preview_close`; a cmux browser pane → `close_surface`; a temporary browser profile → quit that instance. Never leave a window open on Etan's screen.
 Use the [PR-body template](references/pr-creation.md#visual-proof-template).
 Links must be reviewable GitHub attachments or committed files; ignored paths
@@ -154,7 +213,7 @@ Rollout to other repos is a follow-up; this change wires golems only.
 - A green run on an older SHA is not green. Verify the PR head matches the latest pushed commit.
 - Never merge with an unreplied CRITICAL, MAJOR, or HIGH finding.
 - One clean review at headRefOid with required checks green may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.
-- For merge-authorized endpoints, after a clean other-vendor review at `headRefOid`, run `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <headRefOid>`. Every required check in the base branch's ruleset `required_status_checks` must be reported with the latest run from every surviving source at that exact head completed with SUCCESS. SKIPPED, NEUTRAL, queued, pending, cancelled and never-reported required checks are NOT passed. A UI PR without its `## Design skills` section is NOT READY too. After `gh pr ready`, wait for the ready-triggered suites; never merge immediately on the draft's skipped runs. Use the parent-owned watch for pending runs, then rerun preflight. Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`; omit `--delete-branch`. `--admin` is allowed only to skip the up-to-date rule, after every required check is reported and green at that exact head; the merge receipt in the DONE report must include the preflight OK lines for those checks and the `ADMIN-ELIGIBLE: BEHIND only` line. It cannot bypass another protection or a missing check. Never ask Etan to approve or merge a PR; only true one-way doors wait for him. Workers follow their brief's merge authority.
+- For merge-authorized endpoints, after a clean other-vendor review at `headRefOid`, run `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <headRefOid>`. Every required check in the base branch's ruleset `required_status_checks` must be reported with the latest run from every surviving source at that exact head completed with SUCCESS. SKIPPED, NEUTRAL, queued, pending, cancelled and never-reported required checks are NOT passed. A UI PR without its `## Design skills` section is NOT READY too. After `gh pr ready`, wait for the ready-triggered suites; never merge immediately on the draft's skipped runs. Use the parent-owned watch for pending runs, then rerun preflight. Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`; omit `--delete-branch`. `--admin` is allowed only to skip the up-to-date rule (not for a merge queue; see Merge Cadence), after every required check is reported and green at that exact head; the merge receipt in the DONE report must include the preflight OK lines for those checks and the `ADMIN-ELIGIBLE: BEHIND only` line. It cannot bypass another protection or a missing check. Never ask Etan to approve or merge a PR; only true one-way doors wait for him. Workers follow their brief's merge authority.
 - On EtanHey repos, bot verdicts are comments, not formal self-reviews.
 - Repo bot policy tightens the fleet default panel. No Cursor or Bugbot in the fleet; never request them. Investigate actual posted findings under the normal finding rules.
 - **Never write that a review happened unless it exists** (Etan, 2026-11-10, via orc: a PR sat two days with a note saying a bot had reviewed it; the bot had skipped the draft). Before a PR body or comment says a bot or a reviewer reviewed, find that review or comment on the PR at the current head (`gh pr view <N> --json reviews,comments`). If it is not there, write what is true: `requested, no review yet`, or `unavailable (<reason>)`.
@@ -211,7 +270,7 @@ bug: tell ci-hygiene.
 | You just merged #N | Fast-forward the root checkout (`merge --ff-only`); report if it fails; re-read AGENTS.md/CLAUDE.md if they changed |
 | You just merged a guarded golems PR (`guarded-paths.sh "<merge>^1" "<merge>"` exit 0) | After the root fast-forward, dispatch `scripts/ratchet/post-merge-live.sh --merged-pr N --lease-pr <your open PR>` to `deploy-local-prod` and verify its receipt URL and freshness PASS; exit 2 is a stop ([Update Tracking](references/merge-and-verification.md#after-merge-update-tracking-mandatory) step 1b) |
 | Last PR of the batch merged | Run the feature-batch gate (heavy/e2e, real-client, visual QA, release gate to `CLEAN`) before any done claim |
-| `BLOCKED` while `gh pr checks` is all green | A superseded run of a required check may still count: list and re-run it per [BLOCKED with every check green](references/merge-and-verification.md#blocked-with-every-check-green), re-check at the same head, then merge under Merge Authority (a ruleset-only self-review block never waits) |
+| `BLOCKED` while `gh pr checks` is all green | Diagnose the exact required-check and protection state at the same head; see [BLOCKED with every check green](references/merge-and-verification.md#blocked-with-every-check-green). A missing required approval stays blocked until an eligible reviewer supplies it; only a verified settings error needs an authorized settings correction and verification. Admin may skip only the up-to-date rule after exact-head required checks and independent review pass, under [Merge Authority](references/pr-creation.md#merge-authority) |
 | Linked-worktree merge cleanup fails | Verify whether the remote merge already succeeded before any retry |
 | PR is stacked | Preserve the base branch until children are retargeted |
 | Work stops before endpoint | Report stop-state and next turn; do not say done |

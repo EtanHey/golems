@@ -33,6 +33,12 @@ Pick the relationship the reader needs to see; honor a supplied visual/behavior 
 | How does work move or depend on another step? | Directed flow; label each stage and handoff |
 | Only one meaningful number? | One large value with unit/scope; no invented trend |
 
+For design comparisons, keep content, crop and zoom identical; label artifact/version, theme,
+viewport and state. Include both themes where supported. Replace indistinguishable or
+content-hiding crops before choosing: the claimed change must be visible.
+For voice comparisons, put the playable current baseline beside candidates with matching text
+and language labels. Without it, timbre similarity is unassessed and picks remain provisional.
+
 ## Compose
 
 Title the finding; put a few stable summary values above the data only when useful.
@@ -40,6 +46,27 @@ Give data the surface: hairlines/space, dense aligned rows, right-aligned exact 
 Keep short identity, unit, population, period and denominator labels; distinguish build/test/merge/install.
 Show missing/estimated results honestly; never turn silence into success or a count into a version.
 No prose blocks inside or below the visual, expanded documents or explanatory lists; link long narrative separately.
+
+For taste decisions, render numbered alternatives before asking, recommend one, and ask one
+decision for one site at a time; preserve each product's accepted direction. State the open
+decision and any implementation/merge gate the brief actually requires, scoped to that behavior.
+When feel in use matters, provide working variants with a reversible local selector and stable
+option numbers. Disclose specification-only cards; they do not demonstrate running behavior.
+After the owner chooses, record the selected option or each contributing option/element in
+the handoff, then render that selected mix before calling it implemented. Keep the selector
+until the choice is recorded, and mark
+superseded boards with a pointer to the accepted mix.
+
+A design handoff pins the accepted reference/version, rejected directions, unresolved screens,
+and precedence among mock, written spec and later owner corrections. Resolve conflicting
+references before implementation. Reuse the product's existing token/component variant for
+badges, controls and panels, or show why a new variant is needed in the comparison; general
+praise does not approve every new treatment. Extract repeated tokens from accepted owner edits,
+then render against that edited reference to verify parity, preserving product differences.
+
+For multi-step product reviews, provide a navigator that revisits each step with its input and
+resulting state together and retains selections between steps. Show omitted transitions in a
+working walkthrough or full-flow recording; stills alone cannot close interaction acceptance.
 
 Every action item for Etan must have a copy button or link. Etan: "Whenever there's something for me to do, should have a button of copy the comment, open the link, whatever." The copy button copies the exact text he would paste (a command, a comment, a prompt); the link opens the exact page. A visual listing actions for him with neither is wrong.
 
@@ -71,6 +98,9 @@ Keep controls local and working (back/reset/replay when needed); motion must exp
 
 ## Before rendering
 
+- Can the owner open the decision surface on the intended device, including authentication and
+  link access? A local-only path or inaccessible preview is not delivery. Repair access on an
+  authorized private surface without publishing private material or disturbing another session.
 - Does the chosen form answer the actual question with the supplied data and scope?
 - Can one glance find the result, units and each item's state without reading a text block?
 - Do first/middle/edge hover and focus show one normal-font line immediately, within bounds?
