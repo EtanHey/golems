@@ -43,6 +43,7 @@ Call the CI tools from `scripts/ci/` and the sync tools from `scripts/sync/`.
 
 - Security and repo guards: `guard-no-docslocal.sh`, `google-drive-oauth-guard.mjs` (+ `install-…`), `materialize-deep-security-plan.sh`
 - Document generators live with their skills: `skills/branded-doc/scripts/` and `skills/explanatory-doc/scripts/`.
+- Daily health check: `git-fetch-bloat-check [--json] [repo ...]` scans direct children of `~/Gits` by default. Read-only. Wildcard warnings exit 0, bloat exits 1, scan errors alone exit 2.
 - Host upkeep: `storage-cleanup.sh`, `worktree-gc.sh`, `setup-golem-profiles.sh`. `brew cleanup` is never a cache or disk step; only a named `brew cleanup <formula>` runs, after a verified upgrade (`skills/golem-powers/orc/agents/deploy-local-prod.md`).
 
 ## `deepsource-issues`

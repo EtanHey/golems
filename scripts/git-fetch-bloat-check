@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// Read-only. Exit 1 for bloat, 0 for clean or exposure only, 2 for an incomplete scan.
+const { existsSync, readdirSync, statSync } = require('node:fs');
+const { join, resolve } = require('node:path');
+const { homedir } = require('node:os');
+const { spawnSync } = require('node:child_process');
+const json = process.argv.slice(2).includes('--json');
+const paths = process.argv.slice(2).filter(p => p !== '--json');
+const root = join(homedir(), 'Gits');
+const hits = [];
+const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+const cutoff = Date.now() - 86400000;
+
+function scan(repo) {
+  function git(...args) {
+    const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 32 << 20,
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0' } });
+    if (r.status === 1 && args[0] === 'config') return '';
+    if (r.status !== 0) throw r.error || Error(r.stderr.trim());
+    return r.stdout.trimEnd();
+  }
+  function hit(rule, numbers, inspect) {
+    hits.push({ repo, rule, level: rule === 'wildcard' ? 'WARN' : 'ERROR', ...numbers, inspect });
+  }
+  const objects = resolve(repo, git('rev-parse', '--git-path', 'objects'));
+  const pack = join(objects, 'pack');
+  let bytes = 0, stale = 0, packs = 0, dirs = 0;
+  // A fetch may rename a temporary file between listing and stat.
+  for (const entry of existsSync(pack) ? readdirSync(pack, { withFileTypes: true }) : []) {
+    if (!entry.isFile()) continue;
+    if (entry.name.endsWith('.pack')) packs++;
+    if (!entry.name.startsWith('tmp_pack_')) continue;
+    const file = statSync(join(pack, entry.name), { throwIfNoEntry: false });
+    if (file) { bytes += file.size; if (file.mtimeMs < cutoff) stale++; }
+  }
+  for (const entry of readdirSync(objects, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith('tmp_objdir-t3code-') &&
+        statSync(join(objects, entry.name), { throwIfNoEntry: false })?.mtimeMs < cutoff) dirs++;
+  }
+  if (bytes >= 1e9 || stale) hit('tmp_pack', { bytes, stale }, `ls -lht ${quote(pack)}/tmp_pack_*`);
+  if (dirs) hit('tmp_objdir-t3code', { dirs }, `ls -ldt ${quote(objects)}/tmp_objdir-t3code-*`);
+  if (packs >= 200) hit('pack-count', { packs }, `ls -lh ${quote(pack)}/*.pack`);
+
+  const config = git('config', '--local', '--get-regexp', '^remote\\..*\\.fetch$');
+  const remotes = new Set([...config.matchAll(/^remote\.(.+)\.fetch \+?refs\/heads\/\*:/gm)].map(m => m[1]));
+  if (!remotes.size) return;
+  const refs = git('for-each-ref', '--format=%(refname)', 'refs/remotes/').split('\n');
+  for (const remote of remotes) {
+    const prefix = 'refs/remotes/' + remote + '/';
+    const count = refs.filter(ref => ref.startsWith(prefix)).length;
+    if (count >= 5000) hit('wildcard', { remote, refs: count },
+      `git -C ${quote(repo)} for-each-ref --format='%(refname)' ${quote(prefix)}`);
+  }
+}
+
+const repos = paths.length ? paths.map(p => resolve(p)) : readdirSync(root)
+  .map(name => join(root, name)).filter(p => existsSync(join(p, '.git')) ||
+    (existsSync(join(p, 'HEAD')) && existsSync(join(p, 'objects'))));
+for (const repo of repos) {
+  try { scan(repo); }
+  catch (err) { console.error(repo, err.message); process.exitCode = 2; }
+}
+if (json) console.log(JSON.stringify(hits));
+else for (const { repo, rule, level, inspect, ...data } of hits) {
+  const details = Object.entries(data).map(([k, v]) => k + '=' + v).join(' ');
+  console.log(`${level} ${repo} ${rule} ${details} | ${inspect}`);
+}
+if (hits.some(h => h.level === 'ERROR')) process.exitCode = 1;
