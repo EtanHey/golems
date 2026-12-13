@@ -378,7 +378,7 @@ list_agents({agent_ids:[agent_id], detail:"full"})
     -> "Press up to edit queued messages" -> send Enter key
     -> Prompt visible but registry disagrees -> FR-06 parser ambiguity, trust the pane
   -> Token count / output unchanged, missing agent, or registry error -> UNKNOWN
-    -> Confirm authoritative run state and exclusive task owner; follow /agent-routing recovery ownership checks
+    -> Confirm authoritative run state and exclusive task ownership, and confirm the old worker is stopped or settled before starting its replacement.
     -> If unaddressable but live, or ownership/quiescence cannot be proved -> report UNKNOWN in collab; no second writer
     -> Check current runtime context occupancy per S9; missing occupancy stays UNKNOWN
     -> If responsive worker needs compaction -> /compact is permitted (R6); orc follows C14
