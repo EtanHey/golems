@@ -767,8 +767,8 @@ function detectCronState(transcript, turn, options) {
       ? {
         code: "FLEETWRAP_LOOP_ALIVE",
         ids: [],
-        action: "Identify the live loop's real task id and verify current-session ownership before stopping it; do not guess an id or stop another session's task.",
-        evidence: "terminal/stand-down state with a still-armed `/loop` / sleep-poll loop in same-turn evidence, but no verified task identity. Identify the live loop's real task id and verify current-session ownership before stopping it; do not guess an id or stop another session's task.",
+        action: "Identify the live loop's real task id and verify current-session ownership; only then use TaskStop with that verified id. Do not guess an id or stop another session's task.",
+        evidence: "terminal/stand-down state with a still-armed `/loop` / sleep-poll loop in same-turn evidence, but no verified task identity. Identify the live loop's real task id and verify current-session ownership; only then use TaskStop with that verified id. Do not guess an id or stop another session's task.",
       }
       : cronViolation(
         ["unknown-cron"],

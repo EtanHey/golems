@@ -9,7 +9,8 @@ test("CLI requires identification for an unknown loop and never targets a foreig
   expect(result.status).toBe(3);
   expect(result.stdout).toContain("FLEETWRAP_LOOP_ALIVE");
   expect(result.stdout).toContain("Identify");
-  expect(result.stdout).not.toContain("TaskStop");
+  expect(result.stdout).toContain("verify current-session ownership; only then use TaskStop with that verified id");
+  expect(result.stdout).not.toContain("unknown-loop");
   expect(result.stdout).not.toContain("foreign-loop-25");
 });
 
