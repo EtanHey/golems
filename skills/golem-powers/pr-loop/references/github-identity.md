@@ -71,3 +71,7 @@ Co-Authored-By: GPT-6.1 Sol <noreply@example.com>
 - No seat or role names. Avoid duplicate trailers if the harness adds one automatically.
 - **No effort in the trailer.**
 - Commit messages use these trailers, without the GitHub attribution line or hidden metadata.
+
+When analyzing trailers, treat them as credit markers, not a census of authorship. Missing markers
+or model versions remain unknown; never infer manual work from absence. Normalize aliases only
+with supporting evidence, and retain the raw marker and joint credits.

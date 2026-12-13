@@ -48,9 +48,9 @@ On EtanHey repos (single GitHub account), agent PR verdicts go as **PR comments*
 — inline review comments or `gh pr comment` — NOT formal self-review
 REQUEST_CHANGES (GitHub blocks self-approve/self-request-changes).
 
-**Single-GitHub-account reality:** `reviewDecision` can never reach APPROVED on
-EtanHey repos (self-approve is structurally blocked). A clean routed review at
-`headRefOid`, with any bot findings replied to, is the approval.
+**Required approvals:** a missing required approval stays blocked until an eligible reviewer supplies it.
+A clean routed PR-comment verdict does not replace that required approval. Only a verified settings error
+needs an authorized settings correction and verification; admin may skip only the up-to-date rule under [Merge Authority](pr-creation.md#merge-authority).
 
 ```
 WRONG: gh pr review --request-changes on your own PR
@@ -89,7 +89,7 @@ GitHub's `statusCheckRollup` still counts an older cancelled or failed run of a 
 from a superseded workflow run (a body or label edit, or a new push, cancels the older run),
 even after a newer run of the same check passed. `gh pr checks` shows only the newest run, so it
 hides the stale entry (seen on golems #1095 and #1096, 2026-11-02, reported by ci-hygiene).
-`BLOCKED` alone does not diagnose this: on EtanHey repos the ruleset-only self-review block above
+`BLOCKED` alone does not diagnose this: a missing required eligible approval or verified review-protection error
 also shows as `BLOCKED`. List the non-passing rollup entries:
 
 ```bash
@@ -342,6 +342,17 @@ obtained, the PR stays merged, not yet delivered, and the receipt names the gap.
 every PR in the batch; until it exists, report each PR as merged, not yet delivered, and name the receipt
 still owed.
 
+**Release timing.** Record timestamps from one clock for batch merge, main CI and full-suite
+terminal states, tag, registry availability, tap update and each host's installed probe; mark
+inapplicable milestones explicitly. Derive critical-path wall time from those intervals without
+adding overlapping waits. A release-speed target is still missed if any mandatory dependency
+alone exceeds it.
+
+**Release freezes.** Record the freeze owner, included commit range, required per-host installed
+receipts and release event. After verifying those receipts, the release owner posts the same
+receipt to release the freeze; no separate ceremonial announcement adds a gate. Excluded PRs
+stay outside that release and get their own named batch.
+
 **Single-PR batch:** a PR that alone ships to users runs this gate itself, before its release/install,
 and before its merge when merging is what deploys it.
 
@@ -402,7 +413,10 @@ cadence only after per-PR visual proof passes; builder self-QA is queued for the
 **Per-PR stop:** attach desktop and 390 px before/after screenshots, one GIF per
 animation/interaction, and e2e screenshot diffs using the PR-body Visual proof
 template. Reviewers must inspect and cite those artifacts before merge. This
-artifact gate does not replace the builder running-session batch gate below.
+artifact gate does not replace the builder running-session batch gate below. Each visual finding
+links the exact picture/state, the requested behaviour it checks, its severity under the existing
+BLOCKING/NON-BLOCKING rules, and the smallest fix. Before relaying a visual PASS, the lead opens
+the artifacts and checks the interaction against the request; unread artifacts cannot earn PASS.
 
 **The rule:** the BUILDER clicks INTO a real running session and screenshots it. Mechanical checks (PID running, commit-matches, server responds)
 are NOT a functional pass — "generated" ≠ "verified."

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -11,9 +11,40 @@ const ROLLUP = join(dirname(import.meta.dir), "rollup.mjs");
 const NOW = "2026-06-15";
 
 const roots = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
+
+function restorePermissions(path) {
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  // Links may point outside a fixture: never chmod or descend into their targets.
+  if (stat.isSymbolicLink()) return;
+  chmodSync(path, stat.mode | 0o700);
+  if (stat.isDirectory()) {
+    for (const name of readdirSync(path)) restorePermissions(join(path, name));
+  }
+}
+
+// Bun scopes hooks to the importing test file; a cached module's hook only ran
+// for its first importer. Each test entry point must register its own hook.
+function registerFixtureCleanup() {
+  afterEach(() => {
+    const errors = [];
+    for (const root of [...roots]) {
+      try {
+        restorePermissions(root);
+        rmSync(root, { recursive: true, force: true });
+        roots.splice(roots.indexOf(root), 1);
+      } catch (cause) {
+        errors.push(new Error(`Fixture cleanup failed: ${root}`, { cause }));
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, "Rollup fixtures could not be removed");
+  });
+}
 
 // Build <repo>/docs.local from { "relative/path": "content" }.
 function fixture(files) {
@@ -53,4 +84,4 @@ function listFiles(dir) {
     .sort();
 }
 
-export { afterEach, describe, expect, test, setDefaultTimeout, spawnSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync, tmpdir, basename, dirname, join, ROLLUP, NOW, roots, fixture, rollup, plan, uploadPaths, listFiles };
+export { afterEach, describe, expect, test, setDefaultTimeout, spawnSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync, tmpdir, basename, dirname, join, ROLLUP, NOW, roots, fixture, rollup, plan, uploadPaths, listFiles, registerFixtureCleanup };

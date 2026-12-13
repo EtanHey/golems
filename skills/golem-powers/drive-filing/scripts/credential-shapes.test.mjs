@@ -1,3 +1,5 @@
+import { registerFixtureCleanup } from "./rollup-test-parts/common.mjs";
+registerFixtureCleanup();
 import { test, expect } from 'bun:test';
 import { gzipSync, zstdCompressSync } from 'node:zlib';
 import { chmodSync, readFileSync } from 'node:fs';
