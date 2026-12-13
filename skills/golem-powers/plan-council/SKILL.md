@@ -51,6 +51,10 @@ Load-bearing rules from those references, so a router that stops here still gets
 - Pin every seat explicitly and verify the effective model from the pane. The Fable seat uses raw
   `claude --dangerously-skip-permissions --model claude-fable-5` because the repoGolem launcher cannot express it.
 - Supply no shared rubric. Each judge invents named dimensions and weights totaling 100.
+- Each judge forms and seals a first pass from primary evidence before reading shared audits,
+  another candidate's critique or another judge's scores. Record earlier exposure as
+  contamination; that judge is not independent confirmation for the exposed item.
+  Author-family exclusion does not cure shared-input anchoring.
 - Each judge scores every lane 1-10, checks the live repo read-only, makes findings falsifiable,
   gives GO / NO-GO / CONDITIONAL GO per gated unit, names its top three changes, signs its family,
   and ends with its agreed sentinel.
