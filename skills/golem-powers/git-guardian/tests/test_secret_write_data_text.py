@@ -192,10 +192,68 @@ def test_bsd_inplace_spellings_on_a_secret_stay_refused(sandbox, command):
 @pytest.mark.parametrize('command', [
     f"sed -i \"\" 's/a/b/' {GLOB}",
     f"sed -i '' -e 's/a/b/' {GLOB}",
+    f'rm {GLOB}; echo done',
+], ids=['sed-double-quoted-empty', 'sed-empty-then-e', 'rm-then-echo'])
+# perl -pi / perl -i -pe over a glob passed here until review r2; a perl
+# program is unbounded, so they moved to the refusals below.
+def test_backup_free_inplace_glob_passes(sandbox, command):
+    populate(sandbox[1])
+    assert hook(command, sandbox) == (0, {})
+
+
+# Review r2 B1: an in-place edit over a glob may also write or delete paths
+# its program names. The glob allowance holds only for a sed program made
+# solely of s/re/replacement/flags commands with flags g, p, I/i and digits;
+# perl programs are unbounded, so a perl in-place glob is never admitted.
+@pytest.mark.parametrize('command', [
+    f"sed -i '' 'w .env.local' {GLOB}",
+    f"sed -i '' 's/a/b/w client.key' {GLOB}",
+    f"sed --in-place 'w credentials.json' {GLOB}",
+    "sed -i '' -e 'w secrets.yaml' docs.local/evals/run1/shot?.png",
+    f"perl -pi -e 'unlink q(.env.local)' {GLOB}",
+    f"sed -i '' 'W .env.local' {GLOB}",
+    f"sed -i '' 's/a/b/W notes.txt' {GLOB}",
+    f"sed -i '' 'w notes.txt' {GLOB}",
+    f"sed -i '' 'e touch .env.local' {GLOB}",
+    f"sed -i '' 's/a/rm .env.local/e' {GLOB}",
+    f"sed -i '' 's/a/b/ge' {GLOB}",
+    f"sed -i '' 'r .env.local' {GLOB}",
+    f"sed -i '' 'R .env.local' {GLOB}",
+    f"sed -i '' -f script.sed {GLOB}",
+    f"sed -i '' --file=script.sed {GLOB}",
+    f"sed -i '' -e 's/a/b/' -e 'w .env.local' {GLOB}",
+    f"sed -i '' -e 's/a/b/' -e 's/c/d/w notes.txt' {GLOB}",
+    f"sed -i '' 's/a/b' {GLOB}",
+    f"sed -i '' 's/a/b/;w .env.local' {GLOB}",
+    f"sed -i '' 's/a/b/' -e 'w .env.local' {GLOB}",
+    f"sed -i '' 's/[/]/x/w notes.txt' {GLOB}",
+    f"sed -i '' '1s/a/b/' {GLOB}",
+    f"sed -i '' 's/a/b/$W' {GLOB}",
+    f"sed -i '' \"s/a/$W/\" {GLOB}",
+    f"sed -i '' --follow-symlinks 's/a/b/' {GLOB}",
     f"perl -pi -e 's/a/b/' {GLOB}",
     f"perl -i -pe 's/a/b/' {GLOB}",
-    f'rm {GLOB}; echo done',
-], ids=['sed-double-quoted-empty', 'sed-empty-then-e', 'perl-pi', 'perl-i-pe', 'rm-then-echo'])
-def test_backup_free_inplace_glob_passes(sandbox, command):
+    f"perl -ni -e 'print' {GLOB}",
+], ids=['r2-sed-w-env', 'r2-sed-s-wflag-key', 'r2-sed-long-w-credentials', 'r2-sed-e-w-secrets-qmark',
+        'r2-perl-unlink', 'sed-W-command', 'sed-s-Wflag', 'sed-w-plain-name', 'sed-e-command',
+        'sed-s-eflag', 'sed-s-geflag', 'sed-r-command', 'sed-R-command', 'sed-f-script',
+        'sed-long-file-script', 'sed-two-e-one-w', 'sed-two-e-one-wflag', 'sed-unparsable-unterminated',
+        'sed-s-then-w', 'sed-gnu-permuted-e', 'sed-bracket-delimiter', 'sed-address', 'sed-flag-expansion',
+        'sed-replacement-expansion', 'sed-follow-symlinks', 'perl-pi-substitution', 'perl-i-pe-substitution',
+        'perl-ni-print'])
+def test_inplace_glob_program_side_writes_stay_refused(sandbox, command):
+    populate(sandbox[1])
+    code, decision = hook(command, sandbox, {'W': '/w .env.local'})
+    assert code == 2 and SECRET_REFUSAL in decision['reason']
+
+
+@pytest.mark.parametrize('command', [
+    f"sed -i '' 's/a/b/g; s|c|d|2; s,e,f,Ip' {GLOB}",
+    f"sed -i '' -e 's/a/b/' -e 's/[0-9]/x/g' {GLOB}",
+    f"sed -i '' 's/a$/os.environ/' {GLOB}",
+    f"sed --in-place -E 's/(a|b)/c/' {GLOB}",
+    f"sed -i '' 's/a/b/\ns/w/W/i' {GLOB}",
+], ids=['sed-multi-s', 'sed-two-e-bracket', 'sed-anchor-dollar', 'sed-long-inplace-E', 'sed-newline-separated'])
+def test_substitution_only_inplace_glob_passes(sandbox, command):
     populate(sandbox[1])
     assert hook(command, sandbox) == (0, {})
