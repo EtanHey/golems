@@ -36,15 +36,15 @@ and verified change is not convergence.
 - Coverage claims start with a source census: authorized host/home/provider trees,
   plain/compressed representations, and present, indexed, archived, missing or
   excluded sources. Keep missing transcripts and excluded alternate homes visible
-  in the denominator; a provider-only sweep cannot establish all-history coverage.
+  in the denominator; a provider-only sweep cannot establish all-history coverage. Use `condense.py inventory-census` and record `deliberate_exclusions[]` ([corpus discovery](references/run-lifecycle.md#corpus-discovery--deliberate-self-exclusion--orcui-attribution)).
 - Separate live-tail from historical-backfill coverage by host, logical session,
   format and modification window. Report discovered, admitted, checkpointed,
-  indexed and excluded-old-file counts; a live canary proves no historical coverage.
+  indexed and excluded-old-file counts; a live canary does not prove historical coverage.
 - Tool-call aggregates retain the exact input-file manifest, date/mtime cutoff,
   excluded-file counts and calls observed outside the selection. Keep a raw-to-canonical
   namespace map and raw spellings; replay the cutoff to reproduce the population.
-- An index gap permits a bounded source chase only within the task's explicitly
-  authorized redacted corpus and cited coordinates. Preserve passage provenance
+- An index gap permits a bounded source chase only within the run's admitted corpus
+  (census/manifest) or the task's explicitly authorized corpus, at cited coordinates. Preserve passage provenance
   and report the index gap; prior recoveries grant no access to private session
   homes or unmasked live jobs.
 - Usage, attribution, retention and convergence comparisons follow the measurement

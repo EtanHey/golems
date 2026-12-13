@@ -247,7 +247,7 @@ SKILL-NEW item** in the weave doc's skill-candidates/edits section (the §3 (run
 
 | State | Required proof |
 |---|---|
-| **APPLIED** | Verified merged-PR or installed-artifact receipt with proof and an executed passing check; open PRs remain DISPATCHED with owner acknowledgment |
+| **APPLIED** | Verified merged-PR or installed-artifact receipt with proof and an executed passing check; an open PR is DISPATCHED only with an acknowledged owner (collab link), otherwise TRACKED |
 | **DISPATCHED** | Named owner + collab/inbox link where the owner acknowledged the item |
 | **TRACKED** | Ledger row with `confidence` + `evidence_count`, plus the exact evidence references that future weaves can re-check |
 
