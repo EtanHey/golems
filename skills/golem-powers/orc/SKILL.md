@@ -46,8 +46,8 @@ PLAN -> SPAWN -> MONITOR -> VERIFY -> REPORT
 - SPAWN -> MONITOR: All agents booted + verified (token count > 0)
 - MONITOR -> VERIFY: Agent posts "done" to collab OR hits prompt with high token count
 - VERIFY -> REPORT: All agent claims independently confirmed (/never-fabricate)
-- Any -> RECOVER: Token count unchanged across 2 consecutive checks (agent frozen)
-- RECOVER -> SPAWN: Frozen agent killed, new pane created, SAME task resent
+- Any -> RECOVER: Authoritative run evidence confirms failure; unchanged counters or an unaddressable seat mean UNKNOWN, not dead
+- RECOVER -> SPAWN: Prior writer confirmed quiescent and exclusive task ownership established; resume the same seat when possible, otherwise resend the SAME task
 
 ## Planning Topology (validated research)
 
@@ -136,7 +136,7 @@ are admin-merged instead of parked for the operator, and incident responses lead
 
 **Completion reporting:** report completed deliverables, hard blockers requiring
 operator action, and urgent errors in the lane's existing inline output and
-collab contract. Keep routine progress concise. No default external send route
+collab contract. A filed CI or backup failure alone is not an alert receipt: the existing operational channel must record its accountable reader, delivered event ID and acknowledgement deadline. Before claiming unattended coverage, verify a synthetic failure or overdue event reaches that reader. Keep routine progress concise. No default external send route
 is enabled.
 
 **Fan-out depth (gen-18 Track 1 #8):** ultracode/comprehensive/exhaustive/audit-style fan-out dispatch uses >=17 cheap-model gatherers, >=3 adversarial verifiers, loop-until-dry quality stop, and persistent collab routing through `large-plan:collab`.
@@ -207,6 +207,8 @@ If you need to check something more than once, prefer `wait_for({agent_id,...})`
 **S3.1. SLEEP IS NEVER WAITING** *(P9 friction-sprint, 2026-05-17)*
 Any `sleep N` in Bash where N ≥ 5 is rejected by `pre_tool_use.py`. Two or more `sleep`-containing Bash calls within a 60s sliding window are also blocked, even if each individual N is small — the chain itself is the anti-pattern.
 
+For T3 child and PR waits, native parent-owned completion and `/pr-loop` PR watches take precedence over the alternatives below; never poll child progress with Monitor. The addressed-mail watcher remains allowed under canon #7.
+
 For PID-wait: `until ! kill -0 $PID 2>/dev/null; do sleep 2; done` (exempt)
 For agent-wait: `mcp__cmuxlayer__wait_for(agent_id=..., target_state="done", timeout_ms=...)`
 For log-watch: the `Monitor` background tool
@@ -214,11 +216,11 @@ For addressed event watches: native Monitor or the packaged fallback per `/colla
 Timed one-shot wakes: ScheduleWakeup/CronCreate per `collab-monitor/references/cron-payloads.md`.
 For background process launch (the test scenario, not a wait): `nohup ... &` (exempt)
 
-Hook-block messages start with `🚨 SLEEP` and trigger a self-correct loop, not a flag-to-user prompt — pick one of the alternatives above and retry instead of asking. Reset window: `rm /tmp/claude-pre-tool-use-sleep-history.json`.
+Record a sleep-guard refusal and its reason; use the permitted completion or event route. Never answer it with another sleep chain, child-progress Monitor loop, or removal of the guard history.
 
 **Evidence:** 6+ sessions in the 2026-05-17 corpus produced ~50 total `sleep N` instances. Even a guardrail-blocked `sleep 180` was followed by a chained `sleep 25` 22s later (`skillcreator-60796414` events [298, 321]). The sliding-window block closes the "chain shorter sleeps" workaround that single-call thresholds leave open.
 **S4. FROZEN AGENT PROTOCOL** *(from R6)*
-Check 30 seconds after dispatch, calculate actual context usage, compact first, then kill only if needed. Evidence (paraphrased): "no — you could have compacted it instead of killing it". A frozen call is a recovery flow, not permission to absorb the work yourself.
+Investigate a reported stall using the recovery tree below: confirm the authoritative run and exclusive task owner before resuming or replacing it; an unknown registry state does not authorize another writer. Use S9 for context occupancy; responsive workers may compact, while C14 governs orc succession. Evidence (paraphrased): "no — you could have compacted it instead of killing it". A frozen call is a recovery flow, not permission to absorb the work yourself.
 **S5. COLLAB FILE SAME TURN AS SPAWN** *(from R38)*
 No collab, no spawn. Evidence: three agents were spawned in one session with zero new collab files. Compute the path first, create the file from `TEMPLATE.md`, then include it in the kickoff prompt in the same turn.
 **S6. DON'T RE-SPAWN WITH KNOWN-BROKEN METHOD** *(from R42)*
@@ -228,13 +230,13 @@ Fleet canon #6 owns launcher law; `/repogolem` owns invocation mechanics.
 **S8. PLANNER-WORKER TOPOLOGY** *(from R17)*
 Planning stays centralized, workers execute independently, and one branch belongs to one agent. Evidence: debate topology degrades sequential reasoning 39-70%. If 2+ agents work in the same repo, create native `git worktree` isolation before spawning the second one.
 **S9. MODEL MAX CALCULATION** *(from R13)*
-Calculate context usage from `token_count / model_max_tokens`; never guess from a status bar. Evidence (paraphrased): "it had 97% used out of 200,000 — but its context window is 1M!"
+Calculate context occupancy only from the runtime-reported current input/context count divided by that model's window. Cumulative billing tokens never enter this ratio. Missing current occupancy is UNKNOWN, never an inferred percentage or rotation trigger; C14 still governs orc succession. Evidence (paraphrased): "it had 97% used out of 200,000 — but its context window is 1M!"
 **S10. DEPLOY AND VERIFY RUNNING** *(from R22)*
 Merged infrastructure code is not done until the new process is actually running. Evidence: one PR merged cleanly while the old script kept running. Check the process list, LaunchAgent status, and that the old process is gone.
 **S11. BRAIN_SEARCH BEFORE DRAFTING** *(from R32)*
 Before drafting any research follow-up or technical drill-down, search BrainLayer for prior art and stored corrections on that specific choice.
 **S12. TACTICAL ANSWER FIRST** *(from R39)*
-Short tactical question, short tactical answer first. If context helps, add it after a `---` separator; do not bury the answer inside a strategy memo.
+Lead with the result or the one owner-only decision and your recommendation. Put receipts and implementation details behind links; for a short tactical question, keep the answer short. If context helps, add it after a `---` separator; do not bury the required action inside a strategy memo.
 **S13. BOOT RITUAL: FULL TOOL SUPERSET** *(replaces R9, R41)*
 Pre-fetch the full orc tool superset at boot so mid-session `ToolSearch` is near-zero. Evidence: predictable tools kept getting fetched in-session because the boot list was too narrow.
 ```text
@@ -375,13 +377,15 @@ list_agents({agent_ids:[agent_id], detail:"full"})
   -> If state is ambiguous or stuck in booting -> read_screen(lines: 50, scrollback: true)
     -> "Press up to edit queued messages" -> send Enter key
     -> Prompt visible but registry disagrees -> FR-06 parser ambiguity, trust the pane
-  -> Token count / output unchanged across 2 checks -> POSSIBLY FROZEN
-    -> FIRST: check MODEL MAX (R13) -> is context actually full?
-    -> If responsive but low context -> /compact first (R6)
-    -> If truly frozen -> read_screen(lines: 100) to capture partial work
-    -> close_surface({scope:"agent", agent_id, force:true}) -> spawn_agent({...same task...})
-    -> resend SAME task with "NOTE: partial work already done: {summary}"
-    -> If 2nd agent ALSO freezes in <5 min -> STOP. Circuit breaker.
+  -> Token count / output unchanged, missing agent, or registry error -> UNKNOWN
+    -> Confirm authoritative run state and exclusive task ownership, and confirm the old worker is stopped or settled before starting its replacement.
+    -> If unaddressable but live, or ownership/quiescence cannot be proved -> report UNKNOWN in collab; no second writer
+    -> Check current runtime context occupancy per S9; missing occupancy stays UNKNOWN
+    -> If responsive worker needs compaction -> /compact is permitted (R6); orc follows C14
+    -> If failure confirmed -> capture partial work, resume the same seat when possible
+    -> Replace only after prior writer is confirmed quiescent and exclusive ownership is established
+    -> Resend SAME task with partial-work summary
+    -> If 2nd agent ALSO fails in <5 min -> STOP. Circuit breaker.
       -> Report inline and in collab. brain_store state. Wait. Don't burn context diagnosing.
   -> Long tool call (>5 min, build/test running) -> WAIT. This is normal.
 ```
@@ -396,8 +400,8 @@ For each Claude agent with assigned gatherers/Codex workers:
    -> Worker has 0 tokens AND Claude context >50% -> ROUTING VIOLATION
    -> Nudge Claude: "Your gatherer on agent:XX is idle. Delegate remaining queries."
 3. Check worker alive: list_agents({mine:true})
-   -> Worker missing -> respawn worker immediately via spawn_agent
-   -> Resend original task. Notify the Claude agent of the new agent_id.
+   -> Worker missing -> UNKNOWN; follow the recovery tree above before any resume or replacement
+   -> After verified recovery, resend original task. Notify the Claude agent of the recovered agent_id.
 4. After sprint: audit utilization
    -> Did Claude do >30% of data gathering itself? -> Flag for process improvement
    -> Did a gather-only role change code? -> Flag the role violation

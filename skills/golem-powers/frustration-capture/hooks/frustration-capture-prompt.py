@@ -124,6 +124,50 @@ _WORKER_STATUS_OPENER = re.compile(
     r"^\s*(?:ITEM-\d+|[A-Z][A-Z0-9_-]{2,})\s+(?:BLOCKER|STATUS|UPDATE)\b"
 )
 
+# T3 origin/completion openers identify tool output even when its body quotes
+# correction words. Anchor them so a user's complaint ABOUT a notice stays live.
+_T3_TOOL_HEADER = (
+    "[T3 Code: this message came through T3 Code's tools, "
+    "not from the user typing in this chat.]"
+)
+_T3_AGENT_HEADER = re.compile(
+    r'^\s*\[T3 Code: the agent in T3 thread "[^"\n]{1,200}"'
+    r'[^\]\n]{0,300} sent this message, not the user\.\]'
+)
+_T3_NOTICE_OPENERS = (
+    re.compile(
+        r"^\s*Delegated task node:\S+ \([^\n]{1,200}\) "
+        r"\[[a-z_]+\]:[ \t]*\r?\n"
+    ),
+    re.compile(
+        r"^\s*Delegated task node:\S+ asked a question and is still working\. "
+        r"Read it with t3_pending_request_read\b"
+    ),
+    re.compile(
+        r"^\s*Delegated task node:\S+ \([^\n]{1,200}\) "
+        r"\[completed\]\. Use task_status with taskId\b"
+    ),
+    re.compile(
+        r"^\s*Update on pull request #\d+[^\n]{0,500}"
+        r"which T3 Code is watching for you\b"
+    ),
+    re.compile(
+        r"^\s*The thread you launched, \[[^\]\n]{1,200}\]"
+        r"\([^\n]{1,300}\),?[ \t]+ended: [a-z_]+\b"
+    ),
+    re.compile(
+        r"^\s*Note: the T3 server restarted, and this background work was cancelled\b"
+    ),
+)
+# Strong repetition cues work anywhere after the opener. Paragraph-leading
+# corrections also veto suppression, while child status text like "No commits
+# yet" stays quiet. Generic correction words in a result are not enough.
+_T3_LIVE_CORRECTION_CUE = re.compile(
+    r"\b(?:i told you|as i said|we spoke about|this is live)\b|"
+    r"(?:\A|\r?\n[ \t]*\r?\n)[ \t]*(?:no,|stop\b|wait\b)",
+    re.IGNORECASE,
+)
+
 # --- E14 (weave 2026-06-07): orc/lead relay + spawn-brief guard ---------------
 # 4 false fires across 3 sessions (cmux__64446d9b#15 x2, voicelayer/d42dca22#2,
 # voicelayer/da17f55d#8): correction keywords inside relay/brief instruction
@@ -243,6 +287,15 @@ _CONTINUATION_RESPONSE = re.compile(
 
 _SHORT_STANDALONE_NO = re.compile(r"^\s*no[.!?]?\s*$", re.IGNORECASE)
 
+# Exempt only the technical token, never other correction words in the prompt.
+_TECHNICAL_STOP_TERM = re.compile(
+    r"\b(?:the|a|this|that)\s+(?P<term>stop)\s+(?:hook|key)\b", re.IGNORECASE
+)
+_FIXTURE_LABEL_VALUE = re.compile(
+    r"^\s*fixture label:\s*(?P<term>wrong)\b[^.;!?\n]{0,100}\.?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 _NO_SUPPLIED_ANSWER_CUE = re.compile(
     r"^no(?:[.!?,:;]|\s*[—–])?\s+the\s+[a-z][a-z0-9 _-]{0,40}\s+is\b",
     re.IGNORECASE,
@@ -346,6 +399,20 @@ def speaker_suppresses(prompt: str) -> tuple[bool, str]:
         return (False, "")
     if not prompt:
         return (False, "")
+    t3_opener_end = 0
+    stripped = prompt.lstrip()
+    if stripped.startswith(_T3_TOOL_HEADER):
+        t3_opener_end = len(prompt) - len(stripped) + len(_T3_TOOL_HEADER)
+    else:
+        for opener in (_T3_AGENT_HEADER, *_T3_NOTICE_OPENERS):
+            match = opener.search(prompt)
+            if match:
+                t3_opener_end = match.end()
+                break
+    if t3_opener_end:
+        if _T3_LIVE_CORRECTION_CUE.search(prompt[t3_opener_end:].lstrip("\r\n")):
+            return (False, "")
+        return (True, "T3 tool-origin notification opener")
     if _RELAY_HEADER.search(prompt):
         return (True, "agent-relay header")
     if _FLEET_TICK_OPENER.search(prompt):
@@ -475,6 +542,11 @@ def span_inside_quote(prompt: str, start: int, end: int) -> bool:
 def match_is_negative_context(prompt: str, match: re.Match[str]) -> bool:
     start, end = match.span()
     matched = match.group(0).lower()
+    technical_context = {"stop": _TECHNICAL_STOP_TERM, "wrong": _FIXTURE_LABEL_VALUE}.get(matched)
+    if technical_context is not None:
+        for context_match in technical_context.finditer(prompt):
+            if (start, end) == context_match.span("term"):
+                return True
     if matched == "no":
         for regex in _NEGATIVE_NO_CONTEXTS:
             for context_match in regex.finditer(prompt):
