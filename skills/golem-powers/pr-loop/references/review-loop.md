@@ -48,7 +48,7 @@ Finish the other-vendor inner review before opening a ready PR, then apply the p
 Request a bot manually only when required evidence is missing or stale and no eligible automatic
 review already covers the current head; do not duplicate that review.
 
-Only the lead routes a reviewer invocation. Implementers and designated reviewers do their own
+Only the lead routes the other-vendor inner-loop reviewer. Implementers and designated reviewers do their own
 assigned scope; missing or blocked review goes to the lead, never an extra reviewer subprocess,
 pane or nested review. A brief may exclude style and speculative future callers, but must require
 investigation of concrete current contract violations. Uncertain findings name missing evidence
