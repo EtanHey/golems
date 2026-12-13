@@ -235,10 +235,6 @@ def validate_unreleased(entry, target, rel):
     if fold(record).startswith(fold(str(target)) + '/'):
         raise Refused('authority_file is inside the bundle it authorizes removing')
     line = entry['authority_line']
-    if any(ch in line for ch in '\0\n\r'):
-        raise Refused('authority_line must be one line')
-    if entry['version'] not in line:
-        raise Refused('authority_line must name the version it rules on')
     identity = entry.get('identity')
     if not isinstance(identity, dict) or len(identity) != 1 or not set(identity) <= {'commit', 'tag'}:
         raise Refused('identity must hold exactly one of "commit" or "tag"')
@@ -251,9 +247,17 @@ def validate_unreleased(entry, target, rel):
             raise Refused('identity tag must be a non-empty string with no whitespace')
         if tag not in (entry['version'], 'v' + entry['version']):
             raise Refused('identity tag does not match the bundle version')
+    problems = []
+    if any(ch in line for ch in '\0\n\r'):
+        problems.append('authority_line must be one line')
+    if entry['version'] not in line:
+        problems.append('authority_line must name the version it rules on')
     if not names_the_bundle(line, target.name, identity):
-        raise Refused('authority_line must name this bundle: its file name, its commit (8+ hex) or its tag, '
-                      'as a whole token')
+        problems.append('authority_line must name this bundle: its file name, its commit (8+ hex) or its tag, '
+                        'as a whole token')
+    if problems:
+        example = f'Remove {target.name} (version {entry["version"]})'
+        raise Refused('; '.join(problems) + '; example authority_line: ' + json.dumps(example, ensure_ascii=False))
 
 
 # A token ends where no further name character follows; a trailing '.' or '-' counts only when a
