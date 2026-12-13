@@ -333,6 +333,21 @@ If a provenance tool or column is missing, keep reading the frames directly, say
   described physical input such as trackpad gestures) apart from
   **Screen shows**. Input is usually invisible in a screen recording; narration alone
   never proves a UI state.
+- **Transcript uncertainty.** Treat transcription as fallible cue evidence. Check suspected
+  silence hallucinations against signal measurements; retain uncertain names and spoken-number
+  forms. Correct a transcript-derived fact only with independent visible text or a controlled
+  replay, keeping visible text separate from what was heard.
+- **Cut boundaries.** Parse transcript timecodes as full hours:minutes:seconds.fraction with
+  explicit units (`00:01:02.360` = `62.360s`), then verify the extracted start and end preserve
+  the intended phrase. Coarse word timings or resampled frames cannot prove hundredth-second sync.
+- **Masked-media release.** Have gatherers inspect original-resolution crop boundaries and
+  motion transitions where keep rectangles meet private content before release. Blur or thumbnail
+  previews cannot establish privacy. Preserve unread intervals as gaps; surviving readable private
+  text rejects the candidate, and unread required boundaries leave release unverified.
+- **Reader comparisons.** Record source hashes, requested and executed models, sampling coverage
+  and repeated-frame identities. Score blinded ground truth with pixel-only, audio-only and unseen
+  controls; audible answers cannot earn visual accuracy. Invalid, missing-read or unmatched runs
+  stay INCONCLUSIVE. Repeat matched cases before changing a reader role on accuracy or latency.
 - **Tooling failure.** A gatherer, parser or validator failure is reported as
   `TOOLING FAILURE` with the raw output path, never as "no screenshots".
 - **Slowed demo.** When a gesture is ambiguous, ask for a
