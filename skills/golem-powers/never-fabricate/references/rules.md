@@ -84,6 +84,11 @@ If you cannot use an adequate tool (Playwright not available, no browser access)
 3. **Flag in collab/PR:** "Needs manual visual verification before merge."
 4. This is honest. Claiming "fixed" without visual evidence is not.
 
+For any omitted proof, report **UNMEASURED: <exact scope and reason>** and retain the
+current-head acceptance or release blocker. Lack of a request, time or quota does not
+waive required proof. A filtered suite, scripted input or one client's result proves
+only that narrower scope; it cannot stand in for the contracted check.
+
 ## R6: URL IDENTITY RULE
 
 Never label a URL based on surrounding context. A URL is its own identity.
@@ -129,6 +134,18 @@ AFTER any agent claims "done", "complete", "live eval passed", "PR merged":
 
 **The cost of one fabricated "all green" is hours of debugging. The cost of one Read() is 2 seconds.**
 
+### Wrapped operations and lifecycle receipts
+
+Record the wrapper status, evidence-producing command's exit status, underlying
+manifest result and artifact identity separately. A formatter, `tee`, trailing `echo`
+or remote wrapper exiting zero cannot override an inner failure. Preserve producer
+errors; a missing producer status leaves the check inconclusive, never green.
+Notification acceptance likewise does not prove recipient delivery (R11).
+
+Write **ARMED**, **watched** or **snoozed** only after the mutation returns success;
+include its returned registration ID or deadline. A settle request effective at turn
+end is still a request until it takes effect, not evidence of an already settled thread.
+
 ## R9: RECOUNT-BEFORE-REPUBLISH
 
 Any numeric claim (line count, entry count, byte size, process count, PR total,
@@ -143,6 +160,10 @@ Concretely:
 
 Mechanism: stale numbers propagate. The first cite was verified; the 2nd-4th sites
 are copy-paste with drift. The fix is a publish-time re-check at the deliverable seam.
+
+Counts must also satisfy the written acceptance predicate. If a backfill requires
+exact daily parity and zero duplicates, both must hold on every day for COMPLETE.
+A two-row shortfall is INCOMPLETE even at 99.997%; rounding cannot replace equality.
 
 **Evidence:** 4 line-count fabrications 2026-05-17 night (273→342, 108→107,
 33→39, 25→26) — all from re-cite after one verified cite.
@@ -178,7 +199,7 @@ can observe that state.** This is R7 tool-adequacy applied to the machine itself
 
 | Claim | Required evidence | INADEQUATE |
 |---|---|---|
-| "cmux is leaking memory" | `ps` RSS / footprint output, read this turn | Vibes, slowness, prior-session memory |
+| "a process is leaking/growing" | Repeated physical-footprint and compressor observations; retain RSS separately | One RSS sample, a responsive ping, slowness or memory |
 | "daemon is down/up" | `pgrep -fl` / `launchctl list` output | A failed MCP call (could be the client) |
 | "a pane can't open" | An actual failed `spawn_agent` call | Assumption — call it first |
 | "battery/power is X" | `pmset -g batt` / `batt` output | Memory of an earlier reading |
@@ -188,10 +209,51 @@ proof that a message, upload, notification or report cannot be sent. Say a chann
 "blocked" only after checking every authorized method; otherwise name which methods you
 checked and which you did not.
 
+Report each notification channel as **attempted**, **accepted**, **delivered** or
+**unverified**, tied to that channel's receipt. Terminal delivery or HTTP acceptance
+does not prove mobile delivery; a missing transport is a failure of that method only.
+
+### System measurements: preserve identity, scope and units
+
+| Claim | Evidence and limits |
+|---|---|
+| Process state | Name the observed run/process, observation time and source. Detached parentage, a stale registry or missing output alone establishes neither dead, waiting nor completed. |
+| App usage | A null Spotlight last-use value is UNKNOWN. File mtime or absent metadata cannot establish NEVER_USED or justify uninstalling without independent usage evidence. |
+| Memory totals | Keep units and page size. Label virtual mappings, RSS, physical footprint, compressed bytes, available-memory estimates and swap allocation separately; unused bytes and a pressure percentage are different quantities. Validate parser changes against a saved synthetic page-counter fixture before alarming. |
+| Pressure attribution | Record host/boot identity, workload start/end samples, per-process physical/compressed footprint and swap-out deltas over the same interval. Show unattributed system growth separately. Nearly full swap during a release is correlation, not an allocator diagnosis. |
+| Growth or leak absence | A ping proves request liveness, not bounded memory. If physical footprint is unavailable, disclose the compressed/swapped-memory blind spot of an RSS fallback; do not infer that a leak is absent. |
+| Panic capacity | Check compressor segment exhaustion and the panic/boot timeline as well as free swap and disk. Largest processes remain suspects until matched workloads or allocator tracing establish cause. Available swap cannot certify safety for exhaustion of another kernel resource. |
+| Mapped-reader budget | Report reader count, per-reader mmap limit, total mapped address range and physical/compressed usage. A heap/cache-only budget is not total memory; a large virtual mapping is not resident RAM. |
+| Container memory | Separate the runtime VM's physical/compressed footprint from guest limits and resident usage; never count guest pages again in the VM total. Identify stack owners and active workloads before sizing changes. Standing allocation does not authorize stopping another owner's database or container. |
+| Reboot recovery | Record uptime, boot identity and equivalent post-boot workload; measure the subsequent growth slope before calling a reset a permanent fix. A reboot recommendation must account for in-flight work and does not identify the allocator. |
+
+### Idle models and unload
+
+Inventory weight identity, every owner process, physical/compressed allocation and
+recent requests. Test unload only on an isolated owned instance: record host, last
+observed request, idle threshold and physical/Metal readings before and after that
+threshold, then exercise the next request for correctness and paging/reload latency.
+Do not call unload useful without that next-request evidence. Unobserved activity
+from another lane is only a possible timer reset. Duplicate weight names do not prove
+services can share a runtime; idle does not authorize terminating resident apps.
+
+### Disk comparisons
+
+Record volume identity and timestamp; keep raw free bytes and important-usage
+available bytes separate, naming which metric admits the workload. Never compare
+unlike capacity semantics as one trend. After authorized cleanup, measure same-volume
+free space immediately before claiming reclaimed capacity; estimates and later
+artifact growth stay separate from that measured reclaim.
+
+For possible swap-driven disk loss, compare filesystem free space, swap allocation
+and ordinary file growth at matched same-boot times. Show unexplained deltas:
+allocated swap is not necessarily new bytes written during that interval. Do not
+recommend cache deletion when the measured source is virtual-memory backing.
+
 **Evidence:** gen-10 fabricated a "2.1GB cmux leak" and wasted a recovery round —
 real RSS was 290MB (`ps` read at the time). gen-11 boot doc rule 2: never claim a
 pane "can't open" without calling `spawn_agent` first; never claim a leak without
-`ps` RSS evidence.
+measured process-memory evidence.
 
 ## R12: FRESH SPAWN ≠ RESUMED (gen-10 weave #23, 2026-06-05)
 
@@ -229,6 +291,9 @@ Also covers:
 - **Hand-written collab timestamps** → stamp at write time with inline shell:
   `` `TZ=Asia/Jerusalem date '+%Y-%m-%d %H:%M:%S %Z'` `` — never guess offsets ahead
   of wall clock (orcui flagged 4–12 min stamp skew fleet-wide on the same day).
+- **Reconstructed baselines** → label a replay built after implementation
+  `reconstructed-baseline`. It can demonstrate old/new discrimination, but cannot
+  establish that checks were authored or run before the code.
 
 ## R14: RELAY/STT TRUST CLASS (gen-12 weave E02, 2026-06-06)
 
@@ -274,6 +339,11 @@ RIGHT: render → OPEN the artifact → check against the defect checklist →
 3. **Tool adequacy applies (R7):** "looked at" means a tool that can observe the
    content domain — image pixels viewed, audio played/transcribed. File size,
    upload success, a Drive URL, or `ls` output is metadata, not content.
+4. **Account redaction:** before publishing an account-bearing screenshot, test
+   synthetic name-only, domain-only, full-address and grouped-header identities and
+   inspect the rendered pixels. Any readable synthetic identity fails redaction,
+   even if DOM text was masked. Read real addresses at runtime; never embed them in
+   fixtures or publish them in screenshots, logs or PRs.
 
 This is the visual-artifact extension of the evidence-before-assertions law —
 applied to every delivered file.
@@ -307,6 +377,18 @@ each entity distinctly ("X is the company; Y is the tool; Z is the second accoun
 — NOT the same") so later relays cannot conflate them. This is the documented fix
 for the imp-10 repeated-critical-error class.
 
+**Provenance:** state the relationship the evidence proves: created, edited, held,
+associated, inferred or unknown. A session cwd, branch label or shared account
+association cannot establish who created an artifact without the creation event.
+
+**Performance:** label a speedup ESTIMATE until paired baseline/after measurements
+exist for the same path and workload. A brief's target is not observed performance;
+an installed CPU/latency claim requires the installed measurement receipt, not just
+the fixing commit. Name the endpoint in each latency headline: server handler, first
+byte, first sound or end-to-end client completion. Report an improved handler median
+and unchanged matched client median separately; handler percentages are not the
+user's observed speedup.
+
 Evidence is read from REAL execution only (Bash commands, tool names, tool_result
 outputs) — never assistant narrative (a worker can SAY "I checked the invoice";
 the gate wants the curl/jq that did). DETERMINISTIC: same transcript in → same
@@ -336,6 +418,17 @@ of what broke. Folded here when the superpowers plugin was dropped (XS-2) — so
    touch any of them. (L72-87)
 5. **Trace backward to the source.** Where did the bad value originate? Fix at the
    source, not where it surfaced.
+
+An allocation stack proves where objects were created, not who retains them. Keep
+the retaining owner unconfirmed until a controlled workload and object/byte-lifetime
+measurement distinguish it from other paths. If a stronger mechanism was stored or
+published, prepare an evidence-linked correction and withdraw dependent certainty.
+
+When a shipped fix's symptom returns, link the earlier acceptance receipt and later
+reproduction by artifact and trigger before declaring a regression. Reproduce the
+original trigger on old and current artifacts where available; distinguish an
+unshipped fix, an incomplete fix and a new cause of the same symptom. A matching
+symptom alone does not justify another fix round on the old hypothesis.
 
 **One hypothesis, one change.** State it ("X is the root cause because Y"), make
 the smallest change that tests it, verify. Failed? Form a NEW hypothesis — do not
@@ -373,6 +466,10 @@ threshold statements but not threshold-dependent expectations.
 - State the command and total hit count.
 - If less than the total was displayed, label it a sample.
 - Search for the thing's effects, not only its literal spelling.
+- Validate platform options on one known-positive synthetic file before a census.
+  A command error has no valid count: preserve stderr and report ERROR or UNKNOWN,
+  never zero matches. Distinguish a tool's documented no-match exit from an execution
+  error; a successful count of zero remains valid.
 
 ---
 
@@ -398,6 +495,10 @@ the timeline.
 - Prove what is serving by asserting the identity echoed in the response to a
   request for the expected resource.
 - A probe that can crash the thing it checks is worse than the gap it closes.
+- For read-only plist inspection use `plutil -p`, `plutil -lint` or a read-mode
+  parser. Extraction/conversion requires an explicit distinct output or stdout
+  destination; never let it overwrite the source. Verify the source hash stays
+  unchanged in the synthetic probe.
 
 ---
 

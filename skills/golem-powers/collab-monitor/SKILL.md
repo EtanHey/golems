@@ -158,6 +158,11 @@ while true; do
 done
 ```
 
+Before arming an artifact-deadline alert, verify that the target can produce
+the contracted artifact and marker in its current phase. Reject an impossible
+marker at registration. Read the current report before dispositioning a deadline
+alert, including one that resembles earlier noise.
+
 A marker is a handoff signal, not proof of merge, publication or installation.
 If the report is missing or malformed, the watch stays open until its deadline.
 
@@ -271,6 +276,11 @@ and reports incomplete polls. It does not detect same-size rewrites, messages
 outside the routing grammar, process death without a supervisor, or completion
 visible only in a worker registry. A crash between alert emission and persistence
 can duplicate the final alert: delivery is at-least-once.
+
+Read growing collaboration journals in bounded cursor ranges, keeping a stable
+sequence or watermark and an explicit end marker for each range. Tool-size
+truncation means an incomplete read: resume from the last verified cursor, never
+reread the whole multi-megabyte inbox as recovery.
 
 You MUST NOT poll `read_screen` in a loop for a worker outcome. For headless Codex
 workers use `codex-workflows`' `watch`: observe process completion, then read its

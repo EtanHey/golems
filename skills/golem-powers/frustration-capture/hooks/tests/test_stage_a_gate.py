@@ -9,9 +9,13 @@ regex layer (recall-preserving).
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 HOOK = Path(__file__).resolve().parent.parent / "frustration-capture-prompt.py"
 
@@ -145,3 +149,135 @@ def test_e2e_genuine_corrections_survive_negative_context_words():
     for prompt in prompts:
         out = _run_hook(prompt)
         assert "FRUSTRATION SIGNAL DETECTED" in out, f"genuine correction did not fire: {prompt!r} -> {out!r}"
+
+
+T3_HEADER = (
+    "[T3 Code: this message came through T3 Code's tools, "
+    "not from the user typing in this chat.]"
+)
+
+
+TECHNICAL_AND_T3_CASES = [
+    ("The Stop hook returns JSON.", False, False),
+    ("The Stop key is configured.", False, False),
+    ("Fixture label: wrong token.", False, False),
+    (T3_HEADER + "\nWorker report: wrong token fixture passes.", True, False),
+    ("Delegated task node:synthetic-123 (Parser: label check) [completed]:\nResult: stop after the wrong token fixture.", True, False),
+    ("<task-notification>Wrong token; stop.</task-notification>", True, False),
+    ("Stop changing the production database.", False, True),
+    ("Wrong, the answer should be 42.", False, True),
+    ("Your test uses the wrong token; change it.", False, True),
+    ("Worker report: wrong token fixture passes.", False, True),
+    ("The Stop hook is wrong; fix it.", False, True),
+    ("Fixture label: wrong token. Stop changing the database.", False, True),
+    ("No, the delegated task node:synthetic-123 (Parser check) [completed] result is wrong.", False, True),
+    ("Delegated task node:synthetic-123 is wrong; stop it.", False, True),
+    ("Delegated task node:synthetic-123 (Parser check) [completed] is wrong; stop it.", False, True),
+    ("Your T3 header is wrong: " + T3_HEADER, False, True),
+    ("Stop changing the Stop hook.", False, True),
+]
+
+
+@pytest.mark.parametrize(("prompt", "suppressed", "fires"), TECHNICAL_AND_T3_CASES)
+def test_technical_text_and_t3_notifications(prompt, suppressed, fires):
+    """Exercise the real speaker gate followed by the matcher."""
+    assert fchook.speaker_suppresses(prompt)[0] is suppressed
+    matches = [] if suppressed else fchook.detect(prompt, time.monotonic())
+    assert bool(matches) is fires
+
+
+@pytest.mark.parametrize(("prompt", "suppressed", "fires"), TECHNICAL_AND_T3_CASES)
+def test_technical_text_and_t3_stdin_stdout(prompt, suppressed, fires, tmp_path):
+    """Run the real hook with writes confined to an isolated fixture root."""
+    env = dict(os.environ, HOME=str(tmp_path),
+               FRUSTRATION_HOOK_LOG=str(tmp_path / "hook.err.log"))
+    result = subprocess.run(
+        [sys.executable, str(HOOK)], input=json.dumps({"user_prompt": prompt}),
+        text=True, capture_output=True, timeout=2, env=env,
+    )
+    assert result.returncode == 0
+    assert result.stderr == ""
+    if fires:
+        assert "FRUSTRATION SIGNAL DETECTED" in result.stdout
+    else:
+        assert result.stdout.strip() in ("", "{}")
+
+
+# Transport syntax is real-shaped; identifiers, titles and payloads are synthetic.
+T3_AGENT_HEADER = (
+    '[T3 Code: the agent in T3 thread "Synthetic parser lane" '
+    '(synthetic-thread-9) sent this message, not the user.]'
+)
+T3_NOTICE_OPENERS = [
+    pytest.param(T3_HEADER, id="tools-header"),
+    pytest.param(T3_AGENT_HEADER, id="agent-header"),
+    *[
+        pytest.param(
+            "Delegated task node:delegated-task:synthetic%3Aparser "
+            f"(Parser: synthetic label) [{status}]:",
+            id=status,
+        )
+        for status in ("completed", "failed", "cancelled", "interrupted")
+    ],
+    pytest.param(
+        "Delegated task node:synthetic-question asked a question and is still working. "
+        "Read it with t3_pending_request_read and answer the request.",
+        id="question",
+    ),
+    pytest.param(
+        "Delegated task node:synthetic-remote (Synthetic remote check) [completed]. "
+        "Use task_status with taskId synthetic-remote to read the result.",
+        id="remote-inline",
+    ),
+    pytest.param(
+        "Update on pull request #42 (Synthetic parser change), "
+        "which T3 Code is watching for you:",
+        id="pr-watch",
+    ),
+    pytest.param(
+        'The thread you launched, [Synthetic parser lane](t3-thread://synthetic-9), ended: failed',
+        id="thread-ended",
+    ),
+    pytest.param(
+        "Note: the T3 server restarted, and this background work was cancelled "
+        "before its result was available.",
+        id="server-restarted",
+    ),
+]
+
+
+@pytest.mark.parametrize("opener", T3_NOTICE_OPENERS)
+def test_real_shaped_t3_notices_stay_silent(opener, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("FRUSTRATION_HOOK_LOG", str(tmp_path / "hook.err.log"))
+    prompt = opener + "\nResult: stop at the wrong synthetic fixture.\n\nNo commits yet."
+    assert fchook.speaker_suppresses(prompt)[0] is True
+    assert _run_hook(prompt) in ("", "{}")
+
+
+@pytest.mark.parametrize("opener", T3_NOTICE_OPENERS)
+@pytest.mark.parametrize("correction", [
+    "Relayed owner correction: use the second parser, as I said earlier.",
+    "Worker result: fixture completed.\n\nWait, why are you selecting the old parser again?",
+    "Worker result: fixture completed.\n\nNo, that is wrong; select the second parser.",
+    "Worker result: fixture completed.\n\nStop editing the parser settings.",
+])
+def test_t3_notice_followed_by_live_correction_still_fires(opener, correction, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("FRUSTRATION_HOOK_LOG", str(tmp_path / "hook.err.log"))
+    prompt = opener + "\n" + correction
+    assert fchook.speaker_suppresses(prompt)[0] is False
+    assert "FRUSTRATION SIGNAL DETECTED" in _run_hook(prompt)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Delegated task node:synthetic-1 (Parser check) [completed]: is wrong; stop it.",
+    "Delegated task node:synthetic-1 (Parser check) [completed]. Stop using it.",
+    "Delegated task node:synthetic-1 asked a question incorrectly; stop it.",
+    "That update on pull request #42 which T3 Code is watching for you is wrong.",
+    "The thread you launched is wrong; stop it.",
+    "Your agent header is wrong: " + T3_AGENT_HEADER,
+])
+def test_t3_notice_mentions_and_inline_complaints_still_fire(prompt):
+    assert fchook.speaker_suppresses(prompt)[0] is False
+    assert "FRUSTRATION SIGNAL DETECTED" in _run_hook(prompt)
