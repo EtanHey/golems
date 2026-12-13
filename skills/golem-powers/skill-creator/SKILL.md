@@ -173,9 +173,8 @@ Carry this one-line instruction in the body:
 ## Eval Methodology
 
 **with_skill vs without_skill comparison is MANDATORY.** No exceptions.
-For assertion format, scoring weights, thresholds, model floor and iteration cap,
-follow the skill-creator repo's `AGENTS.md` § Evaluation Contract; for cell,
-semantic-judge, auth and cost controls, follow its § Live Testing.
+For cell, semantic-judge, auth and cost controls, follow the skill-creator repo's
+`AGENTS.md` § Live Testing.
 
 ### Eval Auth — API Keys, Never a Login
 
