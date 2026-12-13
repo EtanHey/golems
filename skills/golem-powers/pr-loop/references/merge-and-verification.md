@@ -210,7 +210,9 @@ Deployment/live claims are governed by canon #4 and the Deploy Truth Gate above.
    receipt URL and a freshness PASS. Any nonzero exit or FAIL is a stop: report it rather than re-running
    blindly. After the receipt posts, re-run any failed master/PR `ratchet` jobs. A posted comment alone does
    not re-run CI. Rules and the 120-minute grace: `standards/ratchet.md`.
-2. **Collab file** — If this PR is part of a collab, update the task board status to ✅ Done with PR number
+2. **Collab file** — If this PR is part of a collab, update the task board status with the PR number: ✅ Done when
+   the change has nothing to release or install; otherwise "merged, delivery receipt pending", then ✅ Done once
+   the batch receipt proves delivery ([Feature-Batch Gate](#feature-batch-gate), merged and done)
 3. **Roadmap** — If this PR completes a roadmap phase, update `$ORCHESTRATOR_REPO/roadmap/README.md`
 4. **BrainLayer** — `brain_store` what changed and why (tagged `pr-merged`, `<project>`)
 
@@ -326,12 +328,18 @@ in its PR while that PR is open; an unrelated defect or a defect found after mer
 The gate reruns on the new head. Record the gate results, and any `Verified-Runtime:`
 line, in the batch's closing PR body.
 
-Merged and done are separate claims. A mid-batch PR is reported merged as soon as it merges, but
-done or delivered (to the owner, to orc, or by closing its issue as done) only once the batch's install
-receipt shows the running build contains its merge commit: the version or SHA the live process or app
-reports, not the files on disk or the release tag, with `git merge-base --is-ancestor <merge> <running-sha>`
-exiting 0. One batch receipt covers every PR in the batch; until it exists, report the PR as merged, not
-yet delivered, and name the receipt still owed.
+**Merged and done.** For a change that ships in a released or installed artifact, merged and done are
+separate claims; a change with nothing to release or install (docs-only, CI-only, a repo with no install)
+is done at merge. A mid-batch PR is reported merged as soon as it merges, but done or delivered (to the
+owner, to orc, or by closing its issue) only once the batch's install receipt proves the running build
+contains its merge commit. Read the build identity from the live process or app; files on disk, a release
+tag or a cleanup receipt's root checkout SHA are not a running-build receipt. If it reports a commit of
+this repository, run `git merge-base --is-ancestor <merge> <running-commit>` (exit 0 = delivered). If it
+reports a version, map that version to exactly one release commit of this repository, read from the
+install (the release or tag the installed artifact came from), not assumed, and run the same check on
+that commit; the receipt records both. If neither can be obtained, the PR stays merged, not yet delivered,
+and the receipt names the gap. One batch receipt covers every PR in the batch; until it exists, report
+each PR as merged, not yet delivered, and name the receipt still owed.
 
 **Single-PR batch:** a PR that alone ships to users runs this gate itself, before its release/install,
 and before its merge when merging is what deploys it.
