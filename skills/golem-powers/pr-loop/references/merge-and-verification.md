@@ -334,12 +334,13 @@ is done at merge. A mid-batch PR is reported merged as soon as it merges, but do
 owner, to orc, or by closing its issue) only once the batch's install receipt proves the running build
 contains its merge commit. Read the build identity from the live process or app; files on disk, a release
 tag or a cleanup receipt's root checkout SHA are not a running-build receipt. If it reports a commit of
-this repository, run `git merge-base --is-ancestor <merge> <running-commit>` (exit 0 = delivered). If it
-reports a version, map that version to exactly one release commit of this repository, read from the
-install (the release or tag the installed artifact came from), not assumed, and run the same check on
-that commit; the receipt records both. If neither can be obtained, the PR stays merged, not yet delivered,
-and the receipt names the gap. One batch receipt covers every PR in the batch; until it exists, report
-each PR as merged, not yet delivered, and name the receipt still owed.
+this repository, run `git merge-base --is-ancestor <merge> <running-commit>` (exit 0 = delivered). A version
+counts only when the live process reports one that names its own commit (as golems release names do, e.g.
+`2026.12.12-fd129ad`); run the same check on that commit and record the version. Install metadata or a
+version that does not name its commit does not bind the running process to a build. If neither can be
+obtained, the PR stays merged, not yet delivered, and the receipt names the gap. One batch receipt covers
+every PR in the batch; until it exists, report each PR as merged, not yet delivered, and name the receipt
+still owed.
 
 **Single-PR batch:** a PR that alone ships to users runs this gate itself, before its release/install,
 and before its merge when merging is what deploys it.
