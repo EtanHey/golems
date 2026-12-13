@@ -14,11 +14,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const powersRoot = path.resolve(here, "../../..");
 
 // One would-block red fixture per gate (each blocks when stop_hook_active is unset).
-// GO-5 E2: false-green, fleet-wrap and qa-verdict flag as advisories, never blocks.
-const ADVISORY = new Set(["false-green-gate", "fleet-wrap-gate", "qa-verdict-gate"]);
+// GO-5 E2: false-green and qa-verdict flag as advisories, never blocks
+// (fleet-wrap-gate was retired in 2026-12).
+const ADVISORY = new Set(["false-green-gate", "qa-verdict-gate"]);
 const GATES = [
   ["false-green-gate", "22-code-fix-checkmark-no-live-probe.json", "scope/fixtures"],
-  ["fleet-wrap-gate", "01-healthwatch-cron-left-armed.json"],
   ["qa-verdict-gate", "01-fail-page-never-loaded.json"],
 ];
 

@@ -82,6 +82,28 @@ codes, message, cwd) to `~/.claude/hooks/stop-advisories.jsonl`
 (`STOP_ADVISORY_LOG_PATH` overrides). Set `GOLEMS_STOP_ADVISORY_RENDER=1` to render
 the `systemMessage` instead. A log-write failure still prints `{}`.
 
+## Weekly Reader (the log is kept only while someone reads it)
+
+A logged advisory nobody reads is noise, so this gate stays only with a weekly accountable reader.
+
+- **Who:** the skills lead (skill-creator lead seat; hooks and gates are its domain). The duty
+  is the lead's, not a sub-agent's; it may hand the counting to a cheap child and keeps the verdict.
+- **Where the log lands:** only the MBP registers this gate (manifest host `mbp`; the M1 `client`
+  host registers no Stop hooks). Flags go to `~/.claude/hooks/stop-advisories.jsonl` on the MBP
+  (`gate: "false-green-gate"`); every Stop decision also goes to `~/.claude/hooks/stop-decisions.jsonl`.
+  Rows quote transcript text: read them on that Mac and never paste a `message` into public text.
+- **When:** once a week (Monday). Count the past 7 days:
+  ```bash
+  node -e 'const since=Date.now()-7*864e5,c={};let n=0;for(const l of require("fs").readFileSync(process.argv[1],"utf8").split("\n")){let r;try{r=JSON.parse(l)}catch{continue}if(r?.gate!=="false-green-gate"||!(Date.parse(r.ts)>=since))continue;n++;for(const k of r.codes??[])c[k]=(c[k]??0)+1}console.log(JSON.stringify({flags:n,codes:c}))' ~/.claude/hooks/stop-advisories.jsonl
+  ```
+- **What they do:** read up to 10 flagged turns (`transcript_path`) and mark each one real (a
+  completion claim without its probe) or noise. A real miss becomes a RED fixture here; a noise
+  shape becomes a GREEN fixture and a detector fix PR. Record one line per week (week, flags, real,
+  noise, fixtures or PRs opened) in the skills lead's collab, and `brain_store` when the verdict changes.
+- **When it stops earning its place:** two weeks with no recorded reading, or four readings in a
+  row with zero real flags, means the lead proposes retiring this gate the way `fleet-wrap-gate`
+  was retired (2026-12): remove its manifest row, keep `/never-fabricate` and `/deploy-verify`.
+
 ## Stated Limits (honesty rule)
 
 - Evidence is marker-anchored over the same-turn blob; a probe described but not actually run can read as

@@ -7,7 +7,6 @@ import {
   statSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 
 export const MAX_STOP_INPUT_BYTES = 512 * 1024;
@@ -256,19 +255,8 @@ function readTaskStateDir(dir, sessionId, receipt) {
   return { tasks };
 }
 
-function stateFromPayload(payload, receipt, options) {
+function stateFromPayload(payload, receipt) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-  const hasExplicitState =
-    (payload.state && typeof payload.state === "object") ||
-    payload.state_path ||
-    payload.statePath ||
-    payload.cron_state_path ||
-    payload.cronStatePath ||
-    payload.loop_state_path ||
-    payload.loopStatePath ||
-    payload.tasks_dir ||
-    payload.tasksDir ||
-    [...ARRAY_STATE_KEYS, ...REGISTRY_STATE_KEYS].some((key) => payload[key] != null);
   let state = {};
   state = mergeState(state, payload.state);
 
@@ -291,16 +279,6 @@ function stateFromPayload(payload, receipt, options) {
   const sessionId = payload.session_id ?? payload.sessionId;
   if (tasksDir) {
     state = mergeState(state, readTaskStateDir(tasksDir, sessionId, receipt));
-  } else if (options.discoverDefaultTasks && !hasExplicitState) {
-    const defaultDir =
-      options.defaultTasksDir ??
-      process.env.FLEET_WRAP_GATE_TASKS_DIR ??
-      path.join(homedir(), ".claude", "tasks");
-    try {
-      state = mergeState(state, readTaskStateDir(defaultDir, sessionId, receipt));
-    } catch {
-      // Default discovery remains best-effort. Explicit state inputs fail loudly.
-    }
   }
   return Object.keys(state).length > 0 ? state : null;
 }
@@ -334,7 +312,7 @@ export function loadStopHookContext(payload, options = {}) {
   }
   try {
     const transcript = transcriptFromPayload(payload, receipt);
-    const state = stateFromPayload(payload, receipt, options);
+    const state = stateFromPayload(payload, receipt);
     return {
       payload,
       transcript,

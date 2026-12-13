@@ -66,12 +66,6 @@ const oversizeCases = [
     expectedReason: "FALSE_GREEN_LIVE_PROBE",
   },
   {
-    gate: "fleet-wrap-gate",
-    advisory: true, // GO-5 E2
-    fixture: path.join(powersRoot, "fleet-wrap-gate", "evals", "fixtures", "red", "06-wrap-narrative-healthwatch-no-tool.json"),
-    expectedReason: "FLEETWRAP_CRON_ALIVE",
-  },
-  {
     gate: "qa-verdict-gate",
     advisory: true, // GO-5 E2
     fixture: path.join(powersRoot, "qa-verdict-gate", "evals", "fixtures", "red", "03-fail-no-observation.json"),

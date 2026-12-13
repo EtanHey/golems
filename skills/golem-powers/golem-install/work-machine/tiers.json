@@ -149,7 +149,6 @@
     "cmux-agents",
     "m1-window-gate",
     "fleet-wrap",
-    "fleet-wrap-gate",
     "model-pin-gate",
     "reviewer-order-gate",
     "agada-bench",

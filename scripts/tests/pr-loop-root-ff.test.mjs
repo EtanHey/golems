@@ -26,7 +26,7 @@ test("cleanup receipt keeps compatible fields and delegates retirement to the co
 
 // PR 1 gateways only; later slices migrate the remaining provider/phase adapters.
 test("PR1 gateways link the lifecycle contract without the C1-C6 cleanup recipes", () => {
-  for (const relative of ["pr-loop/SKILL.md", "pr-loop/references/merge-and-verification.md", "fleet-wrap-gate/SKILL.md"]) {
+  for (const relative of ["pr-loop/SKILL.md", "pr-loop/references/merge-and-verification.md"]) {
     const file = path.resolve(here, "../../skills/golem-powers", relative);
     const text = readFileSync(file, "utf8");
     const target = text.match(/\]\(([^)]+_shared\/lifecycle\/CONTRACT\.md)\)/)?.[1];

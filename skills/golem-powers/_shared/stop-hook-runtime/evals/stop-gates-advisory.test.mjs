@@ -9,15 +9,15 @@ import { readFixture } from "./helpers.mjs";
 setDefaultTimeout(15_000);
 
 // GO-5 E2: a Stop block makes the model continue its turn ("a hook just makes
-// them try again"). These three gates keep their signal as an advisory
-// systemMessage and never emit `decision: block`. false-green and fleet-wrap
-// render it only with GOLEMS_STOP_ADVISORY_RENDER=1 (stop-advisory-quiet.test.mjs).
+// them try again"). These gates keep their signal as an advisory
+// systemMessage and never emit `decision: block`. false-green renders it only
+// with GOLEMS_STOP_ADVISORY_RENDER=1 (stop-advisory-quiet.test.mjs).
+// fleet-wrap-gate was retired in 2026-12.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const powersRoot = path.resolve(here, "../../..");
 
 const GATES = [
   ["false-green-gate", "22-code-fix-checkmark-no-live-probe.json", "scope/fixtures"],
-  ["fleet-wrap-gate", "01-healthwatch-cron-left-armed.json"],
   ["qa-verdict-gate", "01-fail-page-never-loaded.json"],
 ];
 
