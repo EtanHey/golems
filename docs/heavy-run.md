@@ -22,7 +22,16 @@ suite there runs XCTest (~1,357 s) plus ~239 s before its bun suites. A repo may
 repo, so the wait default must already outlast one holder's default budget. It covers one holder ahead, not a
 queue: a waiter queued behind another waiter on a busy slot can still time out (75). Keep `--max-wait` above the budget.
 
-It sums Darwin physical footprint (per-PID RSS fallback) or Linux RSS every two seconds and
+The ordinary `heavy-suite.py` flock wrapper also refuses slot/load expiry,
+unavailable load or lock setup, invalid load/poll/wait or memory settings, and `FORCE=1`
+with exit 75 before `SUITE START`. Nested ordinary wrappers reuse an outer
+admission only when its active run receipt, native PID/birth ancestry and live
+slot ownership agree. An inherited `HELD` marker alone is refused. Missing or
+unreadable outer records prevent nested reuse; they do not abort the outer job.
+Admission still uses the existing load threshold and 3900-second wait budget;
+waiting does not terminate the queued push or another holder.
+
+The runtime watchdog sums Darwin physical footprint (per-PID RSS fallback) or Linux RSS every two seconds and
 terminates only its new session's original process group on limit. Observed
 escapees count toward the limit but are never signaled: they produce an
 `ALARM unkillable escapee` log and exit 126. Group memory limits exit 125.

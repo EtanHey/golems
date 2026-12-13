@@ -466,8 +466,18 @@ def test_private_gate_uses_same_semaphore_as_wrapper(tmp_path, monkeypatch):
         assert record["pid"] == os.getpid()
         assert record["pid_start"] == gate.proc.start_token(os.getpid())
         assert record["executable"] == "private-regression-gate"
-        with gate.heavy_suite.acquire_slot(.01, 0, 0, executable="fixture-wrapper") as acquired:
-            assert acquired == (None, None, None), "private gate bypassed the shared semaphore"
+        # An occupied semaphore refuses START; it never grants unqueued admission.
+        with pytest.raises(ValueError, match="slot wait timed out; refusing START"):
+            with gate.heavy_suite.acquire_slot(.01, 0, 0, executable="fixture-wrapper"):
+                pytest.fail("wrapper ran while the private gate held its slot")
+        assert json.loads((tmp_path / "shared.slot0.lock").read_text()) == record
+
+    # The gate's process is still alive, but leaving its context releases the flock.
+    assert json.loads((tmp_path / "shared.slot0.lock").read_text())["state"] == "done"
+    with gate.heavy_suite.acquire_slot(.01, 0, 0, executable="fixture-wrapper") as (fd, index, record):
+        assert fd is not None and index == 0
+        assert record["pid"] == os.getpid()
+        assert record["executable"] == "fixture-wrapper"
 
 
 def test_private_gate_memory_timeout_refuses(tmp_path, monkeypatch):

@@ -125,6 +125,12 @@ def test_hard_deadline_cleans_tree(tree, mode, busy):
     if mode == 'nested': command = [sys.executable, str(SCRIPT), '--', *command]
     try:
         r = subprocess.run([sys.executable, str(SCRIPT), '--timeout-seconds', '.5', '--kill-grace-seconds', '.1', '--', *command], env=e, capture_output=True, text=True, timeout=10)
+        if mode not in ('ordinary', 'nested'):
+            assert r.returncode == 75, r.stderr
+            assert 'SUITE START' not in r.stderr
+            assert not survivors(marker)
+            assert not list((home / '.local/state/golems/runs').glob('*.cleanup.json'))
+            return
         assert r.returncode == 124, r.stderr
         lines = [line for line in r.stderr.split('\n') if 'TIMEOUT' in line]
         assert len(lines) == 1 and lines[0].startswith('heavy-suite: TIMEOUT after 0.5s; terminating suite process tree (suite_id=')
@@ -291,7 +297,7 @@ def test_finished_command_retains_live_group_leader_until_cleanup(monkeypatch):
 @pytest.mark.parametrize('closed_stdin', [False, True])
 def test_command_does_not_inherit_launch_control_pipes(tmp_path, closed_stdin):
     probe = "import os;\nfor fd in range(3,256):\n try: os.fstat(fd)\n except OSError: continue\n raise AssertionError('launch descriptor inherited')"
-    result = subprocess.run([sys.executable, str(SCRIPT), '--', sys.executable, '-c', probe], env={**env(tmp_path), 'GOLEMS_HEAVY_FORCE': '1'}, capture_output=True, text=True, timeout=5, preexec_fn=(lambda: os.close(0)) if closed_stdin else None)
+    result = subprocess.run([sys.executable, str(SCRIPT), '--', sys.executable, '-c', probe], env=env(tmp_path), capture_output=True, text=True, timeout=5, preexec_fn=(lambda: os.close(0)) if closed_stdin else None)
     assert result.returncode == 0, result.stderr
 
 
