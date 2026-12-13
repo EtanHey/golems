@@ -38,7 +38,11 @@ Before ending a turn, and before any extended wait, on EACH Mac (`environmentId`
 
 Before calling the queue converged, give every unfinished mandatory item an accountable owner and a next action tied to an authoritative event. Zero running children with ready mandatory work means act on that work, not convergence.
 
+Also list owned snoozed threads (`snoozed: true`, same scope and pagination). Check their timed duties against the plan's wake sources below: a thread snoozed to a duty's time without its scheduled task or timed send is a miss to fix now. Arm that wake before ending the turn; leave the owner's own snoozes alone.
+
 **Then your own thread.** If, after that sweep, nothing of your own is running (no running child, no background command of yours, no watcher armed for a result you still need), snooze your own lead thread to the earliest thing you expect (a child's ETA, a scheduled check, a stated deadline). On T3 seats: `t3_thread_organize {action: "snooze", threadId: <your own threadId>, snoozedUntil: <ISO>}`. Your standing addressed-mail waiter (canon #7; `/collab-monitor`) is neither of those exclusions: it never keeps you awake, and it stays armed. Snooze is sidebar state, not a wake: write the snooze time, the reason and your owned wake source (that mail waiter, or a schedule) in the plan. Snooze is not wake evidence ([waiting policy](../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns)). If Etan snoozed your thread himself, leave it as he left it (#7 there). Never settle your own lead thread: the seat stays open. (Etan, 2026-11-27, via orc.)
+
+**A timed duty needs a timed wake.** Before ending a turn that owes a reading, publish or cutoff at a set time, arm a T3 `schedule_task` for that time with the duty as its prompt, or arrange a send at that time from a seat that will be awake (for example, the orchestrator's own schedule). Record which scheduled task or sending seat and its wake source carries each timed duty in the plan. A standing mail waiter alone does not arrange that send. A snooze may accompany the wake for the sidebar; its ending starts no turn and never carries the duty.
 
 ## Quick Actions
 

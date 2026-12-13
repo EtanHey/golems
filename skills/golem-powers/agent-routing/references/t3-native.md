@@ -165,7 +165,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
 - If a timer wake is unavoidable (a Monitor `timeout_ms`, `ScheduleWakeup` `delaySeconds`, a cron or
   background-watcher interval), keep the delay inside the seat's cache window: ≤50 min on a Claude
   seat, ≤25 min on a Codex seat. Never 3600 s: wakes past the window cost Claude 7.4M tokens a week
-  (20 busts; 35 Monitor arms at 3600 s, cache audit 2026-10-19). Prefer the completion notification.
+  (20 busts; 35 Monitor arms at 3600 s, cache audit 2026-10-19). Prefer the completion notification. A one-shot `schedule_task` for a duty at a set time is not a polling timer and is outside this delay cap.
 
 ## 4. On wake: verify, relay, settle
 
@@ -250,3 +250,4 @@ Worktree bases and the single post-launch preparation read follow the canonical
 - Model per role: `standards/model-roles.json`; effort per `/large-plan` phase.
 - Codex child limits (one task per fresh child, about 2 h or 40 turns, never waiting inside a turn,
   no task that is only reading or running scripts or tests, effort caps): SKILL.md § Codex seats. Not restated here.
+- Timed duties (a reading, publish or cutoff at a set time): [large-plan § At every turn end (lead)](../../large-plan/SKILL.md#at-every-turn-end-lead). Not restated here.
