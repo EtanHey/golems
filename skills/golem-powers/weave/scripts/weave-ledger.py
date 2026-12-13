@@ -21,6 +21,14 @@ Derived from the 2026-05-29 harness `aggregate_ledger.py`, generalized:
 Input: a directory of `*.jsonl` files, one finding object per line:
   {"id","title","detail","evidence","type","track","disposition","importance","recurring"}
   (empty files are valid — a mined session that yielded nothing.)
+Convergence also requires `applied_receipt`: {"kind": "merged-pr",
+  "state": "merged", "artifact": "<PR URL>", "proof": "<proof path or URL>",
+  "verified": true, "check": {"executed": true, "result": "passed"}}.
+  Installed artifacts use kind "installed-artifact", state "installed", and an
+  artifact identifying the installed version. These are caller-verified receipts;
+  this offline aggregator validates their fields, not remote PR or machine state.
+  Missing, skipped or failed checks leave the finding open. Each (kind, artifact)
+  receipt counts once; further findings sharing it are dropped from conversion.
 
 Usage:
   python3 weave-ledger.py --findings-dir DIR [--out-dir DIR]
@@ -36,8 +44,9 @@ import json
 import os
 import sys
 
-# Canonical disposition vocabulary. Each maps to a conversion class.
-#   converged  = became a real change (counts toward conversion-to-change)
+# Canonical proposed disposition vocabulary. Conversion candidates additionally
+# need a verified applied receipt; the disposition alone never proves a change.
+#   converged  = candidate for conversion, subject to the receipt check below
 #   open       = dispatched/filed but not yet landed (in flight)
 #   dropped    = consciously not pursued — REASON REQUIRED in `detail`/`reason`
 #   confirm    = validated good behavior ("what-worked") — not a change, excluded
@@ -95,17 +104,58 @@ def load_findings(find_dir: str):
 
 
 def dedup(rows):
-    """Dedup by (track, normalized title first 50 chars); keep highest importance."""
+    """Dedup by track/title; prefer proved application, then highest importance."""
     seen = {}
     for r in rows:
         key = (r.get("track"), (r.get("title", "")[:50]).lower().strip())
-        if key not in seen or r.get("importance", 0) > seen[key].get("importance", 0):
+        rank = (applied_receipt_key(r) is not None, r.get("importance", 0))
+        if key not in seen or rank > (
+                applied_receipt_key(seen[key]) is not None, seen[key].get("importance", 0)):
             seen[key] = r
     return list(seen.values())
 
 
 def conversion_class(disp: str) -> str:
     return DISPOSITION_CLASS.get(disp, "open")
+
+
+def applied_receipt_key(row):
+    """Return a verified applied artifact's identity, or None (fail closed)."""
+    receipt = row.get("applied_receipt")
+    if not isinstance(receipt, dict) or receipt.get("verified") is not True:
+        return None
+    kind = receipt.get("kind")
+    states = {"merged-pr": "merged", "installed-artifact": "installed"}
+    if not isinstance(kind, str) or kind not in states or receipt.get("state") != states[kind]:
+        return None
+    for field in ("artifact", "proof"):
+        if not isinstance(receipt.get(field), str) or not receipt[field].strip():
+            return None
+    check = receipt.get("check")
+    if (not isinstance(check, dict) or check.get("executed") is not True
+            or check.get("result") != "passed"):
+        return None
+    return kind, receipt["artifact"].strip()
+
+
+def classify_findings(findings):
+    """Keep proposed dispositions intact; account for each applied receipt once."""
+    seen = set()
+    classes = collections.Counter()
+    for row in findings:
+        cls = conversion_class(row["disposition"])
+        if cls in ("converged", "open") and row["disposition"] in DISPOSITION_CLASS:
+            receipt = applied_receipt_key(row)
+            if receipt is None:
+                cls = "open"
+            elif receipt in seen:
+                cls = "dropped"
+            else:
+                cls = "converged"
+                seen.add(receipt)
+        row["conversion_class"] = cls
+        classes[cls] += 1
+    return classes
 
 
 def audit_dispositions(findings):
@@ -130,7 +180,7 @@ def build(find_dir, out_dir, title, tokens, strict):
     by_track = collections.Counter(r["track"] for r in findings)
     by_type = collections.Counter(r["type"] for r in findings)
     by_disp = collections.Counter(r["disposition"] for r in findings)
-    by_class = collections.Counter(conversion_class(r["disposition"]) for r in findings)
+    by_class = classify_findings(findings)
     recurring = [r for r in findings if r.get("recurring")]
     high = sorted(
         [r for r in findings if r.get("importance", 0) >= 8],
@@ -199,7 +249,8 @@ def build(find_dir, out_dir, title, tokens, strict):
     L.append("## Conversion-to-change (the only metric that matters)\n")
     L.append(
         f"- **Conversion-to-change (spec §4, ÷ total): {pct_strict}** — {converged} of "
-        f"{total} findings became a real change (MERGED-PR / PR-FILED / PR-FIX / SKILL-NEW / SKILL-EDIT). "
+        f"{total} findings have distinct verified applied receipts (merged PR or installed artifact, "
+        "with proof and an executed passing check). "
         "A weave with 0% conversion is token-waste, full stop.\n"
     )
     L.append(
@@ -208,8 +259,8 @@ def build(find_dir, out_dir, title, tokens, strict):
         "can't be 'converted').\n"
     )
     L.append(
-        f"- **In flight (open):** {open_} (DEEP-RESEARCH / FOLLOW-UP) · "
-        f"**Dropped (with reason):** {dropped} (REJECTED / PARKED / DUPLICATE) · "
+        f"- **In flight (open):** {open_} (proposed or awaiting verified application) · "
+        f"**Dropped:** {dropped} (REJECTED / PARKED / DUPLICATE, with reason, or repeated receipt) · "
         f"**Confirmations (what-worked, excluded):** {confirm} (KEEP)\n"
     )
     if cost_per_converted:
