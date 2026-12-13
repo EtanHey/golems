@@ -11,8 +11,11 @@ After the last code/config-producing phase of a /large-plan, BEFORE the producin
 1. **Different agent invocation.** The evaluator MUST be a fresh evaluator: a `delegate_task` child with `role: "review"` in T3; `Agent(...)` on a Claude terminal seat; a fresh CLI pane otherwise — not the producing agent reflecting on its own output. For `Agent(...)`, use `subagent_type=evaluator` (or a fresh `skillCreatorClaude` / `claude-code-guide` / `coderabbit` agent if no evaluator exists).
 2. **Verbatim pass criteria.** Copy every "Pass criterion" string from the /goal hook into the evaluator prompt. No paraphrasing.
 3. **Live citations.** The evaluator MUST `Read()` each file:line the producing agent cited and confirm the cited content exists. Per /never-fabricate.
-4. **Score gate.** Evaluator MUST emit a numeric score (0–10) and a verdict in `{SHIP, ITERATE, BLOCK, REJECT}`. SHIP requires ≥8/10.
+4. **Score gate.** Evaluator MUST emit a numeric score (0–10) and a verdict in `{SHIP, ITERATE, BLOCK, REJECT}`. SHIP requires ≥8/10 and verified evidence for every mandatory pass criterion; an UNVERIFIED or merely attributed receipt cannot satisfy one. Otherwise emit ITERATE or BLOCK with the missing check, regardless of the average.
 5. **No self-grading.** If the producing agent's transcript contains "evaluator replay PASS" or similar without a fresh evaluator dispatch, the /goal hook FAILS.
+
+6. **Role provenance.** Record producer, PR reviewer and phase evaluator invocation IDs. If policy permits one invocation to combine review and evaluation, label the roles combined and exclude it from claims that an independent evaluator caught a reviewer miss.
+7. **Evaluator-value claims.** Record the prior reviewer invocation and reviewed head, each unique newly reproduced blocker, and evaluations with no novel blocker. Report observed misses without a rate until the complete eligible cohort, including zero-findings runs, is counted.
 
 ## Dispatch template
 
@@ -37,7 +40,7 @@ Your job:
 3. Run /never-fabricate live-citation gate on every claim.
 4. Emit a single verdict: SHIP (≥8/10 overall) | ITERATE (specific fixes) | BLOCK (architectural rework) | REJECT (fundamental misalignment).
 
-Anti-fabrication: if you cannot verify a claim, mark it UNVERIFIED. Do not assume.
+Anti-fabrication: if you cannot verify a claim, mark it UNVERIFIED. An unverified mandatory criterion prevents SHIP regardless of the average; name the missing check. Do not assume.
 
 Output format:
 ## Verdict: <SHIP|ITERATE|BLOCK|REJECT>
