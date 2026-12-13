@@ -87,7 +87,7 @@ gh pr create --title "<type>(scope): phase N description" --body "..."
 
 ### 8. Review Cycle
 
-Wait ~20 min for reviewers (CodeRabbit, Cursor Bugbot, DeepSource). Start next phase prep while waiting.
+Wait per `/pr-loop`'s [waiting policy](../../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns). Dispatch the next phase's prep alongside the wait when finished outputs allow it ([T3-native execution](../SKILL.md#t3-native-execution-default-in-t3) step 2); never poll.
 
 For each comment:
 - **Real bug** -> Fix it
