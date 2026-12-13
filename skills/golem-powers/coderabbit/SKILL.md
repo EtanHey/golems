@@ -99,7 +99,10 @@ Implementation order for multi-item feedback:
 4. Apply complex refactors or logic changes.
 5. Test each fix individually and verify no regressions.
 
-Max 3 review-fix rounds for nitpicks. Push back when the suggestion breaks
+NON-BLOCKING nitpicks never open another review round. Follow `/pr-loop`'s size
+policy, with at most two rounds for BLOCKING findings. After the cap, the lead
+verifies the final blocking fixes or parks the unfinished behaviour; this skill
+grants no third-round exception. Push back when the suggestion breaks
 existing behavior, lacks context, violates YAGNI, conflicts with user-stated
 architecture, or is technically incorrect. If you were wrong, say
 "Checked X and you're correct. Fixing." Then fix it.
