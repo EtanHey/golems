@@ -165,6 +165,80 @@ const reviewerPr = {
   tool_input: { role: "reviewer", prompt: "Review golems #293." },
 };
 
+for (const tool_name of ["mcp__t3_code__delegate_task", "mcp__t3-code__delegate_task"]) {
+  const payload = (task, role = "review") => ({
+    hook_event_name: "PreToolUse", tool_name, tool_input: { role, task },
+  });
+
+  test(`T3 ${tool_name}: missing implementer evidence denies review`, () => {
+    const { stdout } = runHook({ payload: payload("Review the current diff.") });
+    expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(stdout.hookSpecificOutput?.permissionDecisionReason).toContain("no implementer report");
+  });
+
+  test(`T3 ${tool_name}: task report evidence is evaluated`, () => {
+    for (const [report, denied] of [["finished\nDONE_WORKER\n", false], ["DONE_WORKER\nstill editing\n", true]]) {
+      const { stdout } = runHook({
+        payload: payload("Review per {{DIR}}/report.md"), files: { "report.md": report },
+      });
+      if (denied) expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
+      else expect(stdout).toEqual({});
+    }
+  });
+
+  test(`T3 ${tool_name}: task follows a file-backed brief`, () => {
+    for (const [report, denied] of [["ok\nDONE_WORKER\n", false], ["still editing\n", true]]) {
+      const { stdout } = runHook({
+        payload: payload("Read and follow {{DIR}}/brief.md"),
+        files: { "brief.md": "Review per {{DIR}}/report.md", "report.md": report },
+      });
+      if (denied) expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
+      else expect(stdout).toEqual({});
+    }
+  });
+
+  test(`T3 ${tool_name}: cmux-only fields cannot supply evidence for task`, () => {
+    const input = payload("Review the current diff.");
+    input.tool_input.prompt = "Review per {{DIR}}/report.md";
+    input.tool_input.boot_prompt_path = "{{DIR}}/report.md";
+    const { stdout } = runHook({ payload: input, files: { "report.md": "ok\nDONE_WORKER\n" } });
+    expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
+  });
+
+  test(`T3 ${tool_name}: DONE report cannot excuse pending PR checks`, () => {
+    const { stdout, log } = runHook({
+      payload: payload("Review #293 per {{DIR}}/report.md"),
+      files: { "report.md": "ok\nDONE_WORKER\n" },
+      gh: { pr: { state: "OPEN", headRefName: "feature", headRefOid: "abc123", statusCheckRollup: [{ name: "tests", status: "IN_PROGRESS" }] }, head_age_minutes: 20 },
+    });
+    expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(stdout.hookSpecificOutput?.permissionDecisionReason).toContain("checks still running");
+    expect(log).toContain("pr view 293");
+  });
+
+  test(`T3 ${tool_name}: unrelated roles stay untouched`, () => {
+    for (const role of ["research", "implementation", "general", "reviewer", undefined]) {
+      const input = payload("Review #293", role);
+      if (role === undefined) delete input.tool_input.role;
+      const { stdout, log } = runHook({ payload: input });
+      expect(stdout).toEqual({});
+      expect(log).toBe("");
+    }
+  });
+}
+
+test("T3 reviewer-order manifest matchers retain cmux and include delegate_task on both hosts", () => {
+  const manifest = JSON.parse(readFileSync(path.join(here, "../../../../scripts/hooks/manifest.json"), "utf8"));
+  for (const host of ["mbp", "client"]) {
+    const entry = manifest.hosts[host].find((hook) => hook.id === "reviewer-order-gate");
+    const matcher = new RegExp(`^(?:${entry.matcher})$`);
+    for (const tool of ["mcp__cmux__spawn_agent", "mcp__cmuxlayer__spawn_agent", "mcp__t3_code__delegate_task", "mcp__t3-code__delegate_task"]) {
+      expect(matcher.test(tool)).toBe(true);
+    }
+    expect(matcher.test("mcp__t3_code__t3_thread_read")).toBe(false);
+  }
+});
+
 test("gh returning garbage (gate crash) fails open with an advisory", () => {
   const { stdout } = runHook({ payload: reviewerPr, gh: "echo 'not json{'" });
   expect(stdout.hookSpecificOutput?.permissionDecision).toBeUndefined();

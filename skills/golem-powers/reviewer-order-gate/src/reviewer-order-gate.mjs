@@ -1,4 +1,4 @@
-// reviewer-order-gate: a cmux reviewer spawn is allowed only once the implementer
+// reviewer-order-gate: a cmux or T3 reviewer spawn is allowed only once the implementer
 // is done. Rule (Etan, 2026-09-27, ~/.claude/CLAUDE.md § Merging): the implementer
 // goes first; a reviewer never reads a half-finished diff.
 //
@@ -21,7 +21,8 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 
-export const SPAWN_TOOL = /^mcp__cmux(layer)?__spawn_agent$/;
+export const SPAWN_TOOL = /^(?:mcp__cmux(layer)?__spawn_agent|mcp__t3[-_]code__delegate_task)$/;
+const T3_SPAWN_TOOL = /^mcp__t3[-_]code__delegate_task$/;
 export const DONE_MARKER = /^DONE_[A-Z0-9_]+$/;
 export const CLOUD_BRANCH_PREFIX = "claude/";
 export const CLOUD_STABLE_MS = 10 * 60_000;
@@ -245,9 +246,14 @@ export function evaluate(payload, opts = {}) {
   const now = opts.now ?? Date.now;
   const budgetMs = clampBudget(opts.ghBudgetMs);
   if (!payload || typeof payload !== "object") throw new GateError("payload is not an object");
-  if (!SPAWN_TOOL.test(String(payload.tool_name ?? ""))) return { verdict: "SKIP" };
-  const input = payload.tool_input ?? {};
-  if (input.role !== "reviewer") return { verdict: "SKIP" };
+  const toolName = String(payload.tool_name ?? "");
+  if (!SPAWN_TOOL.test(toolName)) return { verdict: "SKIP" };
+  const rawInput = payload.tool_input ?? {};
+  const isT3 = T3_SPAWN_TOOL.test(toolName);
+  if (rawInput.role !== (isT3 ? "review" : "reviewer")) return { verdict: "SKIP" };
+  // T3's task is its entire child brief. Do not accept cmux-only prompt fields
+  // as evidence for a task the delegated reviewer will never receive.
+  const input = isT3 ? { prompt: rawInput.task } : rawInput;
 
   try {
     const { text, briefFiles } = collectBrief(input);
