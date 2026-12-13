@@ -479,6 +479,15 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
     # pushd, popd or chdir spelling makes the expansion directory uncertain.
     glob_cwd = (cwd if depth == 0 and cwd and os.path.isabs(cwd)
                 and not re.search(r'(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])', command) else None)
+    # The glob is judged on a disk snapshot taken now. The move path asks
+    # move_history.snapshot_is_current; its history exists only inside the rm
+    # scanner's with_history pass, which has returned before this scan runs
+    # (calling it here always answers False). Admit only the case where it
+    # answers True with no earlier history: syntax it trusts, and the glob in
+    # the first command of the line (glob_first_segment below), so nothing
+    # earlier on the line can create or rename a match.
+    if glob_cwd and _git_safety._pkg.move_history.command_syntax_uncertain(command):
+        glob_cwd = None
     candidate = command.translate(str.maketrans('', '', "'\"\\"))
     guarded_context = guarded_context or bool(re.search(
         r'\.env|credentials\.|secrets?\.|\.pem\b|\.key\b', candidate))
@@ -580,7 +589,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                                      or name == 'sed' and (arg.startswith('--file=') or arg.startswith('-f') and len(arg) > 2)):
                 program_seen = True
             elif parsing_options and arg.startswith('-') and arg != '-':
-                if name == 'sed' and arg == '-i' and index + 1 < len(args) and (not args[index + 1] or args[index + 1].startswith('.')):
+                if (name == 'sed' and re.fullmatch(r'-[^-]*[iI]', arg) and index + 1 < len(args)
+                        and (not args[index + 1] or args[index + 1].startswith('.'))):
                     index += 1  # BSD's separate backup suffix, including ''.
             elif not program_seen:
                 program_seen = True
@@ -588,6 +598,37 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 files.append(arg)
             index += 1
         return files or args  # Uncertain/missing file argv remains fail-closed.
+
+    def inplace_backup(name, args):
+        """False only when the in-place edit certainly writes no backup file.
+
+        A backup (BSD sed -i/-I SUFFIX, attached or separate; GNU sed -iSUFFIX
+        or --in-place=SUFFIX; perl -i<SUFFIX>, with * naming a directory or
+        prefix) is another write destination the input glob check never saw.
+        Suffix-less under both sed flavours: exact `-i ''` and `--in-place`.
+        A bare `-i` before anything else is BSD's suffix, so it is not.
+        The scanner's tokens drop empty words (`-i ''` reads as `-i`), so the
+        sed check re-reads the line's first command keeping them; glob
+        admission is limited to that command (glob_first_segment).
+        """
+        if name == 'sed':
+            lexer = parser._impl_module('tokens')
+            keep_empty = lexer._preserve_empty_words.set(True)
+            try:
+                first = parser._shell_tokens(active, _operator_origin=True)
+            finally:
+                lexer._preserve_empty_words.reset(keep_empty)
+            end = next((index for index, word in enumerate(first) if isinstance(word, operator)
+                        and word in (';', '|', '||', '&&', '&', '(', ')', '\n')), len(first))
+            args = first[1:end]
+            for index, arg in enumerate(args):
+                if arg == '-i' and index + 1 < len(args) and args[index + 1] == '':
+                    continue
+                if arg.startswith('--in-place=') or re.match(r'-[^-]*[iI]', arg):
+                    return True
+            return False
+        return any(arg.startswith('-') and not arg.startswith('--') and 'i' in arg[1:]
+                   and not re.fullmatch(r'-[pnalsw]*i', arg) for arg in args)
 
     for i, token in enumerate(tokens[:-1]):
         write_position = i
@@ -643,7 +684,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
             if not positions[i] or name not in ('sed', 'perl', 'tee', 'cp', 'mv', 'rm', 'install', 'dd', 'ln', 'truncate', 'rsync', 'sponge'):
                 continue
             args = words[i + 1:]
-            inplace = (name == 'sed' and any(a == '--in-place' or a.startswith('--in-place=') or a.startswith('-i') for a in args)
+            # BSD sed spells in-place -I too, and inside clusters (-Ei, -nI).
+            inplace = (name == 'sed' and any(a == '--in-place' or a.startswith('--in-place=') or re.match(r'-[^-]*[iI]', a) for a in args)
                        or name == 'perl' and any(a.startswith('-') and not a.startswith('--') and 'i' in a[1:] for a in args))
             operands, directory = operands_for(name, args)
             if name in ('cp', 'mv', 'install', 'ln', 'rsync'):
@@ -676,12 +718,14 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 targets = inplace_files(name, args)
             else:
                 targets = []
-            # Glob admission: only rm and in-place sed/perl run as the bare
-            # segment command (no wrapper such as env -C, sudo or xargs that
-            # could move or defer the expansion), with real file operands.
-            bare = i == next((j for j, flag in enumerate(positions) if flag
-                              and not re.match(r'[A-Za-z_][A-Za-z0-9_]*=', words[j])), None)
-            glob_ok = bare and (name == 'rm' or inplace and targets is not args)
+            # Glob admission: only rm and backup-free in-place sed/perl, as the
+            # first word of the line's first command (no wrapper such as env -C,
+            # sudo or xargs, nor a prefix assignment, that could move or defer
+            # the expansion), with real file operands.
+            following = tokens[start + len(words)] if start + len(words) < len(tokens) else None
+            glob_first_segment = start == 0 and i == 0 and following in (None, ';', '&&')
+            glob_ok = glob_first_segment and (name == 'rm' or inplace and targets is not args
+                                              and not inplace_backup(name, args))
             if any(guarded_target(a, glob_ok) for a in targets):
                 return True
             break

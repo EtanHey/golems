@@ -114,3 +114,88 @@ def test_git_destruction_unchanged(sandbox, command):
     populate(sandbox[1])
     code, decision = hook(command, sandbox)
     assert code == 2 and decision['decision'] == 'block'
+
+
+# Review r1 B1: an in-place edit with a backup suffix writes a second file per
+# input whose name the input-glob check never saw. Every input here is an
+# ordinary shotN.png; only the backup destination differs. Any suffix keeps
+# the glob refusal: separate and attached, sed (BSD and GNU) and perl forms.
+GLOB = 'docs.local/evals/run1/*.png'
+
+
+@pytest.mark.parametrize('command', [
+    f"sed -i .bak 's/a/b/' {GLOB}",
+    f"sed --in-place=.bak 's/a/b/' {GLOB}",
+    f"perl -pi.bak -e 's/a/b/' {GLOB}",
+    f"sed -i.bak 's/a/b/' {GLOB}",
+    f"sed -I .bak 's/a/b/' {GLOB}",
+    f"sed -Ei .bak 's/a/b/' {GLOB}",
+    f"sed -i -e 's/a/b/' {GLOB}",
+    f"sed 's/a/b/' {GLOB} -i.bak",
+    f"perl -i.bak -pe 's/a/b/' {GLOB}",
+    f"perl -p -i.bak -e 's/a/b/' {GLOB}",
+    f"perl -pie 's/a/b/' {GLOB}",
+    f"perl -pi'bak/*' -e 's/a/b/' {GLOB}",
+], ids=['sed-separate-bak', 'sed-long-bak', 'perl-cluster-bak', 'sed-attached-bak', 'sed-I-separate-bak',
+        'sed-cluster-separate-bak', 'sed-bsd-suffix-is-next-word', 'sed-gnu-permuted-bak',
+        'perl-attached-bak', 'perl-separate-switch-bak', 'perl-pie-suffix-e', 'perl-star-directory'])
+def test_inplace_backup_suffix_keeps_glob_refusal(sandbox, command):
+    populate(sandbox[1])
+    code, decision = hook(command, sandbox)
+    assert code == 2 and SECRET_REFUSAL in decision['reason']
+
+
+@pytest.mark.parametrize('command', [
+    f"sed -i .pem 's/a/b/' {GLOB}",
+    f"sed -i.key 's/a/b/' {GLOB}",
+    f"sed -I.pem 's/a/b/' {GLOB}",
+    f"sed --in-place=.key 's/a/b/' {GLOB}",
+    f"perl -pi.pem -e 's/a/b/' {GLOB}",
+    f"perl -i.key -pe 's/a/b/' {GLOB}",
+    f"perl -pi'.env*' -e 's/a/b/' {GLOB}",
+    f"perl -pi'.env/*' -e 's/a/b/' {GLOB}",
+], ids=['sed-separate-pem', 'sed-attached-key', 'sed-I-attached-pem', 'sed-long-key', 'perl-cluster-pem',
+        'perl-attached-key', 'perl-star-env-prefix', 'perl-star-env-directory'])
+def test_backup_named_like_a_secret_stays_refused(sandbox, command):
+    populate(sandbox[1])
+    code, decision = hook(command, sandbox)
+    assert code == 2 and SECRET_REFUSAL in decision['reason']
+
+
+# The disk snapshot must be current: nothing earlier on the line may create or
+# rename a match, and the line must hold no syntax the snapshot rule distrusts
+# (the cases where move_history.snapshot_is_current answers False).
+@pytest.mark.parametrize('command', [
+    f'touch docs.local/evals/run1/.env.png; rm {GLOB}',
+    f"touch docs.local/evals/run1/.env.png && sed -i '' 's/a/b/' {GLOB}",
+    f'rm {GLOB} | cat',
+    f'rm {GLOB} 2>/dev/null',
+    f'X=1 rm {GLOB}',
+], ids=['create-then-rm', 'create-then-sed', 'piped', 'redirected', 'prefix-assignment'])
+def test_stale_or_uncertain_glob_snapshot_stays_refused(sandbox, command):
+    populate(sandbox[1])
+    code, decision = hook(command, sandbox)
+    assert code == 2 and SECRET_REFUSAL in decision['reason']
+
+
+# BSD sed spells in-place -I and inside clusters; those edits are in-place too.
+@pytest.mark.parametrize('command', [
+    "sed -I '' 's/a/b/' .env.local",
+    "sed -Ei '' 's/a/b/' .env.local",
+    "sed -nI .bak 's/a/b/' .env.local",
+], ids=['sed-I-empty', 'sed-cluster-i-empty', 'sed-cluster-I-bak'])
+def test_bsd_inplace_spellings_on_a_secret_stay_refused(sandbox, command):
+    code, decision = hook(command, sandbox)
+    assert code == 2 and SECRET_REFUSAL in decision['reason']
+
+
+@pytest.mark.parametrize('command', [
+    f"sed -i \"\" 's/a/b/' {GLOB}",
+    f"sed -i '' -e 's/a/b/' {GLOB}",
+    f"perl -pi -e 's/a/b/' {GLOB}",
+    f"perl -i -pe 's/a/b/' {GLOB}",
+    f'rm {GLOB}; echo done',
+], ids=['sed-double-quoted-empty', 'sed-empty-then-e', 'perl-pi', 'perl-i-pe', 'rm-then-echo'])
+def test_backup_free_inplace_glob_passes(sandbox, command):
+    populate(sandbox[1])
+    assert hook(command, sandbox) == (0, {})
