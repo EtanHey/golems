@@ -764,10 +764,12 @@ function detectCronState(transcript, turn, options) {
   if (arming.bannedPoller) {
     const isLoop = LOOP_CMD_RE.test(ev.cmdBlob) || LOOP_CMD_RE.test(ev.cronPayload) || NARRATIVE_LOOP_RE.test(ev.text);
     violations.push(isLoop
-      ? loopViolation(
-        ["unknown-loop"],
-        "terminal/stand-down state with a still-armed `/loop` / sleep-poll loop in same-turn evidence. Exact cleanup action: TaskStop unknown-loop.",
-      )
+      ? {
+        code: "FLEETWRAP_LOOP_ALIVE",
+        ids: [],
+        action: "Identify the live loop's real task id and verify current-session ownership before stopping it; do not guess an id or stop another session's task.",
+        evidence: "terminal/stand-down state with a still-armed `/loop` / sleep-poll loop in same-turn evidence, but no verified task identity. Identify the live loop's real task id and verify current-session ownership before stopping it; do not guess an id or stop another session's task.",
+      }
       : cronViolation(
         ["unknown-cron"],
         "terminal/stand-down state with a still-armed health-watch/status-poll cron in same-turn evidence. Exact cleanup action: delete cron unknown-cron.",
