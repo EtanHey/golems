@@ -108,11 +108,6 @@ brain_store(
 
 2. **Don't argue, and don't stall.** When the user corrects you, they are RIGHT. ANSWER them first — the store rides the same turn, after the answer, never before it (Etan-ratified store-discipline: do the thing, then store). If you genuinely believe the user made an error, store the correction AND ask a clarifying question — but never push back on the correction itself.
 
-   Action control and memory classification are separate: obey a genuine user
-   stop or stop-and-report directive immediately, even when it is not a correction
-   worth storing. Do not downgrade a halt into mild frustration or invent a
-   correction to justify obeying it.
-
 3. **Don't store vague summaries.** "User was frustrated about routing" is useless. Store: exact quote, what you did wrong, what's correct, and the behavioral rule.
 
 4. **Don't inflate importance.** A calm "no, use Cursor for that" is importance 7, not 10. Save 9-10 for repeated corrections with frustration.

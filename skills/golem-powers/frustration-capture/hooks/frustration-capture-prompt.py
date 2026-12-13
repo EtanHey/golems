@@ -130,8 +130,42 @@ _T3_TOOL_HEADER = (
     "[T3 Code: this message came through T3 Code's tools, "
     "not from the user typing in this chat.]"
 )
-_T3_COMPLETION_OPENER = re.compile(
-    r"^\s*Delegated task node [^\n]{1,200}? \[completed\][ \t]*(?:\r?\n|$)"
+_T3_AGENT_HEADER = re.compile(
+    r'^\s*\[T3 Code: the agent in T3 thread "[^"\n]{1,200}"'
+    r'[^\]\n]{0,300} sent this message, not the user\.\]'
+)
+_T3_NOTICE_OPENERS = (
+    re.compile(
+        r"^\s*Delegated task node:\S+ \([^\n]{1,200}\) "
+        r"\[[a-z_]+\]:[ \t]*\r?\n"
+    ),
+    re.compile(
+        r"^\s*Delegated task node:\S+ asked a question and is still working\. "
+        r"Read it with t3_pending_request_read\b"
+    ),
+    re.compile(
+        r"^\s*Delegated task node:\S+ \([^\n]{1,200}\) "
+        r"\[completed\]\. Use task_status with taskId\b"
+    ),
+    re.compile(
+        r"^\s*Update on pull request #\d+[^\n]{0,500}"
+        r"which T3 Code is watching for you\b"
+    ),
+    re.compile(
+        r"^\s*The thread you launched, \[[^\]\n]{1,200}\]"
+        r"\([^\n]{1,300}\),?[ \t]+ended: [a-z_]+\b"
+    ),
+    re.compile(
+        r"^\s*Note: the T3 server restarted, and this background work was cancelled\b"
+    ),
+)
+# Strong repetition cues work anywhere after the opener. Paragraph-leading
+# corrections also veto suppression, while child status text like "No commits
+# yet" stays quiet. Generic correction words in a result are not enough.
+_T3_LIVE_CORRECTION_CUE = re.compile(
+    r"\b(?:i told you|as i said|we spoke about|this is live)\b|"
+    r"(?:\A|\r?\n[ \t]*\r?\n)[ \t]*(?:no,|stop\b|wait\b)",
+    re.IGNORECASE,
 )
 
 # --- E14 (weave 2026-06-07): orc/lead relay + spawn-brief guard ---------------
@@ -365,7 +399,19 @@ def speaker_suppresses(prompt: str) -> tuple[bool, str]:
         return (False, "")
     if not prompt:
         return (False, "")
-    if prompt.lstrip().startswith(_T3_TOOL_HEADER) or _T3_COMPLETION_OPENER.search(prompt):
+    t3_opener_end = 0
+    stripped = prompt.lstrip()
+    if stripped.startswith(_T3_TOOL_HEADER):
+        t3_opener_end = len(prompt) - len(stripped) + len(_T3_TOOL_HEADER)
+    else:
+        for opener in (_T3_AGENT_HEADER, *_T3_NOTICE_OPENERS):
+            match = opener.search(prompt)
+            if match:
+                t3_opener_end = match.end()
+                break
+    if t3_opener_end:
+        if _T3_LIVE_CORRECTION_CUE.search(prompt[t3_opener_end:].lstrip("\r\n")):
+            return (False, "")
         return (True, "T3 tool-origin notification opener")
     if _RELAY_HEADER.search(prompt):
         return (True, "agent-relay header")
