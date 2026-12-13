@@ -326,6 +326,13 @@ in its PR while that PR is open; an unrelated defect or a defect found after mer
 The gate reruns on the new head. Record the gate results, and any `Verified-Runtime:`
 line, in the batch's closing PR body.
 
+Merged and done are separate claims. A mid-batch PR is reported merged as soon as it merges, but
+done or delivered (to the owner, to orc, or by closing its issue as done) only once the batch's install
+receipt shows the running build contains its merge commit: the version or SHA the live process or app
+reports, not the files on disk or the release tag, with `git merge-base --is-ancestor <merge> <running-sha>`
+exiting 0. One batch receipt covers every PR in the batch; until it exists, report the PR as merged, not
+yet delivered, and name the receipt still owed.
+
 **Single-PR batch:** a PR that alone ships to users runs this gate itself, before its release/install,
 and before its merge when merging is what deploys it.
 
