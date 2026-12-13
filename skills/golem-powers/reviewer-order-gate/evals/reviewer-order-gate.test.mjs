@@ -171,7 +171,8 @@ for (const tool_name of ["mcp__t3_code__delegate_task", "mcp__t3-code__delegate_
   });
 
   test(`T3 ${tool_name}: missing implementer evidence denies review`, () => {
-    const { stdout } = runHook({ payload: payload("Review the current diff.") });
+    const { stdout } = runHook({ payload: payload("Review https://github.com/EtanHey/golems/pull/293."),
+      gh: { pr: { state: "OPEN", headRefName: "feature", headRefOid: "abc123", statusCheckRollup: [] }, head_age_minutes: 20 } });
     expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
     expect(stdout.hookSpecificOutput?.permissionDecisionReason).toContain("no implementer report");
   });
@@ -179,7 +180,8 @@ for (const tool_name of ["mcp__t3_code__delegate_task", "mcp__t3-code__delegate_
   test(`T3 ${tool_name}: task report evidence is evaluated`, () => {
     for (const [report, denied] of [["finished\nDONE_WORKER\n", false], ["DONE_WORKER\nstill editing\n", true]]) {
       const { stdout } = runHook({
-        payload: payload("Review per {{DIR}}/report.md"), files: { "report.md": report },
+        payload: payload("Review https://github.com/EtanHey/golems/pull/293 per {{DIR}}/report.md"), files: { "report.md": report },
+        gh: "echo 'not found' >&2; exit 1",
       });
       if (denied) expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
       else expect(stdout).toEqual({});
@@ -190,7 +192,8 @@ for (const tool_name of ["mcp__t3_code__delegate_task", "mcp__t3-code__delegate_
     for (const [report, denied] of [["ok\nDONE_WORKER\n", false], ["still editing\n", true]]) {
       const { stdout } = runHook({
         payload: payload("Read and follow {{DIR}}/brief.md"),
-        files: { "brief.md": "Review per {{DIR}}/report.md", "report.md": report },
+        files: { "brief.md": "Review https://github.com/EtanHey/golems/pull/293 per {{DIR}}/report.md", "report.md": report },
+        gh: "echo 'not found' >&2; exit 1",
       });
       if (denied) expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
       else expect(stdout).toEqual({});
@@ -198,22 +201,78 @@ for (const tool_name of ["mcp__t3_code__delegate_task", "mcp__t3-code__delegate_
   });
 
   test(`T3 ${tool_name}: cmux-only fields cannot supply evidence for task`, () => {
-    const input = payload("Review the current diff.");
+    const input = payload("Review https://github.com/EtanHey/golems/pull/293.");
     input.tool_input.prompt = "Review per {{DIR}}/report.md";
     input.tool_input.boot_prompt_path = "{{DIR}}/report.md";
-    const { stdout } = runHook({ payload: input, files: { "report.md": "ok\nDONE_WORKER\n" } });
+    const { stdout } = runHook({ payload: input, files: { "report.md": "ok\nDONE_WORKER\n" }, gh: "echo 'not found' >&2; exit 1" });
     expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
   });
 
-  test(`T3 ${tool_name}: DONE report cannot excuse pending PR checks`, () => {
+  test(`T3 ${tool_name}: r1 pending CI with DONE warns and allows`, () => {
     const { stdout, log } = runHook({
       payload: payload("Review #293 per {{DIR}}/report.md"),
       files: { "report.md": "ok\nDONE_WORKER\n" },
       gh: { pr: { state: "OPEN", headRefName: "feature", headRefOid: "abc123", statusCheckRollup: [{ name: "tests", status: "IN_PROGRESS" }] }, head_age_minutes: 20 },
     });
-    expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
-    expect(stdout.hookSpecificOutput?.permissionDecisionReason).toContain("checks still running");
+    expect(stdout.hookSpecificOutput?.permissionDecision).toBeUndefined();
+    expect(stdout.hookSpecificOutput?.additionalContext).toContain("checks still running");
     expect(log).toContain("pr view 293");
+  });
+
+  test(`T3 ${tool_name}: r1 cross-repo bare PR lookup warns and allows`, () => {
+    for (const gh of [
+      "echo 'GraphQL: Could not resolve to a PullRequest with the number of 211.' >&2; exit 1",
+      { pr: { state: "MERGED", headRefName: "feature", headRefOid: "abc123", statusCheckRollup: [{ name: "tests", status: "IN_PROGRESS" }] }, head_age_minutes: 20 },
+      { pr: { state: "CLOSED", headRefName: "feature", headRefOid: "abc123", statusCheckRollup: [] }, head_age_minutes: 20 },
+    ]) {
+      const input = payload("Review golems #211.");
+      input.cwd = "{{DIR}}/lead-repo";
+      const { stdout } = runHook({ payload: input, files: { "lead-repo/README.md": "lead repo" }, gh });
+      expect(stdout.hookSpecificOutput?.permissionDecision).toBeUndefined();
+      expect(stdout.hookSpecificOutput?.additionalContext).toContain("#211");
+    }
+  });
+
+  test(`T3 ${tool_name}: r1 plan evaluator without PR stays untouched`, () => {
+    for (const task of [
+      "Review the plan at {{DIR}}/plan.md and score it 0-10.",
+      "You are an adversarial evaluator.\nPLAN: {{DIR}}/plan.md\nPRODUCING AGENT'S OUTPUT: {{DIR}}/report.md\nPASS CRITERIA: tests pass",
+      "Read and follow {{DIR}}/brief.md",
+    ]) {
+      const { stdout, log } = runHook({ payload: payload(task), files: {
+        "plan.md": "# Plan\nPhase 1 ...", "report.md": "Work finished, files at x.\nTASK_DONE\n",
+        "brief.md": "Review the plan at {{DIR}}/plan.md",
+      } });
+      expect(stdout).toEqual({});
+      expect(log).toBe("");
+    }
+  });
+
+  test(`T3 ${tool_name}: r1 fleet DONE markers allow pending PR review`, () => {
+    for (const marker of ["DONE_WORKER", "TASK_DONE", "DONE", "DONE: finished", "### worker -> @lead - 2026-12-13 DONE: finished"]) {
+      const { stdout } = runHook({ payload: payload("Review https://github.com/EtanHey/golems/pull/293 per {{DIR}}/report.md"),
+        files: { "report.md": `finished\n${marker}\n` },
+        gh: { pr: { state: "OPEN", headRefName: "feature", headRefOid: "abc123", statusCheckRollup: [] }, head_age_minutes: 20 },
+      });
+      expect(stdout.hookSpecificOutput?.permissionDecision).toBeUndefined();
+      expect(stdout.hookSpecificOutput?.additionalContext).toContain("no checks reported");
+    }
+  });
+
+  test(`T3 ${tool_name}: r1 open pending PR without implementer DONE still denies`, () => {
+    for (const report of ["still editing", "TASK_DONE\nstill editing", "NOT_DONE: editing"]) {
+      const { stdout } = runHook({ payload: payload("Review https://github.com/EtanHey/golems/pull/293 per {{DIR}}/report.md"),
+        files: { "report.md": report },
+        gh: { pr: { state: "OPEN", headRefName: "feature", headRefOid: "abc123", statusCheckRollup: [{ name: "tests", status: "IN_PROGRESS" }] }, head_age_minutes: 20 },
+      });
+      expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
+    }
+  });
+
+  test(`T3 ${tool_name}: r1 full URL not found retains evidence denial`, () => {
+    const { stdout } = runHook({ payload: payload("Review https://github.com/EtanHey/golems/pull/211"),
+      gh: "echo 'not found' >&2; exit 1" });
+    expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
   });
 
   test(`T3 ${tool_name}: unrelated roles stay untouched`, () => {
