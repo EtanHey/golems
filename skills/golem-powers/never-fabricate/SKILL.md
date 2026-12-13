@@ -136,11 +136,11 @@ Read the rule before applying it; this index is only for routing.
 | Rule | One line |
 |---|---|
 | R6 URL identity | Never label a URL from surrounding context; the fetcher names it. |
-| R7 Tool adequacy (visual gate) | The verifying tool must be able to observe the claimed property; text tools cannot verify visuals. Receipt format + escalation inside. |
-| R8 Agent completion | Verify any agent's "done" yourself before reporting it (`gh` for PR state, not `git log`). |
+| R7 Tool adequacy (visual gate) | Use a tool that observes the property; label omitted proof UNMEASURED and keep its blocker. |
+| R8 Agent completion | Verify the underlying command, manifest and artifact; wrapper success and lifecycle requests need their own receipts. |
 | R9 Recount before republish | A number that appears in ≥2 artifacts is re-measured at publish time, never re-cited. |
 | R10 Live citation | Every `path:line` citation is backed by a Read of that path within the last 5 turns. |
-| R11 System-state claims | RAM, daemons, processes, power, disk, a blocked delivery channel: claims need output from a tool that observes them. |
+| R11 System-state claims | RAM, daemons, processes, power, disk and blocked delivery channels need observed evidence; delivery receipts are per channel. |
 | R12 Fresh spawn ≠ resumed | Never call a fresh-spawned agent "resumed", or the reverse. |
 | R13 Synthesized time | No durations or relative times from guesswork; derive from logged clocks or say unknown. |
 | R14 Relay/STT trust class | Relayed or dictated quotes and names rank below typed user turns. |

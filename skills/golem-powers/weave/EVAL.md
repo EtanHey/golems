@@ -14,12 +14,15 @@
   token-waste, full stop") — `KEEP` confirmations stay in the denominator so the
   ratio can't be flattered by reclassifying findings as not-actionable.
 - **Refined = converged ÷ actionable**, where actionable = converged + open
-  (`DEEP-RESEARCH`,`FOLLOW-UP`) + dropped (`REJECTED`,`PARKED`,`DUPLICATE`);
+  (awaiting verified application) + dropped (`REJECTED`,`PARKED`,`DUPLICATE`);
   `KEEP` excluded (you can't "convert" a validated what-worked). Informative, but
   the strict number is the gate.
-- **Converged** (numerator): `MERGED-PR`, `PR-FILED`, `PR-FIX`, `SKILL-NEW`,
-  `SKILL-EDIT`. (`PR-FILED` = PR open, not yet merged; `FOLLOW-UP-FILED` = alias
-  of `FOLLOW-UP`.)
+- **Converged** (numerator): findings with a verified `applied_receipt` for a merged
+  PR or installed artifact, with artifact/proof references and an executed passing
+  check. Proposed dispositions, including `PR-FILED` and `SKILL-EDIT`, stay open
+  without that receipt; skipped checks never certify application. The offline
+  aggregator validates recorded fields; live `rescore` verifies state. Receipt reuse
+  is reported separately. (`FOLLOW-UP-FILED` = alias of `FOLLOW-UP`.)
 - **Secondary:** token cost per acted-on finding = total weave tokens ÷ converged.
   This is the number that says whether a given weave was worth running.
 - **Secondary:** corrections per 100 user messages, per model and bucket, emitted by

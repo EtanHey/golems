@@ -627,11 +627,46 @@ system-reminder injections, slash/local-command expansions (`<command-name>`, `<
 still belong in the denominator.
 
 Disposition → conversion class (what `weave-ledger.py` enforces): **converged** =
-`MERGED-PR`/`PR-FILED`/`PR-FIX`/`SKILL-NEW`/`SKILL-EDIT`; **open** =
+findings with a verified `applied_receipt` for a merged PR or installed artifact,
+with artifact/proof references and an executed passing check; **open** = proposed
+application without that receipt, including `PR-FILED` and `SKILL-EDIT`, or pending
 `DEEP-RESEARCH`/`FOLLOW-UP`; **dropped** (reason REQUIRED) =
 `REJECTED`/`PARKED`/`DUPLICATE`; **confirmation** (excluded from the refined
 denominator) = `KEEP`. (`PR-FILED` = PR opened but not yet merged;
-`FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.)
+`FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.) Skipped checks never
+certify application; the offline aggregator validates recorded fields, live
+`rescore` verifies state, and receipt reuse is reported separately.
+
+### Re-score verified rows
+
+```bash
+python3 scripts/weave-ledger.py rescore --rows verified.jsonl late.jsonl --landings landings.jsonl --out convergence/
+```
+
+Update rows amend their `base_row_id` and count once; supplied fields overwrite
+base fields. `fable_final_disposition` wins when set. Landings JSONL joins by
+base `id`, with optional `owner`, `applied_receipt`, or `rejected` as `{reason}` or a reason string.
+Rows may also carry `applied_receipt` directly. The receipt uses the build-mode
+contract. Live merged-PR checks use `artifact` as the PR URL and `proof` as an
+immutable commit URL in that repository; `gh pr view` must confirm MERGED and the
+exact merge SHA before `verified/check` pass. The PR base must equal its
+repository's default branch, or the receipt's explicit `base` when supplied.
+Installed receipts require recorded `state: installed`, `verified: true`, and an
+executed passing check. Their proof must be an existing file inside the base
+finding's input-file directory; relative paths resolve there. Absolute paths
+and symlinks escaping it are refused. Existence cannot upgrade a failed receipt.
+`--offline` trusts recorded fields without network or filesystem proof checks.
+
+Each non-KEEP row is **landed**, **rejected with an explicit reason**, or **open
+with its owner** (landings owner, then track, then unassigned). Drop reasons use
+`reason` or `detail`, as build does; landings may supply `rejected: {reason}` or
+a nonempty reason string. Unreasoned drops stay open; KEEP is retained as excluded.
+Unknown or non-string dispositions stay open and appear in `violations`. `CONVERGENCE.md` and `convergence.json`
+contain the three counts, every folded row, and open rows by owner. Inputs are
+read only; only `--out` is written. Shared receipts certify every citing finding
+and their reuse is reported separately. Rescore counts stable base ids, not
+build's `(track, title[:50])` dedup groups: supply already-deduped verified rows
+before comparing denominators. Automatic title dedup remains a follow-up.
 
 Rules (inherit `/never-fabricate` + the `session-miner` discipline): verbatim
 evidence with a `[line N]` or `digest §N` cite; miners cite the **raw `type:user`

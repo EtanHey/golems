@@ -13,6 +13,12 @@ _QUOTED_TILDE = re.compile('[\'"]~')
 _HISTORY = ContextVar('move_glob_history', default=None)
 
 
+def command_syntax_uncertain(command):
+    """Redirections and substitutions can write outside the argv model."""
+    return (any(char in command for char in '<>`') or '$(' in command or '${' in command
+            or '\\' in command or _QUOTED_TILDE.search(command) is not None)
+
+
 def with_history(function):
     @wraps(function)
     def inspect(api, command, **options):
@@ -20,9 +26,8 @@ def with_history(function):
         state = {
             'segments': list(parent['segments']) if parent else [],
             'unknown_cwd': parent['unknown_cwd'] if parent else False,
-            # Redirections and substitutions can write outside the argv model.
             'uncertain_syntax': bool(parent and parent['uncertain_syntax'])
-                or any(char in command for char in '<>`') or '$(' in command or '${' in command or '\\' in command or _QUOTED_TILDE.search(command) is not None,
+                or command_syntax_uncertain(command),
         }
         token = _HISTORY.set(state)
         try:

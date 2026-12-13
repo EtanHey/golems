@@ -1,3 +1,5 @@
+import { registerFixtureCleanup } from "./rollup-test-parts/common.mjs";
+registerFixtureCleanup();
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync, readdirSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";

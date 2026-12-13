@@ -34,6 +34,11 @@ Attribution: Etan, 2026-10-26.
 
 This section is the single source of truth for fleet routing. Fleet canon, global instructions, collab templates and other skills point here; models resolve through `standards/model-roles.json`.
 
+A temporary lane override records its issuing authority, affected rule and source, exact scope,
+effective time, and expiry or landing PR. Verify the authority and link the replacement before
+applying it. Recency alone never waives repository data, secret or access boundaries; model,
+effort and review safeguards still apply to task-scoped model choices (§ Codex seats).
+
 ### Using the pools (owner ruling 2026-12-11)
 
 Use every pool: Claude, Codex, Antigravity and Grok, each only for the work its route in this file allows. Before you pick or size work, read the pool's room in `~/.config/tokenlayer/usage.json` (its 5-hour and weekly windows). Reading that room to size a batch is the dispatcher planning before it dispatches, not a usage brake: nothing pauses, slows or refuses an agent that is already running (fleet canon #5). Only these limits apply:
@@ -161,6 +166,11 @@ Proven T3 Deep-scan route (try it before the interim below): from the lead, `del
 
 **T3 seats (interim):** If the Deep scan can't start from a T3 seat ("the parent must provide a managed filesystem permission profile"), run a Standard scan with its scope widened to every touched auth/guard path, plus one full-repo Standard pass. Record in the PR body: "Deep scan unavailable from T3 (interim)", both scans' scope, and their reported token use. Tell the Claude security reviewer, before its round, that Deep was unavailable and which Standard scopes ran. Cost is never a reason to skip either pass.
 
+A security-policy refusal means the review is unavailable, not that the scan passed or a product
+defect was found. Retain the refusal category and changed-file coverage manifest, report the gap
+to the lead, and use only the active defensive-review route. Never repeat a denied operation
+through another transport to evade the denial.
+
 When Daybreak Blue returns, evaluate its first security PRs: if they show more review rounds or more defects than the prior route, flip the pair (`claude.judgment` implements, Daybreak Blue reviews) and record the evidence in the PR bodies (carried from canon #1, 2026-09-29).
 
 ### Inner loop (sequential)
@@ -189,6 +199,15 @@ provider route (Etan, 2026-10-27).
 ### Records
 
 Each PR body records its implementer, review rounds, and bot/reviewer defects. Claude leads orchestrate and route work through visible panes.
+
+Before crediting review, reconcile the actual implementer and reviewer vendors, rounds, executed
+service tier and concurrent role count against the policy in force at that time. Keep the launch
+and review receipts; thread titles and green CI cannot establish compliant routing or replace review.
+
+Task receipts distinguish the requested model from the observed executed model. A null
+`executedModel` is `UNKNOWN`, neither a match nor a mismatch; record a provider's explicit
+unavailable observation separately. Keep in-flight nulls separate from terminal telemetry gaps
+and disclose unknown identity before using a run in a model comparison.
 
 ### Model pins and dispatch
 
@@ -433,6 +452,24 @@ evidence. A DONE marker is only a prompt to verify the contracted artifact.
 **Stay on task:** a worker reads only its brief, the files it names, and repo instruction files. Never read other agents' reports, inboxes, briefs or collab threads not addressed to it unless the brief explicitly allows it.
 
 **Capability mismatch:** if the worker's profile/tools cannot do the task, stop and report one line to its lead: `BLOCKED: <task> needs <capability>; profile <x> lacks it`. Never substitute other work or explore.
+
+Before dispatch, check the adapter's capabilities and wait/async semantics; the child receipt
+records actual capabilities and the prepared shared/worktree base. Unavailable requested isolation or foreground behaviour is a capability
+mismatch, never a silent mode change. Admit unattended work only when its reads, writes and
+mandatory proofs fit its approval/runtime capabilities; a human-only prerequisite returns
+`BLOCKED: approval required` to the lead, never a waiting prompt or a relaxed guard.
+For a scheduled model trial, also record provider version, sign-in capability and supported option
+names before delivering the scored packet. A signed-out or incompatible runtime is `STARTUP_BLOCKED`.
+
+Before an editing child writes, reconcile its returned project, canonical checkout, branch,
+parent task and role with the goal. Requested placement is not proof of the actual binding.
+Before relying on an MCP tool, record the child's effective server inventory, registration origins,
+override precedence and endpoint identities, excluding secrets. Reconcile same-named registrations
+per runtime; removing a T3 registration says nothing about outside-T3 clients still using it.
+
+At close-out, state processed/required inputs and each unrun mandatory acceptance, with the
+retained artifact and exact resume point. Unread required inputs or unmet acceptance mean
+`BLOCKED`/`NOT_GREEN` with partial progress recorded, never `DONE`.
 
 **Questions go to the lead:** "workers never ask Etan routing questions" (Etan 2026-10-18, via orc collab). A worker
 unsure about routing, scope, model or reviewer asks its lead. T3: the child's pending question, which the lead reads with
