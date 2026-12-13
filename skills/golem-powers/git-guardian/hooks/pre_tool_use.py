@@ -309,17 +309,93 @@ def secret_assignment_statements(active):
     yield separator, ''.join(statement)
 
 
+# External programs run as child processes: nothing in their argv can declare
+# or rebind a variable of the calling shell. A sed/awk/perl program or a commit
+# message is data, so a name it happens to spell is not a declaration target.
+EXTERNAL_DATA_PROGRAMS = frozenset({
+    'sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk', 'perl', 'grep', 'egrep', 'fgrep', 'rg', 'git',
+})
+
+
+def external_data_word_indexes(tokens, parser):
+    """Token indexes that are argv data of a bare external program.
+
+    Only the first non-assignment command word of a segment qualifies, so a
+    wrapper (env, command, builtin, exec, sudo, xargs) keeps every mention.
+    Words holding an expansion stay counted: ${X:=v} and $((X=1)) assign in
+    this shell whatever program receives the result. A word directly before a
+    redirection operator stays counted too ({fd}>file assigns fd).
+    """
+    operator = parser._tokens._ShellOperator
+    data, start = set(), 0
+    for end in range(len(tokens) + 1):
+        if end < len(tokens) and not (isinstance(tokens[end], operator)
+                                      and tokens[end] in (';', '|', '||', '&&', '&', '(', ')', '\n')):
+            continue
+        segment = tokens[start:end]
+        positions = parser._command_position_flags(segment)
+        command = next((i for i, flag in enumerate(positions)
+                        if flag and not re.match(r'[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=', segment[i])), None)
+        if (command is not None and not isinstance(segment[command], operator)
+                and not re.search(r'[$`]', segment[command])
+                and os.path.basename(segment[command]) in EXTERNAL_DATA_PROGRAMS):
+            for index in range(command + 1, len(segment)):
+                word, following = segment[index], segment[index + 1] if index + 1 < len(segment) else ''
+                if (isinstance(word, operator) or re.search(r'[$`]', word)
+                        or isinstance(following, operator) and following.startswith(('<', '>'))):
+                    continue
+                data.add(start + index)
+        start = end + 1
+    return data
+
+
+def admitted_glob_target(pattern, cwd):
+    """A `*`/`?` glob in the last path component that cannot name a secret file.
+
+    Both halves use the guard's own sensitive_path rule:
+    - the pattern: the text after its last wildcard must fix the name's
+      extension (`*.png`, not `*`, `.env*` or `*key*`), and the pattern read
+      with each wildcard run as '', 'x' or '.x' must not be a secret name
+      (`*.pem`, `credentials*.json`, `*.env` stay refused);
+    - the disk: every name it matches now (hidden names included, as with
+      dotglob) must be a non-secret regular file. A matched directory, an
+      unreadable listing or more than move_glob's bound keeps the refusal.
+    The directory part must be literal and no component of it secret-named.
+    Uncertain cwd (None) keeps the refusal for relative patterns.
+    """
+    directory, name = os.path.split(pattern)
+    if (not name or pattern.startswith('~') or re.search(r'[*?\[]', directory)
+            or any(sensitive_path(part) for part in directory.split('/') if part)
+            or cwd is None or not os.path.isabs(cwd)):
+        return False
+    if not re.search(r'\.[^.*?]', re.split(r'[*?]', name)[-1]):
+        return False
+    if any(sensitive_path(re.sub(r'[*?]+', filler, name)) for filler in ('', 'x', '.x')):
+        return False
+    expansion = _git_safety._pkg.move_glob.expand_move_glob(pattern, cwd, {})
+    if expansion is None:
+        return False
+    for match in expansion[0]:
+        if sensitive_path(match) or os.path.islink(match) or not os.path.isfile(match):
+            return False
+    return True
+
+
 def secret_path_bindings(active, tokens, parser):
     """Only a single, standalone literal assignment in a straight-line list.
 
     An identifier mentioned outside a parameter expansion invalidates its
     inherited value, regardless of shell assignment/declaration syntax. This
     deliberately includes unfamiliar builtins rather than guessing their argv.
+    Argv data of a bare external program (external_data_word_indexes) is the
+    one exception: a child process cannot rebind this shell's variables.
     """
     # Token spelling also catches quoted/escaped declaration targets (HOM\E,
     # $'HOM\x45') without mistaking heredoc bodies for executable declarations.
+    data_words = external_data_word_indexes(tokens, parser)
     outside_expansions = re.sub(
-        r'\$(?:\{[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)', '', ' '.join(tokens))
+        r'\$(?:\{[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)', '',
+        ' '.join(token for index, token in enumerate(tokens) if index not in data_words))
     # Preserve parameter defaults/subscripts: ${V:-HOME} mentions HOME as a
     # possible declaration target, rather than expanding HOME itself.
     mentions = {}
@@ -398,6 +474,11 @@ def secret_bindings_uncertain(tokens, parser):
 
 def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset(), untrusted_variables=frozenset(), uncertain_bindings=False):
     """Inspect literal write operands using the shared quote-aware tokenizer."""
+    # Globs are expanded only for the top-level command in a known cwd. Nested
+    # payloads may run elsewhere (ssh, docker, cd inside sh -c), and any cd,
+    # pushd, popd or chdir spelling makes the expansion directory uncertain.
+    glob_cwd = (cwd if depth == 0 and cwd and os.path.isabs(cwd)
+                and not re.search(r'(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])', command) else None)
     candidate = command.translate(str.maketrans('', '', "'\"\\"))
     guarded_context = guarded_context or bool(re.search(
         r'\.env|credentials\.|secrets?\.|\.pem\b|\.key\b', candidate))
@@ -428,13 +509,17 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         # syntax remains unknown instead of executing or recursively resolving.
         return re.sub(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))', resolve, path)
 
-    def guarded_target(path):
+    def guarded_target(path, glob_ok=False):
         # Resolve inherited simple variables when possible. Unknown variables
         # retain the existing conservative hold in a guarded-file context.
         resolved = inherited_path(path)
         if re.search(r'[$`]', resolved):
             return sensitive_path(path) or guarded_context or bool(re.search(r'[*?\[]', path))
-        return sensitive_path(resolved) or bool(re.search(r'[*?\[]', resolved))
+        if sensitive_path(resolved):
+            return True
+        if re.search(r'[*?\[]', resolved):
+            return not (glob_ok and admitted_glob_target(resolved, glob_cwd))
+        return False
     # Uncertain writes retain master's unresolved-target verdict. The flag is
     # inherited by nested payloads, so they cannot revive stale environment data.
 
@@ -591,7 +676,13 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 targets = inplace_files(name, args)
             else:
                 targets = []
-            if any(guarded_target(a) for a in targets):
+            # Glob admission: only rm and in-place sed/perl run as the bare
+            # segment command (no wrapper such as env -C, sudo or xargs that
+            # could move or defer the expansion), with real file operands.
+            bare = i == next((j for j, flag in enumerate(positions) if flag
+                              and not re.match(r'[A-Za-z_][A-Za-z0-9_]*=', words[j])), None)
+            glob_ok = bare and (name == 'rm' or inplace and targets is not args)
+            if any(guarded_target(a, glob_ok) for a in targets):
                 return True
             break
     outer = parser.without_dollar_paren_bodies(active)
