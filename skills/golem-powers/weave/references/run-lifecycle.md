@@ -641,7 +641,7 @@ python3 scripts/weave-ledger.py rescore --rows verified.jsonl late.jsonl --landi
 
 Update rows amend their `base_row_id` and count once; supplied fields overwrite
 base fields. `fable_final_disposition` wins when set. Landings JSONL joins by
-base `id`, with optional `owner`, `applied_receipt`, or `rejected: {reason}`.
+base `id`, with optional `owner`, `applied_receipt`, or `rejected` as `{reason}` or a reason string.
 Rows may also carry `applied_receipt` directly. The receipt uses the build-mode
 contract. Live merged-PR checks use `artifact` as the PR URL and `proof` as an
 immutable commit URL in that repository; `gh pr view` must confirm MERGED and the
