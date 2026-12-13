@@ -124,6 +124,16 @@ _WORKER_STATUS_OPENER = re.compile(
     r"^\s*(?:ITEM-\d+|[A-Z][A-Z0-9_-]{2,})\s+(?:BLOCKER|STATUS|UPDATE)\b"
 )
 
+# T3 origin/completion openers identify tool output even when its body quotes
+# correction words. Anchor them so a user's complaint ABOUT a notice stays live.
+_T3_TOOL_HEADER = (
+    "[T3 Code: this message came through T3 Code's tools, "
+    "not from the user typing in this chat.]"
+)
+_T3_COMPLETION_OPENER = re.compile(
+    r"^\s*Delegated task node [^\n]{1,200}? \[completed\][ \t]*(?:\r?\n|$)"
+)
+
 # --- E14 (weave 2026-06-07): orc/lead relay + spawn-brief guard ---------------
 # 4 false fires across 3 sessions (cmux__64446d9b#15 x2, voicelayer/d42dca22#2,
 # voicelayer/da17f55d#8): correction keywords inside relay/brief instruction
@@ -243,6 +253,15 @@ _CONTINUATION_RESPONSE = re.compile(
 
 _SHORT_STANDALONE_NO = re.compile(r"^\s*no[.!?]?\s*$", re.IGNORECASE)
 
+# Exempt only the technical token, never other correction words in the prompt.
+_TECHNICAL_STOP_TERM = re.compile(
+    r"\b(?:the|a|this|that)\s+(?P<term>stop)\s+(?:hook|key)\b", re.IGNORECASE
+)
+_FIXTURE_LABEL_VALUE = re.compile(
+    r"^\s*fixture label:\s*(?P<term>wrong)\b[^.;!?\n]{0,100}\.?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 _NO_SUPPLIED_ANSWER_CUE = re.compile(
     r"^no(?:[.!?,:;]|\s*[—–])?\s+the\s+[a-z][a-z0-9 _-]{0,40}\s+is\b",
     re.IGNORECASE,
@@ -346,6 +365,8 @@ def speaker_suppresses(prompt: str) -> tuple[bool, str]:
         return (False, "")
     if not prompt:
         return (False, "")
+    if prompt.lstrip().startswith(_T3_TOOL_HEADER) or _T3_COMPLETION_OPENER.search(prompt):
+        return (True, "T3 tool-origin notification opener")
     if _RELAY_HEADER.search(prompt):
         return (True, "agent-relay header")
     if _FLEET_TICK_OPENER.search(prompt):
@@ -475,6 +496,11 @@ def span_inside_quote(prompt: str, start: int, end: int) -> bool:
 def match_is_negative_context(prompt: str, match: re.Match[str]) -> bool:
     start, end = match.span()
     matched = match.group(0).lower()
+    technical_context = {"stop": _TECHNICAL_STOP_TERM, "wrong": _FIXTURE_LABEL_VALUE}.get(matched)
+    if technical_context is not None:
+        for context_match in technical_context.finditer(prompt):
+            if (start, end) == context_match.span("term"):
+                return True
     if matched == "no":
         for regex in _NEGATIVE_NO_CONTEXTS:
             for context_match in regex.finditer(prompt):
