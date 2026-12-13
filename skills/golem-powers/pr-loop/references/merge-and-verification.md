@@ -8,6 +8,18 @@ For merge authority, the normal merge and up-to-date-only `--admin` exception, a
 
 The merge paths, “mission is MERGED” example and alternative endings below apply only to merge-authorized endpoints; [full stop](full-stop.md) ends at verified unmerged PR handoff, retains its workspace and reports `ROOT-FF STOP: not merged`.
 
+## Merge queue receipts
+
+After a guarded merge, run the next PR's Mac table at its already-pushed updated head in parallel
+with the previous merge's post-merge live receipt. The receipt must lease an open PR the driver owns
+and will not push during the receipt: use a separate standing lease PR, or the next queued PR only
+AFTER its update has been pushed. Push nothing to that lease PR until the receipt posts; if further
+changes are needed, wait for the receipt before pushing them and rerun checks at the new head.
+
+Follow [Update Tracking step 1b](#after-merge-update-tracking-mandatory) for dispatch, receipt
+verification and CI reruns. PR-scoped `live-tier-freshness` has no grace: the latest guarded merge's
+receipt must post before the next PR's ratchet can pass (`standards/ratchet.md`). Never waive freshness.
+
 ## Merge Receipts: commit message vs PR body (2026-09-08)
 
 > git log is where you look when you already know something is wrong; the PR page is where you look to find out.
