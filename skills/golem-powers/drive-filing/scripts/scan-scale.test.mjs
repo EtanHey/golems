@@ -1,3 +1,5 @@
+import { registerFixtureCleanup } from "./rollup-test-parts/common.mjs";
+registerFixtureCleanup();
 import { test, expect } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, utimesSync, statSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';

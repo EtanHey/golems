@@ -8,6 +8,21 @@ Read this when selecting PR-stage reviewers, waiting for them, classifying feedb
 
 **This is NOT optional. This is NOT "auto-merge."**
 
+**Review handoff:** bind readiness to one immutable head, its base, the complete allowed file list,
+proof artifacts and verdict destination. Resolve required-source access before dispatch; missing
+access returns REVIEW_NOT_STARTED, not a code rejection. If the implementer changes the tree,
+withdraw readiness and bind review to the new head before counting a round.
+
+A read-only reviewer never mutates the implementer checkout. Run an authorized mutation probe in
+a separate review checkout, preserve its starting diff, and verify the implementer head and
+uncommitted files are unchanged afterward. Read-only scope alone does not authorize a mutation probe.
+
+The first review names the changed behaviour, production entry path, fixtures, boundary states and
+files actually inspected. Declare the review axis and unreviewed surfaces before any APPROVE;
+truncated searches and unread changed files cannot support a complete verdict. Route a concrete
+contract violation outside that axis with its trigger, evidence and named owner. A scoped APPROVE
+does not establish whole-product readiness.
+
 ### NEVER Merge With 0 Reviews
 
 ```bash
@@ -32,6 +47,12 @@ flip](../SKILL.md#bots-after-the-flip). That table is current; it replaces the o
 Finish the other-vendor inner review before opening a ready PR, then apply the permitted bot policy.
 Request a bot manually only when required evidence is missing or stale and no eligible automatic
 review already covers the current head; do not duplicate that review.
+
+Only the lead routes the other-vendor inner-loop reviewer. Implementers and designated reviewers do their own
+assigned scope; missing or blocked review goes to the lead, never an extra reviewer subprocess,
+pane or nested review. A brief may exclude style and speculative future callers, but must require
+investigation of concrete current contract violations. Uncertain findings name missing evidence
+and a falsifier; rebuttals cite the exact current file or specification passage opened.
 
 #### 8a.0 — Read the target repo's bot policy BEFORE summoning anything
 
@@ -152,6 +173,8 @@ that is not visibly held is unnoticed, whatever you intended.
 A remembered or intended watch is not evidence. Never call `list_thread_pull_requests` solely to reprove a watch or end work; the end-of-turn check above uses `gh` reads.
 Use it only for actual inventory (such as a settle handoff), diagnosis, an ambiguous receipt or an audit; its snapshots are not fresh host readiness.
 If the receipt is false or ambiguous, report that state and diagnose it; do not claim the watch stuck.
+For runtime background-work registrations, compare matched IDs with the exact returned run handles.
+Zero matches or any required unmatched handle means NOT_ARMED; an attempted registration is no wait.
 
 **Wakes and pushes preserve the watch.** On ordinary wakes, no routine rewatch, relink, list or rearm.
 A push still requires immediate linking under the harness contract, but does not require another watch.
@@ -179,6 +202,10 @@ When a failure shows or the bound passes, act in that turn: update the branch, r
 re-dispatch the work, or report BLOCKED with a named blocker and next owner. Never set a fresh
 bound to keep waiting on the same thing you have not acted on.
 
+A watcher timeout ends its observation window, not the workflow. Report the last observed workflow
+state and expected head; TIMEOUT with CI still in progress is unverified. Retain parent ownership
+and take the existing deadline action; restarting observation does not establish a new check run.
+
 **A push or suite outlives the turn that starts it.** A worker runs any push, pre-push hook, suite
 or build that can outlast its turn detached, with its exit status (not just its output) written to
 a result file the lead can read:
@@ -193,6 +220,9 @@ command that needs single quotes in a script. The result file then reads: **runn
 process is alive (`kill -0 <pid>`) and there is no `exit=` line; **done** = an `exit=<n>` line (0
 success, anything else failure, details in `<log>`); **gone** = the process is dead with no `exit=`
 line, or there is no result file. Gone is a failure: rerun it detached. The report names both files.
+An outer execution deadline covers the inner job deadline plus cleanup grace. Track the returned
+PID with its birth identity, or a task completion event; never pgrep the waiter's own command text.
+A backgrounded command or vanished PID without an exit receipt cannot establish success.
 
 **Every wait needs an owned wake source.** Name the event and its owner before ending as WAITING.
 The T3 parent-owned native watch takes precedence over cheap watcher and timer prescriptions:
@@ -380,6 +410,18 @@ You: Read the design doc. Does it explicitly address THIS tradeoff?
 4. If no, or only implicitly → investigate the reviewer's concern as a real gap
 5. If the design doc is WRONG → update the design doc AND correct any bad Learnings already taught
 
+Before escalating a probe, identify the exact reviewed head and production entry point that can
+supply its input. An input excluded by that contract is outside-contract. An unreachable-trigger
+rebuttal names the preventing invariant, enforcing caller or producer, interval where it holds,
+and write/configuration/rollout transitions that could break it and how they are prevented.
+An empty table or absent caller today is only a snapshot.
+
+When evidence reverses a dismissal, append an erratum with the initial rationale, disproving
+reproduction, base/head identities and corrected disposition under the BLOCKING criteria below.
+Reversing a naming-nit dismissal still leaves a NON-BLOCKING follow-up, never an extra round.
+Preserve the old verdict
+as superseded history; reopen dependent approvals and reviewer Learnings before citing readiness.
+
 **Teaching a reviewer a bad Learning is worse than not teaching it anything.**
 A false Learning suppresses future flags on a real bug category. Audit any Learning you've set if the underlying assumption turned out to be wrong:
 
@@ -444,6 +486,11 @@ An unlabelled finding: label it yourself by the BLOCKING definition above.
 
 When in doubt, the reviewer might be right. Push back only with explicit evidence.
 
+A flaky/environmental exemption records the exact failing assertion, base and candidate SHAs,
+command and matched base reproduction in the same environment. A passing retry or distance from
+changed lines proves no exemption. Keep the first full-run failure and its load observations even
+when a focused retry passes.
+
 ### Teaching Each Reviewer (permanent compounding knowledge)
 
 Every PR is an opportunity to make reviewers smarter. Use the right format for each.
@@ -472,6 +519,19 @@ Round 2: Only for BLOCKING findings; push fixes and request re-review (NON-BLOCK
 Automatic re-review depends on effective bot settings; manually request only missing/stale
 current-head coverage from eligible reviewers.
 There is no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked. Never merge with open blocking issues.
+
+Record every reviewer invocation as a ledger row with columns: invocation ID, head SHA, reviewer,
+purpose, verdict and parent pass; mark unavailable fields unknown rather than omitting them.
+Include worker-internal passes, CI repairs, post-cap confirmations and owner-authorized
+rechecks. Keep total passes separate from capped review rounds: renaming a pass never erases it.
+A rate-limited request is an attempted invocation, not a completed pass. This ledger grants no
+extra review round; the cap and lead-only final verification above still apply.
+
+At a repair, replay the original reproducer and one check at each changed decision boundary.
+Record a still-reachable original finding as residual and a new failure caused by repair as
+introduced. For a later finding, run its reproducer on the pre-review and repair heads; distinguish
+pre-existing omitted coverage, repair-introduced and indeterminate. A repair regression could not
+have been caught before that repair existed; a pass on only the original input closes neither class.
 
 ### Sanitize Before PR (CRITICAL)
 

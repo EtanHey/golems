@@ -369,6 +369,92 @@ def load_hook():
     return types.SimpleNamespace(**runpy.run_path(str(HOOK)))
 
 
+def test_append_generates_clock_header_and_reads_back(tmp_path, monkeypatch):
+    import io
+    from datetime import datetime, timezone
+    hook = load_hook()
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 13, 12, 30, tzinfo=timezone.utc)
+    hook.main.__globals__['datetime'] = FrozenClock
+    path = collab(tmp_path)
+    path.parent.mkdir(parents=True)
+    prior = b'prior bytes\r\nno final newline'
+    path.write_bytes(prior)
+    monkeypatch.setattr(sys, 'argv', ['stamp-lint.py', 'append', str(path),
+                                     '--author', 'seat', '--started-at',
+                                     '2026-12-13T12:00:00+00:00'])
+    monkeypatch.setattr(sys, 'stdin', io.StringIO('Event time: 09:15 UTC\n'))
+    output = io.StringIO()
+    monkeypatch.setattr(sys, 'stdout', output)
+    hook.main()
+    receipt = json.loads(output.getvalue())
+    appended = path.read_bytes()[len(prior):]
+    assert path.read_bytes().startswith(prior)
+    expected_header = FrozenClock.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
+    assert appended == (f'\n### seat ({expected_header})\n'
+                        'Elapsed: 1800 seconds\nEvent time: 09:15 UTC\n').encode()
+    assert receipt['appended'] == appended.decode()
+    assert receipt['offset'] == len(prior)
+
+
+def test_append_rejects_caller_stamp_without_writing(tmp_path, monkeypatch):
+    import io
+    import pytest
+    hook = load_hook()
+    path = collab(tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['stamp-lint.py', 'append', str(path), '--author', 'seat (09:00)'])
+    monkeypatch.setattr(sys, 'stdin', io.StringIO('body'))
+    with pytest.raises(ValueError, match='author'):
+        hook.main()
+    assert not path.exists()
+
+
+def test_hook_does_not_append(tmp_path):
+    path = collab(tmp_path)
+    content = '### seat (15:45)\n'
+    result = run_hook(tmp_path, path, '15:00', content=content,
+                      tool_response={'type': 'create'})
+    assert 'FUTURE STAMP:' in warning_text(result)
+    assert path.read_text() == content
+
+
+def test_append_cli_preserves_event_and_ignores_hook_clock(tmp_path):
+    path = collab(tmp_path)
+    path.parent.mkdir(parents=True)
+    result = subprocess.run(
+        [sys.executable, str(HOOK), 'append', str(path), '--author', 'seat'],
+        input='Event time: 09:15 UTC', text=True, capture_output=True,
+        env={'STAMP_LINT_NOW': '01:23', 'STAMP_LINT_DISABLED': '1'}, timeout=5)
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    assert path.read_text() == receipt['appended']
+    assert path.read_text().endswith('Event time: 09:15 UTC\n')
+    from datetime import datetime
+    stamp = path.read_text().splitlines()[0].split('(', 1)[1].rstrip(')')
+    local_now = datetime.now().astimezone()
+    observed = datetime.strptime(stamp.rsplit(' ', 1)[0], '%Y-%m-%d %H:%M:%S')
+    assert stamp.endswith(' ' + local_now.strftime('%Z'))
+    assert abs((local_now.replace(tzinfo=None) - observed).total_seconds()) < 10
+
+
+def test_append_cli_invalid_inputs_fail_without_changing_history(tmp_path):
+    path = collab(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'original\r\n')
+    cases = [([], '### seat (09:00)\nforged'),
+             ([], '### seat (2026-12-13T09:00:00+00:00)\nforged'),
+             (['--started-at', '2026-12-13T09:00:00'], 'body'),
+             (['--started-at', '2999-12-13T09:00:00+00:00'], 'body')]
+    for extra, body in cases:
+        result = subprocess.run(
+            [sys.executable, str(HOOK), 'append', str(path), '--author', 'seat'] + extra,
+            input=body, text=True, capture_output=True, timeout=5)
+        assert result.returncode != 0
+        assert path.read_bytes() == b'original\r\n'
+
+
 def test_failed_cache_write_preserves_history(tmp_path, monkeypatch):
     import tempfile
     hook = load_hook()
@@ -489,3 +575,29 @@ def test_read_only_state_dir_does_not_flood_old_warnings(tmp_path):
         assert warning_text(result) == ''
     finally:
         state.chmod(0o700)
+
+
+def test_append_cli_header_passes_real_lint(tmp_path):
+    path = collab(tmp_path)
+    path.parent.mkdir(parents=True)
+    result = subprocess.run(
+        [sys.executable, str(HOOK), 'append', str(path), '--author', 'seat'],
+        input='body', text=True, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert path.read_text() == json.loads(result.stdout)['appended']
+    # Pin away from midnight so the old +00:00 offset always triggers.
+    lint = run_hook(tmp_path, path, '10:37',
+                    tool_response={'type': 'create'}, write_file=False)
+    assert warning_text(lint) == ''
+
+
+def test_append_cli_future_start_does_not_create_target(tmp_path):
+    path = collab(tmp_path)
+    path.parent.mkdir(parents=True)
+    result = subprocess.run(
+        [sys.executable, str(HOOK), 'append', str(path), '--author', 'seat',
+         '--started-at', '2999-01-01T00:00:00+00:00'],
+        input='body', text=True, capture_output=True, timeout=5)
+    assert result.returncode != 0
+    assert 'started-at is later than the write clock' in result.stderr
+    assert not path.exists()

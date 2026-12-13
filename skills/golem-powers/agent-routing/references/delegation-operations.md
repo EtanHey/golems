@@ -18,13 +18,19 @@ and raw escape hatches. `--fast` is forbidden in every harness, including intern
 1. **One PR = one fresh implementer.** Every new PR, including each dependent-stack layer, gets a new implementer (new `delegate_task` or new pane, fresh context), even when a healthy idle worker exists in the same repo/workspace/role. Only that PR's own review-round fixes may reuse it. A successor gets a short brief and a compact checkpoint, never full plans or logs. Lifetime cap, fresh reviewers, the 4-Codex concurrency cap and settling: `SKILL.md` § Lead Topology #5. An explicit user instruction naming a worker overrides this default; lead convenience never does.
 2. **Supersede within the PR.** A corrected or widened goal for the same PR goes to that PR's implementer as one explicit superseding goal; do not put a second implementer on the same PR for a cleaner prompt. A new PR is never a supersede (item 1), and a session past ~100 turns hands off to a fresh delegate with a compact checkpoint.
 3. **Preserve the full delegation.** Copy the whole mission, not just the next blocker. Include every requested service, data-safety, coverage, state, and green/no-green condition.
-4. **Use a file-backed goal.** Complex or multi-hour work gets an absolute goal file with constraints, success criteria, report path, exact DONE marker, and green/no-green criteria.
+4. **Use a file-backed goal.** Complex or multi-hour work gets an absolute goal file with constraints, success criteria, report path, exact DONE marker, and green/no-green criteria. Before dispatch, carry the applicable hard constraints into the child goal: allowed reads/writes, prohibited operations, proof before green, model options, review authority and stop conditions. Check the delivered task against that goal; never assume the parent conversation supplies a missing rule. Proof briefs also name the allowed host, applications, settings, services and mutation scope. Stop proof scripts that require unrelated installs, privacy choices, login items or owner-browser interactions, and return the exact prerequisite to the lead.
 5. **Monitor artifacts, not vibes.** Wait on the report/DONE marker with low-frequency health checks. Read pane scrollback only for delivery failure, wedged prompts, or state disagreement.
 6. **File completion beats pane silence.** A report marker triggers artifact verification. Registry/pane disagreement is cmux health evidence, not permission to rerun the lane.
 7. **Zero workers means terminal state.** Close only verified `DONE`, file-backed `BLOCKED`/`NOT_GREEN`, or `TRANSFERRED` with successor `agent_id` and delivery evidence. Otherwise record `closure_without_artifact` and keep it visible.
 8. **Green means real green.** PR/CI/UI status is not domain health. Run the goal's real probe; unresolved queues, coverage, vectors, or service gaps mean `NOT_GREEN`.
 9. **User confusion is a stop sign.** Pause spawning/patching, explain current evidence, and store the correction separately.
 10. **Raw/orphan escape hatches converge.** Recover/register or replace the lane with a managed `agent_id` and correct topology before treating it as production.
+
+Give simultaneous readers disjoint questions and separate output paths. Read their delivered evidence
+before repeating an assigned search; a time-critical independent check names its decision and reason
+for overlap. Corrections to append-only collabs are new timestamped entries, preserving earlier bytes.
+Capture the clock before appending and attribute authority to the owner or the lead accurately;
+a lead relay is not direct owner authorization.
 
 Delivery syntax is harness-specific:
 
@@ -47,6 +53,18 @@ Every cmux monitoring cycle checks:
 - Does the goal still preserve the user's full mission?
 
 Checkpoint branch, commit/PR, `agent_id`, report path, DONE marker, service/MCP state, and exact blocker.
+For a blocked or stopped child, hand back every unpushed commit, unmerged PR and incomplete install
+to a named next owner. Before settling, the parent records acceptance or reassignment with each
+artifact and next action; an unaccepted handback remains open work.
+
+Before replacement, verify the worker's unique registered identity and owned process tree; a display
+name is not job ownership. Verify old owned descendants have ended or transferred and inventory
+owned daemons before closure, leaving unrelated resident processes untouched.
+
+After a persisted or truncated result, request only the fields or bounded line range needed for the
+next decision. Never reread the complete saved payload for a small missing fact; disclose truncation
+when asserting coverage.
+
 If in scope and recoverable, continue through `/pr-loop`, restart/reload/re-index, or rebuild. If the
 current agent cannot reconnect after restart, resume or spawn a managed successor with the same goal
 and handoff. Verify with the real post-operation probe.
@@ -65,6 +83,10 @@ human-confirm-gate token: they delete data.
 | T3 child that edits files | `delegate_task` with `isolation: "worktree"` ([t3-native.md](t3-native.md) § 2). |
 | Truly parallel, no file overlap | Native worktrees; verify MCP/config paths; no restrictive sandbox. |
 | Parallel with file overlap | Serialize. |
+
+Before taking over a writable checkout, record the old writer, its verified quiescence or explicit
+stop receipt, the retained HEAD/diff and the new owner. An active old writer blocks write takeover;
+read-only observation may overlap, but two implementers never edit the same checkout during transfer.
 
 Usage is managed by counting dispatches, bounding workers, and avoiding duplicate spawns. An agent
 that exhausts shared quota through its own dispatch reports that dispatch as the cause, not the later
