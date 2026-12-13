@@ -48,9 +48,9 @@ On EtanHey repos (single GitHub account), agent PR verdicts go as **PR comments*
 — inline review comments or `gh pr comment` — NOT formal self-review
 REQUEST_CHANGES (GitHub blocks self-approve/self-request-changes).
 
-**Single-GitHub-account reality:** `reviewDecision` can never reach APPROVED on
-EtanHey repos (self-approve is structurally blocked). A clean routed review at
-`headRefOid`, with any bot findings replied to, is the approval.
+**Required approvals:** a missing required approval stays blocked until an eligible reviewer supplies it.
+A clean routed PR-comment verdict does not replace that required approval. Only a verified settings error
+needs an authorized settings correction and verification; admin may skip only the up-to-date rule under [Merge Authority](pr-creation.md#merge-authority).
 
 ```
 WRONG: gh pr review --request-changes on your own PR
@@ -89,7 +89,7 @@ GitHub's `statusCheckRollup` still counts an older cancelled or failed run of a 
 from a superseded workflow run (a body or label edit, or a new push, cancels the older run),
 even after a newer run of the same check passed. `gh pr checks` shows only the newest run, so it
 hides the stale entry (seen on golems #1095 and #1096, 2026-11-02, reported by ci-hygiene).
-`BLOCKED` alone does not diagnose this: on EtanHey repos the ruleset-only self-review block above
+`BLOCKED` alone does not diagnose this: a missing required eligible approval or verified review-protection error
 also shows as `BLOCKED`. List the non-passing rollup entries:
 
 ```bash

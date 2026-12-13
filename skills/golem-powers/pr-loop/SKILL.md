@@ -50,7 +50,7 @@ When stopping early, state the completed step, PR URL/state, and exact next turn
 
 Run the loop in this order:
 
-1. Confirm expected branch/worktree and sanitize repository state. Give every checkout-sensitive command an explicit working directory or `git -C`; a prior call's `cd` does not carry over. If a read used the wrong checkout, invalidate it and repeat the affected reads in the intended checkout.
+1. Confirm expected branch/worktree and sanitize repository state. Give every checkout-sensitive command an explicit working directory or `git -C`; a prior Codex execution call's `cd` does not carry over. If a read used the wrong checkout, invalidate it and repeat the affected reads in the intended checkout.
 2. Implement under repository law and run the relevant tests. Before opening a PR that adds or changes a private repository workflow, run `node <golems>/scripts/ci/actions-minutes-lint.mjs <repo>`; unknown visibility is treated as private. Follow `standards/private-repo-ci.md` (timeouts, cancellation, draft/path guards and daily estimates).
 3. Invoke `/never-fabricate`. Per-PR visual proof is required below; builder self-QA and real-client runs remain at the feature-batch gate. A PR touching UI files names both design skills, `frontend-design:frontend-design` and `emil-design-eng`, in a `## Design skills` section saying where each shaped a choice ([template](references/pr-creation.md#design-skills-template)); golems CI and `merge-preflight` refuse it otherwise.
 4. Run the bounded local CodeRabbit pre-commit pass when available, then commit with the ratified identity trailer.
@@ -117,7 +117,8 @@ Apply only the rows relevant to the claimed behaviour:
 - **Isolation before execution:** bind every archive, socket, journal and audio endpoint/data root to an owned
   synthetic test instance and verify those bindings before tests. Never touch the resident service or kill an
   existing listener to discover isolation failure. Expand setup/type-generation script chains before calling
-  them read-only; resets, seeds or writes invoke the existing shared-data window and preservation rules.
+  them read-only; resets, seeds or writes need the target repo's exclusive-window and data-preservation rules;
+  if it defines none, stop and ask the lead.
 - **Setup and attribution:** before a fresh worktree's full suite, check only required interpreter features,
   runner/platform dependencies, service readiness and socket-path length. Record `SETUP_FAILED` separately;
   repair setup once before repeating the suite. This preflight never installs a model, wakes a resident app or
