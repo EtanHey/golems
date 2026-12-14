@@ -58,14 +58,10 @@ _HISTORICAL_SIGNATURES = {
 }
 
 
-# Every model-family word a declared field may carry. Seat families map to their seat token; the rest
-# (Terra, Luna, Sonnet, Haiku, Grok, Gemini models) are their own families and never sign a seat.
-_DECLARED_TOKENS = {
-    "fable": "fable", "opus": "opus", "sol": "sol", "astra": "sol",
-    "terra": "terra", "luna": "luna", "sonnet": "sonnet", "haiku": "haiku", "grok": "grok",
-    "flash": "gemini", "hydrogen": "gemini", "argon": "gemini",
-}
-_DECLARED_TOKEN = re.compile(r"\b(" + "|".join(_DECLARED_TOKENS) + r")\b")
+# The seat-family words a declared field may carry, and the vendor words each family may sit beside. Any other
+# word (Terra, Luna, Spark, Daybreak, Blue, Sonnet, Grok, an unknown model id) is another model and is refused.
+_DECLARED_TOKENS = {"fable": "fable", "opus": "opus", "sol": "sol", "astra": "sol"}
+_VENDOR_WORDS = {"gpt": ("sol",), "codex": ("sol",), "claude": ("opus", "fable")}
 
 
 def _declared_family(signature: str) -> str | None:
@@ -78,11 +74,16 @@ def _declared_family(signature: str) -> str | None:
         return None
     # #1576 review r1 B4: the field must name exactly one family before any alias (Astra) is accepted, so
     # `Astra (gpt-6.1-terra)`, `Opus (Astra fallback)` and `gpt-6-luna / Astra` are refused, not merged as sol.
-    named = {_DECLARED_TOKENS[token] for token in _DECLARED_TOKEN.findall(declared)}
+    # Review r2 B4: a model outside the map vanished before that check (`Astra (gpt-5.3-codex-spark)`, `Astra
+    # (Daybreak Blue)` merged as sol), so every word must be the family, its vendor word or a version (5, 6.3, 1m).
+    words = [word for word in re.findall(r"[a-z0-9]+", declared) if not word[0].isdigit()]
+    named = {_DECLARED_TOKENS[word] for word in words if word in _DECLARED_TOKENS}
     if len(named) != 1:
         return None
     family = named.pop()
-    return family if family in _SEATS.values() else None
+    if any(word not in _DECLARED_TOKENS and family not in _VENDOR_WORDS.get(word, ()) for word in words):
+        return None
+    return family
 
 
 def _lane_key(value: str) -> str:

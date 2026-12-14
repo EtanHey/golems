@@ -205,22 +205,35 @@ def test_sol_and_astra_spellings_in_the_middle_field_sign_r2(tmp_path):
 
 
 # AIDEV-NOTE: #1576 review r1 B4: the Astra alias was matched before the conflict check, so a middle field that
-# also names another family or model merged as sol. A declared field must name exactly one family, run through
-# the real CLI on the three-seat fixture (declared merge 3, author opus) with only R2's middle field changed.
+# also names another family or model merged as sol. Review r2 B4: a model outside the token map (Spark, Daybreak
+# Blue) vanished before that check, so `Astra (gpt-5.3-codex-spark)` still merged as sol. Every word in the field
+# must now be the one family, a vendor word that family allows, or a version number. Run through the real CLI on
+# the three-seat fixture (declared merge 3, author opus) with only R2's middle field changed.
+def _r2_cli(tmp_path, family):
+    directory = tmp_path / re.sub(r"[^a-z0-9]+", "_", family.casefold())
+    directory.mkdir()
+    _three_seat(directory, merged=3)
+    r2 = directory / "r2.md"
+    r2.write_text(r2.read_text().replace("— R2 · sol · Codex", f"— R2 · {family} · Codex"))
+    return _cli(directory, "opus")
+
+
 def test_an_astra_alias_beside_another_family_or_model_is_refused(tmp_path):
     accepted, outcomes = [], {}
-    for family in ("Astra (gpt-6.1-terra)", "Opus (Astra fallback)", "gpt-6-luna / Astra"):
-        directory = tmp_path / re.sub(r"[^a-z0-9]+", "_", family.casefold())
-        directory.mkdir()
-        _three_seat(directory, merged=3)
-        r2 = directory / "r2.md"
-        r2.write_text(r2.read_text().replace("— R2 · sol · Codex", f"— R2 · {family} · Codex"))
-        result = _cli(directory, "opus")
+    for family in ("Astra (gpt-5.3-codex-spark)", "Astra (Daybreak Blue)", "Astra (gpt-6.1-terra)",
+                   "Opus (Astra fallback)", "gpt-6-luna / Astra", "gpt-5.3-codex-spark"):
+        result = _r2_cli(tmp_path, family)
         outcomes[family] = result.returncode
         if result.returncode != 2 or f"seat/family mismatch: R2 is the sol seat, signed {family}" not in result.stdout:
             accepted.append(f"{family}: exit {result.returncode}")
     assert accepted == [], f"conflicting R2 signatures accepted: {accepted}"
     assert outcomes == dict.fromkeys(outcomes, 2)
+
+
+def test_a_single_family_astra_or_sol_field_is_accepted_by_the_cli(tmp_path):
+    for family in ("Astra (gpt-6.3-astra)", "Codex (gpt-6.3-astra)", "Sol (gpt-6.2-sol)"):
+        result = _r2_cli(tmp_path, family)
+        assert result.returncode == 0, (family, result.stdout + result.stderr)
 
 
 def test_historical_real_ballot_spellings_are_listed_explicitly():
