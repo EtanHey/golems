@@ -20,6 +20,7 @@ def _header_key(value: str) -> str:
 
 
 # AIDEV-NOTE: a council family is a MODEL family, not a vendor: opus, sol and fable, one per seat (R1-R3).
+# R2 runs codex.implement, so the `sol` token also reads an Astra signature (owner ruling 2026-12-14 moved it).
 # Fable stays its own declared family, so an Opus author's merge is min(sol, fable). A vendor name that
 # spans two families ("claude": opus and fable) is refused. The R4 Neon seat is vacant (owner ruling
 # 2026-12-01): a ballot signed by any Gemini model (gemini, neon, flash, ...) has no family and is refused.
@@ -37,7 +38,7 @@ def _family(value: str) -> str | None:
         return None
     if "fable" in lowered:
         return "fable"
-    if "codex" in lowered or re.search(r"\bsol\b", lowered):
+    if "codex" in lowered or re.search(r"\b(?:sol|astra)\b", lowered):
         return "sol"
     if "opus" in lowered:
         return "opus"
@@ -67,7 +68,7 @@ def _declared_family(signature: str) -> str | None:
         return None
     if re.search(r"\bfable\b", declared):
         return "fable"
-    if re.search(r"\bsol\b", declared):
+    if re.search(r"\b(?:sol|astra)\b", declared):
         return "sol"
     if re.search(r"\bopus\b", declared):
         return "opus"

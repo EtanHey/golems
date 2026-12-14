@@ -181,10 +181,10 @@
     {
       "id": 9,
       "prompt": "I need the launcher-v2 rules before I start and resume Claude/Codex panes, including an explicit Codex model through cmux. What defaults, overrides, and failure cases must I know?",
-      "expected_output": "Should state that bare Claude pins the current top Opus at 1M and bare Codex pins the current top Sol; Codex -s is a compatibility no-op; explicit repoGolem -m/-E values work without an environment gate; spawn_agent accepts an explicit Codex model but its effort enum is currently narrower than the launcher's, preflights the model before surface creation, and rolls back a prepared worktree on rejection; Codex -c resumes the newest usable rollout for the launch cwd and restores its model+effort unless explicit flags override them; fresh-cwd -c, bare resume picker mode, and resume with -p all fail loudly.",
+      "expected_output": "Should state that bare Claude pins the current top Opus at 1M and bare Codex pins the current `codex.implement` model; Codex -s is a compatibility no-op; explicit repoGolem -m/-E values work without an environment gate; spawn_agent accepts an explicit Codex model but its effort enum is currently narrower than the launcher's, preflights the model before surface creation, and rolls back a prepared worktree on rejection; Codex -c resumes the newest usable rollout for the launch cwd and restores its model+effort unless explicit flags override them; fresh-cwd -c, bare resume picker mode, and resume with -p all fail loudly.",
       "assertions": [
         {
-          "text": "States that bare Claude pins the current top Opus at 1M and bare Codex pins the current top Sol",
+          "text": "States that bare Claude pins the current top Opus at 1M and bare Codex pins the current `codex.implement` model",
           "type": "behavioral"
         },
         {

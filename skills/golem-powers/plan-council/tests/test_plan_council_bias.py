@@ -197,8 +197,9 @@ def test_a_wrong_declared_family_beside_a_codex_harness_is_a_mismatch(tmp_path):
         assert f"seat/family mismatch: R2 is the sol seat, signed {family}" in result.stdout, (family, result.stdout)
 
 
-def test_sol_spellings_in_the_middle_field_still_sign_r2(tmp_path):
-    for family in ("sol", "gpt-6.1-sol", "gpt-6.2-sol", "Sol (gpt-6.2-sol)"):
+def test_sol_and_astra_spellings_in_the_middle_field_sign_r2(tmp_path):
+    # R2 runs codex.implement, which moved from Sol to gpt-6.3-astra (owner ruling 2026-12-14).
+    for family in ("sol", "gpt-6.1-sol", "gpt-6.2-sol", "Sol (gpt-6.2-sol)", "gpt-6.3-astra", "Astra (gpt-6.3-astra)"):
         report = bias.analyze_directory(_r2_signed(tmp_path, family), author_family="opus")
         assert report["lanes"][0]["scores"] == {"opus": 9.0, "sol": 1.0, "fable": 3.0}, family
 

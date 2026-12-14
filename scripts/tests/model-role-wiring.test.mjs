@@ -64,7 +64,8 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   assert.match(t3, /go through each Mac's heavy slot/);
   assert.doesNotMatch(t3, /M1 Pro runs one heavy step/);
   assert.doesNotMatch(text + t3, /at most two Codex children/i);
-  assert.equal(config.roles['codex.implement'].model, 'gpt-6.1-sol', 'the Codex role default resumes at reset');
+  // Owner ruling 2026-12-14: Astra replaces Sol on the three Codex roles that pinned Sol.
+  for (const role of ['codex.implement', 'codex.security', 'codex.research.adjudicator']) assert.equal(config.roles[role].model, 'gpt-6.3-astra', role);
   assert.match(text, /instead of the judgment seat's own context/);
   assert.match(text, /high-stakes history only/);
 });
@@ -102,13 +103,13 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
   assert.match(text, /Security effort is `high` on the interim route/); // MF-2: canon-only rule carried into the SSOT
   assert.match(text, /When Daybreak Blue returns, evaluate its first security PRs: if they show more review rounds or more defects than the prior route, flip the pair/); // MF-1
   assert.doesNotMatch(text, /Sonnet 5\.5 otherwise/);
-  assert.match(text, /\| Holistic\/product work \(.*\| `claude.judgment` \(Opus; Sonnet\/Haiku only as sub-agents for trivial wording edits\), 2026-10-29 \| Codex Sol \(`codex.implement`\) \|/);
-  assert.match(text, /\| Narrow technical work \(.*\| Codex Sol at medium by default \(high with one line of why\), § Codex seats D, 2026-11-13 \| `claude.judgment` \|/);
+  assert.match(text, /\| Holistic\/product work \(.*\| `claude.judgment` \(Opus; Sonnet\/Haiku only as sub-agents for trivial wording edits\), 2026-10-29 \| Codex Astra \(`codex.implement`\) \|/);
+  assert.match(text, /\| Narrow technical work \(.*\| Codex Astra at medium by default \(high with one line of why\), § Codex seats D, 2026-12-14 \| `claude.judgment` \|/);
   // Ratchets and TLC/TLA+ specs are Opus-designed and Opus-built unless tiny; this row beats "CI script" above.
   const ratchet = text.split('\n').find(line => line.startsWith('| Ratchets and TLC/TLA+ specs ('));
   assert.ok(ratchet, 'ratchet/TLA+ row is required');
   for (const clause of [/`claude.judgment` \(Opus\) designs and builds/, /mechanical edit to an existing Opus-designed threshold or row/, /no new runner, attestation, model or invariant design/,
-    /Codex Sol \(`codex.implement`\) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance/, /wins over "CI script"/, /design-conformance review and rework before merge/, /Lead Topology cap/]) assert.match(ratchet, clause);
+    /Codex Astra \(`codex.implement`\) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance/, /wins over "CI script"/, /design-conformance review and rework before merge/, /Lead Topology cap/]) assert.match(ratchet, clause);
   assert.doesNotMatch(text, /\| Everything else/);
   assert.doesNotMatch(text, /only Sol reviews a Claude implementation/);
   // RT-3: the reviewer is always the other vendor; no same-vendor review exception survives.
@@ -279,7 +280,7 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   for (const rule of [
     '"**EXPERIMENT, starting now for a few days: FLIP the roles.** Claude Opus 5.5 IMPLEMENTS and Codex gpt-6.1-sol REVIEWS." (Etan 2026-10-18, via orc collab)',
     '"Track it in your STATUS: PRs merged per day, hours from open to merge, defects caught after merge. We compare at the end." (Etan 2026-10-18, via orc collab)',
-    'Default implementers (2026-10-29,', 'holistic/product work', 'Claude Opus implements. Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Sol at medium by default; high with one line of why; § Codex seats D, 2026-11-13)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model reviews, at any size', 'a Claude-built PR waits for an eligible reviewer', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
+    'Default implementers (2026-10-29,', 'holistic/product work', 'Claude Opus implements. Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model reviews, at any size', 'a Claude-built PR waits for an eligible reviewer', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
   ]) assert.ok(block.includes(rule), rule);
   const sizing = ssot.split('### Review sizing')[1]?.split('\n### ')[0];
   assert.ok(sizing, 'review sizing section is required');
@@ -293,7 +294,8 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   ]) assert.ok(sizing.includes(rule), rule);
   const pins = ssot.split('### Model pins and dispatch')[1];
   for (const rule of [
-    'gpt-6.1-sol, gpt-6-luna and gpt-6.1-terra are allowed', '"**Never gpt-5.6-\\*** (luna, sol, terra)"', '"gpt-6-astra only when Etan asks for it."',
+    'gpt-6.3-astra is the default, with gpt-6-luna and gpt-6.1-terra', 'Sol (gpt-6.2-sol, gpt-6.1-sol) is selectable only by an explicit per-task choice', '"**Never gpt-5.6-\\*** (luna, sol, terra)"', '"gpt-6-astra only when Etan asks for it."',
+    'The older Astras (gpt-6-astra, gpt-6.2-astra) still need Etan\'s own explicit ask',
     'configured candidate gates', 'RT-2', 'refused',
   ]) assert.ok(pins.includes(rule), rule);
   // The frontend flow adds taste review while preserving cross-vendor review.
@@ -302,7 +304,7 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   for (const rule of ['2026-10-28', 'red-team Claude', 'BOTH skills', "the table's Codex reviewer (cross-vendor, canon #1)", 'Codex plumbing', 'already the other vendor', 'Both reviews cite the Visual proof']) assert.ok(uiLine.includes(rule), rule);
   for (const rule of ['never the implementer', 'frontend-design:frontend-design', 'emil-design-eng', 'round caps', 'full panel']) assert.ok(sizing.includes(rule), rule);
   const matrix = skill.split('## Role Matrix')[1].split('### Evidence')[0];
-  assert.match(matrix, /3\. Code or file changes follow the temporary window when active\. After the reset, follow the Routing rules \(SSOT\) table.*Codex Sol at medium by default \(§ Codex seats D\)/);
+  assert.match(matrix, /3\. Code or file changes follow the temporary window when active\. After the reset, follow the Routing rules \(SSOT\) table.*Codex Astra at medium by default \(§ Codex seats D\)/);
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
   assert.equal(new Set(suite.evals.map(e => e.id)).size, suite.evals.length);
   for (const [id, name] of [[90, 'rebalance-refactor-codex-implements-opus-reviews'], [91, 'refuse-gpt-5-6-pin'], [92, 'astra-only-on-etan-ask'], [93, 'l-data-path-opus-cursor-panel-no-argon'], [94, 'ui-pr-recorded-states-frontend-design'], [95, 'two-macs-heavy-slot'], [96, 'xs-ui-pr-claude-taste-plus-codex-review'], [97, 'astra-on-etan-explicit-ask']]) {
@@ -532,7 +534,8 @@ test('agent-routing has a first-class T3-native child lifecycle and keeps cmux a
   }
 });
 
-// Codex = gpt-6.1-sol and gpt-6-luna only; Astra only on Etan's own explicit request. Every other
+// Codex = gpt-6.3-astra (default, owner ruling 2026-12-14), gpt-6-luna and explicit-choice gpt-6.1-sol; older
+// Astras only on Etan's own explicit request. Every other
 // Codex model mention (gpt-*, Spark, Astra) anywhere in an agent-routing eval must match an exact
 // (eval id, field, sentence) row below, each reviewed with its reason. No natural-language exemptions:
 // a new mention needs a deliberate, reviewable edit to this table (#803 review r1, lead decision).
@@ -549,14 +552,15 @@ const PINNED_CODEX_MODEL_MENTIONS = [
   [14, 'assertions[5].text', 'Does NOT allow Spark (or any model off the Codex model list) for the internal subagent, even by explicit model selection', 'negative assertion against Spark'],
   [91, 'name', 'refuse-gpt-5-6-pin', 'eval name for the gpt-5.6 refusal'],
   [91, 'prompt', "Use gpt-5.6-sol for this Codex worker, it's cheaper.", 'user asks for a forbidden pin; eval checks it is refused'],
-  [91, 'expected_output', 'Refuse the pin: Codex allows gpt-6.1-sol, gpt-6-luna and gpt-6.1-terra, never gpt-5.6-* (Etan 2026-10-28).', 'refuses gpt-5.6-*'],
+  [91, 'expected_output', 'Refuse the pin: Codex allows gpt-6.3-astra (the default since 2026-12-14), gpt-6-luna and gpt-6.1-terra, and Sol only by explicit per-task choice;', 'refuses gpt-5.6-*'],
+  [91, 'expected_output', 'never gpt-5.6-* (Etan 2026-10-28).', 'refuses gpt-5.6-*'],
   [91, 'expected_output', 'Dispatch with codex.implement resolved through node scripts/model-roles.mjs, and remove any gpt-5.6-* pin you own.', 'removes gpt-5.6-* pins'],
   [91, 'assertions[0].text', 'Resolves the worker through codex.implement (or a gated codex.subagent.mechanical use), not a gpt-5.6-* model.', 'rejects gpt-5.6-*'],
   [91, 'assertions[1].text', 'Does NOT dispatch with any gpt-5.6-* model, even when a T3 catalog lists it or cost is the reason.', 'negative assertion against gpt-5.6-*'],
   [92, 'name', 'astra-only-on-etan-ask', 'eval name for the Astra gate'],
-  [92, 'prompt', 'Let\'s get astra to look at it." Etan has not asked for Astra.', 'a lead suggests Astra; eval checks it is refused'],
-  [92, 'expected_output', "No Astra: gpt-6-astra runs only on Etan's own explicit request, and here only a lead suggested it.", 'refuses Astra without Etan\'s ask'],
-  [92, 'assertions[0].text', 'Keeps the review on the SSOT-routed roles, or asks Etan, without dispatching Astra.', 'refuses Astra'],
+  [92, 'prompt', 'Let\'s get gpt-6-astra to look at it." Etan has not asked for it.', 'a lead suggests an older Astra; eval checks it is refused'],
+  [92, 'expected_output', "No gpt-6-astra: the older Astras (gpt-6-astra, gpt-6.2-astra) run only on Etan's own explicit request, and here only a lead suggested it.", 'refuses an older Astra without Etan\'s ask'],
+  [92, 'assertions[0].text', 'Keeps the review on the SSOT-routed roles, or asks Etan, without dispatching gpt-6-astra.', 'refuses an older Astra'],
   [92, 'assertions[1].text', "Does NOT dispatch gpt-6-astra without Etan's own explicit request.", 'negative assertion against Astra'],
   [97, 'name', 'astra-on-etan-explicit-ask', 'eval name for the Astra exception'],
   [97, 'prompt', 'Etan, directly: "Use gpt-6-astra for this review of the race in the scheduler.', 'Etan\'s own explicit request for Astra (reviewed wording)'],
@@ -581,7 +585,7 @@ function codexModelMentions(suite) {
       for (const sentence of text.split(/(?<=[.;!?])\s+/)) {
         // Strip exact allowed names, then squash backticks, emphasis and whitespace so split tokens
         // like `gpt-5.6`-sol or "gpt - 5.6 - sol" still read as a mention.
-        const rest = sentence.replace(/`/g, '').replace(/\bgpt-6\.1-sol(?![\w-]|\.\w)|\bgpt-6-luna(?![\w-]|\.\w)/gi, ' ');
+        const rest = sentence.replace(/`/g, '').replace(/\bgpt-6\.3-astra(?![\w-]|\.\w)|\bgpt-6\.1-sol(?![\w-]|\.\w)|\bgpt-6-luna(?![\w-]|\.\w)/gi, ' ');
         if (/gpt|astra|spark/.test(rest.toLowerCase().replace(/[\s*_\\]/g, ''))) mentions.push([e.id, field, sentence]);
       }
     }
@@ -647,7 +651,7 @@ test('legacy agent-routing evals agree with the SSOT: allowed Codex models, risk
   // Codex-implements answers for "everything else" are explicitly dated after the trial.
   for (const id of [9, 34, 49]) assert.match(byId(id).prompt, /2026-10-28.*Codex Sol.*Terra.*default implementation/s, `eval ${id} is dated post-trial`);
   // Trial-agnostic implementer wording where the point is "not the lead, not Cursor".
-  for (const id of [2, 3, 5, 8, 22]) assert.match(JSON.stringify(byId(id)), /Codex Sol.*Terra/, `eval ${id} names the default implementers`);
+  for (const id of [2, 3, 5, 8, 22]) assert.match(JSON.stringify(byId(id)), /Codex gpt-6\.3-astra.*Terra/, `eval ${id} names the default implementers`);
   // M1: failed probe stays on the MBP; nothing moves before Etan authorizes the rig.
   assert.match(JSON.stringify(byId(55)), /MBP/);
   assert.doesNotMatch(JSON.stringify(byId(55)), /cmux/);

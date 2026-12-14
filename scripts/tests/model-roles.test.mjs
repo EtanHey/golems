@@ -196,18 +196,18 @@ test('security implementation resolves its configured model and preserves the ke
   assert.equal(result.stdout, `${role.model}\n`);
 });
 test('prescriptions fail including CLI tiers and agent frontmatter', () => {
-  for (const text of ['Use `gpt-6.1-sol` for implementation.', '`-m flash-high`', 'UX judgment stays on Opus.', 'Opus implements; Codex reviews.', 'Agent routing: Claude → Sonnet', '---\nmodel: sonnet\n---']) {
+  for (const text of ['Use `gpt-6.3-astra` for implementation.', '`-m flash-high`', 'UX judgment stays on Opus.', 'Opus implements; Codex reviews.', 'Agent routing: Claude → Sonnet', '---\nmodel: sonnet\n---']) {
     const result = lint(fixture(text), config(), []); assert.equal(result.hits.length, 1, text);
   }
 });
 test('evidence sections and same-line dated history pass with notices', () => {
-  const result = lint(fixture('# Evidence\nUse gpt-6.1-sol\n## Subsection\nUse gpt-6-luna\n# Instructions\n2026-09-30: use sonnet'), config(), []);
+  const result = lint(fixture('# Evidence\nUse gpt-6.3-astra\n## Subsection\nUse gpt-6-luna\n# Instructions\n2026-09-30: use sonnet'), config(), []);
   assert.equal(result.hits.length, 0); assert.equal(result.exemptions.length, 3);
   assert.equal(lint(fixture('# Evidence\nUse gpt-6-luna\n# Instructions\nUse gpt-6-luna'), config(), []).hits.length, 1);
 });
 test('content-marker exclusions are explicit and validate reasons', () => {
-  const dir = fixture('Use gpt-6.1-sol');
-  const allow = [{ file: 'skills/example/SKILL.md', marker: 'Use gpt-6.1-sol', reason: 'PR2-wiring' }];
+  const dir = fixture('Use gpt-6.3-astra');
+  const allow = [{ file: 'skills/example/SKILL.md', marker: 'Use gpt-6.3-astra', reason: 'PR2-wiring' }];
   const result = lint(dir, config(), allow); assert.equal(result.hits.length, 0); assert.equal(result.exemptions.length, 1);
   assert.throws(() => lint(dir, config(), [{ ...allow[0], reason: '' }]), /reason/);
 });
