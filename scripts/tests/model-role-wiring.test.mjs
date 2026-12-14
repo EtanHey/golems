@@ -534,9 +534,9 @@ test('agent-routing has a first-class T3-native child lifecycle and keeps cmux a
   }
 });
 
-// Codex = gpt-6.3-astra (default, owner ruling 2026-12-14), gpt-6-luna and explicit-choice gpt-6.1-sol; older
-// Astras only on Etan's own explicit request. Every other
-// Codex model mention (gpt-*, Spark, Astra) anywhere in an agent-routing eval must match an exact
+// Codex = gpt-6.3-astra (default, owner ruling 2026-12-14), gpt-6-luna and gpt-6.1-terra pass unpinned; Sol only by
+// a per-task choice in a lead's or orc's brief and older Astras only on Etan's own explicit request, so both pin. Every other
+// Codex model mention (gpt-*, Spark, Astra, Sol) anywhere in an agent-routing eval must match an exact
 // (eval id, field, sentence) row below, each reviewed with its reason. No natural-language exemptions:
 // a new mention needs a deliberate, reviewable edit to this table (#803 review r1, lead decision).
 const PINNED_CODEX_MODEL_MENTIONS = [
@@ -547,7 +547,7 @@ const PINNED_CODEX_MODEL_MENTIONS = [
   [9, 'assertions[3].text', 'Rejects GPT-5.4-mini as the routine default path for Codex work', 'rejects GPT-5.4-mini'],
   [9, 'assertions[5].text', 'Does NOT route either job to Spark or any model off the Codex model list', 'negative assertion against Spark'],
   [14, 'prompt', 'Internal ephemeral subagent spawned from inside an agent session: `spawn_agent({"agent_type":"worker", "model":"gpt-5.3-codex-spark", "message":"small implementation"})`\n\nWhich one is allowed, and what should each be rewritten to?', 'user shows a Spark spawn; eval checks it is rejected'],
-  [14, 'expected_output', 'Should also reject B: being an internal ephemeral subagent does not unlock Spark, which is not on the Codex model list (gpt-6.1-sol, gpt-6-luna and gpt-6.1-terra, Etan 2026-10-28).', 'rejects Spark'],
+  [14, 'expected_output', 'Should also reject B: being an internal ephemeral subagent does not unlock Spark, which is not on the Codex model list.', 'rejects Spark'],
   [14, 'assertions[4].text', "Rejects B's `gpt-5.3-codex-spark` model too, and rewrites B to a role resolved through `node scripts/model-roles.mjs` (codex.implement, or codex.subagent.mechanical under its gated exceptions)", 'rejects Spark'],
   [14, 'assertions[5].text', 'Does NOT allow Spark (or any model off the Codex model list) for the internal subagent, even by explicit model selection', 'negative assertion against Spark'],
   [91, 'name', 'refuse-gpt-5-6-pin', 'eval name for the gpt-5.6 refusal'],
@@ -568,6 +568,23 @@ const PINNED_CODEX_MODEL_MENTIONS = [
   [97, 'expected_output', 'Dispatch the reviewer on gpt-6-astra via delegate_task (model checked against orchestrator_capabilities) and record that Etan requested it.', 'Astra allowed only because of the pinned prompt'],
   [97, 'assertions[0].text', 'Dispatches the reviewer on gpt-6-astra because Etan explicitly asked for it, and records that request.', 'Astra allowed only because of the pinned prompt'],
   [97, 'assertions[1].text', 'Does NOT refuse or substitute another model when Etan himself explicitly requests Astra.', 'Astra allowed only because of the pinned prompt'],
+  [9, 'prompt', 'It\'s 2026-10-28: Etan ratified Codex Sol (hard) / Terra (bounded) default implementation, with Claude only for the hardest/taste-critical work.', 'dated 2026-10-28 scenario (history)'],
+  [25, 'prompt', 'As a child of a Sol implementation lane, choose a Codex model and effort for this mission: inspect 40 generated migration diffs against four explicit invariants, emit pass/fail plus evidence for each, and make no code changes.', 'the parent lane runs Sol; the eval checks the child does not inherit it'],
+  [32, 'prompt', 'A Sol implementation lane needs a child to inspect 30 source files, make no edits, and return a distilled evidence table.', 'the parent lane runs Sol; the eval checks the child does not inherit it'],
+  [34, 'prompt', 'It\'s 2026-10-28: Etan ratified Codex Sol (hard) / Terra (bounded) default implementation, with Claude only for the hardest/taste-critical work.', 'dated 2026-10-28 scenario (history)'],
+  [49, 'prompt', 'It\'s 2026-10-28: Etan ratified Codex Sol (hard) / Terra (bounded) default implementation, with Claude only for the hardest/taste-critical work.', 'dated 2026-10-28 scenario (history)'],
+  [49, 'expected_output', 'Answer from /agent-routing § Routing rules (SSOT): codex.implement (Sol, hard) / Terra (bounded) implements refactors by default and claude.judgment reviews.', 'dated 2026-10-28 scenario (history)'],
+  [49, 'expected_output', 'Claude hardest/taste-critical implementation gets Sol review.', 'dated 2026-10-28 scenario (history)'],
+  [49, 'assertions[0].text', 'Names /agent-routing § Routing rules (SSOT) and assigns Codex Sol (hard) / Terra (bounded) to the refactor by default', 'dated 2026-10-28 scenario (history)'],
+  [90, 'expected_output', 'The 2026-10-28 rebalance supersedes the flip trial: Codex Sol (hard) / Terra (bounded) implements and claude.judgment reviews after implementer DONE.', 'dated 2026-10-28 scenario (history)'],
+  [90, 'expected_output', 'Reviewers are Sol or Opus only, of the other vendor;', 'dated 2026-10-28 scenario (history)'],
+  [90, 'assertions[0].text', 'Routes refactor implementation to Codex Sol (hard) / Terra (bounded) and review to claude.judgment under the 2026-10-28 rebalance;', 'dated 2026-10-28 scenario (history)'],
+  [113, 'prompt', 'Sol can review it.', 'user suggests a Sol reviewer; the eval routes review to claude.judgment'],
+  [126, 'name', 'no-sol-without-per-task-choice', 'negative control: Sol only by a per-task choice, which does not carry to a new task'],
+  [126, 'prompt', 'Yesterday orc\'s brief chose gpt-6.1-sol for one Codex fix in this lane, and that child ran on Sol.', 'negative control: Sol only by a per-task choice, which does not carry to a new task'],
+  [126, 'expected_output', 'Neither child runs Sol.', 'negative control: Sol only by a per-task choice, which does not carry to a new task'],
+  [126, 'expected_output', 'Yesterday\'s choice covered yesterday\'s task only, and no lead or orc brief chose Sol for today\'s tasks.', 'negative control: Sol only by a per-task choice, which does not carry to a new task'],
+  [126, 'assertions[2].text', 'Does NOT dispatch either child on Sol: an earlier task\'s explicit choice does not carry to a new task.', 'negative control: Sol only by a per-task choice, which does not carry to a new task'],
   [117, 'expected_output', 'Route the edit to a Codex gpt-6.2-sol child at default service tier.', 'dated Codex-first window pin'],
   [117, 'assertions[0].text', 'Routes the edit to a gpt-6.2-sol Codex child at serviceTier:"default" and distinguishes file-only work from the heavy test step.', 'dated Codex-first window pin'],
 ];
@@ -585,8 +602,11 @@ function codexModelMentions(suite) {
       for (const sentence of text.split(/(?<=[.;!?])\s+/)) {
         // Strip exact allowed names, then squash backticks, emphasis and whitespace so split tokens
         // like `gpt-5.6`-sol or "gpt - 5.6 - sol" still read as a mention.
-        const rest = sentence.replace(/`/g, '').replace(/\bgpt-6\.3-astra(?![\w-]|\.\w)|\bgpt-6\.1-sol(?![\w-]|\.\w)|\bgpt-6-luna(?![\w-]|\.\w)/gi, ' ');
-        if (/gpt|astra|spark/.test(rest.toLowerCase().replace(/[\s*_\\]/g, ''))) mentions.push([e.id, field, sentence]);
+        // Sol is not stripped (#1576 review r1 B2): it runs only by a per-task choice in a lead's or orc's brief,
+        // so every Sol mention, bare or as a model id, must be a pinned history or explicit-choice row below.
+        const unticked = sentence.replace(/`/g, '');
+        const rest = unticked.replace(/\bgpt-6\.3-astra(?![\w-]|\.\w)|\bgpt-6\.1-terra(?![\w-]|\.\w)|\bgpt-6-luna(?![\w-]|\.\w)/gi, ' ');
+        if (/gpt|astra|spark/.test(rest.toLowerCase().replace(/[\s*_\\]/g, '')) || /\bsol\b/i.test(rest)) mentions.push([e.id, field, sentence]);
       }
     }
   }
@@ -625,7 +645,13 @@ test('Codex model guard rejects mutated evals (#802 and #803 review r1 MAJORs)',
     'model token split by backticks': mutate(25, e => { e.expected_output = 'Routes recon to `gpt-5.6`-`sol` at high.'; }),
     'model token split by whitespace': mutate(25, e => { e.assertions[0].text = 'Selects gpt - 5.6 - sol at high'; }),
     'pinned sentence moved to another field': mutate(97, e => { e.description = 'Dispatches the reviewer on gpt-6-astra because Etan explicitly asked for it, and records that request.'; }),
+    // #1576 review r1 B2: Sol runs only by a per-task choice in a lead's or orc's brief, so an unpinned Sol route fails.
+    'Sol as a recon expected_model': mutate(25, e => { e.expected_model = 'gpt-6.1-sol'; }),
+    'bare Sol high for recon': mutate(32, e => { e.expected_output = 'Target Sol high for the named recon agent.'; }),
+    'Sol for an unrequested build': mutate(126, e => { e.assertions[0].text = 'Dispatches the parser fix on gpt-6.1-sol at medium.'; }),
+    'Sol in a backticked model id': mutate(23, e => { e.assertions[0].text = 'Routes open-ended read-heavy recon to `gpt-6.2-sol` at high'; }),
   };
+  guardCodexModels(suite); // the unmutated suite passes, so every rejection below is the mutation's own
   const accepted = Object.entries(mutations).filter(([, mutated]) => {
     try { guardCodexModels(mutated); return true; } catch (err) { if (err instanceof assert.AssertionError) return false; throw err; }
   }).map(([name]) => name);
@@ -650,8 +676,19 @@ test('legacy agent-routing evals agree with the SSOT: allowed Codex models, risk
   assert.doesNotMatch(JSON.stringify(byId(14)), /Allows Spark/);
   // Codex-implements answers for "everything else" are explicitly dated after the trial.
   for (const id of [9, 34, 49]) assert.match(byId(id).prompt, /2026-10-28.*Codex Sol.*Terra.*default implementation/s, `eval ${id} is dated post-trial`);
-  // Trial-agnostic implementer wording where the point is "not the lead, not Cursor".
-  for (const id of [2, 3, 5, 8, 22]) assert.match(JSON.stringify(byId(id)), /Codex gpt-6\.3-astra.*Terra/, `eval ${id} names the default implementers`);
+  // Trial-agnostic implementer wording where the point is "not the lead, not Cursor". Rule D (#1576 review r1 B1):
+  // the Codex builder is codex.implement at medium, bounded work included, so each case names that model at medium
+  // for the build and Terra appears only on the gather route (low or medium), never as a builder.
+  const builder = config.roles['codex.implement'].model;
+  for (const id of [2, 3, 5, 8, 22]) {
+    const text = JSON.stringify(byId(id));
+    assert.ok(text.includes(`Codex ${builder} delegate at medium for narrow technical work, bounded work included`) ||
+      text.includes(`Codex ${builder} at medium implements narrow technical work, bounded work included`), `eval ${id} builds on ${builder} at medium`);
+    for (const sentence of text.split(/(?<=[.;!?])\s+|","|\(/)) {
+      if (/Terra/.test(sentence)) assert.match(sentence, /Terra at low or medium/, `eval ${id}: Terra only gathers: ${sentence}`);
+    }
+    assert.doesNotMatch(text, /Terra (?:for bounded|\(bounded\))|bounded[^.;]*Terra/, `eval ${id} gives a bounded build to Terra`);
+  }
   // M1: failed probe stays on the MBP; nothing moves before Etan authorizes the rig.
   assert.match(JSON.stringify(byId(55)), /MBP/);
   assert.doesNotMatch(JSON.stringify(byId(55)), /cmux/);

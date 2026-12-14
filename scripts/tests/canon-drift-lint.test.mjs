@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 
-import { CANON_END, CANON_START, lintCanonDrift } from "../ci/canon-drift-lint.mjs";
+import { CANON_END, CANON_START, lintCanonDrift, scanRouting } from "../ci/canon-drift-lint.mjs";
 
 // These tests spawn node/bun; a cold CI runner can exceed bun's 5s default.
 setDefaultTimeout(15_000);
@@ -415,6 +415,14 @@ test("routing check covers model names, assignments, clause boundaries and gener
     writeFileSync(canonPath, `${CANON_START}\n${text}\n${CANON_END}`);
     expect(lintCanonDrift({ canonPath, installedPath, check: true }).exitCode, text).toBe(0);
   }
+});
+
+// #1576 review r1 NB2: Astra became the Codex default (owner ruling 2026-12-14), so it is a routing model name too.
+test("scanRouting flags Astra like Sol, and not words that only contain it", () => {
+  for (const text of ["Use Sol at medium.", "Use Astra at medium.", "Pin gpt-6.3-astra."]) {
+    expect(scanRouting(`# Skill\n${text}\n`, "/repo/skills/sample/SKILL.md"), text).toHaveLength(1);
+  }
+  expect(scanRouting("# Skill\nAn astral, disastrous plan.\n", "/repo/skills/sample/SKILL.md")).toHaveLength(0);
 });
 
 test("routing check scans installed blocks, not source preambles or installed surroundings", () => {

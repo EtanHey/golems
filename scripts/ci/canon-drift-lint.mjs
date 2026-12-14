@@ -154,7 +154,7 @@ export function scanRouting(text, filePath, offset = 0) {
     const line = text.slice(0, index).split("\n").length + offset;
     hits.set(line, { path: filePath, line, message: `${filePath}:${line}: ${routingHome}` });
   };
-  const models = /\b(?:Opus|Sonnet|Haiku|Fable|Sol|Luna|Terra|Daybreak)\b|\bgpt-\d|\bclaude-(?:opus|sonnet|haiku|fable)\b|\bBlue\b(?=[^\n.;]*\bmodel\b)|\bmodel\b[^\n.;]*\bBlue\b/gi;
+  const models = /\b(?:Opus|Sonnet|Haiku|Fable|Sol|Astra|Luna|Terra|Daybreak)\b|\bgpt-\d|\bclaude-(?:opus|sonnet|haiku|fable)\b|\bBlue\b(?=[^\n.;]*\bmodel\b)|\bmodel\b[^\n.;]*\bBlue\b/gi;
   for (const match of text.matchAll(models)) add(match.index);
   // Semicolons, sentence ends and blank lines bound a clause; line wrapping does not.
   for (const clause of text.matchAll(/[^;.!?\n]+(?:\n(?![ \t]*\n)[^;.!?\n]+)*/g)) {

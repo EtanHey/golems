@@ -58,6 +58,16 @@ _HISTORICAL_SIGNATURES = {
 }
 
 
+# Every model-family word a declared field may carry. Seat families map to their seat token; the rest
+# (Terra, Luna, Sonnet, Haiku, Grok, Gemini models) are their own families and never sign a seat.
+_DECLARED_TOKENS = {
+    "fable": "fable", "opus": "opus", "sol": "sol", "astra": "sol",
+    "terra": "terra", "luna": "luna", "sonnet": "sonnet", "haiku": "haiku", "grok": "grok",
+    "flash": "gemini", "hydrogen": "gemini", "argon": "gemini",
+}
+_DECLARED_TOKEN = re.compile(r"\b(" + "|".join(_DECLARED_TOKENS) + r")\b")
+
+
 def _declared_family(signature: str) -> str | None:
     normalized = re.sub(r"\s+", " ", signature.strip()).casefold()
     if normalized in _HISTORICAL_SIGNATURES:
@@ -66,13 +76,13 @@ def _declared_family(signature: str) -> str | None:
     declared = fields[1] if len(fields) > 1 else ""
     if _GEMINI.search(declared):
         return None
-    if re.search(r"\bfable\b", declared):
-        return "fable"
-    if re.search(r"\b(?:sol|astra)\b", declared):
-        return "sol"
-    if re.search(r"\bopus\b", declared):
-        return "opus"
-    return None
+    # #1576 review r1 B4: the field must name exactly one family before any alias (Astra) is accepted, so
+    # `Astra (gpt-6.1-terra)`, `Opus (Astra fallback)` and `gpt-6-luna / Astra` are refused, not merged as sol.
+    named = {_DECLARED_TOKENS[token] for token in _DECLARED_TOKEN.findall(declared)}
+    if len(named) != 1:
+        return None
+    family = named.pop()
+    return family if family in _SEATS.values() else None
 
 
 def _lane_key(value: str) -> str:
