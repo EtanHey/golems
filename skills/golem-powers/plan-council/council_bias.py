@@ -20,6 +20,7 @@ def _header_key(value: str) -> str:
 
 
 # AIDEV-NOTE: a council family is a MODEL family, not a vendor: opus, sol and fable, one per seat (R1-R3).
+# R2 runs codex.implement, so the `sol` token also reads an Astra signature (owner ruling 2026-12-14 moved it).
 # Fable stays its own declared family, so an Opus author's merge is min(sol, fable). A vendor name that
 # spans two families ("claude": opus and fable) is refused. The R4 Neon seat is vacant (owner ruling
 # 2026-12-01): a ballot signed by any Gemini model (gemini, neon, flash, ...) has no family and is refused.
@@ -37,7 +38,7 @@ def _family(value: str) -> str | None:
         return None
     if "fable" in lowered:
         return "fable"
-    if "codex" in lowered or re.search(r"\bsol\b", lowered):
+    if "codex" in lowered or re.search(r"\b(?:sol|astra)\b", lowered):
         return "sol"
     if "opus" in lowered:
         return "opus"
@@ -57,6 +58,12 @@ _HISTORICAL_SIGNATURES = {
 }
 
 
+# The seat-family words a declared field may carry, and the vendor words each family may sit beside. Any other
+# word (Terra, Luna, Spark, Daybreak, Blue, Sonnet, Grok, an unknown model id) is another model and is refused.
+_DECLARED_TOKENS = {"fable": "fable", "opus": "opus", "sol": "sol", "astra": "sol"}
+_VENDOR_WORDS = {"gpt": ("sol",), "codex": ("sol",), "claude": ("opus", "fable")}
+
+
 def _declared_family(signature: str) -> str | None:
     normalized = re.sub(r"\s+", " ", signature.strip()).casefold()
     if normalized in _HISTORICAL_SIGNATURES:
@@ -65,13 +72,18 @@ def _declared_family(signature: str) -> str | None:
     declared = fields[1] if len(fields) > 1 else ""
     if _GEMINI.search(declared):
         return None
-    if re.search(r"\bfable\b", declared):
-        return "fable"
-    if re.search(r"\bsol\b", declared):
-        return "sol"
-    if re.search(r"\bopus\b", declared):
-        return "opus"
-    return None
+    # #1576 review r1 B4: the field must name exactly one family before any alias (Astra) is accepted, so
+    # `Astra (gpt-6.1-terra)`, `Opus (Astra fallback)` and `gpt-6-luna / Astra` are refused, not merged as sol.
+    # Review r2 B4: a model outside the map vanished before that check (`Astra (gpt-5.3-codex-spark)`, `Astra
+    # (Daybreak Blue)` merged as sol), so every word must be the family, its vendor word or a version (5, 6.3, 1m).
+    words = [word for word in re.findall(r"[a-z0-9]+", declared) if not word[0].isdigit()]
+    named = {_DECLARED_TOKENS[word] for word in words if word in _DECLARED_TOKENS}
+    if len(named) != 1:
+        return None
+    family = named.pop()
+    if any(word not in _DECLARED_TOKENS and family not in _VENDOR_WORDS.get(word, ()) for word in words):
+        return None
+    return family
 
 
 def _lane_key(value: str) -> str:

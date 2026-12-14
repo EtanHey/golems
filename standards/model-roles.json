@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-02",
+  "updated": "2026-12-14",
   "swap_rule": "A model change = bench it with the skill-creator harness, then edit ONE line here. No skill/agent file names a role-owned model directly (drift lint).",
   "roles": {
     "claude.judgment": {
@@ -41,12 +41,14 @@
       }
     },
     "codex.implement": {
-      "model": "gpt-6.1-sol",
-      "use_for": "all non-UX/UI implementation (Etan 2026-09-29 split)"
+      "model": "gpt-6.3-astra",
+      "use_for": "all non-UX/UI implementation (Etan 2026-09-29 split)",
+      "evidence": "owner ruling 2026-12-14 (relayed by orc): Astra replaces Sol as the default, used at medium effort (/agent-routing § Codex seats D); Sol stays selectable only by explicit per-task choice"
     },
     "codex.security": {
-      "model": "gpt-6.1-sol",
+      "model": "gpt-6.3-astra",
       "use_for": "security implementation (interim Blue-less route)",
+      "evidence": "owner ruling 2026-12-14 (relayed by orc): Astra replaces Sol, used at high effort",
       "gate": "Daybreak Blue resumes this role when Etan has hardware keys: one-line model swap"
     },
     "codex.subagent.mechanical": {
@@ -141,9 +143,9 @@
       "never_for": "final research fact release without adjudication/audit"
     },
     "codex.research.adjudicator": {
-      "model": "gpt-6.1-sol",
+      "model": "gpt-6.3-astra",
       "use_for": "research flag adjudication, VERIFIED audit and decision-critical unresolved claims under the pairing policy",
-      "evidence": "2026-11-03 RV-tiebreak and lead w5 amendment: default adjudicator"
+      "evidence": "2026-11-03 RV-tiebreak and lead w5 amendment: default adjudicator; owner ruling 2026-12-14 (relayed by orc): Astra replaces Sol, used at high effort"
     },
     "codex.research.coordinator": {
       "model": "gpt-6.1-terra",

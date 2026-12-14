@@ -133,7 +133,7 @@ load 'test-repogolem-dispatch-parts/cases-10.bash'
     split_case_030
 }
 
-@test "tracked dispatcher source pins fresh Codex launch modes to the current top Sol" {
+@test "tracked dispatcher source pins fresh Codex launch modes to the codex.implement model" {
     split_case_031
 }
 
