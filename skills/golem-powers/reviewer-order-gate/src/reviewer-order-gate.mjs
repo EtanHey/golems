@@ -21,8 +21,8 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 
-export const SPAWN_TOOL = /^(?:mcp__cmux(layer)?__spawn_agent|mcp__t3[-_]code__delegate_task)$/;
-const T3_SPAWN_TOOL = /^mcp__t3[-_]code__delegate_task$/;
+export const SPAWN_TOOL = /^(?:mcp__cmux(layer)?__spawn_agent|mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__delegate_task)$/;
+const T3_SPAWN_TOOL = /^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__delegate_task$/;
 export const DONE_MARKER = /^DONE_[A-Z0-9_]+$/;
 export const CLOUD_BRANCH_PREFIX = "claude/";
 export const CLOUD_STABLE_MS = 10 * 60_000;
