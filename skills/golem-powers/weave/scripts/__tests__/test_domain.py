@@ -1,4 +1,6 @@
 """Synthetic end-to-end selector and exact discovery contracts."""
+import gzip
+import hashlib
 import json
 import os
 import subprocess
@@ -78,17 +80,22 @@ class Domain(unittest.TestCase):
             self.assertEqual(u["month"], "2026-03" if u["provider"] == "claude" else "2026-04")
         edges = list(map(json.loads, (self.out / "edges.jsonl").read_text().splitlines()))
         self.assertCountEqual([e["kind"] for e in edges], ["native", "delegate"])
-        self.assertEqual({e["parent"] for e in edges}, {u["unit_id"] for u in units if u["kind"] == "main" and u["provider"] == "claude"})
+        parent = next(u for u in units if u["kind"] == "main" and "cwd" in u["reasons"])
+        self.assertEqual({e["parent"] for e in edges}, {parent["unit_id"]})
         self.discover()
         sessions = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"]
         self.assertCountEqual([s["label"] for s in sessions], [u["unit_id"] for u in units])
         self.assertIn(str(child), [s["src"] for s in sessions])
         for path in [*self.out.iterdir(), self.work / "corpus-manifest.json"]:
             self.assertNotRegex(path.read_text(), "secret-|demo publish|demo build")
+        self.manifest.write_bytes(b"")
+        self.discover(code=2)
         for key in ("schema_version", "as_of"):
             self.manifest.write_text(json.dumps({k: v for k, v in units[0].items() if k != key}) + "\n")
+            cov.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest(), admitted=1)
+            (self.out / "coverage.json").write_text(json.dumps(cov))
             self.discover(code=2)
-        self.select()
+        self.assertEqual(self.select()["admitted"], 6)
         self.discover()
 
     def test_gaps_aliases_and_cutoff(self):
@@ -97,6 +104,8 @@ class Domain(unittest.TestCase):
         self.x.mkdir(parents=True)
         call = dict(type="tool_use", name="new_answers", timestamp=END)
         self.write(self.c / "symlink.jsonl", dict(call, cwd=str(alias)))
+        with gzip.open(self.c / "archive.jsonl.gz", "wt") as f:
+            f.write(json.dumps(dict(call, sessionId="archived")) + "\n")
         self.write(self.c / "unknown.jsonl", call)
         self.write(self.c / "future.jsonl", dict(call, timestamp=LATE))
         self.write(self.c / "wrapper.jsonl", dict(call, name="Bash", input=dict(command="echo demo build")))
@@ -104,7 +113,7 @@ class Domain(unittest.TestCase):
         self.assertEqual(cov["t3"], "unavailable")
         self.assertFalse(cov["complete"])
         self.assertCountEqual([u["reasons"] for u in map(json.loads, self.manifest.read_text().splitlines())],
-                              [["answers"], ["answers", "cwd"]])
+                              [["answers"], ["answers"], ["answers", "cwd"]])
         with (self.c / "unknown.jsonl").open("a") as f:
             f.write("{broken\n")
         self.assertEqual(self.select(code=1)["parse_errors"], 1)
