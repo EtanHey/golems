@@ -979,14 +979,23 @@ def unreleased_late_checks(checks, bound, entry, target, result):
 
 # ---------------------------------------------------------------- retired checkouts
 
+GIT_FILES = {'HEAD', 'config', 'description', 'index', 'packed-refs', 'FETCH_HEAD', 'ORIG_HEAD', 'COMMIT_EDITMSG'}
+GIT_DIRS = {'info', 'logs', 'objects', 'refs', 'hooks', 'branches', 'worktrees'}
+UNSAFE_GIT_KEY = re.compile(
+    rb'(?:(?:filter|credential|url|gpg|include|includeif)\..*|diff\.(?:external|.*\.(?:textconv|command))'
+    rb'|core\.(?:sshcommand|fsmonitor|hookspath)|merge\..*\.driver)', re.DOTALL)
+
+
 def retirement_git(repo, *args, data=b''):
     """Read the selected checkout without optional index writes, replacement objects or lazy fetch."""
     env = git_env()
     env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
-               GIT_TERMINAL_PROMPT='0')
+               GIT_TERMINAL_PROMPT='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_ATTR_NOSYSTEM='1', GIT_ALLOW_PROTOCOL='https')
     try:
         result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-                                 *args], cwd=repo, input=data, capture_output=True, env=env, timeout=300)
+                                 '-c', 'core.attributesFile=/dev/null', *args],
+                                cwd=repo, input=data, capture_output=True, env=env, timeout=300)
     except (OSError, subprocess.SubprocessError) as error:
         raise Refused(f'cannot run git {args[0]} ({type(error).__name__})') from None
     # git bundle verify prints its success message on stderr.
@@ -1038,8 +1047,6 @@ def checkout_refs(repo):
     refs = {}
     for line in retirement_git(repo, 'for-each-ref', '--format=%(refname) %(objectname) %(objecttype)').splitlines():
         name, oid, kind = line.split(b' ')
-        if name.startswith(b'refs/remotes/'):
-            continue
         if kind != b'commit':
             oid = retirement_git(repo, 'rev-parse', '--verify', oid + b'^{commit}').strip()
         refs[name.decode()] = oid
@@ -1047,24 +1054,56 @@ def checkout_refs(repo):
     return refs
 
 
-def checkout_remotes(repo):
-    repos = set()
-    for remote in retirement_git(repo, 'remote').decode().splitlines():
-        for mode in ((), ('--push',)):
-            urls = retirement_git(repo, 'remote', 'get-url', '--all', *mode, '--', remote)
-            for url in urls.decode().splitlines():
-                match = re.fullmatch(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'
-                                     r'([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?', url)
-                if not match:
-                    raise Refused(f'cannot identify GitHub repository for remote {remote}')
-                repos.add((match[1], url))
-    return repos
+def check_checkout_config(repo):
+    """Parse only the named file from outside the checkout. Reject includes without opening them."""
+    config = repo / '.git/config'
+    if not stat.S_ISREG(os.lstat(config).st_mode):
+        raise Refused('expected a regular .git/config')
+    records = retirement_git('/', 'config', '--file', str(config), '--no-includes', '--null', '--list')
+    urls = set()
+    for record in records.split(b'\0'):
+        key, _, value = record.partition(b'\n')
+        key = key.lower()
+        if UNSAFE_GIT_KEY.fullmatch(key):
+            raise Refused('unsafe Git config')
+        if key.startswith(b'remote.') and key.endswith((b'.url', b'.pushurl')):
+            urls.add(value)
+    remotes = set()
+    for url in urls:
+        match = re.fullmatch(rb'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'
+                             rb'([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?', url)
+        if not match or match[1].split(b'/')[1] in (b'.', b'..'):
+            raise Refused('invalid raw GitHub remote')
+        slug = match[1].decode('ascii')
+        remotes.add((slug, f'https://github.com/{slug}.git'))
+    return remotes
+
+
+def check_checkout_metadata(bound):
+    """Repeat this walk before each proof, including the final one before removal."""
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        if rel.startswith('.git/worktrees/'):
+            raise Refused('linked worktree')
+        if rel.startswith('.git/branches/'):
+            raise Refused('unproven .git/branches')
+        if rel.startswith('.git/') and rel.count('/') == 1:
+            if not ((name in GIT_FILES and stat.S_ISREG(info.st_mode)) or
+                    (name in GIT_DIRS and stat.S_ISDIR(info.st_mode))):
+                raise Refused(f'unproven {rel}')
+        if fold(name) == '.gitattributes' or fold(rel) == '.git/info/attributes':
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused(f'unsafe Git attributes in {rel}')
+            attr_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            with os.fdopen(attr_fd, 'rb') as attrs:
+                for line in attrs:
+                    if not line.lstrip().startswith(b'#') and re.search(rb'(?:^|\s)(?:filter|diff)=', line):
+                        raise Refused(f'unsafe Git attributes in {rel}')
 
 
 def remote_commits(repo, remotes):
     tips = set()
     for _, url in sorted(remotes):
-        for line in retirement_git(repo, 'ls-remote', '--refs', url).splitlines():
+        for line in retirement_git('/', 'ls-remote', '--refs', url).splitlines():
             oid, name = line.split(b'\t', 1)
             if name.startswith(b'refs/') and re.fullmatch(b'[0-9a-f]{40}', oid):
                 tips.add(oid)
@@ -1130,9 +1169,9 @@ def checkout_edits(repo, patches, refs):
         name = f'stash@{{{index}}}'
         # A combined diff can omit files. Require the actual stash commit (all parents) as well.
         refs[name] = oid
-        diff = git('stash', 'show', '-p', '--binary', '--include-untracked', name)
+        diff = git('stash', 'show', '-p', '--binary', '--no-textconv', '--no-ext-diff', '--include-untracked', name)
         if sha256_bytes(diff) not in patches and sha256_bytes(
-                git('show', '--format=oneline', '-p', '--binary', name)) not in patches:
+                git('show', '--format=oneline', '-p', '--binary', '--no-textconv', '--no-ext-diff', name)) not in patches:
             raise Refused(f'{name} does not match any named patch')
 
 
@@ -1140,6 +1179,8 @@ def check_retired(bound, entry, work_root):
     repo = bound.target
     try:
         confirm_root(bound)
+        remotes = check_checkout_config(repo)
+        check_checkout_metadata(bound)
         top = retirement_git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir',
                              '--show-toplevel', '--is-bare-repository')
         if top != os.fsencode(repo / '.git') + b'\n' + os.fsencode(repo) + b'\nfalse\n':
@@ -1151,7 +1192,6 @@ def check_retired(bound, entry, work_root):
         refs = checkout_refs(repo)
         checkout_edits(repo, {sha256_file(p) for p in entry['patches']}, refs)
         covered = bundle_commits(work_root, entry['bundles'])
-        remotes = checkout_remotes(repo)
         if not covered.issuperset(refs.values()):
             covered.update(remote_commits(repo, remotes))
         for name, oid in refs.items():

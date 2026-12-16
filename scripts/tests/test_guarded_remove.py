@@ -199,11 +199,18 @@ class GuardedRemoveTests(unittest.TestCase):
         return row
 
     # ------------------------------------------------------------ retired checkouts
+    def fixture_git_env(self):
+        return {'HOME': str(self.home), 'PATH': os.environ.get('PATH', os.defpath),
+                'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': 'file',
+                'LC_ALL': 'C'}
+
     def repo_git(self, *args):
-        return subprocess.run(['git', *args], cwd=self.repo, capture_output=True, check=True,
-                              env={**self.module.git_env(), 'HOME': str(self.home)}).stdout
+        result = subprocess.run(['git', *args], cwd=self.repo, capture_output=True, env=self.fixture_git_env())
+        self.assertEqual(result.returncode, 0)
+        return result.stdout
 
     def retired(self, *, stash=False, edits=False):
+        self.driver_marker = self.base / 'driver-called'
         self.repo = self.home / 'Gits/cmux'
         self.repo.mkdir(parents=True)
         self.repo_git('init', '-b', 'main')
@@ -311,8 +318,118 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
     def test_retired_stale_tracking(self):
         entry = self.retired()
-        self.repo_git('update-ref', 'refs/remotes/origin/main', self.new_tip())
-        self.assert_refused(entry, 'refs/heads/main is in no named bundle')
+        self.repo_git('switch', '--detach')
+        self.repo_git('update-ref', 'refs/remotes/origin/gone', self.new_tip())
+        self.repo_git('switch', 'main')
+        self.assert_refused(entry, 'refs/remotes/origin/gone is in no named bundle and on no remote')
+
+    def assert_config_refused(self, entry):
+        result = self.run_tool([entry])
+        self.assertFalse(self.driver_marker.exists())
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout)
+        self.assertIn('unsafe Git config', result.stdout)
+
+    def test_retired_clean_filter(self):
+        entry = self.retired(edits=True)
+        self.repo_git('config', 'filter.fixture.clean', f'touch "{self.driver_marker}" && cat')
+        (self.repo / '.git/info/attributes').write_text('file filter=fixture\n')
+        self.assert_config_refused(entry)
+
+    def test_retired_textconv(self):
+        entry = self.retired(stash=True)
+        Path(entry['patches'][0]).write_bytes(self.repo_git('show', '--format=oneline', '-p', '--binary', 'stash@{0}'))
+        self.repo_git('config', 'diff.fixture.textconv', f'touch "{self.driver_marker}" && cat')
+        (self.repo / '.git/info/attributes').write_text('file diff=fixture\n')
+        self.assert_config_refused(entry)
+
+    def test_retired_include_path(self):
+        entry = self.retired(edits=True)
+        included = self.base / 'included'
+        self.repo_git('config', '--file', str(included), 'filter.fixture.clean', f'touch "{self.driver_marker}" && cat')
+        self.repo_git('config', 'include.path', str(included))
+        (self.repo / '.git/info/attributes').write_text('file filter=fixture\n')
+        self.assert_config_refused(entry)
+
+    def test_retired_ssh_command(self):
+        entry = self.retired()
+        self.new_tip()
+        self.repo_git('config', 'core.sshCommand', f'touch "{self.driver_marker}"')
+        self.assert_config_refused(entry)
+
+    def test_retired_attributes(self):
+        entry = self.retired()
+        for path, attr in (('.git/info/attributes', 'filter'), ('nested/.gitattributes', 'diff')):
+            with self.subTest(path=path):
+                attrs = self.repo / path
+                attrs.parent.mkdir(exist_ok=True)
+                attrs.write_text(f'*.txt {attr}=fixture\n')
+                self.assert_refused(entry, 'unsafe Git attributes')
+                attrs.write_text('# no driver\n')
+
+    def test_retired_chained_insteadof(self):
+        entry = self.retired()
+        self.repo_git('remote', 'set-url', 'origin', 'x:sample.git')
+        self.repo_git('config', 'url.https://github.com/Fixture/.insteadOf', 'x:')
+        self.repo_git('config', f'url.{self.base}/.insteadOf', 'https://github.com/Fixture/')
+        self.assert_refused(entry, 'unsafe Git config')
+
+    def test_retired_local_remote(self):
+        entry = self.retired()
+        for key, url in (('pushurl', self.base.as_uri()), ('url', str(self.base))):
+            with self.subTest(key=key):
+                self.repo_git('config', 'remote.origin.' + key, url)
+                self.assert_refused(entry, 'invalid raw GitHub remote')
+                self.repo_git('config', 'remote.origin.' + key, 'https://github.com/Fixture/sample.git')
+
+    def test_retired_remote_isolation(self):
+        entry = self.retired()
+        self.advertised.write_text(self.new_tip() + '\trefs/heads/main\n')
+        self.stub('git', f'''
+if [ "$PWD" = "{self.repo}" ]; then
+  test "$GIT_CONFIG_NOSYSTEM" = 1 && test "$GIT_CONFIG_GLOBAL" = /dev/null || exit 2
+fi
+for last in "$@"; do :; done
+for arg in "$@"; do
+  if [ "$arg" = ls-remote ]; then
+    test "$GIT_CONFIG_NOSYSTEM" = 1 && test "$GIT_CONFIG_GLOBAL" = /dev/null || exit 2
+    test "$PWD" = / && test "$GIT_ALLOW_PROTOCOL" = https || exit 3
+    test "$last" = https://github.com/Fixture/sample.git || exit 4
+    cat "{self.advertised}"
+    exit $?
+  fi
+done
+GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
+''')
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_retired_deinitialized_submodule(self):
+        entry = self.retired()
+        source = self.base / 'source.git'
+        self.repo_git('clone', '--bare', '.', str(source))
+        self.repo_git('submodule', 'add', str(source), 'mod')
+        self.repo_git('commit', '-m', 'add submodule')
+        (self.repo / 'mod/file').write_text('unpublished\n')
+        self.repo_git('-C', 'mod', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org',
+                      'commit', '-am', 'unpublished')
+        self.repo_git('add', 'mod')
+        self.repo_git('commit', '-m', 'record updated gitlink')
+        self.repo_git('submodule', 'deinit', 'mod')
+        self.repo_git('bundle', 'create', str(self.bundle), '--all')
+        self.assert_refused(entry, 'unproven .git/modules')
+
+    def test_retired_lfs_objects(self):
+        entry = self.retired()
+        objects = self.repo / '.git/lfs/objects'
+        objects.mkdir(parents=True)
+        (objects / 'local').write_bytes(b'unpublished')
+        self.assert_refused(entry, 'unproven .git/lfs')
+
+    def test_retired_unknown_metadata(self):
+        entry = self.retired()
+        (self.repo / '.git/notes-local').write_text('keep')
+        self.assert_refused(entry, 'unproven .git/notes-local')
 
     def test_retired_live_remote_ancestor(self):
         entry = self.retired()
@@ -348,6 +465,16 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
     def test_retired_stash(self):
         entry = self.retired(stash=True)
         self.assert_refused(dict(entry, patches=[]), 'stash@{0}')
+
+    def test_retired_uncovered_stash_commit(self):
+        entry = self.retired(stash=True)
+        self.tracked.write_text('second stash')
+        self.repo_git('stash', 'push')
+        self.patch.write_bytes(self.repo_git('stash', 'show', '-p', '--binary', '--include-untracked', 'stash@{0}'))
+        entry['patches'].append(str(self.patch))
+        # --all includes refs/stash, but the older stash lives only in its reflog.
+        self.repo_git('bundle', 'create', str(self.bundle), '--all')
+        self.assert_refused(entry, 'stash@{1} is in no named bundle and on no remote')
 
     def test_retired_linked(self):
         entry = self.retired()

@@ -104,10 +104,23 @@ The list takes one exact home-relative path per line. `#` starts a comment. Only
   stashes). Use absolute paths to regular files outside all removal targets, without symlinks.
   Each bundle must pass `git bundle verify` and unpack in a fresh bare repository. List
   prerequisite bundles first. Git checks the imported objects and walks the bundle heads.
-- Every non-remote ref, including tags and `refs/stash`, plus HEAD and each older stash,
-  must resolve to a commit reachable from those heads or a live `git ls-remote` tip
-  present locally. Tracking refs alone prove nothing. Use a non-bare main checkout with its
-  own `.git` directory. Linked worktrees and populated submodules refuse.
+- Every local ref, including `refs/remotes/*`, tags and `refs/stash`, plus HEAD and each
+  older stash, must resolve to a commit reachable from those heads or a live
+  `git ls-remote` tip present locally. A tracking ref itself needs proof of coverage.
+- Use a non-bare main checkout with its own `.git` directory. Its top level permits only
+  the files `HEAD`, `config`, `description`, `index`, `packed-refs`, `FETCH_HEAD`, `ORIG_HEAD`
+  and `COMMIT_EDITMSG`, the directories `info`, `logs`, `objects`, `refs` and `hooks`, and
+  empty `branches` or `worktrees` directories. Unknown entries, operation state, linked
+  worktrees, populated submodules, `.git/modules` even after deinit, and `.git/lfs` refuse.
+- Git runs with system and global configuration disabled. Before inspecting the checkout,
+  the guard reads the local config without following includes. It refuses `filter.*`,
+  `diff.*.textconv`, `diff.*.command`, `diff.external`, `core.sshCommand`, `core.fsmonitor`,
+  `core.hooksPath`, `credential.*`, `url.*`, `gpg.*`, `merge.*.driver`, `include.*` and
+  `includeIf.*`. A `filter=` or `diff=` assignment in any `.gitattributes` or
+  `.git/info/attributes` also refuses the checkout.
+- The guard checks raw GitHub fetch and push URLs before any rewriting. It converts
+  accepted GitHub SSH and HTTPS forms to HTTPS for live advertisements, runs outside
+  the checkout and permits only the HTTPS transport.
 - Supply the exact bytes of `git diff --binary HEAD` and `git diff --cached --binary HEAD`
   for each nonempty result. One patch covers identical diffs. The tool disables external
   diff and text conversion. Each stash needs the SHA-256 match of
