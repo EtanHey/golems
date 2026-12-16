@@ -22,6 +22,7 @@ import json
 import sys
 import os
 import re
+import stat
 import subprocess
 import shlex
 from pathlib import Path
@@ -603,6 +604,95 @@ def secret_bindings_uncertain(tokens, parser):
     return False
 
 
+def weave_redaction_logs(command):
+    """Prove the pilot's literal bindings before admitting its two redirects."""
+    # AIDEV-NOTE: 16 Dec owner ruling: only these weave tools may redact
+    # docs.local copies. Keep the raw quotes: "$m"safe is not "$msafe".
+    setup, _, body = command.partition('\n')
+    secrets = 'gtimeout 600 python3 -I "$t/redact-secrets.py" redact "$m"safe/*.txt > "$m".secret.log 2>&1'
+    gaps = 'gtimeout 600 python3 -I "$t/redact-gaps.py" redact "$m".gaps.json "$m"safe/*.txt > "$m".gaps.log 2>&1'
+    if body not in (secrets, secrets + ' && ' + gaps + '; echo redact=$?'):
+        return False
+    # The only parent steps retrace phase3 and phase2. Neither may be
+    # a symlink, even if the final script would appear to be in the pilot.
+    match = re.fullmatch(
+        r'umask 077; b=(?P<run>/[a-zA-Z0-9_./-]+/docs\.local/weave/[a-zA-Z0-9_.-]+)/phase3/B5; '
+        r'p=(?P=run)/phase3/\.\./phase2; s=(?P<plan>/[a-zA-Z0-9_./-]+); '
+        r'g=(?P<gate>/[a-zA-Z0-9_./-]+); w=(?P<skill>/[a-zA-Z0-9_./-]+); '
+        r'cd "\$b/work"; t="\$p/\.\./pilot/tool"; '
+        r'c="\$p/claude-stages/tool"; m=(?P<stem>[a-zA-Z0-9_-]+)', setup)
+    if not match:
+        return False
+    run, stem = Path(match['run']), match['stem']
+    if (run.parts[-3:-1] != ('docs.local', 'weave')
+            or sensitive_path(stem.lower() + '.secret.log') or 'keychain' in stem.lower()):
+        return False
+    docs = run.parents[1]
+    plan, gate, skill = Path(match['plan']), Path(match['gate']), Path(match['skill'])
+    # Only the recorded gate repeats p's parent step. The physical work
+    # directory check below verifies phase3 before this spelling is admitted.
+    if gate == run / 'phase3/../phase2/synthesis/_work/det/gates.sh':
+        gate = run / 'phase2/synthesis/_work/det/gates.sh'
+    if (docs not in plan.parents or docs not in gate.parents
+            or skill.parts[-3:] != ('skills', 'golem-powers', 'weave')):
+        return False
+    tool = run / 'pilot/tool'
+    work = run / 'phase3/B5/work'
+    copies = work / (stem + 'safe')
+    paired = body != secrets
+
+    def regular(path, output=False):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return output
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+    try:
+        home = Path.home()
+        for path in (run, plan, gate, skill):
+            if not path.is_relative_to(home):
+                return False
+            for part in path.relative_to(home).parts:
+                if part.startswith('.') or sensitive_path(part.lower()) or 'keychain' in part.lower():
+                    return False
+        # Both ordinary clones and linked worktrees have a physical .git entry.
+        for repo in (docs.parent, skill.parents[2]):
+            marker = repo / '.git'
+            if marker.is_symlink() or not (marker.is_dir() or regular(marker)):
+                return False
+        if gate.resolve(strict=True) != gate or not regular(gate):
+            return False
+        for directory in (plan, skill, run / 'phase2', tool, work, copies):
+            if (directory.resolve(strict=True) != directory or not directory.is_dir()
+                    or not os.access(directory, os.X_OK)):
+                return False
+        outputs = ['.secret.log']
+        temps = ['.redact-tmp']
+        if not regular(tool / 'redact-secrets.py'):
+            return False
+        if paired:
+            if not regular(tool / 'redact-gaps.py'):
+                return False
+            outputs += ['.gaps.log', '.gaps.json', '.gaps.json.tmp']
+            temps.append('.gapredact.tmp')
+        if not all(regular(work / (stem + suffix), output=True) for suffix in outputs):
+            return False
+        found = False
+        for path in copies.iterdir():
+            name = path.name.lower()
+            if not name.endswith('.txt'):
+                continue
+            if (sensitive_path(name) or 'keychain' in name or 'credentials' in name
+                    or not regular(path) or not all(regular(copies / (path.name + suffix), output=True)
+                                                   for suffix in temps)):
+                return False
+            found |= path.name.endswith('.txt') and not path.name.startswith('.')
+        return found
+    except (OSError, RuntimeError):
+        return False
+
+
 def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset(), untrusted_variables=frozenset(), uncertain_bindings=False):
     """Inspect literal write operands using the shared quote-aware tokenizer."""
     # Globs are expanded only for the top-level command in a known cwd. Nested
@@ -762,10 +852,14 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 return True
         return False
 
+    pilot_logs = False
     for i, token in enumerate(tokens[:-1]):
         write_position = i
         if isinstance(token, operator) and token.startswith('>') and guarded_target(tokens[i + 1]):
-            return True
+            if not pilot_logs:
+                pilot_logs = depth == 0 and weave_redaction_logs(command)
+                if not pilot_logs:
+                    return True
     segments, segment, start = [], [], 0
     for index, token in enumerate(tokens):
         if isinstance(token, operator) and token in (';', '|', '||', '&&', '&', '(', ')', '\n'):
