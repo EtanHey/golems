@@ -7,18 +7,27 @@ describes the last record processed.
 
 ## Message mirrors
 
-The mirror check still requires a selected message for every completed
-user or agent message, matching turn, role and exact text with multiplicity.
+Each completed message mirror needs its own selected message in the same
+turn and role. Exact text matches take priority. An unmatched agent mirror
+with one part, no text elements and some non-whitespace text may use a
+remaining agent message if the mirror is a strict prefix of its text.
+Longer prefixes go first, choosing the shortest match and breaking ties
+by input order. The selected message already contains every character,
+so the mirror adds no text or event. The view drops accepted prefix mirrors
+just like exact mirrors. Each event keeps its source record number in
+`native_line`. Every built view's proof includes `accepted_prefix_mirrors`,
+even when the count is zero.
+
 Only a failure of this check adds `mirror_mismatches` to the proof.
 `total` counts distinct unmatched keys. `entries` describes the first 20 in
 first-mirror order. No text, text digest or native identifier is included.
 
 Each entry gives `role` (`owner` or `agent`), `turn_index` (one-based, in
 order of first appearance, including turns without projected events),
-`excess` (mirror copies minus selected copies), and `mirror_chars` (character
+`excess` (remaining unmatched copies), and `mirror_chars` (character
 count after joining parts). `mirror_parts` and `has_text_elements` record the
 part count and whether any part has nonempty text elements on the last
-mirror for that key.
+unmatched mirror for that key.
 
 The first applicable `category` wins. Ties use selection order.
 
