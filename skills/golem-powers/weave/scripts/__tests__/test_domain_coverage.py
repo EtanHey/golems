@@ -1,0 +1,200 @@
+"""Selection coverage through the CLI, including lost joins in both orders."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "condense.py"
+EARLY, NOW, LATE = ("2025-07-01T00:00:0%dZ" % n for n in range(3))
+ROOT = dict(provider="codex", session_id="source")
+CHILD = dict(provider="codex", session_id="native")
+LEAF = dict(provider="claude", session_id="leaf")
+ACTIVE = dict(path="/sample", start=NOW)
+TRACK = dict(ROOT, tracked=[ACTIVE])
+DELEGATE = dict(LEAF, delegate_of=CHILD)
+CONFIG = dict(schema_version=1, domain="sample", paths=["/sample"], tools={},
+              commands={"build": ["sample", "build"]})
+
+
+def codex(name, parent=None, **fields):
+    source = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}} if parent else "cli"
+    return dict(type="session_meta", timestamp=NOW, payload=dict(id=name, source=source, **fields))
+
+
+def claude(name, **fields):
+    return dict(type="user", sessionId=name, timestamp=NOW, **fields)
+
+
+FAMILY = [codex("source"), codex("native", "source"), claude("leaf")]
+MEMBERS = ["leaf", "native", "source"]
+LINKS = ["delegate native leaf", "native source native"]
+
+
+def export(*rows, **fields):
+    return dict(schema_version=1, as_of=NOW, sessions=list(rows)) | fields
+
+
+def cases():
+    good = export(TRACK, DELEGATE)
+    joined = dict(members=MEMBERS, links=LINKS, complete=True, unmatched=0, unresolved_edges=0)
+    yield "joined", FAMILY, good, joined
+    stray = dict(provider="codex", session_id="extra", tracked=[ACTIVE])
+    more = export(TRACK, DELEGATE, stray)
+    held = dict(joined, complete=False, unmatched=1, unexplained=1, future_only=0)
+    yield "stray", FAMILY, more, held
+    yield "repair", FAMILY + [codex("extra")], more, dict(joined, members=["extra", *MEMBERS])
+    yield "direct orphan", FAMILY + [codex("orphan", "gone", cwd="/sample")], more, dict(
+        held, members=sorted(MEMBERS + ["orphan"]), links=sorted(LINKS + ["native gone orphan"]), unresolved_edges=1)
+    yield "missing export", FAMILY, None, dict(complete=False, unmatched=None)
+    missing = dict(provider="codex", session_id="extra")
+    yield "absent delegate parent", FAMILY, export(TRACK, dict(DELEGATE, delegate_of=missing)), dict(
+        members=["native", "source"], complete=False, unresolved_edges=1,
+        links=["delegate extra leaf", "native source native"], pending=["leaf"],
+        unresolved_edge_reasons={"missing_parent": 1})
+    yield "missing delegate child", FAMILY[:2], good, dict(
+        members=["native", "source"], complete=False, unresolved_edges=1, unmatched=1, links=LINKS,
+        unresolved_edge_reasons={"missing_child": 1})
+    yield "both endpoints missing", FAMILY[:1], good, dict(
+        members=["source"], complete=False, unresolved_edges=1, unmatched=1, links=LINKS[:1],
+        unresolved_edge_reasons={"missing_both": 1})
+    yield "conflicting parent", FAMILY, export(TRACK, dict(CHILD, delegate_of=LEAF)), dict(
+        complete=False, members=["source"], unresolved_edges=2, pending=["native"],
+        links=["delegate leaf native", "native source native"], unresolved_edge_reasons={"conflicting_parents": 2})
+    # An omitted delegation and a genuinely unrelated unit give identical inputs.
+    # A successful local join is insufficient evidence of export completeness.
+    for name in ("omitted link", "unrelated control"):
+        yield name, FAMILY, export(TRACK), dict(members=["native", "source"], unmatched=0,
+                                               links=["native source native"], reconciliation_required=True)
+    future = dict(codex("extra", cwd="/sample"), timestamp=LATE)
+    yield "future only", FAMILY + [future], more, dict(held, future_only=1, unexplained=0)
+    yield "future plus unknown", FAMILY + [[future, {"type": "user"}]], more, held
+    yield "future plus undated copy", FAMILY + [future, dict(future, timestamp=None)], more, held
+    yield "mixed identities", FAMILY + [[future, dict(codex("other"), timestamp=LATE)]], more, held
+    yield "undated metadata", FAMILY + [dict(codex("extra"), timestamp=None)], more, held
+    yield "unknown time without tracking", FAMILY + [dict(codex("extra"), timestamp=None)], good, dict(
+        joined, complete=False, pending=["unknown"])
+    yield "future hit ignored", FAMILY + [[codex("extra"), future]], good, joined
+    for name, stamp in (("undated", None), ("invalid", "bad"), ("future", LATE)):
+        yield name + " delegate", FAMILY[:2] + [dict(claude("leaf"), timestamp=stamp)], good, dict(
+            complete=False, members=["native", "source"], unresolved_edges=1, links=LINKS, unmatched=1,
+            future_only=int(stamp == LATE), unexplained=int(stamp != LATE))
+    yield "end excluded", FAMILY, export(dict(ROOT, tracked=[dict(ACTIVE, start=EARLY, end=NOW)]),
+                                          DELEGATE), dict(joined, members=[])
+    yield "after cutoff", FAMILY, export(dict(ROOT, tracked=[dict(ACTIVE, start=LATE)]),
+                                         DELEGATE), dict(joined, members=[])
+    yield "absent fork source", FAMILY + [claude("fork", forkedFromId="gone")], good, dict(
+        joined, missing_fork_sources=1, links=sorted(LINKS + ["fork gone fork"]), pending=[])
+    forks = [claude(name, forkedFromId="gone") for name in ("first", "second")]
+    yield "shared missing fork source", FAMILY + forks, good, dict(
+        joined, missing_fork_sources=1, links=sorted(LINKS + ["fork gone first", "fork gone second"]))
+    call = dict(type="response_item", timestamp=NOW, payload=dict(type="function_call", name="shell",
+                arguments=json.dumps(dict(command="wrap sample build"))))
+    branch = FAMILY[1:] + [claude("fork", forkedFromId="leaf"), codex("hit", "native", cwd="/sample")]
+    yield "pending chain", [[FAMILY[0], call], *branch], export(DELEGATE), dict(
+        complete=False, members=["hit"], pending=MEMBERS, inherited=["leaf", "native"])
+    yield "resolved chain", [FAMILY[0], *branch], good, dict(
+        complete=True, members=["hit", *MEMBERS], pending=[], inherited=[])
+    cycle = dict(ROOT, delegate_of=LEAF)
+    yield "pending cycle", [[FAMILY[0], call], *branch], export(DELEGATE, cycle), dict(
+        complete=False, members=["hit"], pending=MEMBERS)
+    yield "missing parent chain", FAMILY[1:], export(DELEGATE), dict(
+        complete=False, unresolved_edges=1, pending=["leaf", "native"], inherited=["leaf"])
+    invalid = {
+        "duplicate": export(TRACK, TRACK),
+        "wrong version": export(schema_version=2),
+        "boolean version": export(schema_version=True),
+        "stale": export(as_of=EARLY),
+        "missing sessions": dict(schema_version=1, as_of=NOW),
+        "bad sessions": export(sessions={}),
+        "invalid identity": export(dict(ROOT, session_id="")),
+        "invalid agent": export(dict(ROOT, agent_id=[])),
+        "invalid provider": export(dict(ROOT, provider="other")),
+        "invalid delegate": export(dict(LEAF, delegate_of={})),
+        "invalid tracked": export(dict(ROOT, tracked={})),
+        "bad folder": export(dict(ROOT, tracked=[None])),
+        "missing start": export(dict(ROOT, tracked=[dict(path="/sample")])),
+        "unknown top": export(origin="unknown"),
+        "unknown row": export(dict(TRACK, handoffs=[])),
+        "unknown folder": export(dict(ROOT, tracked=[dict(ACTIVE, typo=1)])),
+        "unknown parent": export(dict(LEAF, delegate_of=dict(ROOT, extra=True))),
+        "incomplete": export(TRACK, DELEGATE, complete=False),
+        "gaps": export(TRACK, DELEGATE, gaps=["gap"]),
+        "self certified": export(stray, complete=True),
+    }
+    for name, fields in (("inverted", dict(end=EARLY)), ("empty", dict(end=NOW)),
+                         ("bad start", dict(start="bad")), ("bad end", dict(end="")),
+                         ("naive", dict(start=NOW[:-1])), ("relative", dict(path="relative"))):
+        for row in (ROOT, stray):
+            invalid[name + " " + row["session_id"]] = export(dict(row, tracked=[dict(ACTIVE, **fields)]))
+    for name, metadata in invalid.items():
+        yield name, FAMILY, metadata, dict(exit=1, coverage=False)
+
+
+def select(rows, metadata, reverse):
+    with tempfile.TemporaryDirectory() as folder:
+        home = Path(folder)
+        out = home / "out"
+        (home / "config").write_text(json.dumps(CONFIG))
+        args = [sys.executable, CLI, "inventory-census", "--mac", "toy", "--output-dir", out,
+                "--domain", "sample", "--domain-config", home / "config", "--as-of", NOW]
+        if metadata is not None:
+            if reverse and isinstance(metadata.get("sessions"), list):
+                metadata = dict(metadata, sessions=metadata["sessions"][::-1])
+            (home / "export").write_text(json.dumps(metadata))
+            args.extend(["--t3-metadata", home / "export"])
+        names = {("codex", "gone"), ("codex", "extra"), ("codex", "source"), ("codex", "native"),
+                 ("claude", "leaf"), ("claude", "gone")}
+        for i, data in enumerate(reversed(rows) if reverse else rows):
+            records = data if isinstance(data, list) else [data]
+            first = records[0]
+            provider = "claude" if "sessionId" in first else "codex"
+            name = first.get("sessionId") or first["payload"]["id"]
+            names.add((provider, name))
+            root = home / str(i)
+            root.mkdir()
+            (root / "unit.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+            args.extend(["--" + provider + "-root", root])
+        for provider in ("claude", "codex"):
+            flag = "--" + provider + "-root"
+            if flag not in args:
+                (home / provider).mkdir()
+                args.extend([flag, home / provider])
+        run = subprocess.run(args, timeout=10, capture_output=True, env=dict(os.environ, HOME=folder))
+        receipt = out / "coverage.json"
+        result = {"exit": run.returncode, "coverage": receipt.exists()}
+        if not receipt.exists():
+            return result
+
+        def read(file):
+            return [json.loads(line) for line in (out / file).read_text().splitlines()]
+
+        cov = json.loads(receipt.read_text())
+        lookup = {hashlib.sha256(json.dumps([p, n, None]).encode()).hexdigest(): n for p, n in names}
+        units, exclusions = read("domain-units.jsonl"), read("exclusions.jsonl")
+        assert len(units) == cov["admitted"] and len(exclusions) == cov["excluded"]
+        assert len(units) + len(exclusions) + cov["duplicates"] == len(rows) == cov["physical"]
+        result.update({k: cov[k] for k in ("complete", "unmatched", "future_only", "unexplained",
+                      "unresolved_edges", "unresolved_edge_reasons", "missing_fork_sources",
+                      "reconciliation_required") if k in cov})
+        result.update(members=sorted(lookup[u["unit_id"]] for u in units),
+                      links=sorted(f'{e["kind"]} {lookup[e["parent"]]} {lookup[e["child"]]}'
+                                   for e in read("edges.jsonl")),
+                      pending=sorted(lookup.get(e["unit_id"], "unknown") for e in exclusions
+                                     if e["reason"] == "adjudicate"),
+                      inherited=sorted(lookup.get(e["unit_id"], "unknown") for e in exclusions
+                                       if "ancestor_adjudicate" in e["uncertainty"]))
+        return result
+
+
+class Coverage(unittest.TestCase):
+    def test_coverage(self):
+        for name, rows, metadata, expected in cases():
+            for reverse in (False, True):
+                with self.subTest(case=name, reverse=reverse):
+                    actual = select(rows, metadata, reverse)
+                    wanted = {"exit": 0, "coverage": True, **expected}
+                    self.assertEqual({k: actual.get(k, "missing") for k in wanted}, wanted)
