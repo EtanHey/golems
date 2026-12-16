@@ -22,6 +22,7 @@ import json
 import sys
 import os
 import re
+import stat
 import subprocess
 import shlex
 from pathlib import Path
@@ -603,6 +604,58 @@ def secret_bindings_uncertain(tokens, parser):
     return False
 
 
+def weave_redaction_log(command, cwd):
+    """A single literal pilot invocation, including all its side writes."""
+    # AIDEV-NOTE: 16 Dec owner ruling: the two weave redactors may mask
+    # docs.local copies. Only their stdout log gets a redirect exception.
+    if not cwd or not os.path.isabs(cwd) or 'secrets.log' not in command:
+        return False
+    if not re.fullmatch(r"""[a-zA-Z0-9_./ '"-]+ > [a-zA-Z0-9_./ '"-]+""", command):
+        return False
+    argv = shlex.split(command)
+    if (len(argv) < 7 or argv[:2] != ['python3', '-I'] or argv[3] != 'redact'
+            or argv[-2] != '>'):
+        return False
+    base = Path(cwd)
+    script, log = base / argv[2], base / argv[-1]
+    targets = [base / word for word in argv[4:-2]]
+    gaps = script.name == 'redact-gaps.py'
+    if (not gaps and script.name != 'redact-secrets.py'
+            or script.parts[-6:-4] != ('docs.local', 'weave')
+            or script.parts[-3:-1] != ('pilot', 'tool')
+            or log.name != 'secrets.log'):
+        return False
+    root = script.parents[4]
+
+    def safe_file(path, *, new=False):
+        if (not path.is_relative_to(root) or '..' in path.parts
+                or any(part.lower() in {'.config', '.ssh', 'keychains'} for part in path.parts)
+                or path.parent.resolve(strict=True) != path.parent):
+            return False
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return new
+        return not new and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+    try:
+        if not safe_file(script) or not safe_file(log, new=True):
+            return False
+        if any(sensitive_path(p.name.lower()) or 'keychain' in p.name.lower()
+               or 'credentials' in p.name.lower() for p in targets):
+            return False
+        if gaps:
+            receipt = targets.pop(0)
+            if (receipt.suffix != '.json' or not safe_file(receipt, new=True)
+                    or not safe_file(Path(str(receipt) + '.tmp'), new=True)):
+                return False
+        suffix = '.gapredact.tmp' if gaps else '.redact-tmp'
+        return bool(targets) and all(safe_file(p) and safe_file(Path(str(p) + suffix), new=True)
+                                     for p in targets)
+    except (OSError, RuntimeError):
+        return False
+
+
 def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset(), untrusted_variables=frozenset(), uncertain_bindings=False):
     """Inspect literal write operands using the shared quote-aware tokenizer."""
     # Globs are expanded only for the top-level command in a known cwd. Nested
@@ -765,6 +818,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
     for i, token in enumerate(tokens[:-1]):
         write_position = i
         if isinstance(token, operator) and token.startswith('>') and guarded_target(tokens[i + 1]):
+            if depth == 0 and weave_redaction_log(command, cwd):
+                continue
             return True
     segments, segment, start = [], [], 0
     for index, token in enumerate(tokens):
