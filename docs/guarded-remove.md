@@ -1,9 +1,9 @@
-# Remove a directory you were told to remove
+# Remove a directory or a verified archive member
 
 git-guardian denies `rm -r` outside the few cleanups it can prove safe, and moving a folder
 to the Trash or deleting it from an interpreter one-liner is a workaround. When a ruling says a directory
 goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
-directories under your home after checks, and logs every verdict.
+directories and individually verified archived files under your home after checks, and logs every verdict.
 
 ```sh
 scripts/guarded-remove --manifest rollback.json                    # preview, prints an id
@@ -26,7 +26,7 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 
 ## Manifest
 
-A JSON list. Each entry names one directory:
+A JSON list. Each entry names one directory, except for `verified-archive`, which names one file.
 
 ```json
 [{
@@ -57,6 +57,7 @@ names (case-folded, NFC), so a parent folder can never sweep the entries below i
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
+| `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
 packs extended attributes as AppleDouble members (`._name` beside `name`); those become
@@ -82,6 +83,46 @@ For example, this folder holds `VoiceBar.zip`.
   "release": {"repo": "EtanHey/voicelayer", "tag": "v2.4.18"}
 }]
 ```
+
+## `verified-archive` files
+
+Give the original file in `path` and the absolute receipt folder in `receipt_dir`.
+The folder name must match the checkout name. For example, a synthetic entry is
+
+```json
+[{
+  "kind": "verified-archive",
+  "path": "/Users/<you>/Gits/sample/docs.local/chapter/notes/page.txt",
+  "receipt_dir": "/Users/<you>/archive-receipts/sample",
+  "reason": "The downloaded archive contains this exact file",
+  "authority": "Example owner decision, row 1"
+}]
+```
+
+Git must identify the checkout from the file's parent and report both `docs.local/`
+and the file as ignored. All deny lists apply. The six proof files below must be regular
+files without symlinks, each at most 16 MiB. These are local receipts. The remover does
+not contact Drive or authenticate who wrote them.
+
+- `pack.json` and `verify.json` must record successful pack and verify steps for the
+  same archive. Verification must record upload and verification times and no removal.
+  `recovery.json` must say `VERIFIED` for the same Drive ID. Its `archive_bytes` and
+  SHA-256 must match both pack and verify records. Its `bytes` counts unpacked files.
+- `MANIFEST.json` ties the local archive to the source directory. The pack's
+  `local_path`, scanner root and manifest source must agree exactly. Verification can
+  have a null `local_path` because its `archive` identifies the pack. A populated source
+  must agree. For the example, if the source ends in `chapter`, the manifest and scanner
+  list `notes/page.txt` and recovery lists `chapter/notes/page.txt`. The lists must
+  agree on every path, size and SHA-256, with no duplicate members.
+- `receipt.json` must contain one `CLEAR` scan with zero `heldMembers`, no held rows
+  and no reasons. The pack must have no holds and `held.tsv` must contain only the
+  `path` and `reasons` header. Any hold refuses the unit.
+
+Preview binds the file identity, content hash and hashes of all six proof files.
+Apply repeats the checks, including a fresh read of the receipts and file immediately
+before removal. It rechecks the name and identity through the held parent descriptor
+and unlinks only that file. Empty directories stay in place. Local packs and verification
+downloads are outside this kind.
 
 ## `unreleased-bundle`: five checks
 
@@ -178,7 +219,7 @@ refusals below still apply.
 
 ## Refusals (the whole entry; nothing removed)
 
-- The path, or any directory on the way to it, is a symlink; the path is missing or not a directory;
+- The path, or any directory on the way to it, is a symlink; the path is missing or has the wrong type;
   a component is not spelled as stored on disk.
 - Outside the home; the home itself or a top-level home directory; inside a protected root
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
@@ -186,7 +227,8 @@ refusals below still apply.
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
   inside; a mount point, or a mount inside; a special file inside (FIFO, socket, device).
-- A process has a file open under the path (`lsof -nP +D`); an lsof warning, error or timeout also refuses.
+- A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
+  individual files). An lsof warning, error or timeout also refuses.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively:
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
@@ -222,7 +264,8 @@ download and comparison). If any entry that was eligible at preview is no longer
 its root or tree identity moved, nothing is removed. Entries refused at preview are skipped
 (and the run exits 1).
 
-Each removal then runs in this order, with nothing slow between the checks and the removal:
+Directory removals then run in this order, with nothing slow between the checks and the removal.
+The single-file sequence is under [verified archive files](#verified-archive-files).
 
 1. The lsof busy check (it can take minutes on a large tree).
 2. The path is opened from `/` one component at a time with `O_NOFOLLOW` and the spelling

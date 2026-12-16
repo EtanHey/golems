@@ -145,6 +145,284 @@ class GuardedRemoveTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
 
+    def archive_fixture(self, relative='notes/page.txt', *, ignored=True, repository='sample'):
+        repo = self.home / repository
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
+        if ignored:
+            (repo / '.gitignore').write_text('/docs.local/\n')
+        source = repo / 'docs.local' / 'chapter'
+        target = source / relative
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'page')
+        folder = self.home / 'receipts' / 'sample'
+        folder.mkdir(parents=True)
+        archive = self.home / 'packs' / '2026-01-01-sample-batch.tar.gz'
+        member = dict(path=relative, bytes=4, sha256=hashlib.sha256(b'page').hexdigest())
+        pack = dict(archive=str(archive), bytes=100, sha256='a' * 64, status='ok')
+        self.proof = {
+            'verify': dict(pack, step='verify', local_path=None, drive_id='object', removed_at=None,
+                           uploaded_at='2026-01-01', verified_at='2026-01-02'),
+            'pack': dict(pack, step='pack', local_path=str(source), held={}, source_bytes=4),
+            'recovery': dict(status='VERIFIED', drive_id='object', archive_bytes=100, sha256='a' * 64,
+                             download=str(self.home / 'readback' / archive.name), files=1, bytes=4,
+                             members=[dict(member, path='chapter/' + relative)]),
+            'MANIFEST': dict(source=str(source), unit='chapter', local=str(archive), total_bytes=4,
+                             archive='folder/' + archive.name, files=[member]),
+            'receipt': [dict(root=str(source), status='CLEAR', heldMembers=0, held=[], reasons={},
+                             files=1, members=[member])],
+        }
+        self.folder, self.original = folder, target
+        self.archive_entry = self.entry(target, 'verified-archive', receipt_dir=str(folder))
+        self.write_archive_proof()
+        return self.archive_entry
+
+    def write_archive_proof(self, held=''):
+        for name, data in self.proof.items():
+            (self.folder / (name + '.json')).write_text(json.dumps(data))
+        (self.folder / 'held.tsv').write_text('path\treasons\n' + held)
+
+    def test_verified_archive_member(self):
+        entry = self.archive_fixture()
+        self.stub('lsof', 'test "$2" = "--" && exit 1; exit 2')
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.assertEqual(self.receipts()[0]['bytes'], self.original.stat().st_blocks * 512)
+        seen = []
+
+        def observe(name, *, dir_fd):
+            seen.append((name, os.path.samestat(os.fstat(dir_fd), self.original.parent.stat())))
+
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview),
+                               patches=[mock.patch.object(os, 'unlink', observe)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, [(self.original.name, True)])
+        self.assertTrue(self.original.parent.is_dir())
+        self.assertEqual(self.receipts()[-1]['verdict'], 'REMOVED')
+
+    def test_verified_archive_changed_byte(self):
+        entry = self.archive_fixture()
+        self.original.write_bytes(b'Page')
+        self.assert_refused(entry, 'sha256 now differs')
+
+    def test_verified_archive_size(self):
+        entry = self.archive_fixture()
+        self.original.write_bytes(b'pages')
+        self.assert_refused(entry, 'size now differs')
+
+    def test_verified_archive_missing_member(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['members'][0]['path'] = 'chapter/other'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'recovery members')
+
+    def test_verified_archive_duplicate(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['members'] *= 2
+        self.write_archive_proof()
+        self.assert_refused(entry, 'duplicate member')
+
+    def test_verified_archive_held_count(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['heldMembers'] = 1
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_held_tsv(self):
+        entry = self.archive_fixture()
+        self.write_archive_proof('notes/page.txt\tHOLD\n')
+        self.assert_refused(entry, 'held.tsv')
+
+    def test_verified_archive_scanner_status(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['status'] = 'HOLD'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_missing_verify(self):
+        entry = self.archive_fixture()
+        (self.folder / 'verify.json').rename(self.folder / 'missing')
+        self.assert_refused(entry, 'verify.json')
+
+    def test_verified_archive_missing_recovery(self):
+        entry = self.archive_fixture()
+        (self.folder / 'recovery.json').rename(self.folder / 'missing')
+        self.assert_refused(entry, 'recovery.json')
+
+    def test_verified_archive_verify_status(self):
+        entry = self.archive_fixture()
+        self.proof['verify']['status'] = 'pending'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'verify.json status')
+
+    def test_verified_archive_recovery_status(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['status'] = 'pending'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'recovery.json status')
+
+    def test_verified_archive_pack_digest(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['sha256'] = '0' * 64
+        self.write_archive_proof()
+        self.assert_refused(entry, 'pack sha256')
+
+    def test_verified_archive_pack_size(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['archive_bytes'] = 101
+        self.write_archive_proof()
+        self.assert_refused(entry, 'pack size')
+
+    def test_verified_archive_drive_id(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['drive_id'] = 'other'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'drive_id')
+
+    def test_verified_archive_manifest_digest(self):
+        entry = self.archive_fixture()
+        self.proof['MANIFEST']['files'][0] = dict(self.proof['MANIFEST']['files'][0], sha256='b' * 64)
+        self.write_archive_proof()
+        self.assert_refused(entry, 'MANIFEST.json')
+
+    def test_verified_archive_outside(self):
+        entry = self.archive_fixture()
+        outside = self.home / 'sample' / 'page.txt'
+        self.original.rename(outside)
+        self.assert_refused(dict(entry, path=str(outside)), 'docs.local')
+
+    def test_verified_archive_not_ignored(self):
+        self.assert_refused(self.archive_fixture(ignored=False), 'not ignored')
+
+    def test_verified_archive_tracked(self):
+        entry = self.archive_fixture()
+        subprocess.run(['git', '-C', str(self.home / 'sample'), 'add', '-f', '--', str(self.original)],
+                       env=self.module.git_env(), check=True)
+        self.assert_refused(entry, 'not ignored')
+
+    def test_verified_archive_other_repo(self):
+        self.assert_refused(self.archive_fixture(repository='other'), 'repository')
+
+    def test_verified_archive_symlink(self):
+        entry = self.archive_fixture()
+        dest = self.original.rename(self.home / 'copy')
+        self.original.symlink_to(dest)
+        self.assert_refused(entry, 'symlink')
+
+    def test_verified_archive_parent_symlink(self):
+        entry = self.archive_fixture()
+        dest = self.original.parent.rename(self.home / 'other')
+        self.original.parent.symlink_to(dest)
+        self.assert_refused(entry, 'symlink')
+
+    def test_verified_archive_directory(self):
+        entry = self.archive_fixture()
+        self.assert_refused(dict(entry, path=str(self.original.parent)), 'regular file')
+
+    def test_verified_archive_hard_link(self):
+        entry = self.archive_fixture()
+        os.link(self.original, self.home / 'copy')
+        self.assert_refused(entry, 'link count')
+
+    def test_verified_archive_changed_since_preview(self):
+        entry = self.archive_fixture()
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.original.write_bytes(b'Page')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('changed since preview', result.stderr)
+        self.assertEqual(self.original.read_bytes(), b'Page')
+
+    def test_verified_archive_late_change(self):
+        entry = self.archive_fixture()
+        check = self.module.confirm_root
+
+        def change(bound):
+            check(bound)
+            self.original.write_bytes(b'Page')
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'confirm_root', change)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.original.read_bytes(), b'Page')
+
+    def test_verified_archive_missing_key(self):
+        entry = self.archive_fixture()
+        del self.proof['receipt'][0]['heldMembers']
+        self.write_archive_proof()
+        self.assert_refused(entry, 'heldMembers')
+
+    def test_verified_archive_malformed(self):
+        entry = self.archive_fixture()
+        (self.folder / 'receipt.json').write_text('[')
+        self.assert_refused(entry, 'receipt.json')
+
+    def test_verified_archive_deny(self):
+        self.assert_refused(self.archive_fixture('notes/data.sqlite'), 'database deny list')
+
+    def test_verified_archive_busy(self):
+        entry = self.archive_fixture()
+        self.stub('lsof', 'exit 0')
+        self.assert_refused(entry, 'busy')
+
+    def test_verified_archive_batch_busy(self):
+        entry = self.archive_fixture()
+        other = self.original.with_name('other.txt')
+        other.write_bytes(b'page')
+        for record, key in ((self.proof['MANIFEST'], 'files'), (self.proof['receipt'][0], 'members'),
+                            (self.proof['recovery'], 'members')):
+            row = record[key][0]
+            record[key].append(dict(row, path=row['path'].replace('page.txt', 'other.txt')))
+        self.proof['receipt'][0]['files'] = 2
+        self.proof['recovery'].update(files=2, bytes=8)
+        self.proof['MANIFEST']['total_bytes'] = self.proof['pack']['source_bytes'] = 8
+        self.write_archive_proof()
+        self.stub('lsof', 'case "$*" in *other.txt*) echo busy;; esac; exit 1')
+        result = self.run_tool([entry, dict(entry, path=str(other))])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE', 'REFUSED'], result.stdout)
+        self.assertIn('busy:', result.stdout)
+
+    def test_verified_archive_new_hold_after_preview(self):
+        entry = self.archive_fixture()
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.write_archive_proof('notes/page.txt\treview\n')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(self.original.exists())
+
+    def test_verified_archive_receipt_pin(self):
+        entry = self.archive_fixture()
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.proof['verify']['drive_id'] = self.proof['recovery']['drive_id'] = 'different'
+        self.write_archive_proof()
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(self.original.exists())
+
+    def test_verified_archive_duplicate_key(self):
+        entry = self.archive_fixture()
+        path = self.folder / 'verify.json'
+        path.write_text('{"status":"pending",' + path.read_text()[1:])
+        self.assert_refused(entry, 'invalid verify.json')
+
+    def test_verified_archive_receipt_symlink(self):
+        entry = self.archive_fixture()
+        receipt = self.folder / 'MANIFEST.json'
+        receipt.symlink_to(receipt.rename(self.home / 'other'))
+        self.assert_refused(entry, 'invalid MANIFEST.json')
+
+    def test_verified_archive_no_checkout(self):
+        entry = self.archive_fixture()
+        (self.home / 'sample' / '.git').rename(self.home / 'metadata')
+        self.assert_refused(entry, 'Git repository root')
+
+    def test_verified_archive_pack_source(self):
+        entry = self.archive_fixture()
+        self.proof['pack']['local_path'] = str(self.home / 'other' / 'docs.local' / 'chapter')
+        self.write_archive_proof()
+        self.assert_refused(entry, 'repository source')
+
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
         app = self.home / parent / name
