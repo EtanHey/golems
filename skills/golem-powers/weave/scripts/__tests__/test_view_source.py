@@ -168,6 +168,14 @@ class ViewSource(unittest.TestCase):
             dict(type="refusal", refusal="private-native-id")])])
         self.invoke("refused_span")
 
+    def test_refused_content_is_checked_before_role_filtering(self):
+        for block, reason in [(dict(type="refusal"), "refused_span"),
+                              (dict(type="text", redacted=True), "redaction_required")]:
+            with self.subTest(reason=reason):
+                self.output = self.root / f"{reason}.json"
+                self.inventory(NATIVE + [item("message", role="developer", content=[block])])
+                self.invoke(reason)
+
     def test_adjacent_redaction_stops_before_publication(self):
         self.inventory([META, context("one"), item("message", role="user", content="hold-for-"),
                         item("message", role="assistant", content="review")])

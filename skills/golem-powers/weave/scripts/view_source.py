@@ -60,6 +60,11 @@ def spans(record, provider):
                   else record.get("type") == "response_item" and message.get("type") == "message"
                   and message.get("role") in ("assistant", "user"))
     blocks = message.get("content")
+    # A withheld block defers the entire unit, even in an envelope that
+    # condense.events would skip (for example, a developer message).
+    if isinstance(blocks, list):
+        for block in blocks:
+            check_span(block)
     if not is_message:
         required = (record.get("type") == "event_msg"
                     and message.get("type") in ("user_message", "agent_message", "error"))
@@ -71,7 +76,6 @@ def spans(record, provider):
     if not isinstance(blocks, list) or not blocks:
         raise Deferred("incomplete_span")
     for block in blocks:
-        check_span(block)
         if provider == "codex" and (block.get("type") not in ("input_text", "output_text", "text")
                                     or not isinstance(block.get("text"), str)):
             raise Deferred("incomplete_span")
