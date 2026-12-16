@@ -108,7 +108,7 @@
     },
     {
       "id": "boundary-custody-tracked-githooks",
-      "metric": "clones tracking .githooks/pre-push (fresh, and a {\"original\":null} record re-run) whose tracked pre-push did not run on a real push after the real installer",
+      "metric": "enrolled clones tracking .githooks/pre-push (fresh, and a {\"original\":null} record re-run) whose final custody record is not {\"original\":\".githooks\"} OR whose tracked pre-push did not run on a real push, after the real installer",
       "kind": "real",
       "runner": "ci",
       "direction": "max",

@@ -1,17 +1,21 @@
 #!/usr/bin/env node
-// Ratchet row boundary-custody-tracked-githooks: prints how many synthetic clones that track
-// .githooks/pre-push did NOT run it on a real push after the real boundary installer took custody.
+// Ratchet row boundary-custody-tracked-githooks: prints how many synthetic enrolled clones that
+// track .githooks/pre-push end with a custody record other than {"original":".githooks"} OR did
+// not run that tracked pre-push on a real push, after the real boundary installer took custody.
 //
 //   node scripts/ratchet/boundary-custody.mjs [--installer <path to boundary-clones.mjs>]
 //
-// Two clones under a scratch HOME's Gits folder, neither ever setting core.hooksPath:
+// Two clones under a scratch HOME's Gits folder, neither ever setting core.hooksPath, both with
+// an origin naming the enrolled EtanHey/golems (one https, one ssh; nothing is fetched or pushed
+// there):
 //   fresh - tracks .githooks/pre-push before the installer first runs;
 //   m1    - first installed while it tracked nothing, so its custody record reads
 //           {"original":null} (the M1 shape, 17 Dec), then starts tracking .githooks/pre-push
 //           and the installer runs again.
 // Each clone then pushes to its own bare remote; the tracked hook writes a marker when it runs.
 // The installer is the real CLI entry point (`--apply`), reached through HOME, never the live
-// clones. Any setup step that fails prints `ROW FAIL: <reason>` and exits 1, so the row is MISSING.
+// clones. Stdout carries only the number. Diagnostics go to stderr; any setup step that fails
+// prints `ROW FAIL: <reason>` there and exits 1, so the row is MISSING.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -24,7 +28,8 @@ if (args.length && !(args.length === 2 && args[0] === '--installer')) {
   process.exit(2);
 }
 const installer = resolve(args[1] ?? join(repoRoot, 'scripts/ci/boundary-clones.mjs'));
-const fail = reason => { console.log(`ROW FAIL: ${reason}`); process.exitCode = 1; throw new Error(reason); };
+const fail = reason => { throw new Error(reason); };
+const expected = JSON.stringify({ original: '.githooks' });
 
 const scratchParent = join(repoRoot, 'docs.local/ratchet-boundary-custody');
 mkdirSync(scratchParent, { recursive: true });
@@ -43,12 +48,13 @@ function run(cmd, argv, cwd, what) {
   return r.stdout.trim();
 }
 const git = (repo, ...argv) => run('git', argv, repo, `git ${argv[0]}`);
-function clone(name) {
+function clone(name, origin) {
   const repo = join(gits, name);
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'config', 'user.name', 'Ratchet Fixture');
   git(repo, 'config', 'user.email', 'ratchet@example.com');
+  git(repo, 'remote', 'add', 'origin', origin);
   git(repo, 'commit', '--allow-empty', '-qm', 'seed');
   if (spawnSync('git', ['config', '--get', 'core.hooksPath'], { cwd: repo, env }).status !== 1) fail(`${name} has core.hooksPath set`);
   return repo;
@@ -59,30 +65,37 @@ function trackPrePush(repo) {
   git(repo, 'add', '.githooks/pre-push');
   git(repo, 'commit', '-qm', 'track pre-push');
 }
-const install = what => console.log(run(process.execPath, [installer, '--apply'], home, `installer --apply (${what})`)
+const install = what => console.error(run(process.execPath, [installer, '--apply'], home, `installer --apply (${what})`)
   .split('\n').map(line => line.replaceAll(scratch, '<scratch>')).join('\n'));
-const custody = repo => readFileSync(join(repo, '.git/golems-boundary-hooks.json'), 'utf8').trim();
+const recordFile = repo => join(repo, '.git/golems-boundary-hooks.json');
+// The parsed record, re-serialized; anything unreadable or unparsable is its own value.
+function custody(repo) {
+  if (!existsSync(recordFile(repo))) return '<missing>';
+  try { return JSON.stringify(JSON.parse(readFileSync(recordFile(repo), 'utf8'))); } catch { return '<unparsable>'; }
+}
 
 try {
-  const m1 = clone('m1');
+  const m1 = clone('m1', 'git@github.com:EtanHey/golems.git');
   install('m1 tracks nothing yet');
   if (custody(m1) !== '{"original":null}') fail(`m1 precondition: custody record is ${custody(m1)}, not {"original":null}`);
   trackPrePush(m1);
-  const fresh = clone('fresh');
+  const fresh = clone('fresh', 'https://github.com/EtanHey/golems.git');
   trackPrePush(fresh);
   install('re-run');
-  let missed = 0;
+  let wrong = 0;
   for (const [name, repo] of [['fresh', fresh], ['m1', m1]]) {
     const remote = join(scratch, `${name}-remote.git`);
     run('git', ['init', '--bare', '-q', remote], scratch, 'git init --bare');
     git(repo, 'push', '-q', remote, 'HEAD:refs/heads/main');
+    const record = custody(repo);
     const ran = existsSync(join(repo, '.git/tracked-pre-push-ran'));
-    if (!ran) missed++;
-    console.log(`clone=${name} custody=${custody(repo)} tracked-pre-push=${ran ? 'ran' : 'DID NOT RUN'}`);
+    if (record !== expected || !ran) wrong++;
+    console.error(`clone=${name} custody=${record}${record === expected ? '' : ' (WRONG)'} tracked-pre-push=${ran ? 'ran' : 'DID NOT RUN'}`);
   }
-  console.log(missed);
+  console.log(wrong);
 } catch (e) {
-  if (!process.exitCode) { console.log(`ROW FAIL: ${e.message}`); process.exitCode = 1; }
+  console.error(`ROW FAIL: ${e.message}`);
+  process.exitCode = 1;
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

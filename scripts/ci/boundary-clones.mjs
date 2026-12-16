@@ -15,6 +15,7 @@ export const boundaryFiles = Object.freeze([
   'scripts/ci/actions-minutes-lint.mjs', 'scripts/ci/identity-precommit.mjs',
   'scripts/lib/vendor/actions-yaml.generated.mjs', 'scripts/lib/vendor/actions-yaml.generated.LICENSE',
   'scripts/publish-boundary-policy.yaml', '.publish-boundary-allow',
+  'scripts/hooks/githooks-enrolled.txt',
 ]);
 
 function git(repo, ...args) {
@@ -30,11 +31,26 @@ function configValue(repo, key, options = [], error = 'cannot read hooks config'
 // The repository's own hooks folder, for a clone that never set core.hooksPath to it.
 // Only `.githooks` counts: husky hooks need husky's generated runner, not a raw chain.
 const trackedHooksDir = '.githooks';
-function tracksPrePush(repo) {
-  const head = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { encoding: 'utf8' });
-  if (head.status !== 0) return false;
-  const entry = git(repo, 'ls-tree', 'HEAD', '--', `${trackedHooksDir}/pre-push`);
-  return /^\d+ blob [0-9a-f]+\t/.test(entry);
+// Decided once per Git common dir from its own HEAD, which is the main worktree's
+// checkout: linked worktree names, their order and their checkouts never decide.
+function tracksPrePush(common) {
+  const gitDir = (...args) => spawnSync('git', ['--git-dir', common, ...args], { encoding: 'utf8' });
+  if (gitDir('rev-parse', '--verify', '--quiet', 'HEAD^{commit}').status !== 0) return false;
+  const entry = gitDir('ls-tree', 'HEAD', '--', `${trackedHooksDir}/pre-push`);
+  if (entry.status !== 0) throw new Error('clone Git evidence unavailable');
+  return /^\d+ blob [0-9a-f]+\t/.test(entry.stdout);
+}
+// A repository opts in to automatic .githooks adoption by an `owner/repo` line here.
+function enrolledRepos() {
+  return new Set(readFileSync(join(source, '../hooks/githooks-enrolled.txt'), 'utf8').split('\n')
+    .map(line => line.trim()).filter(line => line && !line.startsWith('#')));
+}
+// The raw origin URL from the clone's own config file: no includes, no insteadOf
+// rewriting. Only github.com https and ssh spellings name a repository.
+function originRepo(common) {
+  const url = configValue(common, 'remote.origin.url', ['--file', join(common, 'config')], 'cannot read origin URL');
+  const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url ?? '');
+  return match ? match[1] : null;
 }
 function supportsConfigHooks() {
   const r = spawnSync('git', ['--version'], { encoding: 'utf8' });
@@ -126,6 +142,7 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
   for (const file of boundaryFiles) version.update(readFileSync(join(source, '../..', file)));
   const digest = version.digest('hex');
   const modernGit = supportsConfigHooks();
+  const enrolled = enrolledRepos();
   const targets = new Set();
   let drift = 0;
   const hooks = ['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'pre-push', 'pre-receive', 'update', 'post-receive', 'post-update', 'push-to-checkout', 'pre-auto-gc', 'post-rewrite', 'sendemail-validate', 'reference-transaction'];
@@ -143,10 +160,17 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
     const recorded = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')).original : current;
     if (isManaged(current) && !existsSync(record)) throw new Error('managed hooks have no custody record');
     if (isManaged(recorded) || (recorded !== null && typeof recorded !== 'string')) throw new Error('invalid original hooks path');
-    // No hooks path was ever set, so Git's default folder would be chained. A tracked
-    // .githooks/pre-push means the repository declares its hooks there: take custody of that.
+    // No hooks path was ever set, so Git's default folder would be chained. For an enrolled
+    // repository a tracked .githooks/pre-push declares its hooks there: take custody of that.
     // A third-party core.hooksPath set after custody keeps its record untouched.
-    const adopt = recorded === null && (current === null || isManaged(current)) && tracksPrePush(repo);
+    const eligible = recorded === null && (current === null || isManaged(current))
+      && enrolled.has(originRepo(common)) && tracksPrePush(common);
+    // A default hook in use would stop running after adoption: keep it and say so instead.
+    const defaults = eligible ? hooks.filter(name => {
+      try { return statSync(join(common, 'hooks', name)).isFile(); } catch { return false; }
+    }) : [];
+    if (defaults.length) report(`boundary-prepush CONFLICT clone=${repo} tracked=${trackedHooksDir} default-hooks=${defaults.join(',')}: kept the default hooks`);
+    const adopt = eligible && !defaults.length;
     const original = adopt ? trackedHooksDir : recorded;
     // Absolute original paths stay absolute; relative ones remain relative to
     // Git's hook cwd, so each worktree retains its own repository hooks.

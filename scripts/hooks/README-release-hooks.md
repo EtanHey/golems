@@ -87,17 +87,42 @@ A clone can track `.githooks/pre-push` (golems, brainlayer, voicelayer do) yet
 never have run `git config core.hooksPath .githooks`. Apply used to record that
 clone's custody as `{"original":null}` and chain to `<git-common-dir>/hooks`,
 so pushes ran only the boundary guard and skipped the repository's own suite
-(the M1 golems clone, 2026-12-17). Now, when the custody record is missing or
-reads `null`, `core.hooksPath` is unset or already the managed directory, and
-`HEAD` tracks `.githooks/pre-push`, apply records `{"original":".githooks"}`
-and chains every hook to the relative `.githooks` folder, as on a clone that
-set the path by hand. The report line reads `clone=<repo> custody=.githooks
-repaired` (status: `... custody=.githooks drift`) until the record carries
-it; later runs are unchanged. An explicit recorded path, a third-party
-`core.hooksPath` and clones without a tracked `.githooks/pre-push` keep their
+(the M1 golems clone, 2026-12-17).
+
+A repository opts in by enrolment: one `owner/repo` line in
+`scripts/hooks/githooks-enrolled.txt` (today only `EtanHey/golems`). A clone
+counts as enrolled only when the raw `remote.origin.url` in its own Git config
+file names that repository on github.com, in https
+(`https://github.com/<owner>/<repo>[.git]`) or ssh
+(`git@github.com:<owner>/<repo>[.git]`, `ssh://git@github.com/<owner>/<repo>`)
+form. Includes and `insteadOf` rewrites are not expanded; any other origin, or
+none, is not enrolled, and that clone keeps the earlier behaviour: a `null`
+record stays `null` and chains to `<git-common-dir>/hooks`.
+
+For an enrolled clone whose custody record is missing or reads `null`, whose
+`core.hooksPath` is unset or already the managed directory, and whose main
+worktree `HEAD` tracks `.githooks/pre-push`, apply records
+`{"original":".githooks"}` and chains every hook to the relative `.githooks`
+folder, the repository's documented `core.hooksPath .githooks` setup. The
+decision is made once per Git common dir from the main worktree's `HEAD`;
+linked worktrees, their names and their checkouts never change it. The report
+line reads `clone=<repo> custody=.githooks repaired` (status:
+`... custody=.githooks drift`) until the record carries it; later runs are
+unchanged.
+
+Adoption never silences a default hook. If `<git-common-dir>/hooks/<event>`
+exists as a file for any event the managed wrappers cover (`.sample` files do
+not count), apply keeps the record `null`, keeps chaining to those default
+hooks and prints `boundary-prepush CONFLICT clone=<repo> tracked=.githooks
+default-hooks=<events>: kept the default hooks`, naming the events but never
+the hook contents. A CONFLICT is not drift. To adopt, move those hooks into
+`.githooks` or remove them, then re-run apply.
+
+An explicit recorded path and a third-party `core.hooksPath` keep their
 behaviour. Husky folders are not adopted: their scripts run through Husky's
 generated runner, which its own `prepare` step installs. Ratchet row
-`boundary-custody-tracked-githooks` replays both shapes on real pushes.
+`boundary-custody-tracked-githooks` replays both shapes on real pushes and
+checks each final custody record as well as the tracked hook's marker.
 
 ### Custom Git hooks, including Husky
 
