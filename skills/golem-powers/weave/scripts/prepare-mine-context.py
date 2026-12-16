@@ -31,6 +31,8 @@ import re
 import sys
 from pathlib import Path
 
+from domain_source import decoded_lines
+
 # The keyword net: corrections, failures, fixes, merges, blockers, verification.
 PAT = re.compile(
     r"error|fail|fix|etan|correct|wrong|self-qa|verif|todo|blocked|merge|"
@@ -95,10 +97,19 @@ def is_claude_operator_turn(record: dict) -> bool:
     return not any(text.startswith(prefix) for prefix in RELAY_PREFIXES)
 
 
-def excerpt_claude(path: Path, max_lines: int = 400) -> tuple[list[str], int]:
+def session_lines(path, archive):
+    if archive is None:
+        with path.open(errors="replace") as stream:
+            yield from stream
+    else:
+        for line in decoded_lines(archive):
+            yield line.decode("utf-8")
+
+
+def excerpt_claude(path: Path, max_lines: int = 400, *, archive=None) -> tuple[list[str], int]:
     out: list[str] = []
     user_messages = 0
-    for i, ln in enumerate(path.open(errors="replace"), 1):
+    for i, ln in enumerate(session_lines(path, archive), 1):
         try:
             o = json.loads(ln)
         except json.JSONDecodeError:
@@ -121,9 +132,14 @@ def excerpt_claude(path: Path, max_lines: int = 400) -> tuple[list[str], int]:
     return out, user_messages
 
 
-def excerpt_codex(path: Path, max_hits: int = 160) -> list[str]:
+def excerpt_codex(path: Path, max_hits: int = 160, *, archive=None) -> list[str]:
     out: list[str] = []
-    for i, ln in enumerate(path.open(errors="replace"), 1):
+    for i, ln in enumerate(session_lines(path, archive), 1):
+        if len(out) >= max_hits:
+            if archive is None:
+                break
+            # Exhaust the archive to validate its trailer before writing context.
+            continue
         if not PAT.search(ln):
             continue
         try:
@@ -152,8 +168,6 @@ def excerpt_codex(path: Path, max_hits: int = 160) -> list[str]:
             out.append(f"[{_line_tag(i)}] agent: {(payload.get('message') or str(payload))[:800]}")
         else:
             out.append(f"[{_line_tag(i)}] {typ}: {str(payload)[:400]}")
-        if len(out) >= max_hits:
-            break
     return out
 
 
@@ -184,11 +198,15 @@ def main() -> int:
 
     excerpts: list[str] | None = None
     user_messages: int | None = None
-    if src.suffix == ".jsonl" and src.exists():
+    archive = None
+    if src.name.endswith(".jsonl.gz"):
+        archive, = [c for c in session["copies"]
+                    if c["src"] == str(src) and c["source_id"] == session["source_id"]]
+    if archive is not None or (src.suffix == ".jsonl" and src.exists()):
         if source == "claude":
-            excerpts, user_messages = excerpt_claude(src)
+            excerpts, user_messages = excerpt_claude(src, archive=archive)
         else:
-            excerpts = excerpt_codex(src)
+            excerpts = excerpt_codex(src, archive=archive)
 
     lines = [
         f"# Mine context — {label}\n",

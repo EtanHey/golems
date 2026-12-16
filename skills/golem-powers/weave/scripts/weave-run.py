@@ -37,9 +37,12 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+
+from domain_source import select_copy
 
 HERE = Path(__file__).resolve().parent
 SESSION_MINER = HERE.parent.parent / "skill-creator" / "scripts" / "session-miner.py"
@@ -85,19 +88,23 @@ def discover_domain(args):
         if (unit["schema_version"] != 1 or unit["as_of"] != receipt["as_of"] or
                 unit["domain"] != receipt["domain"] or key in sessions or not unit["copies"]):
             raise ValueError("inconsistent domain unit")
-        plain = [c for c in unit["copies"] if c["src"].endswith(".jsonl")]
-        if not plain:
-            raise ValueError("domain unit needs a plain JSONL copy for preparation")
-        copy = max(plain, key=lambda c: (bool(c["reasons"]), c["size"]))
+        copy, size = select_copy(unit["copies"])
+        # Session size describes the decoded stream. Physical sizes, source
+        # coordinates and operation line numbers stay with their original copies.
         sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],
-                             size=copy["size"], mtime=copy["mtime"], centerpiece=False,
+                             source_id=copy["source_id"], copies=unit["copies"],
+                             size=size, mtime=copy["mtime"], centerpiece=False,
                              uncertainty=unit.get("uncertainty", []))
     if len(sessions) != receipt["admitted"]:
         raise ValueError("partial domain inventory")
     wd = Path(args.workdir)
-    wd.mkdir(parents=True, exist_ok=True)
+    wd.mkdir(mode=0o700, parents=True, exist_ok=True)
     manifest = dict(sessions=list(sessions.values()), deliberate_exclusions=[], coverage=receipt)
-    (wd / "corpus-manifest.json").write_text(json.dumps(manifest, indent=2))
+    with tempfile.TemporaryDirectory(dir=wd) as stage:
+        staged = Path(stage) / "corpus-manifest.json"
+        staged.touch(mode=0o600)
+        staged.write_text(json.dumps(manifest, indent=2))
+        staged.replace(wd / staged.name)
     print(f"DISCOVERED {len(sessions)} sessions from domain inventory")
     return 0
 
@@ -196,8 +203,10 @@ def prepare(args) -> int:
     ctx.mkdir(parents=True, exist_ok=True)
     min_bytes = int(args.digest_min_mb * 1048576)
     for s in sessions:
-        # large Claude sessions get a deterministic digest first (parser is cheap)
-        if s["source"] == "claude" and s["size"] >= min_bytes and SESSION_MINER.exists():
+        # The optional digest tool accepts plain JSONL only. Archived sessions
+        # go directly through the streaming context reader.
+        if (s["source"] == "claude" and s["src"].endswith(".jsonl") and
+                s["size"] >= min_bytes and SESSION_MINER.exists()):
             dg = digests / (s["label"].replace("/", "__") + ".md")
             if not dg.exists():
                 r = subprocess.run(

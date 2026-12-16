@@ -1,6 +1,7 @@
 """Synthetic end-to-end selector and exact discovery contracts."""
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -31,6 +32,7 @@ class Domain(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPTS / script, *args], capture_output=True, text=True,
                            env=dict(os.environ, HOME=str(self.home)), timeout=15)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+        return p
 
     def write(self, path, *records):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,8 +46,8 @@ class Domain(unittest.TestCase):
         return json.loads((self.out / "coverage.json").read_text())
 
     def discover(self, code=0):
-        self.cli("weave-run.py", "discover", "--workdir", self.work, "--hours", "0",
-                 "--domain-manifest", self.manifest, code=code)
+        return self.cli("weave-run.py", "discover", "--workdir", self.work, "--hours", "0",
+                        "--domain-manifest", self.manifest, code=code)
 
     def test_selection(self):
         first = dict(type="user", sessionId="parent", isSidechain=False, timestamp=START, cwd="/else",
@@ -251,20 +253,147 @@ class Domain(unittest.TestCase):
         self.assertEqual(self.select()["open_tail"], 0)
         self.assertEqual(self.rows()[0]["uncertainty"], [])
 
-    def test_gzip_requires_plain_copy(self):
+    def archive_fixture(self):
         self.x.mkdir(parents=True)
         self.c.mkdir(parents=True)
-        row = dict(type="user", timestamp=END, cwd="/plugin", sessionId="archived")
-        with gzip.open(self.c / "source.jsonl.gz", "wt") as f:
-            f.write(json.dumps(row) + "\n")
-        self.select()
-        self.discover(code=2)
-        self.assertFalse((self.work / "corpus-manifest.json").exists())
-        self.write(self.c / "source.jsonl", row)
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        row = dict(type="user", timestamp=END, cwd="/plugin", sessionId="archive",
+                   message=dict(content="Verify the synthetic blue café fixture"))
+        data = b'{"type":"summary"}\r\n' + json.dumps(row, ensure_ascii=False).encode()
+        archive = self.c / "source.jsonl.gz"
+        archive.write_bytes(gzip.compress(data))
+        return archive, data
+
+    def test_gzip_only_matches_plain_discovery_and_citations(self):
+        archive, data = self.archive_fixture()
+        outputs = []
+        for path in (archive, self.c / "source.jsonl"):
+            if path != archive:
+                archive.unlink()
+                path.write_bytes(data)
+            self.work = self.home / (path.suffix + "-work")
+            cov = self.select()
+            self.assertTrue(cov["complete"])
+            self.assertEqual(cov["admitted"], 1)
+            unit, = self.rows()
+            self.discover()
+            manifest = json.loads((self.work / "corpus-manifest.json").read_text())
+            self.assertEqual(manifest["coverage"], cov)
+            session, = manifest["sessions"]
+            self.assertEqual(session["src"], str(path))
+            self.assertEqual(session["size"], len(data))
+            self.assertEqual(session["label"], unit["unit_id"])
+            self.assertEqual(session["copies"], unit["copies"])
+            self.assertEqual(session["source_id"], unit["copies"][0]["source_id"])
+            self.assertNotIn("synthetic blue", json.dumps(manifest))
+            self.assertEqual(list(self.work.iterdir()), [self.work / "corpus-manifest.json"])
+            self.cli("weave-run.py", "prepare", "--workdir", self.work)
+            context, = (self.work / "mine-context").glob("*.md")
+            hits = [line for line in context.read_text().splitlines() if line.startswith("[jsonl_line=")]
+            self.assertEqual(hits, ["[jsonl_line=2] USER: Verify the synthetic blue café fixture"])
+            outputs.append((session["label"], session["source"], session["size"], hits))
+        self.assertEqual(outputs[0], outputs[1])
+
+    def test_gzip_codex_multimember_keeps_line_numbers_and_incomplete_coverage(self):
+        self.c.mkdir(parents=True)
+        self.x.mkdir(parents=True)
+        archive = self.x / "only.jsonl.gz"
+        meta = dict(type="session_meta", timestamp=START, payload=dict(id="one", cwd="/plugin"))
+        call = dict(type="response_item", timestamp=END, payload=dict(
+            type="function_call", name="new_answers", arguments="{}", call_id="verify"))
+        archive.write_bytes(b"".join(gzip.compress(json.dumps(r).encode() + b"\n") for r in (meta, call)))
+        cov = self.select()
+        self.assertFalse(cov["complete"])
+        self.discover()
+        result = json.loads((self.work / "corpus-manifest.json").read_text())
+        self.assertEqual(result["coverage"], cov)
+        session, = result["sessions"]
+        self.assertEqual(session["source"], "codex")
+        self.assertEqual(session["copies"][0]["operations"][0]["line"], 2)
+        self.cli("weave-run.py", "prepare", "--workdir", self.work)
+        context, = (self.work / "mine-context").glob("*.md")
+        self.assertIn("[jsonl_line=2] tool_call new_answers", context.read_text())
+
+    def test_gzip_stale_or_missing_archive_keeps_previous_manifest(self):
+        archive, data = self.archive_fixture()
         self.select()
         self.discover()
-        src = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"][0]["src"]
-        self.assertTrue(src.endswith(".jsonl"))
+        output = self.work / "corpus-manifest.json"
+        original = output.stat().st_ino, output.read_bytes()
+        archive.write_bytes(gzip.compress(data + b"\n{}\n"))
+        self.discover(code=2)
+        archive.unlink()
+        self.discover(code=2)
+        self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+    def test_gzip_decoder_limits_records_and_total_bytes(self):
+        spec = importlib.util.spec_from_file_location("domain_source", SCRIPTS / "domain_source.py")
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        archive, _ = self.archive_fixture()
+        archive.write_bytes(gzip.compress(b"{}\n" * 100))
+        copy = dict(src=str(archive), size=archive.stat().st_size, mtime=archive.stat().st_mtime)
+        for record, total in [(2, 300), (3, 299)]:
+            adapter.MAX_RECORD_BYTES, adapter.MAX_SOURCE_BYTES = record, total
+            with self.assertRaisesRegex(ValueError, "exceeds limits"):
+                list(adapter.decoded_lines(copy))
+        adapter.MAX_SOURCE_BYTES = 300
+        self.assertEqual(len(list(adapter.decoded_lines(copy))), 100)
+
+    def test_gzip_exact_mirror_prefers_plain(self):
+        archive, data = self.archive_fixture()
+        plain = archive.with_suffix("")
+        plain.write_bytes(data)
+        self.select()
+        self.discover()
+        session, = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"]
+        self.assertEqual(session["src"], str(plain))
+        self.assertEqual(session["copies"], self.rows()[0]["copies"])
+
+    def test_gzip_divergent_or_extended_mirror_blocks_discovery(self):
+        archive, data = self.archive_fixture()
+        archive.with_suffix("").write_bytes(data)
+        for changed in (data.replace(b"blue", b"pink"), data + b"\n{}\n"):
+            with self.subTest(length=len(changed)):
+                archive.write_bytes(gzip.compress(changed))
+                self.select()
+                self.assertIn("ambiguous", self.discover(code=2).stderr)
+                self.assertFalse(self.work.exists())
+
+    def test_gzip_invalid_stream_alone(self):
+        self.check_invalid_archive(mirror=False)
+
+    def test_gzip_invalid_stream_even_with_plain_mirror(self):
+        self.check_invalid_archive(mirror=True)
+
+    def check_invalid_archive(self, mirror):
+        archive, data = self.archive_fixture()
+        if mirror:
+            archive.with_suffix("").write_bytes(data)
+        self.write(self.c / "first.jsonl", dict(type="user", timestamp=END, cwd="/plugin", sessionId="first"))
+        self.assertEqual(self.select()["admitted"], 2)
+        stream = archive.read_bytes()
+        invalid = [stream[:-1], stream[:-8] + bytes(8), b"bad header", gzip.compress(b""),
+                   gzip.compress(data + b"\n{broken\n"), gzip.compress(data + b"\n[]\n"),
+                   gzip.compress(data + b'\n{"n":NaN}\n'), gzip.compress(data + b'\n{"v":"\xff"}')]
+        for index, bad in enumerate(invalid):
+            with self.subTest(case=index):
+                archive.write_bytes(bad)
+                # Rebind the inventory so size/mtime checks alone cannot pass this test.
+                units = self.rows()
+                copy, = [c for u in units for c in u["copies"] if c["src"] == str(archive)]
+                copy.update(size=len(bad), mtime=archive.stat().st_mtime)
+                self.write(self.manifest, *units)
+                coverage = self.out / "coverage.json"
+                receipt = json.loads(coverage.read_text())
+                receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+                coverage.write_text(json.dumps(receipt))
+                result = self.discover(code=2)
+                self.assertNotIn("DISCOVERED", result.stdout)
+                self.assertRegex(result.stderr, "corrupt domain source|empty domain source|invalid domain JSONL")
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("broken", result.stderr)
+                self.assertFalse(self.work.exists())
 
     def test_legacy_skip_and_dangling_edge(self):
         self.x.mkdir(parents=True)
