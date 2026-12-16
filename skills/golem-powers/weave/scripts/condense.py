@@ -1276,7 +1276,7 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
             words = [word for arg in argv for word in re.findall(r"[^\s;&|]+", arg)]
             # We search anywhere, so a bare substitution (zero or more words)
             # can supply a whole prefix by itself. Other markers cover one word.
-            bare = SUBSTITUTION_WORD.format("command_substitution") in words
+            bare = any(SUBSTITUTION_WORD.format("command_substitution") in word for word in words)
             words = [None if SUBSTITUTION_MARKER.search(word) else word for word in words]
             unknown_shell = len(argv) >= 3 and argv[1] in ("-c", "-lc") and " " in argv[2]
             if unknown_shell and causes is not None:
