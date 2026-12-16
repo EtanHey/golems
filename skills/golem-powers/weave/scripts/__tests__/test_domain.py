@@ -159,6 +159,47 @@ class Domain(unittest.TestCase):
             self.shell(command)
             self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "no_match")
 
+    def assert_adjudicated(self, command):
+        self.shell(command)
+        self.assertEqual(self.rows(), [])
+        exclusion, = self.rows("exclusions.jsonl")
+        self.assertEqual(exclusion["reason"], "adjudicate")
+        self.assertEqual(exclusion["copies"][0]["adjudicate_lines"], [1])
+
+    def test_r2_substitutions(self):
+        for command in ('OUT="$(demo build 2>&1)"', 'echo "$(demo publish)"',
+                        'OUT="`demo build`"', 'X="${Y:-$(demo build)}"',
+                        'tee log "$(demo publish)"', "diff <(demo build) x",
+                        "cat <(demo build)", "tee >(demo publish)"):
+            with self.subTest(command=command):
+                self.assert_adjudicated(command)
+        for literal in ("echo '$(demo build)'", r'echo "\$(demo publish)"', "echo '<(demo build)'"):
+            self.shell(literal)
+            self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "no_match")
+
+    def test_r2_executable_paths(self):
+        for command in ("./demo build", "/opt/bin/demo build"):
+            with self.subTest(command=command):
+                self.shell(command)
+                self.assertEqual([u["reasons"] for u in self.rows()], [["build"]])
+
+    def test_r2_stdin_commands(self):
+        for command in ('echo "demo build" | bash', r"printf 'demo build\n' | sh",
+                        "cat script | /bin/zsh -s", "echo build | xargs demo", "xargs demo build"):
+            with self.subTest(command=command):
+                self.assert_adjudicated(command)
+        self.shell("echo text | bash -c 'demo build'")
+        self.assertEqual(self.rows()[0]["reasons"], ["build"])
+
+    def test_r2_background_operator(self):
+        for command in ("demo build & demo publish", "demo build&demo publish"):
+            with self.subTest(command=command):
+                self.shell(command)
+                self.assertEqual([u["reasons"] for u in self.rows()], [["build", "publish"]])
+        for command in ("echo x >& demo build", "echo x &> demo build", "echo '&' demo build"):
+            self.shell(command)
+            self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "no_match")
+
     def test_b2_summary(self):
         self.x.mkdir(parents=True)
         self.write(self.c / "meta.jsonl", dict(type="summary", leafUuid="toy", summary="ignored"),

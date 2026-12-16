@@ -704,29 +704,36 @@ def native_key(provider, session, agent=None):
 
 
 def simple_commands(command):
-    """Split only unquoted shell operators. An argv array is already tokenized."""
+    """Yield (argv, receives_pipe) at unquoted operators. Arrays are already tokenized."""
     if isinstance(command, list) and all(isinstance(arg, str) for arg in command):
-        yield command
+        yield command, False
         return
     if not isinstance(command, str):
         raise ValueError("unsupported command")
     # Keep quoted/escaped operators inside arguments, including nested shell scripts.
-    start = 0
-    for token in re.finditer(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)\#[^\n]*|&&|\|\||[;|\n]|<<|\$\(|[\x60'"]""",
-                             command, re.S):
+    start, piped = 0, False
+    tokens = (r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*"""
+              r"""|&&|(?<![<>])&(?!>)|\|\||[;|\n]|<<|[$<>]\(|[\x60'"]""")
+    for token in re.finditer(tokens, command, re.S):
         op = token.group()
-        if op in ("<<", "$(", "`", "'", '"'):
+        # Double quotes still allow substitution. Ignore escaped dollars and backticks.
+        if op.startswith('"') and re.search(r"\$\(|`", re.sub(r"\\.", " ", op)):
             raise ValueError("unsupported shell syntax")
-        if op in ("&&", "||", ";", "|", "\n") or op.startswith("#"):
-            yield shlex.split(command[start:token.start()])
+        if op in ("<<", "$(", "<(", ">(", "`", "'", '"'):
+            raise ValueError("unsupported shell syntax")
+        if op in ("&&", "&", "||", ";", "|", "\n") or op.startswith("#"):
+            argv = shlex.split(command[start:token.start()])
+            if argv:
+                yield argv, piped
+                piped = op == "|"
             start = token.end()
-    yield shlex.split(command[start:])
+    yield shlex.split(command[start:]), piped
 
 
 def shell_operations(command, prefixes, depth=0):
     if depth > 5:
         raise ValueError("wrapper depth")
-    for argv in simple_commands(command):
+    for argv, piped in simple_commands(command):
         i = 0
         while i < len(argv) and (argv[i] in ("env", "/usr/bin/env") or re.match(r"^[A-Za-z_]\w*=", argv[i])):
             i += 1
@@ -734,13 +741,23 @@ def shell_operations(command, prefixes, depth=0):
         if not argv:
             continue
         executable = os.path.basename(argv[0])
-        if executable in ("bash", "sh", "zsh") and len(argv) >= 3 and argv[1] in ("-c", "-lc"):
-            yield from shell_operations(argv[2], prefixes, depth + 1)
-            continue
+        if executable in ("bash", "sh", "zsh"):
+            if len(argv) >= 3 and argv[1] in ("-c", "-lc"):
+                yield from shell_operations(argv[2], prefixes, depth + 1)
+                continue
+            if piped and (len(argv) == 1 or argv[1].startswith("-")):
+                yield "adjudicate"
+                continue
+        if executable == "xargs":
+            # Standard input can supply the rest of the configured prefix.
+            arguments = {os.path.basename(arg) for arg in argv[1:]}
+            if any(os.path.basename(p[0]) in arguments for p in prefixes.values()):
+                yield "adjudicate"
+                continue
         if executable in ("echo", "printf"):
             continue
         for name, prefix in prefixes.items():
-            if argv[:len(prefix)] == prefix:
+            if prefix[0] in (argv[0], executable) and argv[1:len(prefix)] == prefix[1:]:
                 yield name
                 break
         else:
