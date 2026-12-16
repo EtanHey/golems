@@ -21,7 +21,7 @@ class PrivacyGateTests(unittest.TestCase):
         self.tools = self.root / "tools"
         self.tools.mkdir()
         self.index = self.root / "index.json"
-        self.index.write_text('{"synthetic": true}')
+        self.index.write_text(json.dumps({"global": ["a" * 64], "scoped": {}}))
         self.first = self.root / "one"
         self.first.write_text("garden\n")
         self.second = self.root / "two"
@@ -80,7 +80,12 @@ class PrivacyGateTests(unittest.TestCase):
         self.assertEqual(data["files"], [{"sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
                                          for p in (self.first, self.second)])
         self.assertEqual(data["audience"], "local-test")
-        self.assertEqual(data["groups"]["widened"], dict(matches=0, exit=1, files=2))
+        self.assertEqual(data["groups"]["widened"],
+                         dict(matches=0, exit=1, files=2, path="/usr/bin/grep"))
+        self.assertEqual(data["versions"]["grep"],
+                         hashlib.sha256(Path("/usr/bin/grep").read_bytes()).hexdigest())
+        self.assertEqual(data["index"], {"path": "index.json", "bytes": self.index.stat().st_size})
+        self.assertEqual(data["versions"]["index"], hashlib.sha256(self.index.read_bytes()).hexdigest())
         for name in self.clean:
             code = (self.tools / (name + ".py")).read_bytes()
             self.assertEqual(data["versions"][name], hashlib.sha256(code).hexdigest())
@@ -94,6 +99,38 @@ class PrivacyGateTests(unittest.TestCase):
         self.invoke("hotvals")
         self.index.touch()
         self.invoke("hotvals")
+        for value in ({}, [], {"global": [], "scoped": {}}, {"global": [""], "scoped": {}}):
+            self.index.write_text(json.dumps(value))
+            self.invoke("hotvals")
+        self.index.write_text(json.dumps({"global": [], "scoped": {"b" * 64: 3}}))
+        self.assertTrue(self.invoke()["admitted"])
+
+    def test_empty_input_blocks_the_whole_batch(self):
+        for value in ("", " \t\n", "\u2003"):
+            with self.subTest(length=len(value)):
+                self.second.write_text(value)
+                self.invoke("inputs")
+
+    def test_invalid_input(self):
+        for value in (b"\x00", b"\xff"):
+            self.second.write_bytes(value)
+            self.invoke("inputs")
+        self.second.unlink()
+        self.invoke("inputs")
+        self.second.mkdir()
+        self.invoke("inputs")
+
+    def test_refused_audiences(self):
+        for audience in ("", "private-sentinel", "Reader", "lead "):
+            with self.subTest(audience=audience):
+                self.args[self.args.index("--audience") + 1] = audience
+                self.invoke("audience")
+
+    def test_permitted_audiences(self):
+        for audience in ("lead", "reader", "judge", "council", "owner-page", "export", "local-test"):
+            with self.subTest(audience=audience):
+                self.args[self.args.index("--audience") + 1] = audience
+                self.assertEqual(self.invoke()["audience"], audience)
 
     def test_incomplete_or_inconsistent_counts(self):
         clean = self.clean["redact-gaps"]
@@ -114,6 +151,8 @@ class PrivacyGateTests(unittest.TestCase):
                 self.invoke("residual-count")
 
     def test_scan_failure_is_never_final_grep_no_match(self):
+        self.scanner("redact-secrets", "total 1 mode scan")
+        self.invoke("redact-secrets")
         for after in ("sys.exit(1)", "print('private-sentinel', file=sys.stderr)",
                       "print('private-sentinel')"):
             self.scanner("redact-secrets", self.clean["redact-secrets"], after)
@@ -136,12 +175,48 @@ class PrivacyGateTests(unittest.TestCase):
             self.second.write_text(value)
             self.invoke("widened")
 
+    def test_widened_scan_separates_files(self):
+        self.first.write_text("a" * 8 + "-")
+        self.second.write_text("-".join("a" * n for n in (4, 4, 4, 12)))
+        self.assertTrue(self.invoke()["admitted"])
+
+    def test_path_cannot_replace_grep(self):
+        grep = self.root / "grep"
+        grep.write_text("#!/bin/sh\necho 0\nexit 1\n")
+        grep.chmod(0o700)
+        self.second.write_text("-".join("a" * n for n in (8, 4, 4, 4, 12)))
+        self.invoke("widened", env={**os.environ, "PATH": str(self.root)})
+
+    def override_for_test(self, assignment):
+        # Exercise the actual subprocess handling without a production override flag.
+        self.args[1:2] = ["-c", (
+            f"import sys; sys.path.insert(0, {str(CLI.parent)!r}); "
+            f"import privacy_gate as gate; {assignment}; sys.exit(gate.main())"
+        )]
+
     def test_grep_must_confirm_no_matches(self):
         grep = self.root / "grep"
+        self.override_for_test(f"gate.GREP = gate.Path({str(grep)!r})")
         for status, number in [(0, 0), (1, 2), (2, 0), (1, "invalid")]:
             grep.write_text(f"#!/bin/sh\necho {number}\nexit {status}\n")
             grep.chmod(0o700)
-            self.invoke("widened", env={**os.environ, "PATH": str(self.root)})
+            self.invoke("widened")
+
+    def test_scanner_timeout(self):
+        self.scanner("redact-secrets", self.clean["redact-secrets"], "import time; time.sleep(5)")
+        self.override_for_test("gate.TIMEOUT = 0.1")
+        self.invoke("redact-secrets")
+
+    def test_changed_scanner(self):
+        self.scanner("redact-secrets", self.clean["redact-secrets"],
+                     "open(__file__, 'a').write('# modified')")
+        self.invoke("redact-secrets")
+        self.assertTrue((self.tools / "redact-secrets.py").read_text().endswith("# modified"))
+
+    def test_changed_index(self):
+        self.scanner("hotvals", self.clean["hotvals"],
+                     "open(sys.argv[2], 'a').write(' ')")
+        self.invoke("hotvals")
 
     def test_changed_input_never_gets_receipt(self):
         self.scanner("hotvals", self.clean["hotvals"],

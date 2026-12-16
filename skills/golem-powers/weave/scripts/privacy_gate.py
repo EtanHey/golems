@@ -2,7 +2,7 @@
 """Check masked text with a trusted local scanner installation. Exit 0 admits.
 
 Example: python3 privacy_gate.py --root /local/scanners --tools core
-    --extra-tools extra --index local/index.json --audience editors draft.txt
+    --extra-tools extra --index local/index.json --audience reader draft.txt
 
 Supply the scanner directories and the index relative to the installation root.
 Only use trusted scanner code. Pass adjacent joined views as additional files.
@@ -20,6 +20,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+
+AUDIENCES = ("lead", "reader", "judge", "council", "owner-page", "export", "local-test")
+GREP = Path("/usr/bin/grep")
+TIMEOUT = 60
 
 
 def clean_reports(count):
@@ -79,26 +84,41 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def read_index(path):
+    """Validate both collections consumed by the local comparison scanner."""
+    data = read_regular(path)
+    index = json.loads(data, object_pairs_hook=unique)
+    require(isinstance(index, dict))
+    entries, scoped = index.get("global"), index.get("scoped")
+    require(isinstance(entries, list) and isinstance(scoped, dict))
+    require(entries or scoped)
+    for collection in (entries, scoped):
+        require(all(re.fullmatch("[0-9a-f]{64}", entry) for entry in collection))
+    return data
+
+
 def local(root, relative):
     require(not relative.is_absolute() and ".." not in relative.parts)
     return root / relative
 
 
 def run(command, data=b""):
-    result = subprocess.run(command, input=data, capture_output=True, timeout=60,
+    result = subprocess.run(command, input=data, capture_output=True, timeout=TIMEOUT,
                             env={**os.environ, "LC_ALL": "C"})
     require(not result.stderr)
     return result
 
 
 def scan(args):
-    stage = "inputs"
+    stage = "audience"
     try:
+        require(args.audience in AUDIENCES)
+        stage = "inputs"
         paths = [p.absolute() for p in args.files]
         files = [read_regular(p) for p in paths]
         for data in files:
             require(b"\0" not in data)
-            data.decode("utf-8")
+            require(data.decode("utf-8").strip())
         root = args.root.resolve(strict=True)
         require(root.is_dir())
         groups = {}
@@ -113,7 +133,8 @@ def scan(args):
                 command.append("scan" if stage == "redact-secrets" else "count")
             if stage == "hotvals":
                 index = local(root, args.index)
-                require(index.is_file() and index.stat().st_size > 0)
+                index_data = read_index(index)
+                versions["index"] = digest(index_data)
                 command.append(index)
             result = run([*command, *paths])
             require(result.returncode == 0)
@@ -133,10 +154,15 @@ def scan(args):
             "xox[a-z]-[-[:alnum:]]{8,}",
             "glpat-[-_[:alnum:]]+",
         )
-        result = run(["grep", "-Ec", "|".join(patterns)], b"".join(files))
+        versions["grep"] = digest(read_regular(GREP))
+        result = run([GREP, "-Ec", "|".join(patterns)], b"\n".join(files))
         require(result.returncode == 1 and result.stdout == b"0\n")
-        groups[stage] = {"matches": 0, "exit": result.returncode, "files": len(paths)}
+        require(digest(read_regular(GREP)) == versions["grep"])
+        groups[stage] = {"matches": 0, "exit": result.returncode, "files": len(paths),
+                         "path": str(GREP)}
 
+        stage = "hotvals"
+        require(read_regular(index) == index_data)
         stage = "inputs"
         require(len(groups) == 9)
         require(all(read_regular(p) == data for p, data in zip(paths, files)))
@@ -144,6 +170,7 @@ def scan(args):
             "admitted": True,
             "utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "audience": args.audience,
+            "index": {"path": str(args.index), "bytes": len(index_data)},
             "files": [{"sha256": digest(data)} for data in files],
             "versions": versions,
             "groups": groups,
@@ -159,7 +186,7 @@ def main():
     parser.add_argument("--tools", type=Path, default=Path("."))
     parser.add_argument("--extra-tools", type=Path, default=Path("."))
     parser.add_argument("--index", type=Path, required=True)
-    parser.add_argument("--audience", required=True)
+    parser.add_argument("--audience", required=True, help=", ".join(AUDIENCES))
     parser.add_argument("files", nargs="+", type=Path)
     receipt = scan(parser.parse_args())
     print(json.dumps(receipt, sort_keys=True))
