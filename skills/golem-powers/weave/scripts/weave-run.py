@@ -158,17 +158,6 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
     return tracking, delegates
 
 
-def _declared_ids(row):
-    """Collect every declaration, including conflicts that metadata() would overwrite."""
-    from condense import obj, string
-
-    ids = [row.get("sessionId"), row.get("session_id")]
-    if row.get("type") == "session_meta":
-        payload = obj(row.get("payload"))
-        ids.extend((payload.get("id"), payload.get("session_id")))
-    return {value for value in ids if string(value)}
-
-
 def _record_time(row, payload):
     stamp = row.get("timestamp")
     if not stamp and row.get("type") in ("session_meta", "turn_context"):
@@ -223,7 +212,7 @@ def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True
     Mirror domain_scan's in-window metadata pass. Its source-id fallback for
     unidentified files cannot prove a session identity, so fail closed here.
     """
-    from condense import claude_parent, empty_meta, native_key, obj, string
+    from condense import claude_parent, declared_ids, empty_meta, native_key, obj, string
 
     meta = empty_meta(provider)
     child_path = claude_parent(Path(copy["src"]))
@@ -261,7 +250,7 @@ def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True
         if not future or future_only:
             if at is not None and not future_only:
                 start, end = min(start or at, at), max(end or at, at)
-            ids.update(_declared_ids(row))
+            ids.update(declared_ids(row))
             if agent_id := string(row.get("agentId")):
                 agents.add(agent_id)
             for source in (row, payload if typ in ("session_meta", "turn_context") else {}):
