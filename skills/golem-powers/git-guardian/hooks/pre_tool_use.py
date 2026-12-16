@@ -617,15 +617,24 @@ def weave_redaction_logs(command):
     # a symlink, even if the final script would appear to be in the pilot.
     match = re.fullmatch(
         r'umask 077; b=(?P<run>/[a-zA-Z0-9_./-]+/docs\.local/weave/[a-zA-Z0-9_.-]+)/phase3/B5; '
-        r'p=(?P=run)/phase3/\.\./phase2; s=/[a-zA-Z0-9_./-]+; g=/[a-zA-Z0-9_./-]+; '
-        r'w=/[a-zA-Z0-9_./-]+; cd "\$b/work"; t="\$p/\.\./pilot/tool"; '
+        r'p=(?P=run)/phase3/\.\./phase2; s=(?P<plan>/[a-zA-Z0-9_./-]+); '
+        r'g=(?P<gate>/[a-zA-Z0-9_./-]+); w=(?P<skill>/[a-zA-Z0-9_./-]+); '
+        r'cd "\$b/work"; t="\$p/\.\./pilot/tool"; '
         r'c="\$p/claude-stages/tool"; m=(?P<stem>[a-zA-Z0-9_-]+)', setup)
     if not match:
         return False
     run, stem = Path(match['run']), match['stem']
-    if (run.parts[-3:-1] != ('docs.local', 'weave') or '..' in run.parts
-            or sensitive_path(stem.lower() + '.secret.log') or 'keychain' in stem.lower()
-            or any(part.lower() in {'.config', '.ssh', 'keychains'} for part in run.parts)):
+    if (run.parts[-3:-1] != ('docs.local', 'weave')
+            or sensitive_path(stem.lower() + '.secret.log') or 'keychain' in stem.lower()):
+        return False
+    docs = run.parents[1]
+    plan, gate, skill = Path(match['plan']), Path(match['gate']), Path(match['skill'])
+    # Only the recorded gate repeats p's parent step. The physical work
+    # directory check below verifies phase3 before this spelling is admitted.
+    if gate == run / 'phase3/../phase2/synthesis/_work/det/gates.sh':
+        gate = run / 'phase2/synthesis/_work/det/gates.sh'
+    if (docs not in plan.parents or docs not in gate.parents
+            or skill.parts[-3:] != ('skills', 'golem-powers', 'weave')):
         return False
     tool = run / 'pilot/tool'
     work = run / 'phase3/B5/work'
@@ -640,7 +649,21 @@ def weave_redaction_logs(command):
         return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
     try:
-        for directory in (run / 'phase2', tool, work, copies):
+        home = Path.home()
+        for path in (run, plan, gate, skill):
+            if not path.is_relative_to(home):
+                return False
+            for part in path.relative_to(home).parts:
+                if part.startswith('.') or sensitive_path(part.lower()) or 'keychain' in part.lower():
+                    return False
+        # Both ordinary clones and linked worktrees have a physical .git entry.
+        for repo in (docs.parent, skill.parents[2]):
+            marker = repo / '.git'
+            if marker.is_symlink() or not (marker.is_dir() or regular(marker)):
+                return False
+        if gate.resolve(strict=True) != gate or not regular(gate):
+            return False
+        for directory in (plan, skill, run / 'phase2', tool, work, copies):
             if (directory.resolve(strict=True) != directory or not directory.is_dir()
                     or not os.access(directory, os.X_OK)):
                 return False
