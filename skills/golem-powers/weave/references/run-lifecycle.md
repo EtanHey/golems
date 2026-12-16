@@ -240,6 +240,18 @@ and `complete` (false for malformed/oversized input). The older per-miner entry
 below remains supported. Full adapter and bounded-memory rules: `condense.py`'s
 docstring; terminal output contains counts only.
 
+For a domain census, `--adjudicate-reasons` reports counts without shell text.
+Add `--reason-classes` to split `unsupported_shell_syntax` and
+`unknown_shell_wrapper` by the first class seen for each label on a line.
+The selector checks commands inside bare or double-quoted `$(...)` and
+expansions in unquoted heredocs. A quoted delimiter suppresses expansion.
+When `bash`, `sh` or `zsh` reads a script on stdin, the selector checks the
+script even with a quoted delimiter. Heredocs for `python`, `python3`, `node`,
+`ruby`, `perl`, `ssh`, `osascript`, `deno` or `bun` count under
+`heredoc_interpreter_stdin`. Arithmetic, ambiguous substitutions, here-strings,
+multiple heredocs on a line and missing delimiters still hold under
+`unsupported_shell_syntax`.
+
 ```bash
 # WD = the SCRATCH run dir. digests/ + findings/ + mine-context/ are BULKY and
 # fully REGENERABLE (re-run discover/prepare), so they may live in gitignored

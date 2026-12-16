@@ -1040,9 +1040,9 @@ class Domain(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_reason_classes_syntax(self):
-        cases = {"heredoc": "cat <<END", "command_substitution": "echo $(date)",
+        cases = {"heredoc": "cat <<END", "command_substitution": "echo $(date",
                  "process_substitution": "cat <(date)", "backtick": "echo `date`",
-                 "quoted_substitution": 'echo "$(date)"', "unterminated_quote": "echo 'oops",
+                 "quoted_substitution": 'echo "$(date"', "unterminated_quote": "echo 'oops",
                  "shlex_error": "echo tail\\"}
         for sid, cmd in cases.items():
             self.reason_rows(sid, cmd)
@@ -1073,7 +1073,7 @@ class Domain(unittest.TestCase):
         self.assertEqual(json.loads(raw)["totals"], {"unknown_shell_wrapper": {"other": 1}})
 
     def test_reason_classes_default_bytes(self):
-        self.reason_rows("same", "ssh -c 'demo build'; uv -c 'run task'; echo $(date)")
+        self.reason_rows("same", "ssh -c 'demo build'; uv -c 'run task'; echo $(date")
         key = self.claude_key("same")
         counts = dict(embedded_command_prefix=1, unknown_shell_wrapper=1, unsupported_shell_syntax=1)
         unit = dict(unit_id=key, uncertainty=["adjudicate"], adjudicate_reasons=counts)
@@ -1091,7 +1091,7 @@ class Domain(unittest.TestCase):
             "unknown_shell_wrapper": "other -lc 'run task'",
             "embedded_command_prefix": "launcher demo build",
             "unsupported_command": [1],
-            "unsupported_shell_syntax": 'echo "$(demo build)"',
+            "unsupported_shell_syntax": 'echo "$(demo build"',
             "wrapper_depth": "echo ok",
             "invalid_shell_input": None,
         }
@@ -1236,10 +1236,73 @@ class Domain(unittest.TestCase):
         self.assertEqual(exclusion["reason"], "adjudicate")
         self.assertEqual(exclusion["copies"][0]["adjudicate_lines"], [1])
 
+    def test_parse_shell_substitution(self):
+        self.shell("X=$(demo build) demo publish")
+        self.assertEqual([r["reasons"] for r in self.rows()], [["build", "publish"]])
+
+    def test_parse_shell_quoted(self):
+        for command, expected in (('OUT="$(demo build 2>&1)"', "build"), ('echo "$(demo publish)"', "publish"),
+                                  ('X="${Y:-$(demo build)}"', "build"), ('tee log "$(demo publish)"', "publish")):
+            self.shell(command)
+            self.assertEqual([r["reasons"] for r in self.rows()], [[expected]])
+
+    def test_parse_shell_nested(self):
+        for command in ('echo "$(echo "$(demo build)")"', "echo $( $(demo build) )",
+                        "echo $(# )\ndemo build)", r"""echo $(printf ')' ")" \); demo build)"""):
+            self.shell(command)
+            self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
+
+    def test_parse_shell_literal_data(self):
+        for header in ("cat > f <<'END'", 'tee f <<"END"', "> f <<'END'"):
+            self.shell(f"{header}\n$(demo publish)\ndemo build\nEND")
+            self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "no_match")
+
+    def test_parse_shell_data_expansion(self):
+        self.shell("cat <<END\n'$(demo build)'\n\\$(demo publish)\nEND\ndemo publish")
+        self.assertEqual([op["name"] for r in self.rows() for op in r["operations"]], ["build", "publish"])
+        self.shell("X=$(cat <<END\n) $(demo build)\nEND\n)")
+        self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
+
+    def test_parse_shell_script_input(self):
+        for shell in ("bash", "env X=1 /bin/sh -s", "zsh"):
+            self.shell(f"{shell} <<'END'\ndemo build\nEND")
+            self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
+        self.shell("bash <<END -c 'demo publish'\ndemo build\nEND")
+        self.assertEqual([r["reasons"] for r in self.rows()], [["publish"]])
+        self.shell("bash <<END\necho $(demo publish)\ndemo build\nEND")
+        self.assertEqual([op["name"] for r in self.rows() for op in r["operations"]], ["publish", "build"])
+
+    def test_parse_shell_interpreter(self):
+        names = "python python3 node ruby perl ssh osascript deno bun".split()
+        self.reason_rows("stdin", *(f"{name} - <<'END'\nPRIVATE_MARK\nEND" for name in names))
+        raw = self.reason_output("--adjudicate-reasons", "--reason-classes")
+        self.assertFalse(b"PRIVATE_MARK" in raw)
+        self.assertEqual(json.loads(raw)["totals"], {"heredoc_interpreter_stdin": len(names)})
+
+    def test_parse_shell_tabs_and_header(self):
+        self.shell("demo <<-END build | tee f\n\tdemo publish\n\tEND")
+        self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
+
+    def test_parse_shell_inner_holds(self):
+        self.reason_rows("inner", "echo $(cat f | sh)", "echo $(" * 6 + "date" + ")" * 6)
+        self.assertEqual(self.diagnostics()[1], {"piped_shell_stdin": 1, "wrapper_depth": 1})
+
+    def test_shell_ambiguous_holds(self):
+        cases = {
+            "command_substitution": ["echo $(date", "echo $((1+2))", "echo $(case x in x) :;; esac)"],
+            "quoted_substitution": ['echo "$(date"', 'echo "$(case x in x) :;; esac)"'],
+            "heredoc": ["cat <<END\n END", "cat <<<x", "cat <<A <<B\nA\nB", "cat <<A; cat <<B\nA\nB",
+                        "bash -e -c 'demo build' <<A\nA", "> f bash <<A\nA", "sudo bash <<A\nA"],
+            "backtick": ["cat <<END\n`date`\nEND"],
+            "process_substitution": ["echo $(cat <(date))"],
+        }
+        for label, commands in cases.items():
+            self.reason_rows(label, *commands)
+        report = json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes"))
+        self.assertEqual(report["totals"], {"unsupported_shell_syntax": {k: len(v) for k, v in cases.items()}})
+
     def test_r2_substitutions(self):
-        for command in ('OUT="$(demo build 2>&1)"', 'echo "$(demo publish)"',
-                        'OUT="`demo build`"', 'X="${Y:-$(demo build)}"',
-                        'tee log "$(demo publish)"', "diff <(demo build) x",
+        for command in ('OUT="`demo build`"', "diff <(demo build) x",
                         "cat <(demo build)", "tee >(demo publish)"):
             with self.subTest(command=command):
                 self.assert_adjudicated(command)
