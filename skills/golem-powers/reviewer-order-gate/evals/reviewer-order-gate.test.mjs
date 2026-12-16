@@ -165,6 +165,33 @@ const reviewerPr = {
   tool_input: { role: "reviewer", prompt: "Review golems #293." },
 };
 
+const t3Delegates = ["t3_code", "t3-code", "t3_code_direct", "t3-code-direct", "t3code"]
+  .map((server) => `mcp__${server}__delegate_task`);
+const unrelatedDelegate = "mcp__other__delegate_task";
+
+for (const tool_name of [...t3Delegates, unrelatedDelegate]) {
+  test(`T3 alias ${tool_name}: pending draft without a report`, () => {
+    const url = "https://github.com/example/widget/pull/7";
+    const run = (role) => runHook({
+      payload: { hook_event_name: "PreToolUse", tool_name, tool_input: { role, task: `Review ${url}` } },
+      gh: { pr: { state: "OPEN", isDraft: true, headRefName: "feature", headRefOid: "abc123",
+        statusCheckRollup: [{ name: "tests", status: "IN_PROGRESS" }] }, head_age_minutes: 20 },
+    });
+    const { stdout, log } = run("review");
+    if (tool_name === unrelatedDelegate) {
+      expect(stdout).toEqual({});
+      expect(log).toBe("");
+    } else {
+      expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
+      expect(stdout.hookSpecificOutput.permissionDecisionReason).toContain("checks still running");
+      expect(log).toContain(`pr view ${url}`);
+    }
+    const implementation = run("implementation");
+    expect(implementation.stdout).toEqual({});
+    expect(implementation.log).toBe("");
+  });
+}
+
 for (const tool_name of ["mcp__t3_code__delegate_task", "mcp__t3-code__delegate_task"]) {
   const payload = (task, role = "review") => ({
     hook_event_name: "PreToolUse", tool_name, tool_input: { role, task },
@@ -291,10 +318,12 @@ test("T3 reviewer-order manifest matchers retain cmux and include delegate_task 
   for (const host of ["mbp", "client"]) {
     const entry = manifest.hosts[host].find((hook) => hook.id === "reviewer-order-gate");
     const matcher = new RegExp(`^(?:${entry.matcher})$`);
-    for (const tool of ["mcp__cmux__spawn_agent", "mcp__cmuxlayer__spawn_agent", "mcp__t3_code__delegate_task", "mcp__t3-code__delegate_task"]) {
+    expect(entry.event).toBe("PreToolUse");
+    for (const tool of ["mcp__cmux__spawn_agent", "mcp__cmuxlayer__spawn_agent", ...t3Delegates]) {
       expect(matcher.test(tool)).toBe(true);
     }
     expect(matcher.test("mcp__t3_code__t3_thread_read")).toBe(false);
+    expect(matcher.test(unrelatedDelegate)).toBe(false);
   }
 });
 
