@@ -134,7 +134,8 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
         key = identity(row, ("tracked", "delegate_of"))
         if key in tracking or not isinstance(row.get("tracked", []), list):
             raise ValueError("invalid export session")
-        tracking[key] = []
+        intervals = []
+        tracking[key] = row["provider"], intervals
         if row.get("delegate_of") is not None:
             delegates[key] = identity(row["delegate_of"])
         for folder in row.get("tracked", []):
@@ -147,26 +148,47 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
                 lo = max(start, lower) if lower else start
                 hi = min(end, upper) if end and upper else end or upper
                 if lo <= cutoff and (hi is None or lo < hi):
-                    tracking[key].append((lo, hi))
+                    intervals.append((lo, hi))
     return tracking, delegates
 
 
-def _copy_window(copy, cutoff):
-    """Exclusions omit timestamps. Recover the selector's inclusive window per copy."""
-    start = end = None
+def _copy_window(copy, cutoff, provider, key):
+    """Bind one copy to its native key and recover its inclusive census window.
+
+    Mirror domain_scan's in-window metadata pass. Its source-id fallback for
+    unidentified files cannot prove a session identity, so fail closed here.
+    """
+    from condense import claude_parent, empty_meta, metadata, native_key, obj, string
+
+    meta = empty_meta(provider)
+    if provider == "claude" and claude_parent(Path(copy["src"])):
+        meta["is_subagent"] = True
+    start = end = agent = None
     for line in decoded_lines(copy):
         row = json.loads(line)
+        typ = row.get("type")
+        payload = obj(row.get("payload"))
         stamp = row.get("timestamp")
-        payload = row.get("payload")
-        if not stamp and row.get("type") in ("session_meta", "turn_context") and isinstance(payload, dict):
+        if not stamp and typ in ("session_meta", "turn_context"):
             stamp = payload.get("timestamp")
         if not stamp:
             continue
         at = _utc(stamp)
         if at <= cutoff:
             start, end = min(start or at, at), max(end or at, at)
+            # Give the selector only identity fields, never content or workspace metadata.
+            identity = {k: row.get(k) for k in ("type", "sessionId", "session_id", "isSidechain", "is_subagent")}
+            identity["payload"] = {k: payload.get(k) for k in ("id", "session_id", "isSidechain", "is_subagent")}
+            if isinstance(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"), dict):
+                identity["payload"]["source"] = {"subagent": {"thread_spawn": {}}}
+            metadata(identity, meta, set())
+            agent = agent or string(row.get("agentId"))
     if start is None:
         raise ValueError("missing tracking window")
+    sid = meta["session_id"]
+    shared = provider == "claude" and meta["is_subagent"]
+    if not sid or (shared and not agent) or native_key(provider, sid, agent if shared else None) != key:
+        raise ValueError("domain copy identity mismatch")
     return start, end
 
 
@@ -181,6 +203,11 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
                 not isinstance(unit["copies"], list) or not unit["copies"]):
             raise ValueError("inconsistent domain disposition")
         known.add(key)
+        # Exclusions omit the provider. Its independent source is the export,
+        # even for rows without a matching folder or any tracking intervals.
+        provider, intervals = tracking.get(key, (unit.get("provider"), ()))
+        if admitted and provider != unit["provider"]:
+            raise ValueError("inconsistent export provider")
         for copy in unit["copies"]:
             source, src = copy["source_id"], copy["src"]
             if (not re.fullmatch("[0-9a-f]{64}", source) or source in sources or src in paths or
@@ -196,11 +223,15 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
                     raise ValueError("domain source identity mismatch")
             sources.add(source)
             paths.add(src)
-            if intervals := tracking.get(key):
-                start, end = _copy_window(copy, cutoff)
+            if admitted and key == source:
+                raise ValueError("missing native session identity")
+            # Fold the single plain source's torn-record check into this pass.
+            # Other unexported archives and mirrors decode inside select_copy.
+            if key in tracking or (admitted and len(unit["copies"]) == 1 and src.endswith(".jsonl")):
+                start, end = _copy_window(copy, cutoff, provider, key)
                 # Admitted mirrors must be identical. Never accept a window
                 # shortened to conceal a tracking hit (or enlarged to add one).
-                if admitted and (start, end) != (_utc(unit["started_at"]), _utc(unit["ended_at"])):
+                if intervals and admitted and (start, end) != (_utc(unit["started_at"]), _utc(unit["ended_at"])):
                     raise ValueError("inconsistent tracking window")
                 if any(lo <= end and (hi is None or start < hi) for lo, hi in intervals):
                     hits.add(key)
@@ -336,11 +367,6 @@ def discover_domain(args):
     sessions = {}
     for key, unit in units.items():
         copy, size, decoded_sha256 = select_copy(unit["copies"])
-        if decoded_sha256 is None:
-            # The single plain-copy fast path skips decoding. Refuse a torn
-            # final record even when all uncertainty markers were stripped.
-            for _ in decoded_lines(copy):
-                pass
         # Session size describes the decoded stream. Physical sizes, source
         # coordinates and operation line numbers stay with their original copies.
         sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],

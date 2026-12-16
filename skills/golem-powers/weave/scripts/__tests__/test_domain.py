@@ -178,6 +178,105 @@ class Domain(unittest.TestCase):
         self.discover(code=2)
         self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
 
+    def test_admission_refuses_tracked_id_on_old_exclusion(self):
+        self.x.mkdir(parents=True)
+        row = dict(type="user", timestamp=START, sessionId="other", cwd="/other", isSidechain=False)
+        self.write(self.c / "root.jsonl", dict(row, sessionId="primary", cwd="/plugin"))
+        self.write(self.c / "other.jsonl", row, dict(row, timestamp=END))
+        self.write(self.c / "old.jsonl", dict(row, sessionId="old", timestamp="2026-03-31T23:59:57Z"))
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+            dict(provider="claude", session_id="other", tracked=[dict(path="/plugin", start=END)])]))
+        receipt = self.select()
+        self.assertEqual(receipt["admitted"], 2)
+        self.discover()
+        root, tracked = sorted(self.rows(), key=lambda u: u["reasons"])
+        self.assertEqual(tracked["reasons"], ["tracked"])
+        old, = self.rows("exclusions.jsonl")
+        # Hide the tracked copy under the old id and give its id a pre-tracking window.
+        self.write(self.manifest, root)
+        self.write(self.out / "exclusions.jsonl", dict(old, unit_id=tracked["unit_id"]),
+                   dict(old, copies=tracked["copies"]))
+        group, = receipt["groups"]
+        receipt.update(admitted=1, excluded=2, groups=[dict(group, count=1)],
+                       sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.work = self.home / "forged"
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
+
+    def test_admission_refuses_stray_copy_under_tracked_id(self):
+        self.admission_fixture([dict(provider="claude", session_id="other",
+                                     tracked=[dict(path="/plugin", start=START)])])
+        self.write(self.c / "stray.jsonl", dict(type="user", timestamp=START, sessionId="stray",
+                                               cwd="/other", isSidechain=False))
+        receipt = self.select()
+        self.assertEqual(receipt["admitted"], 3)
+        self.discover()
+        units = self.rows()
+        tracked, = [u for u in units if u["reasons"] == ["tracked"]]
+        stray, = self.rows("exclusions.jsonl")
+        tracked["copies"], stray["copies"] = stray["copies"], tracked["copies"]
+        self.write(self.manifest, *units)
+        self.write(self.out / "exclusions.jsonl", stray)
+        receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.work = self.home / "forged"
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
+
+    def test_admission_checks_each_export_copy_without_tracking_intervals(self):
+        self.c.mkdir(parents=True)
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+            dict(provider="codex", session_id="other")]))
+        row = dict(type="session_meta", payload=dict(session_id="other", timestamp=START, source="cli"))
+        future = dict(type="session_meta", payload=dict(id="later", timestamp=LATE))
+        self.write(self.x / "other.jsonl", row, future)
+        mirror = self.x / "mirror.jsonl"
+        self.write(mirror, row, future)
+        self.assertEqual(self.select()["duplicates"], 1)
+        self.discover()
+        excluded, = self.rows("exclusions.jsonl")
+        copy, = [c for c in excluded["copies"] if c["src"] == str(mirror)]
+        for sid in ("stray", None):
+            with self.subTest(sid=sid):
+                self.write(mirror, dict(row, payload=dict(row["payload"], session_id=sid)), future)
+                copy.update(size=mirror.stat().st_size, mtime=mirror.stat().st_mtime)
+                self.write(self.out / "exclusions.jsonl", excluded)
+                self.discover(code=2)
+
+    def test_admission_checks_unexported_shared_child_agent(self):
+        self.admission_fixture()
+        self.discover()
+        child = self.c / "child.jsonl"
+        row = json.loads(child.read_text())
+        for agent in ("different", None):
+            with self.subTest(agent=agent):
+                self.write(child, dict(row, agentId=agent))
+                units = self.rows()
+                native, = [u for u in units if u["is_native"]]
+                native["copies"][0].update(size=child.stat().st_size, mtime=child.stat().st_mtime)
+                self.write(self.manifest, *units)
+                receipt = json.loads((self.out / "coverage.json").read_text())
+                receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+                self.write(self.out / "coverage.json", receipt)
+                self.discover(code=2)
+
+    def test_admission_refuses_source_id_fallback(self):
+        self.x.mkdir(parents=True)
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        path = self.c / "unidentified.jsonl"
+        self.write(path, dict(type="user", timestamp=START, cwd="/plugin"))
+        for source in (path, path.with_suffix(".jsonl.gz")):
+            with self.subTest(extension=source.suffix):
+                if source != path:
+                    source.write_bytes(gzip.compress(path.read_bytes()))
+                    path.unlink()
+                self.assertTrue(self.select()["complete"])
+                unit, = self.rows()
+                self.assertEqual(unit["unit_id"], unit["copies"][0]["source_id"])
+                self.discover(code=2)
+                self.assertFalse(self.work.exists())
+
     def test_admission_refuses_relabelled_native_child(self):
         receipt = self.admission_fixture()
         self.discover()
@@ -235,6 +334,7 @@ class Domain(unittest.TestCase):
              [excluded], [edge]),
             ("unexplained admission", dict(root, reasons=[]), [excluded], [edge]),
             ("duplicate copy", dict(root, copies=child["copies"]), [excluded], [edge]),
+            ("duplicate unit", root, [dict(excluded, unit_id=root["unit_id"])], [edge]),
             ("wrong source", dict(root, copies=[dict(root["copies"][0], source_id="0" * 64)]),
              [excluded], [edge]),
             ("missing exclusion", root, [], [edge]),
@@ -507,7 +607,7 @@ class Domain(unittest.TestCase):
     def test_b2_summary(self):
         self.x.mkdir(parents=True)
         self.write(self.c / "meta.jsonl", dict(type="summary", leafUuid="toy", summary="ignored"),
-                   dict(type="user", timestamp=START, cwd="/plugin"))
+                   dict(type="user", timestamp=START, sessionId="primary", cwd="/plugin"))
         self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
         cov = self.select()
         self.assertEqual(cov["undated_rows"], 1)
@@ -533,7 +633,7 @@ class Domain(unittest.TestCase):
         self.x.mkdir(parents=True)
         self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
         path = self.c / "live.jsonl"
-        self.write(path, dict(type="user", timestamp=START, cwd="/plugin"))
+        self.write(path, dict(type="user", timestamp=START, sessionId="live", cwd="/plugin"))
         with path.open("ab") as f:
             f.write(b'{"type":"assistant","message":')
         cov = self.select()
