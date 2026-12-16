@@ -809,15 +809,17 @@ class Domain(unittest.TestCase):
         self.assertEqual(session["src"], str(plain))
         self.assertEqual(session["copies"], self.rows()[0]["copies"])
 
-    def test_gzip_divergent_or_extended_mirror_blocks_discovery(self):
+    def test_gzip_divergent_or_extended_mirror_keeps_both_ranges(self):
         archive, data = self.archive_fixture()
         archive.with_suffix("").write_bytes(data)
         for changed in (data.replace(b"blue", b"pink"), data + b"\n{}\n"):
             with self.subTest(length=len(changed)):
                 archive.write_bytes(gzip.compress(changed))
                 self.select()
-                self.assertIn("ambiguous", self.discover(code=2).stderr)
-                self.assertFalse(self.work.exists())
+                self.discover()
+                session, = json.loads((self.work / "corpus-manifest.json").read_bytes())["sessions"]
+                self.assertEqual(sum(r["end"] - r["start"] for r in session["ranges"]), 3)
+                self.assertEqual(len(session["ranges"][0]["sources"]), 2)
 
     def test_gzip_invalid_stream_alone(self):
         self.check_invalid_archive(mirror=False)
