@@ -41,7 +41,7 @@ QUEUE_OPERATIONS = frozenset({"enqueue", "dequeue", "remove", "popAll"})
 
 # Only these dated records are candidates. The selector has the final say.
 SKIP_TYPES = frozenset({
-    "queue-operation",
+    "queue-operation", "api-request-shape",
     "attachment",
     "progress",
     "summary",
@@ -509,7 +509,7 @@ def main():
 # Keep the expandable vocabulary below the hold sites so their line numbers stay stable.
 DIAGNOSTIC_ONLY_TYPES = frozenset({
     "agent-color", "agent-name", "agent-setting", "ai-title", "api-request",
-    "api-request-shape", "attribution-snapshot", "bridge-session", "content-replacement",
+    "attribution-snapshot", "bridge-session", "content-replacement",
     "create", "data-flow-records", "derived-from", "file-history-delta", "fork-context-ref",
     "frame-link", "marble-origami-commit", "marble-origami-snapshot", "permission-mode",
     "pr-link", "relocated", "repl-mode", "result", "session-owner", "speculation-accept",
