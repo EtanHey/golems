@@ -1,7 +1,9 @@
 """Synthetic, isolated CLI probes. No installed scanner tree or session roots needed."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -11,6 +13,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import condense
 import privacy_gate
+import redact_view
 
 CLI = SCRIPTS / "redact_view.py"
 LABEL = "U0001"
@@ -29,6 +32,31 @@ def identifier():
 
 def address():
     return "someone" + "@" + "mail" + ".org"
+
+
+def reader_check():
+    # Frozen r3 reader, including its path checks. Undo its CLI umask.
+    path = Path(__file__).parent / "fixtures/d1gate1599r3.py.txt"
+    previous = os.umask(0o077)
+    try:
+        return runpy.run_path(str(path))["cred_shapes"]
+    finally:
+        os.umask(previous)
+
+
+def probes():
+    marker = "<redacted:cred-shapes>"
+    value = "made" + "up"
+    jwt = ".".join(("ey" + "J" + "abc", "part", "end"))
+    url = "https" + "://user:"
+    host = "@" + "localhost/path"
+    yield "equals", "password" + "=" + value + ", ok", "password" + marker + ", ok"
+    yield "colon", "API_KEY" + " : " + value + "; ok", "API_KEY" + marker + "; ok"
+    yield "quoted", '"token"' + ': "' + value + ' more", ok', '"token"' + marker + ", ok"
+    yield "escaped-name", r"\n" + "db_pwd" + "='" + value + "'", r"\ndb_pwd" + marker
+    yield "jwt", jwt, marker
+    yield "escaped-jwt", r"\n" + jwt, r"\n" + marker
+    yield "url", url + value + host, url + marker + host
 
 
 class RedactView(unittest.TestCase):
@@ -163,6 +191,59 @@ if __name__ == "__main__":
 
     def test_shapes(self):
         self.masked("shapes", "rk" + "_test_" + "a" * 12)
+
+    def test_reader_shapes(self):
+        reader = reader_check()
+        root = self.out
+        for label, probe, expected in probes():
+            with self.subTest(shape=label):
+                self.out = root / label
+                self.out.mkdir(mode=0o700)
+                self.fixture("widened", identifier() + " " + probe)
+                proof = self.invoke()
+                view = self.out / LABEL / "view.json"
+                self.assertFalse(bool(reader([view])), "r3 refused published view")
+                self.assertEqual(proof["before"]["cred-shapes"], 1)
+                self.assertEqual(sum(proof["after"].values()), 0)
+                body, = json.loads(view.read_bytes())["prefixes"]
+                self.assertTrue(body == "<redacted:widened> " + expected)
+                for data in (body.encode(), view.read_bytes()):
+                    self.assertFalse(list(redact_view.cred_shapes(data)))
+
+    def test_reader_controls(self):
+        controls = "max_tokens=4096 token_count=12 https://localhost/path ordinary prose"
+        self.fixture("widened", identifier() + " " + controls)
+        proof = self.invoke()
+        view = self.out / LABEL / "view.json"
+        self.assertFalse(bool(reader_check()([view])))
+        self.assertEqual(json.loads(view.read_bytes())["prefixes"], ["<redacted:widened> " + controls])
+        self.assertEqual(proof["before"].get("cred-shapes", 0), 0)
+
+    def test_quoted_delimiters(self):
+        value = json.dumps('left' + '" , ' + 'right')
+        for quoted in (value, json.dumps(value)[1:-1]):
+            text = ("private_key" + "=" + quoted).encode()
+            self.assertEqual(list(redact_view.cred_shapes(text + b", next")), [(11, len(text))])
+
+    def test_overlapping_shapes(self):
+        jwt = ".".join(("ey" + "J" + "abc", "part", "end"))
+        self.fixture("widened", identifier() + " secret" + "=" + jwt + ", ok")
+        proof = self.invoke()
+        self.assertEqual(proof["before"]["cred-shapes"], 2)
+        view = self.out / LABEL / "view.json"
+        self.assertFalse(bool(reader_check()([view])))
+        body, = json.loads(view.read_bytes())["prefixes"]
+        self.assertTrue(body.endswith(", ok") and jwt not in body)
+
+    def test_reader_body_residual(self):
+        # The widened marker creates a name boundary absent from the input.
+        self.fixture("widened", identifier() + "pwd" + "=" + "made" + "up")
+        self.assertEqual(self.invoke("residual")["after"]["cred-shapes"], 1)
+
+    def test_reader_encoded_residual(self):
+        # Only the closing JSON quote supplies the required non-space.
+        self.fixture("widened", identifier() + " token" + "=")
+        self.assertEqual(self.invoke("residual")["after"]["cred-shapes"], 1)
 
     def test_survivor(self):
         # Replacing the identifier exposes a previously overlong email local part.
