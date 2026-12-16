@@ -1,0 +1,112 @@
+"""Gate a closed list with the installed scanner against both local indices, then the common wrapper."""
+import ast,hashlib,json,os,subprocess,sys,datetime
+from pathlib import Path
+R=Path(__file__).resolve().parents[1]
+W=R.parents[3]
+P=R/'entry/release-pin.json'
+os.umask(0o077)
+def sha(f):return hashlib.sha256(f.read_bytes()).hexdigest()
+def load(f):return json.loads(f.read_bytes())
+def require(b):
+ if not b:raise ValueError('gate')
+
+# Counts and names only. Never capture, log or fingerprint a matched value.
+import collections,re
+GROUP='cred-shapes-1599'
+EDGE=rb'(?:(?<![a-zA-Z0-9_-])|(?<=\\[nrt]))'
+NAME=re.compile(EDGE+rb'(?:[a-z0-9]+[-_]){0,8}(?P<name>password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key)(?:[-_](?:access[-_])?key)?[\\\x22\x27]*[ \t]*[:=][ \t]*(?=\S)',re.I)
+JWT=re.compile(EDGE+rb'eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+')
+URL=re.compile(rb'[a-zA-Z][a-zA-Z0-9+.-]{0,31}:(?:\\?/){2}(?P<authority>[^/?#\s\x22\x27<>]+)')
+# Only issued gate receipts and envelopes containing those receipts.
+# Paths are canonical before this check. New classes fail closed.
+RECEIPT=re.compile(
+ r'(?:D1W[0-9]+/(?:carry|input|output|report|invocation)-gate'
+ r'|dispatch/(?:bound-D1W30|attempt31/bound-D1W31)/(?:gate|handoff)'
+ r'|dispatch/cohort[0-9]+/D1W[0-9]+/(?:handoff|preflight)'
+ r'|dispatch/packet[0-9]+/(?:grant|handoff|preflight))\.json')
+COUNTER=re.compile(rb'"bare-secret":[ \t]*(?:0|[1-9][0-9]*)[ \t]*(?=[,}])')
+def receipt_counter(line,start):
+ # Must be a literal, unescaped JSON member at this match only.
+ if start<1 or not COUNTER.match(line,start-1):return False
+ i=start-2
+ while i>=0 and line[i] in b' \t':i-=1
+ return i<0 or line[i] in b'{,'
+
+def cred_shapes(files):
+ hits=collections.Counter()
+ for path in files:
+  require(path.is_absolute() and path.resolve()==path and path.is_file())
+  receipt=path.is_relative_to(R) and RECEIPT.fullmatch(str(path.relative_to(R)))
+  with path.open('rb') as stream:
+   for number,line in enumerate(stream,1):
+    for match in NAME.finditer(line):
+     # Only the bounded name, before any delimiter, never the RHS.
+     name=re.match(rb'[a-zA-Z0-9_-]+',line[match.start():match.end()])[0]
+     if receipt and name==b'bare-secret' and receipt_counter(line,match.start()):continue
+     hits[(path,number,name.decode('ascii'))]+=1
+    for _ in JWT.finditer(line):
+     hits[(path,number,'jwt')]+=1
+    for match in URL.finditer(line):
+     start,end=match.span('authority')
+     at=line.rfind(b'@',start,end)
+     if at>start and line.find(b':',start,at)>=start:
+      hits[(path,number,'url-password')]+=1
+ return hits
+
+def passed(files):
+ pin=load(P)
+ root=Path(pin['tree'])
+ require(root==Path.cwd()==root.resolve() and sha(root/'MANIFEST.json')==pin['installation']['manifest_sha256'])
+ gate=Path(pin['scripts_dir'])/'privacy_gate.py'
+ require(sha(gate)==pin['scripts'][gate.name] and gate.resolve()==gate)
+ require(not os.path.lexists(gate.parent/"__pycache__"))
+ sys.path.append(str(gate.parent))
+ import privacy_gate
+ index=pin['index']
+ require(index['built_utc']>=index['required_since'] and sha(R/index['receipt'])==index['receipt_sha256'])
+ require(sha(W/index['builder'])==index['builder_sha256'])
+ require(len(index['indices'])==2 and len(set(index['indices']))==2)
+ require(all(p.is_absolute() and p.resolve()==p and p.is_file() and (p.stat().st_mode & 0o077)==0 for p in files))
+ require(len(set(files))==len(files)>0)
+ require(not cred_shapes(files))
+ expected=[{'sha256':sha(f)} for f in files]
+ results=[]
+ for relative in index['indices']:
+  args=[sys.executable,'-I','-B',str(gate),'--root',str(W),'--tools','pilot/tool','--extra-tools',
+        'phase2/claude-stages/tool','--index',relative,'--audience','reader',*map(str,files)]
+  proc=subprocess.run(args,capture_output=True,timeout=90)
+  require(proc.returncode==0 and not proc.stderr)
+  rec=json.loads(proc.stdout)
+  require(rec['admitted'] and rec['audience']=='reader' and rec['files']==expected and len(rec['groups'])==9)
+  require(rec['versions']['gate']==pin['scripts'][gate.name] and rec['versions']['hotvals']==index['builder_sha256'])
+  expected_index=index['sha256'] if relative==index['path'] else index['historical_sha256']
+  require(rec['versions']==dict(pin['scanner_versions'],index=expected_index))
+  results.append(rec)
+ require(all(results[0]['versions'][k]==v for k,v in results[1]['versions'].items() if k!='index'))
+ proc=subprocess.run(['bash',str(W/'phase2/synthesis/_work/det/gates.sh'),*map(str,files)],capture_output=True,timeout=120)
+ require(proc.returncode==1 and not proc.stderr)
+ lines=proc.stdout.decode().splitlines()
+ require(len(lines)==1+len(files)+18)
+ for path,line,d in zip(files,lines[1:1+len(files)],expected,strict=True):
+  require(line=='  '+str(path)+' '+d['sha256'][:16])
+ out=lines[1+len(files):]
+ require(all(header.startswith('--') for header in out[::2]))
+ checks=out[1::2]
+ require(checks[0]=='total 0 mode scan' and checks[-1]=='0')
+ for line,name in zip(checks[1:-1],['redact-gaps','livekit-ids','redact-email','residual-count','aiza','shapes','hotvals'],strict=True):
+  observed=ast.literal_eval(line)
+  if name=='shapes':observed['hits']={}
+  require(observed==results[0]['groups'][name])
+ require(all(sha(f)==item['sha256'] for f,item in zip(files,expected,strict=True)))
+ require(load(P)==pin and not cred_shapes(files))
+ return dict(utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),schema='d1-gate-v2',extra_groups={GROUP:0},
+    admitted=True,common_groups=9,files=expected,receipts=results,scripts_digest=pin['scripts_digest'])
+if __name__=='__main__':
+ try:
+  result=passed([Path(f) for f in sys.argv[2:]])
+  with Path(sys.argv[1]).open('x') as f:json.dump(result,f)
+  print('verified',len(result['files']),[len(r['groups']) for r in result['receipts']],result['common_groups'],result['extra_groups'])
+ except Exception as e:
+  import traceback
+  print('hold',type(e).__name__,traceback.extract_tb(e.__traceback__)[-2].lineno)
+  sys.exit(2)
