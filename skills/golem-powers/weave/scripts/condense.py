@@ -44,6 +44,9 @@ It writes no census artifacts and changes no selection, admission or hold.
 Each label counts once per flagged line per copy. Two causes on one line
 count under both. ambiguous_path also counts each affected tracked interval
 once across copies. Graph causes count once per affected unit.
+Add --reason-classes to split unsupported_shell_syntax and unknown_shell_wrapper
+into class counts in each unit and in totals. The first class per label on a
+line wins. Other labels keep their integer counts.
 Shell labels: bash_c_escaped_substitution, piped_shell_stdin, xargs_prefix_stdin,
 unknown_shell_wrapper, embedded_command_prefix, invalid_shell_input,
 unsupported_command, unsupported_shell_syntax, wrapper_depth.
@@ -1032,6 +1035,21 @@ def tracking_export(path, cutoff):
     return tracked
 
 
+SHELL_OPERATORS = {"<<": "heredoc", "$(": "command_substitution", "<(": "process_substitution",
+                   ">(": "process_substitution", "`": "backtick", "'": "unterminated_quote",
+                   '"': "unterminated_quote"}
+WRAPPER_NAMES = {"timeout", "nohup", "env", "sudo", "xargs", "nice", "time", "caffeinate",
+                 "uv", "npx", "bunx", "pnpm", "poetry", "pipx", "docker", "ssh", "bash", "sh", "zsh"}
+REASON_CLASSES = {
+    "unsupported_shell_syntax": {*SHELL_OPERATORS.values(), "quoted_substitution", "shlex_error"},
+    "unknown_shell_wrapper": WRAPPER_NAMES | {"other"},
+}
+
+
+class UnsupportedShellSyntax(ValueError):
+    """Only a fixed parser class, never the rejected text."""
+
+
 def simple_commands(command):
     """Yield (argv, receives_pipe) at unquoted operators. Arrays are already tokenized."""
     if isinstance(command, list) and all(isinstance(arg, str) for arg in command):
@@ -1047,9 +1065,9 @@ def simple_commands(command):
         op = token.group()
         # Double quotes still allow substitution. Ignore escaped dollars and backticks.
         if op.startswith('"') and re.search(r"\$\(|`", re.sub(r"\\.", " ", op)):
-            raise ValueError("unsupported shell syntax")
-        if op in ("<<", "$(", "<(", ">(", "`", "'", '"'):
-            raise ValueError("unsupported shell syntax")
+            raise UnsupportedShellSyntax("quoted_substitution")
+        if op in SHELL_OPERATORS:
+            raise UnsupportedShellSyntax(SHELL_OPERATORS[op])
         if op in ("&&", "&", "||", ";", "|", "\n") or op.startswith("#"):
             argv = shlex.split(command[start:token.start()])
             if argv:
@@ -1062,7 +1080,7 @@ def simple_commands(command):
 def shell_operations(command, prefixes, depth=0, *, causes=None):
     def adjudicate(label):
         if causes is not None:
-            causes.add(label)
+            causes.setdefault(label)
         return "adjudicate"
 
     if depth > 5:
@@ -1105,7 +1123,7 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
             words = re.split(r"[\s;&|]+", " ".join(argv))
             unknown_shell = len(argv) >= 3 and argv[1] in ("-c", "-lc") and " " in argv[2]
             if unknown_shell and causes is not None:
-                causes.add("unknown_shell_wrapper")
+                causes.setdefault("unknown_shell_wrapper", executable if executable in WRAPPER_NAMES else "other")
             if (not unknown_shell or causes is not None) and any(
                     words[j:j+len(p)] == p for p in prefixes.values() for j in range(len(words))):
                 yield adjudicate("embedded_command_prefix")
@@ -1195,7 +1213,7 @@ class DomainRules:
                 args = obj(json.loads(body))
             except (ValueError, RecursionError):
                 if causes is not None:
-                    causes.add("invalid_shell_input")
+                    causes.setdefault("invalid_shell_input")
                 yield "adjudicate"
                 return
             try:
@@ -1203,8 +1221,12 @@ class DomainRules:
             except (ValueError, RecursionError) as exc:
                 # Never expose exception text, including shlex diagnostics.
                 if causes is not None:
-                    causes.add({"unsupported command": "unsupported_command",
-                                "wrapper depth": "wrapper_depth"}.get(str(exc), "unsupported_shell_syntax"))
+                    label = {"unsupported command": "unsupported_command", "wrapper depth": "wrapper_depth"}.get(str(exc))
+                    if label:
+                        causes.setdefault(label)
+                    else:
+                        kind = exc.args[0] if isinstance(exc, UnsupportedShellSyntax) else "shlex_error"
+                        causes.setdefault("unsupported_shell_syntax", kind)
                 yield "adjudicate"
 
 
@@ -1263,6 +1285,8 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
     diagnostics = provider == "claude" and getattr(args, "adjudicate_reasons", False)
     causes = Counter() if diagnostics else None
     line_causes = set() if diagnostics else None
+    shell_causes = {} if diagnostics else None
+    split = diagnostics and getattr(args, "reason_classes", False)
 
     def flag(label, count=1):
         uncertainty.add(label)
@@ -1339,6 +1363,7 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
         agent = agent or string(row.get("agentId"))
         if diagnostics:
             line_causes.clear()
+            shell_causes.clear()
         for source in (row, payload):
             if rules.matches(source.get("cwd"), stamp, stamp, line_causes if diagnostics else uncertainty):
                 reasons.add("cwd")
@@ -1346,7 +1371,7 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
             uncertainty.update(line_causes)
         for kind, tool, body, details, ident in events(row, provider, state):
             if kind == "tool_call" and tool and typ != "user":
-                for name in rules.operations(tool, body, stamp, line_causes):
+                for name in rules.operations(tool, body, stamp, shell_causes):
                     if name == "adjudicate":
                         uncertainty.add(name)
                         adjudicate_lines.add(line)
@@ -1363,6 +1388,7 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
                     call["status"] = status
         if diagnostics:
             causes.update(line_causes)
+            causes.update((label, kind) if split and kind else label for label, kind in shell_causes.items())
     only_future = all_future and start is None and len(outside_keys) == 1
     for identity in outside_keys:
         if identity in outside_dates:
@@ -1488,6 +1514,21 @@ SHELL_CAUSES = {"bash_c_escaped_substitution", "piped_shell_stdin", "xargs_prefi
                 "unsupported_command", "unsupported_shell_syntax", "wrapper_depth"}
 
 
+def diagnostic_counts(causes):
+    result = {}
+    for key, count in causes.items():
+        if isinstance(key, tuple):
+            label, kind = key
+            if kind not in REASON_CLASSES.get(label, ()):
+                raise ValueError("unknown diagnostic class")
+            result.setdefault(label, {})[kind] = count
+        elif key in GRAPH_CAUSES or key in RECORD_CAUSES or key in SHELL_CAUSES:
+            result[key] = count
+        else:
+            raise ValueError("unknown diagnostic label")
+    return dict(sorted(result.items()))
+
+
 def adjudication_report(grouped, gaps, tracked_gaps, unit_key):
     """Reduce only closed counters. Never serialize a source, copy or operation."""
     units, totals = [], Counter()
@@ -1500,13 +1541,12 @@ def adjudication_report(grouped, gaps, tracked_gaps, unit_key):
             causes.update(item["causes"])
         if key in tracked_gaps:
             causes["ambiguous_path"] += len(tracked_gaps[key])
-        if (uncertainty - GRAPH_CAUSES - RECORD_CAUSES - {"adjudicate"}
-                or causes.keys() - GRAPH_CAUSES - RECORD_CAUSES - SHELL_CAUSES):
+        if uncertainty - GRAPH_CAUSES - RECORD_CAUSES - {"adjudicate"}:
             raise ValueError("unknown diagnostic label")
         totals.update(causes)
         units.append(dict(unit_id=unit_key(key, items), uncertainty=sorted(uncertainty),
-                          adjudicate_reasons=dict(sorted(causes.items()))))
-    return dict(units=units, totals=dict(sorted(totals.items())))
+                          adjudicate_reasons=diagnostic_counts(causes)))
+    return dict(units=units, totals=diagnostic_counts(totals))
 
 
 def domain_census(args, roots, out, stage, state):
@@ -1757,7 +1797,11 @@ def main():
     parser.add_argument("--t3-metadata", type=Path)
     parser.add_argument("--adjudicate-reasons", action="store_true",
                         help="only report Claude domain adjudication counts on stdout")
+    parser.add_argument("--reason-classes", action="store_true",
+                        help="split syntax and wrapper counts by fixed class with --adjudicate-reasons")
     args = parser.parse_args()
+    if args.reason_classes and not args.adjudicate_reasons:
+        parser.error("--reason-classes requires --adjudicate-reasons")
     if args.adjudicate_reasons and not args.claude_root:
         parser.error("adjudication diagnostics require an explicit Claude root")
     if args.adjudicate_reasons or any(v is not None for v in (
