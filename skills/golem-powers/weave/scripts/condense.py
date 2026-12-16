@@ -1014,9 +1014,13 @@ def domain_graph(grouped, tracked, reasons, counts):
     while pending:
         for child in children.get(pending.pop(), ()):
             if not reasons[child] and child not in visited:
-                gaps[child].add("ancestor_adjudicate")
                 visited.add(child)
                 pending.append(child)
+    # A seed can also depend on another pending unit. Ignore self-links.
+    for parent in visited:
+        for child in children.get(parent, ()):
+            if child != parent and child in visited:
+                gaps[child].add("ancestor_adjudicate")
     return sorted(links), gaps, unresolved
 
 
@@ -1114,7 +1118,7 @@ def domain_census(args, roots, out, stage, state):
     coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, **counts,
                     complete=valid and bool(args.t3_metadata) and not counts["uncertain_units"]
                     and not counts["unresolved_edges"] and not outside and not unmatched,
-                    unresolved_edge_reasons=unresolved, reconciliation_required=True,
+                    unresolved_edge_reasons=dict(sorted(unresolved.items())), reconciliation_required=True,
                     valid=valid,
                     t3="available" if args.t3_metadata else "unavailable",
                     unmatched=len(unmatched) if args.t3_metadata else None,

@@ -96,6 +96,11 @@ def cases():
     branch = FAMILY[1:] + [claude("fork", forkedFromId="leaf"), codex("hit", "native", cwd="/sample")]
     yield "pending chain", [[FAMILY[0], call], *branch], export(DELEGATE), dict(
         complete=False, members=["hit"], pending=MEMBERS, inherited=["leaf", "native"])
+    leaf = [FAMILY[2], dict(claude("leaf", cwd="/sample"), timestamp=None)]
+    yield "pending chain with gapped leaf", [[FAMILY[0], call], FAMILY[1], leaf], export(DELEGATE), dict(
+        complete=False, members=[], pending=MEMBERS, inherited=["leaf", "native"],
+        gaps=[("leaf", ["ancestor_adjudicate", "undated_cwd", "undated_identity"]),
+              ("native", ["ancestor_adjudicate"]), ("source", ["adjudicate"])])
     yield "resolved chain", [FAMILY[0], *branch], good, dict(
         complete=True, members=["hit", *MEMBERS], pending=[], inherited=[])
     cycle = dict(ROOT, delegate_of=LEAF)
@@ -134,7 +139,7 @@ def cases():
         yield name, FAMILY, metadata, dict(exit=1, coverage=False)
 
 
-def select(rows, metadata, reverse):
+def select(rows, metadata, reverse, seed=None):
     with tempfile.TemporaryDirectory() as folder:
         home = Path(folder)
         out = home / "out"
@@ -163,7 +168,10 @@ def select(rows, metadata, reverse):
             if flag not in args:
                 (home / provider).mkdir()
                 args.extend([flag, home / provider])
-        run = subprocess.run(args, timeout=10, capture_output=True, env=dict(os.environ, HOME=folder))
+        env = dict(os.environ, HOME=folder)
+        if seed is not None:
+            env["PYTHONHASHSEED"] = str(seed)
+        run = subprocess.run(args, timeout=10, capture_output=True, env=env)
         receipt = out / "coverage.json"
         result = {"exit": run.returncode, "coverage": receipt.exists()}
         if not receipt.exists():
@@ -172,15 +180,18 @@ def select(rows, metadata, reverse):
         def read(file):
             return [json.loads(line) for line in (out / file).read_text().splitlines()]
 
-        cov = json.loads(receipt.read_text())
+        raw = receipt.read_bytes()
+        cov = json.loads(raw)
+        if seed is not None:
+            result["receipt_bytes"] = raw
         lookup = {hashlib.sha256(json.dumps([p, n, None]).encode()).hexdigest(): n for p, n in names}
         units, exclusions = read("domain-units.jsonl"), read("exclusions.jsonl")
         assert len(units) == cov["admitted"] and len(exclusions) == cov["excluded"]
         assert len(units) + len(exclusions) + cov["duplicates"] == len(rows) == cov["physical"]
-        result.update({k: cov[k] for k in ("complete", "unmatched", "future_only", "unexplained",
-                      "unresolved_edges", "unresolved_edge_reasons", "missing_fork_sources",
-                      "reconciliation_required") if k in cov})
+        # The units digest includes per-run source paths and mtimes.
+        result.update({k: v for k, v in cov.items() if k != "sha256"})
         result.update(members=sorted(lookup[u["unit_id"]] for u in units),
+                      gaps=sorted((lookup.get(e["unit_id"], "unknown"), e["uncertainty"]) for e in exclusions),
                       links=sorted(f'{e["kind"]} {lookup[e["parent"]]} {lookup[e["child"]]}'
                                    for e in read("edges.jsonl")),
                       pending=sorted(lookup.get(e["unit_id"], "unknown") for e in exclusions
@@ -193,8 +204,24 @@ def select(rows, metadata, reverse):
 class Coverage(unittest.TestCase):
     def test_coverage(self):
         for name, rows, metadata, expected in cases():
-            for reverse in (False, True):
+            forward, backward = (select(rows, metadata, reverse) for reverse in (False, True))
+            for reverse, actual in ((False, forward), (True, backward)):
                 with self.subTest(case=name, reverse=reverse):
-                    actual = select(rows, metadata, reverse)
                     wanted = {"exit": 0, "coverage": True, **expected}
                     self.assertEqual({k: actual.get(k, "missing") for k in wanted}, wanted)
+            with self.subTest(case=name):
+                self.assertEqual(forward, backward)
+
+    def test_receipt_bytes_across_hash_seeds_and_orders(self):
+        # No admitted units, so the digest is independent of temporary paths.
+        rows = FAMILY[:2] + [codex("orphan", "gone")]
+        receipts = set()
+        for seed in (0, 2):
+            for reverse in (False, True):
+                with self.subTest(seed=seed, reverse=reverse):
+                    result = select(rows, export(CHILD, DELEGATE), reverse, seed)
+                    self.assertEqual(result["exit"], 0)
+                    self.assertEqual(result["admitted"], 0)
+                    self.assertEqual(result["unresolved_edge_reasons"], {"missing_child": 1, "missing_parent": 1})
+                    receipts.add(result["receipt_bytes"])
+        self.assertEqual(len(receipts), 1)
