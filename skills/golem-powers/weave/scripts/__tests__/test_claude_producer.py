@@ -31,6 +31,20 @@ BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="sna
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
 
 
+def dated(typ, **fields):
+    return dict(type=typ, timestamp=STAMP, sessionId="main", cwd="/sample", **fields)
+
+
+ATTACHMENT = dated("attachment", attachment=dict(type="file", filename="skip-note.txt",
+                                                 content="skip-attachment-body"))
+PROGRESS = dated("progress", toolUseID="tool-1",
+                 data=dict(type="tool_heartbeat", message="skip-progress-body"))
+SUMMARY = dated("summary", leafUuid="leaf-1", summary="skip-summary-body")
+HISTORY = dated("file-history-snapshot", messageId="m1", isSnapshotUpdate=False,
+                snapshot=dict(note="skip-history-body"))
+SYSTEM_NOTE = dated("system", subtype="turn_duration", durationMs=1, content="skip-system-body")
+
+
 def load_producer():
     sys.path.insert(0, str(S))
     try:
@@ -225,6 +239,72 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertEqual(self.report["skipped_queue"], len(rows))
         self.assert_queue_private()
 
+    def assert_skipped_exchange(self, rows, markers):
+        condense = load_producer().condense
+        state = condense.DiskState(":memory:")
+        self.addCleanup(state.db.close)
+        for row in rows:
+            self.assertEqual(list(condense.events(row, "claude", state)), [])
+
+        events = self.invoke(rows[0], ASK, rows[1], ANSWER, *rows[2:])
+        baseline = ClaudeProducer()
+        baseline.setUp()
+        self.addCleanup(baseline.doCleanups)
+        plain = baseline.invoke(ASK, ANSWER)
+        self.assertEqual(events, [dict(plain[0], native_line=2), dict(plain[1], native_line=4)])
+        for key in ("events", "body_bytes"):
+            self.assertEqual(self.report[key], baseline.report[key])
+        types = [row["type"] for row in rows]
+        expected = {typ: types.count(typ) for typ in load_producer().SKIP_TYPES}
+        self.assertEqual(self.report["skipped"], expected)
+        self.assertEqual(self.report["skipped_queue"], expected["queue-operation"])
+        for marker in markers:
+            self.assertNotIn(marker, json.dumps(self.report))
+            for path in self.output.rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(marker.encode(), path.read_bytes(), path)
+
+    def test_skip_exchange(self):
+        self.assert_skipped_exchange(
+            [ATTACHMENT, PROGRESS, SUMMARY, PROGRESS],
+            ["skip-note.txt", "skip-attachment-body", "skip-progress-body", "skip-summary-body"])
+
+    def test_skip_history_and_system(self):
+        self.assert_skipped_exchange(
+            [HISTORY, SYSTEM_NOTE, dict(QUEUE, operation="dequeue")],
+            ["skip-history-body", "skip-system-body"])
+
+    def test_error_system_not_skipped(self):
+        row = dated("system", level="error", subtype="api_error", content="skip-error-system-body")
+        condense = load_producer().condense
+        state = condense.DiskState(":memory:")
+        self.addCleanup(state.db.close)
+        self.assertTrue(list(condense.events(row, "claude", state)))
+        report = self.invoke(ASK, row, reason="unsupported_record")
+        self.assertRegex(report["at"], r"^validate_blocks:[1-9]\d*$")
+        self.assertEqual(report["record_type"], "system")
+        self.assertEqual(report["record_shape"], dict(has_timestamp=True, has_message=False,
+                                                      has_content_key=True))
+        self.assertNotIn("skip-error-system-body", json.dumps(report))
+        self.assertEqual(report["skipped"]["system"], 0)
+
+    def test_attachment_media(self):
+        marker = "data:" + "image/" + "png;base64,AAAA"
+        report = self.invoke(ASK, dated("attachment", attachment=dict(type="file"), rendered=marker),
+                             reason="media")
+        self.assertEqual(report["record_type"], "attachment")
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertEqual(report["skipped"]["attachment"], 0)
+
+    def test_unlisted_type_holds(self):
+        report = self.invoke(ASK, PROGRESS, dated("error", content="skip-error-body"),
+                             reason="unsupported_record")
+        self.assertRegex(report["at"], r"^validate_blocks:[1-9]\d*$")
+        self.assertEqual(report["record_type"], "error")
+        self.assertNotIn("skip-error-body", json.dumps(report))
+        self.assertNotIn("error", report["skipped"])
+        self.assertEqual(report["skipped"]["progress"], 1)
+
     def test_queue_native(self):
         row = dict(QUEUE, operation="popAll", isSidechain=True, agentId="a")
         condense = load_producer().condense
@@ -295,7 +375,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertNotIn(body, json.dumps(report))
 
     def test_step_system(self):
-        report = self.invoke(ASK, dict(ANSWER, type="system"), reason="unsupported_record")
+        # A non-error system row is skipped. This sample is the error-level row that still reaches validation.
+        report = self.invoke(ASK, dict(ANSWER, type="system", level="error"), reason="unsupported_record")
         self.assertRegex(report["at"], r"^validate_blocks:[1-9]\d*$")
         self.assertEqual(report["record_type"], "system")
         self.assertEqual(report["record_shape"], dict(has_timestamp=True, has_message=True,
@@ -323,7 +404,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertEqual(report["record_type"], "user")
 
     def test_step_batch(self):
-        first = self.invoke(ASK, dict(ANSWER, type="system"), reason="unsupported_record")
+        first = self.invoke(ASK, dict(ANSWER, type="system", level="error"), reason="unsupported_record")
         second = ClaudeProducer()
         second.setUp()
         self.addCleanup(second.doCleanups)
