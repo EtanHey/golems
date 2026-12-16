@@ -47,7 +47,8 @@ class Domain(unittest.TestCase):
 
     def discover(self, code=0):
         return self.cli("weave-run.py", "discover", "--workdir", self.work, "--hours", "0",
-                        "--domain-manifest", self.manifest, code=code)
+                        "--domain-manifest", self.manifest, "--t3-metadata", self.export,
+                        "--domain-config", self.config, code=code)
 
     def admission_fixture(self, extra=()):
         self.x.mkdir(parents=True, exist_ok=True)
@@ -58,6 +59,136 @@ class Domain(unittest.TestCase):
         self.write(self.c / "other.jsonl", dict(row, sessionId="other", cwd="/other"))
         self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=list(extra))))
         return self.select()
+
+    def test_admission_refuses_available_flag_without_export(self):
+        self.x.mkdir(parents=True)
+        self.write(self.c / "root.jsonl", dict(type="user", timestamp=START, sessionId="primary",
+                                              cwd="/plugin", isSidechain=False))
+        receipt = self.select()
+        self.assertEqual((receipt["t3"], receipt["unmatched"], receipt["complete"]),
+                         ("unavailable", None, False))
+        self.discover(code=2)
+        receipt.update(t3="available", unmatched=0, complete=True)
+        self.write(self.out / "coverage.json", receipt)
+        self.cli("weave-run.py", "discover", "--workdir", self.work, "--hours", "0",
+                 "--domain-manifest", self.manifest, code=2)
+        self.assertIn("invalid or incomplete domain inventory", self.discover(code=2).stderr)
+        self.assertFalse(self.work.exists())
+
+    def test_admission_requires_both_census_inputs(self):
+        self.admission_fixture()
+        args = ("discover", "--workdir", self.work, "--hours", "0", "--domain-manifest", self.manifest)
+        for extra in [(), ("--domain-config", self.config), ("--t3-metadata", self.export)]:
+            with self.subTest(extra=extra):
+                self.cli("weave-run.py", *args, *extra, code=2)
+                self.assertFalse(self.work.exists())
+        self.discover()
+
+    def test_admission_reconciles_export_and_map(self):
+        row = dict(provider="claude", session_id="primary", tracked=[dict(path="/plugin", start=START)])
+        self.admission_fixture([row])
+        self.discover()
+        export = json.loads(self.export.read_text())
+        for case, changes in {
+            "schema": dict(schema_version=True),
+            "cutoff": dict(as_of=LATE),
+            "duplicate": dict(sessions=[row, row]),
+            "unmatched": dict(sessions=[row, dict(provider="codex", session_id="unjoined")]),
+            "missing tracked row": dict(sessions=[]),
+            "unrelated folder": dict(sessions=[dict(row, tracked=[dict(path="/plugin2", start=START)])]),
+            "unreported delegate": dict(sessions=[dict(row, delegate_of=dict(provider="claude", session_id="other"))]),
+        }.items():
+            with self.subTest(case=case):
+                self.write(self.export, dict(export, **changes))
+                result = self.discover(code=2)
+                self.assertIn("invalid or incomplete domain inventory", result.stderr)
+        self.write(self.export, export)
+        config = json.loads(self.config.read_text())
+        self.write(self.config, dict(config, aliases=[]))
+        self.discover(code=2)
+        self.config.write_text(json.dumps(config, sort_keys=True, indent=2))
+        self.discover()
+
+    def test_admission_rejects_shortened_tracking_window(self):
+        self.admission_fixture([dict(provider="claude", session_id="primary",
+                                     tracked=[dict(path="/plugin", start=END)])])
+        with (self.c / "root.jsonl").open("a") as source:
+            source.write(json.dumps(dict(type="user", timestamp=END, sessionId="primary")) + "\n")
+        receipt = self.select()
+        self.discover()
+        root, child = sorted(self.rows(), key=lambda u: u["is_native"])
+        self.assertEqual(root["reasons"], ["cwd", "tracked"])
+        self.write(self.manifest, dict(root, ended_at=START, reasons=["cwd"]), child)
+        receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.discover(code=2)
+
+    def test_admission_checks_tracking_boundaries_on_both_sides(self):
+        config = json.loads(self.config.read_text())
+        self.write(self.config, dict(config, aliases=[dict(path="/alias", start=START, end=END)]))
+        earlier = "2026-03-31T23:59:58Z"
+        rows = [dict(provider="claude", session_id="other", tracked=[
+                    dict(path="/plugin", start=earlier, end=START),
+                    dict(path="/alias/sub", start=END),
+                    dict(path="/plugin2", start=START)]),
+                dict(provider="claude", session_id="child", agent_id="child",
+                     tracked=[dict(path="/alias/sub", start=START)])]
+        receipt = self.admission_fixture(rows)
+        self.assertEqual(receipt["excluded"], 1)
+        self.assertIn(["tracked"], [u["reasons"] for u in self.rows()])
+        self.discover()
+        # A direct cwd match cannot hide an omitted tracking reason either.
+        rows.append(dict(provider="claude", session_id="primary", tracked=[dict(path="/plugin", start=START)]))
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=rows))
+        self.discover(code=2)
+
+    def test_admission_checks_excluded_archive_window(self):
+        self.c.mkdir(parents=True)
+        self.x.mkdir(parents=True)
+        with gzip.open(self.x / "other.jsonl.gz", "wt") as archive:
+            for stamp in (START, LATE):
+                row = dict(type="session_meta", payload=dict(id="other", source="cli", timestamp=stamp))
+                archive.write(json.dumps(row) + "\n")
+        session = dict(provider="codex", session_id="other", tracked=[dict(path="/plugin", start=END)])
+        export = dict(schema_version=1, as_of=END, sessions=[session])
+        self.write(self.export, export)
+        self.assertEqual(self.select()["excluded"], 1)
+        self.discover()
+        session["tracked"][0]["start"] = START
+        self.write(self.export, export)
+        self.discover(code=2)
+
+    def test_admission_refuses_rebalanced_tracked_exclusion(self):
+        receipt = self.admission_fixture([dict(provider="claude", session_id="other",
+                                              tracked=[dict(path="/plugin", start=START)])])
+        self.assertEqual(receipt["admitted"], 3)
+        self.discover()
+        output = self.work / "corpus-manifest.json"
+        original = output.stat().st_ino, output.read_bytes()
+        units = self.rows()
+        gone, = [u for u in units if u["reasons"] == ["tracked"]]
+        self.write(self.manifest, *(u for u in units if u != gone))
+        self.write(self.out / "exclusions.jsonl", dict(unit_id=gone["unit_id"], copies=gone["copies"],
+                                                      uncertainty=[], reason="no_match"))
+        for group in receipt["groups"]:
+            if group["kind"] == "main":
+                group["count"] -= 1
+        receipt.update(admitted=2, excluded=1, sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.discover(code=2)
+        self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+    def test_admission_refuses_relabelled_native_child(self):
+        receipt = self.admission_fixture()
+        self.discover()
+        root, child = sorted(self.rows(), key=lambda u: u["is_native"])
+        self.assertEqual(child["reasons"], ["descendant"])
+        self.write(self.manifest, root, dict(child, is_native=False, kind="main"))
+        self.write(self.out / "edges.jsonl")
+        main, = [g for g in receipt["groups"] if g["kind"] == "main"]
+        receipt.update(groups=[dict(main, count=2)], sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.discover(code=2)
 
     def test_admission_reconciles_ledgers_before_replacing_output(self):
         receipt = self.admission_fixture()
