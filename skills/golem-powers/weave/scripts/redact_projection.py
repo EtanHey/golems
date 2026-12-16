@@ -452,9 +452,13 @@ def _project(unit, wanted, state):
 
     # view_pack.expected also rejects duplicate or out-of-order results.
     require(not any(native.values()))
-    require(identities == [unit["unit_id"]] and events and not (mirrors - messages))
+    require(identities == [unit["unit_id"]])
+    require(events)
+    require(not (mirrors - messages))
     require(sum(e["kind"] == "result" for e in events) == len(calls))
-    require(n == wanted["records"] and sum(kinds.values()) == wanted["events"]
-            and dict(kinds) == wanted["kinds"] and body_bytes == wanted["body_bytes"])
+    require(n == wanted["records"])
+    require(sum(kinds.values()) == wanted["events"])
+    require(dict(kinds) == wanted["kinds"])
+    require(body_bytes == wanted["body_bytes"])
     return dict(stream=wanted["unit"], revision="masked-v1", first=1, last=len(events),
                 last_complete=events[-1]["id"], events=events)
