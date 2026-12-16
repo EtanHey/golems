@@ -198,6 +198,78 @@ class GuardedRemoveTests(unittest.TestCase):
         row.update(overrides)
         return row
 
+    # ------------------------------------------------------------ release asset copies
+    def asset_copy(self, files=('Fixture.zip',), *, draft=False, digest=True):
+        folder = self.home / 'build/1.2.3'
+        folder.mkdir(parents=True)
+        assets = []
+        for name in files:
+            data = name.encode()
+            (folder / name).write_bytes(data)
+            asset = {'name': name}
+            if digest:
+                asset['digest'] = 'sha256:' + hashlib.sha256(data).hexdigest()
+            assets.append(asset)
+        view = {'tagName': 'v1.2.3', 'isDraft': draft, 'assets': assets}
+        (self.release_dir / 'v1.2.3.json').write_text(json.dumps(view))
+        return folder, self.entry(folder, 'release-asset-copy', release={'repo': 'owner/app', 'tag': 'v1.2.3'})
+
+    def test_asset_copy_matches(self):
+        folder, entry = self.asset_copy(('Fixture.zip', 'Notes.txt'))
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+        self.assertEqual((folder / 'Fixture.zip').read_bytes(), b'Fixture.zip')
+
+    def test_asset_copy_extra_file(self):
+        folder, entry = self.asset_copy()
+        (folder / 'extra').write_bytes(b'local')
+        self.assert_refused(entry, 'no single asset named extra')
+
+    def test_asset_copy_subfolder(self):
+        folder, entry = self.asset_copy()
+        (folder / 'nested').mkdir()
+        self.assert_refused(entry, 'nested is not a regular file')
+
+    def test_asset_copy_symlink(self):
+        folder, entry = self.asset_copy()
+        (folder / 'link').symlink_to('Fixture.zip')
+        self.assert_refused(entry, 'link is not a regular file')
+
+    def test_asset_copy_changed_byte(self):
+        folder, entry = self.asset_copy(('Fixture.zip', 'Notes.txt'))
+        (folder / 'Notes.txt').write_bytes(b'Notes.txX')
+        self.assert_refused(entry, 'Notes.txt sha256 does not match owner/app v1.2.3 asset digest')
+
+    def test_asset_copy_wrong_name(self):
+        folder, entry = self.asset_copy()
+        (folder / 'Fixture.zip').rename(folder / 'Other.zip')
+        self.assert_refused(entry, 'no single asset named Other.zip')
+
+    def test_asset_copy_missing_digest(self):
+        _, entry = self.asset_copy(digest=False)
+        self.assert_refused(entry, 'Fixture.zip has no sha256 digest')
+
+    def test_asset_copy_empty(self):
+        _, entry = self.asset_copy(())
+        self.assert_refused(entry, 'release-asset-copy: directory is empty')
+
+    def test_asset_copy_draft(self):
+        _, entry = self.asset_copy(draft=True)
+        self.assert_refused(entry, 'is not a published release')
+
+    def test_asset_copy_keeps_deny_lists(self):
+        _, entry = self.asset_copy(('state.db',))
+        self.assert_refused(entry, 'contains database (state.db)')
+
+    def test_asset_copy_outside_home(self):
+        _, entry = self.asset_copy()
+        self.assert_refused(dict(entry, path=str(self.release_dir)), 'outside the home')
+
+    def test_asset_copy_forbids_asset_field(self):
+        _, entry = self.asset_copy()
+        entry['release']['asset'] = 'Fixture.zip'
+        self.assert_refused(entry, 'release-asset-copy: release must contain only')
+
     # ------------------------------------------------------------ happy paths
     def test_build_output_preview_then_apply(self):
         target = self.build_output()
