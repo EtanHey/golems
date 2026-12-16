@@ -33,12 +33,14 @@ import time
 import unicodedata
 import zipfile
 
-KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'unreleased-bundle')
+KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
+         'unreleased-bundle')
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
 UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'authority_line'}
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
+             'retired-checkout': {'bundles', 'patches'},
              'unreleased-bundle': UNRELEASED_KEYS}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
@@ -173,7 +175,7 @@ def validate_entry(entry, home):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
-        if key in ('release', 'identity'):
+        if key in ('release', 'identity', 'bundles', 'patches'):
             continue
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             raise Refused(f'field {key!r} must be a non-empty string')
@@ -200,6 +202,16 @@ def validate_entry(entry, home):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
             raise Refused(f'path is inside protected root ~/{root}')
     rel_posix = rel.as_posix()
+    if kind == 'retired-checkout':
+        allow = Path(__file__).resolve().parent / 'lib/retired-checkouts.txt'
+        if rel_posix not in {line.partition('#')[0].strip() for line in allow.read_text().splitlines()}:
+            raise Refused('retired-checkout: path is not on scripts/lib/retired-checkouts.txt')
+        for key in ('bundles', 'patches'):
+            files = entry.get(key)
+            if not isinstance(files, list) or (key == 'bundles' and not files) or any(
+                    not isinstance(p, str) or not os.path.isabs(p) or os.path.normpath(p) != p
+                    or set(p) & (GLOB_CHARS | set('\0\n\r\t$')) for p in files):
+                raise Refused(f'retired-checkout: expected absolute {key} paths and at least one bundle')
     if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES:
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
@@ -376,7 +388,7 @@ def open_parent(target):
         raise
 
 
-def check_path(target, home):
+def check_path(target, home, *, retired=False):
     """Refuse symlinks anywhere on the path, alias spellings, non-directories, repos and mount
     points. Returns a Bound holding the parent and target fds; the caller closes it."""
     parent_fd = open_parent(target)
@@ -397,10 +409,14 @@ def check_path(target, home):
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
         try:
-            os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
-            raise Refused('path is a Git repository root')
+            metadata = os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
+            if not retired:
+                raise Refused('path is a Git repository root')
+            if not stat.S_ISDIR(metadata.st_mode) or '.git' not in os.listdir(root_fd):
+                raise Refused('retired-checkout: .git must be a directory at the checkout root')
         except FileNotFoundError:
-            pass
+            if retired:
+                raise Refused('retired-checkout: missing .git directory') from None
         label = deny_class(target.name, target.relative_to(home).parts[:-1])
         if label:
             raise Refused(f'path name matches the {label} deny list')
@@ -433,7 +449,8 @@ def identity_row(rel, info):
     return [rel, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode]
 
 
-def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None):
+def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
+                 retired=False):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns. Asset copies keep the full deny lists and are
@@ -451,7 +468,7 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             raise Refused(f'contains a special file: {rel}')
         if info.st_dev != root_info.st_dev:
             raise Refused(f'contains a mount point: {rel}')
-        if fold(name) == '.git':
+        if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
         if release_tree is None:
             label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode), deny_labels,
@@ -960,6 +977,195 @@ def unreleased_late_checks(checks, bound, entry, target, result):
     run_check(checks, 'no_process', check_no_process, target)
 
 
+# ---------------------------------------------------------------- retired checkouts
+
+def retirement_git(repo, *args, data=b''):
+    """Read the selected checkout without optional index writes, replacement objects or lazy fetch."""
+    env = git_env()
+    env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
+               GIT_TERMINAL_PROMPT='0')
+    try:
+        result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                                 *args], cwd=repo, input=data, capture_output=True, env=env, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused(f'cannot run git {args[0]} ({type(error).__name__})') from None
+    # git bundle verify prints its success message on stderr.
+    if result.returncode or (result.stderr and args[:2] != ('bundle', 'verify')):
+        raise Refused(f'git {" ".join(args[:2])} failed or warned (exit {result.returncode})')
+    return result.stdout
+
+
+def archive_stamp(path, bound):
+    if os.path.realpath(path) != path or not stat.S_ISREG(os.lstat(path).st_mode):
+        raise Refused(f'archive must be a regular file reached without symlinks: {path}')
+    if inside_by_identity(path, bound.info):
+        raise Refused(f'archive is inside the checkout: {path}')
+    info = os.lstat(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns
+
+
+def reachable(repo, tips):
+    if not tips:
+        return set()
+    data = b''.join(oid + b'\n' for oid in tips)
+    return set(retirement_git(repo, 'rev-list', '--stdin', data=data).splitlines())
+
+
+def bundle_commits(work_root, bundles):
+    """Prove reachability in a new object store. A header alone proves nothing."""
+    work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='retired-', dir=work_root) as scratch:
+        retirement_git(scratch, 'init', '--bare', '--quiet', '--template=', '--initial-branch=main')
+        tips = set()
+        for path in bundles:
+            try:
+                retirement_git(scratch, 'bundle', 'verify', path)
+                heads = retirement_git(scratch, 'bundle', 'unbundle', path)
+                for line in heads.splitlines():
+                    oid, _ = line.split(b' ', 1)
+                    if not re.fullmatch(b'[0-9a-f]{40}', oid):
+                        raise Refused('invalid bundle head')
+                    tips.add(oid)
+            except Refused as error:
+                raise Refused(f'{error}: {path}') from None
+        if not tips:
+            raise Refused('bundle has no heads')
+        retirement_git(scratch, 'fsck', '--full', '--no-reflogs', '--no-progress', *sorted(tips))
+        return reachable(scratch, tips)
+
+
+def checkout_refs(repo):
+    refs = {}
+    for line in retirement_git(repo, 'for-each-ref', '--format=%(refname) %(objectname) %(objecttype)').splitlines():
+        name, oid, kind = line.split(b' ')
+        if name.startswith(b'refs/remotes/'):
+            continue
+        if kind != b'commit':
+            oid = retirement_git(repo, 'rev-parse', '--verify', oid + b'^{commit}').strip()
+        refs[name.decode()] = oid
+    refs['HEAD'] = retirement_git(repo, 'rev-parse', '--verify', 'HEAD^{commit}').strip()
+    return refs
+
+
+def checkout_remotes(repo):
+    repos = set()
+    for remote in retirement_git(repo, 'remote').decode().splitlines():
+        for mode in ((), ('--push',)):
+            urls = retirement_git(repo, 'remote', 'get-url', '--all', *mode, '--', remote)
+            for url in urls.decode().splitlines():
+                match = re.fullmatch(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'
+                                     r'([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?', url)
+                if not match:
+                    raise Refused(f'cannot identify GitHub repository for remote {remote}')
+                repos.add((match[1], url))
+    return repos
+
+
+def remote_commits(repo, remotes):
+    tips = set()
+    for _, url in sorted(remotes):
+        for line in retirement_git(repo, 'ls-remote', '--refs', url).splitlines():
+            oid, name = line.split(b'\t', 1)
+            if name.startswith(b'refs/') and re.fullmatch(b'[0-9a-f]{40}', oid):
+                tips.add(oid)
+    # Missing objects are normal: an upstream may have advanced since the last fetch.
+    data = b''.join(oid + b'^{commit}\n' for oid in tips)
+    answer = retirement_git(repo, 'cat-file', '--batch-check=%(objectname) %(objecttype)', data=data)
+    return reachable(repo, {line.split()[0] for line in answer.splitlines() if line.endswith(b' commit')})
+
+
+def check_open_prs(remotes, refs):
+    owners = {'etanhey'} | {slug.split('/')[0].lower() for slug, _ in remotes}
+    commits = set(refs.values())
+    for slug in sorted({slug for slug, _ in remotes}):
+        answer = gh(['pr', 'list', '--repo', slug, '--state', 'open', '--limit', '1000',
+                     '--json', 'headRefName,headRefOid,headRepositoryOwner'])
+        try:
+            prs = json.loads(answer)
+            if not isinstance(prs, list) or len(prs) >= 1000:
+                raise ValueError
+            for pr in prs:
+                owner = pr['headRepositoryOwner']['login']
+                branch, oid = pr['headRefName'], pr['headRefOid']
+                if not all(isinstance(s, str) and s for s in (owner, branch, oid)) or not re.fullmatch(
+                        '[0-9a-f]{40}', oid):
+                    raise ValueError
+                if owner.lower() in owners and ('refs/heads/' + branch in refs or oid.encode() in commits):
+                    raise Refused(f'open PR in {slug} from {owner}/{branch}')
+        except (TypeError, KeyError, ValueError):
+            raise Refused(f'gh pr list returned incomplete or unreadable results for {slug}') from None
+
+
+def checkout_edits(repo, patches, refs):
+    def git(*args):
+        return retirement_git(repo, *args)
+
+    if git('ls-files', '-z', '--others', '--exclude-standard'):
+        raise Refused('untracked files outside the ignore rules')
+    ignored = git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory')
+    unexpected = []
+    for raw in ignored.split(b'\0'):
+        if not raw:
+            continue
+        path = raw.decode()
+        if not any(part in BUILD_OUTPUT_NAMES for part in path.split('/')[:-1]) and not any(
+                path.startswith(cache + '/') for cache in CACHE_DIRS):
+            unexpected.append(path.split('/')[0])
+    if unexpected:
+        raise Refused(f'{len(unexpected)} ignored path(s) outside build/cache directories: '
+                      + ', '.join(sorted(set(unexpected))))
+    for row in git('ls-files', '-v', '--stage', '-z').split(b'\0'):
+        if row and not row.startswith(b'H '):
+            raise Refused('index has hidden, skipped or unmerged paths')
+        if row.startswith(b'H 160000 '):
+            # Git omits files below a gitlink even when its .git file is missing.
+            path = repo / row.split(b'\t', 1)[1].decode()
+            if path.is_symlink() or (path.exists() and (not path.is_dir() or os.listdir(path))):
+                raise Refused(f'populated submodule path: {path}')
+    for label, flags in (('working tree', ()), ('staged changes', ('--cached',))):
+        diff = git('diff', '--binary', '--no-ext-diff', '--no-textconv', *flags, 'HEAD', '--')
+        if diff and sha256_bytes(diff) not in patches:
+            raise Refused(f'{label} does not match any named patch')
+    for index, oid in enumerate(git('stash', 'list', '--format=%H').splitlines()):
+        name = f'stash@{{{index}}}'
+        # A combined diff can omit files. Require the actual stash commit (all parents) as well.
+        refs[name] = oid
+        diff = git('stash', 'show', '-p', '--binary', '--include-untracked', name)
+        if sha256_bytes(diff) not in patches and sha256_bytes(
+                git('show', '--format=oneline', '-p', '--binary', name)) not in patches:
+            raise Refused(f'{name} does not match any named patch')
+
+
+def check_retired(bound, entry, work_root):
+    repo = bound.target
+    try:
+        confirm_root(bound)
+        top = retirement_git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir',
+                             '--show-toplevel', '--is-bare-repository')
+        if top != os.fsencode(repo / '.git') + b'\n' + os.fsencode(repo) + b'\nfalse\n':
+            raise Refused('expected a non-bare checkout root')
+        worktrees = retirement_git(repo, 'worktree', 'list', '--porcelain', '-z')
+        if [r for r in worktrees.split(b'\0') if r.startswith(b'worktree ')] != [b'worktree ' + os.fsencode(repo)]:
+            raise Refused('linked worktree or unexpected main worktree')
+        stamps = {p: archive_stamp(p, bound) for p in entry['bundles'] + entry['patches']}
+        refs = checkout_refs(repo)
+        checkout_edits(repo, {sha256_file(p) for p in entry['patches']}, refs)
+        covered = bundle_commits(work_root, entry['bundles'])
+        remotes = checkout_remotes(repo)
+        if not covered.issuperset(refs.values()):
+            covered.update(remote_commits(repo, remotes))
+        for name, oid in refs.items():
+            if oid not in covered:
+                raise Refused(f'{name} is in no named bundle and on no remote')
+        check_open_prs(remotes, refs)
+        for path, stamp in stamps.items():
+            if archive_stamp(path, bound) != stamp:
+                raise Refused(f'archive changed during verification: {path}')
+        confirm_root(bound)
+    except (Refused, OSError, ValueError) as error:
+        raise Refused(f'retired-checkout: {error}') from None
+
+
 # ---------------------------------------------------------------- evaluation
 
 def evaluate(entries, home, releases):
@@ -977,6 +1183,8 @@ def evaluate(entries, home, releases):
         for index, target in targets.items():
             if target == path:
                 results[index].update(verdict='REFUSED', why=why)
+    archives = [(i, p) for i in targets if entries[i]['kind'] == 'retired-checkout'
+                for p in entries[i]['bundles'] + entries[i]['patches']]
     for index, path in targets.items():
         result = results[index]
         if result.get('verdict'):
@@ -986,7 +1194,13 @@ def evaluate(entries, home, releases):
             checks = None
             if entry['kind'] == 'unreleased-bundle':
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
-            with check_path(target, home) as bound:
+            retired = entry['kind'] == 'retired-checkout'
+            with check_path(target, home, retired=retired) as bound:
+                for owner, archive in archives:
+                    if owner != index and inside_by_identity(archive, bound.info):
+                        why = 'retired-checkout: archive is inside another manifest target'
+                        results[owner].update(verdict='REFUSED', why=why)
+                        raise Refused(why)
                 release_tree, deny_labels, deny_skip = None, None, frozenset()
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)
@@ -998,7 +1212,11 @@ def evaluate(entries, home, releases):
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
                 result['bytes'], result['tree_sha256'] = inspect_tree(
-                    bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release)
+                    bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired)
+                if retired:
+                    check_retired(bound, entry, releases.work_root)
+                    if tree_identity(bound)[0] != result['tree_sha256']:
+                        raise Refused('retired-checkout: tree changed during verification')
                 result['root'] = bound.root_id()
             unused(target)
             result.update(verdict='ELIGIBLE', why='all checks passed')
@@ -1081,7 +1299,7 @@ def remove_bound(bound, ids):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan):
+def remove_entry(entry, home, plan, work_root):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -1090,7 +1308,8 @@ def remove_entry(entry, home, plan):
     unused(Path(entry['path']))
     target = validate_entry(entry, home)
     unreleased = entry['kind'] == 'unreleased-bundle'
-    with check_path(target, home) as bound:
+    retired = entry['kind'] == 'retired-checkout'
+    with check_path(target, home, retired=retired) as bound:
         if entry['kind'] == 'app-bundle-with-release':
             check_app(bound, entry)
         if unreleased:
@@ -1100,6 +1319,8 @@ def remove_entry(entry, home, plan):
             failed_checks(checks, ('identity', 'not_installed', 'rollback_store'))
         if bound.root_id() != plan.get('root'):
             raise Refused('the directory at the path is not the one previewed')
+        if retired:
+            check_retired(bound, entry, work_root)
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
@@ -1282,7 +1503,7 @@ def apply(raw, entries, home, state, preview_id):
                 status = 1
                 continue
             try:
-                remove_entry(entry, home, plan)
+                remove_entry(entry, home, plan, state / 'work')
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')

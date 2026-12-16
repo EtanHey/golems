@@ -56,6 +56,7 @@ names (case-folded, NFC), so a parent folder can never sweep the entries below i
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
+| `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -82,6 +83,46 @@ For example, this folder holds `VoiceBar.zip`.
   "release": {"repo": "EtanHey/voicelayer", "tag": "v2.4.18"}
 }]
 ```
+
+## `retired-checkout`
+
+The list takes one exact home-relative path per line. `#` starts a comment. Only
+`Gits/cmux` is listed. This synthetic example shows a working patch and a stash patch.
+
+```json
+[{
+  "path": "/Users/<you>/Gits/cmux",
+  "kind": "retired-checkout",
+  "reason": "The checkout has been archived",
+  "authority": "Example retirement record, row 7",
+  "bundles": ["/Users/<you>/archives/history.bundle"],
+  "patches": ["/Users/<you>/archives/work.patch", "/Users/<you>/archives/stash0.patch"]
+}]
+```
+
+- Give at least one bundle and a list of patches (empty for a clean checkout without
+  stashes). Use absolute paths to regular files outside all removal targets, without symlinks.
+  Each bundle must pass `git bundle verify` and unpack in a fresh bare repository. List
+  prerequisite bundles first. Git checks the imported objects and walks the bundle heads.
+- Every non-remote ref, including tags and `refs/stash`, plus HEAD and each older stash,
+  must resolve to a commit reachable from those heads or a live `git ls-remote` tip
+  present locally. Tracking refs alone prove nothing. Use a non-bare main checkout with its
+  own `.git` directory. Linked worktrees and populated submodules refuse.
+- Supply the exact bytes of `git diff --binary HEAD` and `git diff --cached --binary HEAD`
+  for each nonempty result. One patch covers identical diffs. The tool disables external
+  diff and text conversion. Each stash needs the SHA-256 match of
+  `git stash show -p --binary --include-untracked stash@{N}` or
+  `git show --format=oneline -p --binary stash@{N}`. A combined diff can omit files,
+  so the stash commit and its parents must survive independently.
+- Untracked non-ignored files always refuse. Git lists ignored paths with `--directory`,
+  counting a collapsed directory once. Only directories named in
+  `scripts/lib/trim-build-output-names.txt` and the exact cache paths above relative to
+  the checkout can hold ignored output. The content checks still inspect every descendant,
+  including Git metadata.
+- The tool queries open PRs with `gh` for all GitHub fetch and push repositories. A PR
+  from EtanHey or a configured owner matching a local branch name or commit refuses.
+  Unknown remote formats, failed queries, incomplete results and reaching the 1,000-PR
+  query limit refuse. Archive and PR checks repeat before removal.
 
 ## `unreleased-bundle`: five checks
 
@@ -185,7 +226,8 @@ refusals below still apply.
   `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
-  inside; a mount point, or a mount inside; a special file inside (FIFO, socket, device).
+  inside (only `retired-checkout` permits its own root and immediate `.git` directory),
+  a mount point or a mount inside, or a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D`); an lsof warning, error or timeout also refuses.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively:
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
@@ -201,7 +243,7 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-The deny lists apply in full to `build-output`, `cache` and `release-asset-copy`. A `node_modules` tree with
+The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release

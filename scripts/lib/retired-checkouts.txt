@@ -1,0 +1,2 @@
+# Exact checkout roots relative to the passwd home, one per line.
+Gits/cmux
