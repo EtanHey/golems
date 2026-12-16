@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -996,6 +997,136 @@ class Domain(unittest.TestCase):
 
     def rows(self, name="domain-units.jsonl"):
         return list(map(json.loads, (self.out / name).read_text().splitlines()))
+
+    def diagnostics(self):
+        extra = ["--t3-metadata", self.export] if self.export.exists() else []
+        p = self.cli("condense.py", "inventory-census", "--mac", "toy", "--output-dir", self.out,
+                     "--claude-root", self.c, "--domain", "demo", "--domain-config", self.config,
+                     "--as-of", CUTOFF, "--adjudicate-reasons", *extra)
+        self.assertEqual(p.stderr, "")
+        self.assertNotIn("PRIVATE_MARK", p.stdout)
+        report = json.loads(p.stdout)
+        self.assertEqual(set(report), {"units", "totals"})
+        for unit in report["units"]:
+            self.assertEqual(set(unit), {"unit_id", "uncertainty", "adjudicate_reasons"})
+            self.assertRegex(unit["unit_id"], r"^[0-9a-f]{64}$")
+            for label in unit["adjudicate_reasons"]:
+                self.assertRegex(label, r"^[a-z][a-z0-9_]{0,39}$")
+        return {u["unit_id"]: u for u in report["units"]}, report["totals"]
+
+    @staticmethod
+    def claude_key(sid, agent=None):
+        return hashlib.sha256(json.dumps(["claude", sid, agent]).encode()).hexdigest()
+
+    def test_diagnostic_shell_causes(self):
+        commands = {
+            "bash_c_escaped_substitution": r'bash -lc "echo \$(demo build)"',
+            "piped_shell_stdin": "cat PRIVATE_MARK | sh",
+            "xargs_prefix_stdin": "xargs demo",
+            "unknown_shell_wrapper": "other -lc 'run task'",
+            "embedded_command_prefix": "launcher demo build",
+            "unsupported_command": [1],
+            "unsupported_shell_syntax": 'echo "$(demo build)"',
+            "wrapper_depth": "echo ok",
+            "invalid_shell_input": None,
+        }
+        for _ in range(6):
+            commands["wrapper_depth"] = "sh -c " + shlex.quote(commands["wrapper_depth"])
+        for label, command in commands.items():
+            self.write(self.c / (label + ".jsonl"), dict(type="tool_use", timestamp=END, name="Bash",
+                       sessionId=label, input=dict(command=command) if command else "PRIVATE_MARK"))
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, dict.fromkeys(commands, 1))
+        for label in commands:
+            unit = units[self.claude_key(label)]
+            self.assertEqual(unit["uncertainty"], ["adjudicate"])
+            self.assertEqual(unit["adjudicate_reasons"], {label: 1})
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_diagnostic_multicause_mirrors_and_default(self):
+        self.x.mkdir(parents=True)
+        call = dict(type="tool_use", name="Bash", input=dict(command="cat PRIVATE_MARK | sh"))
+        row = dict(type="assistant", timestamp=START, sessionId="PRIVATE_MARK", cwd="/plugin/PRIVATE_MARK",
+                   message=dict(content=[call, call, dict(call, input=dict(command="xargs demo"))]))
+        self.write(self.c / "PRIVATE_MARK.jsonl", row, row)
+        self.write(self.c / "mirror.jsonl", row)
+        self.assertEqual(self.select()["admitted"], 1)
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        self.assertEqual(set(before), {"domain-units.jsonl", "exclusions.jsonl", "edges.jsonl", "coverage.json"})
+        self.assertNotIn(b"adjudicate_reasons", self.manifest.read_bytes())
+        self.assertEqual([c["adjudicate_lines"] for c in self.rows()[0]["copies"]], [[1, 2], [1]])
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, {"piped_shell_stdin": 3, "xargs_prefix_stdin": 3})
+        key = self.claude_key("PRIVATE_MARK")
+        self.assertEqual(units, {key: dict(unit_id=key, uncertainty=["adjudicate"], adjudicate_reasons=totals)})
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.out.iterdir()})
+
+    def test_diagnostic_record_causes(self):
+        rows = {"undated_cwd": dict(cwd="/PRIVATE_MARK"),
+                "undated_tool_call": dict(type="tool_use", name="Bash"),
+                "undated_identity": dict(type="user", sessionId="undated_identity"),
+                "ambiguous_path": dict(timestamp=END, cwd="PRIVATE_MARK"),
+                "open_tail": dict(timestamp=END)}
+        for label, row in rows.items():
+            self.write(self.c / (label + ".jsonl"), dict(timestamp=START, sessionId=label), row)
+        with (self.c / "open_tail.jsonl").open("a") as handle:
+            handle.write('{"PRIVATE_MARK":')
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, dict.fromkeys(rows, 1))
+        for label in rows:
+            self.assertEqual(units[self.claude_key(label)]["adjudicate_reasons"], {label: 1})
+
+    def test_diagnostic_deferred_identity(self):
+        blob = dict(type="api-request-blob", sessionId="a")
+        self.write(self.c / "a.jsonl", blob, blob, dict(sessionId="a", timestamp=START), blob, blob)
+        self.write(self.c / "b.jsonl", blob, dict(sessionId="b", timestamp=START))
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, {"undated_identity": 3})
+        self.assertEqual(units[self.claude_key("a")]["adjudicate_reasons"], {"undated_identity": 2})
+
+    def test_diagnostic_tracked_and_future(self):
+        self.x.mkdir(parents=True)
+        row = dict(timestamp=START, sessionId="a", cwd="relative")
+        self.write(self.c / "a.jsonl", row)
+        self.write(self.c / "mirror.jsonl", row)
+        self.write(self.c / "future.jsonl", dict(timestamp=LATE, sessionId="b", cwd="relative"))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[
+            dict(provider="claude", session_id="a", tracked=[dict(path="/PRIVATE_MARK/../x", start=START)])])))
+        self.select()
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, {"ambiguous_path": 3})
+        self.assertEqual({k: u["uncertainty"] for k, u in units.items()},
+                         {r["unit_id"]: r["uncertainty"] for r in self.rows("exclusions.jsonl")})
+        self.assertEqual(units[self.claude_key("b")]["adjudicate_reasons"], {})
+
+    def test_diagnostic_overlapping_wrapper_and_parser_error(self):
+        row = dict(timestamp=START, sessionId="a", type="tool_use", name="Bash")
+        self.write(self.c / "a.jsonl", dict(row, input=dict(command="other -c 'demo build'")),
+                   dict(row, input=dict(command="echo PRIVATE_MARK\\")))
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, {"unknown_shell_wrapper": 1, "embedded_command_prefix": 1,
+                                  "unsupported_shell_syntax": 1})
+        self.assertEqual(units[self.claude_key("a")]["uncertainty"], ["adjudicate"])
+
+    def test_diagnostic_graph_causes(self):
+        def child(sid, *parents):
+            row = dict(timestamp=START, sessionId=sid, isSidechain=True, agentId=sid)
+            self.write(self.c / (sid + ".jsonl"), *[dict(row, parentSessionId=p) for p in parents] or [row])
+        child("a")
+        self.write(self.c / "b.jsonl", dict(timestamp=START, sessionId="b"))
+        child("c", "absent")
+        child("d", "b", "e")
+        self.write(self.c / "e.jsonl", dict(timestamp=START, sessionId="e"))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[
+            dict(provider="claude", session_id="b", delegate_of=dict(provider="claude", session_id="a", agent_id="a")),
+            dict(provider="claude", session_id="e", delegate_of=dict(provider="claude", session_id="e"))])))
+        units, totals = self.diagnostics()
+        labels = ["missing_parent_id", "ancestor_adjudicate", "missing_parent",
+                  "conflicting_parents", "cyclic_ancestry"]
+        self.assertEqual(totals, dict.fromkeys(labels, 1))
+        for sid, label in zip("abcde", labels):
+            key = self.claude_key(sid, sid if sid in "acd" else None)
+            self.assertEqual(units[key]["adjudicate_reasons"], {label: 1})
 
     def shell(self, command):
         self.c.mkdir(parents=True, exist_ok=True)
