@@ -80,7 +80,7 @@ class Domain(unittest.TestCase):
             family = "root" if name in {"alpha", "beta", "gamma", *root_members} else name
             rows.append(dict(unit=unit["unit_id"], family=family, provider=unit["provider"],
                              kind=unit["kind"], month=unit["month"], bucket=bucket, why=why[bucket]))
-        ledger = dict(cutoff=END, status="READY", reading_authorized=True,
+        ledger = dict(cutoff=CUTOFF, status="READY", reading_authorized=True,
                       admitted=len(rows), clean=len(clean), unmeasured_inside=len(unmeasured),
                       deferred=len(rows)-len(clean)-len(unmeasured), ledger=rows)
         self.write(self.home / "subset.json", ledger)
@@ -109,7 +109,7 @@ class Domain(unittest.TestCase):
         mirror = self.x / "delta.jsonl.gz"
         mirror.write_bytes(gzip.compress(mirror.with_suffix("").read_bytes()))
         if export:
-            self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+            self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[
                 dict(provider="codex", session_id="gamma", delegate_of=dict(provider="codex", session_id="alpha"),
                      tracked=[dict(path="/plugin", start=START)]),
                 dict(provider="codex", session_id="theta", tracked=[dict(path="/plugin", start=LATE)])]))
@@ -119,7 +119,7 @@ class Domain(unittest.TestCase):
 
     def test_source_exclusions_without_in_window_identity(self):
         self.x.mkdir(parents=True)
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[]))
         keep = dict(type="user", timestamp=START, sessionId="keep", cwd="/plugin", message=dict(content="k"))
         later = dict(keep, timestamp=LATE, sessionId="later", cwd="/other")
         projects = self.c
@@ -166,7 +166,7 @@ class Domain(unittest.TestCase):
     def test_untyped_child_uses_explicit_census_root(self):
         self.c = self.home / "custom"
         self.x.mkdir(parents=True)
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[]))
         row = dict(type="compacted", session_id="parent", timestamp=START, cwd="/other")
         self.write(self.c / "parent.jsonl", row)
         self.write(self.c / "child.jsonl", dict(row, is_subagent=True, parentSessionId="parent"))
@@ -193,7 +193,7 @@ class Domain(unittest.TestCase):
         self.check_codex_source_exclusion(flag=False)
 
     def check_codex_source_exclusion(self, *, flag):
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[]))
         self.write(self.c / "keep.jsonl", dict(type="user", timestamp=START, sessionId="keep",
                                               cwd="/plugin", message=dict(content="k")))
         row = dict(type="compacted", timestamp=START, session_id="cx", cwd="/plugin")

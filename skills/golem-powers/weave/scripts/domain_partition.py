@@ -132,7 +132,7 @@ def _native(key, provider, copy, cutoff, state):
                else string(row.get("sessionId")) or string(row.get("session_id")))
         if not stamp:
             undated = True
-        elif utc(stamp) > cutoff:
+        elif utc(stamp) >= cutoff:
             if sid:
                 future.add(sid)
             if agent := string(row.get("agentId")):

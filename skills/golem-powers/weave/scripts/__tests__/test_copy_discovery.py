@@ -25,7 +25,7 @@ class CopyDiscovery(unittest.TestCase):
                          message=dict(content="Verify synthetic left branch"))
         self.right = dict(self.left, message=dict(content="Verify synthetic pink branch"))
         self.extra = dict(self.left, timestamp=domain.END, message=dict(content="Verify synthetic extension"))
-        case.write(case.export, dict(schema_version=1, as_of=domain.END, sessions=[]))
+        case.write(case.export, dict(schema_version=1, as_of=domain.CUTOFF, sessions=[]))
 
     def family(self):
         case = self.case
@@ -265,7 +265,7 @@ class CopyDiscovery(unittest.TestCase):
     def test_tracked_extension_and_interrupted_rediscovery(self):
         case = self.case
         self.family()
-        case.write(case.export, dict(schema_version=1, as_of=domain.END, sessions=[
+        case.write(case.export, dict(schema_version=1, as_of=domain.CUTOFF, sessions=[
             dict(provider="claude", session_id="tree", tracked=[dict(path="/plugin", start=domain.END)])]))
         case.select()
         case.discover()
@@ -304,7 +304,7 @@ sys.exit(condense.main())
         interrupted = subprocess.run(
             [sys.executable, "-c", stop, domain.SCRIPTS, "inventory-census", "--mac", "toy",
              "--output-dir", case.out, "--claude-root", case.c, "--codex-root", case.x,
-             "--domain", "demo", "--domain-config", case.config, "--as-of", domain.END,
+             "--domain", "demo", "--domain-config", case.config, "--as-of", domain.CUTOFF,
              "--t3-metadata", case.export],
             cwd=case.home, env={"HOME": str(case.home)}, timeout=15, capture_output=True)
         self.assertEqual(interrupted.returncode, 75)

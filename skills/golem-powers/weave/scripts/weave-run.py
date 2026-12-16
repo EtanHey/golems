@@ -153,7 +153,7 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
                     continue
                 lo = max(start, lower) if lower else start
                 hi = min(end, upper) if end and upper else end or upper
-                if lo <= cutoff and (hi is None or lo < hi):
+                if lo < cutoff and (hi is None or lo < hi):
                     intervals.append((lo, hi))
     return tracking, delegates
 
@@ -204,7 +204,7 @@ def _source_exclusion_empty(copy, cutoff, fingerprint, claude_roots):
             fingerprint.update(line)
         payload = obj(row.get("payload"))
         at = _record_time(row, payload)
-        if at is not None and at <= cutoff:
+        if at is not None and at < cutoff:
             _identity_metadata(row, payload, meta)
             agent = agent or string(row.get("agentId"))
     if meta["session_id"]:
@@ -218,7 +218,7 @@ def _source_exclusion_empty(copy, cutoff, fingerprint, claude_roots):
 
 
 def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True, fingerprint=None):
-    """Bind one copy to its native key and recover its inclusive census window.
+    """Bind one copy to its native key and recover its event span before the cutoff.
 
     Mirror domain_scan's in-window metadata pass. Its source-id fallback for
     unidentified files cannot prove a session identity, so fail closed here.
@@ -236,16 +236,17 @@ def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True
         typ = row.get("type")
         payload = obj(row.get("payload"))
         at = _record_time(row, payload)
+        future = at is not None and at >= cutoff
         if index is not None:
-            index.add(line, row, at is not None and at > cutoff)
+            index.add(line, row, future)
         if fingerprint is not None:
             fingerprint.update(line)
         # A wholly future exclusion still has to prove its native key.
         # Never use a future tail to establish an in-window identity.
         if not require_window:
             if future_only is None:
-                future_only = at is not None and at > cutoff
-            elif future_only and (at is None or at <= cutoff):
+                future_only = future
+            elif future_only and not future:
                 # The leading future rows were only provisional evidence for
                 # a wholly future exclusion. Discard them before binding it.
                 future_only = False
@@ -257,7 +258,7 @@ def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True
                 forks.clear()
         if at is None and require_window:
             continue
-        if at is None or at <= cutoff or future_only:
+        if not future or future_only:
             if at is not None and not future_only:
                 start, end = min(start or at, at), max(end or at, at)
             ids.update(_declared_ids(row))
@@ -471,7 +472,7 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
         start, end = _utc(unit["started_at"]), _utc(unit["ended_at"])
         if (type(unit["schema_version"]) is not int or unit["schema_version"] != 1 or
                 unit["as_of"] != receipt["as_of"] or unit["domain"] != receipt["domain"] or
-                not start <= end <= cutoff or unit["month"] != start.strftime("%Y-%m") or
+                not start <= end < cutoff or unit["month"] != start.strftime("%Y-%m") or
                 unit["provider"] not in ("claude", "codex") or
                 unit["kind"] not in ("main", "native", "delegate", "unknown")):
             raise ValueError("inconsistent domain unit")
