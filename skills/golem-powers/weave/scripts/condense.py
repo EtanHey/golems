@@ -102,7 +102,7 @@ password/secret/token/api_key and camelCase ...Token/...Secret assignments, quot
 or not, at any JSON escape depth; Linear, Anthropic, OpenAI, GitHub, Slack, AWS,
 JWT, LiveKit API key ids; URL user:password@ or token@) become <redacted:<kind>:<length>>.
 Whole-value placeholders (${VAR}, xxxx, your_token_here), file paths and, for
-lower-case keywords, plain words or dotted identifiers stay. Text blocks the
+lower-case keywords, plain words, dotted identifiers and simple calls stay. Text blocks the
 harness split are joined without the newline when a value runs across the seam,
 including consecutive Claude records with the same role and message id.
 done.json and census.json carry per-kind counts as 'redactions' (null when the
@@ -180,13 +180,17 @@ SECRET_PATTERNS = (
     ("aws", re.compile(r"(?P<val>AKIA[0-9A-Z]{16})")),
     # Only try the start of a base64url run. Repeated header prefixes must
     # not rescan the rest of the run. Empty claims encode to three characters.
-    ("jwt", re.compile(r"(?<![A-Za-z0-9_-])(?P<val>eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{10,})")),
+    # In serialized tool input, an escaped newline, carriage return or tab starts a new run.
+    ("jwt", re.compile(
+        r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))"
+        r"(?P<val>eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)*)")),
     # Bare LiveKit API key id: 'API' + 12 base62 chars, a digit in the tail, not inside a
     # longer word, so CamelCase words such as 'APIConnections' stay.
     ("livekit-key-id", re.compile(
         r"(?P<val>(?<![A-Za-z0-9])API(?=[A-Za-z0-9]{12}(?![A-Za-z0-9]))(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12})")),
-    # The password part of user:password@host in a URL.
-    ("url-cred", re.compile(_SCHEME + r"""[^/?#\s:@"'<>]*:(?P<val>[^@/?#\s"'<>]+)(?=@)""")),
+    # Greedy scan to the authority boundary, then back up to a single literal @.
+    # This is rpartition("@") with the exact val span also available to block_groups.
+    ("url-cred", re.compile(_SCHEME + r"""[^/?#\s:@"'<>]*:(?P<val>[^/?#\s"'<>]+)@""")),
     ("url-cred", re.compile(_SCHEME + r"""(?P<val>[^/?#\s:@"'<>]{16,})(?=@)""")),
     # Upper-case setting names: FOO_TOKEN=..., bare PASSWORD=..., X-API-KEY: ...
     ("env-secret", re.compile(
@@ -194,7 +198,8 @@ SECRET_PATTERNS = (
         r"(?=(?P<run>[A-Z0-9_]+))(?P=run))" + _ASSIGN + _VALUE)),
     # Any-case bare keyword or camelCase tail: password: ..., "token": ..., apiKey=, clientSecret=
     ("bare-secret", re.compile(
-        r"(?P<name>(?<![A-Za-z0-9])(?i:password|passwd|secret|token|api[-_]?key)"
+        r"(?P<name>(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
+        r"(?i:(?:password|passwd|secret|token|api[-_]?key)(?:[-_](?:access[-_])?key)?)"
         r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _VALUE)),
 )
 SECRET_KINDS = tuple(dict.fromkeys(kind for kind, _ in SECRET_PATTERNS))
@@ -244,9 +249,16 @@ def keep(kind, match):
             return True
         if PATH_VALUE.match(value) or ("/" in value and PATH_NAME.search(match.group("name"))):
             return True
-        # Plain words and dotted identifiers (config.secret, process.env.TOKEN) are code.
-        if kind == "bare-secret" and WORDISH.fullmatch(value) and not value.lower().startswith("your"):
-            return True
+        # Ignore surrounding code punctuation only for classification. If the value
+        # needs redaction, its full unquoted span (including any suffix) still goes.
+        if kind == "bare-secret" and not value.lower().startswith("your"):
+            if WORDISH.fullmatch(value.rstrip("),;]}'\"")):
+                return True
+            # Require a complete unquoted call. An opening parenthesis alone
+            # can be part of a secret and must not exempt the remaining suffix.
+            if (not match.group("q") and value.rstrip(",;]}'\"").endswith(")")
+                    and WORDISH.fullmatch(value.partition("(")[0])):
+                return True
     return False
 
 
