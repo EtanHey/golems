@@ -72,7 +72,7 @@ FROZEN = [
 ]
 
 
-class ViewSource(unittest.TestCase):
+class SourceFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -127,6 +127,8 @@ class ViewSource(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
         return view_pack.read(self.output)
 
+
+class ViewSource(SourceFixture):
     def roundtrip(self):
         source = self.invoke()
         view_pack.pack(source, self.view, 8000)
@@ -253,14 +255,14 @@ class ViewSource(unittest.TestCase):
                          [("call", "find λ", "web_search", "c1"), ("call", "find λ", "web_search", "c2")])
         self.assertEqual([r["call_id"] for r in source["events"][7:-1]], ["c3", "c4", "c4", "c3"])
 
-    def test_reasoning_keeps_summaries_and_skips_only_empty(self):
+    def test_reasoning_counts_summaries_and_empty(self):
         summary = [dict(type="summary_text", text=t) for t in ("first", "second")]
         self.inventory(NATIVE[:-1] + [item("reasoning", summary=[]),
                                       item("reasoning", summary=summary), NATIVE[-1]])
         rows = self.invoke()["events"]
-        self.assertEqual([(r["native_line"], r["kind"], r["text"]) for r in rows[-2:]],
-                         [(14, "outcome", "first\nsecond"), (15, "outcome", "Complete")])
-        self.assertEqual(len(rows), 11)
+        self.assertEqual((len(rows), rows[-1]["native_line"], rows[-1]["text"]), (10, 15, "Complete"))
+        self.assertEqual(self.receipt.get("excluded_reasoning"), 2)
+        self.assertEqual(self.receipt.get("excluded_reasoning_text"), 1)
 
     def test_attachment_prompt_is_mixed(self):
         attachment = dict(type="attachment", attachment=dict(type="queued_command", prompt="Queued"))
@@ -273,7 +275,7 @@ class ViewSource(unittest.TestCase):
     def test_unknown_record_midstream(self):
         records = [item("future_kind", text="lost"), dict(type="future"),
                    dict(type="event_msg", payload=dict(type="future")),
-                   item("web_search_call", action={}), item("reasoning", content="lost")]
+                   item("web_search_call", action={})]
         for i, record in enumerate(records):
             with self.subTest(record=record):
                 self.output = self.root / f"unknown{i}.json"
@@ -289,14 +291,16 @@ class ViewSource(unittest.TestCase):
                     dict(type="system", level="info")]
         self.inventory([ASK, *metadata, ANSWER], "claude")
         self.assertEqual([r["native_line"] for r in self.invoke()["events"]], [1, 5])
+        self.assertEqual(self.receipt["zero_rows"], {"summary": 1, "file-history-snapshot": 1, "system": 1})
         self.output = self.root / "unknown.json"
         self.inventory([ASK, *metadata, dict(type="future"), ANSWER], "claude")
         self.invoke("unprojected_record")
 
-    def test_codex_zero_row_mirror_keeps_summary(self):
+    def test_codex_reasoning_excludes_both_channels(self):
         mirror = dict(type="event_msg", payload=dict(type="agent_reasoning", text="summary"))
         self.inventory([META, context("first"), mirror, item("reasoning", summary="summary"), NATIVE[-1]])
-        self.assertEqual([r["native_line"] for r in self.invoke()["events"]], [4, 5])
+        self.assertEqual([r["native_line"] for r in self.invoke()["events"]], [5])
+        self.assertEqual(self.receipt.get("excluded_reasoning"), 2)
 
     def test_ordered_command_mirrors_and_repeats(self):
         self.inventory([META, context("a"),
@@ -310,7 +314,7 @@ class ViewSource(unittest.TestCase):
         view_pack.pack(source, self.view, 512)
         rows = view_pack.verify(source, self.view)["events"]
         self.assertEqual([(r["native_line"], r["call_id"]) for r in rows[4:]],
-                         [(7, "c3"), (7, "c3"), (10, "c4"), (10, "c4"), (12, "c5"), (12, "c5")])
+                         [(9, "c3"), (9, "c3"), (10, "c4"), (10, "c4"), (12, "c5"), (12, "c5")])
         self.assertEqual(json.loads(rows[-2]["text"]), ["shell", "one"])
         for row in rows[5::2]:
             self.assertEqual((row["tool"], row["kind"]), ("command_execution", "result"))
@@ -321,9 +325,9 @@ class ViewSource(unittest.TestCase):
         changes = {"sample": {"patch": "line"}}
         result = dict(stdout=LONG, stderr="warning", status="completed")
         self.inventory([META, context("a"),
-                        item("custom_tool_call", name="apply_patch", call_id="item:f", input="patch"),
+                        item("custom_tool_call", name="apply_patch", call_id="item:f", input='{"patch":["line"]}'),
                         item("custom_tool_call_output", call_id="item:f", output="ok"),
-                        completed("FileChange", id="m", command="patch", output="ok"),
+                        completed("FileChange", id="m", changes=["line"], **result),
                         completed("FileChange", id="f", changes=changes, **result)])
         rows = self.invoke()["events"]
         self.assertEqual([(r["kind"], r["tool"], r["call_id"]) for r in rows[2:]],
@@ -336,10 +340,10 @@ class ViewSource(unittest.TestCase):
         self.inventory([META, context("one"),
                         item("function_call", name="exec", call_id="s", arguments='{"cmd":"one"}'),
                         item("function_call_output", call_id="s", output="ok"),
-                        completed("CommandExecution", id="s", command="one ", output=LONG),
+                        command("s", "one "),
                         context("two"), command("t", "one")])
         rows = self.invoke()["events"]
-        self.assertEqual([r["text"] for r in rows[2:5]], ["one ", LONG, "one"])
+        self.assertEqual([r["text"] for r in rows[2:5:2]], ["one ", "one"])
         self.assertEqual(rows[-1]["call_id"], "c3")
 
     def test_incomplete_actions_never_disappear(self):
@@ -361,21 +365,22 @@ class ViewSource(unittest.TestCase):
                         command("one", '["one"]'), command("two", ["one"])])
         rows = self.invoke()["events"]
         self.assertEqual([r["native_line"] for r in rows], [3, 4, 5, 5])
-        self.assertEqual(self.receipt["zero_rows"], {"CommandExecution": 1})
+        self.assertEqual(self.receipt["zero_rows"]["CommandExecution"], 1)
 
-    def test_completed_action_keeps_all_output_fields(self):
+    def test_completed_action_keeps_aggregate_and_exit_code(self):
         fields = dict(output="short", aggregated_output=LONG, exit_code=1)
         self.inventory(NATIVE + [completed("CommandExecution", id="x", command="one", **fields)])
         result = self.invoke()["events"][-1]
         self.assertEqual(result["kind"], "result")
-        self.assertEqual(json.loads(result["text"]), fields)
+        self.assertEqual(json.loads(result["text"]), dict(aggregated_output=LONG, exit_code=1))
 
     def test_completed_messages_match_role_and_turn_once(self):
         user = completed("UserMessage", content=[dict(type="Text", text="Again")])
         agent = completed("AgentMessage", text="Complete")
         self.inventory([META, context("a"), NATIVE[3], NATIVE[-1], user, agent])
         self.assertEqual([r["text"] for r in self.invoke()["events"]], ["Again", "Complete"])
-        self.assertEqual(self.receipt.get("zero_rows"), {"UserMessage": 1, "AgentMessage": 1})
+        self.assertEqual(self.receipt.get("zero_rows"), {"session_meta": 1, "turn_context": 1,
+                                                         "UserMessage": 1, "AgentMessage": 1})
 
     def test_unmatched_message_mirrors_stop(self):
         for i, suffix in enumerate([
@@ -388,14 +393,14 @@ class ViewSource(unittest.TestCase):
                 self.inventory([META, context("a"), NATIVE[3], NATIVE[-1], *suffix])
                 self.invoke("unmatched_mirror")
 
-    def test_completed_reasoning_projects_summary_and_counts_empty(self):
+    def test_completed_reasoning_excludes_summary_and_empty(self):
         self.inventory(NATIVE[:-1] + [completed("Reasoning", summary=[]),
                         completed("Reasoning", summary=[dict(type="summary_text", text="summary")]),
                         NATIVE[-1]])
         rows = self.invoke()["events"]
-        self.assertEqual([(r["kind"], r["text"]) for r in rows[-2:]],
-                         [("outcome", "summary"), ("outcome", "Complete")])
-        self.assertEqual(self.receipt["zero_rows"], {"Reasoning": 1})
+        self.assertEqual((len(rows), rows[-1]["text"]), (10, "Complete"))
+        self.assertEqual(self.receipt["zero_rows"]["Reasoning"], 2)
+        self.assertEqual(self.receipt["excluded_reasoning"], 2)
 
     def test_completed_spans_are_checked_before_matching(self):
         self.inventory(NATIVE + [completed("AgentMessage", content=[
@@ -411,7 +416,8 @@ class ViewSource(unittest.TestCase):
         extra = [dict(type="event_msg", payload=dict(type=k)) for k in kinds[:2]]
         self.inventory(NATIVE + extra + [item(k) for k in kinds[2:]] + [item("world_state")])
         self.assertEqual(self.invoke()["last_complete"], "e10")
-        self.assertEqual(self.receipt.get("zero_rows"), dict(dict.fromkeys(kinds, 1), world_state=2))
+        self.assertEqual(self.receipt.get("zero_rows"), dict(
+            dict.fromkeys(kinds, 1), world_state=2, session_meta=1, turn_context=3))
 
     def test_claude_no_sessionId_wrong_unit(self):
         self.inventory([dict(type="user", message=dict(content="Check")), ANSWER], "claude")
