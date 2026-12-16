@@ -5,17 +5,41 @@ call add two rows to the view, never to that independent selection check.
 """
 from collections import Counter
 from contextlib import closing
+from decimal import Decimal
 import json
 import re
 
 import condense
 import domain_source
-from view_pack import encode, label
+from view_pack import encode as encode_json, label
 
 
 def require(ok):
     if not ok:
         raise ValueError("invalid projection")
+
+
+def encode(value):
+    """Encode decoded JSON for both view text and mirror keys, preserving decimal scale."""
+    if isinstance(value, Decimal):
+        require(value.is_finite())
+        return str(value).encode("ascii")
+    if isinstance(value, dict):
+        return b"{" + b",".join(encode_json(k) + b":" + encode(value[k]) for k in sorted(value)) + b"}"
+    if isinstance(value, list):
+        return b"[" + b",".join(encode(v) for v in value) + b"]"
+    return encode_json(value)
+
+
+def selector_value(value):
+    """Leave block joining to the selector, including lists with decimal-valued blocks."""
+    if isinstance(value, list):
+        return [selector_value(v) for v in value]
+    try:
+        return condense.text(value)
+    except TypeError:
+        # Its JSON fallback cannot serialize Decimal.
+        return encode(value).decode()
 
 
 # codex-rs/protocol/src/items.rs TurnItem (rust-v0.178.0), plus the
@@ -37,7 +61,7 @@ def action_key(tool, block):
     obj = block.get("arguments", block.get("input"))
     if isinstance(obj, str):
         try:
-            obj = json.loads(obj)
+            obj = json.loads(obj, parse_float=Decimal)
         except ValueError:
             pass  # Raw custom tool input.
     if tool in ("exec", "exec_command", "shell", "shell_command"):
@@ -261,13 +285,19 @@ def _project(unit, wanted, state):
                             and isinstance(block["text"], str))
             else:
                 require(isinstance(content, str))
-        if channel == "response_item" and tag in ("custom_tool_call", "function_call"):
-            require(isinstance(p.get("arguments", p.get("input")), (str, list, dict)))
-        if channel == "response_item" and tag in ("custom_tool_call_output", "function_call_output"):
-            require(isinstance(p["output"], (str, list, dict)))
+        selector_record = record
+        if channel == "response_item" and tag in ("custom_tool_call", "function_call",
+                                                  "custom_tool_call_output", "function_call_output"):
+            field = "arguments" if "arguments" in p else "input"
+            if tag.endswith("_output"):
+                field = "output"
+            require(isinstance(p.get(field), (str, list, dict)))
+            if not isinstance(p[field], str):
+                # Only the selector counts flattened bytes. Project the original structure below.
+                selector_record = dict(record, payload={**p, field: selector_value(p[field])})
         turn = p.get("turn_id") or current
         require(label(turn))
-        rows = list(condense.events(record, "codex", state))
+        rows = list(condense.events(selector_record, "codex", state))
         if pair in (("response_item", "web_search_call"), ("response_item", "image_generation_call")):
             # These have no condense rows and no separate output. Require a later
             # matching completion to supply the pair, including any out-of-band results.
