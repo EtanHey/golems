@@ -81,6 +81,24 @@ hooks remain in place and are chained through a managed hooks directory. Status
 fails on missing or changed wrappers, policy versions or clone configuration.
 The opt-in heavy suite remains chained when previously configured.
 
+### Tracked `.githooks` without `core.hooksPath`
+
+A clone can track `.githooks/pre-push` (golems, brainlayer, voicelayer do) yet
+never have run `git config core.hooksPath .githooks`. Apply used to record that
+clone's custody as `{"original":null}` and chain to `<git-common-dir>/hooks`,
+so pushes ran only the boundary guard and skipped the repository's own suite
+(the M1 golems clone, 2026-12-17). Now, when the custody record is missing or
+reads `null`, `core.hooksPath` is unset or already the managed directory, and
+`HEAD` tracks `.githooks/pre-push`, apply records `{"original":".githooks"}`
+and chains every hook to the relative `.githooks` folder, as on a clone that
+set the path by hand. The report line reads `clone=<repo> custody=.githooks
+repaired` (status: `... custody=.githooks drift`) until the record carries
+it; later runs are unchanged. An explicit recorded path, a third-party
+`core.hooksPath` and clones without a tracked `.githooks/pre-push` keep their
+behaviour. Husky folders are not adopted: their scripts run through Husky's
+generated runner, which its own `prepare` step installs. Ratchet row
+`boundary-custody-tracked-githooks` replays both shapes on real pushes.
+
 ### Custom Git hooks, including Husky
 
 When a clone sets a custom `core.hooksPath`, apply preserves that path and

@@ -334,3 +334,88 @@ test('returning to the managed path does not leave a duplicate guard', t => {
   assert.equal(push.status, 0, push.stderr);
   assert.equal(push.stderr.match(/boundary-prepush: PASS \(1 commits\)/g)?.length, 1, push.stderr);
 });
+
+// Custody of a tracked .githooks folder when core.hooksPath was never set (M1, 17 Dec).
+function trackHooks(fx) {
+  const { repo, git } = fx;
+  mkdirSync(join(repo, '.githooks'), { recursive: true });
+  writeFileSync(join(repo, '.githooks/pre-push'), '#!/bin/sh\necho tracked >> .git/tracked-pre-push-ran\n', { mode: 0o755 });
+  git('add', '.githooks/pre-push');
+  git('commit', '-qm', 'track pre-push');
+}
+const custodyOf = repo => JSON.parse(readFileSync(join(repo, '.git/golems-boundary-hooks.json'), 'utf8'));
+const prePush = repo => readFileSync(join(repo, '.git/golems-boundary-hooks/pre-push'), 'utf8');
+
+test('an unset hooks path with a tracked .githooks pre-push chains to it on a real push', t => {
+  const fx = fixture(t);
+  const { repo, git, run, sync } = fx;
+  trackHooks(fx);
+  const lines = [];
+  assert.equal(sync(undefined, true, line => lines.push(line)), 0, lines.join('\n'));
+  assert.ok(lines.some(line => line.endsWith(' custody=.githooks repaired')), lines.join('\n'));
+  assert.deepEqual(custodyOf(repo), { original: '.githooks' });
+  assert.ok(prePush(repo).includes("'.githooks/pre-push'"));
+  const custody = readFileSync(join(repo, '.git/golems-boundary-hooks.json'), 'utf8');
+  const again = [];
+  assert.equal(sync(undefined, true, line => again.push(line)), 0);
+  assert.ok(again.every(line => !line.includes('custody=')), again.join('\n'));
+  assert.equal(readFileSync(join(repo, '.git/golems-boundary-hooks.json'), 'utf8'), custody);
+  const push = run('git', startLocalPush(fx));
+  assert.equal(push.status, 0, push.stderr);
+  assert.equal(readFileSync(join(repo, '.git/tracked-pre-push-ran'), 'utf8'), 'tracked\n');
+  assert.equal(git('config', '--get', 'core.hooksPath'), join(repo, '.git/golems-boundary-hooks'));
+});
+
+test('a null custody record is repaired once the clone tracks .githooks', t => {
+  const fx = fixture(t);
+  const { repo, run, sync } = fx;
+  assert.equal(sync(undefined, true), 0);
+  assert.deepEqual(custodyOf(repo), { original: null });
+  trackHooks(fx);
+  const status = [];
+  assert.equal(sync(undefined, false, line => status.push(line)), 1);
+  assert.ok(status.some(line => line.endsWith(' custody=.githooks drift')), status.join('\n'));
+  assert.deepEqual(custodyOf(repo), { original: null }, 'status never writes');
+  assert.equal(sync(undefined, true), 0);
+  assert.deepEqual(custodyOf(repo), { original: '.githooks' });
+  const push = run('git', startLocalPush(fx));
+  assert.equal(push.status, 0, push.stderr);
+  assert.equal(readFileSync(join(repo, '.git/tracked-pre-push-ran'), 'utf8'), 'tracked\n');
+});
+
+test('an explicit custody record is kept even when .githooks is tracked', t => {
+  const fx = fixture(t);
+  const { repo, sync } = fx;
+  trackHooks(fx);
+  writeFileSync(join(repo, '.git/golems-boundary-hooks.json'), JSON.stringify({ original: '.other-hooks' }) + '\n');
+  const lines = [];
+  assert.equal(sync(undefined, true, line => lines.push(line)), 0);
+  assert.ok(lines.every(line => !line.includes('custody=')), lines.join('\n'));
+  assert.deepEqual(custodyOf(repo), { original: '.other-hooks' });
+  assert.ok(prePush(repo).includes("'.other-hooks/pre-push'"));
+});
+
+test('a third-party hooks path set over a null record keeps the record and the path', t => {
+  const fx = fixture(t);
+  const { repo, git, sync } = fx;
+  git('commit', '--allow-empty', '-qm', 'seed');
+  assert.equal(sync(undefined, true), 0);
+  trackHooks(fx);
+  git('config', 'core.hooksPath', '.husky/_');
+  const lines = [];
+  sync(undefined, true, line => lines.push(line));
+  assert.ok(lines.every(line => !line.includes('custody=')), lines.join('\n'));
+  assert.deepEqual(custodyOf(repo), { original: null });
+  assert.equal(git('config', '--get', 'core.hooksPath'), '.husky/_');
+});
+
+test('a clone without a tracked .githooks pre-push still chains to its common hooks folder', t => {
+  const fx = fixture(t);
+  const { repo, git, sync } = fx;
+  mkdirSync(join(repo, '.githooks'));
+  writeFileSync(join(repo, '.githooks/pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });  // present, untracked
+  git('commit', '--allow-empty', '-qm', 'seed');
+  assert.equal(sync(undefined, true), 0);
+  assert.deepEqual(custodyOf(repo), { original: null });
+  assert.ok(prePush(repo).includes(`'${join(repo, '.git/hooks/pre-push')}'`));
+});

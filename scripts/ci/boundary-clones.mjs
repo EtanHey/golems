@@ -27,6 +27,15 @@ function configValue(repo, key, options = [], error = 'cannot read hooks config'
   if (![0, 1].includes(r.status)) throw new Error(error);
   return r.status === 0 ? r.stdout.slice(0, -1) : null;
 }
+// The repository's own hooks folder, for a clone that never set core.hooksPath to it.
+// Only `.githooks` counts: husky hooks need husky's generated runner, not a raw chain.
+const trackedHooksDir = '.githooks';
+function tracksPrePush(repo) {
+  const head = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { encoding: 'utf8' });
+  if (head.status !== 0) return false;
+  const entry = git(repo, 'ls-tree', 'HEAD', '--', `${trackedHooksDir}/pre-push`);
+  return /^\d+ blob [0-9a-f]+\t/.test(entry);
+}
 function supportsConfigHooks() {
   const r = spawnSync('git', ['--version'], { encoding: 'utf8' });
   const version = r.status === 0 && /^git version (\d+)\.(\d+)\./.exec(r.stdout);
@@ -131,9 +140,14 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
     const current = configValue(repo, 'core.hooksPath');
     // Alias spellings must not become custody pointing back to these wrappers.
     const isManaged = p => p === managed || (typeof p === 'string' && isAbsolute(p) && existsSync(p) && existsSync(managed) && realpathSync.native(p) === managed);
-    const original = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')).original : current;
+    const recorded = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')).original : current;
     if (isManaged(current) && !existsSync(record)) throw new Error('managed hooks have no custody record');
-    if (isManaged(original) || (original !== null && typeof original !== 'string')) throw new Error('invalid original hooks path');
+    if (isManaged(recorded) || (recorded !== null && typeof recorded !== 'string')) throw new Error('invalid original hooks path');
+    // No hooks path was ever set, so Git's default folder would be chained. A tracked
+    // .githooks/pre-push means the repository declares its hooks there: take custody of that.
+    // A third-party core.hooksPath set after custody keeps its record untouched.
+    const adopt = recorded === null && (current === null || isManaged(current)) && tracksPrePush(repo);
+    const original = adopt ? trackedHooksDir : recorded;
     // Absolute original paths stay absolute; relative ones remain relative to
     // Git's hook cwd, so each worktree retains its own repository hooks.
     const previous = original ?? join(common, 'hooks');
@@ -196,7 +210,8 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
     }
     if (bad) drift++;
     const status = bad ? (apply ? 'repaired' : 'drift') : (useConfig ? 'ok config-hooks' : 'ok');
-    report(`boundary-prepush clone=${repo} ${status}`);
+    // Status stays the last word; the custody note shows only until the record carries it.
+    report(`boundary-prepush clone=${repo}${adopt ? ` custody=${trackedHooksDir}` : ''} ${status}`);
   }
   // Verify the final state after all writes, including shared config changes.
   if (apply) drift = syncClones({ root, node, report(line) {
