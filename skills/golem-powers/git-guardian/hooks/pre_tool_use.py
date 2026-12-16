@@ -260,8 +260,8 @@ def safe_schema_edit(tool, inputs):
         return False
 
 
-# Keep master's whole-word redirect scan for every command except proven
-# echo/printf report data. Unknown runners may execute any argument.
+# Unknown runners may execute any argument. Only proven report data and
+# sed substitution scripts are exempt from the whole-word redirect scan.
 RED_PROGRAM_REDIRECT_RE = re.compile(
     r'>{1,2}\s*["\']?(?:\S*/)?(?:\.env(?!\.example)[\w.-]*|credentials\.\w+|secrets?\.\w+|[\w.-]+\.pem|[\w.-]+\.key)(?:["\'\s;&|)]|$)'
 )
@@ -354,48 +354,62 @@ def sed_substitutions_only(script):
         count += 1
 
 
-def sed_writes_only_inputs(args):
-    """True when a backup-free in-place sed program writes nothing but its inputs.
+def sed_substitution_indexes(args, *, command=None):
+    """Return argv indexes of proven sed substitutions, or none on ambiguity.
 
     args keep empty words (`-i ''`). Every -e value, or the single positional
     script, must be substitutions only, alone and joined as sed joins them.
     A -f script file is never read, so it refuses; so does any option not
     known to be inert, and any option after the first operand (BSD stops
     option parsing there, GNU does not, so the program would be ambiguous).
+    The glob check omits command to keep its backup-free grammar.
     """
-    scripts, operands, index, options_done = [], [], 0, False
+    scripts, operands, index, options_done = {}, [], 0, False
     while index < len(args):
         arg = args[index]
         if type(arg) is not str:
-            return False  # Shell operators (a str subclass) keep the refusal.
+            return set()  # Shell operators (a str subclass) keep the refusal.
         if options_done or arg == '-' or not arg.startswith('-'):
-            operands.append(arg)
+            operands.append(index)
         elif operands:
-            return False
+            return set()
         elif arg == '--':
             options_done = True
         elif arg in ('-e', '--expression'):
-            if index + 1 >= len(args):
-                return False
+            if index + 1 >= len(args) or type(args[index + 1]) is not str:
+                return set()
             index += 1
-            scripts.append(args[index])
+            scripts[index] = args[index]
         elif arg.startswith('--expression='):
-            scripts.append(arg.partition('=')[2])
+            scripts[index] = arg.partition('=')[2]
         elif arg.startswith('-e'):
-            scripts.append(arg[2:])
+            scripts[index] = arg[2:]
+        elif command and (inplace := re.fullmatch(r'-[Enrsuz]*([iI])(.*)', arg)):
+            # BSD sed consumes the next word as a suffix, even if it looks
+            # like a script. GNU gsed -i takes an attached suffix only.
+            if command == 'gsed' and inplace[1] == 'I':
+                return set()
+            if command == 'sed' and not inplace[2]:
+                if index + 1 >= len(args):
+                    return set()
+                index += 1
+        elif command and arg.startswith('--in-place='):
+            pass  # Attached backup name, never script text.
         elif arg == '-i':
             if index + 1 >= len(args) or args[index + 1] != '':
-                return False
+                return set()
             index += 1
         elif not (arg in SED_INERT_LONG_OPTIONS or re.fullmatch(r'-[Enrsuz]+', arg)):
-            return False
+            return set()
         index += 1
     if not scripts:
         if not operands:
-            return False
-        scripts = operands[:1]
-    return (all(sed_substitutions_only(script) for script in scripts)
-            and sed_substitutions_only('\n'.join(scripts)))
+            return set()
+        scripts[operands[0]] = args[operands[0]]
+    if (all(sed_substitutions_only(script) for script in scripts.values())
+            and sed_substitutions_only('\n'.join(scripts.values()))):
+        return set(scripts)
+    return set()
 
 
 def secret_assignment_statements(active):
@@ -820,22 +834,44 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
             index += 1
         return files or args  # Uncertain/missing file argv remains fail-closed.
 
-    def first_command_args():
-        """The line's first command's arguments, keeping empty words.
-
-        The scanner's tokens drop empty words (`-i ''` reads as `-i`), so the
-        sed checks re-read the line's first command keeping them; glob
-        admission is limited to that command (glob_first_segment).
-        """
+    def tokens_with_empty_words():
         lexer = parser._impl_module('tokens')
         keep_empty = lexer._preserve_empty_words.set(True)
         try:
-            first = parser._shell_tokens(active, _operator_origin=True)
+            return parser._shell_tokens(active, _operator_origin=True)
         finally:
             lexer._preserve_empty_words.reset(keep_empty)
+
+    def first_command_args():
+        """Glob admission is limited to the first command, keeping empty words."""
+        first = tokens_with_empty_words()
         end = next((index for index, word in enumerate(first) if isinstance(word, operator)
                     and word in (';', '|', '||', '&&', '&', '(', ')', '\n')), len(first))
         return first[1:end]
+
+    def sed_script_words():
+        """Map proven scripts to the scanner's token indexes, never by value."""
+        if 'sed' not in tokens and 'gsed' not in tokens:
+            return set()
+        full = tokens_with_empty_words()
+        nonempty = [i for i, word in enumerate(full) if word]
+        # The two lexer modes also differ on some file descriptors. Never
+        # transfer an exemption if dropping empty words cannot align them.
+        if len(nonempty) != len(tokens) or any(
+            type(full[i]) is not type(word) or full[i] != word
+            for i, word in zip(nonempty, tokens)
+        ):
+            return set()
+        scripts = set()
+        for i, position in enumerate(parser._command_position_flags(full)):
+            if not position or full[i] not in ('sed', 'gsed'):
+                continue
+            end = i + 1
+            while end < len(full) and not isinstance(full[end], operator):
+                end += 1
+            indexes = sed_substitution_indexes(full[i + 1:end], command=full[i])
+            scripts.update(i + 1 + index for index in indexes)
+        return {index for index, i in enumerate(nonempty) if i in scripts}
 
     def inplace_backup(args):
         """False only when the in-place sed edit certainly writes no backup file.
@@ -869,6 +905,7 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         else:
             segment.append(token)
     segments.append((start, segment))
+    script_words = None
     for start, words in segments:
         write_position = start
         positions = parser._command_position_flags(words)
@@ -893,8 +930,20 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                     if guarded_target(words[index + 1]):
                         report_data = False
         if not (report_data and stdout):
-            if any(not isinstance(word, operator) and RED_PROGRAM_REDIRECT_RE.search(word) for word in words):
-                return True
+            # An s/// replacement is data. `>` inside it is not a redirect.
+            # awk/perl programs stay scanned: their `>` can open a file.
+            for index, word in enumerate(words):
+                if isinstance(word, operator) or '>' not in word:
+                    continue
+                # A final slash in a substitution-shaped argument can hide
+                # the end of the name when passed to an unknown runner.
+                if (RED_PROGRAM_REDIRECT_RE.search(word)
+                        or word.endswith('/') and sed_substitutions_only(word)
+                        and RED_PROGRAM_REDIRECT_RE.search(word[:-1])):
+                    if script_words is None:
+                        script_words = sed_script_words()
+                    if start + index not in script_words:
+                        return True
         for i, word in enumerate(words):
             name = os.path.basename(word)
             if positions[i] and _git_safety.git_family(word) is not None:
@@ -955,7 +1004,7 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
             glob_ok = glob_first_segment and (
                 name == 'rm' or name == 'sed' and inplace and targets is not args
                 and not inplace_backup(first_command_args())
-                and sed_writes_only_inputs(first_command_args()))
+                and bool(sed_substitution_indexes(first_command_args())))
             if any(guarded_target(a, glob_ok) for a in targets):
                 return True
             break
