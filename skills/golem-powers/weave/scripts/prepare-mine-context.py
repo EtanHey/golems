@@ -4,7 +4,7 @@
 A weave miner should NEVER read a whole multi-MB JSONL into context. This builds
 a compact per-session context file = (the session-miner digest, if one exists)
 + keyword-grep excerpts with raw JSONL line numbers (jsonl_line=N). The miner
-reads THIS, then greps the raw JSONL only for the lines it wants to quote verbatim.
+reads THIS, then uses weave-run.py show-line for the lines it wants to quote verbatim.
 
 Note: Digest section-N references are session-miner EVENT indices — NOT jsonl_line
 numbers. Only jsonl_line= cites in the Grep excerpts section are safe for verbatim grep.
@@ -30,6 +30,8 @@ import json
 import re
 import sys
 from pathlib import Path
+
+from domain_source import decoded_lines, session_copy
 
 # The keyword net: corrections, failures, fixes, merges, blockers, verification.
 PAT = re.compile(
@@ -95,10 +97,19 @@ def is_claude_operator_turn(record: dict) -> bool:
     return not any(text.startswith(prefix) for prefix in RELAY_PREFIXES)
 
 
-def excerpt_claude(path: Path, max_lines: int = 400) -> tuple[list[str], int]:
+def session_lines(path, archive):
+    if archive is None:
+        with path.open(errors="replace") as stream:
+            yield from stream
+    else:
+        for line in decoded_lines(archive):
+            yield line.decode("utf-8")
+
+
+def excerpt_claude(path: Path, max_lines: int = 400, *, archive=None) -> tuple[list[str], int]:
     out: list[str] = []
     user_messages = 0
-    for i, ln in enumerate(path.open(errors="replace"), 1):
+    for i, ln in enumerate(session_lines(path, archive), 1):
         try:
             o = json.loads(ln)
         except json.JSONDecodeError:
@@ -121,9 +132,14 @@ def excerpt_claude(path: Path, max_lines: int = 400) -> tuple[list[str], int]:
     return out, user_messages
 
 
-def excerpt_codex(path: Path, max_hits: int = 160) -> list[str]:
+def excerpt_codex(path: Path, max_hits: int = 160, *, archive=None) -> list[str]:
     out: list[str] = []
-    for i, ln in enumerate(path.open(errors="replace"), 1):
+    for i, ln in enumerate(session_lines(path, archive), 1):
+        if len(out) >= max_hits:
+            if archive is None:
+                break
+            # Exhaust the archive to validate its trailer before writing context.
+            continue
         if not PAT.search(ln):
             continue
         try:
@@ -152,8 +168,6 @@ def excerpt_codex(path: Path, max_hits: int = 160) -> list[str]:
             out.append(f"[{_line_tag(i)}] agent: {(payload.get('message') or str(payload))[:800]}")
         else:
             out.append(f"[{_line_tag(i)}] {typ}: {str(payload)[:400]}")
-        if len(out) >= max_hits:
-            break
     return out
 
 
@@ -184,11 +198,16 @@ def main() -> int:
 
     excerpts: list[str] | None = None
     user_messages: int | None = None
-    if src.suffix == ".jsonl" and src.exists():
-        if source == "claude":
-            excerpts, user_messages = excerpt_claude(src)
-        else:
-            excerpts = excerpt_codex(src)
+    try:
+        archive = session_copy(session) if src.name.endswith(".jsonl.gz") else None
+        if archive is not None or (src.suffix == ".jsonl" and src.exists()):
+            if source == "claude":
+                excerpts, user_messages = excerpt_claude(src, archive=archive)
+            else:
+                excerpts = excerpt_codex(src, archive=archive)
+    except ValueError as error:
+        print(f"prepare-mine-context: {error}", file=sys.stderr)
+        return 1
 
     lines = [
         f"# Mine context — {label}\n",
