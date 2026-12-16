@@ -395,24 +395,46 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertEqual(report["record_type"], expected or typ)
         return report
 
-    def test_diagnostic_api_request(self):
-        self.assert_diagnostic_hold("api-request")
-
-    def test_skip_api_request_shape(self):
-        self.invoke(ASK, dated("api-request-shape", shape={}), ANSWER)
-        self.assertEqual(self.report["skipped"]["api-request-shape"], 1)
-        self.assertEqual(sum(self.report["skipped"].values()), 1)
+    def test_skip_api_requests(self):
+        self.assert_skipped_exchange([
+            dated("api-request-shape", shapeHash="a"*16),
+            dated("api-request", shapeHash="b"*128, requestDigest="sha256:" + "c"*64,
+                  querySource="synthetic_source")], ["synthetic_source"])
         self.assertEqual(self.count_holds([self.report]), {"histogram": {}})
+
+    def test_api_request_closed_fields(self):
+        marker = "private row body"
+        message = dict(role="user", content=marker)
+        for typ in ("api-request-shape", "api-request"):
+            cases = [dict(request=dict(messages=[message])), dict(messages=[message]),
+                     dict(message=message), dict(content=marker), dict(text=marker),
+                     dict(system=marker), dict(tail=marker), dict(keep=1), dict(base=False),
+                     dict(params={}), dict(shape={}), dict(cacheControl={}), dict(unlisted=marker),
+                     dict(shapeHash=marker*20), dict(shapeHash=["a"*16]), dict(shapeHash="sha256:bad")]
+            if typ == "api-request":
+                cases.extend([dict(querySource=marker), dict(querySource="x"*65),
+                              dict(requestDigest=marker), dict(querySource={})])
+            else:
+                cases.extend([dict(querySource="source"), dict(requestDigest="a"*16)])
+            for fields in cases:
+                with self.subTest(typ=typ, fields=fields):
+                    case = ClaudeProducer()
+                    case.setUp()
+                    self.addCleanup(case.doCleanups)
+                    report = case.invoke(ASK, dated(typ, **fields), ANSWER, reason="unsupported_record")
+                    self.assertEqual(report["record_type"], typ)
+                    self.assertEqual(report["skipped"].get(typ, 0), 0)
+                    self.assertNotIn(marker, json.dumps(report))
 
     def test_api_request_shape_selector_drift(self):
         producer = load_producer()
         marker = "private-shape-body"
-        row = dated("api-request-shape", message=dict(role="user", content=marker))
+        row = dated("api-request-shape", shapeHash="a"*16)
         counts = producer.initial_counts()
-        # Today's selector ignores this type. Simulate future recognition of its message.
+        # Today's selector ignores this type. Simulate a future selector emitting an event.
         events = producer.condense.events
         def select(record, harness, state):
-            return events(dict(record, type="user"), harness, state)
+            return events(dict(record, type="user", message=dict(content=marker)), harness, state)
 
         with patch.object(producer.domain_source, "decoded_lines", return_value=[json.dumps(row).encode()]), \
                 patch.object(producer.condense, "events", side_effect=select) as selector:
@@ -457,9 +479,12 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             self.assertNotIn(marker, json.dumps(counts))
 
     def test_name_unlisted_listed(self):
-        report = self.invoke(ASK, dated("api-request"), reason="unsupported_record", flags=[NAME_UNLISTED])
-        self.assertEqual(report["at"], "validate_blocks:227")
+        report = self.invoke(ASK, dated("api-request", content="private-row-body"),
+                             reason="unsupported_record", flags=[NAME_UNLISTED])
+        self.assertRegex(report["at"], r"^validate_api_request:\d+$")
         self.assertEqual(report["record_type"], "api-request")
+        self.assertEqual(self.count_holds([report]), {"histogram": {
+            "unsupported_record": {report["at"]: {"api-request": 1}}}})
 
     def test_name_unlisted_shapes(self):
         for typ in INVALID_TAGS:
