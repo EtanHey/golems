@@ -1272,12 +1272,18 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
                 break
         else:
             # An opaque launcher can carry a whole command in one quoted argument.
-            words = re.split(r"[\s;&|]+", " ".join(argv))
+            # Markers contain no separators. Keep adjacent text on the same word.
+            words = [word for arg in argv for word in re.findall(r"[^\s;&|]+", arg)]
+            # We search anywhere, so a bare substitution (zero or more words)
+            # can supply a whole prefix by itself. Other markers cover one word.
+            bare = SUBSTITUTION_WORD.format("command_substitution") in words
+            words = [None if SUBSTITUTION_MARKER.search(word) else word for word in words]
             unknown_shell = len(argv) >= 3 and argv[1] in ("-c", "-lc") and " " in argv[2]
             if unknown_shell and causes is not None:
                 causes.setdefault("unknown_shell_wrapper", executable if executable in WRAPPER_NAMES else "other")
-            if (not unknown_shell or causes is not None) and any(
-                    words[j:j+len(p)] == p for p in prefixes.values() for j in range(len(words))):
+            if (not unknown_shell or causes is not None) and prefixes and (bare or any(
+                    all(words[j+i] in (None, part) for i, part in enumerate(p))
+                    for p in prefixes.values() for j in range(len(words) - len(p) + 1))):
                 yield adjudicate("embedded_command_prefix")
             elif unknown_shell:
                 yield "adjudicate"

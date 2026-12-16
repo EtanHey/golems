@@ -1294,6 +1294,29 @@ class Domain(unittest.TestCase):
                 self.assertEqual(operations, ["adjudicate"])
                 self.assertEqual(causes, {"heredoc_interpreter_stdin": None})
 
+    def test_embedded_prefix_substitutions(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        prefixes = {"build": ["demo", "build"], "commit": ["git", "commit"]}
+        message = "$(cat <<'EOF'\ndemo build\nEOF\n)"
+        cases = [
+            ("bare", "watch $(echo demo) build", ["adjudicate"]),
+            ("quoted", 'watch "$(echo demo)" build', ["adjudicate"]),
+            ("whole", "watch $(echo demo build)", ["adjudicate"]),
+            ("joined", "watch de$(echo mo) build", ["adjudicate"]),
+            ("two words", 'watch "$(echo demo)" "$(echo build)"', ["adjudicate"]),
+            ("quoted alone", 'watch "$(echo demo build)"', []),
+            ("joined alone", "watch de$(echo mo build)", []),
+            ("wrong neighbor", 'watch "$(echo demo)" other', []),
+            ("commit message", f'git commit -m "{message}"', ["commit"]),
+        ]
+        for label, command, expected in cases:
+            with self.subTest(case=label):
+                causes = {}
+                self.assertEqual(list(parser.shell_operations(command, prefixes, causes=causes)), expected)
+                self.assertEqual(causes, {"embedded_command_prefix": None} if expected == ["adjudicate"] else {})
+
     def test_shell_command_position_holds(self):
         cases = {
             "command_substitution": ["$(echo demo) build", "$(echo de)mo build", "X=1 $(echo demo) build",
