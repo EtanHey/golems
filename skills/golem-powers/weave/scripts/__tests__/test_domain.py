@@ -13,6 +13,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 START, END, LATE = "2026-03-31T23:59:59Z", "2026-04-01T00:00:00Z", "2026-04-01T00:00:01Z"
+CUTOFF = "2026-04-01T00:00:00.000001Z"
 
 
 class Domain(unittest.TestCase):
@@ -44,7 +45,7 @@ class Domain(unittest.TestCase):
         extra = ["--t3-metadata", self.export] if self.export.exists() else []
         self.cli("condense.py", "inventory-census", "--mac", "toy", "--output-dir", self.out,
                  "--claude-root", self.c, "--codex-root", self.x, "--domain", "demo",
-                 "--domain-config", self.config, "--as-of", END, *extra, code=code)
+                 "--domain-config", self.config, "--as-of", CUTOFF, *extra, code=code)
         return json.loads((self.out / "coverage.json").read_text())
 
     def discover(self, code=0):
@@ -59,7 +60,7 @@ class Domain(unittest.TestCase):
         self.write(self.c / "child.jsonl", dict(row, sessionId="child", cwd="/other",
                    isSidechain=True, agentId="child", parentSessionId="primary"))
         self.write(self.c / "other.jsonl", dict(row, sessionId="other", cwd="/other"))
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=list(extra))))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=list(extra))))
         return self.select()
 
     def partition_discover(self, *extra, code=0, pin_args=None):
@@ -79,7 +80,7 @@ class Domain(unittest.TestCase):
             family = "root" if name in {"alpha", "beta", "gamma", *root_members} else name
             rows.append(dict(unit=unit["unit_id"], family=family, provider=unit["provider"],
                              kind=unit["kind"], month=unit["month"], bucket=bucket, why=why[bucket]))
-        ledger = dict(cutoff=END, status="READY", reading_authorized=True,
+        ledger = dict(cutoff=CUTOFF, status="READY", reading_authorized=True,
                       admitted=len(rows), clean=len(clean), unmeasured_inside=len(unmeasured),
                       deferred=len(rows)-len(clean)-len(unmeasured), ledger=rows)
         self.write(self.home / "subset.json", ledger)
@@ -108,7 +109,7 @@ class Domain(unittest.TestCase):
         mirror = self.x / "delta.jsonl.gz"
         mirror.write_bytes(gzip.compress(mirror.with_suffix("").read_bytes()))
         if export:
-            self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+            self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[
                 dict(provider="codex", session_id="gamma", delegate_of=dict(provider="codex", session_id="alpha"),
                      tracked=[dict(path="/plugin", start=START)]),
                 dict(provider="codex", session_id="theta", tracked=[dict(path="/plugin", start=LATE)])]))
@@ -118,7 +119,7 @@ class Domain(unittest.TestCase):
 
     def test_source_exclusions_without_in_window_identity(self):
         self.x.mkdir(parents=True)
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[]))
         keep = dict(type="user", timestamp=START, sessionId="keep", cwd="/plugin", message=dict(content="k"))
         later = dict(keep, timestamp=LATE, sessionId="later", cwd="/other")
         projects = self.c
@@ -165,7 +166,7 @@ class Domain(unittest.TestCase):
     def test_untyped_child_uses_explicit_census_root(self):
         self.c = self.home / "custom"
         self.x.mkdir(parents=True)
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[]))
         row = dict(type="compacted", session_id="parent", timestamp=START, cwd="/other")
         self.write(self.c / "parent.jsonl", row)
         self.write(self.c / "child.jsonl", dict(row, is_subagent=True, parentSessionId="parent"))
@@ -192,7 +193,7 @@ class Domain(unittest.TestCase):
         self.check_codex_source_exclusion(flag=False)
 
     def check_codex_source_exclusion(self, *, flag):
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[]))
         self.write(self.c / "keep.jsonl", dict(type="user", timestamp=START, sessionId="keep",
                                               cwd="/plugin", message=dict(content="k")))
         row = dict(type="compacted", timestamp=START, session_id="cx", cwd="/plugin")
@@ -611,7 +612,7 @@ class Domain(unittest.TestCase):
         self.discover()
         # A direct cwd match cannot hide an omitted tracking reason either.
         rows.append(dict(provider="claude", session_id="primary", tracked=[dict(path="/plugin", start=START)]))
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=rows))
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=rows))
         self.discover(code=2)
 
     def test_admission_checks_excluded_archive_window(self):
@@ -622,7 +623,7 @@ class Domain(unittest.TestCase):
                 row = dict(type="session_meta", payload=dict(id="other", source="cli", timestamp=stamp))
                 archive.write(json.dumps(row) + "\n")
         session = dict(provider="codex", session_id="other", tracked=[dict(path="/plugin", start=END)])
-        export = dict(schema_version=1, as_of=END, sessions=[session])
+        export = dict(schema_version=1, as_of=CUTOFF, sessions=[session])
         self.write(self.export, export)
         self.assertEqual(self.select()["excluded"], 1)
         self.discover()
@@ -656,7 +657,7 @@ class Domain(unittest.TestCase):
         self.write(self.c / "root.jsonl", dict(row, sessionId="primary", cwd="/plugin"))
         self.write(self.c / "other.jsonl", row, dict(row, timestamp=END))
         self.write(self.c / "old.jsonl", dict(row, sessionId="old", timestamp="2026-03-31T23:59:57Z"))
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[
             dict(provider="claude", session_id="other", tracked=[dict(path="/plugin", start=END)])]))
         receipt = self.select()
         self.assertEqual(receipt["admitted"], 2)
@@ -698,7 +699,7 @@ class Domain(unittest.TestCase):
 
     def test_admission_checks_each_export_copy_without_tracking_intervals(self):
         self.c.mkdir(parents=True)
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[
             dict(provider="codex", session_id="other")]))
         row = dict(type="session_meta", payload=dict(session_id="other", timestamp=START, source="cli"))
         future = dict(type="session_meta", payload=dict(id="later", timestamp=LATE))
@@ -735,7 +736,7 @@ class Domain(unittest.TestCase):
 
     def test_admission_refuses_source_id_fallback(self):
         self.x.mkdir(parents=True)
-        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[]))
         path = self.c / "unidentified.jsonl"
         self.write(path, dict(type="user", timestamp=START, cwd="/plugin"))
         for source in (path, path.with_suffix(".jsonl.gz")):
@@ -836,7 +837,7 @@ class Domain(unittest.TestCase):
     def test_admission_uses_utc_and_accepts_empty_or_excluded_parent(self):
         self.c.mkdir(parents=True)
         self.x.mkdir(parents=True)
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[])))
         self.assertEqual(self.select()["physical"], 0)
         self.discover()
         stamp = "2026-04-01T01:59:59+02:00"
@@ -896,7 +897,7 @@ class Domain(unittest.TestCase):
 
     def test_admission_refuses_concealed_tail(self):
         self.x.mkdir(parents=True)
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[])))
         source = self.c / "partial.jsonl"
         self.write(source, dict(type="user", timestamp=START, cwd="/plugin"))
         with source.open("ab") as handle:
@@ -928,7 +929,7 @@ class Domain(unittest.TestCase):
                          arguments=json.dumps(dict(cmd="demo build secret-arg")), call_id="a"))
             self.write(self.x / (name + ".jsonl"), meta, event)
         self.write(self.x / "archive/mirror.jsonl", *map(json.loads, (self.x / "build.jsonl").read_text().splitlines()))
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[
             dict(provider="codex", session_id=name, tracked=[dict(path="/legacy", start=start, end=None)],
                  delegate_of=dict(provider="claude", session_id="parent") if name == "delegate" else None)
             for name, start in [("delegate", END), ("late", LATE)]])))
@@ -1080,7 +1081,7 @@ class Domain(unittest.TestCase):
         self.x.mkdir(parents=True)
         self.write(self.c / "meta.jsonl", dict(type="summary", leafUuid="toy", summary="ignored"),
                    dict(type="user", timestamp=START, sessionId="primary", cwd="/plugin"))
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[])))
         cov = self.select()
         self.assertEqual(cov["undated_rows"], 1)
         self.assertTrue(cov["valid"] and cov["complete"])
@@ -1103,7 +1104,7 @@ class Domain(unittest.TestCase):
 
     def test_b2_open_tail(self):
         self.x.mkdir(parents=True)
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[])))
         path = self.c / "live.jsonl"
         self.write(path, dict(type="user", timestamp=START, sessionId="live", cwd="/plugin"))
         with path.open("ab") as f:
@@ -1122,7 +1123,7 @@ class Domain(unittest.TestCase):
     def archive_fixture(self):
         self.x.mkdir(parents=True)
         self.c.mkdir(parents=True)
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[])))
         row = dict(type="user", timestamp=END, cwd="/plugin", sessionId="archive",
                    message=dict(content="Verify the synthetic blue café fixture"))
         data = b'{"type":"summary"}\r\n' + json.dumps(row, ensure_ascii=False).encode()
@@ -1232,7 +1233,7 @@ class Domain(unittest.TestCase):
         self.assertFalse(cov["complete"])
         self.discover(code=2)
         self.assertFalse(self.work.exists())
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[])))
         cov = self.select()
         self.assertTrue(cov["complete"])
         self.discover()
@@ -1342,7 +1343,7 @@ class Domain(unittest.TestCase):
         result = self.cli("weave-run.py", "show-line", "--workdir", self.work,
                           "--label", legacy[0]["label"], "--line", "1")
         self.assertEqual(result.stdout, main.read_text())
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[
             dict(provider="claude", session_id="plain", tracked=[dict(path="/plugin", start=START, end=END)])])))
         self.assertEqual(self.select()["admitted"], 1)
         self.assertEqual(self.rows("edges.jsonl"), [dict(kind="native", child=self.rows()[0]["unit_id"],

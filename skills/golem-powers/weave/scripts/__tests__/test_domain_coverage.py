@@ -10,6 +10,7 @@ import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "condense.py"
 EARLY, NOW, LATE = ("2025-07-01T00:00:0%dZ" % n for n in range(3))
+CUTOFF = "2025-07-01T00:00:01.000001Z"
 ROOT = dict(provider="codex", session_id="source")
 CHILD = dict(provider="codex", session_id="native")
 LEAF = dict(provider="claude", session_id="leaf")
@@ -35,7 +36,7 @@ LINKS = ["delegate native leaf", "native source native"]
 
 
 def export(*rows, **fields):
-    return dict(schema_version=1, as_of=NOW, sessions=list(rows)) | fields
+    return dict(schema_version=1, as_of=CUTOFF, sessions=list(rows)) | fields
 
 
 def cases():
@@ -113,7 +114,7 @@ def cases():
         "wrong version": export(schema_version=2),
         "boolean version": export(schema_version=True),
         "stale": export(as_of=EARLY),
-        "missing sessions": dict(schema_version=1, as_of=NOW),
+        "missing sessions": dict(schema_version=1, as_of=CUTOFF),
         "bad sessions": export(sessions={}),
         "invalid identity": export(dict(ROOT, session_id="")),
         "invalid agent": export(dict(ROOT, agent_id=[])),
@@ -145,7 +146,7 @@ def select(rows, metadata, reverse, seed=None):
         out = home / "out"
         (home / "config").write_text(json.dumps(CONFIG))
         args = [sys.executable, CLI, "inventory-census", "--mac", "toy", "--output-dir", out,
-                "--domain", "sample", "--domain-config", home / "config", "--as-of", NOW]
+                "--domain", "sample", "--domain-config", home / "config", "--as-of", CUTOFF]
         if metadata is not None:
             if reverse and isinstance(metadata.get("sessions"), list):
                 metadata = dict(metadata, sessions=metadata["sessions"][::-1])

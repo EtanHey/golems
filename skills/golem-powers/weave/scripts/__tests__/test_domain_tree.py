@@ -10,6 +10,7 @@ from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "condense.py"
 STAMP = "2026-05-02T10:00:00Z"
+CUTOFF = "2026-05-02T10:00:00.000001Z"
 
 
 def key(provider, session, agent=None):
@@ -29,9 +30,9 @@ class DomainTree(unittest.TestCase):
             out, config, export = home / "out", home / "config", home / "export"
             config.write_text(json.dumps(dict(schema_version=1, domain="toy", paths=["/fixture"],
                                               tools={}, commands={})))
-            export.write_text(json.dumps(dict(schema_version=1, as_of=STAMP, sessions=sessions)))
+            export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=sessions)))
             argv = [sys.executable, CLI, "inventory-census", "--mac", "toy", "--output-dir", out,
-                    "--domain", "toy", "--domain-config", config, "--as-of", STAMP, "--t3-metadata", export]
+                    "--domain", "toy", "--domain-config", config, "--as-of", CUTOFF, "--t3-metadata", export]
             # Discovery sorts absolute paths. Reverse the path order as well as the root arguments.
             for i, (provider, name, row) in enumerate(reversed(files) if reverse else files):
                 root = home / f"{i:02d}"
