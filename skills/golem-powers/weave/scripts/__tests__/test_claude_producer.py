@@ -191,6 +191,49 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertEqual(report["events"], 1)
         self.assertNotIn(body, json.dumps(report))
 
+    def test_step_system(self):
+        report = self.invoke(ASK, dict(ANSWER, type="system"), reason="unsupported_record")
+        self.assertRegex(report["at"], r"^validate_blocks:[1-9]\d*$")
+        self.assertEqual(report["record_type"], "system")
+        self.assertEqual(report["record_shape"], dict(has_timestamp=True, has_message=True,
+                                                      has_content_key=True))
+
+    def test_step_unknown(self):
+        report = self.invoke(ASK, dict(ANSWER, type="zzz"), reason="unsupported_record")
+        self.assertEqual(report["record_type"], "other")
+        self.assertNotIn("zzz", json.dumps(report))
+        self.assertEqual(list(self.output.parent.iterdir()), [])
+
+    def test_step_undated(self):
+        def clear(unit):
+            unit.update(uncertainty=[])
+            unit["copies"][0].update(uncertainty=[])
+        report = self.invoke(ASK, dict(type="mode", sessionId="main", extra=True),
+                             mutate=clear, reason="unsupported_record")
+        self.assertRegex(report["at"], r"^project:[1-9]\d*$")
+        self.assertEqual(report["record_shape"], dict(has_timestamp=False, has_message=False,
+                                                      has_content_key=False))
+
+    def test_step_image(self):
+        report = self.invoke(ASK, message("user", [dict(type="image")]), reason="media")
+        self.assertEqual(report["block_type"], "image")
+        self.assertEqual(report["record_type"], "user")
+
+    def test_step_batch(self):
+        first = self.invoke(ASK, dict(ANSWER, type="system"), reason="unsupported_record")
+        second = ClaudeProducer()
+        second.setUp()
+        self.addCleanup(second.doCleanups)
+        image = second.invoke(ASK, message("user", [dict(type="image")]), reason="media")
+        reports = [first, image, first, {"admitted": True}]
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, "--counts"],
+                                input=b"".join(json.dumps(r).encode() + b"\n" for r in reports),
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"histogram": {
+            "unsupported_record": {first["at"]: {"system": 2}},
+            "media": {image["at"]: {"user": 1}}}})
+
     def test_unknown(self):
         self.invoke(ASK, dict(ANSWER, type="unrecognized"), reason="unsupported_record")
 
