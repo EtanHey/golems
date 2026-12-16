@@ -189,7 +189,8 @@ Structure it as **Red / Blue / Red, looping until a round yields nothing new**
   fabrication class. [g1:79 → 2026-06-07.md:22]
 
 **Mechanism (a fan-out workflow):** one verifier per batch of claims, each
-re-greps the raw JSONL and returns `{claim, verbatim_match, correct_attribution,
+re-reads the cited line (a raw grep on a plain `.jsonl` src; `weave-run.py
+show-line` on a `.jsonl.gz` src, never a raw grep) and returns `{claim, verbatim_match, correct_attribution,
 corrected_value, verdict}`. Any claim that fails is **corrected in place or
 dropped with a reason** in the ledger before the plan/retro/`brain_store` are
 trusted. **A claim only counts once it survives re-verify after re-mine; a
