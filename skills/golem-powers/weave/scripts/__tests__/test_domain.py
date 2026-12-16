@@ -1018,6 +1018,71 @@ class Domain(unittest.TestCase):
     def claude_key(sid, agent=None):
         return hashlib.sha256(json.dumps(["claude", sid, agent]).encode()).hexdigest()
 
+    def reason_output(self, *flags, code=0):
+        result = subprocess.run([sys.executable, SCRIPTS / "condense.py", "inventory-census",
+            "--mac", "toy", "--output-dir", self.out, "--claude-root", self.c, "--domain", "demo",
+            "--domain-config", self.config, "--as-of", CUTOFF, *flags],
+            capture_output=True, env=RedactedEnv(dict(os.environ, HOME=str(self.home))), timeout=15)
+        self.assertEqual(result.returncode, code, result.stderr)
+        if code:
+            self.assertIn(b"--reason-classes requires --adjudicate-reasons", result.stderr)
+        else:
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(list(self.out.iterdir()), [])
+        return result.stdout
+
+    def reason_rows(self, sid, *commands):
+        self.write(self.c / (sid + ".jsonl"), *(dict(type="tool_use", timestamp=END, name="Bash",
+                   sessionId=sid, input=dict(command=command)) for command in commands))
+
+    def test_reason_classes_require_diagnostics(self):
+        self.assertEqual(self.reason_output("--reason-classes", code=2), b"")
+        self.assertFalse(self.out.exists())
+
+    def test_reason_classes_syntax(self):
+        cases = {"heredoc": "cat <<END", "command_substitution": "echo $(date)",
+                 "process_substitution": "cat <(date)", "backtick": "echo `date`",
+                 "quoted_substitution": 'echo "$(date)"', "unterminated_quote": "echo 'oops",
+                 "shlex_error": "echo tail\\"}
+        for sid, cmd in cases.items():
+            self.reason_rows(sid, cmd)
+        self.reason_rows("more", "cat >(tee)", 'echo "oops', 'echo "`date`"')
+        report = json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes"))
+        label = "unsupported_shell_syntax"
+        units = {u["unit_id"]: u["adjudicate_reasons"] for u in report["units"]}
+        for sid in cases:
+            self.assertEqual(units[self.claude_key(sid)], {label: {sid: 1}})
+        extra = ("process_substitution", "unterminated_quote", "quoted_substitution")
+        self.assertEqual(units[self.claude_key("more")], {label: dict.fromkeys(extra, 1)})
+        self.assertEqual(report["totals"], {label: dict.fromkeys(cases, 1) | dict.fromkeys(extra, 2)})
+
+    def test_reason_classes_wrapper_allowlist(self):
+        names = "timeout nohup sudo xargs nice time caffeinate uv npx bunx pnpm poetry pipx docker ssh".split()
+        self.reason_rows("wrappers", *[f"/PRIVATE_MARK/{name} -lc 'run task'" for name in names],
+                         "PRIVATE_MARK -c 'run task'", ["bash", "-c", "ssh -c 'run task'"])
+        report = json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes"))
+        counts = {"unknown_shell_wrapper": dict.fromkeys(names, 1) | {"other": 1, "ssh": 2}}
+        self.assertEqual(report["totals"], counts)
+        self.assertEqual(report["units"][0]["adjudicate_reasons"], counts)
+
+    def test_reason_classes_private_wrapper(self):
+        name = "".join(("gh", "p", "_", "aB3" * 12))
+        self.reason_rows("private", [name, "-lc", "run task"])
+        raw = self.reason_output("--adjudicate-reasons", "--reason-classes")
+        self.assertFalse(name.encode() in raw)
+        self.assertEqual(json.loads(raw)["totals"], {"unknown_shell_wrapper": {"other": 1}})
+
+    def test_reason_classes_default_bytes(self):
+        self.reason_rows("same", "ssh -c 'demo build'; uv -c 'run task'; echo $(date)")
+        key = self.claude_key("same")
+        counts = dict(embedded_command_prefix=1, unknown_shell_wrapper=1, unsupported_shell_syntax=1)
+        unit = dict(unit_id=key, uncertainty=["adjudicate"], adjudicate_reasons=counts)
+        expected = (json.dumps(dict(units=[unit], totals=counts)) + "\n").encode()
+        self.assertEqual(self.reason_output("--adjudicate-reasons"), expected)
+        counts.update(unknown_shell_wrapper={"ssh": 1}, unsupported_shell_syntax={"command_substitution": 1})
+        self.assertEqual(json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes")),
+                         dict(units=[unit], totals=counts))
+
     def test_diagnostic_shell_causes(self):
         commands = {
             "bash_c_escaped_substitution": r'bash -lc "echo \$(demo build)"',
