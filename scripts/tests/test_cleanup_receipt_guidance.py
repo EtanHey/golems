@@ -116,7 +116,8 @@ def test_every_round_advance_is_gated_by_receipts_and_prune_first():
 
 def test_execute_phase_gate_precedes_every_done_transition():
     text = read(LARGE_PLAN / "workflows/execute-phase.md")
-    section = text[text.index("### 10."):text.index("### 11.")]
+    assert re.findall(r"^### (\d+)\.", text, re.M) == ["1", "2", "3", "4"]
+    section = text[text.index("### 3. Update Plan"):text.index("### 4. Continue")]
     first_done = min(section.index(t) for t in ("mark the phase as done", "status → `done`"))
     gate = section[:first_done]
     for required in ("CLEANUP RECEIPT", "git worktree prune", "lead"):
