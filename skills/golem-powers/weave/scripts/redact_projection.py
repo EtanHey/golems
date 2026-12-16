@@ -57,6 +57,59 @@ def item_type(name):
     return name if isinstance(name, str) and name in ITEM_TYPES else "other"
 
 
+# Top-level record types and payload tags this file already branches on.
+RECORD_TYPES = frozenset({
+    "session_meta", "turn_context", "event_msg", "response_item",
+    "token_usage_record", "world_state",
+})
+PAYLOAD_TYPES = frozenset({
+    "task_started", "task_complete", "token_count", "agent_reasoning",
+    "agent_reasoning_raw_content", "reasoning", "thread_settings_applied",
+    "token_usage_record", "additional_tools", "world_state", "message",
+    "custom_tool_call", "function_call", "custom_tool_call_output",
+    "function_call_output", "web_search_call", "image_generation_call",
+    "item_completed",
+})
+# Holds in these functions name the completed item. Other projection holds do not.
+ITEM_SITES = frozenset({"completed_action", "excluded", "split_action", "check_action_content"})
+
+
+def record_label(record):
+    if not isinstance(record, dict):
+        return "other"
+    kind = record.get("type")
+    if isinstance(kind, str) and kind in RECORD_TYPES:
+        return kind
+    payload = record.get("payload")
+    tag = payload.get("type") if isinstance(payload, dict) else None
+    return tag if isinstance(tag, str) and tag in PAYLOAD_TYPES else "other"
+
+
+def diagnostic(exc):
+    """Projection frame plus closed-list types. No path, message, or raw tag."""
+    at = item = None
+    record = None
+    tb = exc.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        code = frame.f_code
+        if frame.f_globals is globals() and code is not require.__code__:
+            at = f"{code.co_name}:{tb.tb_lineno}"
+            if code is _project.__code__:
+                record = frame.f_locals.get("record")
+            if code.co_name in ITEM_SITES:
+                found = frame.f_locals.get("item")
+                if isinstance(found, dict):
+                    item = found
+        tb = tb.tb_next
+    if at is None:
+        return None
+    out = dict(at=at, record_type=record_label(record))
+    if at.split(":", 1)[0] in ITEM_SITES:
+        out["item_type"] = item_type(item.get("type") if isinstance(item, dict) else None)
+    return out
+
+
 def action_key(tool, block):
     obj = block.get("arguments", block.get("input"))
     if isinstance(obj, str):

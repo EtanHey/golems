@@ -631,6 +631,61 @@ sys.exit(cli.main())
         self.out = link
         self.invoke("scope")
 
+    def unknown_item_hold(self):
+        kind = "ZedUnknownItem"
+        self.fixture("widened", identifier(), extra=[completed(type=kind, id="e")])
+        proof = self.invoke("record")
+        self.assertNotIn(kind, json.dumps(proof))
+        return proof
+
+    def mcp_status_hold(self):
+        self.fixture("widened", identifier(), extra=[completed(
+            type="McpToolCall", id="e", server="srv", tool="find", arguments={}, status="nope")])
+        return self.invoke("record")
+
+    def user_call_hold(self):
+        marker = "call-marker-9"
+        self.fixture("widened", identifier(), extra=[dict(
+            type="response_item", payload=dict(type="additional_tools", role="user", call_id=marker))])
+        proof = self.invoke("record")
+        self.assertNotIn(marker, json.dumps(proof))
+        return proof
+
+    def test_unknown_completed_item_is_other(self):
+        proof = self.unknown_item_hold()
+        self.assertEqual(proof["item_type"], "other")
+        self.assertEqual(proof["record_type"], "event_msg")
+        self.diagnostic(proof, "project", "ValueError", "completed_action", "redact_projection.py",
+                        'raise ValueError("unsupported completed item")')
+
+    def test_mcp_bad_status_names_validator(self):
+        proof = self.mcp_status_hold()
+        self.assertEqual(proof["item_type"], "McpToolCall")
+        self.diagnostic(proof, "project", "ValueError", "completed_action", "redact_projection.py",
+                        'item["status"] == "completed" and isinstance(item.get("result"), dict)')
+        self.assertEqual(proof["record_type"], "event_msg")
+
+    def test_response_item_user_call_names_project(self):
+        proof = self.user_call_hold()
+        self.assertNotIn("item_type", proof)
+        self.diagnostic(proof, "project", "ValueError", "_project", "redact_projection.py",
+                        'p.get("role") != "user"')
+        self.assertEqual(proof["record_type"], "response_item")
+
+    def test_hold_histogram(self):
+        unknown, mcp, step = self.unknown_item_hold(), self.mcp_status_hold(), self.user_call_hold()
+        rows = [unknown, mcp, step, unknown, {"exit": 0, "unit": "U9999", "at": unknown["at"]}]
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, "--counts"],
+                                input=b"".join(json.dumps(row).encode() + b"\n" for row in rows),
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn(b"U0001", result.stdout)
+        self.assertNotIn(b"ZedUnknownItem", result.stdout)
+        self.assertNotIn(b"U9999", result.stdout)
+        self.assertEqual(json.loads(result.stdout), {"histogram": {"record": {
+            unknown["at"]: {"other": 2}, mcp["at"]: {"McpToolCall": 1},
+            step["at"]: {"response_item": 1}}}})
+
 
 if __name__ == "__main__":
     unittest.main()

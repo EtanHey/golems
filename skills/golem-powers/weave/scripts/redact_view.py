@@ -6,6 +6,7 @@ Run with python3 -I -B. Supply a trusted screening receipt digest independently.
 --selection contains checks.json and inventory/domain-units.jsonl. --screen names
 screen.json beside rescan.json. --output must already be private under the run.
 The only publication is OUTPUT/U####/view.json. Exit 2 always means hold.
+`--counts` reads one proof JSON object per stdin line and prints counts only.
 """
 import argparse
 from contextlib import redirect_stdout, suppress
@@ -307,6 +308,34 @@ class Parser(argparse.ArgumentParser):
         raise ValueError("arguments")
 
 
+def _sites(namespace):
+    return {f"{fn.__name__}:{line}" for fn in namespace.values()
+            if getattr(fn, "__globals__", None) is namespace
+            for _, _, line in fn.__code__.co_lines() if line}
+
+
+def batch_counts(lines):
+    """Histogram of reason, projection or view site, and closed-list type. No unit ids."""
+    histogram = {}
+    reasons = {"arguments", "scope", "selection", "scanner", "record", "residual", "size", "view", "gate"}
+    sites = _sites(globals()) | _sites(redact_projection.__dict__)
+    allowed = redact_projection.RECORD_TYPES | redact_projection.PAYLOAD_TYPES
+    for line in lines:
+        report = json.loads(line)
+        if report.get("exit") == 0:
+            continue
+        reason, at = report["reason"], report["at"]
+        redact_projection.require(reason in reasons and at in sites)
+        if at.split(":", 1)[0] in redact_projection.ITEM_SITES:
+            label = redact_projection.item_type(report.get("item_type"))
+        else:
+            kind = report.get("record_type")
+            label = kind if isinstance(kind, str) and kind in allowed else "other"
+        bucket = histogram.setdefault(reason, {}).setdefault(at, {})
+        bucket[label] = bucket.get(label, 0) + 1
+    return {"histogram": histogram}
+
+
 def main():
     os.umask(0o077)
     # Include setup in project and final validation/publication in expected.
@@ -317,12 +346,18 @@ def main():
     parser.add_argument("--unit", required=True)
     parser.add_argument("--screen-sha256", required=True)
     try:
+        if sys.argv[1:] == ["--counts"]:
+            print(json.dumps(batch_counts(sys.stdin), sort_keys=True))
+            return 0
         args = parser.parse_args()
         gate.require(re.fullmatch("U[0-9]{4}", args.unit))
         proof["unit"] = args.unit
         build(args, proof)
     except (Exception, SystemExit) as exc:
         proof["error"] = type(exc).__name__
+        located = redact_projection.diagnostic(exc)
+        if located:
+            proof.update(located)
         if hasattr(exc, "item_type"):
             proof["item_type"] = redact_projection.item_type(exc.item_type)
         # Location is optional. A failed path lookup must never expose the traceback.
@@ -339,7 +374,8 @@ def main():
             # A shared raising helper would collapse distinct checks to one line.
             if caller and site.tb_frame.f_code.co_name in ("require", "need"):
                 site = caller
-            if site is not None:
+            # Keep a projection frame's own site. Do not replace it with a callee.
+            if site is not None and "at" not in proof:
                 proof["at"] = f"{site.tb_frame.f_code.co_name}:{site.tb_lineno}"
     print(json.dumps(proof, sort_keys=True))
     return proof["exit"]
