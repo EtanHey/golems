@@ -3,8 +3,10 @@
 import json
 import argparse
 import contextlib
+import gzip
 import importlib.util
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -389,6 +391,74 @@ class CondenseCLI(unittest.TestCase):
         self.run_cli('inventory')
         self.assertEqual(self.rows('session-inventory.jsonl')[0]['worktree_path'],
                          '/synthetic/repo/.claude/worktrees/branch')
+
+    def census_with_change(self, change, *, archive=False):
+        module = self.module()
+        config = self.base / "domain.json"
+        config.write_text(json.dumps(dict(schema_version=1, domain="synthetic",
+            paths=["/synthetic/repo"], tools={"synthetic_build": "build"}, commands={})))
+        args = argparse.Namespace(mode="inventory-census", mac="synthetic-mac", output_dir=self.out,
+            claude_root=[self.claude], codex_root=[], max_record_bytes=1024, domain="synthetic",
+            domain_config=config, as_of="2026-10-02T00:00:00Z", t3_metadata=None)
+        source = self.claude / ("live.jsonl.gz" if archive else "live.jsonl")
+        tool = claude("assistant", [dict(type="tool_use", name="synthetic_build", input={})])
+        # A row at the cutoff is already in the prefix. The appended row is
+        # backdated so only the frozen EOF can keep it out of the operations.
+        rows = [claude("user", "Synthetic", cwd="/synthetic/repo"), dict(tool, timestamp=args.as_of)]
+        prefix = "".join(json.dumps(row) + "\n" for row in rows).encode()
+        extra = (json.dumps(tool) + "\n").encode()
+        if archive:
+            prefix, extra = gzip.compress(prefix), gzip.compress(extra)
+        source.write_bytes(prefix)
+        scan = module.domain_scan
+
+        def mutate(path, *args):
+            change(path, prefix, extra)
+            return scan(path, *args)
+
+        output = io.StringIO()
+        with patch.object(module, "domain_scan", mutate), contextlib.redirect_stdout(output):
+            self.assertEqual(module.run(args), 0)
+        return json.loads(output.getvalue()), len(prefix)
+
+    @staticmethod
+    def append_row(path, prefix, extra):
+        with path.open("ab") as handle:
+            handle.write(extra)
+
+    def test_domain_growth_ignores_appended_rows(self):
+        summary, size = self.census_with_change(self.append_row)
+        self.assertEqual(summary["grown_during_scan"], 1)
+        self.assertEqual(json.loads((self.out / "coverage.json").read_text())["grown_during_scan"], 1)
+        unit, = self.rows("domain-units.jsonl")
+        self.assertEqual(unit["copies"][0]["size"], size)
+        self.assertEqual(unit["operations"], [])
+
+    def test_domain_growth_refuses_prefix_rewrite(self):
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            self.census_with_change(lambda path, prefix, extra:
+                                    path.write_bytes(prefix.replace(b"Synthetic", b"Rewritten") + extra))
+
+    def test_domain_growth_refuses_truncation(self):
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            self.census_with_change(lambda path, prefix, extra: path.write_bytes(prefix[:-1]))
+
+    def test_domain_growth_refuses_replacement(self):
+        def replace(path, prefix, extra):
+            replacement = self.base / "replacement"
+            replacement.write_bytes(prefix + extra)
+            replacement.replace(path)
+
+        with self.assertRaisesRegex(ValueError, "source (changed|replaced)"):
+            self.census_with_change(replace)
+
+    def test_domain_growth_refuses_archive_append(self):
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            self.census_with_change(self.append_row, archive=True)
+
+    def test_domain_growth_refuses_same_size_mtime_change(self):
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            self.census_with_change(lambda path, prefix, extra: os.utime(path, (1, 1)))
 
     def test_pass_two_vanished_file_is_not_published(self):
         source=self.write(self.claude, 'vanish.jsonl', [claude('user', 'Synthetic vanishing input')])
