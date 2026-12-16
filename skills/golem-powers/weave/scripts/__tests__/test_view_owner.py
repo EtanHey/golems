@@ -67,7 +67,7 @@ class OwnerTest(unittest.TestCase):
                       event(19, kind="correction", turn_id="opaque-turn-12", text="quiet"))
         report = self.invoke(data)
         self.assertEqual(report["origins"], dict(owner=3, echo=1, relay=1, agent_user=1,
-                                                inherited=1, synthetic=1, uncertain=2, other=0))
+                                                inherited=1, pasted=0, synthetic=1, uncertain=2, other=0))
         rows = report["rows"]
         self.assertEqual([r["row"] for r in rows], list(range(10, 20)))
         self.assertEqual(len({r["event_ref"] for r in rows}), 10)
@@ -76,12 +76,12 @@ class OwnerTest(unittest.TestCase):
         self.assertNotEqual(rows[0]["turn_ref"], rows[2]["turn_ref"])
         self.assertEqual(rows[7]["actor"], "unknown")
         self.assertEqual([r["row"] for r in rows if r["uncertain"]], [17, 18])
-        self.assertEqual([len(r["markers"]) for r in rows], [4, 0, 4, 0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual([sum(m["count"] for m in r["markers"]) for r in rows],
+                         [4, 0, 4, 0, 0, 0, 0, 0, 0, 0])
         self.assertEqual(report["classes"]["emphasis"], 4)
         self.assertEqual(report["classes"]["repair"], 2)
         self.assertEqual(report["polarities"], dict(positive=2, negative=2, neutral=4, uncertain=0))
-        self.assertEqual(rows[0]["markers"][0],
-                         {"position": 5017, "class": "praise", "polarity": "positive"})
+        self.assertIn({"class": "praise", "polarity": "positive", "count": 1}, rows[0]["markers"])
         encoded = json.dumps(MAP, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         self.assertEqual(report["map_version"], hashlib.sha256(encoded.encode()).hexdigest())
         view = self.source.parent / "packed"
@@ -109,8 +109,67 @@ class OwnerTest(unittest.TestCase):
             {"literal": "aba", "class": "repetition", "polarity": "uncertain"}]}
         data = stream(event(10, text="ababa"))
         report = self.invoke(data, rules)
-        self.assertEqual([m["position"] for m in report["rows"][0]["markers"]], [0, 2])
+        self.assertEqual(report["rows"][0]["markers"],
+                         [{"class": "repetition", "polarity": "uncertain", "count": 2}])
+        self.assertEqual(report["classes"]["repetition"], 2)
+        self.assertEqual(report["polarities"]["uncertain"], 2)
         self.assertNotEqual(report["map_version"], self.invoke(data)["map_version"])
+
+    def test_paste_is_distinct_from_relay_and_inheritance(self):
+        data = stream(event(10, delivery="pasted", text=TEXT * 3),
+                      event(11, delivery="relay"), event(12, delivery="inherited"))
+        report = self.invoke(data)
+        self.assertEqual([r["origin"] for r in report["rows"]], ["pasted", "relay", "inherited"])
+        self.assertEqual(report["origins"]["pasted"], 1)
+        self.assertEqual(report["origins"]["uncertain"], 0)
+        self.assertEqual(report["origins"]["owner"], 0)
+        self.assertFalse(any(r["markers"] for r in report["rows"]))
+        self.assertFalse(any(report["classes"].values()))
+        self.assertFalse(any(report["polarities"].values()))
+
+    def test_mixed_turn_requires_event_boundaries(self):
+        typed = "LÚNA"
+        split = self.invoke(stream(event(10, text=typed),
+                                   event(11, delivery="pasted", turn_id="opaque-turn-10")))
+        first, second = split["rows"]
+        self.assertEqual(first["turn_ref"], second["turn_ref"])
+        self.assertEqual([first["origin"], second["origin"]], ["owner", "pasted"])
+        self.assertEqual(split["classes"]["praise"], 1)
+        self.assertEqual(sum(split["classes"].values()), 1)
+        self.assertEqual(second["markers"], [])
+        unsplit = self.invoke(stream(event(10, delivery="mixed", text=typed + TEXT)))
+        self.assertEqual(unsplit["rows"][0]["delivery"], "mixed")
+        self.assertTrue(unsplit["rows"][0]["uncertain"])
+        self.assertEqual(unsplit["origins"]["owner"], 0)
+        self.assertEqual(unsplit["origins"]["uncertain"], 1)
+        self.assertFalse(any(unsplit["classes"].values()))
+
+    def test_marker_fields_and_output_are_independent_of_word_order(self):
+        report = self.invoke(stream(event(10, text="לולו LÚNA")))
+        self.assertEqual(report["schema"], "owner-rows-v2")
+        for marker in report["rows"][0]["markers"]:
+            self.assertEqual(set(marker), {"class", "polarity", "count"})
+        self.assertEqual(report["rows"][0]["markers"], [
+            {"class": "emphasis", "polarity": "neutral", "count": 2},
+            {"class": "praise", "polarity": "positive", "count": 1},
+            {"class": "repair", "polarity": "negative", "count": 1},
+        ])
+        self.assertEqual(report, self.invoke(stream(event(10, text="LÚNA    לולו"))))
+
+    def test_literals_with_the_same_class_and_polarity_are_indistinguishable(self):
+        rules = dict(MAP, rules=[{"literal": word, "class": "praise", "polarity": "positive"}
+                                 for word in ("opal", "topaz")])
+        both = self.invoke(stream(event(10, text="opal topaz")), rules)
+        self.assertEqual(both["rows"][0]["markers"],
+                         [{"class": "praise", "polarity": "positive", "count": 2}])
+        self.assertEqual(both, self.invoke(stream(event(10, text="topaz topaz")), rules))
+
+    def test_reject_missing_evidence_keys(self):
+        for key in ("provenance", "role", "turn_id"):
+            with self.subTest(key=key):
+                row = event(11)
+                del row[key]
+                self.invoke(stream(event(10), row), invalid=True)
 
     def test_missing_and_conflicting_evidence(self):
         data = stream(event(10, provenance={}), event(11, delivery="unseen"),

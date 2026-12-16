@@ -6,12 +6,18 @@ or omit either provenance component when evidence is missing. Direct owner
 attribution requires positive evidence from the upstream producer. Neither a
 user role nor text similarity proves authorship.
 
+For owner input, direct certifies entirely authored text. Split typed and
+pasted or quoted blocks into separate direct and pasted events with the
+same turn_id. Use mixed when the producer cannot separate them. Mixed rows
+are uncertain. The classifier cannot detect an unlabelled paste in prose.
+
 The synthetic-markers-v1 object has a rules array of {literal, class, polarity}.
-Only owner rows contribute matches. Positions are zero-based code point offsets
-in NFC case-folded text. Counts include overlaps. Refs are SHA-256 digests of
+Only owner rows contribute matches. The owner-rows-v2 report groups overlapping
+matches by class and polarity without offsets or word order. Refs are SHA-256 digests of
 canonical JSON labels for joining within a stream. They are not anonymization.
 No implicit files, root discovery, native session parsing or text output.
 """
+from collections import Counter
 import hashlib
 from pathlib import Path
 import sys
@@ -20,7 +26,8 @@ import unicodedata
 import view_pack as pack
 
 
-ORIGINS = ("owner", "relay", "agent_user", "echo", "inherited", "synthetic", "uncertain", "other")
+INDIRECT = ("relay", "inherited", "synthetic", "pasted")
+ORIGINS = ("owner", "agent_user", "echo", *INDIRECT, "uncertain", "other")
 CLASSES = ("slang", "language_switch", "transcription", "emphasis", "repetition",
            "praise", "correction", "reask", "confusion", "repair")
 POLARITIES = ("positive", "negative", "neutral", "uncertain")
@@ -53,13 +60,15 @@ def marker_rules(mapping):
 
 def matches(text, rules):
     body = normalize(text)
-    hits = []
+    counts = Counter()
     for needle, category, polarity in rules:
         start = body.find(needle)
         while start >= 0:
-            hits.append({"position": start, "class": category, "polarity": polarity})
+            counts[category, polarity] += 1
             start = body.find(needle, start + 1)
-    return sorted(hits, key=lambda hit: hit["position"])
+    # First-seen order would still disclose the sequence of matches.
+    return [{"class": category, "polarity": polarity, "count": count}
+            for (category, polarity), count in sorted(counts.items())]
 
 
 def evidence(value, allowed):
@@ -72,7 +81,7 @@ def origin(kind, role, actor, delivery):
     # A validated backward link identifies an echo even if its author was the owner.
     if kind == "echo":
         return "echo"
-    if delivery in ("relay", "synthetic", "inherited"):
+    if delivery in INDIRECT:
         return delivery
     if delivery != "direct":
         return "uncertain"
@@ -90,7 +99,7 @@ def _classify(source, mapping):
     header, events = pack.expected(source)
     rules = list(marker_rules(mapping))
     report = {
-        "schema": "owner-rows-v1",
+        "schema": "owner-rows-v2",
         "stream_ref": digest(header["stream"]),
         "revision_ref": digest(header["revision"]),
         "map_version": digest(mapping),
@@ -106,8 +115,7 @@ def _classify(source, mapping):
             raise ValueError
         role = evidence(event["role"], ("user", "assistant", "tool", "system"))
         actor = evidence(provenance.get("actor", "unknown"), ("owner", "agent", "tool", "system"))
-        delivery = evidence(provenance.get("delivery", "unknown"),
-                            ("direct", "relay", "inherited", "synthetic"))
+        delivery = evidence(provenance.get("delivery", "unknown"), ("direct", "mixed", *INDIRECT))
         category = origin(event["kind"], role, actor, delivery)
         hits = matches(event["text"], rules) if category == "owner" else []
         row = {
@@ -121,8 +129,8 @@ def _classify(source, mapping):
         report["rows"].append(row)
         report["origins"][category] += 1
         for hit in hits:
-            report["classes"][hit["class"]] += 1
-            report["polarities"][hit["polarity"]] += 1
+            report["classes"][hit["class"]] += hit["count"]
+            report["polarities"][hit["polarity"]] += hit["count"]
     return report
 
 
