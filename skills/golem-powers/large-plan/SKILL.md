@@ -17,7 +17,7 @@ description: "Invoke before any git/gh and before starting another agent (delega
 - Lead launch instructions live in `/agent-routing` § Service tier and placement: "Read and follow <repo>/LEAD.md and the global LEAD.md" (`~/.codex/LEAD.md`).
 - **Claude seats:** invoke `/large-plan` with the Skill tool before the first plan action of a lane: making a plan, planning a feature batch or next steps, or kicking off a lead. Make it the first tool call, before any git/gh/grep orientation.
 - **Codex seats:** read this SKILL.md body (a file read) before that action; Codex has no Skill tool.
-- **A lead's kickoff brief** to a worker names the skills the worker invokes (`/large-plan`, `/agent-routing`, `/pr-loop`).
+- In the first message for a PR worker, put pre-read restrictions first, then the absolute assignment path and exactly one workflow from the child's machine. The kickoff brief selects [implementer](workflows/implementer.md) or [reviewer](workflows/reviewer.md). Both load `/large-plan`, `/agent-routing` and `/pr-loop`. Keep QA, phase evaluation and research on their own routes.
 - Standing ask: "Once its PRs land, invoke the updated skills at the start of each plan, dispatch or PR action." (Etan 2026-10-18, via orc collab)
 
 ## Before every dispatch

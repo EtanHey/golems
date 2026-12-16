@@ -44,7 +44,17 @@ for (const [name, phrases] of Object.entries(PHRASES)) {
     expect(section).toContain("Skill tool");
     expect(section).toContain("Codex");
     expect(section).toContain("SKILL.md");
-    expect(section).toContain("kickoff brief");
+    if (name === "large-plan") {
+      expect(section).toContain("kickoff brief");
+      for (const role of ["implementer", "reviewer"]) {
+        const file = `workflows/${role}.md`;
+        expect(section).toContain(`(${file})`);
+        const workflow = read(skill(name, file));
+        for (const required of Object.keys(PHRASES)) expect(workflow).toContain(`/${required}`);
+      }
+    } else {
+      expect(section).toContain("../large-plan/SKILL.md#kickoff-contract");
+    }
     expect(section).toContain(ORC_2350);
     expect(section).toContain("(Etan 2026-10-18, via orc collab)");
   });
