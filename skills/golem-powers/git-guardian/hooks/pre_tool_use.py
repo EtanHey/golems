@@ -604,54 +604,68 @@ def secret_bindings_uncertain(tokens, parser):
     return False
 
 
-def weave_redaction_log(command, cwd):
-    """A single literal pilot invocation, including all its side writes."""
-    # AIDEV-NOTE: 16 Dec owner ruling: the two weave redactors may mask
-    # docs.local copies. Only their stdout log gets a redirect exception.
-    if not cwd or not os.path.isabs(cwd) or 'secrets.log' not in command:
+def weave_redaction_logs(command):
+    """Prove the pilot's literal bindings before admitting its two redirects."""
+    # AIDEV-NOTE: 16 Dec owner ruling: only these weave tools may redact
+    # docs.local copies. Keep the raw quotes: "$m"safe is not "$msafe".
+    setup, _, body = command.partition('\n')
+    secrets = 'gtimeout 600 python3 -I "$t/redact-secrets.py" redact "$m"safe/*.txt > "$m".secret.log 2>&1'
+    gaps = 'gtimeout 600 python3 -I "$t/redact-gaps.py" redact "$m".gaps.json "$m"safe/*.txt > "$m".gaps.log 2>&1'
+    if body not in (secrets, secrets + ' && ' + gaps + '; echo redact=$?'):
         return False
-    if not re.fullmatch(r"""[a-zA-Z0-9_./ '"-]+ > [a-zA-Z0-9_./ '"-]+""", command):
+    # The only parent steps retrace phase3 and phase2. Neither may be
+    # a symlink, even if the final script would appear to be in the pilot.
+    match = re.fullmatch(
+        r'umask 077; b=(?P<run>/[a-zA-Z0-9_./-]+/docs\.local/weave/[a-zA-Z0-9_.-]+)/phase3/B5; '
+        r'p=(?P=run)/phase3/\.\./phase2; s=/[a-zA-Z0-9_./-]+; g=/[a-zA-Z0-9_./-]+; '
+        r'w=/[a-zA-Z0-9_./-]+; cd "\$b/work"; t="\$p/\.\./pilot/tool"; '
+        r'c="\$p/claude-stages/tool"; m=(?P<stem>[a-zA-Z0-9_-]+)', setup)
+    if not match:
         return False
-    argv = shlex.split(command)
-    if (len(argv) < 7 or argv[:2] != ['python3', '-I'] or argv[3] != 'redact'
-            or argv[-2] != '>'):
+    run, stem = Path(match['run']), match['stem']
+    if (run.parts[-3:-1] != ('docs.local', 'weave') or '..' in run.parts
+            or sensitive_path(stem.lower() + '.secret.log') or 'keychain' in stem.lower()
+            or any(part.lower() in {'.config', '.ssh', 'keychains'} for part in run.parts)):
         return False
-    base = Path(cwd)
-    script, log = base / argv[2], base / argv[-1]
-    targets = [base / word for word in argv[4:-2]]
-    gaps = script.name == 'redact-gaps.py'
-    if (not gaps and script.name != 'redact-secrets.py'
-            or script.parts[-6:-4] != ('docs.local', 'weave')
-            or script.parts[-3:-1] != ('pilot', 'tool')
-            or log.name != 'secrets.log'):
-        return False
-    root = script.parents[4]
+    tool = run / 'pilot/tool'
+    work = run / 'phase3/B5/work'
+    copies = work / (stem + 'safe')
+    paired = body != secrets
 
-    def safe_file(path, *, new=False):
-        if (not path.is_relative_to(root) or '..' in path.parts
-                or any(part.lower() in {'.config', '.ssh', 'keychains'} for part in path.parts)
-                or path.parent.resolve(strict=True) != path.parent):
-            return False
+    def regular(path, output=False):
         try:
             info = path.lstat()
         except FileNotFoundError:
-            return new
-        return not new and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            return output
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
     try:
-        if not safe_file(script) or not safe_file(log, new=True):
-            return False
-        if any(sensitive_path(p.name.lower()) or 'keychain' in p.name.lower()
-               or 'credentials' in p.name.lower() for p in targets):
-            return False
-        if gaps:
-            receipt = targets.pop(0)
-            if (receipt.suffix != '.json' or not safe_file(receipt, new=True)
-                    or not safe_file(Path(str(receipt) + '.tmp'), new=True)):
+        for directory in (run / 'phase2', tool, work, copies):
+            if (directory.resolve(strict=True) != directory or not directory.is_dir()
+                    or not os.access(directory, os.X_OK)):
                 return False
-        suffix = '.gapredact.tmp' if gaps else '.redact-tmp'
-        return bool(targets) and all(safe_file(p) and safe_file(Path(str(p) + suffix), new=True)
-                                     for p in targets)
+        outputs = ['.secret.log']
+        temps = ['.redact-tmp']
+        if not regular(tool / 'redact-secrets.py'):
+            return False
+        if paired:
+            if not regular(tool / 'redact-gaps.py'):
+                return False
+            outputs += ['.gaps.log', '.gaps.json', '.gaps.json.tmp']
+            temps.append('.gapredact.tmp')
+        if not all(regular(work / (stem + suffix), output=True) for suffix in outputs):
+            return False
+        found = False
+        for path in copies.iterdir():
+            name = path.name.lower()
+            if not name.endswith('.txt'):
+                continue
+            if (sensitive_path(name) or 'keychain' in name or 'credentials' in name
+                    or not regular(path) or not all(regular(copies / (path.name + suffix), output=True)
+                                                   for suffix in temps)):
+                return False
+            found |= path.name.endswith('.txt') and not path.name.startswith('.')
+        return found
     except (OSError, RuntimeError):
         return False
 
@@ -815,12 +829,14 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 return True
         return False
 
+    pilot_logs = False
     for i, token in enumerate(tokens[:-1]):
         write_position = i
         if isinstance(token, operator) and token.startswith('>') and guarded_target(tokens[i + 1]):
-            if depth == 0 and weave_redaction_log(command, cwd):
-                continue
-            return True
+            if not pilot_logs:
+                pilot_logs = depth == 0 and weave_redaction_logs(command)
+                if not pilot_logs:
+                    return True
     segments, segment, start = [], [], 0
     for index, token in enumerate(tokens):
         if isinstance(token, operator) and token in (';', '|', '||', '&&', '&', '(', ')', '\n'):

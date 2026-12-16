@@ -1,4 +1,4 @@
-"""Only synthetic command strings reach the real hook. No redactor runs."""
+"""The pilot command is data for the real hook. No redactor runs."""
 import pytest
 
 from test_secret_write_targets import hook, sandbox  # noqa: F401
@@ -11,79 +11,91 @@ def pilot(sandbox):
     tool = run / 'pilot/tool'
     work = run / 'phase3/B5/work'
     tool.mkdir(parents=True)
-    work.mkdir(parents=True)
+    (run / 'phase2').mkdir()
+    (work / 'm4asafe').mkdir(parents=True)
     for name in ('redact-secrets.py', 'redact-gaps.py', 'other.py'):
         (tool / name).write_text('# synthetic\n')
-    (work / 'copy.jsonl').write_text('{}\n')
-    return tool, work
+    (work / 'm4asafe/copy.txt').write_text('synthetic\n')
+    command = (
+        f'umask 077; b={run}/phase3/B5; p={run}/phase3/../phase2; '
+        f's={repo}/docs.local/plans/sample; g={run}/phase3/../phase2/synthesis/_work/det/gates.sh; '
+        f'w={repo}/skills/golem-powers/weave; cd "$b/work"; t="$p/../pilot/tool"; '
+        'c="$p/claude-stages/tool"; m=m4a\n'
+        'gtimeout 600 python3 -I "$t/redact-secrets.py" redact "$m"safe/*.txt > "$m".secret.log 2>&1 && '
+        'gtimeout 600 python3 -I "$t/redact-gaps.py" redact "$m".gaps.json "$m"safe/*.txt '
+        '> "$m".gaps.log 2>&1; echo redact=$?'
+    )
+    return command, work
 
 
-@pytest.mark.parametrize('name', ['redact-secrets.py', 'redact-gaps.py'])
-def test_weave_log(sandbox, pilot, name):
-    tool, work = pilot
-    receipt = f' "{work}/receipt.json"' if name == 'redact-gaps.py' else ''
-    command = f'python3 -I "{tool / name}" redact{receipt} "{work}/copy.jsonl" > "{work}/secrets.log"'
-    assert hook(command, sandbox) == (0, {})
+@pytest.mark.parametrize('pair', [False, True], ids=['secrets', 'secrets-and-gaps'])
+def test_weave_redaction(sandbox, pilot, pair):
+    command, _ = pilot
+    assert hook(command if pair else command.split(' && ')[0], sandbox) == (0, {})
 
 
-@pytest.mark.parametrize('target', [
-    '{work}/.env', '{work}/.env.local', '{work}/credentials.json', '{work}/login.keychain-db',
-    '{work}/client.pem', '{work}/client.key', '{work}/secrets.json', '~/.config/x', '~/.ssh/id_ed25519',
-    'outside', 'docs.local.evil/copy', 'docs.localfoo/copy', 'docs.local/../outside',
-    '{work}/link', '{work}/missing', '$UNKNOWN', '{work}/copy.jsonl outside',
+@pytest.mark.parametrize('before,after', [
+    ('redact-secrets.py', 'other.py'), ('redact-gaps.py', 'other.py'),
+    ('$p/../pilot/tool', '$p/../other/tool'), ('/docs.local/', '/docs.local.evil/'),
+    ('/docs.local/', '/docs.localfoo/'), ('/docs.local/', '/docs.local/../'),
+    ('cd "$b/work"', 'cd "$b/../../../../../outside"'),
+    ('m=m4a', 'm=$UNKNOWN'), ('m=m4a', 'm=../../../../../outside'),
+    ('"$m"safe/*.txt', '"$m"safe/*'), ('"$m"safe/*.txt', '~/.config/x'),
+    ('"$m".gaps.json', 'outside.json'), ('"$m".gaps.json', '~/.ssh/key'),
+    ('"$m".secret.log', '.env'), ('"$m".secret.log', '.env.local'),
+    ('"$m".secret.log', 'credentials.json'), ('"$m".secret.log', 'secrets.log'),
+    ('"$m".secret.log', '~/.config/x'), ('"$m".secret.log', 'login.keychain-db'),
+    ('"$m".gaps.log', '/outside/log'), ('"$m".gaps.log', '"$unknown".log'),
+    ('2>&1 &&', '2>&1; echo hi &&'), ('echo redact=$?', 'echo hi > .env'),
 ])
-def test_weave_unsafe_target(sandbox, pilot, target):
-    tool, work = pilot
-    _, repo = sandbox
-    for name in ('.env', '.env.local', 'credentials.json', 'login.keychain-db', 'client.pem',
-                 'client.key', 'secrets.json', 'copy.jsonl'):
-        (work / name).touch()
-    for name in ('outside', 'docs.local.evil/copy', 'docs.localfoo/copy'):
-        (repo / name).parent.mkdir(exist_ok=True)
-        (repo / name).touch()
-    (work / 'link').symlink_to(repo / 'outside')
-    command = f'python3 -I {tool}/redact-secrets.py redact {target.format(work=work)} > {work}/secrets.log'
+def test_weave_unproven_command(sandbox, pilot, before, after):
+    command, _ = pilot
+    assert before in command
+    code, decision = hook(command.replace(before, after), sandbox)
+    assert code == 2 and 'changing secret files' in decision['reason']
+
+
+@pytest.mark.parametrize('link', [
+    'm4a.secret.log', 'm4a.gaps.log', 'm4a.gaps.json', 'm4a.gaps.json.tmp',
+    'm4asafe/other.txt', 'm4asafe/copy.txt.redact-tmp', 'm4asafe/copy.txt.gapredact.tmp',
+])
+def test_weave_link(sandbox, pilot, link):
+    command, work = pilot
+    outside = sandbox[1] / 'outside'
+    outside.touch()
+    (work / link).symlink_to(outside)
     code, decision = hook(command, sandbox)
     assert code == 2 and 'changing secret files' in decision['reason']
 
 
-@pytest.mark.parametrize('log', [
-    'secrets.log', '{work}/.env', '{work}/credentials.json', '{work}/secrets.json',
-    '{work}/secrets.log', '{work}/alias/secrets.log',
-])
-def test_weave_only_fresh_local_log(sandbox, pilot, log):
-    tool, work = pilot
-    (work / 'secrets.log').touch()
-    (work / 'alias').symlink_to(sandbox[1], target_is_directory=True)
-    command = f'python3 -I {tool}/redact-secrets.py redact {work}/copy.jsonl > {log.format(work=work)}'
+@pytest.mark.parametrize('name', ['.env.txt', 'credentials.txt', 'login.keychain.txt', 'secrets.txt'])
+def test_weave_sensitive_match(sandbox, pilot, name):
+    command, work = pilot
+    (work / 'm4asafe' / name).touch()
     code, decision = hook(command, sandbox)
     assert code == 2 and 'changing secret files' in decision['reason']
 
 
-@pytest.mark.parametrize('command', [
-    'python3 -I {tool}/other.py redact {copy}',
-    'python3 -I {work}/redact-secrets.py redact {copy}',
-    'python3 -I {tool}/redact-gaps.py redact outside.json {copy}',
-    'python3 -I {tool}/redact-gaps.py redact {work}/.env {copy}',
-    'python3 -I {tool}/redact-secrets.py scan {copy}',
-    'python3 -I {tool}/redact-secrets.py redact {copy} ; echo hi',
-    'echo hi',
-])
-def test_weave_other_writer(sandbox, pilot, command):
-    tool, work = pilot
-    (work / 'redact-secrets.py').touch()
-    command = command.format(tool=tool, work=work, copy=work / 'copy.jsonl')
-    code, decision = hook(f'{command} > {work}/secrets.log', sandbox)
+def test_weave_no_matches(sandbox, pilot):
+    command, work = pilot
+    (work / 'm4asafe').rename(work / 'other')
+    (work / 'm4asafe').mkdir()
+    code, decision = hook(command, sandbox)
     assert code == 2 and 'changing secret files' in decision['reason']
 
 
-@pytest.mark.parametrize('link', ['secrets.log', 'copy.jsonl.redact-tmp', 'copy.jsonl.gapredact.tmp',
-                                  'receipt.json', 'receipt.json.tmp'])
-def test_weave_side_write_link(sandbox, pilot, link):
-    tool, work = pilot
-    (work / link).symlink_to(sandbox[1] / 'outside')
-    args = ('redact-secrets.py redact' if link.endswith('redact-tmp')
-            else f'redact-gaps.py redact {work}/receipt.json')
-    command = f'python3 -I {tool}/{args} {work}/copy.jsonl > {work}/secrets.log'
+@pytest.mark.parametrize('directory', ['phase2', 'pilot/tool', 'phase3/B5/work', 'phase3/B5/work/m4asafe'])
+def test_weave_directory_link(sandbox, pilot, directory):
+    command, work = pilot
+    original = work.parents[2] / directory
+    outside = sandbox[1] / 'outside'
+    original.rename(outside)
+    original.symlink_to(outside, target_is_directory=True)
     code, decision = hook(command, sandbox)
+    assert code == 2 and 'changing secret files' in decision['reason']
+
+
+def test_shell_edit_stays_refused(sandbox, pilot):
+    _, work = pilot
+    code, decision = hook(f"sed -i '' 's/a/b/' {work}/secrets.log", sandbox)
     assert code == 2 and 'changing secret files' in decision['reason']
