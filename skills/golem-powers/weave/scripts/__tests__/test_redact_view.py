@@ -181,6 +181,33 @@ if __name__ == "__main__":
         self.assertEqual((receipt["step"], receipt["error"], receipt["at"]),
                          (step, error, f"{function}:{line}"))
 
+    def argument_hold(self, *command):
+        proc = subprocess.run([sys.executable, "-I", "-B", *command, "--unit", "X"],
+                              capture_output=True, timeout=30)
+        self.assertFalse(proc.stderr)
+        self.assertEqual(proc.returncode, 2)
+        proof = json.loads(proc.stdout)
+        self.assertEqual((proof["exit"], proof["reason"], proof["error"]),
+                         (2, "arguments", "ValueError"))
+        return proof
+
+    def test_symlinked_scripts(self):
+        link = self.root / "current"
+        link.symlink_to(SCRIPTS, target_is_directory=True)
+        self.diagnostic(self.argument_hold(link / CLI.name), "project", "ValueError",
+                        "error", "redact_view.py", 'raise ValueError("arguments")')
+
+    def test_no_script_frame(self):
+        # Point the diagnostics root away from all compiled code in this process.
+        proof = self.argument_hold("-c", f"""
+import sys
+sys.path.insert(0, {str(SCRIPTS)!r})
+import redact_view as cli
+cli.__file__ = {str(self.root / CLI.name)!r}
+sys.exit(cli.main())
+""")
+        self.assertNotIn("at", proof)
+
     def test_mask_no_text(self):
         marker = "fixture" + "-private" + "-field"
         path = self.root / "pilot/tool/redact-email.py"
