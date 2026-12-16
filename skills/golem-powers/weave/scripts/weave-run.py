@@ -31,12 +31,14 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -68,7 +70,41 @@ def _is_noise_session(path) -> bool:
     return "subagents" in path.parts
 
 
+def discover_domain(args):
+    path = args.domain_manifest
+    receipt = json.loads(path.with_name("coverage.json").read_text())
+    data = path.read_bytes()
+    if (receipt["schema_version"] != 1 or not receipt["valid"] or
+            datetime.fromisoformat(receipt["as_of"]).tzinfo is None or
+            receipt["sha256"] != hashlib.sha256(data).hexdigest()):
+        raise ValueError("invalid or incomplete domain inventory")
+    sessions = {}
+    for line in data.splitlines():
+        unit = json.loads(line)
+        key = unit["unit_id"]
+        if (unit["schema_version"] != 1 or unit["as_of"] != receipt["as_of"] or
+                unit["domain"] != receipt["domain"] or key in sessions or not unit["copies"]):
+            raise ValueError("inconsistent domain unit")
+        plain = [c for c in unit["copies"] if c["src"].endswith(".jsonl")]
+        if not plain:
+            raise ValueError("domain unit needs a plain JSONL copy for preparation")
+        copy = max(plain, key=lambda c: (bool(c["reasons"]), c["size"]))
+        sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],
+                             size=copy["size"], mtime=copy["mtime"], centerpiece=False,
+                             uncertainty=unit.get("uncertainty", []))
+    if len(sessions) != receipt["admitted"]:
+        raise ValueError("partial domain inventory")
+    wd = Path(args.workdir)
+    wd.mkdir(parents=True, exist_ok=True)
+    manifest = dict(sessions=list(sessions.values()), deliberate_exclusions=[], coverage=receipt)
+    (wd / "corpus-manifest.json").write_text(json.dumps(manifest, indent=2))
+    print(f"DISCOVERED {len(sessions)} sessions from domain inventory")
+    return 0
+
+
 def discover(args) -> int:
+    if getattr(args, "domain_manifest", None):
+        return discover_domain(args)
     cutoff = time.time() - args.hours * 3600
     exclude_self = getattr(args, "exclude_self", None)
     sessions = []
@@ -263,6 +299,7 @@ def main() -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("discover"); d.set_defaults(func=discover)
+    d.add_argument("--domain-manifest", type=Path, help="exact domain-units.jsonl with adjacent coverage.json")
     d.add_argument("--hours", type=float, default=24)
     d.add_argument("--workdir", required=True)
     d.add_argument("--centerpiece-repo", default="orchestrator")
