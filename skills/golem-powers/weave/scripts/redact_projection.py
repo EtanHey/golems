@@ -87,8 +87,7 @@ def record_label(record):
 
 def diagnostic(exc):
     """Projection frame plus closed-list types. No path, message, or raw tag."""
-    at = item = None
-    record = None
+    at = item = record = None
     tb = exc.__traceback__
     while tb is not None:
         frame = tb.tb_frame
@@ -98,13 +97,14 @@ def diagnostic(exc):
             if code is _project.__code__:
                 record = frame.f_locals.get("record")
             if code.co_name in ITEM_SITES:
-                found = frame.f_locals.get("item")
-                if isinstance(found, dict):
+                if isinstance(found := frame.f_locals.get("item"), dict):
                     item = found
         tb = tb.tb_next
     if at is None:
         return None
     out = dict(at=at, record_type=record_label(record))
+    if hasattr(exc, "mirror_mismatches"):
+        out["mirror_mismatches"] = exc.mirror_mismatches
     if at.split(":", 1)[0] in ITEM_SITES:
         out["item_type"] = item_type(item.get("type") if isinstance(item, dict) else None)
     return out
@@ -297,15 +297,15 @@ def _project(unit, wanted, state):
     messages, mirrors, actions, kinds = Counter(), Counter(), Counter(), Counter()
     native, outputs = Counter(), Counter()
     current = None
-    body_bytes = 0
-    identities = []
+    turn_indices, mirror_shapes = {}, {}
+    body_bytes, identities = 0, []
     for n, (raw, record) in enumerate(domain_source.decoded_records(unit["copies"][0]), 1):
         require(b"data:image/" not in raw and b"data:audio/" not in raw)
         p = record["payload"]
         check_content(record)
         check_content(p)
-        channel, tag = record["type"], p.get("type")
-        pair = channel, tag
+        pair = channel, tag = record["type"], p.get("type")
+        remember_turn(turn_indices, p.get("turn_id"))
         if pair == ("session_meta", None):
             sid = p.get("id") or p["session_id"]
             require(label(sid))
@@ -376,7 +376,7 @@ def _project(unit, wanted, state):
                             and isinstance(b["text"], str) and not b.keys() - {"type", "text", "text_elements"}
                             for b in parts))
                     role = "owner" if item["type"] == "UserMessage" else "agent"
-                    mirrors[turn, role, condense.text(parts)] += 1
+                    remember_mirror(mirrors, mirror_shapes, turn, role, parts)
                     continue
                 ident = ("item", item["id"])
                 require(label(item["id"]) and ident not in completed)
@@ -450,11 +450,14 @@ def _project(unit, wanted, state):
                 event.update(call_id=call, tool=tool)
             events.append(event)
 
-    # view_pack.expected also rejects duplicate or out-of-order results.
     require(not any(native.values()))
     require(identities == [unit["unit_id"]])
     require(events)
-    require(not (mirrors - messages))
+    try:
+        require(not (mirrors - messages))
+    except ValueError as exc:
+        exc.mirror_mismatches = mirror_account(mirrors - messages, messages, turn_indices, mirror_shapes)
+        raise
     require(sum(e["kind"] == "result" for e in events) == len(calls))
     require(n == wanted["records"])
     require(sum(kinds.values()) == wanted["events"])
@@ -462,3 +465,61 @@ def _project(unit, wanted, state):
     require(body_bytes == wanted["body_bytes"])
     return dict(stream=wanted["unit"], revision="masked-v1", first=1, last=len(events),
                 last_complete=events[-1]["id"], events=events)
+
+
+MIRROR_CATEGORIES = frozenset({
+    "role_swapped", "other_turn", "whitespace_only", "prefix", "same_turn_other_text",
+    "duplicate_mirror", "no_message_in_turn",
+})
+MIRROR_LIMIT = 20
+
+
+def remember_turn(indices, turn_id):
+    # Include turns without projected events, leaving view numbering untouched.
+    if isinstance(turn_id, str) and turn_id:
+        indices.setdefault(turn_id, len(indices) + 1)
+
+
+def remember_mirror(mirrors, shapes, turn, role, parts):
+    key = turn, role, condense.text(parts)
+    mirrors[key] += 1
+    shapes[key] = len(parts), any(part.get("text_elements") for part in parts)
+
+
+def mirror_category(key, messages, indices):
+    turn, role, text = key
+    other = "agent" if role == "owner" else "owner"
+    if (turn, other, text) in messages:
+        return dict(category="role_swapped")
+    candidates = []
+    for tid, kind, body in messages:
+        if kind != role:
+            continue
+        if tid != turn and body == text:
+            return dict(category="other_turn", turn_delta=indices[tid] - indices[turn])
+        if tid == turn and body != text:
+            candidates.append(body)
+    if candidates:
+        words = text.split()
+        if any(body.split() == words for body in candidates):
+            return dict(category="whitespace_only")
+        for body in candidates:
+            if body.startswith(text) or text.startswith(body):
+                return dict(category="prefix", message_chars=len(body))
+        closest = min(candidates, key=lambda body: abs(len(body) - len(text)))
+        return dict(category="same_turn_other_text", message_chars=len(closest))
+    return dict(category="duplicate_mirror" if key in messages else "no_message_in_turn")
+
+
+def mirror_account(unmatched, messages, indices, shapes):
+    """Bound comparisons and output by distinct keys, in first mirror order."""
+    entries = []
+    for key, excess in unmatched.items():
+        turn, role, text = key
+        parts, elements = shapes[key]
+        entries.append(dict(role=role, turn_index=indices[turn], excess=excess, mirror_chars=len(text),
+                            mirror_parts=parts, has_text_elements=elements,
+                            **mirror_category(key, messages, indices)))
+        if len(entries) == MIRROR_LIMIT:
+            break
+    return dict(total=len(unmatched), entries=entries)

@@ -428,6 +428,68 @@ sys.exit(cli.main())
                 sites.append(receipt["at"])
         self.assertEqual(len(sites), len(set(sites)))
 
+    def mirror_hold(self, body, *extra):
+        self.fixture("widened", body, extra=extra)
+        proof = self.invoke("record", forbidden="canary-")
+        self.diagnostic(proof, "project", "ValueError", "_project", "redact_projection.py",
+                        "require(not (mirrors - messages))")
+        self.assertEqual(proof["at"], "_project:457")
+        self.assertEqual(proof["record_type"], "event_msg")
+        self.assertNotIn("canary-", json.dumps(proof))
+        self.assertFalse(list(self.out.rglob("*")))
+        return proof
+
+    def test_mirror_categories(self):
+        body = "canary-message"
+        turn = dict(type="turn_context", payload=dict(turn_id="canary-turn"))
+        later = dict(type="event_msg", payload=dict(type="task_started", turn_id="canary-next"))
+        agent = dict(type="response_item", payload=dict(type="message", role="assistant", content=body))
+        near = "canary-nearer"
+        neighbor = dict(type="response_item", payload=dict(type="message", role="user", content=near))
+        cases = [
+            ("role_swapped", "agent", [turn, agent, later,
+                                      dict(type="response_item", payload=dict(
+                                          type="message", role="user", content=body))], body, 3, {}),
+            ("other_turn", "owner", [turn, later], body, 3, {"turn_delta": -2}),
+            ("whitespace_only", "owner", [dict(type="response_item", payload=dict(
+                type="message", role="user", content="canary-left   canary-right"))],
+             "canary-left\ncanary-right", 1, {}),
+            ("prefix", "owner", [], body + "漢", 1, {"message_chars": len(body)}),
+            ("same_turn_other_text", "owner", [neighbor], "canary-else", 1, {"message_chars": len(near)}),
+            ("duplicate_mirror", "owner", [], body, 1, {}),
+            ("no_message_in_turn", "agent", [], "canary-absent", 1, {}),
+        ]
+        for category, role, preceding, text, index, fields in cases:
+            with self.subTest(category=category):
+                parts = [dict(type="Text", text=part) for part in text.split("\n")]
+                parts[-1]["text_elements"] = ["canary-element"]
+                mirror = completed(type="AgentMessage" if role == "agent" else "UserMessage", content=parts)
+                copies = 3 if category == "duplicate_mirror" else 1
+                proof = self.mirror_hold(body, *preceding, *([mirror] * copies))
+                expected = dict(role=role, turn_index=index, mirror_chars=len(text), mirror_parts=len(parts),
+                                has_text_elements=True, excess=2 if copies == 3 else 1, category=category, **fields)
+                self.assertEqual(proof.get("mirror_mismatches"), dict(total=1, entries=[expected]))
+
+    def test_mirror_cap_and_counts(self):
+        mirrors = [completed(type="UserMessage", content=[dict(text="canary-" + "x" * n, text_elements=[])])
+                   for n in range(1, 24)]
+        proof = self.mirror_hold("canary-message", *mirrors, mirrors[0])
+        account = proof.get("mirror_mismatches", {})
+        self.assertEqual(account.get("total"), 23)
+        self.assertEqual(account["entries"], [
+            dict(role="owner", turn_index=1, mirror_chars=len("canary-") + n, mirror_parts=1,
+                 has_text_elements=False, excess=2 if n == 1 else 1, category="same_turn_other_text",
+                 message_chars=len("canary-message")) for n in range(1, 21)])
+        legacy = {k: v for k, v in proof.items() if k != "mirror_mismatches"}
+        forged = dict(proof, mirror_mismatches=dict(total=1, entries=[dict(category="canary-untrusted")]))
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, "--counts"],
+                                input="".join(json.dumps(p) + "\n" for p in [proof, legacy, forged]),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(json.loads(result.stdout), {"histogram": {"record": {
+            proof["at"]: {"event_msg": 3, "same_turn_other_text": 20}}}})
+
     def test_mismatch(self):
         self.fixture("widened", identifier())
         write(self.root / "pilot/tool/redact-email.py", b"raise RuntimeError()")
