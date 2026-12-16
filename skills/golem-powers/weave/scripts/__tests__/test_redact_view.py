@@ -115,11 +115,13 @@ if __name__ == "__main__":
         self.anchor = write(self.screen, dict(pin_before=pin, pin_after=pin, checks=checks, rescan=rescan,
                                               rows=[row], exit=0))
 
-    def invoke(self, reason=None):
-        proc = subprocess.run([sys.executable, "-I", "-B", CLI, "--root", self.root, "--run", self.run_dir,
+    def invoke(self, reason=None, *, command=(CLI,), forbidden=None):
+        proc = subprocess.run([sys.executable, "-I", "-B", *command, "--root", self.root, "--run", self.run_dir,
                                "--selection", self.selection, "--screen", self.screen, "--screen-sha256",
                                self.anchor, "--output", self.out, "--unit", LABEL],
                               capture_output=True, timeout=30)
+        if forbidden:
+            self.assertFalse(forbidden.encode() in proc.stdout + proc.stderr)
         self.assertFalse(bool(proc.stderr))
         self.assertEqual(proc.returncode, 2 if reason else 0)
         receipt = json.loads(proc.stdout)
@@ -128,6 +130,11 @@ if __name__ == "__main__":
         self.assertEqual(receipt.get("reason"), reason)
         if reason:
             self.assertFalse(list(self.out.iterdir()))
+            self.assertIn(receipt["step"], ("project", "mask", "expected"))
+            self.assertRegex(receipt["at"], r"^\w+:\d+$")
+            self.assertTrue(receipt["error"].isidentifier())
+        else:
+            self.assertFalse({"step", "error", "at"} & receipt.keys())
         return receipt
 
     def masked(self, group, value):
@@ -168,9 +175,77 @@ if __name__ == "__main__":
         self.assertEqual(proof["bound"], 300000)
         self.assertGreater(proof["bytes"], proof["bound"])
 
-    def test_unknown(self):
+    def diagnostic(self, receipt, step, error, function, script, statement):
+        lines = (SCRIPTS / script).read_text().splitlines()
+        line, = [n for n, code in enumerate(lines, 1) if statement in code]
+        self.assertEqual((receipt["step"], receipt["error"], receipt["at"]),
+                         (step, error, f"{function}:{line}"))
+
+    def argument_hold(self, *command):
+        proc = subprocess.run([sys.executable, "-I", "-B", *command, "--unit", "X"],
+                              capture_output=True, timeout=30)
+        self.assertFalse(proc.stderr)
+        self.assertEqual(proc.returncode, 2)
+        proof = json.loads(proc.stdout)
+        self.assertEqual((proof["exit"], proof["reason"], proof["error"]),
+                         (2, "arguments", "ValueError"))
+        return proof
+
+    def test_symlinked_scripts(self):
+        link = self.root / "current"
+        link.symlink_to(SCRIPTS, target_is_directory=True)
+        self.diagnostic(self.argument_hold(link / CLI.name), "project", "ValueError",
+                        "error", "redact_view.py", 'raise ValueError("arguments")')
+
+    def test_no_script_frame(self):
+        # Point the diagnostics root away from all compiled code in this process.
+        proof = self.argument_hold("-c", f"""
+import sys
+sys.path.insert(0, {str(SCRIPTS)!r})
+import redact_view as cli
+cli.__file__ = {str(self.root / CLI.name)!r}
+sys.exit(cli.main())
+""")
+        self.assertNotIn("at", proof)
+
+    def test_mask_no_text(self):
+        marker = "fixture" + "-private" + "-field"
+        path = self.root / "pilot/tool/redact-email.py"
+        code = path.read_bytes().replace(b"return False", b"raise KeyError(local)")
+        self.pin["scanner_versions"]["redact-email"] = write(path, code)
+        self.fixture("redact-email", marker + "@" + "mail.org")
+        proof = self.invoke("record", forbidden=marker)
+        self.assertFalse(marker in json.dumps(proof))
+        self.diagnostic(proof, "mask", "KeyError", "spans", "redact_view.py",
+                        'if not self.email["keep"]')
+
+    def test_expected(self):
+        self.fixture("widened", identifier())
+        # Remove provenance at the projection boundary to exercise the real oracle.
+        command = ("-c", f"""
+import sys
+sys.path.insert(0, {str(SCRIPTS)!r})
+import redact_view as cli
+project = cli.redact_projection.project
+def malformed(unit, wanted):
+    return dict(project(unit, wanted), stream="")
+cli.redact_projection.project = malformed
+sys.exit(cli.main())
+""")
+        self.diagnostic(self.invoke("record", command=command), "expected", "InvalidView",
+                        "expected", "view_pack.py", "require(set(header) ==")
+
+    def test_distinct_projection_require_sites(self):
         self.fixture("widened", identifier(), unknown=True)
-        self.invoke("record")
+        unknown = self.invoke("record")
+        self.fixture("widened", identifier(), extra=[
+            dict(type="turn_context", payload=dict(turn_id=""))])
+        empty_turn = self.invoke("record")
+        self.assertNotEqual(unknown["at"], empty_turn["at"])
+        self.diagnostic(unknown, "project", "ValueError", "_project",
+                        "redact_projection.py", "require(len(rows) == 1)")
+        self.diagnostic(empty_turn, "project", "ValueError", "_project",
+                        "redact_projection.py", "require(label(current))")
 
     def test_mismatch(self):
         self.fixture("widened", identifier())
