@@ -1039,7 +1039,9 @@ SHELL_OPERATORS = {"<<": "heredoc", "$(": "command_substitution", "<(": "process
                    ">(": "process_substitution", "`": "backtick", "'": "unterminated_quote",
                    '"': "unterminated_quote"}
 WRAPPER_NAMES = {"timeout", "nohup", "env", "sudo", "xargs", "nice", "time", "caffeinate",
-                 "uv", "npx", "bunx", "pnpm", "poetry", "pipx", "docker", "ssh", "bash", "sh", "zsh"}
+                 "uv", "npx", "bunx", "pnpm", "poetry", "pipx", "docker", "ssh", "bash", "sh", "zsh",
+                 "python", "python3", "node", "ruby", "perl", "fish", "dash", "ksh", "osascript",
+                 "deno", "bun", "gtimeout", "script", "su", "screen", "tmux", "ash", "csh", "tcsh", "mksh"}
 REASON_CLASSES = {
     "unsupported_shell_syntax": {*SHELL_OPERATORS.values(), "quoted_substitution", "shlex_error"},
     "unknown_shell_wrapper": WRAPPER_NAMES | {"other"},
@@ -1798,7 +1800,8 @@ def main():
     parser.add_argument("--adjudicate-reasons", action="store_true",
                         help="only report Claude domain adjudication counts on stdout")
     parser.add_argument("--reason-classes", action="store_true",
-                        help="split syntax and wrapper counts by fixed class with --adjudicate-reasons")
+                        help="split syntax and wrapper counts by fixed class with --adjudicate-reasons. "
+                             "Wrapper classes: " + ", ".join(sorted(REASON_CLASSES["unknown_shell_wrapper"])))
     args = parser.parse_args()
     if args.reason_classes and not args.adjudicate_reasons:
         parser.error("--reason-classes requires --adjudicate-reasons")
