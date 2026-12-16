@@ -227,6 +227,54 @@ class GuardedRemoveTests(unittest.TestCase):
         self.write_archive_proof()
         self.assert_refused(entry, 'scanner HOLD')
 
+    def test_verified_archive_pack_held(self):
+        entry = self.archive_fixture()
+        self.proof['pack']['held'] = {'x': 'r'}
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_scanner_held_rows(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['held'] = ['x']
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_scanner_reasons(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['reasons'] = {'x': 'r'}
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_already_removed(self):
+        entry = self.archive_fixture()
+        self.proof['verify']['removed_at'] = '2026-01-03'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'verify.json status is not verified')
+
+    def test_verified_archive_scanner_member_mismatch(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['members'][0] = dict(self.proof['MANIFEST']['files'][0], sha256='b' * 64)
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner members disagree with MANIFEST.json')
+
+    def test_verified_archive_member_count(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['files'] = 2
+        self.write_archive_proof()
+        self.assert_refused(entry, 'member count or byte total mismatch')
+
+    def test_verified_archive_byte_total(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['bytes'] = 5
+        self.write_archive_proof()
+        self.assert_refused(entry, 'member count or byte total mismatch')
+
+    def test_verified_archive_download_name(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['download'] = str(self.home / 'readback' / 'other.tar.gz')
+        self.write_archive_proof()
+        self.assert_refused(entry, 'archive path mismatch')
+
     def test_verified_archive_held_tsv(self):
         entry = self.archive_fixture()
         self.write_archive_proof('notes/page.txt\tHOLD\n')
