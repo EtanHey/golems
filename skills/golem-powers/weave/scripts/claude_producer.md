@@ -1,0 +1,60 @@
+# Screen one Claude unit
+
+Run from a trusted, reviewed installation. Keep all inputs, the destination
+parent and receipts private. The caller supplies one approved pin and its
+independently recorded SHA-256. Never derive that expected value from an
+unreviewed file at invocation time.
+
+```sh
+python3 -I -B claude_producer.py PIN.json EXPECTED_PIN_SHA256 NEW_DIRECTORY
+```
+
+The pin is a per-unit JSON object. Use absolute paths except for the two
+index paths relative to the scanner root. See the synthetic example in
+`__tests__/test_claude_producer.py`.
+
+| Fields | Required evidence |
+| --- | --- |
+| `unit`, `unit_id` | Approved label matching `U[0-9]{4}` and exact domain census key |
+| `domain`, `cwd` | Census domain and allowed absolute working directory |
+| `inventory`, `coverage_sha256`, `edges_sha256` | Domain inventory directory and digests of coverage.json and edges.jsonl. Coverage binds domain-units.jsonl. |
+| `prior`, `prior_sha256` | Independent session-inventory.jsonl path and digest |
+| `scripts` | Filename to digest for claude_producer.py, condense.py, domain_source.py, view_pack.py, view_owner.py, view_check.py and privacy_gate.py |
+| `root`, `scanner_versions` | Trusted scanner root and privacy_gate versions map including grep and gate. The index digest is replaced for each pass. |
+| `index` | Object with `built_utc`, `required_since`, `receipt`, `receipt_sha256`, `path`, `sha256` and `historical_sha256`. Rebase the receipt path to the scanner root. Historical comparisons use side/hotvals/HASHES.json. |
+
+## Provider-specific checks
+
+Codex has session metadata, turn context and mirrored message channels.
+Its existing producer stays in charge of those units. Claude can reuse a
+session ID across native children. The prior file path, native agent ID,
+parent unit, unique main identity and native edge must agree. A fork alone
+cannot establish parentage. A main unit with an outstanding child in the
+prior inventory stays held. Only single-copy M4 main and native units qualify.
+
+Every Claude record must agree on the session. Undated bookkeeping uses
+the census allowlist. A request snapshot run needs a following dated
+record in the same session before the exclusive cutoff. Neither contributes
+events. A user message with text starts a turn. A tool result alone stays
+in the current turn. User text has mixed provenance. Thinking is counted
+and omitted. Unknown blocks, media, incomplete spans, ambiguous identities,
+adjudication, uncertainty and broken call links hold the whole unit.
+
+## Outputs
+
+The producer screens complete event bodies, then the source, then twice
+screens the source, owner report, packed manifest and every overflow file.
+Each pass requires all nine groups with both current and historical indexes.
+The complete event bodies and the packed view including overflow must each
+fit 300,000 bytes. The owner report and proof files are private sidecars.
+The temporary view_check plan tests reconstruction and coverage only.
+It makes no claim about a reader having seen the view.
+
+Exit 0 publishes the private directory with checks, preflight, source,
+owner, view, scanner receipts and proof. Verify the ordered hashes before
+any later use. Reader delivery needs its own authorization. Exit 2 leaves
+no new destination. A size deferral or hold reports counts and the first
+blocking reason. Scanner failure counts describe the unit, never an
+estimate of how many matches occurred. A separate redaction stage can
+use the approved input reference to process a held unit in private.
+Any transformed candidate needs fresh screening and binding.

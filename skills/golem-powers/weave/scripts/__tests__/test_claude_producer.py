@@ -1,0 +1,239 @@
+"""Exercise the public CLI on two real census passes over a synthetic root."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+S = Path(__file__).resolve().parents[1]
+CLI = S / "claude_producer.py"
+STAMP = "2025-01-01T00:00:00Z"
+END = "2025-02-01T00:00:00Z"
+SCRIPTS = ("condense", "domain_source", "view_pack", "view_owner", "view_check",
+           "privacy_gate", "claude_producer")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def message(role, content, **extra):
+    return dict(type=role, timestamp=STAMP, sessionId="main", cwd="/sample",
+                isSidechain=False, message=dict(role=role, content=content), **extra)
+
+
+ASK = message("user", "garden")
+ANSWER = message("assistant", "rain")
+BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
+
+
+class ClaudeProducer(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.inputs = self.root / "inputs"
+        self.inputs.mkdir()
+        self.output = self.root / "candidate"
+        self.versions = {"grep": digest(Path("/usr/bin/grep")), "gate": digest(S / "privacy_gate.py")}
+        # External scanner protocol doubles. The gate's built-in checks run unchanged.
+        for name in ("redact-secrets", "redact-gaps", "livekit-ids", "redact-email",
+                     "residual-count", "shapes", "hotvals"):
+            folder = "phase2/claude-stages/tool" if name in ("shapes", "hotvals") else "pilot/tool"
+            path = self.root / folder / (name + ".py")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"""import sys, json
+sys.path.insert(0, {str(S)!r})
+import privacy_gate
+name = {name!r}
+n = len(sys.argv) - (1 if name == 'residual-count' else 3 if name == 'hotvals' else 2)
+obj = privacy_gate.clean_reports(n)[name]
+print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
+""")
+            self.versions[name] = digest(path)
+        historical = self.root / "side/hotvals/HASHES.json"
+        historical.parent.mkdir(parents=True)
+        historical.write_text(json.dumps({"global": ["a"*64], "scoped": {}}))
+        (self.root / "current").write_text(json.dumps({"global": ["b"*64], "scoped": {}}))
+        (self.root / "receipt").write_text("synthetic")
+        self.index = dict(path="current", sha256=digest(self.root / "current"),
+                          historical_sha256=digest(historical), built_utc=END, required_since=STAMP,
+                          receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
+
+    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None):
+        path = self.inputs / "main.jsonl"
+        if child:
+            if parent:
+                path.write_text(json.dumps(ASK) + "\n")
+            path = self.inputs / "main/subagents/agent-a.jsonl"
+            path.parent.mkdir(parents=True)
+            rows = [dict(r, isSidechain=True, agentId="a") for r in rows]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        config = self.root / "domain"
+        config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"], tools={}, commands={})))
+        for folder, args in [("prior", []), ("domain-out", ["--domain", "sample", "--as-of", END,
+                                                           "--domain-config", config])]:
+            subprocess.run([sys.executable, "-B", S / "condense.py", "inventory-census",
+                            "--mac", "M4", "--output-dir", self.root / folder,
+                            "--claude-root", self.inputs, *args], capture_output=True, check=True, timeout=10)
+        inv = self.root / "domain-out"
+        units = inv / "domain-units.jsonl"
+        values = list(map(json.loads, units.read_bytes().splitlines()))
+        unit, = [u for u in values if u["is_native"] == child]
+        if mutate:
+            mutate(unit)
+            units.write_text("".join(json.dumps(u) + "\n" for u in values))
+            coverage = inv / "coverage.json"
+            coverage.write_text(json.dumps(dict(json.loads(coverage.read_bytes()), sha256=digest(units))))
+        pin = self.root / "pin"
+        prior = self.root / "prior/session-inventory.jsonl"
+        info = dict(unit="U0001", unit_id=unit["unit_id"], cwd="/sample", domain="sample",
+                    inventory=str(inv), coverage_sha256=digest(inv / "coverage.json"),
+                    edges_sha256=digest(inv / "edges.jsonl"), prior=str(prior), prior_sha256=digest(prior),
+                    scripts={p.name: digest(p) for p in (S / (n+".py") for n in SCRIPTS) if p.exists()},
+                    root=str(self.root), scanner_versions=self.versions, index=self.index)
+        pin.write_text(json.dumps(info))
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, pin, digest(pin), self.output],
+                                capture_output=True, timeout=45)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(result.returncode, 2 if reason else 0, result.stdout)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["deliveries"], 0)
+        if reason:
+            self.assertEqual(report["deferred" if reason == "size" else "held"], reason)
+            self.assertFalse(self.output.exists())
+            self.assertNotIn(b"garden", result.stdout)
+            return report
+        self.assertTrue(report["admitted"])
+        self.assertEqual(report["gates"], [9, 9])
+        self.assertEqual(report["source"], digest(self.output / "source.json"))
+        self.assertEqual(report["checks"], digest(self.output / "checks.json"))
+        self.assertEqual(report["preflight"], digest(self.output / "preflight.json"))
+        self.assertEqual(self.output.stat().st_mode & 0o077, 0)
+        self.assertFalse((self.output / "event-bodies.txt").exists())
+        return json.loads((self.output / "source.json").read_bytes())["events"]
+
+    def test_main(self):
+        query = {"text": "rain", "q": "tomorrow"}
+        call = message("assistant", [dict(type="tool_use", id="a", name="lookup", input=query)])
+        result = message("user", [dict(type="tool_result", tool_use_id="a", content="sun"*1800)])
+        events = self.invoke(ASK, call, result, ANSWER)
+        self.assertEqual([e["kind"] for e in events], ["ask", "call", "result", "outcome"])
+        self.assertEqual(events[1]["call_id"], events[2]["call_id"])
+        self.assertEqual(json.loads(events[1]["text"]), query)
+        self.assertEqual(events[2]["text"], "sun"*1800)
+        self.assertEqual(len(list((self.output / "view").glob("*.txt"))), 1)
+
+    def test_bound(self):
+        events = self.invoke(ASK, ANSWER, child=True)
+        self.assertEqual([e["text"] for e in events], ["garden", "rain"])
+        self.assertNotEqual(events[0]["provenance"]["actor"], "owner")
+
+    def test_unbound(self):
+        self.invoke(ASK, child=True, parent=False, reason="uncertainty")
+
+    def test_unbound_even_if_flags_cleared(self):
+        self.invoke(ASK, child=True, parent=False, mutate=lambda u: u.update(uncertainty=[]),
+                    reason="parent")
+
+    def test_bookkeeping(self):
+        events = self.invoke(dict(type="mode", mode="plan", sessionId="main"), ASK)
+        self.assertEqual([e["native_line"] for e in events], [2])
+
+    def test_bounded_blob(self):
+        events = self.invoke(ASK, BLOB, BLOB, ANSWER)
+        self.assertEqual([e["native_line"] for e in events], [1, 4])
+
+    def test_trailing_blob(self):
+        self.invoke(ASK, BLOB, reason="uncertainty")
+
+    def test_trailing_even_if_flags_cleared(self):
+        def clear(unit):
+            unit.update(uncertainty=[])
+            unit["copies"][0].update(uncertainty=[])
+        self.invoke(ASK, BLOB, mutate=clear, reason="blob")
+
+    def test_adjudicate(self):
+        self.invoke(ASK, mutate=lambda u: u["copies"][0].update(adjudicate_lines=[1]), reason="adjudicate")
+
+    def test_credential(self):
+        body = "garden " + "AI" + "za" + "Z"*35
+        report = self.invoke(message("user", body), reason="aiza")
+        self.assertEqual(report["events"], 1)
+        self.assertNotIn(body, json.dumps(report))
+
+    def test_unknown(self):
+        self.invoke(ASK, dict(ANSWER, type="unrecognized"), reason="unsupported_record")
+
+    def test_conflict(self):
+        self.invoke(ASK, dict(ANSWER, session_id="other"), reason="identity")
+
+    def test_uncertainty(self):
+        self.invoke(ASK, mutate=lambda u: u.update(uncertainty=["open_tail"]), reason="uncertainty")
+
+    def test_size(self):
+        self.invoke(message("user", "🌷"*75000), reason="size")
+
+    def test_manifest_and_overflow_count_together(self):
+        self.invoke(message("user", "x"*299000), reason="size")
+
+    def test_historical_scanner_hold(self):
+        script = self.root / "phase2/claude-stages/tool/hotvals.py"
+        script.write_text(script.read_text().replace("print(obj if", """if sys.argv[2].endswith('HASHES.json'):
+    obj['hot_values'] = 1
+print(obj if"""))
+        self.versions["hotvals"] = digest(script)
+        self.invoke(ASK, reason="hotvals")
+
+    def test_other_cwd(self):
+        self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), reason="other_cwd")
+
+    def test_bad_block(self):
+        self.invoke(ASK, message("assistant", [dict(type="text", text="x"), dict(type="future")]),
+                    reason="unsupported_block")
+
+    def test_open_call(self):
+        call = dict(type="tool_use", id="a", name="lookup", input={})
+        self.invoke(ASK, message("assistant", [call]), reason="open_call")
+
+    def test_orphan(self):
+        self.invoke(ASK, message("user", [dict(type="tool_result", tool_use_id="lost", content="x")]),
+                    reason="orphan")
+
+    def test_media(self):
+        self.invoke(ASK, message("user", [dict(type="image")]), reason="media")
+
+    def test_codex_wire_bytes(self):
+        # Projected rows of the twelve-record interim synthetic fixture. The
+        # separate Codex reader still owns its native parsing and dispatch.
+        sys.path.insert(0, str(S))
+        try:
+            import claude_producer as producer
+        finally:
+            sys.path.pop(0)
+        item = "response_item"
+        rows = [
+            (3, item, "t1", "owner", None, "Repeat", None),
+            (4, "event_msg", "t1", "owner", None, "Repeat", None),
+            (5, item, "t1", "owner", None, "typed\npasted", None),
+            (7, item, "t2", "owner", None, "Repeat", None),
+            (8, item, "t2", "tool_call", "left", "x", "L"),
+            (9, item, "t2", "tool_call", "right", "y", "R"),
+            (10, item, "t2", "tool_result", "right", "second", "R"),
+            (11, item, "t2", "tool_result", "left", "first", "L"),
+            (12, item, "t2", "agent", None, "end", None),
+        ]
+        links = [(8, "call", "L"), (9, "call", "R"), (10, "result", "R"), (11, "result", "L")]
+        src = producer.source_for("fixture", rows, links)
+        producer.save(self.root / "source.json", src)
+        self.assertEqual([digest(f) for f in producer.pack(self.root, src)], [
+            "84486323fa6dfe9cfc026cebb7979bf2483354aecff04b83c57d4ae4f10d7031",
+            "2c11895046834cbfd8083da488221134d88522bf99a5951b470a68b6e38362a3",
+            "2445f6771a663442b7147d0d8e92d4c2d051861a4451ce1997ba3f1ad7a46ce0",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()
