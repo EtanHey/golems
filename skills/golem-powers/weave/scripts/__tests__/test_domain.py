@@ -13,6 +13,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 START, END, LATE = "2026-03-31T23:59:59Z", "2026-04-01T00:00:00Z", "2026-04-01T00:00:01Z"
+CUTOFF = "2026-04-01T00:00:00.000001Z"
 
 
 class Domain(unittest.TestCase):
@@ -42,7 +43,7 @@ class Domain(unittest.TestCase):
         extra = ["--t3-metadata", self.export] if self.export.exists() else []
         self.cli("condense.py", "inventory-census", "--mac", "toy", "--output-dir", self.out,
                  "--claude-root", self.c, "--codex-root", self.x, "--domain", "demo",
-                 "--domain-config", self.config, "--as-of", END, *extra, code=code)
+                 "--domain-config", self.config, "--as-of", CUTOFF, *extra, code=code)
         return json.loads((self.out / "coverage.json").read_text())
 
     def discover(self, code=0):
@@ -66,7 +67,7 @@ class Domain(unittest.TestCase):
                          arguments=json.dumps(dict(cmd="demo build secret-arg")), call_id="a"))
             self.write(self.x / (name + ".jsonl"), meta, event)
         self.write(self.x / "archive/mirror.jsonl", *map(json.loads, (self.x / "build.jsonl").read_text().splitlines()))
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[
             dict(provider="codex", session_id=name, tracked=[dict(path="/legacy", start=start, end=None)],
                  delegate_of=dict(provider="claude", session_id="parent") if name == "delegate" else None)
             for name, start in [("delegate", END), ("late", LATE)]])))
@@ -218,7 +219,7 @@ class Domain(unittest.TestCase):
         self.x.mkdir(parents=True)
         self.write(self.c / "meta.jsonl", dict(type="summary", leafUuid="toy", summary="ignored"),
                    dict(type="user", timestamp=START, cwd="/plugin"))
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[])))
         cov = self.select()
         self.assertEqual(cov["undated_rows"], 1)
         self.assertTrue(cov["valid"] and cov["complete"])
@@ -256,7 +257,7 @@ class Domain(unittest.TestCase):
     def archive_fixture(self):
         self.x.mkdir(parents=True)
         self.c.mkdir(parents=True)
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[])))
         row = dict(type="user", timestamp=END, cwd="/plugin", sessionId="archive",
                    message=dict(content="Verify the synthetic blue café fixture"))
         data = b'{"type":"summary"}\r\n' + json.dumps(row, ensure_ascii=False).encode()
@@ -469,7 +470,7 @@ class Domain(unittest.TestCase):
         result = self.cli("weave-run.py", "show-line", "--workdir", self.work,
                           "--label", legacy[0]["label"], "--line", "1")
         self.assertEqual(result.stdout, main.read_text())
-        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=[
             dict(provider="claude", session_id="plain", tracked=[dict(path="/plugin", start=START, end=END)])])))
         self.assertEqual(self.select()["admitted"], 1)
         self.assertEqual(self.rows("edges.jsonl"), [dict(kind="native", child=self.rows()[0]["unit_id"],

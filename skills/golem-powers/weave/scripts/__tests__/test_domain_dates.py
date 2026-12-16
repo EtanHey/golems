@@ -1,0 +1,177 @@
+"""Exercise event-time membership through inventory-census on isolated inputs."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "condense.py"
+START = "2025-06-01T00:00:00Z"
+SWITCH = "2025-07-01T00:00:00Z"
+BEFORE = "2025-07-31T23:59:59.999999Z"
+BOUND = "2025-08-01T00:00:00Z"
+AFTER = "2025-08-01T00:00:00.000001Z"
+WINDOW = dict(mac="east", start=START, end=SWITCH)
+
+
+class DomainDates(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.c, self.x = self.home / "c", self.home / "x"
+        self.c.mkdir()
+        self.x.mkdir()
+        self.config = dict(schema_version=1, domain="sample", paths=["/sample"], tools={}, commands={})
+        self.sessions = []
+
+    def write(self, name, *rows, codex=False):
+        path = (self.x if codex else self.c) / (name + ".jsonl")
+        path.write_text("".join(json.dumps(dict(sessionId=name, **row)) + "\n" for row in rows))
+
+    def select(self, mac="east", invalid=False):
+        out, config, export = self.home / mac, self.home / "config", self.home / "export"
+        config.write_text(json.dumps(self.config))
+        export.write_text(json.dumps(dict(schema_version=1, as_of=BOUND, sessions=self.sessions)))
+        command = [sys.executable, CLI, "inventory-census", "--mac", mac, "--output-dir", out,
+                   "--claude-root", self.c, "--codex-root", self.x, "--domain", "sample",
+                   "--domain-config", config, "--as-of", BOUND, "--t3-metadata", export]
+        result = subprocess.run(command, env=dict(os.environ, HOME=str(self.home)),
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, int(invalid), result.stdout + result.stderr)
+        if invalid:
+            self.assertFalse((out / "coverage.json").exists())
+            return
+
+        def rows(name):
+            return list(map(json.loads, (out / name).read_text().splitlines()))
+
+        def indexed(name):
+            return {Path(u["copies"][0]["src"]).stem: u for u in rows(name)}
+
+        self.units = indexed("domain-units.jsonl")
+        self.excluded = indexed("exclusions.jsonl")
+        self.edges = rows("edges.jsonl")
+        self.coverage = json.loads((out / "coverage.json").read_text())
+        self.assertEqual(self.coverage["physical"], len(self.units) + len(self.excluded))
+
+    def test_exclusive_cutoff(self):
+        for name, stamp in [("before", BEFORE), ("at", BOUND), ("after", AFTER),
+                            ("same", "2025-07-31T19:00:00-05:00"),
+                            ("offset", "2025-08-01T01:59:59.999999+02:00")]:
+            self.write(name, dict(type="user", timestamp=stamp, cwd="/sample"))
+        self.sessions = [dict(provider="claude", session_id="at",
+                              tracked=[dict(path="/sample", start=START)])]
+        self.select()
+        self.assertEqual(sorted(self.units), ["before", "offset"])
+        self.assertEqual({u["month"] for u in self.units.values()}, {"2025-07"})
+        self.assertEqual(self.units["before"]["started_at"], self.units["offset"]["started_at"])
+        self.assertEqual((self.coverage["unmatched"], self.coverage["future_only"]), (1, 1))
+        self.assertFalse(self.coverage["complete"])
+
+    def test_untimed_controls(self):
+        self.config.update(aliases=["/previous"], tools={"fetch": "answers"})
+        self.write("legacy", dict(type="user", timestamp=START, cwd="/previous/sub"))
+        self.write("tool", dict(type="tool_use", timestamp=BEFORE, name="fetch"))
+        self.write("mention", dict(type="user", timestamp=BEFORE, cwd="/previously",
+                                   message=dict(content="fetch /previous")))
+        self.select()
+        self.assertEqual(sorted(self.units), ["legacy", "tool"])
+        self.assertTrue(self.coverage["complete"])
+
+    def test_cutoff_cannot_change_an_earlier_session(self):
+        self.config["tools"] = {"fetch": "answers"}
+        self.write("partial", dict(type="user", timestamp=START, cwd="/sample"),
+                   dict(type="tool_use", timestamp=BOUND, name="fetch"))
+        self.write("outside", dict(type="user", timestamp=START),
+                   dict(type="user", timestamp=BOUND, cwd="/sample"))
+        self.sessions = [dict(provider="claude", session_id="outside",
+                              tracked=[dict(path="/sample", start=BOUND)])]
+        self.select()
+        self.assertEqual(list(self.units), ["partial"])
+        unit = self.units["partial"]
+        self.assertEqual((unit["reasons"], unit["operations"]), (["cwd"], []))
+        self.assertEqual(unit["started_at"], unit["ended_at"])
+        self.assertTrue(self.coverage["complete"])
+
+    def test_unresolved_paths_hold_coverage(self):
+        self.config["aliases"] = [dict(WINDOW, path="/old")]
+        self.write("relative", dict(type="user", timestamp=START, cwd="old"))
+        self.write("unclear", dict(type="user", timestamp=START, cwd="/old/link/../other"))
+        self.write("tracked", dict(type="user", timestamp=START))
+        self.sessions = [dict(provider="claude", session_id="tracked",
+                              tracked=[dict(path="/old/../sample", start=START)])]
+        self.select()
+        self.assertEqual(self.units, {})
+        self.assertEqual(self.coverage["uncertain_units"], 3)
+        self.assertFalse(self.coverage["complete"])
+        for row in self.excluded.values():
+            self.assertEqual(row["uncertainty"], ["ambiguous_path"])
+
+    def test_path_and_tracking_use_host_and_intersection(self):
+        self.config["aliases"] = [dict(WINDOW, path="/old")]
+        for name, stamp in [("active", START), ("expired", SWITCH), ("missing", None),
+                            ("early", "2025-06-01T01:59:59+02:00")]:
+            self.write(name, dict(type="user", timestamp=stamp, cwd="/old/sub"))
+        for name, lo, hi in [("joined", START, SWITCH), ("late", SWITCH, None),
+                             ("ended", "2025-05-01T00:00:00Z", START)]:
+            self.write(name, dict(type="user", timestamp="2025-05-15T00:00:00Z"),
+                       dict(type="user", timestamp=BEFORE))
+            self.sessions.append(dict(provider="claude", session_id=name,
+                                      tracked=[dict(path="/old", start=lo, end=hi)]))
+        self.select()
+        self.assertEqual({k: u["reasons"] for k, u in self.units.items()},
+                         {"active": ["cwd"], "joined": ["tracked"]})
+        self.assertEqual(self.excluded["missing"]["reason"], "adjudicate")
+        self.assertEqual(self.coverage["uncertain_units"], 1)
+        self.assertFalse(self.coverage["complete"])
+        self.select("west")
+        self.assertEqual(self.units, {})
+
+    def test_reassigned_symlink_does_not_rewrite_history(self):
+        alias = self.home / "formerly"
+        alias.symlink_to("/sample")
+        self.config["aliases"] = [dict(WINDOW, path=str(alias))]
+        self.write("then", dict(type="user", timestamp=START, cwd=str(alias)))
+        self.write("now", dict(type="user", timestamp=SWITCH, cwd=str(alias)))
+        self.write("target", dict(type="user", timestamp=START, cwd="/sample"))
+        self.select()
+        self.assertEqual(sorted(self.units), ["target", "then"])
+
+    def test_rename_and_family(self):
+        self.config["tools"] = {"old_fetch": dict(WINDOW, operation="answers"),
+                                "fetch": dict(start=SWITCH, operation="answers")}
+        self.config["commands"] = {"build": dict(WINDOW, argv=["former", "build"])}
+        for name, stamp, tool in [("old", START, "old_fetch"), ("expired", SWITCH, "old_fetch"),
+                                  ("new", SWITCH, "fetch"), ("early", START, "fetch"),
+                                  ("unknown", None, "old_fetch")]:
+            self.write(name, dict(type="tool_use", name=tool, timestamp=stamp))
+        for name, stamp in [("build", START), ("stale", SWITCH)]:
+            self.write(name, dict(type="tool_use", name="Bash", timestamp=stamp,
+                                  input=dict(command="former build")))
+        self.write("mention", dict(type="user", timestamp=START, message=dict(content="old_fetch former build")))
+        self.write("child", dict(type="user", timestamp=START, isSidechain=True, agentId="a",
+                                 parentSessionId="old"))
+        self.write("leaf", dict(type="session_meta", timestamp=START, payload=dict(id="leaf")), codex=True)
+        self.sessions = [dict(provider="codex", session_id="leaf",
+                              delegate_of=dict(provider="claude", session_id="child", agent_id="a"))]
+        self.select()
+        self.assertEqual({k: u["reasons"] for k, u in self.units.items()},
+                         {"old": ["answers"], "new": ["answers"], "build": ["build"],
+                          "child": ["descendant"], "leaf": ["descendant"]})
+        ids = {u["unit_id"]: k for k, u in self.units.items()}
+        self.assertCountEqual([(e["kind"], ids[e["parent"]], ids[e["child"]]) for e in self.edges],
+                              [("native", "old", "child"), ("delegate", "child", "leaf")])
+        self.assertIn("undated_tool_call", self.excluded["unknown"]["uncertainty"])
+        self.assertEqual(self.coverage["uncertain_units"], 1)
+        self.select("west")
+        self.assertEqual(sorted(self.units), ["new"])
+
+    def test_invalid_scope_never_becomes_global(self):
+        for spec in (dict(start=SWITCH, end=START), dict(start=START, end=START),
+                     dict(mac=""), dict(start=""), dict(mca="east")):
+            with self.subTest(spec=spec):
+                self.config["aliases"] = [dict(spec, path="/old")]
+                self.select(invalid=True)

@@ -7,12 +7,16 @@ Usage: condense.py {inventory,census,inventory-census,condense,all}
 
 Domain inventory-census requires explicit roots, --domain NAME --as-of UTC
 --domain-config FILE [--t3-metadata FILE]. JSON maps use schema_version 1,
-domain, paths and optional aliases (absolute strings or {path,start?,end?}),
+domain, paths and optional aliases (absolute strings or {path,mac?,start?,end?}),
 tools (exact name to build/publish/answers) and commands (operation to argv
-prefix). A v1 T3 export has as_of and sessions with provider, session_id,
+prefix). Tool and command values also accept {operation,mac?,start?,end?}
+and {argv,mac?,start?,end?} respectively. mac matches --mac exactly. Scoped
+paths use the recorded spelling, independent of present-day symlink targets.
+The as_of bound is exclusive. Regenerate older inclusive inventories.
+A v1 T3 export has as_of and sessions with provider, session_id,
 optional agent_id, tracked [{path,start,end?}] and delegate_of {provider,
-session_id,agent_id?}. Intervals are nonempty and half-open, the session and
-cutoff inclusive. Validate the entire export before joining. Unknown fields,
+session_id,agent_id?}. Intervals are nonempty and half-open. The observed
+session span includes both endpoints. Validate the entire export before joining. Unknown fields,
 including unsupported coverage claims or gap records, require a schema update.
 edges.jsonl includes excluded units. Only resolved native and delegate links
 carry selection downstream. Descendant-only units have reason "descendant"
@@ -833,18 +837,83 @@ def shell_operations(command, prefixes, depth=0):
                 yield "adjudicate"
 
 
-def operations(tool, body, config):
-    if tool in config["tools"]:
-        yield config["tools"][tool]
-    elif tool in ("Bash", "exec_command", "shell", "shell_command"):
-        try:
-            args = obj(json.loads(body))
-            yield from shell_operations(args.get("command", args.get("cmd")), config["commands"])
-        except (ValueError, RecursionError):
-            yield "adjudicate"
+def scoped_value(entry, field, mac):
+    """Compile one rule against this host and an inclusive evidence span."""
+    spec = entry if isinstance(entry, dict) else {field: entry}
+    if spec.keys() - {field, "mac", "start", "end"}:
+        raise ValueError("unknown scope field")
+    if "mac" in spec and not (string(spec["mac"]) or "").strip():
+        raise ValueError("invalid mac")
+    lo = utc(spec["start"]) if spec.get("start") is not None else None
+    hi = utc(spec["end"]) if spec.get("end") is not None else None
+    if lo and hi and lo >= hi:
+        raise ValueError("empty domain interval")
+
+    def active(start, end, until=None):
+        # The tracked interval may end before the last observed event.
+        return (spec.get("mac", mac) == mac and (not hi or start < hi)
+                and (not lo or (lo <= end and (not until or lo < until))))
+
+    return spec[field], active
 
 
-def domain_scan(path, provider, size, args, state, config, cutoff, matches, counts, outside_dates):
+class DomainRules:
+    def __init__(self, config, mac):
+        self.historical, self.timeless = [], []
+        for entry in config["paths"] + config.get("aliases", []):
+            raw, active = scoped_value(entry, "path", mac)
+            root = Path(raw).expanduser()
+            if not root.is_absolute() or ".." in root.parts:
+                raise ValueError("absolute domain path required")
+            if isinstance(entry, dict) and entry.keys() - {"path"}:
+                self.historical.append((root, active))
+            else:
+                self.timeless.append(root.resolve())
+
+        allowed = {"build", "publish", "answers"}
+        self.tools, self.commands = {}, {}
+        for name, entry in config["tools"].items():
+            operation, active = scoped_value(entry, "operation", mac)
+            if operation not in allowed:
+                raise ValueError("unknown operation")
+            self.tools[name] = operation, active
+        for operation, entry in config["commands"].items():
+            prefix, active = scoped_value(entry, "argv", mac)
+            if operation not in allowed or not isinstance(prefix, list) or not prefix or not all(map(string, prefix)):
+                raise ValueError("invalid command")
+            self.commands[operation] = prefix, active
+
+    def matches(self, raw, start, end, uncertainty, until=None):
+        if not raw:
+            return False
+        if not string(raw) or not raw.startswith(("/", "~/")) or ".." in Path(raw).parts:
+            uncertainty.add("ambiguous_path")
+            return False
+        path = Path(raw).expanduser()
+        # A known historical name cannot fall through to today's destination
+        # when its interval has expired or the host differs.
+        scopes = [active for root, active in self.historical if path.is_relative_to(root)]
+        if scopes:
+            return any(active(start, end, until) for active in scopes)
+        resolved = path.resolve()
+        return any(resolved.is_relative_to(root) for root in self.timeless)
+
+    def operations(self, tool, body, stamp):
+        if tool in self.tools:
+            operation, active = self.tools[tool]
+            if active(stamp, stamp):
+                yield operation
+                return
+        if tool in ("Bash", "exec_command", "shell", "shell_command"):
+            prefixes = {name: argv for name, (argv, active) in self.commands.items() if active(stamp, stamp)}
+            try:
+                args = obj(json.loads(body))
+                yield from shell_operations(args.get("command", args.get("cmd")), prefixes)
+            except (ValueError, RecursionError):
+                yield "adjudicate"
+
+
+def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outside_dates):
     state.reset()
     meta = empty_meta(provider)
     parent = claude_parent(path) if provider == "claude" else None
@@ -880,7 +949,7 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
                 uncertainty.add("undated_cwd")
             if typ != "user" and any(event[0] == "tool_call" for event in events(row, provider, state)):
                 uncertainty.add("undated_tool_call")
-        if stamp is None or stamp > cutoff:
+        if stamp is None or stamp >= cutoff:
             if typ == "session_meta":
                 sid = string(payload.get("id")) or string(payload.get("session_id"))
             else:
@@ -907,11 +976,12 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
         if parent_id := string(spawn.get("parent_thread_id")):
             spawns.add(parent_id)
         agent = agent or string(row.get("agentId"))
-        if any(matches(source.get("cwd"), stamp, stamp) for source in (row, payload)):
-            reasons.add("cwd")
+        for source in (row, payload):
+            if rules.matches(source.get("cwd"), stamp, stamp, uncertainty):
+                reasons.add("cwd")
         for kind, tool, body, details, ident in events(row, provider, state):
             if kind == "tool_call" and tool and typ != "user":
-                for name in operations(tool, body, config):
+                for name in rules.operations(tool, body, stamp):
                     if name == "adjudicate":
                         uncertainty.add(name)
                         adjudicate_lines.add(line)
@@ -1025,32 +1095,11 @@ def domain_graph(grouped, tracked, reasons, counts):
 
 
 def domain_census(args, roots, out, stage, state):
-    config = json.loads(args.domain_config.read_text())
+    config = json.loads(args.domain_config.read_text(), object_pairs_hook=unique_fields)
     cutoff = utc(args.as_of)
     if config["schema_version"] != 1 or config["domain"] != args.domain:
         raise ValueError("domain map mismatch")
-    allowed = {"build", "publish", "answers"}
-    if not (set(config["tools"].values()) | set(config["commands"])) <= allowed:
-        raise ValueError("unknown operation")
-    for prefix in config["commands"].values():
-        if not isinstance(prefix, list) or not prefix or not all(map(string, prefix)):
-            raise ValueError("invalid command")
-    paths = []
-    for entry in config["paths"] + config.get("aliases", []):
-        spec = entry if isinstance(entry, dict) else {"path": entry}
-        root = Path(spec["path"]).expanduser()
-        if not root.is_absolute():
-            raise ValueError("absolute domain path required")
-        paths.append((root.resolve(), utc(spec["start"]) if spec.get("start") else None,
-                      utc(spec["end"]) if spec.get("end") else None))
-
-    def matches(raw, start, end, until=None):
-        if not string(raw) or not raw.startswith(("/", "~/")):
-            return False
-        path = Path(raw).expanduser().resolve()
-        return any((not lo or lo <= end and (not until or lo < until)) and (not hi or start < hi) and path.is_relative_to(root)
-                   for root, lo, hi in paths)
-
+    rules = DomainRules(config, args.mac)
     tracked = tracking_export(args.t3_metadata, cutoff) if args.t3_metadata else {}
     outside = set()
     physical = discover(roots, state, archives=True, outside=outside) + len(outside)
@@ -1065,7 +1114,7 @@ def domain_census(args, roots, out, stage, state):
         stat = path.stat()
         if (stat.st_dev, stat.st_ino) != (device, inode):
             raise ValueError("source replaced")
-        key, item = domain_scan(path, provider, size, args, state, config, cutoff, matches, counts, outside_dates)
+        key, item = domain_scan(path, provider, size, args, state, rules, cutoff, counts, outside_dates)
         if path.stat().st_size != size or path.stat().st_mtime_ns != stat.st_mtime_ns:
             raise ValueError("source changed during selection")
         grouped.setdefault(key, []).append(item)
@@ -1075,10 +1124,13 @@ def domain_census(args, roots, out, stage, state):
         for item in items:
             if not item["start"]:
                 continue
+            uncertainty = set(item["copy"]["uncertainty"])
             for folder, start, hi in tracked.get(key, {}).get("tracked", []):
                 lo = max(item["start"], start)
-                if lo <= item["end"] and (not hi or lo < hi) and matches(folder, lo, item["end"], hi):
+                if (lo <= item["end"] and (not hi or lo < hi)
+                        and rules.matches(folder, lo, item["end"], uncertainty, hi)):
                     reasons[key].add("tracked")
+            item["copy"]["uncertainty"] = sorted(uncertainty)
     links, gaps, unresolved = domain_graph(grouped, tracked, reasons, counts)
     groups = Counter()
     with (stage / "domain-units.jsonl").open("w") as units, (stage / "edges.jsonl").open("w") as edges, \
