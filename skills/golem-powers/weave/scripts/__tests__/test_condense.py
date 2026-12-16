@@ -598,14 +598,14 @@ class CondenseCLI(unittest.TestCase):
         self.assertEqual([r["text"] for r in self.rows("owner.jsonl")], kept)
         self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
 
-    def test_r1_long_uppercase_runs_redact_in_linear_time(self):
+    def assert_linear_redaction(self, make_body, sizes):
         import statistics
         import time
         from collections import Counter
         module = self.module()
         medians = []
-        for size in (1024, 4096):
-            body = "A" * size
+        for size in sizes:
+            body = make_body(size)
             samples = []
             for _ in range(5):
                 start = time.perf_counter()
@@ -615,6 +615,12 @@ class CondenseCLI(unittest.TestCase):
             medians.append(statistics.median(samples))
         self.assertLess(medians[1], 0.020)
         self.assertLess(medians[1], 8 * medians[0])
+
+    def test_r1_long_uppercase_runs_redact_in_linear_time(self):
+        import time
+        from collections import Counter
+        self.assert_linear_redaction(lambda n: "A" * n, (1024, 4096))
+        module = self.module()
         for body in ("A" * 32768, "PASSWORD" * 4096, "TOKEN_" * 5462, "Secret" * 5462):
             start = time.perf_counter()
             self.assertEqual(module.redact(body, Counter()), body)
@@ -701,6 +707,81 @@ class CondenseCLI(unittest.TestCase):
                          ["before", "<redacted:github:40> end", "after"])
         self.assertEqual(self.receipt()["redactions"]["github"], 1)
         self.assert_unpublished("Zq9x")
+
+    def test_1596_unquoted_suffix(self):
+        prefix = "PASS" + "WORD="
+        after = " This sentence stays."
+        values = [self.FILL[:20] + sep + self.TAIL[:12] for sep in (";", ",", "(", "\\")]
+        self.write(self.claude, "unquoted.jsonl", [
+            claude("user", prefix + v + after) for v in values])
+        self.assertEqual(self.run_cli()["redacted"], len(values))
+        self.assertEqual(self.receipt()["redactions"]["env-secret"], len(values))
+        rows = self.rows("sessions.jsonl")
+        self.assertEqual(len(rows), len(values))
+        for row in rows:
+            with self.subTest(line=row["raw_line"]):
+                self.assertTrue(row["text"] == prefix + "<redacted:env-secret:33>" + after)
+
+    def test_1596_assignment_names(self):
+        names = ["access_" + "token=", '"client_' + 'secret": "', '"refresh_' + 'token": "',
+                 "db_pass" + "word=", "x-api-" + "key: ", "https://host/?access_" + "token="]
+        kept = ["max_tokens=4096", "token_count=12", "tokenizer=cl100k"]
+
+        def bodies(value):
+            return [name + value + ('"' if name.endswith('"') else '') for name in names] + kept
+
+        self.write(self.claude, "names.jsonl", [claude("user", b) for b in bodies(self.FILL[:24])])
+        self.assertEqual(self.run_cli()["redacted"], len(names))
+        self.assertEqual(self.receipt()["redactions"]["bare-secret"], len(names))
+        self.assertTrue([r["text"] for r in self.rows("owner.jsonl")] == bodies("<redacted:bare-secret:24>"))
+
+    def test_1596_url_userinfo(self):
+        schemes = ["postgresql", "redis", "mongodb+srv", "amqp", "ftp", "custom.1-test"]
+        prefixes = [s + "://" + (":" if s == "redis" else "user:") for s in schemes]
+        prefixes.append("git+ssh://")
+
+        def bodies(value):
+            return [p + value + "@host/db" for p in prefixes] + ["https://host/path?x=1"]
+
+        self.write(self.claude, "urls.jsonl", [claude("user", b) for b in bodies(self.FILL[:20])])
+        self.assertEqual(self.run_cli()["redacted"], len(prefixes))
+        self.assertEqual(self.receipt()["redactions"]["url-cred"], len(prefixes))
+        self.assertTrue([r["text"] for r in self.rows("owner.jsonl")] == bodies("<redacted:url-cred:20>"))
+
+    def test_1596_claude_record_seams(self):
+        def part(role, ident, body):
+            row = claude(role, body)
+            row["message"]["id"] = ident
+            return row
+
+        value = self.synthetic_values()["github"][1]
+        self.write(self.claude, "seams.jsonl", [
+            part("assistant", "a", [dict(type="text", text="before"), dict(type="text", text=value[:16])]),
+            part("assistant", "a", [dict(type="text", text=value[16:] + " end"), dict(type="text", text="after")]),
+            part("user", "b", "note " + value[:3]), part("user", "b", value[3:11]),
+            part("user", "b", value[11:] + " end"),
+            part("assistant", "c", "PASS" + "WORD="), part("assistant", "d", "ordinary-text-before"),
+            part("assistant", "d", "another line"),
+        ])
+        self.assertEqual(self.run_cli()["redacted"], 2)
+        self.assertEqual(self.receipt()["redactions"]["github"], 2)
+        self.assertEqual([(r["raw_line"], r["text"]) for r in self.rows("sessions.jsonl")], [
+            (1, "before"), (1, "<redacted:github:40> end"), (2, "after"), (3, "note <redacted:github:40> end"),
+            (6, "PASSWORD="), (7, "ordinary-text-before"), (8, "another line")])
+        self.assertEqual(self.rows("session-inventory.jsonl")[0]["owner_turns"], 1)
+        self.assert_unpublished("Zq9x")
+
+    def test_1596_oversized_message_fails_closed(self):
+        row = claude("assistant", "ordinary text")
+        row["message"]["id"] = "repeated"
+        self.write(self.claude, "oversized.jsonl", [row] * 4097)
+        self.assertEqual(self.run_cli(expected=1)["file_errors"], 1)
+        self.assertFalse(json.loads((self.out / "done.json").read_text())["complete"])
+        self.assertEqual(self.rows("sessions.jsonl"), [])
+        self.assertEqual(self.rows("outcomes.jsonl")[0]["outcome"], "message_too_large")
+
+    def test_1596_jwt_linear_time(self):
+        self.assert_linear_redaction(lambda n: (("ey" + "J") * (n // 3 + 1))[:n], (4000, 16000))
 
     def test_r2_path_name_alone_is_not_a_path(self):
         key = "SSH_" + "KEY_PATH="
