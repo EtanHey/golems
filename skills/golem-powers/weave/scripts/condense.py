@@ -743,7 +743,13 @@ def shell_operations(command, prefixes, depth=0):
         executable = os.path.basename(argv[0])
         if executable in ("bash", "sh", "zsh"):
             if len(argv) >= 3 and argv[1] in ("-c", "-lc"):
-                yield from shell_operations(argv[2], prefixes, depth + 1)
+                script = argv[2]
+                # shlex can retain escapes the outer shell removes inside double
+                # quotes. An argv array has no such outer shell to interpret them.
+                if isinstance(command, str) and (r"\$(" in script or r"\`" in script):
+                    yield "adjudicate"
+                else:
+                    yield from shell_operations(script, prefixes, depth + 1)
                 continue
             if piped and (len(argv) == 1 or argv[1].startswith("-")):
                 yield "adjudicate"

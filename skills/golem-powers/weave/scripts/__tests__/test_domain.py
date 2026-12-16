@@ -177,6 +177,18 @@ class Domain(unittest.TestCase):
             self.shell(literal)
             self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "no_match")
 
+    def test_nested_escaped_substitutions(self):
+        for command in (r'bash -lc "cd /w && OUT=\$(demo build)"',
+                        r'bash -c "echo \$(demo build)"',
+                        r'bash -c "OUT=\"\$(demo build)\""',
+                        r'sh -c "echo \`demo build\`"'):
+            with self.subTest(command=command):
+                self.assert_adjudicated(command)
+        for literal in (r'echo "\$(demo publish)"', ["bash", "-c", r'echo "\$(demo publish)"']):
+            with self.subTest(literal=literal):
+                self.shell(literal)
+                self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "no_match")
+
     def test_r2_executable_paths(self):
         for command in ("./demo build", "/opt/bin/demo build"):
             with self.subTest(command=command):
