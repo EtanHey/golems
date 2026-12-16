@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Publish one masked, verified view of a held Codex census unit.
+
+Run with python3 -I -B. Supply a trusted screening receipt digest independently.
+--root is the trusted scanner installation, --run contains entry/release-pin.json,
+--selection contains checks.json and inventory/domain-units.jsonl. --screen names
+screen.json beside rescan.json. --output must already be private under the run.
+The only publication is OUTPUT/U####/view.json. Exit 2 always means hold.
+"""
+import argparse
+from contextlib import redirect_stdout
+from datetime import datetime
+import io
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import sys
+import tempfile
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import privacy_gate as gate
+import redact_projection
+import view_pack
+
+BOUND = 300_000
+CLASSES = ("redact-secrets", "redact-email", "shapes", "widened")
+CORE = Path("pilot/tool")
+EXTRA = Path("phase2/claude-stages/tool")
+HISTORY = Path("side/hotvals/HASHES.json")
+# ASCII equivalents of the LC_ALL=C expressions in privacy_gate.scan.
+WIDENED = re.compile(rb"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
+                     rb"|sk_live_[a-zA-Z0-9_]{8,}|xox[a-z]-[-a-zA-Z0-9]{8,}|glpat-[-_a-zA-Z0-9]+")
+
+
+def inside(path, parent):
+    gate.require(path.is_absolute() and path.resolve(strict=True) == path and parent in path.parents)
+    return path
+
+
+def checked(path, digest):
+    data = gate.read_regular(path)
+    gate.require(gate.digest(data) == digest)
+    return data
+
+
+def parse(data):
+    return json.loads(data, object_pairs_hook=gate.unique)
+
+
+def select(args):
+    screen = parse(checked(args.screen, args.screen_sha256))
+    gate.require(screen["exit"] == 0 and screen["pin_before"] == screen["pin_after"])
+    pin = parse(checked(args.run / "entry/release-pin.json", screen["pin_before"]))
+    rescan = parse(checked(args.screen.with_name("rescan.json"), screen["rescan"]))
+    checks = parse(checked(args.selection / "checks.json", screen["checks"]))
+    scripts = pin["scripts"]
+    gate.require(rescan["checks"] == screen["checks"] and rescan["gate"] == scripts["privacy_gate.py"]
+                 and checks["selector"] == scripts["condense.py"] and checks["decoder"] == scripts["domain_source.py"])
+
+    def only(report):
+        row, = [r for r in report["rows"] if r["unit"] == args.unit]
+        return row
+
+    hold, prior, wanted = only(screen), only(rescan), only(checks)
+    pos = hold["receipt_row_zero_based"]
+    gate.require(type(pos) is int and pos >= 0 and rescan["rows"][pos] == prior
+                 and hold["status"] == "held" and hold["scanner"] in CLASSES
+                 and prior["receipt"] == dict(admitted=False, blocked=hold["scanner"])
+                 and prior["events"] == wanted["events"] and hold["body_bytes"] == wanted["body_bytes"]
+                 and wanted["flags"] == [])
+    raw = checked(args.selection / "inventory/domain-units.jsonl", checks["input_sha256"])
+    units = sorted(map(parse, raw.splitlines()), key=lambda u: u["unit_id"])
+    number = int(args.unit[1:])
+    gate.require(0 < number <= len(units) and len({u["unit_id"] for u in units}) == len(units))
+    unit = units[number - 1]
+    copy, = unit["copies"]
+    gate.require(unit["schema_version"] == 1 and unit["mac"] == "M4" and unit["provider"] == "codex"
+                 and unit["reasons"] and unit["uncertainty"] == [] and copy["uncertainty"] == [])
+    return pin, unit, wanted, hold["scanner"]
+
+
+def scanners(args, pin):
+    versions = pin["scanner_versions"]
+    gate.require(set(versions) == set(gate.clean_reports(1)) | {"gate", "grep"})
+    gate.require(versions["gate"] == pin["scripts"]["privacy_gate.py"])
+    checked(Path(gate.__file__), versions["gate"])
+    checked(gate.GREP, versions["grep"])
+    paths = {}
+    for name in gate.clean_reports(1):
+        folder = EXTRA if name in ("shapes", "hotvals") else CORE
+        path = inside(args.root / folder / (name + ".py"), args.root)
+        checked(path, versions[name])
+        paths[name] = path
+    index = pin["index"]
+    gate.require(datetime.fromisoformat(index["built_utc"].replace("Z", "+00:00")) >=
+                 datetime.fromisoformat(index["required_since"].replace("Z", "+00:00")))
+    checked(inside(args.run / index["receipt"], args.run), index["receipt_sha256"])
+    indices = [(Path(index["path"]), index["sha256"]), (HISTORY, index["historical_sha256"])]
+    for relative, digest in indices:
+        path = inside(gate.local(args.root, relative), args.root)
+        gate.require(gate.digest(gate.read_index(path)) == digest)
+    return paths, indices
+
+
+def definitions(path):
+    # Two pinned CLI scanners run at import. Give them zero files, suppress their
+    # count banners and use only their compiled rules, never their file writers.
+    previous = sys.argv
+    try:
+        sys.argv = [str(path), "count"]
+        with redirect_stdout(io.StringIO()):
+            return runpy.run_path(str(path))
+    finally:
+        sys.argv = previous
+
+
+class Rules:
+    def __init__(self, paths):
+        self.secret = definitions(paths["redact-secrets"])
+        self.email = definitions(paths["redact-email"])
+        self.shapes = definitions(paths["shapes"])["RX"]
+
+    def spans(self, text):
+        data = text.encode()
+        for match in WIDENED.finditer(data):
+            yield (*match.span(), "widened")
+        for pattern in self.shapes.values():
+            for match in pattern.finditer(data):
+                yield (*match.span(), "shapes")
+        # Convert Unicode offsets to bytes once, including non-ASCII context.
+        hits = []
+        for _, pattern in self.secret["PATTERNS"]:
+            for match in pattern.finditer(text):
+                if not self.secret["SAFE"].match(match[2]):
+                    hits.append((*match.span(2), "redact-secrets"))
+        for match in self.email["EMAIL"].finditer(text):
+            if not self.email["keep"](*match.groups()):
+                hits.append((*match.span(), "redact-email"))
+        if hits:
+            offsets = [0]
+            for char in text:
+                offsets.append(offsets[-1] + len(char.encode()))
+            for start, end, name in hits:
+                yield offsets[start], offsets[end], name
+
+    def mask(self, text, counts):
+        # Collect first so a narrower match cannot hide a longer overlapping one.
+        raw, cursor, pieces = text.encode(), 0, []
+        for start, end, name in sorted(self.spans(text)):
+            counts[name] += 1
+            if start > cursor:
+                pieces.append(raw[cursor:start])
+            pieces.append(f"<redacted:{name}>".encode())
+            cursor = max(cursor, end)
+        pieces.append(raw[cursor:])
+        return b"".join(pieces).decode()
+
+    def counts(self, text):
+        result = dict.fromkeys(CLASSES, 0)
+        for _, _, name in self.spans(text):
+            result[name] += 1
+        return result
+
+
+def verify(args, pin, indices, files):
+    expected = [{"sha256": gate.digest(f.read_bytes())} for f in files]
+    for index, digest in indices:
+        result = gate.scan(argparse.Namespace(root=args.root, tools=CORE, extra_tools=EXTRA,
+                           index=index, files=files, audience="reader"))
+        gate.require(result["admitted"] is True and len(result["groups"]) == 9
+                     and result["versions"] == dict(pin["scanner_versions"], index=digest)
+                     and result["files"] == expected)
+    scanners(args, pin)
+    gate.require(expected == [{"sha256": gate.digest(f.read_bytes())} for f in files])
+    return expected[0]["sha256"]
+
+
+def build(args, proof):
+    proof["reason"] = "scope"
+    gate.require(sys.flags.isolated and sys.dont_write_bytecode and args.run.is_dir()
+                 and "docs.local" in args.run.parts[:-1])
+    gate.require(args.root.resolve(strict=True) == args.root and args.run.resolve(strict=True) == args.run)
+    inside(args.screen, args.run)
+    inside(args.selection, args.run)
+    inside(args.output, args.run)
+    gate.require(args.output.is_dir() and args.output.stat().st_mode & 0o777 == 0o700)
+    dest = args.output / args.unit
+    gate.require(not os.path.lexists(dest))
+    proof["reason"] = "selection"
+    pin, unit, wanted, held = select(args)
+    proof["reason"] = "scanner"
+    paths, indices = scanners(args, pin)
+    rules = Rules(paths)
+    proof["reason"] = "record"
+    source = redact_projection.project(unit, wanted)
+    before = dict.fromkeys(CLASSES, 0)
+    for row in source["events"]:
+        for key in ("text", "tool"):
+            if key in row:
+                row[key] = rules.mask(row[key], before)
+        row["size_bytes"] = len(row["text"].encode())
+    view_pack.expected(source)
+    proof["before"] = before
+    proof["reason"] = "scanner"
+    gate.require(before[held] > 0)
+    bodies = "".join(row["text"] + "\n" for row in source["events"])
+    proof["reason"] = "residual"
+    for text in (bodies, view_pack.encode(source).decode()):
+        proof["after"] = rules.counts(text)
+        if any(proof["after"].values()):
+            return
+    proof["bytes"] = len(bodies.encode())
+    if proof["bytes"] > BOUND:
+        proof.update(reason="size", bound=BOUND)
+        return
+    proof["reason"] = "view"
+    with tempfile.TemporaryDirectory(dir=args.output) as tmp:
+        stage = Path(tmp)
+        view = stage / "view"
+        view_pack.pack(source, view, BOUND)
+        gate.require(view_pack.verify(source, view) == source)
+        manifest = view / "view.json"
+        data = manifest.read_bytes()
+        proof["bytes"] = len(data)
+        if len(data) > BOUND:
+            proof.update(reason="size", bound=BOUND)
+            return
+        proof["after"] = rules.counts(data.decode())
+        if any(proof["after"].values()):
+            proof["reason"] = "residual"
+            return
+        # Check decoded text as well as its JSON representation, including joins.
+        joined = stage / "joined.txt"
+        view_pack.write_private(joined, bodies.encode())
+        proof["reason"] = "gate"
+        digest = verify(args, pin, indices, [manifest, joined])
+        gate.require(manifest.read_bytes() == data and joined.read_bytes() == bodies.encode())
+        gate.require(not os.path.lexists(dest))
+        view.rename(dest)
+    proof.pop("reason")
+    proof.update(exit=0, parts=1, sha256=digest)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("arguments")
+
+
+def main():
+    os.umask(0o077)
+    proof = dict(exit=2, parts=0, reason="arguments")
+    parser = Parser(description=__doc__)
+    for key in ("root", "run", "selection", "screen", "output"):
+        parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--unit", required=True)
+    parser.add_argument("--screen-sha256", required=True)
+    try:
+        args = parser.parse_args()
+    except ValueError:
+        print(json.dumps(proof))
+        return 2
+    try:
+        gate.require(re.fullmatch("U[0-9]{4}", args.unit))
+        proof["unit"] = args.unit
+        build(args, proof)
+    except (Exception, SystemExit):
+        # No native exception, path, scanner diagnostic or partial text escapes.
+        pass
+    print(json.dumps(proof, sort_keys=True))
+    return proof["exit"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
