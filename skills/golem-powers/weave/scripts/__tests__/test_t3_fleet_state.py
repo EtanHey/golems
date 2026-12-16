@@ -431,10 +431,32 @@ class LiveDryRun(Scratch):
         self.assertIn((SYSTEM_THREAD, "completed", "system"),
                       {tuple(row[:3]) for row in rows})  # createdBy:system is a worker
 
+    def assert_thread_is_a_note_not_a_fail(self, r: subprocess.CompletedProcess, out: Path) -> None:
+        """A FAIL names a thread only as `thread <id> `, and the id file stores whole ids.
+
+        The summary FAIL ends with the temp-dir path. A directory whose name contains
+        the letters t-74 (t3-fleet-state-test-74…) is not thread t-74.
+        """
+        self.assertRegex(r.stdout, rf"NOTE thread {ETAN_THREAD} .*createdBy:user.*not a worker")
+        self.assertEqual(
+            [line for line in fails(r) if f"thread {ETAN_THREAD} " in line],
+            [],
+            msg=r.stdout,
+        )
+        ids = {line.split("\t")[0] for line in out.read_text().splitlines() if line}
+        self.assertNotIn(ETAN_THREAD, ids)
+
     def test_etan_conversation_is_a_note(self) -> None:
         r = run_live(None, self.out)
-        self.assertRegex(r.stdout, rf"NOTE thread {ETAN_THREAD} .*createdBy:user.*not a worker")
-        self.assertNotIn(ETAN_THREAD, "\n".join(fails(r)))
+        self.assert_thread_is_a_note_not_a_fail(r, self.out)
+
+    def test_etan_note_when_temp_dir_name_contains_the_thread_id(self) -> None:
+        pinned = tempfile.TemporaryDirectory(prefix="t3-fleet-state-test-t-74-")
+        self.addCleanup(pinned.cleanup)
+        out = Path(pinned.name) / "unsettled.tsv"
+        self.assertIn(ETAN_THREAD, Path(pinned.name).name)
+        r = run_live(None, out)
+        self.assert_thread_is_a_note_not_a_fail(r, out)
 
     def test_public_fixture_carries_no_real_titles(self) -> None:
         # Review r1 BLOCKING (#807): the public fixture shipped every live thread title.
