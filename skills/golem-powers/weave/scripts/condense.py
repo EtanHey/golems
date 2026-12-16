@@ -11,7 +11,12 @@ domain, paths and optional aliases (absolute strings or {path,start?,end?}),
 tools (exact name to build/publish/answers) and commands (operation to argv
 prefix). A v1 T3 export has as_of and sessions with provider, session_id,
 optional agent_id, tracked [{path,start,end?}] and delegate_of {provider,
-session_id}. Intervals are half-open, the session and cutoff inclusive.
+session_id,agent_id?}. Intervals are half-open, the session and cutoff inclusive.
+edges.jsonl includes excluded units. Only resolved native and delegate links
+carry selection downstream. Descendant-only units have reason "descendant"
+and retain empty per-copy reasons. Forks are context, never spawn evidence.
+Missing endpoints and conflicting native parents count as unresolved_edges.
+These gaps and cyclic ancestry prevent complete coverage.
 Shell prefixes match simple commands including env/assignments and sh, bash
 or zsh -c/-lc. Unexplained wrappers are flagged for adjudication. Undated
 evidence and incomplete live tails are reported per unit. A valid inventory
@@ -92,7 +97,7 @@ import sqlite3
 import sys
 import tempfile
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
@@ -793,6 +798,7 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
     if parent:
         meta["is_subagent"] = True
     start = end = agent = None
+    parents, spawns, forks = set(), set(), set()
     reasons, calls, pending, uncertainty = set(), [], {}, set()
     adjudicate_lines = set()
     for line, row, error, _ in records(path, size, args.max_record_bytes, live=True):
@@ -818,6 +824,16 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
             continue
         start, end = min(start or stamp, stamp), max(end or stamp, stamp)
         metadata(row, meta, set())
+        # Legacy metadata also uses forkedFromId as a parent fallback. Keep
+        # distinct evidence here so a sidechain flag cannot promote a fork.
+        for source in (row, payload):
+            if fork := string(source.get("forkedFromId")):
+                forks.add(fork)
+            if parent_id := string(source.get("parent_session_id")) or string(source.get("parentSessionId")):
+                parents.add(parent_id)
+        spawn = obj(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"))
+        if parent_id := string(spawn.get("parent_thread_id")):
+            spawns.add(parent_id)
         agent = agent or string(row.get("agentId"))
         if any(matches(source.get("cwd"), stamp, stamp) for source in (row, payload)):
             reasons.add("cwd")
@@ -843,11 +859,68 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
     # A Claude child may share its parent's id. A filename alone never proves a mirror.
     shared = provider == "claude" and native
     key = native_key(provider, sid, agent if shared else None) if sid and (not shared or agent) else source_id
-    parent_id = meta["parent_session_id"] or (parent.stem if parent else None)
+    parents = (parents - forks) | spawns
+    if parent and start and not parents:
+        parents.add(parent.stem)
     copy = dict(source_id=source_id, src=str(path), size=size, mtime=path.stat().st_mtime,
                 reasons=sorted(reasons), operations=calls, uncertainty=sorted(uncertainty),
                 adjudicate_lines=sorted(adjudicate_lines))
-    return key, dict(copy=copy, start=start, end=end, native=native, parent=parent_id, provider=provider)
+    return key, dict(copy=copy, start=start, end=end, native=native, parents=parents, forks=forks, provider=provider)
+
+
+def domain_graph(grouped, tracked, reasons, counts):
+    """Index all evidence before expanding direct hits, once per logical unit."""
+    links = set()
+    gaps = defaultdict(set)
+    children = defaultdict(set)
+    for key, items in grouped.items():
+        provider = items[0]["provider"]
+        parents = {p for item in items if item["native"] for p in item["parents"]}
+        if len(parents) > 1:
+            gaps[key].add("conflicting_parents")
+        if not parents and any(item["native"] and item["start"] for item in items):
+            gaps[key].add("missing_parent_id")
+        for parent in parents:
+            links.add(("native", native_key(provider, parent), key))
+        for item in items:
+            for fork in item["forks"]:
+                links.add(("fork", native_key(provider, fork), key))
+    for key, session in tracked.items():
+        if delegate := session.get("delegate_of"):
+            parent = native_key(delegate["provider"], delegate["session_id"], delegate.get("agent_id"))
+            links.add(("delegate", parent, key))
+
+    counts["unresolved_edges"] = 0
+    for kind, parent, child in links:
+        if parent not in grouped or child not in grouped:
+            counts["unresolved_edges"] += 1
+            if child in grouped:
+                gaps[child].add("missing_parent")
+        elif kind == "native" and "conflicting_parents" in gaps.get(child, ()):
+            counts["unresolved_edges"] += 1
+        elif kind in ("native", "delegate"):
+            children[parent].add(child)
+
+    # Peeling roots leaves only cycles and units whose ancestry runs through
+    # one. Report them even in an excluded component with no direct hits.
+    incoming = Counter(child for targets in children.values() for child in targets)
+    roots = [key for key in children if key not in incoming]
+    while roots:
+        for child in children.get(roots.pop(), ()):
+            incoming[child] -= 1
+            if not incoming[child]:
+                roots.append(child)
+    for key, remaining in incoming.items():
+        if remaining:
+            gaps[key].add("cyclic_ancestry")
+
+    pending = [key for key in reasons if reasons[key]]
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if not reasons[child]:
+                reasons[child].add("descendant")
+                pending.append(child)
+    return sorted(links), gaps
 
 
 def domain_census(args, roots, out, stage, state):
@@ -902,42 +975,40 @@ def domain_census(args, roots, out, stage, state):
         if path.stat().st_size != size or path.stat().st_mtime_ns != stat.st_mtime_ns:
             raise ValueError("source changed during selection")
         grouped.setdefault(key, []).append(item)
+    reasons = {}
+    for key, items in grouped.items():
+        reasons[key] = {r for i in items for r in i["copy"]["reasons"]}
+        for item in items:
+            if not item["start"]:
+                continue
+            for folder in tracked.get(key, {}).get("tracked", []):
+                lo = max(item["start"], utc(folder["start"]))
+                hi = utc(folder["end"]) if folder.get("end") else None
+                if lo <= item["end"] and (not hi or lo < hi) and matches(folder["path"], lo, item["end"], hi):
+                    reasons[key].add("tracked")
+    links, gaps = domain_graph(grouped, tracked, reasons, counts)
     groups = Counter()
     with (stage / "domain-units.jsonl").open("w") as units, (stage / "edges.jsonl").open("w") as edges, \
             (stage / "exclusions.jsonl").open("w") as exclusions:
         for source_id in sorted(outside):
             emit(exclusions, dict(source_id=source_id, reason="outside_root"))
+        for kind, parent, child in links:
+            emit(edges, dict(kind=kind, parent=parent, child=child))
         for key, items in grouped.items():
             copies = [i["copy"] for i in items]
-            uncertainty = sorted({reason for c in copies for reason in c["uncertainty"]})
+            uncertainty = sorted(gaps.get(key, set()) | {reason for c in copies for reason in c["uncertainty"]})
             counts["uncertain_units"] += bool(uncertainty)
             counts["duplicates"] += len(copies) - 1
             provider = items[0]["provider"]
-            reasons = {r for c in copies for r in c["reasons"]}
-            session = tracked.pop(key, {})
-            delegate = session.get("delegate_of")
-            for item in items:
-                if not item["start"]:
-                    continue
-                for folder in session.get("tracked", []):
-                    lo = max(item["start"], utc(folder["start"]))
-                    hi = utc(folder["end"]) if folder.get("end") else None
-                    if lo <= item["end"] and (not hi or lo < hi) and matches(folder["path"], lo, item["end"], hi):
-                        reasons.add("tracked")
-            if not reasons:
+            if not reasons[key]:
                 emit(exclusions, dict(unit_id=key, copies=copies, uncertainty=uncertainty,
                                       reason="adjudicate" if uncertainty else "no_match"))
                 counts["excluded"] += 1
                 continue
             flags = {i["native"] for i in items}
             kind = "native" if True in flags else "main" if False in flags else "unknown"
-            parents = {i["parent"] for i in items if i["parent"]}
-            if kind == "native":
-                for parent in sorted(parents):
-                    emit(edges, dict(kind="native", parent=native_key(provider, parent), child=key))
-            if delegate:
+            if tracked.get(key, {}).get("delegate_of"):
                 kind = "delegate"
-                emit(edges, dict(kind=kind, parent=native_key(delegate["provider"], delegate["session_id"]), child=key))
             start = min(i["start"] for i in items if i["start"])
             end = max(i["end"] for i in items if i["end"])
             month = start.strftime("%Y-%m")
@@ -945,14 +1016,16 @@ def domain_census(args, roots, out, stage, state):
             counts["admitted"] += 1
             emit(units, dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, unit_id=key,
                              mac=args.mac, provider=provider, kind=kind, is_native=True in flags, month=month,
-                             started_at=start.isoformat(), ended_at=end.isoformat(), reasons=sorted(reasons),
+                             started_at=start.isoformat(), ended_at=end.isoformat(), reasons=sorted(reasons[key]),
                              copies=copies, uncertainty=uncertainty,
                              operations=[op for c in copies for op in c["operations"]]))
     valid = not counts["parse_errors"]
     coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, **counts,
-                    complete=valid and bool(args.t3_metadata) and not counts["uncertain_units"] and not outside,
+                    complete=valid and bool(args.t3_metadata) and not counts["uncertain_units"]
+                    and not counts["unresolved_edges"] and not outside,
                     valid=valid,
-                    t3="available" if args.t3_metadata else "unavailable", unmatched=len(tracked) if args.t3_metadata else None,
+                    t3="available" if args.t3_metadata else "unavailable",
+                    unmatched=len(tracked.keys() - grouped.keys()) if args.t3_metadata else None,
                     decoders=["jsonl", "jsonl.gz"], map_sha256=digest(json.dumps(config, sort_keys=True)),
                     sha256=digest((stage / "domain-units.jsonl").read_text()),
                     groups=[dict(mac=args.mac, provider=p, kind=k, month=m, count=n)
