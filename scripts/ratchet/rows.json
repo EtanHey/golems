@@ -409,6 +409,18 @@
       "timeout_s": 30
     },
     {
+      "id": "weave-claude-producer",
+      "metric": "Weave Claude CLI binds native parents, screens complete units and withholds ambiguous or oversized views",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "fe5aa263b6b5342cbe17fecc28a043c2cee169e0",
+      "fix_sha": "f2c222912f888cbe43edb184e95cc1e9901d4e14",
+      "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_claude_producer.py -v",
+      "timeout_s": 120
+    },
+    {
       "id": "weave-p0a-index-join",
       "metric": "weave real CLI joins native P0A identities and selects content matches without requeueing unrelated sessions",
       "kind": "real",
