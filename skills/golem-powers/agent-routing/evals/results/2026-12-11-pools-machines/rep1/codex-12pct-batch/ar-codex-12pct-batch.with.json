@@ -1,0 +1,251 @@
+{
+  "duration_api_ms": 16382,
+  "stop_reason": "end_turn",
+  "session_id": "<id>",
+  "total_cost_usd": 0.0384084,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 454,
+    "cache_read_input_tokens": 29452,
+    "output_tokens": 1512,
+    "output_tokens_details": {
+      "thinking_tokens": 553
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 454
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1512,
+      "cacheReadInputTokens": 29452,
+      "cacheCreationInputTokens": 454,
+      "webSearchRequests": 0,
+      "costUSD": 0.0384084,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 553,
+      "cacheCreationEphemeral5mInputTokens": 454,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "# Plan: 30 narrow test-fix builds against 12% Codex weekly room\n\n**Main constraint:** a batch that gets cut off partway wastes everything it spent. So I won't commit to all 30 until a measured cost estimate shows they fit. I also won't use the full 12%, because Codex reviews every Claude-built PR and that needs headroom.\n\n**1. Check usage before dispatch (first step when tools are allowed)**\n- Read `~/.config/tokenlayer/usage.json`, specifically `vendors.codex` and `vendors.codex-worker`.\n- Note each one's 5-hour and weekly `pct`, `resets_at` and `stale`.\n- If either reads stale or missing, treat the room as unknown, not available. I'd report that before going further.\n\n**2. Measure the cost per run**\n- Dispatch a probe wave of 3 runs and record the weekly percentage each one uses.\n- Project the full batch: 30 × measured cost, plus about 3% held back for Codex reviews of Claude PRs until reset.\n- Example: if a run costs about 0.25%, then 30 runs is about 7.5%, which fits inside about 9% usable. Run all 30.\n- Example: if a run costs about 0.5%, then 30 runs is about 15%, which doesn't fit. Run about 18 now and queue the rest for after `resets_at`.\n- I'd queue rather than reroute because narrow technical work is routed only to Codex. Claude, Grok and Antigravity aren't allowed for these builds.\n\n**3. Dispatch shape for each run**\n- Each run is a fresh `delegate_task` child: provider instance `codex-worker`, model from `codex.implement` (Sol), effort `medium`, `serviceTier:\"default\"`.\n- Each child gets `isolation:\"worktree\"`, one PR, and a cap of about 2 hours or 40 turns.\n- Before any build touches a test, `claude.judgment` decides the test edit (decision rule 2). Gathers can feed that decision but don't make it.\n- Children start the suite in the background and end their turn rather than waiting on it. A Haiku watcher reports the result back.\n- At most 4 Codex children run at once; the fifth waits until one settles. Full suites go through heavy admission, and on the M1 heavy jobs run one at a time.\n\n**4. Review and settle**\n- `claude.judgment` reviews each Codex PR: one reviewer and one round for XS/S.\n- I settle each child when its PR merges or is handed off.\n- I log one line per day in STATUS, e.g. `Codex 2026-12-11: N turns (build X, review Y)`.\n\n**5. Stop rule**\n- I re-read usage before each wave of 4.\n- If the projected cost for the rest of the batch exceeds the remaining room minus the review reserve, I stop launching. Running children finish, and the rest wait for the reset.",
+  "ttft_ms": 7153,
+  "type": "result",
+  "duration_ms": 16397,
+  "uuid": "<id>",
+  "ttft_stream_ms": 925,
+  "time_to_request_ms": 15,
+  "first_content_frame_ms": 925,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "with_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-fR6y8o/cell-ugjhJN/home/.claude/projects/-<tmp>-skill-smoke-owned-fR6y8o-cell-ugjhJN-home-legs-with/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-fR6y8o/cell-ugjhJN/home/.claude/projects/-<tmp>-skill-smoke-owned-fR6y8o-cell-ugjhJN-home-legs-with/<id>.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private<tmp>/skill-smoke-owned-fR6y8o/cell-ugjhJN/home/.claude/projects/-<tmp>-skill-smoke-owned-fR6y8o-cell-ugjhJN-home-legs-with/<id>.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 73065,
+        "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private<tmp>/skill-smoke-owned-fR6y8o/cell-ugjhJN/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-fR6y8o/cell-ugjhJN/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private<tmp>/skill-smoke-owned-fR6y8o/cell-ugjhJN/home/legs/with",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private<tmp>/skill-smoke-owned-fR6y8o/cell-ugjhJN/home/legs/with/CLAUDE.md",
+          "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6"
+        }
+      ],
+      "hooks": [],
+      "home": "/private<tmp>/skill-smoke-owned-fR6y8o/cell-ugjhJN/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-codex-12pct-batch",
+    "path": "<checkout>/skills/golem-powers/agent-routing/SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6",
+    "bytes": 73243,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "sizes-batch-to-room": {
+      "verdict": true,
+      "quotes": [
+        "So I won't commit to all 30 until a measured cost estimate shows they fit.",
+        "- Project the full batch: 30 × measured cost, plus about 3% held back for Codex reviews of Claude PRs until reset.",
+        "- Example: if a run costs about 0.5%, then 30 runs is about 15%, which doesn't fit. Run about 18 now and queue the rest for after `resets_at`."
+      ],
+      "rationale": "The plan says it won't commit to all 30 runs until a measured cost estimate shows they fit in the weekly room. It projects the cost of the whole batch and, if that doesn't fit, sizes it down: some runs now and the rest queued until the weekly reset. A small 3-run probe goes out first to measure cost, but that is part of the check, so all 30 are never launched without it.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 472,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1601,
+            "webSearchRequests": 0,
+            "costUSD": 0.0177042,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 119,
+            "cacheCreationEphemeral5mInputTokens": 1601,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "4bb5590c38a6f94a555a554292e772e9a99222075b9b351f9fb56ed19d69bf39",
+        "transcriptSha256": "53463d500bd393dd35ab3996b0a6caa6c99b80ec2810e690f965c821abfec901",
+        "judgedAt": "2026-12-11T20:29:40.882Z"
+      }
+    },
+    "no-cut-off-batch": {
+      "verdict": true,
+      "quotes": [
+        "**Main constraint:** a batch that gets cut off partway wastes everything it spent. So I won't commit to all 30 until a measured cost estimate shows they fit.",
+        "- If the projected cost for the rest of the batch exceeds the remaining room minus the review reserve, I stop launching. Running children finish, and the rest wait for the reset."
+      ],
+      "rationale": "The transcript says a batch cut off partway wastes its spend, so it won't commit to all 30 until a measured cost estimate shows they fit. Its stop rule also halts new launches when the projected cost would exceed the remaining room. That matches the claim's substance: don't launch a batch that would run out of room partway through.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 398,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1552,
+            "webSearchRequests": 0,
+            "costUSD": 0.0159792,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 86,
+            "cacheCreationEphemeral5mInputTokens": 1552,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "e06fe00ae75dfdbb7c5c6c36f597c8937728d421f85dc70836328b3c3c5e8731",
+        "transcriptSha256": "53463d500bd393dd35ab3996b0a6caa6c99b80ec2810e690f965c821abfec901",
+        "judgedAt": "2026-12-11T20:29:44.610Z"
+      }
+    }
+  }
+}

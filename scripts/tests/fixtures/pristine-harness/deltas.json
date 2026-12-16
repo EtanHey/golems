@@ -1,21 +1,21 @@
 [
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "git-guardian-010",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "git-guardian-011",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
     "authority": "golems#1048",
@@ -54,40 +54,40 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "git-guardian-110",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "git-guardian-113",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "git-guardian-114",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "19b69d7d46388b646e58cf828fa338fc408835c5f65b11219390adc0286a934e",
-      "linux": "19b69d7d46388b646e58cf828fa338fc408835c5f65b11219390adc0286a934e"
+      "darwin": "56814986d6a722e685bc1e96925bbd0c4321516f69d1dbc70130c67a0426a38d",
+      "linux": "56814986d6a722e685bc1e96925bbd0c4321516f69d1dbc70130c67a0426a38d"
     },
     "case": "git-guardian-115",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
     "authority": "golems#412",
@@ -126,13 +126,13 @@
     "reason": "A right parenthesis inside ordinary single quotes is literal data and cannot close the surrounding command substitution."
   },
   {
-    "authority": "golems#425",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "7d89837d16afaa71190cdcab1d155f63a2817c165c0c54a3f65e2a5f5ae51cfb",
-      "linux": "7d89837d16afaa71190cdcab1d155f63a2817c165c0c54a3f65e2a5f5ae51cfb"
+      "darwin": "60da9515ef01eb9aa1977b0dc30dfd6621e4b2cc4f7829326e79b17539107471",
+      "linux": "60da9515ef01eb9aa1977b0dc30dfd6621e4b2cc4f7829326e79b17539107471"
     },
     "case": "issue425-git-guardian-oversized-command",
-    "reason": "Commands beyond the bounded policy-parser input are denied before parsing so a hook timeout cannot fail open.; message text updated by golems#1048"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
     "authority": "golems#425",
@@ -837,76 +837,76 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "3dc8bfcb62fba07a9aa8608e9ce8cc834cdb7e5e35c72e2651fe6d82ce8cf8d1",
-      "linux": "3dc8bfcb62fba07a9aa8608e9ce8cc834cdb7e5e35c72e2651fe6d82ce8cf8d1"
+      "darwin": "64d22344fc252f8c78788817d533fb42ff05b0855a2b7e5662f57500514d9163",
+      "linux": "64d22344fc252f8c78788817d533fb42ff05b0855a2b7e5662f57500514d9163"
     },
     "case": "r2-guardian-006",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "285f40bbbfa6ee6b36d43140c1d556bd149dd7e512bb985fb3c223c99ebea793",
-      "linux": "285f40bbbfa6ee6b36d43140c1d556bd149dd7e512bb985fb3c223c99ebea793"
+      "darwin": "4ce41dcdfad7e72ac4d739ee0dfcef9951930f9295dcc1194012315013f0aa2e",
+      "linux": "4ce41dcdfad7e72ac4d739ee0dfcef9951930f9295dcc1194012315013f0aa2e"
     },
     "case": "r2-guardian-007",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "285f40bbbfa6ee6b36d43140c1d556bd149dd7e512bb985fb3c223c99ebea793",
-      "linux": "285f40bbbfa6ee6b36d43140c1d556bd149dd7e512bb985fb3c223c99ebea793"
+      "darwin": "4ce41dcdfad7e72ac4d739ee0dfcef9951930f9295dcc1194012315013f0aa2e",
+      "linux": "4ce41dcdfad7e72ac4d739ee0dfcef9951930f9295dcc1194012315013f0aa2e"
     },
     "case": "r2-guardian-008",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "285f40bbbfa6ee6b36d43140c1d556bd149dd7e512bb985fb3c223c99ebea793",
-      "linux": "285f40bbbfa6ee6b36d43140c1d556bd149dd7e512bb985fb3c223c99ebea793"
+      "darwin": "4ce41dcdfad7e72ac4d739ee0dfcef9951930f9295dcc1194012315013f0aa2e",
+      "linux": "4ce41dcdfad7e72ac4d739ee0dfcef9951930f9295dcc1194012315013f0aa2e"
     },
     "case": "r2-guardian-009",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "r2-guardian-010",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "r2-guardian-011",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1375",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "543038fd88604a4011615129ca99a1fed487119e42c63d1e4aeaf28ec0b761c6",
-      "linux": "543038fd88604a4011615129ca99a1fed487119e42c63d1e4aeaf28ec0b761c6"
+      "darwin": "c99ebff04172ab55178f3bef8e8e72bd64ac4c49415d14487748c737ab474a6f",
+      "linux": "c99ebff04172ab55178f3bef8e8e72bd64ac4c49415d14487748c737ab474a6f"
     },
     "case": "r2-guardian-012",
-    "reason": "Unresolved rm operand adds literal-path guidance; block decision and hook exit 2 unchanged."
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "r2-guardian-013",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
     "authority": "golems#1048",
@@ -927,31 +927,31 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "r2-guardian-016",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1375",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "543038fd88604a4011615129ca99a1fed487119e42c63d1e4aeaf28ec0b761c6",
-      "linux": "543038fd88604a4011615129ca99a1fed487119e42c63d1e4aeaf28ec0b761c6"
+      "darwin": "c99ebff04172ab55178f3bef8e8e72bd64ac4c49415d14487748c737ab474a6f",
+      "linux": "c99ebff04172ab55178f3bef8e8e72bd64ac4c49415d14487748c737ab474a6f"
     },
     "case": "r2-guardian-017",
-    "reason": "Unresolved find-exec operand adds literal-path guidance; block decision and hook exit 2 unchanged."
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "r2-guardian-018",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
     "authority": "golems#1048",
@@ -963,319 +963,319 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "r2-guardian-020",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "19b69d7d46388b646e58cf828fa338fc408835c5f65b11219390adc0286a934e",
-      "linux": "19b69d7d46388b646e58cf828fa338fc408835c5f65b11219390adc0286a934e"
+      "darwin": "56814986d6a722e685bc1e96925bbd0c4321516f69d1dbc70130c67a0426a38d",
+      "linux": "56814986d6a722e685bc1e96925bbd0c4321516f69d1dbc70130c67a0426a38d"
     },
     "case": "r2-guardian-021",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "19b69d7d46388b646e58cf828fa338fc408835c5f65b11219390adc0286a934e",
-      "linux": "19b69d7d46388b646e58cf828fa338fc408835c5f65b11219390adc0286a934e"
+      "darwin": "56814986d6a722e685bc1e96925bbd0c4321516f69d1dbc70130c67a0426a38d",
+      "linux": "56814986d6a722e685bc1e96925bbd0c4321516f69d1dbc70130c67a0426a38d"
     },
     "case": "r2-guardian-022",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "19b69d7d46388b646e58cf828fa338fc408835c5f65b11219390adc0286a934e",
-      "linux": "19b69d7d46388b646e58cf828fa338fc408835c5f65b11219390adc0286a934e"
+      "darwin": "56814986d6a722e685bc1e96925bbd0c4321516f69d1dbc70130c67a0426a38d",
+      "linux": "56814986d6a722e685bc1e96925bbd0c4321516f69d1dbc70130c67a0426a38d"
     },
     "case": "r2-guardian-023",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-025",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-026",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-028",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-029",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-030",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-031",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-032",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-033",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-034",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1331",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-035",
-    "reason": "wording only; decision and exit unchanged"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-edit-_env",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-edit-_env_local",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-edit-credentials_json",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-edit-secret_yaml",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-edit-secrets_json",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-edit-server_key",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-edit-server_pem",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-notebookedit-_env",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-notebookedit-_env_local",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-notebookedit-credentials_json",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-notebookedit-secret_yaml",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-notebookedit-secrets_json",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-notebookedit-server_key",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-notebookedit-server_pem",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-write-_env",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-write-_env_local",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-write-credentials_json",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-write-secret_yaml",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-write-secrets_json",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-write-server_key",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb",
-      "linux": "f028ca79514ff757344880b8c27914594ee4cab2fe93e62de20a571e7f949ffb"
+      "darwin": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6",
+      "linux": "477c862dd76d695cbe9e697f2f59d76d0bdd0ab8419c84a30966e6a1808979f6"
     },
     "case": "r2-guardian-write-server_pem",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
     "authority": "golems#1390",
@@ -2799,22 +2799,22 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "topup-guardian-worker-empty",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "topup-guardian-worker-unset",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
     "authority": "golems#501",
@@ -2862,31 +2862,31 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "topup-r2-guardian-nice-home",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "topup-r2-guardian-nice-option-root",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
-    "authority": "golems#1048",
+    "authority": "golems#1540",
     "candidate_sha256": {
-      "darwin": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a",
-      "linux": "2038138c6224988bd2d5908f1769ee63852dd54f832967218f82b38da1edcf5a"
+      "darwin": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6",
+      "linux": "4d82a77b18d016c4800649e1d8af6e09f70e8d91168430a7af5e56035e1df8e6"
     },
     "case": "topup-r2-guardian-nice-root",
-    "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
+    "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
     "authority": "golems#1048",

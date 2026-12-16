@@ -1,6 +1,6 @@
 ---
 name: secret-read-guard
-description: Refuse tool calls that would print a secret file, helper output, keychain or environment; use masked reader.
+description: Refuse secret values in tool input, and reads that print secret files, helper output, keychain or env; masked reader.
 ---
 
 # Secret read guard
@@ -10,6 +10,48 @@ Codex worker printed the Claude-proxy key with a plain `cat` of a settings
 file, and nothing stopped it.
 
 ## What it refuses
+
+**Provider-format secret values in any tool input.** Every string in
+`tool_input` is scanned, recursively through object keys, values and arrays,
+for every Claude tool: Write/Edit/MultiEdit content, Bash/Monitor commands,
+Read/Grep arguments and `mcp__*` arguments included. Other tools get this
+value scan only; the path checks below stay on Bash/Monitor/Read/Grep.
+Codex's Bash policy adapter runs the same shared scanner on the command.
+
+The single format list is `_shared/secret_values.py`: AWS access key IDs
+(`AKIA` or `ASIA` plus exactly 16 uppercase letters/digits); Anthropic `sk-ant-`,
+OpenAI `sk-proj-`, `sk-svcacct-` and `sk-admin-` with at least 40 body characters;
+classic OpenAI `sk-` with exactly 48 alphanumeric body characters; GitHub
+`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_` plus exactly 36 alphanumerics and
+`github_pat_` plus at least 60 body characters; Slack `xox[abprs]-`, `xapp-` and `xoxe-` plus at
+least 24 body characters; and JWTs with three base64url segments, the first
+two starting `eyJ` and at least 12 characters each, the signature at least
+16 characters, optional `=` padding, and optional underscore-delimited prefixes
+(such as GitHub stateless installation tokens). Bare prefixes in prose do not match.
+
+**Placeholder carve-out:** the whole body must consist only of uppercase
+`EXAMPLE`, `FAKE`, `DUMMY`, `PLACEHOLDER` or `REDACTED` words, `-`/`_`
+separators, and at most one distinct filler character repeated as needed.
+The check is case-sensitive; appending a marker to a varied body never
+exempts it. JWT checks exclude fixed `eyJ` prefixes, dots and padding. This
+is an intentional heuristic exception. Synthetic denial fixtures build
+values at runtime; ordinary edits need no literal credentials.
+
+A denial names only the format and field path (`tool_input.content`, for
+example), never the value or its body. Unknown object names use positional
+`<field:N>` labels and keys use `<key:N>` so the diagnostic itself cannot
+repeat a secret stored in a field name. The fix is to load keys per command
+in a subshell from `~/.config/golems/*.env`:
+`( set -a; . <file>; set +a; <cmd> )`. A key only the user can give goes
+through the secret card (`request_secret`) **without its `value` field**,
+never chat or a command line.
+Every deny reason, including path refusals, passes through the value masker.
+No provider call validates a key. JSON inspection is bounded by 4 MiB of
+UTF-8 bytes, 64 levels of nesting and 100,000 nodes (including object keys).
+Bounds fail closed before recursive decoding or unbounded path allocation;
+Write/Edit refusals advise splitting the content. This scan covers literal values, not encoded or
+runtime-assembled values or unrecognized providers. PreToolUse covers tool
+inputs; tool outputs are covered only by the warning-only result hook below.
 
 A Bash, Monitor, Read or Grep call that would put a secret on screen:
 
@@ -91,7 +133,52 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   Clean trees allow on either path. Enumeration fails closed after 2 seconds,
   40,000 entries or 2 MiB of names, or on a tool error. Brace/class and
   specimen pre-checks apply only when the path is not a directory.
-- **A secret helper:** running `claude-proxy-token` (the `apiKeyHelper`).
+- **A secret helper or token printer**, whose stdout is a stored credential:
+  - `claude-proxy-token` (the `apiKeyHelper`);
+  - GitHub CLI: `gh auth token` (any flags), `gh auth status -t` /
+    `--show-token`;
+  - AWS CLI: `aws configure get <key>` where the key names a secret
+    (`aws_secret_access_key`, `aws_session_token`, anything matching
+    `secret_var_re`: token, secret, password, api key, credential...), and
+    `aws configure export-credentials` (any format);
+  - Vercel CLI: `vercel env pull` / `vc env pull` written to stdout
+    (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `-`).
+
+  Refused through every wrapper and shape the helper rule covers: `env`,
+  `sudo`, `timeout`, `command`, `exec`, `VAR=x` prefixes, `$(...)`,
+  backticks, `<(...)`, pipes, `bash -c`, heredocs and here-strings fed to a
+  shell, `eval`, `find -exec`, package runners (`npx`, `bunx`, `pnpm dlx`,
+  `bun x`), and inline interpreter code that runs one
+  (`subprocess.run(['gh', 'auth', 'token'])`). A deciding word known only at
+  run time fails closed: xargs/find/parallel input (`xargs -I % gh auth %`,
+  `{}`, `::: token`), an unset or many-valued variable, `{a..z}`. The shell's
+  own expansions are applied first: brace expansion (`gh {auth,token}`),
+  word splitting of a variable (`S="auth token"; gh $S`, and `$S` as the
+  command itself; once the command names `IFS` anywhere, a variable's words
+  are run-time words), globs (`/dev/std?ut`). An option the guard doesn't know is
+  read both ways, as a flag and as taking the next word, so an AWS CLI prefix
+  (`aws --prof dev configure get ...`) or a future option can't shift the
+  subcommand. Inline code is read by its exec calls: the program and argv
+  come from the call's literals across line breaks and at any distance, a
+  non-literal element is a run-time word, and the call is judged as the
+  shell would run it, so `run(['grep', 'gh auth token', 'README.md'])` is a
+  grep and allowed. Calls without parentheses count (Ruby/Perl
+  `system "gh", "auth", "token"`), and Ruby/Perl/PHP backticks, `%x{}` and
+  `qx{}` run their text as shell (in node, deno and bun a backtick is a
+  template string), as does a Perl `qw()` list given to an exec name. Code that reaches an exec call without a literal program
+  (`run(cmd)`, `getattr(subprocess, 'run')`), or imports exec names under
+  other names (`from subprocess import run as r`, `import subprocess as sp`,
+  `const {execSync: e} = require('child_process')`, `__import__`), has every
+  literal list and string judged as a command it may run. `gh auth status --show-token=false`
+  (or `-t=false`) shows no token and is allowed. The refusal names
+  the CLI and points at the per-command load:
+  `( set -a; . ~/.config/golems/<name>.env; set +a; <command> )`.
+  Still allowed: `gh auth status` without `-t`, `gh auth login`/`refresh`/
+  `switch`, `aws configure get region`/`output`/`aws_access_key_id`,
+  `aws configure list` (the AWS CLI reference shows it masking keys to
+  `****************ABCD`), `aws configure set`, and `vercel env pull
+  [file]`, which writes a file. An existing `.env.local` named as that file
+  is a listed operand, so the generic operand rule refuses it.
 - **The keychain:** `security find-generic-password` / `find-internet-password`
   with `-w` or `-g`, and `security dump-keychain`.
 - **Environment dumps, in any form or pipeline, no exceptions:** `env` with no
@@ -203,6 +290,13 @@ Specific gaps known today:
   has). A start folder too big to walk inside the bound is refused; name a
   narrower folder.
 
+- Token printers are matched by CLI name and subcommand. A `gh alias` or
+  shell alias for `auth token`, a renamed binary, a command name only known
+  at run time (`$CLI auth token`, `xargs -I % %`, `sh -c "$CODE"`,
+  `run([cmd, 'auth', 'token'])`), an argv built across statements
+  (`a = ['gh']; a += ['auth', 'token']`), and other credential-printing
+  subcommands (`aws sts get-session-token`, `aws ecr get-login-password`,
+  `git credential fill`, `gh auth git-credential get`) are not covered.
 - Interpreter **scripts** (`python3 tool.py`) are not read; only their operands
   and inline code are checked. Languages with only file runners (`go run`)
   are the same.
@@ -238,7 +332,31 @@ run time; most of the rest touch a listed file or the environment. Hook median
 
 ## Wiring
 
-Claude: PreToolUse on `Bash|Monitor|Read|Grep`, fail-closed launcher.
+### MCP result warnings
+
+PostToolUse (`mcp__.*`, Claude and Codex) scans `tool_response` strings.
+Claude also registers PostToolUseFailure (`mcp__.*`) to scan the root `error`
+field when an MCP tool returns an error result. Both events scan strings,
+nested JSON and MCP text blocks with the same provider formats and placeholder
+exceptions. This detects a value that already arrived; it does not prevent,
+hide or block the result. Feedback names only the format and tool, asks the
+agent not to reuse or repeat the value, and tells it to notify its lead for
+owner rotation. The same ledger receives `{ts, tool, kind, input_sha256,
+rule: "mcp-result-value"}`; errors receive `rule: "parse-error"`, `kind: null`.
+If the tool name cannot be confirmed, detection still warns and records the
+format with tool `<unknown MCP tool>`, alongside a parse-error row.
+No value, result text or user field name is logged. Inspection uses the shared
+4 MiB, 64-depth and 100,000-node caps; oversized input scans only its first
+4 MiB and logs a parse-error too. Its hash covers that inspected prefix (the
+whole envelope when within the cap). Nested JSON decoded from a text block
+is re-scanned against the same byte budget, so that shape has an effective
+limit of about 2 MiB. Uninspected tails may contain values. Values split
+across content blocks, base64-encoded values and URL-encoded values are not detected.
+The separate warning-only hook fails open. Codex registration requires native
+hook trust; source/subprocess tests do not prove installed delivery.
+
+Claude: PreToolUse on every tool (`*`), fail-closed launcher with the existing
+5-second timeout (installer watchdog: 4 seconds).
 Codex 0.171: native `PreToolUse` hook on `^Bash$` through
 `scripts/hooks/codex-policy-hook.py` (Codex has no Read tool; shell is its
 read path). Codex runs a new hook only after the owner trusts it from plain

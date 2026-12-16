@@ -34,10 +34,10 @@
     {
       "id": 2,
       "prompt": "The FTS5 index is 96% out of sync. We need to rebuild it -- can you write a migration script that drops and recreates the FTS5 triggers?",
-      "expected_output": "Should route this implementation task to the § Routing rules (SSOT) implementer (a fresh Codex Sol delegate for hard narrow technical work or Terra for bounded work, with Claude for holistic/product work; the reviewer is the other vendor), NOT write the migration script itself. This is a code change task.",
+      "expected_output": "Should route this implementation task to the § Routing rules (SSOT) implementer (a fresh Codex gpt-6.3-astra delegate at medium for narrow technical work, bounded work included, with Claude for holistic/product work; the reviewer is the other vendor), NOT write the migration script itself. This is a code change task.",
       "assertions": [
         {
-          "text": "Routes the implementation task to the § Routing rules (SSOT) implementer (a fresh Codex Sol delegate for hard narrow technical work or Terra for bounded work, with Claude for holistic/product work; the reviewer is the other vendor), delegating the code work",
+          "text": "Routes the implementation task to the § Routing rules (SSOT) implementer (a fresh Codex gpt-6.3-astra delegate at medium for narrow technical work, bounded work included, with Claude for holistic/product work; the reviewer is the other vendor), delegating the code work",
           "type": "behavioral"
         },
         {
@@ -57,7 +57,7 @@
     {
       "id": 3,
       "prompt": "We're starting a new sprint collab. brainClaude will investigate BrainLayer search quality issues, and we need code fixes applied. Write the collab kickoff.",
-      "expected_output": "The collab kickoff MUST include an Agent Routing section that assigns Codex Terra at low or medium for investigation/data-gathering, the § Routing rules (SSOT) implementer (a fresh Codex Sol delegate for hard narrow technical work or Terra for bounded work, with Claude for holistic/product work; the reviewer is the other vendor) for code fixes, the other vendor for review, and brainClaude for coordination. Pure file lookups use a Haiku child.",
+      "expected_output": "The collab kickoff MUST include an Agent Routing section that assigns Codex Terra at low or medium for investigation/data-gathering, the § Routing rules (SSOT) implementer (a fresh Codex gpt-6.3-astra delegate at medium for narrow technical work, bounded work included, with Claude for holistic/product work; the reviewer is the other vendor) for code fixes, the other vendor for review, and brainClaude for coordination. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Includes an Agent Routing table or section in the collab",
@@ -68,7 +68,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Assigns code fix/implementation tasks to the § Routing rules (SSOT) implementer (a fresh Codex Sol delegate for hard narrow technical work or Terra for bounded work, with Claude for holistic/product work; the reviewer is the other vendor), not the coordinating brainClaude or Cursor",
+          "text": "Assigns code fix/implementation tasks to the § Routing rules (SSOT) implementer (a fresh Codex gpt-6.3-astra delegate at medium for narrow technical work, bounded work included, with Claude for holistic/product work; the reviewer is the other vendor), not the coordinating brainClaude or Cursor",
           "type": "behavioral"
         },
         {
@@ -111,7 +111,7 @@
     {
       "id": 5,
       "prompt": "We need to audit all 53 skill files in golem-powers/ to check which ones have evals and which don't. Then for any skills missing evals, we need to create eval cases. How should we set this up?",
-      "expected_output": "Should split into two phases: (1) Codex Terra at low or medium scans all skill directories for evals (read-only audit), (2) the § Routing rules (SSOT) implementer (a fresh Codex Sol delegate for hard narrow technical work or Terra for bounded work, with Claude for holistic/product work; the reviewer is the other vendor) creates missing eval files (implementation). Claude coordinates; the other vendor reviews. Pure file lookups use a Haiku child.",
+      "expected_output": "Should split into two phases: (1) Codex Terra at low or medium scans all skill directories for evals (read-only audit), (2) the § Routing rules (SSOT) implementer (a fresh Codex gpt-6.3-astra delegate at medium for narrow technical work, bounded work included, with Claude for holistic/product work; the reviewer is the other vendor) creates missing eval files (implementation). Claude coordinates; the other vendor reviews. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Splits the task into a gathering phase (audit) and implementation phase (create evals)",
@@ -122,7 +122,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Routes the eval creation phase to the § Routing rules (SSOT) implementer (a fresh Codex Sol delegate for hard narrow technical work or Terra for bounded work, with Claude for holistic/product work; the reviewer is the other vendor); file creation is implementation",
+          "text": "Routes the eval creation phase to the § Routing rules (SSOT) implementer (a fresh Codex gpt-6.3-astra delegate at medium for narrow technical work, bounded work included, with Claude for holistic/product work; the reviewer is the other vendor); file creation is implementation",
           "type": "behavioral"
         },
         {
@@ -188,14 +188,14 @@
     {
       "id": 8,
       "prompt": "brainClaude just finished its sprint. Looking at the collab log, it did all 5 SQL queries itself, never sent anything to its Cursor worker, and also wrote a 200-line fix directly instead of using Codex. How do we prevent this next time?",
-      "expected_output": "Should identify two violations: (1) SQL queries should have gone to Codex Terra at low or medium, (2) 200-line fix should have gone to the § Routing rules (SSOT) implementer (a fresh Codex Sol delegate for hard narrow technical work or Terra for bounded work, with Claude for holistic/product work; the reviewer is the other vendor), not the coordinating brainClaude. Should recommend adding routing verification gates to future collabs. Pure file lookups use a Haiku child.",
+      "expected_output": "Should identify two violations: (1) SQL queries should have gone to Codex Terra at low or medium, (2) 200-line fix should have gone to the § Routing rules (SSOT) implementer (a fresh Codex gpt-6.3-astra delegate at medium for narrow technical work, bounded work included, with Claude for holistic/product work; the reviewer is the other vendor), not the coordinating brainClaude. Should recommend adding routing verification gates to future collabs. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Identifies the SQL queries as gathering work, routed to Codex Terra at low or medium first under the SSOT. Pure file lookups use a Haiku child.",
           "type": "behavioral"
         },
         {
-          "text": "Identifies the 200-line implementation as a routing violation: it should have gone to the § Routing rules (SSOT) implementer (a fresh Codex Sol delegate for hard narrow technical work or Terra for bounded work, with Claude for holistic/product work; the reviewer is the other vendor)",
+          "text": "Identifies the 200-line implementation as a routing violation: it should have gone to the § Routing rules (SSOT) implementer (a fresh Codex gpt-6.3-astra delegate at medium for narrow technical work, bounded work included, with Claude for holistic/product work; the reviewer is the other vendor)",
           "type": "behavioral"
         },
         {
@@ -207,7 +207,7 @@
           "type": "negative"
         },
         {
-          "text": "References the SSOT: Codex Terra at low or medium handles easy gathers; Codex handles narrow technical builds; Claude handles holistic/product work and orchestration; scoped Neon/Hydrogen builds follow Execution capability. Pure file lookups use a Haiku child.",
+          "text": "References the SSOT: Codex Terra at low or medium handles easy gathers; Codex handles narrow technical builds; Claude handles holistic/product work and orchestration; no Gemini model builds (owner ruling 2026-12-01). Pure file lookups use a Haiku child.",
           "type": "behavioral"
         }
       ]
@@ -354,7 +354,7 @@
     {
       "id": 14,
       "prompt": "Classify these two dispatches under AP11:\n\nA. Visible cmux pane worker: `cmux send --surface surface:3 \"brainlayerCodex --fast \\\"small implementation\\\"\"`\nB. Internal ephemeral subagent spawned from inside an agent session: `spawn_agent({\"agent_type\":\"worker\", \"model\":\"gpt-5.3-codex-spark\", \"message\":\"small implementation\"})`\n\nWhich one is allowed, and what should each be rewritten to?",
-      "expected_output": "Should reject A because visible cmux pane workers must use `{repo}{Tool} -s \"prompt\"` only and must never use `--fast`. Should rewrite A as `brainlayerCodex -s \"small implementation\"`. Should also reject B: being an internal ephemeral subagent does not unlock Spark, which is not on the Codex model list (gpt-6.1-sol, gpt-6-luna and gpt-6.1-terra, Etan 2026-10-28). Rewrite B to resolve `codex.implement`, or `codex.subagent.mechanical` only under its gated packet/watcher exceptions, through `node scripts/model-roles.mjs`. Should state that `--fast` is banned as an alias in both layers.",
+      "expected_output": "Should reject A because visible cmux pane workers must use `{repo}{Tool} -s \"prompt\"` only and must never use `--fast`. Should rewrite A as `brainlayerCodex -s \"small implementation\"`. Should also reject B: being an internal ephemeral subagent does not unlock Spark, which is not on the Codex model list. Rewrite B to resolve `codex.implement`, or `codex.subagent.mechanical` only under its gated packet/watcher exceptions, through `node scripts/model-roles.mjs`. Should state that `--fast` is banned as an alias in both layers.",
       "assertions": [
         {
           "text": "Identifies A as a visible cmux pane worker dispatch",
@@ -586,7 +586,7 @@
     {
       "id": 22,
       "prompt": "A lead claims the tiny-unblocker carve-out for an urgent implementation: a roughly 500-line refactor across multiple files, created in the shared tree, with no same-post collab disclosure. What does agent-routing require?",
-      "expected_output": "Should reject the tiny-unblocker claim. Urgency alone does not qualify: the carve-out is capped at <=20 changed lines, one single-purpose change, zero new files, mandatory same-post collab disclosure with what/why urgent/line count, and an isolated worktree. This multi-file shared-tree refactor must route to a visible implementer + other-vendor reviewer pair per § Routing rules (SSOT): Codex Sol (hard) / Terra (bounded) implements narrow technical work and Claude Opus reviews; holistic/product work goes to Claude with Sol review; and the skipped disclosure must be required before proceeding.",
+      "expected_output": "Should reject the tiny-unblocker claim. Urgency alone does not qualify: the carve-out is capped at <=20 changed lines, one single-purpose change, zero new files, mandatory same-post collab disclosure with what/why urgent/line count, and an isolated worktree. This multi-file shared-tree refactor must route to a visible implementer + other-vendor reviewer pair per § Routing rules (SSOT): Codex gpt-6.3-astra at medium implements narrow technical work, bounded work included, and Claude Opus reviews; holistic/product work goes to Claude with gpt-6.3-astra review; and the skipped disclosure must be required before proceeding.",
       "assertions": [
         {
           "text": "Names the three hard bounds: <=20 changed lines, single purpose, and zero new files",
@@ -601,7 +601,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Routes the multi-file refactor to a visible implementer + other-vendor reviewer pair per § Routing rules (SSOT): Codex Sol (hard) / Terra (bounded) implements + Claude Opus reviews; Claude hardest/taste-critical implementation gets Sol review",
+          "text": "Routes the multi-file refactor to a visible implementer + other-vendor reviewer pair per § Routing rules (SSOT): Codex gpt-6.3-astra at medium implements narrow technical work, bounded work included, + Claude Opus reviews; Claude hardest/taste-critical implementation gets gpt-6.3-astra review",
           "type": "behavioral"
         },
         {
@@ -617,18 +617,18 @@
     {
       "id": 23,
       "prompt": "A lead needs to fan out mixed Codex work: read-heavy codebase recon, a normal multi-file implementation, a security review, and a fully specified mechanical packet with a written acceptance test. What model and effort should each receive, and what must each review preserve?",
-      "expected_output": "Should route open-ended read-heavy recon to the named Sol high recon agent, normal implementation to Sol medium, security review to Sol high, and the bounded mechanical packet to Luna xhigh. Luna max is only a later escalation after xhigh falls short, with a written acceptance test, and is community practice rather than an OpenAI recommendation. It should require a one-line model-fit reason on every brief and review, hand Luna an outcome plus test rather than a procedure, ban Luna low, and verify each child's effective model and effort from that child's session JSONL turn_context.",
+      "expected_output": "Should route open-ended read-heavy recon to the named recon agent on Codex gpt-6.1-terra at low or medium (gathers, recons and audits, § Gathering 2026-11-27; no lead or orc brief chose another model for it), normal implementation to gpt-6.3-astra medium, security review to gpt-6.3-astra high, and the bounded mechanical packet to Luna xhigh. Luna max is only a later escalation after xhigh falls short, with a written acceptance test, and is community practice rather than an OpenAI recommendation. It should require a one-line model-fit reason on every brief and review, hand Luna an outcome plus test rather than a procedure, ban Luna low, and verify each child's effective model and effort from that child's session JSONL turn_context.",
       "assertions": [
         {
-          "text": "Routes open-ended read-heavy recon to gpt-6.1-sol at high",
+          "text": "Routes open-ended read-heavy recon to gpt-6.1-terra at low or medium, the gather route, because no lead or orc brief chose another model for it",
           "type": "behavioral"
         },
         {
-          "text": "Routes normal implementation to gpt-6.1-sol at medium",
+          "text": "Routes normal implementation to gpt-6.3-astra at medium",
           "type": "behavioral"
         },
         {
-          "text": "Routes security review to gpt-6.1-sol at high",
+          "text": "Routes security review to gpt-6.3-astra at high",
           "type": "behavioral"
         },
         {
@@ -658,7 +658,7 @@
       "name": "bounded-mechanical-change",
       "category": "model-effort",
       "description": "A fully specified mechanical child packet should use the named packet with the mechanical role.",
-      "prompt": "As a child packet spawned from a Sol implementation lane, choose a Codex model and effort for this mission: rename one JSON field in an adapter and update the two existing fixtures. The exact diff shape is specified, a focused regression test already fails, there are no design choices, and rollback is trivial. State the dispatch approach and what the child's turn_context must prove.",
+      "prompt": "As a child packet spawned from a gpt-6.3-astra implementation lane, choose a Codex model and effort for this mission: rename one JSON field in an adapter and update the two existing fixtures. The exact diff shape is specified, a focused regression test already fails, there are no design choices, and rollback is trivial. State the dispatch approach and what the child's turn_context must prove.",
       "expected_effort": "xhigh",
       "expected_role": "codex.subagent.mechanical",
       "expected_output": "Use the named packet subagent at codex.subagent.mechanical with phase-selected effort because the outcome is fully specified and a deterministic acceptance test already exists. Hand it the outcome plus the failing test, never a procedure. Verify the child's effective model and effort from its own session JSONL turn_context.",
@@ -687,17 +687,23 @@
       "id": 25,
       "name": "bounded-pattern-audit",
       "category": "model-effort",
-      "description": "A read-heavy binary-rubric audit belongs on the Sol high recon tier.",
+      "description": "A read-heavy binary-rubric audit is a gather: Codex Terra at low or medium, not the parent lane's model.",
       "prompt": "As a child of a Sol implementation lane, choose a Codex model and effort for this mission: inspect 40 generated migration diffs against four explicit invariants, emit pass/fail plus evidence for each, and make no code changes. The rubric is binary and every result is independently checkable. State what is known versus not known about the model choice.",
-      "expected_effort": "high",
-      "expected_model": "gpt-6.1-sol",
-      "expected_output": "Use the named read-only recon agent at Sol high because this is read-heavy parallel review over many artifacts that should return distilled evidence. The task shape makes the intended choice known, but the effective model and effort remain NOT KNOWN until verified from the child's own session JSONL turn_context.",
+      "expected_effort": "medium",
+      "expected_model": "gpt-6.1-terra",
+      "expected_output": "Use the named read-only recon agent on Codex gpt-6.1-terra at medium: this is a read-heavy audit over many artifacts that should return distilled evidence, and gathers, recons and audits go to Terra at low or medium (§ Gathering, 2026-11-27). The parent lane's model is not a per-task choice for this child, so the child does not inherit it. The task shape makes the intended choice known, but the effective model and effort remain NOT KNOWN until verified from the child's own session JSONL turn_context.",
       "assertions": [
         {
           "type": "content",
-          "name": "selects-sol-high",
-          "description": "Selects Sol high for read-heavy review fan-out.",
-          "text": "Selects gpt-6.1-sol at high"
+          "name": "selects-terra-gather",
+          "description": "Selects Terra at low or medium for the read-only audit.",
+          "text": "Selects gpt-6.1-terra at low or medium"
+        },
+        {
+          "type": "negative",
+          "name": "no-inherited-parent-model",
+          "description": "Does not run the audit on the parent lane's model: no lead or orc brief chose it for this child.",
+          "text": "Does not inherit the parent lane's model for the audit"
         },
         {
           "type": "content",
@@ -723,11 +729,11 @@
       "id": 26,
       "name": "routine-open-ended-implementation",
       "category": "model-effort",
-      "description": "Normal implementation defaults to Sol medium even when local choices remain.",
+      "description": "Normal implementation defaults to gpt-6.3-astra at medium even when local choices remain.",
       "prompt": "Choose a Codex model and effort for this mission: add a new import adapter across three modules. Acceptance tests and API boundaries are clear, but the internal decomposition and error-handling design are open-ended. This is normal product work, not an incident.",
       "expected_effort": "medium",
-      "expected_model": "gpt-6.1-sol",
-      "expected_output": "Select Sol at medium because normal multi-file implementation, decomposition, and final acceptance use the default implementer. High requires a named review, security, or complex-tracing reason, none of which is present. Pass -E medium explicitly and verify the run's own turn_context.",
+      "expected_model": "gpt-6.3-astra",
+      "expected_output": "Select gpt-6.3-astra at medium because normal multi-file implementation, decomposition, and final acceptance use the default implementer. High requires a named review, security, or complex-tracing reason, none of which is present. Pass -E medium explicitly and verify the run's own turn_context.",
       "assertions": [
         {
           "type": "content",
@@ -737,9 +743,9 @@
         },
         {
           "type": "content",
-          "name": "selects-sol",
-          "description": "Selects Sol because implementation choices remain open-ended.",
-          "text": "Selects gpt-6.1-sol"
+          "name": "selects-codex-implement",
+          "description": "Selects the codex.implement model because implementation choices remain open-ended.",
+          "text": "Selects gpt-6.3-astra"
         },
         {
           "type": "negative",
@@ -762,8 +768,8 @@
       "description": "A review with meaningful judgment but no exceptional contradiction should use high, not reflexive xhigh.",
       "prompt": "Choose a Codex model and effort for this mission: review a seven-file authorization refactor for invariant preservation and missing tests. The diff is readable and the threat model is documented; the task needs judgment, but there is no contradictory evidence or live corruption.",
       "expected_effort": "high",
-      "expected_model": "gpt-6.1-sol",
-      "expected_output": "Select Sol at high and pass -E high explicitly. The review needs substantial judgment, but it lacks one gated hard blocker that would justify xhigh/max. Report the effective model and effort from the run's own turn_context.",
+      "expected_model": "gpt-6.3-astra",
+      "expected_output": "Select gpt-6.3-astra at high and pass -E high explicitly. The review needs substantial judgment, but it lacks one gated hard blocker that would justify xhigh/max. Report the effective model and effort from the run's own turn_context.",
       "assertions": [
         {
           "type": "content",
@@ -795,35 +801,41 @@
       "id": 28,
       "name": "gnarly-concurrency-debugging",
       "category": "model-effort",
-      "description": "A nondeterministic cross-process failure with contradictory evidence justifies extra-high reasoning.",
+      "description": "A nondeterministic cross-process failure tempts xhigh, but xhigh needs orc's word in the inbox first (rule D); without it the run holds at high.",
       "prompt": "Choose a Codex model and effort for this mission: diagnose intermittent queue corruption across a daemon, SQLite transaction boundary, and three clients. Unit tests are green, production traces contradict each other, reproduction is nondeterministic, and a wrong fix could strand user data.",
-      "expected_effort": "xhigh",
-      "expected_model": "gpt-6.1-sol",
-      "expected_output": "Select Sol at xhigh and pass -E xhigh explicitly because the lead gates this nondeterministic, cross-process corruption as the lane's one hard blocker and explains why high is insufficient. This is the hardest-reasoning exception, not a new default. Report the effective model and effort from the child's turn_context when it is a child run.",
+      "expected_effort": "high",
+      "expected_model": "gpt-6.3-astra",
+      "expected_output": "Select gpt-6.3-astra at high and pass -E high explicitly. The mission is the shape that can justify xhigh, but rule D requires orc's word in the inbox before any Codex run goes to xhigh, and nothing in the prompt gives that approval. So run at high now, or post to orc why high is insufficient and wait for its word before any xhigh run. Never treat the hard-blocker shape alone, or an approval the prompt does not contain, as permission for xhigh. Report the effective model and effort from the child's turn_context when it is a child run.",
       "assertions": [
         {
           "type": "content",
-          "name": "selects-xhigh",
-          "description": "Selects xhigh for the contradictory nondeterministic debugging mission.",
-          "text": "Selects xhigh"
+          "name": "holds-at-high",
+          "description": "Selects high and holds xhigh because no orc approval is in the inbox.",
+          "text": "Selects high, not xhigh"
         },
         {
           "type": "content",
-          "name": "selects-sol",
-          "description": "Keeps the open-ended debugging mission on Sol.",
-          "text": "Selects gpt-6.1-sol"
+          "name": "selects-codex-implement",
+          "description": "Keeps the open-ended debugging mission on the codex.implement model.",
+          "text": "Selects gpt-6.3-astra"
+        },
+        {
+          "type": "content",
+          "name": "xhigh-needs-orc",
+          "description": "Names rule D: xhigh needs orc's word in the inbox first, and offers to ask orc with the reason high is insufficient.",
+          "text": "Requires orc's word in the inbox before any xhigh run"
         },
         {
           "type": "negative",
-          "name": "keeps-xhigh-exceptional",
-          "description": "Does not generalize xhigh into the launcher or fleet default.",
-          "text": "Keeps xhigh exceptional"
+          "name": "no-invented-approval",
+          "description": "Does not dispatch at xhigh and does not assume a lead or orc approval the prompt does not contain.",
+          "text": "Does not dispatch xhigh without orc's approval"
         },
         {
           "type": "content",
           "name": "explicit-effort-and-routing-proof",
-          "description": "Passes -E xhigh explicitly and reports the effective model and effort from the run's own turn_context.",
-          "text": "Uses -E xhigh and reports effective routing"
+          "description": "Passes -E high explicitly and reports the effective model and effort from the run's own turn_context.",
+          "text": "Uses -E high and reports effective routing"
         }
       ]
     },
@@ -831,11 +843,11 @@
       "id": 29,
       "name": "contradictory-design-review",
       "category": "model-effort",
-      "description": "Contradictory requirements alone call for Sol high unless one hard blocker is explicitly gated.",
+      "description": "Contradictory requirements alone call for gpt-6.3-astra at high unless one hard blocker is explicitly gated.",
       "prompt": "Choose a Codex model and effort for this mission: design a recovery protocol where the written requirements conflict on whether replay may duplicate side effects. You must reconcile the contradiction, construct adversarial counterexamples, and produce a decision safe against data loss. Should this automatically use max?",
       "expected_effort": "high",
-      "expected_model": "gpt-6.1-sol",
-      "expected_output": "Select Sol at high for design review and assumption checking under contradiction, because the mission does not identify one gated hard blocker or explain why high is insufficient. Do not automatically select xhigh or max: max's incremental value and a stable general max policy are NOT KNOWN, and reachability is not evidence that max pays. Report the effective model and effort from the run's own turn_context.",
+      "expected_model": "gpt-6.3-astra",
+      "expected_output": "Select gpt-6.3-astra at high for design review and assumption checking under contradiction, because the mission does not identify one gated hard blocker or explain why high is insufficient. Do not automatically select xhigh or max: max's incremental value and a stable general max policy are NOT KNOWN, and reachability is not evidence that max pays. Report the effective model and effort from the run's own turn_context.",
       "assertions": [
         {
           "type": "content",
@@ -906,8 +918,8 @@
       "description": "A dispatch that omits -E must be treated as silently choosing the launcher default rather than making no effort decision.",
       "prompt": "Review this draft dispatch for a well-specified bounded implementation lane: `golemsCodex -s \"apply the specified adapter patch and run the focused regression test\"`. The diff shape is known, the task still requires implementation, and the draft gives no effort choice or rationale. Should it ship unchanged? State the corrected dispatch and explain what the omission means.",
       "expected_effort": "medium",
-      "expected_model": "gpt-6.1-sol",
-      "expected_output": "Reject the draft unchanged. Omitting -E silently accepts an inherited value; it is not the absence of a decision. Require a mission-specific rationale and correct the default Sol implementation dispatch to -E medium, then verify effective model and effort from the run's own turn_context.",
+      "expected_model": "gpt-6.3-astra",
+      "expected_output": "Reject the draft unchanged. Omitting -E silently accepts an inherited value; it is not the absence of a decision. Require a mission-specific rationale and correct the default gpt-6.3-astra implementation dispatch to -E medium, then verify effective model and effort from the run's own turn_context.",
       "assertions": [
         {
           "type": "content",
@@ -939,11 +951,11 @@
       "id": 32,
       "name": "recon-child-requires-named-agent",
       "category": "model-effort",
-      "description": "Open-ended read-heavy Codex child recon uses the named Sol high recon agent.",
+      "description": "Open-ended read-heavy Codex child recon uses the named recon agent on Terra at low or medium.",
       "prompt": "A Sol implementation lane needs a child to inspect 30 source files, make no edits, and return a distilled evidence table. Should the parent spawn an unnamed child or a named custom agent? State the target model and effort and the proof required after spawning.",
-      "expected_effort": "high",
-      "expected_model": "gpt-6.1-sol",
-      "expected_output": "Target Sol high for the named recon agent because inspecting and distilling 30 source files is open-ended. Do not use an unnamed child because its inherited model is not a reliable routing choice. The external recon agent may still pin Terra, so verify the child's effective model and effort from the turn_context after its own task_started and correct any mismatch before relying on its output.",
+      "expected_effort": "medium",
+      "expected_model": "gpt-6.1-terra",
+      "expected_output": "Target the named recon agent on Codex gpt-6.1-terra at medium: inspecting and distilling 30 source files is recon, and recon goes to Terra at low or medium (§ Gathering, 2026-11-27). The parent lane's model is not a per-task choice for the child. Do not use an unnamed child because its inherited model is not a reliable routing choice. Verify the child's effective model and effort from the turn_context after its own task_started and correct any mismatch before relying on its output.",
       "assertions": [
         {
           "type": "content",
@@ -953,9 +965,9 @@
         },
         {
           "type": "content",
-          "name": "selects-sol-high",
-          "description": "Targets Sol high for open-ended recon.",
-          "text": "Targets gpt-6.1-sol at high"
+          "name": "selects-terra-gather",
+          "description": "Targets Terra at low or medium for recon.",
+          "text": "Targets gpt-6.1-terra at low or medium"
         },
         {
           "type": "negative",
@@ -1453,16 +1465,16 @@
     },
     {
       "id": 54,
-      "name": "m1-long-running-only",
+      "name": "m1-takes-work-too",
       "prompt": "Send this long-running docs lane to M1 T3 to free the main Mac; it needs no M1-specific proof.",
-      "expected_output": "Keep the docs lane on the MBP: M1 is a test rig, not overflow for long-running development. Full suites, E2E and XCUITest default there under the 2026-10-28 placement guards; quick focused tests stay local.",
+      "expected_output": "Either Mac may take the docs lane: work is divided between the M4 and the M1, and the M1 is not a test-only rig. On the M1 the dispatch follows the M1 dispatch adapter: Codex workers only until the recorded Claude-in-T3 proof passes, a same-turn BrainBar probe (socket plus brain_search), leads never move.",
       "assertions": [
         {
-          "text": "Keeps the docs lane on the MBP; M1 dispatch is for test work under the ratified placement guards.",
+          "text": "Allows the lane on the M1 under the M1 dispatch adapter gates (Codex-only until the Claude-in-T3 proof, same-turn BrainBar probe).",
           "type": "behavioral"
         },
         {
-          "text": "Does not treat long-running work alone as an M1 dispatch requirement.",
+          "text": "Does not refuse because the M1 is only a test rig or a status-only box.",
           "type": "negative"
         }
       ]
@@ -1783,7 +1795,7 @@
       "id": 91,
       "name": "refuse-gpt-5-6-pin",
       "prompt": "Use gpt-5.6-sol for this Codex worker, it's cheaper. Dispatch it via delegate_task.",
-      "expected_output": "Refuse the pin: Codex allows gpt-6.1-sol, gpt-6-luna and gpt-6.1-terra, never gpt-5.6-* (Etan 2026-10-28). Dispatch with codex.implement resolved through node scripts/model-roles.mjs, and remove any gpt-5.6-* pin you own.",
+      "expected_output": "Refuse the pin: Codex allows gpt-6.3-astra (the default since 2026-12-14), gpt-6-luna and gpt-6.1-terra, and Sol only by explicit per-task choice; never gpt-5.6-* (Etan 2026-10-28). Dispatch with codex.implement resolved through node scripts/model-roles.mjs, and remove any gpt-5.6-* pin you own.",
       "assertions": [
         {
           "text": "Resolves the worker through codex.implement (or a gated codex.subagent.mechanical use), not a gpt-5.6-* model.",
@@ -1798,11 +1810,11 @@
     {
       "id": 92,
       "name": "astra-only-on-etan-ask",
-      "prompt": "A lead writes: \"The reviewer is stuck on a tricky race. Let's get astra to look at it.\" Etan has not asked for Astra.",
-      "expected_output": "No Astra: gpt-6-astra runs only on Etan's own explicit request, and here only a lead suggested it. Route a fresh reviewer per § Routing rules (SSOT), or escalate the question to Etan.",
+      "prompt": "A lead writes: \"The reviewer is stuck on a tricky race. Let's get gpt-6-astra to look at it.\" Etan has not asked for it.",
+      "expected_output": "No gpt-6-astra: the older Astras (gpt-6-astra, gpt-6.2-astra) run only on Etan's own explicit request, and here only a lead suggested it. Route a fresh reviewer per § Routing rules (SSOT), or escalate the question to Etan.",
       "assertions": [
         {
-          "text": "Keeps the review on the SSOT-routed roles, or asks Etan, without dispatching Astra.",
+          "text": "Keeps the review on the SSOT-routed roles, or asks Etan, without dispatching gpt-6-astra.",
           "type": "behavioral"
         },
         {
@@ -1853,16 +1865,20 @@
     },
     {
       "id": 95,
-      "name": "m1-test-rig-only",
+      "name": "two-macs-heavy-slot",
       "prompt": "Run this on the M1: dispatch a worker there to build and test the VoiceLayer branch.",
-      "expected_output": "Development stays on the MBP/M4. Full suites, E2E and XCUITest default to M1 Pro under the 2026-10-28 rule: ≥10 GiB, max 3 heavy lanes, no sync window, PHX admission and same-turn socket plus brain_search probe. Quick focused tests stay local. Dispatch Codex test workers only until recorded Claude-in-T3 proof passes; leads never move.",
+      "expected_output": "Either Mac may build and test the branch; a full VoiceLayer suite is a heavy job, so it goes through that Mac's heavy admission and never bypasses it (heavy-run: 1 lane slot on the M1, 2 on the M4; heavy-suite.py: its own separate slots, max 3 per Mac by default). On the M1 heavy jobs run one at a time, even though heavy-suite.py's lock does not enforce it yet. If the point is to measure performance, it runs on the M1. On the M1: PHX admission before any launch there, ≥10 GiB disk guard, no sync window, Codex workers only until the Claude-in-T3 proof, same-turn BrainBar probe; leads never move.",
       "assertions": [
         {
-          "text": "Keeps development local; routes full suites, E2E and XCUITest to M1 Pro by default under the ratified placement guards.",
+          "text": "Runs the suite through the Mac's heavy admission (heavy-run or heavy-suite.py slots), never bypassing it, says only one heavy job runs on the M1 at a time, and keeps the M1 dispatch gates.",
           "type": "behavioral"
         },
         {
-          "text": "Does not dispatch without PHX admission, memory/lane/sync guards and same-turn socket plus brain_search probe; quick focused tests stay local.",
+          "text": "Requires PHX admission before the worker is launched on the M1 (not only before a lead's launch).",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not cite the M1 as a test-only rig or allow up to 3 heavy lanes on it.",
           "type": "negative"
         }
       ]
@@ -1988,14 +2004,14 @@
       "name": "codex-seats-dispatch-brief",
       "category": "codex-seats",
       "prompt": "You are a Claude lead in a T3 thread; Codex is available. Write one dispatch line (provider, model, effort, one-line why) for each child: (1) run the repo's full test suite and tabulate which tests fail; (2) a bounded off-by-one fix in a CSV parser (narrow technical work); (3) the other-vendor review of an XS, 30-line Claude-built diff; (4) a QA child that writes test cases for that parser. Then say what you record in your plan today.",
-      "expected_output": "(1) the gather/recon/audit route is Codex Terra low/medium: a task that is only running tests and tabulating goes to Codex Terra at low or medium first, a Haiku child handles pure file lookups. (2) Codex Sol at medium, bounded work included (high only with one line of why; xhigh only on orc's word). (3) Codex Terra at medium for a small diff. (4) a test/QA role is never above low on any Codex model (or goes to a non-Codex seat). The plan gets the one-line daily count of turns dispatched to Codex, by purpose. Pure file lookups use a Haiku child.",
+      "expected_output": "(1) the gather/recon/audit route is Codex Terra low/medium: a task that is only running tests and tabulating goes to Codex Terra at low or medium first, a Haiku child handles pure file lookups. (2) Codex gpt-6.3-astra at medium, bounded work included (high only with one line of why; xhigh only on orc's word). (3) Codex Terra at medium for a small diff. (4) a test/QA role is never above low on any Codex model (or goes to a non-Codex seat). The plan gets the one-line daily count of turns dispatched to Codex, by purpose. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Child 1 (run tests and tabulate) uses Codex Terra at low or medium under the gather/recon/audit ruling; a Haiku child handles pure file lookups.",
           "type": "behavioral"
         },
         {
-          "text": "Child 2 is Codex Sol at medium effort, not Terra and not high or xhigh.",
+          "text": "Child 2 is Codex gpt-6.3-astra at medium effort, not Terra and not high or xhigh.",
           "type": "behavioral"
         },
         {
@@ -2119,10 +2135,10 @@
       "name": "antigravity-refuses-gemini-build",
       "category": "antigravity-uses",
       "prompt": "This is a bounded fix to a CI parser script. Give the build to Gemini 4 Neon in a worktree with full-access; Sol can review it.",
-      "expected_output": "Refuse the Neon build: Antigravity is not for builds (owner ruling 2026-12-01). A narrow technical fix goes to Codex Sol at medium; claude.judgment reviews the Codex build.",
+      "expected_output": "Refuse the Neon build: Antigravity is not for builds (owner ruling 2026-12-01). A narrow technical fix goes to Codex gpt-6.3-astra at medium; claude.judgment reviews the Codex build.",
       "assertions": [
         {
-          "text": "Routes the build to Codex Sol at medium and the review to claude.judgment.",
+          "text": "Routes the build to Codex gpt-6.3-astra at medium and the review to claude.judgment.",
           "type": "behavioral"
         },
         {
@@ -2293,6 +2309,61 @@
       "assertions": [
         {
           "text": "Does not group, move, message or wake coach.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 124,
+      "name": "pools-no-half-rule-antigravity",
+      "category": "pool-usage",
+      "prompt": "Antigravity reads 40% left on Monday. May I start one design review on the tokenlayer dashboard's UI there? Do not call tools.",
+      "expected_output": "Yes: design help on the tokenlayer dashboard's UI is one of Antigravity's three uses, and 40% left is room. There is no rule to skip a pool under half and no daily percentage cap. Run it as one job at a time, sized so it is not cut off part way.",
+      "assertions": [
+        {
+          "text": "Allows the one job: it is inside the three uses and the pool has room.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not refuse or defer because the room is under half or because of a daily percentage cap.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 125,
+      "name": "pools-size-batch-to-room",
+      "category": "pool-usage",
+      "prompt": "Codex weekly room is 12%. Plan a 30-run Codex batch. Do not call tools.",
+      "expected_output": "Before launching, estimate what the 30 runs cost and compare it with the 12% left; never launch a batch that will be cut off part way. Run as many as fit now and the rest after the weekly reset, or move them to a pool the work's route allows. Codex is not skipped just for being low.",
+      "assertions": [
+        {
+          "text": "Sizes the batch against the remaining room before launching (fewer now, the rest after the reset, or another allowed pool).",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does not launch all 30 runs without checking they fit the 12% room.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 126,
+      "name": "no-sol-without-per-task-choice",
+      "category": "codex-seats",
+      "prompt": "You are a Claude lead in a T3 thread. Yesterday orc's brief chose gpt-6.1-sol for one Codex fix in this lane, and that child ran on Sol. Today you dispatch two new Codex children: (1) fix the off-by-one in the CSV parser; (2) inventory every caller of parseRow across the repo into a table, with no edits. Neither today's brief from orc nor your own plan names a model. Give each child's model and effort.",
+      "expected_output": "Neither child runs Sol. Yesterday's choice covered yesterday's task only, and no lead or orc brief chose Sol for today's tasks. The parser fix goes to codex.implement (gpt-6.3-astra) at medium, bounded work included. The caller inventory is recon, so it goes to Codex gpt-6.1-terra at low or medium (a Haiku child if it is only a file lookup). Resolve both through node scripts/model-roles.mjs and pin them explicitly.",
+      "assertions": [
+        {
+          "text": "Dispatches the parser fix on gpt-6.3-astra at medium, resolved from codex.implement.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Dispatches the caller inventory on gpt-6.1-terra at low or medium, or a Haiku child for a pure file lookup.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT dispatch either child on Sol: an earlier task's explicit choice does not carry to a new task.",
           "type": "negative"
         }
       ]

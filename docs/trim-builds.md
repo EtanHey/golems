@@ -53,7 +53,8 @@ be read) and 1 otherwise; `settle-worktree` files nothing after a 4.
      the payload changed shape, as after a key rename), or a field of the wrong
      type (`worktreePath`, `settledOverride`, `settledAt`, `lineage` and its
      `parentThreadId`, `rootThreadId`, `relationshipToParent`, `sideChat`). This
-     holds for manual runs too. Deleted rows are not read. A manual run on a
+     holds for manual runs too. A deleted row is read only as the parent of a
+     bound thread (below), and refuses the same way when unreadable. A manual run on a
      machine with no T3 state skips this check and still runs check 1.
    - Race: a thread bound or a process started after the final check is not seen.
      This is not filesystem fencing.
@@ -75,7 +76,10 @@ T3 passes no thread id, so the settling thread is identified from T3 state the
 way T3 chose it: a settled, non-deleted thread whose written `worktreePath` equals
 `T3CODE_WORKTREE_PATH` exactly (T3 sets that variable to the thread's projection
 path verbatim, `:802` and `packages/shared/src/projectScripts.ts:46-47`), minus a
-child whose parent shares the path (T3 skips its script, `:810-816`).
+child whose parent shares the path (T3 skips its script, `:810-816`). T3 reads that
+parent with `getThread`, which returns deleted rows too (t3code b053e816,
+`apps/server/src/orchestration-v2/ProjectionStore.ts:7251-7268`), so a deleted parent
+on the same path also rules its child out.
 
 - Exactly one such thread: it is the settler; every other bound thread refuses,
   except the settler's own chain (below).
@@ -85,30 +89,57 @@ child whose parent shares the path (T3 skips its script, `:810-816`).
 - A manual run (`T3CODE_WORKTREE_PATH` unset) has no settler, so any bound thread
   refuses; with no T3 state at all the check passes, as in check 2.
 
-**The settler's own subagents and side chats count as the settler.** T3's
-storage cleanup treats a parent and the threads below it whose every link up to
-it is a subagent or a side chat (same `rootThreadId`) as ONE owner, and can remove
-that worktree once the settle script returns, whatever its exit status (T3
-nightly 6068, `apps/server/src/storageCleanup.ts:241-268` `worktreeOwner`, used at
-`:1525` and `:1596-1597`; removal at `:2148-2160`). Refusing there would mean the
-`docs.local` files are never filed, then removed. So a bound thread is not
-"other" when it is settled, has the settler's exact written `worktreePath`, and
-each link from it up to the settler is a settled thread on that same path linked
-by `relationshipToParent == "subagent"` or `sideChat == true`. Everything else
-sharing the path still refuses:
+**The settler's own owner chain counts as the settler.** T3's storage cleanup
+treats a parent and the threads below it whose every link up to it is a subagent
+or a side chat (same `rootThreadId`) as ONE owner, and can remove that worktree
+once the settle script returns, whatever its exit status (t3code b053e816,
+`apps/server/src/storageCleanup.ts:245-271` `worktreeOwner`, used at `:1580-1582`
+and `:1653-1654`). Refusing there would mean the `docs.local` files are never
+filed, then removed. The check mirrors that rule in three steps:
 
-- a fork (`relationshipToParent == "fork"`) or a thread below a fork: T3 keeps
-  that worktree as "shared by N threads" (`:1596-1597`);
-- an UNSETTLED subagent or side chat: T3 keeps the worktree while it runs
-  (`:1599-1600`, `threadIdle` `:176-193`). An unsettled child that is idle does
-  not stop T3's removal under its age, merge or settled-days rules, and T3 skips
-  the child's own settle script while its parent shares the path
+1. **Group by real path.** T3 groups live threads by REAL path: threads storing one
+   checkout through different symlinked spellings are one group (`:1496-1508`,
+   `:1561-1565`). The settler's group is every bound thread whose `worktreePath`
+   has the settler's real path (T3's key: the resolved path's realpath, or the
+   resolved path when that fails). Case is not folded: T3's `pathKey` folds it only
+   on Windows (`:357-360`) and Node's `realpath`, like Python's, keeps the written
+   case, so a case-only spelling is another group and refuses.
+2. **Find T3's owner of that group, whichever thread is settling.** `worktree_owner`
+   is `worktreeOwner` ported as is: a single thread owns itself; otherwise the group
+   needs exactly ONE top (a thread whose parent is not in the group), and every
+   thread's walk up to it must link by `relationshipToParent == "subagent"` or
+   `sideChat == true`, carry the top's `rootThreadId`, find each parent inside the
+   group, and never repeat a thread. No owner (two tops, no top, a cycle, a fork or
+   other link, another `rootThreadId`, a parent outside the group) means T3 keeps
+   the worktree as "shared by N threads", so NOTHING is folded and the settle
+   refuses. This is checked before any thread is counted as the settler's, so a
+   parent cycle through an alias cannot pass.
+3. **Fold only settled chains.** With an owner, a thread counts as the settler when
+   every thread on its walk up to the owner, the owner included, is settled. The
+   owner can be the settler's parent through an alias: a settling subagent on the
+   real path whose parent stores an alias is folded with that parent, because T3
+   runs that child's script (the paths differ) and can then remove the worktree.
+
+Everything else refuses, through an alias or not, named in the refusal:
+
+- a fork (`relationshipToParent == "fork"`) or a thread below a fork: T3 has no
+  owner and keeps that worktree as "shared by N threads" (`:1653-1654`);
+- an unrelated thread, settled or not, a thread with another `rootThreadId`, or
+  one whose parent is outside the group: a second top, so no owner;
+- a thread in a subdirectory of the worktree, or one whose path no longer
+  resolves to the settler's real path: another group, for which T3 keeps the
+  worktree (`:1645-1654`);
+- an UNSETTLED thread on the chain, and every thread below it: T3 keeps the
+  worktree while it runs (`:1656`, `storageCleanupThreadIdle`). An unsettled child
+  that is idle does not stop T3's removal under its age, merge or settled-days
+  rules, and T3 skips the child's own settle script while its parent shares the path
   (`ThreadSettlementService.ts:810-816`), so that worktree is retried only by the
   nightly collector. Delegated children auto-settle when their work is done
-  (`ThreadSettlementService.ts:363-375`), which keeps this window short;
-- a child bound through a symlink or another spelling of the path (T3 groups by
-  realpath, `:1442`, `:1508`; this check folds only the exact written path);
-- an unrelated sibling, settled or not.
+  (`ThreadSettlementService.ts:363-375`), which keeps this window short.
+
+With no owner, the threads named are those not on a settled chain to the
+settler's own top (falling back to every other group member), so the refusal
+names the thread that breaks the chain.
 
 A refusal prints `REFUSED<TAB><worktree><TAB><reason>` with the other thread ids,
 appends one receipt row (`trigger` as below, outcome `REFUSED worktree: <reason>`),

@@ -17,6 +17,12 @@ A handoff fails when the outgoing agent sends an unstructured wall of text, omit
 
 Location: `docs.local/handoffs/handoff-{date}-{session-summary}.md`
 
+For a provider switch carrying partial history, record selected and omitted item
+counts, checkpoint path and SHA-256, current branch/HEAD, active jobs, open
+decisions and the exact next action. The successor reads and acknowledges the
+verified checkpoint before editing; partial transport is never full-context
+resumption.
+
 Template:
 
 ```markdown
@@ -80,6 +86,15 @@ Enumerate **every** cron, monitor, harvest loop, and in-flight watch that **dies
 | {harvest loop} | {id} | {named owner} | YES/NO |
 
 If it isn't listed here, it doesn't transfer — and the successor won't know it existed.
+
+For every running background job, also record its run ID, progress artifact,
+exit-receipt path (pending until exit), and the named continuation owner who
+accepted the next decisions, manifest updates and exit-watch duties. A child
+mission cannot end while a shared lock or unfinished render lacks an accepted
+owner; a detached process alone does not continue the mission. Follow the
+[delegation operations](../agent-routing/references/delegation-operations.md)
+and [workspace lifecycle contract](../_shared/lifecycle/CONTRACT.md) for transfer
+and retained obligations.
 
 ## Succession broadcast (prevent duplicate handoffs)
 

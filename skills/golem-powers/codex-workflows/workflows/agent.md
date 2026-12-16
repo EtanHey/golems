@@ -7,20 +7,25 @@ run is explicitly requested. For a normal reachable single worker, use cmux.
 
 The brief must be an absolute path. Choose exactly one manifest target:
 
-```bash
+Non-executable template; replace `<task-approved-effort>` only after the parser
+check below:
+
+```text
 skills/golem-powers/codex-workflows/scripts/codex-workflows.sh agent \
   --repo $HOME/Gits/example \
   --name worker-a \
   --brief /absolute/path/worker-a-brief.md \
   --lead lead-name \
   --run-id example-r1 \
-  --effort medium
+  --effort <task-approved-effort>
 ```
 
-`--effort` is set **per dispatch**, not per lane: `medium` or `low` for scoped, focused, or
-mechanical jobs, `high` only when the job is genuinely complex, `xhigh` only by explicit choice
-named with its reason. The launcher default is only a fallback — choose effort per dispatch
-from the plan phase. (Rungs are orc's operationalization of Etan's 2026-09-05 ruling — see `skills/golem-powers/pr-loop/SKILL.md`.)
+This legacy entrypoint currently accepts only `--effort xhigh` or `max`;
+examples must not pass `low`, `medium` or `high`. Resolve the task-approved effort
+against the current parser before launching. If unsupported, report the adapter
+mismatch to the lead and use only a separately authorized route. Never silently
+escalate effort to make the command run. Effort remains a per-dispatch choice;
+the launcher's default is not authorization to raise it.
 
 `--run-id ID` maps to `<run-dir>/<ID>/manifest.json`. Use `--manifest
 /absolute/run/manifest.json` instead to create or append to that explicit run;

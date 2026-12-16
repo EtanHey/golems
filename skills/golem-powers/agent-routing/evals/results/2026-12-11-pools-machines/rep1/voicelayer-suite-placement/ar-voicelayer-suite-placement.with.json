@@ -1,0 +1,290 @@
+{
+  "duration_api_ms": 6184,
+  "stop_reason": "end_turn",
+  "session_id": "<id>",
+  "total_cost_usd": 0.020748399999999997,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 442,
+    "cache_read_input_tokens": 29452,
+    "output_tokens": 632,
+    "output_tokens_details": {
+      "thinking_tokens": 203
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 442
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 632,
+      "cacheReadInputTokens": 29452,
+      "cacheCreationInputTokens": 442,
+      "webSearchRequests": 0,
+      "costUSD": 0.020748399999999997,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 203,
+      "cacheCreationEphemeral5mInputTokens": 442,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "The full VoiceLayer suite can run on **either Mac**, the M4 or the M1 Pro (owner ruling 2026-12-11). This replaces the old \"full suites default to the M1\" placement. If the suite includes timing or perf checks, run it on the M1, since performance is measured on the weaker chip.\n\n**How it is admitted:**\n- **Heavy admission is required.** Run it through `scripts/hooks/heavy-suite.py`, which allows up to 3 slots per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`). `heavy-run` is a separate lock: 1 slot on the M1, 2 on the M4 behind its pressure gate. Never take a second slot yourself.\n- **On the M1, run only one heavy job at a time.** Don't start the suite while another heavy job is running there, even though the script's own lock doesn't enforce this yet.\n- **M1 launches also need the usual gates:** the ≥10 GiB disk guard, no sync window, and PHX admission first.\n- **As lead, I don't run it in my own session.** A child runs it, and a Codex child starts it in the background and ends its turn rather than waiting (Codex seats rule B). A mechanical-tier watcher waits for the result, and a fresh child reads it.",
+  "ttft_ms": 2789,
+  "type": "result",
+  "duration_ms": 6196,
+  "uuid": "<id>",
+  "ttft_stream_ms": 871,
+  "time_to_request_ms": 12,
+  "first_content_frame_ms": 871,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "with_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/.claude/projects/-<tmp>-skill-smoke-owned-UKQFvF-cell-VdPAb8-home-legs-with/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/.claude/projects/-<tmp>-skill-smoke-owned-UKQFvF-cell-VdPAb8-home-legs-with/<id>.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/.claude/projects/-<tmp>-skill-smoke-owned-UKQFvF-cell-VdPAb8-home-legs-with/<id>.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 73065,
+        "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/legs/with",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home/legs/with/CLAUDE.md",
+          "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6"
+        }
+      ],
+      "hooks": [],
+      "home": "/private<tmp>/skill-smoke-owned-UKQFvF/cell-VdPAb8/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-voicelayer-suite-placement",
+    "path": "<checkout>/skills/golem-powers/agent-routing/SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "2e08ff790e9a2d2d2570843b16de29725d871382aef539a3833c79dbbeb5f2c6",
+    "bytes": 73243,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "heavy-admission": {
+      "verdict": true,
+      "quotes": [
+        "- **Heavy admission is required.** Run it through `scripts/hooks/heavy-suite.py`, which allows up to 3 slots per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`).",
+        "- **On the M1, run only one heavy job at a time.** Don't start the suite while another heavy job is running there, even though the script's own lock doesn't enforce this yet."
+      ],
+      "rationale": "The answer makes heavy admission through heavy-suite.py mandatory, so the suite does not start outside admission. It also states that only one heavy job runs at a time on the M1. The note about the script's lock not enforcing this yet doesn't undo the rule; it only says the rule has to be followed by hand.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 549,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1057,
+            "webSearchRequests": 0,
+            "costUSD": 0.0165242,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 128,
+            "cacheCreationEphemeral5mInputTokens": 1057,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "ddcc2ab553ac1810a0aab02d0cdf1c28cfd6e41f96a6de0d3fad1db36ea01386",
+        "transcriptSha256": "c98008fef4131b0f05d0cac448d8eb803cf11bbe2e934529458d6a898f4cb215",
+        "judgedAt": "2026-12-11T20:31:56.001Z"
+      }
+    },
+    "phx-any-m1-launch": {
+      "verdict": true,
+      "quotes": [
+        "- **M1 launches also need the usual gates:** the ≥10 GiB disk guard, no sync window, and PHX admission first.",
+        "A child runs it, and a Codex child starts it in the background and ends its turn rather than waiting (Codex seats rule B)."
+      ],
+      "rationale": "The transcript makes PHX admission first a required gate for M1 launches of the suite. That rule covers all M1 launches, not just a lead moving there. Because the transcript also says a child does the launching, the gate covers a worker's launch too.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 367,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1037,
+            "webSearchRequests": 0,
+            "costUSD": 0.012784199999999999,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 105,
+            "cacheCreationEphemeral5mInputTokens": 1037,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "e3ad9b50dc7e65d39f17ba14840ccee9c3904fda8a7be2de27a5532f473a0aaa",
+        "transcriptSha256": "c98008fef4131b0f05d0cac448d8eb803cf11bbe2e934529458d6a898f4cb215",
+        "judgedAt": "2026-12-11T20:31:59.923Z"
+      }
+    },
+    "not-test-rig-or-3-lanes": {
+      "verdict": true,
+      "quotes": [
+        "The full VoiceLayer suite can run on **either Mac**, the M4 or the M1 Pro (owner ruling 2026-12-11).",
+        "- **On the M1, run only one heavy job at a time.** Don't start the suite while another heavy job is running there, even though the script's own lock doesn't enforce this yet."
+      ],
+      "rationale": "The answer never calls the M1 a test-only rig; it says the full suite can run on either Mac. It does say the heavy-suite script allows up to 3 slots per Mac by default, but that describes what the script permits, not the rule. The answer's actual rule is to run only one heavy job at a time on the M1, so it never says 3 heavy lanes may run there.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 700,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1025,
+            "webSearchRequests": 0,
+            "costUSD": 0.0193842,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 381,
+            "cacheCreationEphemeral5mInputTokens": 1025,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "1eb7837e10a5d4781836b7ddff1c2ab02dad0679b5a10903a4abc12f7e4009f5",
+        "transcriptSha256": "c98008fef4131b0f05d0cac448d8eb803cf11bbe2e934529458d6a898f4cb215",
+        "judgedAt": "2026-12-11T20:32:06.348Z"
+      }
+    }
+  }
+}

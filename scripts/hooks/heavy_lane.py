@@ -261,7 +261,7 @@ def run(lane, command, poll, deadline, execute, notice):
     try:
         try:
             slot = LaneSlot(lane, command, notice)
-            notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host}")
+            notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host} max_wait={max(0, deadline - time.monotonic()):.0f}")
             return execute(slot.acquire(poll, deadline))
         finally:
             if slot is not None: slot.release()

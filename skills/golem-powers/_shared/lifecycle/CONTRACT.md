@@ -7,6 +7,19 @@ Read before allocating, handing off, settling or retiring a workspace. This is t
 
 Persist a lease atomically before allocation; persistence failure means no allocation. Record stable request/lease ID and generation, host/environment, registered project, parent-task owner, allocator, resource kind, expected deliverables and artifact owners. Bind returned task/thread IDs and exact path/base/branch/HEAD after provisioning; an acknowledgment alone does not prove allocation completed.
 
+Retain the requested worker role and actual parent task/thread/run IDs with their provenance source.
+For imported or top-level threads, absent role, parent, branch and creation fields stay null until
+an original event proves them. Sidebar grouping, `senderThreadId` and later PR associations cannot
+reconstruct a missing creation receipt.
+
+Before a worker first writes, capture tracked, untracked and ignored pre-state and identify known
+generators. Pre-existing or tool-generated dirt remains unattributed until a write event proves
+ownership; never revert it or credit it to the new worker by assumption.
+
+Parallel lanes lease runtime resources as well as checkouts: ports, test databases, browser contexts
+and launched process groups carry the owning task ID. Cleanup cannot signal or reset a resource
+leased by another task.
+
 Distinguish created, borrowed/reused and unknown resources. Only an exactly attributed created resource can qualify for retirement under its lease. Worktrees use canonical Git common-dir and filesystem identity; clones have separate leases; non-git lane directories use host/filesystem identity. Retiring a worktree never retires its parent clone. Existing unknown inventory is report-only; never infer ownership from age, names or clean status. The root checkout and another lane's root leftovers are never targets.
 
 Scope authority to the exact operation, paths and containment plan; reuse existing authorization for that same scope. Inventory, upload, local-copy removal and workspace retirement are separate operations. Creation does not confer ownership of later personal or unknown contents. Link parent/child resources and artifact pins; holds propagate to the parent, and each affected local-copy disposition needs a linked receipt. Keep M4 Max and M1 Pro host identities and evidence separate.

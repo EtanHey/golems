@@ -442,6 +442,9 @@ section MUST state so every joining agent inherits it:
 - **Stop the watcher when you post your DONE** — its life is exactly your lane's life.
 - **Pings are pointers**: one line, where to look + why it is urgent. Detail lives here, because
   this file survives restarts and panes do not.
+- **A BLOCKING escalation also gets a direct pointer** when you cannot confirm the recipient's
+  watcher on this file: send the recipient's thread one line pointing at the collab entry. Routine
+  progress never does (Status and wakes, item 3).
 - If a handoff looks unanswered, check whether the recipient had a watcher before concluding
   anything about the recipient.
 

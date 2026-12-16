@@ -8,6 +8,18 @@ For merge authority, the normal merge and up-to-date-only `--admin` exception, a
 
 The merge paths, “mission is MERGED” example and alternative endings below apply only to merge-authorized endpoints; [full stop](full-stop.md) ends at verified unmerged PR handoff, retains its workspace and reports `ROOT-FF STOP: not merged`.
 
+## Merge queue receipts
+
+After a guarded merge, run the next PR's Mac table at its already-pushed updated head in parallel
+with the previous merge's post-merge live receipt. The receipt must lease an open PR the driver owns
+and will not push during the receipt: use a separate standing lease PR, or the next queued PR only
+AFTER its update has been pushed. Push nothing to that lease PR until the receipt posts; if further
+changes are needed, wait for the receipt before pushing them and rerun checks at the new head.
+
+Follow [Update Tracking step 1b](#after-merge-update-tracking-mandatory) for dispatch, receipt
+verification and CI reruns. PR-scoped `live-tier-freshness` has no grace: the latest guarded merge's
+receipt must post before the next PR's ratchet can pass (`standards/ratchet.md`). Never waive freshness.
+
 ## Merge Receipts: commit message vs PR body (2026-09-08)
 
 > git log is where you look when you already know something is wrong; the PR page is where you look to find out.
@@ -48,9 +60,9 @@ On EtanHey repos (single GitHub account), agent PR verdicts go as **PR comments*
 — inline review comments or `gh pr comment` — NOT formal self-review
 REQUEST_CHANGES (GitHub blocks self-approve/self-request-changes).
 
-**Single-GitHub-account reality:** `reviewDecision` can never reach APPROVED on
-EtanHey repos (self-approve is structurally blocked). A clean routed review at
-`headRefOid`, with any bot findings replied to, is the approval.
+**Required approvals:** a missing required approval stays blocked until an eligible reviewer supplies it.
+A clean routed PR-comment verdict does not replace that required approval. Only a verified settings error
+needs an authorized settings correction and verification; admin may skip only the up-to-date rule under [Merge Authority](pr-creation.md#merge-authority).
 
 ```
 WRONG: gh pr review --request-changes on your own PR
@@ -73,6 +85,9 @@ the PR has zero unresolved review threads. Pending checks still block.
 Security analyzers always gate readiness and never qualify as advisory.
 
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
+
+A PR that adds or changes a Codex hook definition needs the owner's `/hooks` approval in plain `codex` on each Mac after install; an agent never approves a hook. Ask the owner first and merge only while the owner is there; merge-preflight refuses it until `--codex-hooks-owner-present`.
+
 `--admin` is allowed only to skip the up-to-date rule, with every required check reported and
 green at that exact head, with the preflight OK lines and `ADMIN-ELIGIBLE: BEHIND only` recorded in the DONE report. It cannot
 bypass review protections or other blockers. Never ask Etan to approve or merge a PR; only
@@ -86,7 +101,7 @@ GitHub's `statusCheckRollup` still counts an older cancelled or failed run of a 
 from a superseded workflow run (a body or label edit, or a new push, cancels the older run),
 even after a newer run of the same check passed. `gh pr checks` shows only the newest run, so it
 hides the stale entry (seen on golems #1095 and #1096, 2026-11-02, reported by ci-hygiene).
-`BLOCKED` alone does not diagnose this: on EtanHey repos the ruleset-only self-review block above
+`BLOCKED` alone does not diagnose this: a missing required eligible approval or verified review-protection error
 also shows as `BLOCKED`. List the non-passing rollup entries:
 
 ```bash
@@ -207,7 +222,9 @@ Deployment/live claims are governed by canon #4 and the Deploy Truth Gate above.
    receipt URL and a freshness PASS. Any nonzero exit or FAIL is a stop: report it rather than re-running
    blindly. After the receipt posts, re-run any failed master/PR `ratchet` jobs. A posted comment alone does
    not re-run CI. Rules and the 120-minute grace: `standards/ratchet.md`.
-2. **Collab file** — If this PR is part of a collab, update the task board status to ✅ Done with PR number
+2. **Collab file** — If this PR is part of a collab, update the task board status with the PR number: ✅ Done when
+   the change has nothing to release or install; otherwise "merged, delivery receipt pending", then ✅ Done once
+   the batch receipt proves delivery ([Feature-Batch Gate](#feature-batch-gate), merged and done)
 3. **Roadmap** — If this PR completes a roadmap phase, update `$ORCHESTRATOR_REPO/roadmap/README.md`
 4. **BrainLayer** — `brain_store` what changed and why (tagged `pr-merged`, `<project>`)
 
@@ -323,6 +340,31 @@ in its PR while that PR is open; an unrelated defect or a defect found after mer
 The gate reruns on the new head. Record the gate results, and any `Verified-Runtime:`
 line, in the batch's closing PR body.
 
+**Merged and done.** For a change that ships in a released or installed artifact, merged and done are
+separate claims; a change with nothing to release or install (docs-only, CI-only, a repo with no install)
+is done at merge. A mid-batch PR is reported merged as soon as it merges, but done or delivered (to the
+owner, to orc, or by closing its issue) only once the batch's install receipt proves the running build
+contains its merge commit. Read the build identity from the live process or app; files on disk, a release
+tag or a cleanup receipt's root checkout SHA are not a running-build receipt. If it reports a commit of
+this repository, run `git merge-base --is-ancestor <merge> <running-commit>` (exit 0 = delivered). A version
+counts only when the live process reports one that names its own commit (as golems release names do, e.g.
+`2026.12.12-fd129ad`); run the same check on that commit and record the version. Install metadata or a
+version that does not name its commit does not bind the running process to a build. If neither can be
+obtained, the PR stays merged, not yet delivered, and the receipt names the gap. One batch receipt covers
+every PR in the batch; until it exists, report each PR as merged, not yet delivered, and name the receipt
+still owed.
+
+**Release timing.** Record timestamps from one clock for batch merge, main CI and full-suite
+terminal states, tag, registry availability, tap update and each host's installed probe; mark
+inapplicable milestones explicitly. Derive critical-path wall time from those intervals without
+adding overlapping waits. A release-speed target is still missed if any mandatory dependency
+alone exceeds it.
+
+**Release freezes.** Record the freeze owner, included commit range, required per-host installed
+receipts and release event. After verifying those receipts, the release owner posts the same
+receipt to release the freeze; no separate ceremonial announcement adds a gate. Excluded PRs
+stay outside that release and get their own named batch.
+
 **Single-PR batch:** a PR that alone ships to users runs this gate itself, before its release/install,
 and before its merge when merging is what deploys it.
 
@@ -383,7 +425,10 @@ cadence only after per-PR visual proof passes; builder self-QA is queued for the
 **Per-PR stop:** attach desktop and 390 px before/after screenshots, one GIF per
 animation/interaction, and e2e screenshot diffs using the PR-body Visual proof
 template. Reviewers must inspect and cite those artifacts before merge. This
-artifact gate does not replace the builder running-session batch gate below.
+artifact gate does not replace the builder running-session batch gate below. Each visual finding
+links the exact picture/state, the requested behaviour it checks, its severity under the existing
+BLOCKING/NON-BLOCKING rules, and the smallest fix. Before relaying a visual PASS, the lead opens
+the artifacts and checks the interaction against the request; unread artifacts cannot earn PASS.
 
 **The rule:** the BUILDER clicks INTO a real running session and screenshots it. Mechanical checks (PID running, commit-matches, server responds)
 are NOT a functional pass — "generated" ≠ "verified."

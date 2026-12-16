@@ -11,9 +11,10 @@ disable-model-invocation: true
 
 ## What It Enforces
 
-A Claude Code **PreToolUse** hook on `mcp__cmux(layer)?__spawn_agent`. It acts only
-when `tool_input.role` is exactly `"reviewer"` (no case or whitespace folding);
-every other spawn passes untouched.
+A **PreToolUse** hook on `mcp__cmux(layer)?__spawn_agent` (`role: "reviewer"`)
+and T3 `delegate_task` (`role: "review"`, `task`-only brief) on `t3_code`, `t3-code`,
+`t3_code_direct`, `t3-code-direct` and `t3code`. Roles match exactly. T3 reviews
+citing no PR and other roles pass untouched.
 
 The boot brief is the inline `prompt`, or the file at `boot_prompt_path`, plus any
 file the brief points at with `Read and follow <path>` (one level deep).
@@ -25,7 +26,7 @@ The spawn is **allowed** when the brief cites either:
 | (b) a GitHub PR: URL, `owner/repo#N`, or bare `#N` | the PR is OPEN and every check on its head has completed (`gh pr view --json statusCheckRollup`) |
 | (b) on a cloud-session branch (`claude/…`) | as above, and the head commit is ≥10 min old. Cloud sessions write no DONE marker, so for them done = head stable ≥10 min + checks finished |
 
-**Every PR the brief cites must be finished** (golemsLead ruling, #296 R1). One
+**On cmux, every PR the brief cites must be finished** (golemsLead ruling, #296 R1). One
 cited PR with running or queued checks, no checks reported yet, or a fresh cloud
 head denies the spawn, even when another cited PR or a DONE report would allow it.
 This includes merged and closed PRs: pending checks deny whatever the PR's state.
@@ -34,7 +35,10 @@ blocks. An observed pending PR still denies when another cited PR's `gh` lookup
 fails, times out, or returns a malformed check rollup; the gate fails open only when no cited PR was seen blocking.
 
 Completed means finished, not green: a failed check still counts as completed.
-A bare `#N` resolves against the spawn's `cwd` (then the hook's cwd).
+A bare `#N` resolves against the spawn's `cwd` (then the hook's cwd); T3 uses the lead's cwd.
+On T3, bare refs resolving not-found or non-OPEN warn and allow; use a full URL to bind the repo.
+T3 accepts last-line `TASK_DONE`, `DONE` and `DONE:` reports (including collab DONE lines), plus `DONE_<ID>`.
+Pending or absent hosted checks warn and allow with DONE evidence; without it they still deny.
 
 Reports are read from their last 256 KiB; a tail that starts mid-line drops that
 partial line, so a marker is only trusted on a whole line. Briefs are read whole,
@@ -66,7 +70,7 @@ That keeps the hook inside its 5 s manifest timeout. Measured live on
 
 ## Install
 
-Registered in `scripts/hooks/manifest.json` for the `mbp` and `m1` hosts, next to
+Registered in `scripts/hooks/manifest.json` for the `mbp` and `client` hosts, next to
 `model-pin-gate`, with `timeout: 5`. The hook installer wires it; nothing else to do.
 
 ## Run It

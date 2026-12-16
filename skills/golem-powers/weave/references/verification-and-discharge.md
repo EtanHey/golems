@@ -13,11 +13,16 @@ Read this after mining, when aggregating the ledger, re-scoring prior work, fact
   token-waste, full stop") — it keeps `KEEP` confirmations in the denominator so
   the ratio can't be flattered by reclassifying findings as "not actionable."
 - **conversion-to-change (refined) = converged ÷ ACTIONABLE**, where actionable =
-  converged + open (`DEEP-RESEARCH`,`FOLLOW-UP`) + dropped (`REJECTED`,`PARKED`,
+  converged + open (awaiting verified application) + dropped (`REJECTED`,`PARKED`,
   `DUPLICATE`); `KEEP` is excluded because you can't "convert" a validated
   what-worked. The refined number is informative, but the **strict ÷-total number
   is the one that governs the SHIP/RETIRE decision** (see `EVAL.md`).
-  (converged = `MERGED-PR`+`PR-FILED`+`PR-FIX`+`SKILL-NEW`+`SKILL-EDIT`.)
+  Converged counts findings with a verified `applied_receipt` for a merged PR or
+  installed artifact, with artifact/proof references and an executed passing check.
+  Proposed dispositions, including `PR-FILED` and `SKILL-EDIT`, stay open without
+  that receipt; skipped checks never certify application. The aggregator validates
+  recorded fields, not live state; live `rescore` checks receipts. Receipt reuse
+  across distinct deduped findings is reported separately.
 - **token cost per acted-on finding** = weave tokens ÷ converged (`--tokens N`).
   Report **tok/converted WITH the verification machinery in the denominator** —
   red-team + re-score + boss cost is part of the weave, not free. [g1:101 → 2026-06-06-evening.md:56]
@@ -30,9 +35,67 @@ Read this after mining, when aggregating the ledger, re-scoring prior work, fact
 A weave with 0% conversion is token-burn — the ledger surfaces that instead of
 letting "we produced N nice docs" pass for progress.
 
+### Measurement contracts
+
+Declare the population and coverage before comparing numbers; retain missing rows.
+These are reporting requirements, not claims that the extraction scripts enforce them.
+
+- **Joins and model attribution:** publish matched/unmatched child and tool-use IDs,
+  surviving transcript/sidecar coverage and identifier-join coverage before usage
+  ratios. Reconstructed fixtures are not historical transcripts. Brief/time matches
+  are candidate associations until task/native-session identity confirms them.
+  Decide eligibility across all candidates and repositories before ranking timestamp
+  proximity; shared starts without disambiguating identity stay UNKNOWN. Count
+  affected and missing rows before recomputing comparisons.
+- Preserve per-turn observed models in mixed-model sessions, with requested/default
+  registry values separate and unobserved turns unknown. Majority/final session
+  labels can describe corpus shape, not price mixed turns. State retained/dropped
+  Codex categories (`session_meta`, `turn_context`, `response_item`, usage events);
+  validate cumulative versus per-response accounting separately from Claude fields.
+  Null counters and missing IDs are unknown. Rollout/T3 copies retain both links
+  but count one event only after native identity confirms the join; identical text
+  alone cannot deduplicate events or supply independent corroboration. Report
+  duplicate-route coverage separately.
+- **Usage and cost:** compare the same explicit start/end window and eligible task
+  cohort, retaining repository, role, account scope, billing kind and accepted,
+  abandoned or missing outcome. Short-window alerts stay dated observations; do
+  not average their percentages into weekly allocations or equate requests with
+  useful work. Label every cost actual-metered, flat-subscription-fee,
+  list-price-equivalent or quota-points, with rate date and cache treatment; never
+  add unlike units or infer unobserved subscription charges from list prices.
+- Pair reviewer and implementer usage for the same PR/window before computing a
+  review-cost fraction. Report both roles and unmatched usage separately, splitting
+  input/cache/output; an unobserved role leaves the fraction unavailable. Attribute
+  long-lived seats by verified task start/end and per-request deltas, with an
+  ambiguous shared-seat bucket; never charge a seat's cumulative total to every PR.
+  Validate on one seat reviewing two PRs before estimating per-round cost.
+- **Timing and outcomes:** declare PR population, observation window, first-open to
+  final-linked-merge chain and missing chains. Publish median/tail quantiles with
+  denominators; stacked, idle and defect causes can overlap. Prior percentages stay
+  source-reported until recomputed from that run's declared inventory. Keep chain
+  span, user-visible delivery span (contracted installed/published proof) and summed
+  occupied lane-hours separate: overlapping lanes share elapsed time but each adds
+  its occupied resource interval.
+- CI timing uses a fixed eligible run window, with queue/setup/execution/upload
+  intervals by workflow, runner and head; unavailable endpoints stay unknown.
+  Runner occupancy, account-billed minutes and verified useful outcomes are separate;
+  selected slow jobs cannot estimate fleet-wide share or missing billing.
+- **Comparative evidence:** shadow packets enter paired winner counts only when
+  every compared seat received the same frozen context at comparable time. Missed,
+  fallback and unequal-timing packets remain in coverage, outside those counts.
+  Tool-retention censuses separate actual calls, skill loads, hook executions,
+  catalog mentions and the census's own searches; state host/time/archive coverage
+  and hand-label a sample before interpreting zero explicit loads as zero use.
+- **Targets and reversals:** bind TARGET and OBSERVED separately to original
+  evidence in later reports. Withdraw unsupported larger gains and propagate the
+  correction to every dependent summary, preserving real partial improvements.
+  Link original change, accepted artifact, revert/restoration commit, stated reason
+  and later reproduced trigger in one chain. Reversion proves reversed history,
+  not causal blame, preference for old behavior or another independent success.
+
 ### 4a. Re-score of the prior run — a PERMANENT stage (the number that can't be gamed)
 
-Every weave re-scores the **prior** run: **proposed-converged ÷ actually-landed**,
+Every weave re-scores the **prior** run: **actually-landed ÷ actionable findings**,
 `gh`/git verified. This is "the only number that can't be gamed" — the spine
 finding was that weaves AUDIT/PROPOSE but don't LAND (true conversion ~9%, not the
 claimed 34%). Prefer **LIVE REPRODUCTION** (pipe real payloads into the installed
@@ -41,6 +104,41 @@ pass. The re-score writes registry state transitions (§7 (continuity-and-regist
 2026-05-31.md:20-23,108; 2026-06-06-evening.md:15-18,43-44]
 
 ## 4b. Red-team fact-check — MANDATORY closing stage (anti-hallucination guard)
+
+Run `scripts/pre-verify.py findings.jsonl --out mechanical.jsonl` first. Findings
+carry `id, claim, quote, source_path, line_start, line_end` plus optional `ts, pr`.
+Quotes must match decoded JSON string values within the cited JSONL range (including
+escaped quotes/newlines/backslashes), or literal text for non-JSON sources; `ts`
+must occur on its first line. A timestamp miss reuses `QUOTE_MISSING` in the
+`timestamp` check so the mechanical verdict vocabulary stays stable.
+PR expectations use `{url, state, mergedAt?}` (or URL plus `pr_state`); `gh pr view`
+responses are cached per run, optionally on disk for five minutes with `--pr-cache`.
+Mechanical verdicts are `QUOTE_OK`, `QUOTE_MISSING`, `RANGE_INVALID`, `PR_MISMATCH`,
+or `UNCHECKED`; absent PR expectations or failed lookups remain unchecked. These
+checks leave cause and attribution to the other-vendor model verifier.
+
+For blind composition trials, `sample-slices.py inventory.jsonl --seed 42 --teams
+teams.json --questions questions.md --out team-root --lead-dir private-root` draws
+all `--centerpieces` (JSON unit-id list, falling back to session ids for legacy inventories) plus `--fraction` (default .1) within each era x
+mac stratum, rounded up to retain rare strata. Families follow `parent_unit_id`
+(or `parent_session_id`); `--max-per-family N` sets a per-stratum cap. By default it
+is floor(5% of the target draw), minimum 1. Refill from other families; report
+shortfall if the cap prevents the target. Strata record family totals/selected,
+cap, largest selected family and clipped families. Centerpieces stay mandatory;
+conflicting forced units fail and require an explicit higher cap. Lead-only `codes.json` maps random
+codes to compositions; codes use independent system randomness, and team copies
+omit the sample seed. Inventory identity uses `unit_id` when present, preserving
+repeated native `session_id` values across sub-agent files. Team folders contain
+identical slices/questions only.
+The caller must sandbox fresh team threads: same-UID folder permissions alone
+cannot enforce read isolation. `team-score.py --teams-dir team-root --out scores`
+requires every team's findings.jsonl, matches overlapping citation ranges (transitive
+components), and writes scores.json, scores.md and code-free adjudicate.jsonl. Relative sources
+resolve from each team's folder; all evidence rows in unique groups survive the
+blind export, shuffled with a recorded `team-score.py --seed` (default: independent
+random 32-bit seed).
+Optional per-team metrics.json names before/after usage files, pool and ISO start/end;
+quota cost is observed percentage-point delta, not money; resets stay unchecked.
 
 **After synthesis, before ANY finding is trusted or acted on**, a red-team
 workflow verifies **every load-bearing fact** in the ledger + synthesis against
@@ -83,11 +181,16 @@ Structure it as **Red / Blue / Red, looping until a round yields nothing new**
 - **Live-DB empiricist blue lens** — check `typeof(created_at)` etc. against
   sqlite/MCP directly, not just transcripts (a NULL-`created_at` was found via
   sqlite, invisible in a windowed query). [g1:74 → 2026-06-06.md:41-42]
+- **Hook-rate coverage:** identify the event key and collection interval, deduplicate
+  repeated deliveries, and distinguish missing intervals from observed zero fires.
+  Publish denominators only for covered intervals; raw text matches do not measure
+  enforcement success.
 - **Stamps come from `date`. Always.** Head-math timestamps were the systematic
   fabrication class. [g1:79 → 2026-06-07.md:22]
 
 **Mechanism (a fan-out workflow):** one verifier per batch of claims, each
-re-greps the raw JSONL and returns `{claim, verbatim_match, correct_attribution,
+re-reads the cited line (a raw grep on a plain `.jsonl` src; `weave-run.py
+show-line` on a `.jsonl.gz` src, never a raw grep) and returns `{claim, verbatim_match, correct_attribution,
 corrected_value, verdict}`. Any claim that fails is **corrected in place or
 dropped with a reason** in the ledger before the plan/retro/`brain_store` are
 trusted. **A claim only counts once it survives re-verify after re-mine; a
@@ -145,7 +248,7 @@ SKILL-NEW item** in the weave doc's skill-candidates/edits section (the §3 (run
 
 | State | Required proof |
 |---|---|
-| **APPLIED** | PR link recorded next to the item (merged or open via `/pr-loop`) |
+| **APPLIED** | Verified merged-PR or installed-artifact receipt with proof and an executed passing check; an open PR is DISPATCHED only with an acknowledged owner (collab link), otherwise TRACKED |
 | **DISPATCHED** | Named owner + collab/inbox link where the owner acknowledged the item |
 | **TRACKED** | Ledger row with `confidence` + `evidence_count`, plus the exact evidence references that future weaves can re-check |
 
@@ -254,6 +357,12 @@ from the golems checkout; choose effort per `/large-plan` phase and pass explici
 The unpinned-inherits-Fable bug is what capped pass-1. The loop is **budget-aware
 loop-until-dry** — the mechanized answer to Etan's "1 haiku, no verifiers"
 critique. [g4:3-8 → weave-2026-07-02-report.md:57-58 §R2.8; report.md:11]
+
+A round completes only when its required lane outputs, critic verdicts and collision
+checks are present and schema-valid; require synthesis at its pinned final phase,
+not before earlier rounds can finish. Missing/null critics never advance the dry-round
+count. Parallel-expansion claims need overlapping lane execution receipts; a serial
+loop label is insufficient.
 
 ## 4h. Per-failure CAUSE ATTRIBUTION — route the fix to the layer that made it possible (Etan, 2026-08-05; corrected framing via orc)
 

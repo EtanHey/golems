@@ -145,6 +145,16 @@ attach route.
 - Quick lookups or summaries of content already in Drive → connected Drive search tools.
 - **NotebookLM on request:** only for an explicit notebook, podcast/audio overview, slides or quizzes request, read [the opt-in workflows](references/notebooklm-workflows.md).
 
+**Agent browser follow-up (only when authorized):** the owner still fires the run.
+Before unattended observation, verify the supported agent runtime controls the intended
+authenticated research tab. A desktop/server profile mismatch is `ACCESS_UNVERIFIED`;
+resolve it through the authorized browser route, never as a model-quality verdict.
+After an approved start, retain the interaction receipt and observe advancing step or
+source counts; a successful click alone does not prove research started. If one supported
+refresh still shows no progress, record the observed start and stall interval as `STALLED`
+and return that state instead of harvesting a nonexistent report. Do not infer a click-trust
+cause from these observations.
+
 ## Default workflow: Gemini Deep Research
 
 Keep the curated provenance set in `Brain Drive/03_RESEARCH/Active/<project>/R{NN}-grounding/`; name the prepared folder and its exact file names in the hand-off so the owner attaches that set when starting the run with Drive off. Do not use the shared `<project>/context/` corpus. Drive grounding is agent-only (note above). Number context files per `skills/golem-powers/_shared/research/context-numbering.md`.

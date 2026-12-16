@@ -226,16 +226,16 @@ expect_fp_rejected() {
 expect_fp_rejected "audit rejects a default term across the AKIA prefix boundary" \
   "$fp_derived" AKIABCDEFGHIJKLMNPQ234
 expect_fp_rejected "audit rejects a term derived from fp_words" \
-  "$fp_derived" AKIAFROMB2C3D4E5F6G7
+  "$fp_derived" AK'IAFROMB2C3D4E5F6G7'
 expect_fp_rejected "audit rejects uppercase-listed DES3 from fp_badlist" \
-  "$fp_derived" AKIADES3B2C4F5G6H7JL
+  "$fp_derived" AK'IADES3B2C4F5G6H7JL'
 expect_fp_rejected "audit rejects a term derived from fp_programmingbooks" \
-  "$fp_derived" AKIAACCESSB2C3D4E5F6
+  "$fp_derived" AK'IAACCESSB2C3D4E5F6'
 expect_fp_rejected "audit rejects a future alphanumeric term from fp_uuids" \
-  "$fp_derived" AKIAUUIDTERMB2C3D4E5
+  "$fp_derived" AK'IAUUIDTERMB2C3D4E5'
 printf ' \tDeS3\r\n' > "$suite_root/raw-audit-terms.txt"
 expect_fp_rejected "audit defensively lowercases and trims terms at read time" \
-  "$suite_root/raw-audit-terms.txt" AKIADES3B2C4F5G6H7JL
+  "$suite_root/raw-audit-terms.txt" AK'IADES3B2C4F5G6H7JL'
 
 # Audit the actual canary files through the wrapper's scanner boundary. This
 # independently computes the same Shannon entropy used by TruffleHog 3.97.9

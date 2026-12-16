@@ -248,7 +248,7 @@ WD=$ORCHESTRATOR_ROOT/docs.local/weave-$(date +%F)
 
 python3 scripts/weave-run.py discover --hours 24 --workdir "$WD"   # → corpus-manifest.json (centerpieces ★ first)
 python3 scripts/weave-run.py prepare  --workdir "$WD"              # → digests/ + mine-context/ (compact per-session)
-python3 scripts/weave-run.py batches  --workdir "$WD" --size 5     # → batch-manifest.json (slices of at most 5 sessions)
+python3 scripts/weave-run.py batches  --workdir "$WD" --size 10    # → batch-manifest.json (slices of at most 10 sessions)
 #   ... regroup manifest items for K-session miners; cap active groups separately (see Dispatch) ...
 python3 scripts/weave-run.py aggregate --workdir "$WD" --tokens <N> # → ACTION-LEDGER.md + ledger.json + conversion-to-change
 #   ... synthesize the forward-plan from the ledger ...
@@ -280,9 +280,9 @@ python3 scripts/weave-run.py aggregate --workdir "$WD" --tokens <N> # → ACTION
 - **Whole sessions, K per miner** (never shards of one session; centerpieces get a
   dedicated miner). Parallelism = waves of ~5 miners. **Loop-until-dry** (see §2a) — stop
   after two consecutive non-empty dry rounds with no pending work; synthesis is last.
-- Miners read the compact `mine-context/<label>.md` (digest + grep excerpts),
-  then grep the raw JSONL only to quote verbatim. They never read a whole MB-scale
-  JSONL into context.
+- Miners read the compact `mine-context/<label>.md` and check individual quotes by line:
+  `grep`/`sed` on a plain `.jsonl` src, `weave-run.py show-line` on a `.jsonl.gz` src.
+  They never load a whole session into context.
 
 ### 2a. Phase-recursion loop — no fixed round cap (2026-07-10)
 
@@ -312,12 +312,24 @@ Every unseen `followups` key creates work. `verified:false` creates `verify`;
 verification output sets `verified:true` with the same target and claim (a verify
 item defaults its claim to `item.why`). Unresolved verification retries under its
 existing key until resolved; retries are not new novelty.
-`questions --bank` appends normalized-unique questions with round/finding/session
-provenance, then queues `regather` for each already-mined session. It preserves
-existing bank bytes; pending questions block `next` until processed.
+`questions --bank --index "$WD/condensed-index.jsonl" --seed 42 --blind-sample-size 1`
+appends normalized-unique questions with provenance, then searches condensed JSONL
+rows, explicitly joining `unit_id`/`raw_path` to the manifest, then native UUID
+prefixes to `slug/uuid8` or Codex stems to `codex/<stem>`. Join counts are printed;
+zero joined rows fail. Real P0A rows normally join `raw_path` to manifest `src`.
+A sub-agent without its own manifest path may join its parent's Claude label via
+native UUID. Codex rows from the other Mac carry native UUIDs rather than rollout
+stems: when paths differ they are counted as unmatched, not joined. Search uses content values only, drops stopwords and words
+under three characters, and requires `--min-shared` tokens (default 2).
+It queues matching manifest labels plus a seeded blind sample of non-matches from
+the full corpus, including not-yet-mined sessions (the adapter prepares their context),
+recording the selection in state. Missing/malformed indexes fail closed. Existing
+bank bytes survive; pending questions block `next` until processed.
 
-A round is dry only when it dispatched real work and yielded no new keys or
-unresolved claims. Pending bank updates or carried work prevent a dry stop.
+A round is dry only when it dispatched real work and yielded no new findings after deduplication, new keys or
+unresolved claims. Findings deduplicate on normalized source-scoped claim/title
+aliases; ids are a fallback only when both are absent. Reusing `<label>#1` for a
+new claim therefore stays novel; repeated reports add no novelty. Pending bank updates or carried work prevent a dry stop.
 After the first dry round, an empty queue makes `next` build a non-empty
 confirmation sweep: up to N prior ordinary work items by yield become `redteam`
 targets (their stable item keys), and up to K unmined or zero-finding sessions
@@ -333,9 +345,9 @@ Two consecutive non-empty dry rounds, the second a confirmation sweep, set
 `DRY_STOP` with `stop_reason: "two-dry-rounds"` and print `SYNTHESIZE`.
 New evidence in confirmation resets the streak and the loop continues. `next`
 never creates an empty round; an old empty round cannot increment the streak.
-If all confirmation candidates have already been scheduled, `next` sets DRY_STOP
-with explicit `stop_reason: "confirmation-exhausted"`, also visible in `status`,
-without appending a no-op round. This is the explicit exhaustion exception.
+If all confirmation candidates have already been scheduled, `next` rechecks real
+confirmation items under their existing keys until a second dry round completes;
+queue exhaustion alone cannot stand in for real work.
 Synthesize only after DRY_STOP. This planner does not grant the final-boss approval
 or replace the post-synthesis Red/Blue/Red fact-check.
 Before `weave-run.py aggregate`, harvest each `loop/round-N/<key>.jsonl` as
@@ -359,6 +371,28 @@ backstops**, never as the terminator; branches stop by **novelty-exhaustion**
 **Tree corollary (density-weighted frontier):** when the frontier expands as a
 tree, weight it by **parent yield** so centerpiece branches aren't starved to
 feed shallow ones. [g3:25-29 → tree-wf-review-priorart.md:33-34,70]
+
+Receipt-backed worker waves are available through `weave-run.py run --workdir "$WD/run"`
+`--units units.json --instructions instructions.md --pool codex --size 10 --worker <argv...>`.
+Units are a nonempty JSON array with unique `id`; every worker receives JSON stdin
+`{instructions, unit}` and emits `{result, processed, total}` with equal integer counts.
+Exit 75 signals a limit. The runner atomically renames result/denominator files and
+publishes `done.json` last; resume validates hashes and pins unit/instruction/argv inputs.
+`--resume` executes only pending units. A workdir lock excludes concurrent runners.
+Before every wave, `--usage` (default `~/.config/tokenlayer/usage.json`) must show a
+non-stale pool below `--used-threshold` (default 95); `vendors.<pool>` and
+`--pool claude:ACCOUNT_LABEL` (or id) account windows are supported; explicitly
+absent windows are not applicable. `--max-age` limits observation age (seconds,
+default 1800, with up to 60 seconds of clock skew) even when flags say fresh; missing timestamps refuse. Workers have a
+process-group `--unit-timeout` (seconds, default 1800); timeout leaves a unit pending,
+drains siblings and releases the run lock. Normal exit, exceptions and SIGINT/SIGTERM
+also terminate owned worker groups (TERM, short grace, KILL); interrupted units
+publish no done-file. For large sessions, size `--unit-timeout` above the expected
+worst-case duration before starting or resuming: repeated timeouts redo work and
+spend again. Refusal exits 76. A limit
+drains healthy siblings, writes `pause.json` (pool/reset/pending ids), then exits 75.
+Other failed/incomplete units exit 1 without a done-file; only `processed == total`
+accepts the full batch. A fresh invocation at reset uses the same inputs plus `--resume`.
 
 ### 2b. Fan-out primitive — one flat `parallel()` per depth, NEVER nested (structural law)
 
@@ -446,10 +480,18 @@ concurrency rule. [g3:66-75 → skills-audit-notes.md:180-181]
 
 ### Mine-context line cites — `jsonl_line=N` NOT digest §N
 
-`prepare-mine-context.py` emits **`jsonl_line=N`** for grep excerpts — these are
-**raw JSONL line numbers** (1-based `enumerate` over the file). Session-miner digest
-**§N / event indices are NOT jsonl lines** — misciting them produces false evidence
-(singles#2). Miners grep the raw JSONL by `jsonl_line=` only.
+`jsonl_line=N` counts decoded JSONL lines from 1 for both plain and gzip sources.
+Digest §N counts events. A plain `.jsonl` src may still be growing, so check it directly
+with `sed -n 'Np' "$src"` or `grep -n -F -- "$quote" "$src"`. A `.jsonl.gz` src is
+compressed: check it with the run's workdir and exact manifest label.
+
+```bash
+python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N
+python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --find="$quote"
+```
+
+`--find` prints only line numbers containing the literal text. Exit 1 means no match
+or no such line. Exit 2 means the lookup failed and the citation remains unverified.
 
 ### Dispatch brief validation (before send)
 
@@ -520,6 +562,7 @@ The corpus freezes at `discover`; live sessions keep appending during mining. **
 - **Local concurrency is an operator-facing cost.** ~40 local codex workers + BrainLayer daemons pushed load avg to 47.85 and stalled Etan's typing; ~27 workers with daemons stopped was ruled fine. Probe `uptime` before each wave; cap local workers ≈25; run queues with an atomic claim (`mkdir lock-<id>`), never a sequential loop that has to be killed to re-shape.
 - **Worker `gh` fails inside the codex-workflows sandbox on first call.** Six miners recovered on an escalated retry; five shipped "unavailable" and lost signal. Brief: escalate on the first `api.github.com` error. Lead: pull merged-PR lists itself (`gh pr list -R <owner/repo> --state merged --search "merged:>=<window>" --limit 500 --json number,title,mergedAt` — `gh` defaults to 30 items; set `--limit` above the window's count or paginate, and assert `count < limit`) as the free evidence upgrade.
 - **V1 verifier carve-outs (measured: 0 of 104 Luna FAILs survived Opus appeal across 7 rounds).** The same carve-out applies to the §3 denominator predicate (see the denominators bullet below). Six systematic verifier errors, now mandatory in the V1 brief: (1) long `tool_result`/multi-paragraph records are not "empty" — read the full line, `grep -n -F` the quote before calling it absent; (2) `promptSource:"queued"` and `sdk`+`entrypoint=sdk-cli` are operator speech; `sdk`+`sdk-ts` is a lead relay; `typed` is direct user capture by default (consistent with `/never-fabricate` §direct-capture) and is downgraded to relay ONLY on evidence — a `send_to` delivery receipt (live 9-tool surface; the pre-cut send tools count the same) in a lead session targeting that pane, or third-person self-attribution in the turn ("Etan has ruled…" — measured specimen cmuxlayer__d05bc84f#1). A shared provenance predicate used by weave and never-fabricate is owed (FOLLOW-UP, golems) so the two consumers cannot diverge; (3) `voice_ask` and `AskUserQuestion` tool_results ARE Etan speaking/typing — never reject them as tool_result; (4) verify `checked_lines` covers the cited `jsonl_line`; (5) ellipsis/backtick/markdown differences are not verbatim failures; (6) a "correction attributed to Etan" in a session where no operator turn mentions the topic is a FABRICATED-ATTRIBUTION finding → CORRECTED + importance cut. The appeal round is not optional; its rescue rate is V1's health metric.
+- **V1 citation checks for gzip sources.** For carve-out (1) on a plain `.jsonl` src, read the file as before. On a `.jsonl.gz` src, read the cited line with `python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N`. Replace `--line N` with `--find="$quote"` for a literal search in place of `grep -n -F`. Exit 1 means no match. Exit 2 leaves the citation unverified.
 - **Denominator VALUES come from the harness; miners copy, never count.** One owner per step, consistent with §3 and §4i (verification-and-discharge.md): `prepare-mine-context.py` COMPUTES `user_messages` + the resolved model into the context header (both formats — Codex support owed); each miner COPIES the header into `<label>.denominator.json` (§3 contract unchanged); `weave-run.py aggregate` COMPILES the sidecars into `correction-denominators.json` (automation owed; until then the lead runs the fold script). Miners wrote generic model names ("claude"); Codex contexts carry no `user_messages`. Resolve model per session from the raw JSONL `"model":` field (majority, above 80% or `mixed:`), normalize to a fixed set. **Never drop a correction because its model has no denominator** — keep it in the corpus, the ledger, and the per-model correction COUNT; mark that model's per-100 rate `unavailable` (the fail-closed contract in §4i (verification-and-discharge.md) and `scripts/corrections-rate.py` stands: a missing denominator is a hard error for the RATE, not a reason to shrink the numerator). Until `prepare-mine-context.py` emits `user_messages` for Codex, Codex has counts but no rate; say so. **Denominator predicate carve-out owed:** `prepare-mine-context.py:is_claude_operator_turn` still rejects every content list containing a `tool_result`; `voice_ask` and `AskUserQuestion` results are operator speech and must count in `user_messages` — until that lands, Claude rates are slightly inflated on voice-heavy sessions; disclose it.
 - **codex-workflows defects to route (cause_layer: code):** `harvest` aborts the whole run when a declared optional artifact is absent (copy from worktrees instead); `failed_launch` can occur with no log or diagnostic; `parallel` has no concurrency cap.
 - **tmp-block reads `k > 7` inside a heredoc as a redirect** — write helper scripts with the Write tool when comparisons are involved.
@@ -593,11 +636,46 @@ system-reminder injections, slash/local-command expansions (`<command-name>`, `<
 still belong in the denominator.
 
 Disposition → conversion class (what `weave-ledger.py` enforces): **converged** =
-`MERGED-PR`/`PR-FILED`/`PR-FIX`/`SKILL-NEW`/`SKILL-EDIT`; **open** =
+findings with a verified `applied_receipt` for a merged PR or installed artifact,
+with artifact/proof references and an executed passing check; **open** = proposed
+application without that receipt, including `PR-FILED` and `SKILL-EDIT`, or pending
 `DEEP-RESEARCH`/`FOLLOW-UP`; **dropped** (reason REQUIRED) =
 `REJECTED`/`PARKED`/`DUPLICATE`; **confirmation** (excluded from the refined
 denominator) = `KEEP`. (`PR-FILED` = PR opened but not yet merged;
-`FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.)
+`FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.) Skipped checks never
+certify application; the offline aggregator validates recorded fields, live
+`rescore` verifies state, and receipt reuse is reported separately.
+
+### Re-score verified rows
+
+```bash
+python3 scripts/weave-ledger.py rescore --rows verified.jsonl late.jsonl --landings landings.jsonl --out convergence/
+```
+
+Update rows amend their `base_row_id` and count once; supplied fields overwrite
+base fields. `fable_final_disposition` wins when set. Landings JSONL joins by
+base `id`, with optional `owner`, `applied_receipt`, or `rejected` as `{reason}` or a reason string.
+Rows may also carry `applied_receipt` directly. The receipt uses the build-mode
+contract. Live merged-PR checks use `artifact` as the PR URL and `proof` as an
+immutable commit URL in that repository; `gh pr view` must confirm MERGED and the
+exact merge SHA before `verified/check` pass. The PR base must equal its
+repository's default branch, or the receipt's explicit `base` when supplied.
+Installed receipts require recorded `state: installed`, `verified: true`, and an
+executed passing check. Their proof must be an existing file inside the base
+finding's input-file directory; relative paths resolve there. Absolute paths
+and symlinks escaping it are refused. Existence cannot upgrade a failed receipt.
+`--offline` trusts recorded fields without network or filesystem proof checks.
+
+Each non-KEEP row is **landed**, **rejected with an explicit reason**, or **open
+with its owner** (landings owner, then track, then unassigned). Drop reasons use
+`reason` or `detail`, as build does; landings may supply `rejected: {reason}` or
+a nonempty reason string. Unreasoned drops stay open; KEEP is retained as excluded.
+Unknown or non-string dispositions stay open and appear in `violations`. `CONVERGENCE.md` and `convergence.json`
+contain the three counts, every folded row, and open rows by owner. Inputs are
+read only; only `--out` is written. Shared receipts certify every citing finding
+and their reuse is reported separately. Rescore counts stable base ids, not
+build's `(track, title[:50])` dedup groups: supply already-deduped verified rows
+before comparing denominators. Automatic title dedup remains a follow-up.
 
 Rules (inherit `/never-fabricate` + the `session-miner` discipline): verbatim
 evidence with a `[line N]` or `digest §N` cite; miners cite the **raw `type:user`
@@ -624,7 +702,7 @@ or concurrency cap. Regroup its `batch-manifest.json` explicitly:
 2. Extract centerpiece items into dedicated single-item miners and run them first.
 3. Partition the remaining items into consecutive K-sized groups, keeping the short
    final group. For example, 100 ordinary sessions at K=10 become 10 miner groups,
-   even when the planner emitted 20 slices via `--size 5`.
+   even when the planner emitted 20 slices via `--size 10`.
 4. Put each group's items in the prompt's final ITEMS section. Set `denominator` and
    `children` paths by replacing that item's `out` suffix `.jsonl` with
    `.denominator.json` and `.children.json`; keep the exact manifest `ctx`/`out`.
@@ -648,9 +726,11 @@ Miner prompt skeleton (**return-then-write: write the files, NO competing schema
 STATIC first and byte-identical across the wave; all paths belong in ITEMS last:
 ```
 You mine weave sessions. For EACH item in ITEMS below, in order: read its exact ctx path
-(digest + grep excerpts). For verbatim quotes, grep the raw JSONL
-by **jsonl_line=N** from the Grep excerpts section — never read the whole file. Digest §N is NOT
-a jsonl line. Emit findings (the JSON schema above), one per line, to
+(digest + grep excerpts). For each quote, take N from jsonl_line=N in the excerpts.
+For a plain .jsonl src, read line N with sed -n 'Np'. For a .jsonl.gz src, run
+python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N
+with the item's exact label and the directory containing mine-context/ as WD.
+Never read the whole file or use digest §N as a line number. Emit findings (the JSON schema above), one per line, to
 the item's exact out path; every correction includes session/model/bucket/ts. Read the
 whole question_bank into your working context, answer EVERY question (NO-EVIDENCE when
 absent), and write the answers mapping to the item's answers path. For each failure seek

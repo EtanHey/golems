@@ -335,6 +335,11 @@ def _dangerous_non_rm_in_words(
         and "f" in argument[1:]
         for argument in arguments
     )
+    worktree_options = arguments[1:arguments.index('--')] if '--' in arguments else arguments[1:]
+    if (subcommand == "worktree" and arguments[:1] == ["remove"]
+            and any(arg == "--force" or re.fullmatch(r'-f+', arg)
+                    for arg in worktree_options)):
+        return "Dangerous command: git worktree remove --force can destroy uncommitted work"
     if subcommand == "push" and ("--force" in arguments or short_force):
         return "Dangerous command: git push --force"
     if subcommand == "reset" and "--hard" in arguments:

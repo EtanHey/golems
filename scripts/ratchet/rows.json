@@ -2,6 +2,17 @@
   "schema": 1,
   "rows": [
     {
+      "id": "git-guardian-secret-write-targets",
+      "metric": "real hook separates report data from secret write targets and names forced worktree removal",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "0d9105f97d7445ab10fb6eb926506f608d13bd71",
+      "fix_sha": "46bd6ecd2ba05f596f548a5f46004a7871a8c07d",
+      "command": "python3 -m pytest -q -p no:cacheprovider skills/golem-powers/git-guardian/tests/test_secret_write_targets.py skills/golem-powers/git-guardian/tests/test_secret_write_round2.py"
+    },
+    {
       "id": "worktree-close-scope-and-owner",
       "metric": "real worktree-close CLI resolves the owner, files detached checkouts separately and applies only to selected roots",
       "kind": "real",
@@ -372,6 +383,30 @@
       "bug_sha": "b634e9b462f5467af138bde36fb143c9581ffe0c",
       "fix_sha": "fdbbf21d88b3dbba30646482e856003945e524ca",
       "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_retina_admission.py"
+    },
+    {
+      "id": "weave-indexed-followups",
+      "metric": "weave loop CLI selects index matches plus a blind sample instead of every mined session",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "eaa0c12abb7c10e127687d889ebb8da278e626f4",
+      "fix_sha": "ebd11c1a8bcff359a16c677dc5b4a0191d00b5d8",
+      "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_weave_loop.py WeaveLoop.test_default_index_avoids_requeueing_entire_corpus",
+      "timeout_s": 30
+    },
+    {
+      "id": "weave-p0a-index-join",
+      "metric": "weave real CLI joins native P0A identities and selects content matches without requeueing unrelated sessions",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "eaa0c12abb7c10e127687d889ebb8da278e626f4",
+      "fix_sha": "1ab1e8443789e46a53392305ba5732439643f126",
+      "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_weave_loop.py WeaveLoop.test_p0a_identity_and_content_selection",
+      "timeout_s": 30
     }
   ]
 }

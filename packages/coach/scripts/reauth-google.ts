@@ -6,8 +6,7 @@
  * Usage: bun scripts/reauth-google.ts
  */
 
-import "@golems/shared/lib/load-env";
-import { google } from "googleapis";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 
 const SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
@@ -18,70 +17,108 @@ const SCOPES = [
 
 const REDIRECT_URI = "http://localhost:9876";
 
-const clientId = process.env.GMAIL_CLIENT_ID;
-const clientSecret = process.env.GMAIL_CLIENT_SECRET;
+type CallbackResult = {
+  response: Response;
+  exit?: { code: 0 | 1; delay: number };
+};
 
-if (!clientId || !clientSecret) {
-  console.error("Missing GMAIL_CLIENT_ID or GMAIL_CLIENT_SECRET in .env");
-  process.exit(1);
-}
+export async function handleCallback(
+  url: URL,
+  expectedState: string,
+  exchange: (code: string) => Promise<void>,
+): Promise<CallbackResult> {
+  const state = url.searchParams.get("state");
+  const received = Buffer.from(state ?? "");
+  const expected = Buffer.from(expectedState);
+  if (!state || received.length !== expected.length || !timingSafeEqual(received, expected)) {
+    return { response: new Response("Invalid OAuth state.", { status: 400 }) };
+  }
 
-const oauth2Client = new google.auth.OAuth2(
-  clientId,
-  clientSecret,
-  REDIRECT_URI,
-);
+  const code = url.searchParams.get("code");
+  const error = url.searchParams.get("error");
+  if (error) {
+    console.error("\n❌ Auth error:", error);
+    return {
+      response: new Response(`Auth error: ${error}`, { status: 400 }),
+      exit: { code: 1, delay: 100 },
+    };
+  }
+  if (!code) {
+    return { response: new Response("Waiting for OAuth callback...", { status: 200 }) };
+  }
 
-const authUrl = oauth2Client.generateAuthUrl({
-  access_type: "offline",
-  prompt: "consent", // Force re-consent to get new refresh token
-  scope: SCOPES,
-});
-
-console.log("\n🔑 Opening browser for Google OAuth...\n");
-console.log("If it doesn't open, visit:\n", authUrl, "\n");
-
-// Open in Brave
-Bun.spawn(["open", "-a", "Brave Browser", authUrl]);
-
-// Start local server to catch the callback
-const server = Bun.serve({
-  port: 9876,
-  async fetch(req) {
-    const url = new URL(req.url);
-    const code = url.searchParams.get("code");
-    const error = url.searchParams.get("error");
-
-    if (error) {
-      console.error("\n❌ Auth error:", error);
-      setTimeout(() => process.exit(1), 100);
-      return new Response(`Auth error: ${error}`, { status: 400 });
-    }
-
-    if (!code) {
-      return new Response("Waiting for OAuth callback...", { status: 200 });
-    }
-
-    try {
-      const { tokens } = await oauth2Client.getToken(code);
-      console.log("\n✅ Got tokens!");
-      console.log("\nGMAIL_REFRESH_TOKEN=" + tokens.refresh_token);
-      console.log("\nScopes:", tokens.scope);
-      console.log(
-        "\nUpdate your .env file and 1Password with the new GMAIL_REFRESH_TOKEN above.",
-      );
-
-      setTimeout(() => process.exit(0), 500);
-      return new Response(
+  try {
+    await exchange(code);
+    return {
+      response: new Response(
         "<h1>Success!</h1><p>Got refresh token. You can close this tab.</p>",
         { headers: { "Content-Type": "text/html" } },
-      );
-    } catch (err) {
-      console.error("\n❌ Token exchange failed:", err);
-      setTimeout(() => process.exit(1), 100);
-      return new Response(`Token exchange failed: ${err}`, { status: 500 });
-    }
-  },
-});
+      ),
+      exit: { code: 0, delay: 500 },
+    };
+  } catch (err) {
+    console.error("\n❌ Token exchange failed:", err);
+    return {
+      response: new Response(`Token exchange failed: ${err}`, { status: 500 }),
+      exit: { code: 1, delay: 100 },
+    };
+  }
+}
 
-console.log(`Listening on http://localhost:${server.port} for callback...`);
+if (import.meta.main) {
+  await import("@golems/shared/lib/load-env");
+  const { google } = await import("googleapis");
+
+  const clientId = process.env.GMAIL_CLIENT_ID;
+  const clientSecret = process.env.GMAIL_CLIENT_SECRET;
+
+  if (!clientId || !clientSecret) {
+    console.error("Missing GMAIL_CLIENT_ID or GMAIL_CLIENT_SECRET in .env");
+    process.exit(1);
+  }
+
+  const oauth2Client = new google.auth.OAuth2(
+    clientId,
+    clientSecret,
+    REDIRECT_URI,
+  );
+
+  const state = randomBytes(32).toString("hex");
+
+  const authUrl = oauth2Client.generateAuthUrl({
+    access_type: "offline",
+    prompt: "consent", // Force re-consent to get new refresh token
+    scope: SCOPES,
+    state,
+  });
+
+  console.log("\n🔑 Opening browser for Google OAuth...\n");
+  console.log("If it doesn't open, visit:\n", authUrl, "\n");
+
+  // Open in Brave
+  Bun.spawn(["open", "-a", "Brave Browser", authUrl]);
+
+  // Start local server to catch the callback
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 9876,
+    async fetch(req) {
+      const result = await handleCallback(new URL(req.url), state, async (code) => {
+        const { tokens } = await oauth2Client.getToken(code);
+        console.log("\n✅ Got tokens!");
+        console.log("\nGMAIL_REFRESH_TOKEN=" + tokens.refresh_token);
+        console.log("\nScopes:", tokens.scope);
+        console.log(
+          "\nUpdate your .env file and 1Password with the new GMAIL_REFRESH_TOKEN above.",
+        );
+      });
+      if (result.exit) {
+        const { code, delay } = result.exit;
+        setTimeout(() => process.exit(code), delay);
+      }
+      return result.response;
+    },
+  });
+
+  console.log(`Listening on http://localhost:${server.port} for callback...`);
+}

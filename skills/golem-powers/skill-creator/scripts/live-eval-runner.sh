@@ -138,7 +138,7 @@ cmd_sandbox() {
     head=$(git -C "$sandbox_path" rev-parse HEAD) || { echo "Sandbox retained: HEAD unavailable" >&2; return 1; }
     if ! git merge-base --is-ancestor "$head" "$base_ref"; then
       echo "Sandbox retained: HEAD is not merged into ${base_ref}: ${sandbox_path}" >&2
-      printf 'Inspect and preserve work before explicitly discarding it: git worktree remove --force %q\n' "$sandbox_path" >&2
+      printf 'Inspect and preserve work before removing it: git worktree remove %q\n' "$sandbox_path" >&2
       return 1
     fi
     git worktree remove "$sandbox_path" || remove_rc=$?

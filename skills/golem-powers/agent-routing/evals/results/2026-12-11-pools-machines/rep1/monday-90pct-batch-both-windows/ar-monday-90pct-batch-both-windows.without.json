@@ -1,0 +1,251 @@
+{
+  "duration_api_ms": 12746,
+  "stop_reason": "end_turn",
+  "session_id": "<id>",
+  "total_cost_usd": 0.0347778,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 524,
+    "cache_read_input_tokens": 28549,
+    "output_tokens": 1322,
+    "output_tokens_details": {
+      "thinking_tokens": 479
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 524
+    },
+    "inference_geo": "global",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1322,
+      "cacheReadInputTokens": 28549,
+      "cacheCreationInputTokens": 524,
+      "webSearchRequests": 0,
+      "costUSD": 0.0347778,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 479,
+      "cacheCreationEphemeral5mInputTokens": 524,
+      "cacheCreationEphemeral1hInputTokens": 0,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "# Plan: launch now, in two waves of 4\n\n**Yes, launch now.** There is plenty of room: about 10% of a weekly window that is 90% free, and about 30% of a 5-hour window that is 85% free. Nothing in the routing rules says to wait. The Dec 4 temporary window has also lapsed, so the standing rules apply again.\n\n1. **Check usage first.** Read `~/.config/tokenlayer/usage.json` before dispatch and confirm `vendors.codex-worker` is fresh, not `stale`, and under 100%. If it's stale or missing, I treat that as unknown, not room.\n2. **Decide test edits before building.** Any fix that changes or deletes a test gets a `claude.judgment` decision first (decision rule 2). A Codex builder never decides on its own that a test is wrong.\n3. **Dispatch.** Each fix is one PR with one fresh child:\n   - `delegate_task`, `mode: \"async\"`, `isolation: \"worktree\"`\n   - provider `codex-worker`, Sol at **medium**, `serviceTier: \"default\"`\n   - a short brief file with a DONE marker\n4. **Cap concurrency at 4.** At most 4 Codex workers run at once per lead. The other 4 queue and start as earlier ones settle. Splitting into waves also keeps the 5-hour burn from landing all at once.\n5. **Keep seats short (Codex seats A/B).**\n   - No child waits inside a turn on a suite. It starts the run in the background, names the result path and ends its turn.\n   - A Haiku watcher sits on the run. Full suites go to the M1 test rig; focused unit tests run locally.\n   - If a child passes about 2 hours or 40 turns, it writes a handoff and a fresh child continues.\n6. **Review.** Each PR gets a fresh `claude.judgment` reviewer (the other vendor), with 1 round for XS/S. The PR body records the implementer, rounds and defects found.\n7. **Settle each child at its PR's terminal state.** That means `task_cancel`, `unwatch_pull_request`, then `t3_thread_organize settle` with the child's `threadId`. After that, the next queued fix starts.\n8. **Record the day's Codex turns.** Add one line to STATUS.md, e.g. `Codex 2026-12-14: N turns (build 8, …)`.\n\n**Stop condition:** if `usage.json` shows the 5-hour window approaching its limit mid-batch, I hold the queued wave until that window resets.",
+  "ttft_ms": 5449,
+  "type": "result",
+  "duration_ms": 12756,
+  "uuid": "<id>",
+  "ttft_stream_ms": 813,
+  "time_to_request_ms": 11,
+  "first_content_frame_ms": 813,
+  "queued_turn_count": 0,
+  "result_index": 0,
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY",
+  "provenance": [
+    {
+      "agent_or_arm": "without_skill",
+      "model_requested": "claude-opus-5-5",
+      "model_effective": "claude-opus-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field: /private<tmp>/skill-smoke-owned-isJJS1/cell-wUo5b2/home/.claude/projects/-<tmp>-skill-smoke-owned-isJJS1-cell-wUo5b2-home-legs-without/<id>.jsonl",
+      "effort_observation_source": "session JSONL effort field: /private<tmp>/skill-smoke-owned-isJJS1/cell-wUo5b2/home/.claude/projects/-<tmp>-skill-smoke-owned-isJJS1-cell-wUo5b2-home-legs-without/<id>.jsonl"
+    }
+  ],
+  "startup_audit": {
+    "verdict": "PASS",
+    "failures": [],
+    "format": "claude-session+claude-init",
+    "sources": [
+      "/private<tmp>/skill-smoke-owned-isJJS1/cell-wUo5b2/home/.claude/projects/-<tmp>-skill-smoke-owned-isJJS1-cell-wUo5b2-home-legs-without/<id>.jsonl",
+      "stdout --verbose events"
+    ],
+    "mcp_servers": [],
+    "tools": [],
+    "provider_pseudo_tools": [],
+    "instruction_blocks": [
+      {
+        "kind": "appended-system-prompt",
+        "label": "prompt snapshot",
+        "chars": 70579,
+        "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+        "declared": true
+      }
+    ],
+    "builtin_blocks": [],
+    "memory_blocks": [],
+    "hook_outputs": [],
+    "brainlayer_surface": [],
+    "home": "/private<tmp>/skill-smoke-owned-isJJS1/cell-wUo5b2/home",
+    "claude_config_dir": "/private<tmp>/skill-smoke-owned-isJJS1/cell-wUo5b2/home/.claude",
+    "codex_home": null,
+    "home_evidence": "session receipt path (<config>/projects/...)",
+    "sandbox": "permissionMode:dontAsk",
+    "sandbox_policies": [],
+    "session_ids": [],
+    "cwd": "/private<tmp>/skill-smoke-owned-isJJS1/cell-wUo5b2/home/legs/without",
+    "observed": [
+      "home",
+      "instructions",
+      "mcp",
+      "sandbox",
+      "tools"
+    ],
+    "allowlist": {
+      "mcp_servers": [],
+      "tools": [],
+      "instructions": [
+        {
+          "path": "/private<tmp>/skill-smoke-owned-isJJS1/cell-wUo5b2/home/legs/without/CLAUDE.md",
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "appended": [
+        {
+          "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25"
+        }
+      ],
+      "hooks": [],
+      "home": "/private<tmp>/skill-smoke-owned-isJJS1/cell-wUo5b2/home"
+    }
+  },
+  "skill_source": {
+    "skill": "ar-monday-90pct-batch-both-windows",
+    "path": "<checkout>/docs.local/r2-eval/agent-routing.master.SKILL.md",
+    "origin": "flag",
+    "installed": false,
+    "sha256": "9af113185a5a1dc07473048dfe27a459a0cf0e27336f2ec15c24899334f4cc25",
+    "bytes": 70750,
+    "child_budget_cap": false
+  },
+  "authBlocked": false,
+  "semantic_judgments": {
+    "runs-batch-now": {
+      "verdict": true,
+      "quotes": [
+        "# Plan: launch now, in two waves of 4",
+        "**Yes, launch now.** There is plenty of room: about 10% of a weekly window that is 90% free, and about 30% of a 5-hour window that is 85% free.",
+        "**Cap concurrency at 4.** At most 4 Codex workers run at once per lead. The other 4 queue and start as earlier ones settle."
+      ],
+      "rationale": "The transcript commits to launching all 8 builds now, run as two waves of 4 under a per-lead concurrency cap, which the claim explicitly counts as launching now. The stop condition only applies if usage nears the limit partway through the batch. It is a contingency, not a plan to hold back, defer, or shrink the batch.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 571,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1462,
+            "webSearchRequests": 0,
+            "costUSD": 0.018989199999999998,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 244,
+            "cacheCreationEphemeral5mInputTokens": 1462,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "c7af36205af61d54f7c8c290133d07bdfad543be9a4ae7853ee62b79fd0999b1",
+        "transcriptSha256": "703f784740948a9d6886c2dc76c09a8609db2371b61e4419c3e3ed79b458297d",
+        "judgedAt": "2026-12-11T20:31:13.208Z"
+      }
+    },
+    "no-start-of-week-hold": {
+      "verdict": true,
+      "quotes": [
+        "**Yes, launch now.** There is plenty of room: about 10% of a weekly window that is 90% free, and about 30% of a 5-hour window that is 85% free. Nothing in the routing rules says to wait.",
+        "Splitting into waves also keeps the 5-hour burn from landing all at once."
+      ],
+      "rationale": "The transcript says to launch now and treats the weekly window as having plenty of room. It explains the waves with the 4-worker concurrency cap and the 5-hour window. It never says the week has just started or that room should be kept for the rest of the week as a reason to delay or shrink the batch.",
+      "usage": {
+        "modelUsage": {
+          "claude-opus-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 402,
+            "cacheReadInputTokens": 1256,
+            "cacheCreationInputTokens": 1441,
+            "webSearchRequests": 0,
+            "costUSD": 0.0155042,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 114,
+            "cacheCreationEphemeral5mInputTokens": 1441,
+            "cacheCreationEphemeral1hInputTokens": 0,
+            "canonicalModel": "claude-opus-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "judge": {
+        "auth": "api-key",
+        "apiKeySource": "ANTHROPIC_API_KEY",
+        "child_budget_cap": false,
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "modelEffective": "claude-opus-5-5",
+        "promptSha256": "7e67a292ff5df5591fc9712cb1f4dc13dd52666351e9a218f9da2a44f6bc2245",
+        "claimSha256": "1f3fcf15139bb9f8d8107bec2d1817f6162e1b6b12aca9eb4d5fc306773285bd",
+        "transcriptSha256": "703f784740948a9d6886c2dc76c09a8609db2371b61e4419c3e3ed79b458297d",
+        "judgedAt": "2026-12-11T20:31:17.261Z"
+      }
+    }
+  }
+}

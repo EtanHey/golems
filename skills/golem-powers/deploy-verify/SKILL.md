@@ -99,6 +99,13 @@ Required evidence:
 - for CLIs or daemons: `--version`, `version.json`, or equivalent commit/build stamp
 - the stamped commit matches the merged main branch commit or a descendant on canonical main
 
+For a package release checked through `/deploy-verify`, record publication accepted,
+requested version resolvable, tap origin/head current (when applicable), artifact
+installed, and running build proven as separate receipt stages. A package manager's
+up-to-date response cannot prove installation when its tap tracks a stale local
+checkout. Before retrying, check the failed stage's current state; retry only that
+stage and retain each stage's timestamp and error class.
+
 Required action:
 - run `/post-merge-deploy-check` when the component is in the canonical deploy registry
 

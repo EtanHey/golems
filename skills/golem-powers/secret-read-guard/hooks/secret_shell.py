@@ -27,6 +27,8 @@ REASON_FILE = "it would print a file that holds a secret ({path})"
 REASON_DYNAMIC = ("it prints a file whose name is only known when it runs ({word}), so it can't be checked; "
                   "run the lookup first, then name the file literally")
 REASON_HELPER = "it runs {name}, whose output is a live secret"
+REASON_TOKEN = ("it runs {what}, which prints a stored {family} token. To use a key, load it for one "
+                "command in a subshell: ( set -a; . ~/.config/golems/<name>.env; set +a; <command> )")
 REASON_KEYCHAIN = "it would print a keychain password (security {sub} {flag})"
 REASON_ENV = "it would print environment variables, which can hold secrets ({what})"
 REASON_CODE = ("inline {lang} code here touches the environment or names a secret file ({what}); "
@@ -146,7 +148,7 @@ WRAPPERS = {
     "watch": ("-n", "-d", "--interval"), "arch": (), "ionice": ("-c", "-n"), "taskset": (),
     "xargs": ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-J", "-R", "-a", "--max-args",
               "--max-procs", "--delimiter", "--arg-file"),
-    "gxargs": ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"), "parallel": ("-j", "--jobs"),
+    "gxargs": ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"), "parallel": ("-j", "--jobs", "-I"),
 }
 RUNTIME_ARGS = frozenset(("xargs", "gxargs", "parallel"))
 DURATION_FIRST = frozenset(("timeout", "gtimeout"))
@@ -177,6 +179,31 @@ OPEN_CALL = re.compile(r"\b(open|read_text|read_bytes|readFileSync|readFile|fope
                        r"File\.read|IO\.read|Path|load|loads|slurp)\s*\(")
 EXEC_CALL = re.compile(r"\b(subprocess|check_output|Popen|os\.system|popen|execSync|execFileSync|spawnSync|"
                        r"spawn|exec|system|run)\b")
+# Calls in inline code that run a program: the last dotted name before `(`.
+EXEC_NAMES = frozenset("""run call check_call check_output Popen getoutput getstatusoutput system popen popen2
+popen3 execSync execFileSync spawnSync spawn exec execFile execv execve execvp execvpe execl execlp execle
+spawnv spawnve spawnvp spawnvpe spawnl spawnlp posix_spawn posix_spawnp
+shell_exec passthru proc_open readpipe capture2 capture2e capture3 popen2e pipeline_r pipeline_w
+execa execaSync execaCommand execaCommandSync""".split())
+# Modules whose members run programs. Importing one under another name, or
+# importing its members (`from subprocess import run as r`, `const {execSync: e}
+# = require('child_process')`), leaves calls we cannot name: every literal is then
+# judged as a command.
+EXEC_MODULE_ALIAS = re.compile(
+    r"\bfrom\s+(?:subprocess|os|pty|commands|popen2|asyncio|sh|plumbum)\s+import\b"
+    r"|\bimport\s+(?:subprocess|os|pty|commands|popen2|asyncio|sh|plumbum)\s+as\b"
+    r"|\b(?:__import__|import_module)\b"
+    r"|\{[^{}]*\}\s*=\s*(?:require\s*\(|await\s+import\s*\(|import\s*\()"
+    r"|\bimport\b[^;\n]*\bfrom\s*['\"`](?:node:)?(?:child_process|execa|shelljs|zx|cross-spawn)['\"`]"
+    r"|\brequire\s*\(\s*['\"`](?:node:)?(?:child_process|execa|shelljs|zx|cross-spawn)['\"`]\s*\)(?!\s*\.\s*\w+\s*\()")
+# Shell text Ruby, Perl and PHP run in place: %x{...}, qx{...} (backticks below).
+_QX_OPEN = re.compile(r"(?:%x|\bqx)\s*([{(\[<]|[^\w\s{(\[<])")
+_QX_CLOSE = {"{": "}", "(": ")", "[": "]", "<": ">"}
+# A Perl exec name given a qw() word list: system qw(gh auth token).
+_QW_EXEC = re.compile(r"\b(\w+)\s*\(?\s*qw\s*([{(\[<]|[^\w\s{(\[<])")
+# A word only known at run time, written into shell text (xargs/find input,
+# a non-literal element of an inline-code argv list).
+RUNTIME_WORD = "__secret_guard_run_time_word__"
 PATHLIKE = re.compile(r"[^\s'\"`()<>;|&,=:{}\[\]]+")
 REDIRECT_RE = re.compile(r"^\d*(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)$")
 HEREDOC_OPS = frozenset(("<<", "<<-"))
@@ -196,6 +223,10 @@ class Context:
         # exact aliases, and directories whose listed-name files are unvouched.
         self.aliases = set()
         self.alias_dirs = set()
+        # Patterns for words a wrapper fills in at run time (xargs -I %, find {}).
+        self.runtime_marks = ()
+        # The command names IFS, so variable word splitting is unknown.
+        self.ifs_changed = False
 
 
 def _brace_expand(word, limit=64):
@@ -377,8 +408,40 @@ def _clusters(words, values):
     return letters
 
 
-def _unwrap(words, start):
-    """Index of the real command after wrappers (timeout 5, xargs -I{}, sudo -u x...)."""
+# Options with which xargs fills a word of the command at run time, and the
+# default string for the ones whose value is optional (GNU -i, --replace).
+XARGS_REPLACE = {"-I": None, "-J": None, "-i": "{}", "--replace": "{}"}
+# GNU parallel: {}, {.}, {1}... and ::: / :::: input lists.
+PARALLEL_MARK = re.compile(r"\{[^{}\s]*\}|^::::?\+?$")
+
+
+def _wrapper_marks(name, word, nxt):
+    """Run-time word patterns an xargs/parallel option adds."""
+    if name == "parallel" and not word:
+        return [PARALLEL_MARK]
+    if name not in ("xargs", "gxargs", "parallel") or not isinstance(word, str):
+        return []
+    if word.startswith("--"):
+        opt, eq, value = word.partition("=")
+        if opt == "--replace":
+            value = value if eq else "{}"
+            return [re.compile(re.escape(value))] if value else []
+        return []
+    for k, char in enumerate(word[1:], 1):
+        flag = "-" + char
+        if flag in XARGS_REPLACE:
+            value = word[k + 1:] or (XARGS_REPLACE[flag] if XARGS_REPLACE[flag] else nxt)
+            return [re.compile(re.escape(value))] if isinstance(value, str) and value else []
+        if flag in WRAPPERS.get(name, ()):
+            return []
+    return []
+
+
+def _unwrap(words, start, marks=None):
+    """Index of the real command after wrappers (timeout 5, xargs -I{}, sudo -u x...).
+
+    `marks` collects patterns for words xargs/parallel fill in at run time.
+    """
     dynamic, i, last = False, start, None
     while i < len(words):
         name = os.path.basename(words[i]) if isinstance(words[i], str) else ""
@@ -391,14 +454,25 @@ def _unwrap(words, start):
         values = WRAPPERS[name]
         last = i
         i += 1
+        if marks is not None:
+            marks.extend(_wrapper_marks(name, "", None))
         skipped_duration = name not in DURATION_FIRST
         while i < len(words):
             word = words[i]
             if isinstance(word, str) and word.startswith("-") and word != "-":
-                if word.partition("=")[0] in values and "=" not in word:
-                    i += 1
-                elif len(word) > 2 and word[:2] in values and not word.startswith("--"):
-                    pass
+                if marks is not None:
+                    marks.extend(_wrapper_marks(name, word, words[i + 1] if i + 1 < len(words) else None))
+                if word.startswith("--"):
+                    if word.partition("=")[0] in values and "=" not in word:
+                        i += 1
+                else:
+                    # A short cluster (-0I %, -Eu root): a value-taking letter
+                    # takes the rest of the word, or the next word when last.
+                    for k, char in enumerate(word[1:], 1):
+                        if "-" + char in values:
+                            if k == len(word) - 1:
+                                i += 1
+                            break
                 i += 1
                 continue
             if isinstance(word, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word):
@@ -456,7 +530,218 @@ def _search_hits_root(ctx, path):
     return False
 
 
-def code_mentions(ctx, text, cwds):
+class _CodeToken(str):
+    """A code_mentions hit that is already a whole refusal reason (a token printer)."""
+
+
+def _code_reason(lang, found):
+    return str(found) if isinstance(found, _CodeToken) else REASON_CODE.format(lang=lang, what=found)
+
+
+# Inline code as tokens: string literals (with prefixes), brackets, words.
+_CODE_TOKEN = re.compile(
+    r"(?P<str>(?P<pre>[rRbBuUfF]{0,2})(?P<q>\"\"\"|'''|\"|'|`)(?P<body>(?:\\[\s\S]|(?!(?P=q))[^\\])*)(?P=q))"
+    r"|(?P<punct>[\[\](){},;+])|(?P<ws>\s+)|(?P<word>[^\s\[\](){},;+'\"`]+)|(?P<bad>[\s\S])")
+_CODE_OPEN = {"(": ")", "[": "]", "{": "}"}
+
+
+def _code_tokens(text):
+    """[(kind, value, start)] without whitespace; a string's value is its text."""
+    out = []
+    for m in _CODE_TOKEN.finditer(text):
+        if m.group("str") is not None:
+            body, pre, quote = m.group("body"), m.group("pre"), m.group("q")
+            if "r" not in pre.lower():
+                body = re.sub(r"\\([\s\S])", lambda e: " " if e.group(1) in "nrt" else e.group(1), body)
+            # Interpolation is a run-time word: f'{x}', `${x}`, Ruby "#{x}".
+            body = re.sub(r"#\{[^{}]*\}", RUNTIME_WORD, body)
+            if quote == "`":
+                body = re.sub(r"\$\{[^{}]*\}", RUNTIME_WORD, body)
+            if "f" in pre.lower():
+                body = re.sub(r"\{[^{}]*\}", RUNTIME_WORD, body)
+            out.append(("str", body, m.start()))
+        elif m.group("ws") is None:
+            out.append(("punct" if m.group("punct") else "word", m.group(0), m.start()))
+    return out
+
+
+def _code_element(toks, i):
+    """One argument: (text, index after it). Non-literal parts are run-time words."""
+    parts, plus, literal = [], False, False
+    while i < len(toks):
+        kind, value, _ = toks[i]
+        if kind == "punct" and value in (",", ")", "]", "}", ";"):
+            break
+        if kind == "str":
+            parts.append(value)
+            literal = True
+            plus = False
+            i += 1
+            continue
+        if kind == "punct" and value == "+":
+            plus = True
+            i += 1
+            continue
+        # Anything else: a name, a call, an index, a format operator.
+        if kind == "punct" and value in _CODE_OPEN:
+            depth, close = 0, _CODE_OPEN[value]
+            while i < len(toks):
+                if toks[i][0] == "punct" and toks[i][1] == value:
+                    depth += 1
+                elif toks[i][0] == "punct" and toks[i][1] == close:
+                    depth -= 1
+                    if depth == 0:
+                        break
+                i += 1
+        if plus or not literal:
+            parts.append(RUNTIME_WORD)
+        elif parts:
+            # 'gh auth %s' % x, 'gh auth {}'.format(x): placeholders are filled at run time.
+            parts[-1] = re.sub(r"%[-#0 +]*\d*[sdrifx]|\{[^{}]*\}", RUNTIME_WORD, parts[-1])
+        plus = False
+        i += 1
+    return "".join(parts) if parts else None, i
+
+
+def _code_call(toks, i):
+    """The command a call runs, its arguments starting at toks[i]: ("shell", text),
+    ("argv", words), or None when the program is not a literal (a variable)."""
+    if i < len(toks) and toks[i][0] == "word" and re.fullmatch(r"\w+=", toks[i][1]):
+        i += 1  # args=[...]
+    elif i + 1 < len(toks) and toks[i][0] == "word" and toks[i + 1][1] == "=":
+        i += 2
+    in_list = i < len(toks) and toks[i][:2] == ("punct", "[")
+    if in_list:
+        i += 1
+    if i >= len(toks) or toks[i][0] != "str":
+        return None
+    program, i = _code_element(toks, i)
+    if program is None or RUNTIME_WORD in program.split()[:1]:
+        return None
+    if not in_list and re.search(r"\s|[;&|<>$`]", program):
+        return "shell", program
+    words, depth = [program], 1 if in_list else 0
+    while i < len(toks):
+        kind, value, _ = toks[i]
+        if kind == "punct" and value == ",":
+            i += 1
+        elif kind == "punct" and value == "[" and not in_list and depth == 0:
+            depth, i = 1, i + 1
+        elif kind == "punct" and value in (")", "]", "}", ";"):
+            break
+        else:
+            word, i = _code_element(toks, i)
+            if word is not None:
+                words.append(word)
+    # os.execvp('gh', ['gh', 'auth', 'token']): the list repeats argv[0].
+    if not in_list and len(words) > 1 and os.path.basename(words[1]) == os.path.basename(program):
+        del words[1]
+    return "argv", words
+
+
+def _qx_bodies(text):
+    """Bodies of %x{...} / qx{...} (any delimiter), as written.
+
+    Also the word list a Perl exec name runs: system qw(gh auth token).
+    """
+    out = []
+    for m in list(_QX_OPEN.finditer(text)) + [m for m in _QW_EXEC.finditer(text) if m.group(1) in EXEC_NAMES]:
+        close = _QX_CLOSE.get(m.group(m.lastindex), m.group(m.lastindex))
+        end = text.find(close, m.end())
+        out.append(text[m.end():] if end < 0 else text[m.end():end])
+    return out
+
+
+class _InlineCode(str):
+    """Inline code with the interpreter that runs it (for backtick meaning)."""
+    lang = ""
+
+
+def _inline(code, cmd):
+    code = _InlineCode(code)
+    code.lang = cmd
+    return code
+
+
+def _import_context(text, start):
+    """Is the name at `start` an import, not a call (import subprocess, const {exec} = ...)?"""
+    before = text[:start]
+    return bool(re.search(r"(?:^|[;\s])(?:import|from)[ \t][^;\n]*\Z", before)
+                or re.search(r"\b(?:const|let|var|import)\s*\{[^}]*\Z", before))
+
+
+def _code_exec_reason(ctx, text, cwds, depth):
+    """Refusal for a command inline code runs, judged as the shell would run it.
+
+    Each exec call's program and argv come from its literals, whatever the line
+    breaks or distance: `run(['gh', 'auth', 'status',\\n '--show-token'])` is
+    `gh auth status --show-token`, and `run(['grep', 'gh auth token', f])` is a
+    grep. A non-literal argument is a run-time word. When code reaches an exec
+    call without a literal program (a variable argv, getattr, an alias), every
+    literal list or string in it is judged as a command it may run.
+    """
+    plain = _unmark_braces(ctx, text)
+    toks = _code_tokens(plain)
+    unparsed = bool(EXEC_MODULE_ALIAS.search(plain))
+    lang = getattr(text, "lang", "")
+
+    def run(call):
+        kind, value = call
+        if kind == "argv":
+            import shlex
+            value = shlex.join(value)
+        return judge(ctx, value, cwds, depth + 1)
+
+    # Ruby, Perl and PHP run backticks, %x{} and qx{} as shell; in JavaScript
+    # a backtick is a template string. Unknown interpreter: judged as shell.
+    shell_texts = _qx_bodies(plain)
+    if not re.match(r"(node|nodejs|bun|deno|ts-node|tsx)$", lang):
+        shell_texts += [value for kind, value, start in toks
+                        if kind == "str" and plain[start:start + 3].lstrip("rRbBuUfF")[:1] == "`"]
+    for shell_text in shell_texts:
+        reason = judge(ctx, shell_text, cwds, depth + 1)
+        if reason:
+            return reason
+
+    for k, (kind, value, start) in enumerate(toks):
+        if kind != "word":
+            continue
+        name = value.rsplit(".", 1)[-1]
+        if name not in EXEC_NAMES and name != "subprocess":
+            continue
+        if _import_context(text, start):
+            # from subprocess import run as r; const {execSync: e} = ...: the
+            # name it is called by may differ, so judge every literal.
+            unparsed = unparsed or name in EXEC_NAMES
+            continue
+        nxt = toks[k + 1] if k + 1 < len(toks) else None
+        paren = nxt is not None and nxt[:2] == ("punct", "(")
+        bare = nxt is not None and nxt[0] == "str"
+        if name in EXEC_NAMES and (paren or bare):
+            # system("gh", "auth"), and paren-less Ruby/Perl: system "gh", "auth", "token"
+            call = _code_call(toks, k + 2 if paren else k + 1)
+            if call is None:
+                unparsed = True
+                continue
+            reason = run(call)
+            if reason:
+                return reason
+        else:
+            unparsed = True
+    if not unparsed:
+        return None
+    for k, (kind, value, start) in enumerate(toks):
+        prev = toks[k - 1][1] if k else ""
+        prev_exec = k and toks[k - 1][0] == "word" and prev.rsplit(".", 1)[-1] in EXEC_NAMES
+        if kind == "str" and (k == 0 or prev in ("(", "[", "=", ";") or prev.endswith("=") or prev_exec):
+            call = _code_call(toks, k - 1 if prev == "[" else k)
+            reason = run(call) if call else None
+            if reason:
+                return reason
+    return None
+
+
+def code_mentions(ctx, text, cwds, depth=0):
     """Secret names, helpers or env dumps inside inline interpreter code."""
     s = ctx.secrets
     # Whole program, never per line: `k=os.environ['KEY']; print(k)` splits the
@@ -467,12 +752,15 @@ def code_mentions(ctx, text, cwds):
         # all. Aliases (`e=os.environ; print(e)`) and names built at run time
         # leave no name to match; a script file is the sanctioned place.
         return "an environment read (" + found.group(0) + ")"
+    reason = _code_exec_reason(ctx, text, cwds, depth)
+    if reason:
+        return _CodeToken(reason)
     for token in PATHLIKE.findall(text):
         token = token.rstrip(".,")
         if not token:
             continue
         if s.is_helper(token) and re.search(
-                EXEC_CALL.pattern + r".{0,160}" + re.escape(token), text):
+                EXEC_CALL.pattern + r"[\s\S]*" + re.escape(token), text):
             return os.path.basename(token)
         paths = resolve(ctx, token, cwds) if ("/" in token or token.startswith("~")) else None
         if paths and _first_protected_path(ctx, paths):
@@ -545,7 +833,7 @@ def _inline_code(ctx, args, redirects, cmd="", cwds=()):
             codes.append(_heredoc_body(getattr(ctx, "raw", "") or "", target, cmd))
         elif op == "<<<" and not script:
             codes.append(str(target))
-    return [code for code in codes if code]
+    return [_inline(code, cmd) for code in codes if code]
 
 
 _ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
@@ -605,6 +893,9 @@ def judge(ctx, command, cwds, depth=0):
     if depth == 0:
         ctx.vars = {}
         ctx.aliases, ctx.alias_dirs = set(), set()
+        # Word splitting follows IFS; once the command names it anywhere
+        # (IFS=:, read IFS, export IFS), a split variable's words are unknown.
+        ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
     outer_raw, ctx.raw = getattr(ctx, "raw", None), command
     try:
         return _judge_command(ctx, command, cwds, depth)
@@ -694,9 +985,9 @@ def _judge_tokens(ctx, tokens, cwds, depth):
                 return reason, cwds
     for code in codes:
         # Inline code (-c, -e, heredoc and here-string bodies) is judged by what it names.
-        found = code_mentions(ctx, code, cwds)
+        found = code_mentions(ctx, code, cwds, depth)
         if found:
-            return REASON_CODE.format(lang="interpreter", what=found), cwds
+            return _code_reason("interpreter", found), cwds
     return None, cwds
 
 
@@ -801,8 +1092,8 @@ def _judge_piped_code(ctx, producer, consumer, cwds, depth):
         return None
     if shell:
         return judge(ctx, text, cwds, depth + 1)
-    found = code_mentions(ctx, text, cwds)
-    return REASON_CODE.format(lang=cmd, what=found) if found else None
+    found = code_mentions(ctx, _inline(text, cmd), cwds, depth)
+    return _code_reason(cmd, found) if found else None
 
 
 def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
@@ -832,15 +1123,26 @@ def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
                     return REASON_FILE.format(path=hit), cwds, False
         return None, cwds, False
     positions = parser._command_position_flags(words)
+    # The shared parser flags the first command word; walk wrappers it does
+    # not know (timeout 5, watch -n 1) ourselves.
+    starts = [k for k, flag in enumerate(positions) if flag]
+    marks = []
+    ci, dynamic = _unwrap(words, starts[0] if starts else 0, marks)
+    outer_marks = getattr(ctx, "runtime_marks", ())
+    ctx.runtime_marks = tuple(outer_marks) + tuple(marks)
+    try:
+        return _judge_command_words(ctx, words, redirects, positions, ci, dynamic or runtime_operand,
+                                    cwds, depth)
+    finally:
+        ctx.runtime_marks = outer_marks
+
+
+def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, depth):
+    parser = ctx.parser
     for body, *_ in parser._shell_command_payloads(words, positions, [0] * len(words)):
         reason = judge(ctx, body, cwds, depth + 1)
         if reason:
             return reason, cwds, False
-    # The shared parser flags the first command word; walk wrappers it does
-    # not know (timeout 5, watch -n 1) ourselves.
-    starts = [k for k, flag in enumerate(positions) if flag]
-    ci, dynamic = _unwrap(words, starts[0] if starts else 0)
-    dynamic = dynamic or runtime_operand
     if ci is None:
         return None, cwds, False
     raw = words[ci]
@@ -987,10 +1289,271 @@ def _is_masked_reader(ctx, word, cwds):
         return False
 
 
+# Token printers: CLI subcommands whose stdout is a stored credential. Options
+# that take a value, per CLI, so the subcommand words are found.
+GH_VALUES = frozenset(("-h", "--hostname", "-u", "--user", "--jq", "--json", "--template", "-q"))
+AWS_VALUES = frozenset(("--profile", "--region", "--output", "--endpoint-url", "--query", "--color", "--ca-bundle",
+                        "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format", "--sso-session",
+                        "--services", "--format"))
+VERCEL_VALUES = frozenset(("--environment", "--git-branch", "--cwd", "-Q", "--global-config", "-A",
+                           "--local-config", "-S", "--scope", "-t", "--token"))
+# Package runners: `npx vercel ...`, `pnpm dlx vercel ...`, `bun x vercel ...`.
+RUNNERS = frozenset(("npx", "bunx", "pnpx"))
+RUNNER_SUBS = {"pnpm": ("dlx", "exec"), "yarn": ("dlx", "exec"), "bun": ("x",), "npm": ("exec", "x")}
+RUNNER_VALUES = frozenset(("-p", "--package", "--registry", "--cache"))
+DEVICE_STDOUT = re.compile(r"^/dev/(stdout|stderr|tty|fd/\d+)$|^/proc/(self|\d+)/fd/\d+$")
+
+
+def _glob_word(word, cwds):
+    """A word after pathname expansion: its matches, itself when none, DYNAMIC when unknowable."""
+    if not re.search(r"[*?\[]", word):
+        return [word]
+    found = None
+    for base in ([""] if word.startswith("/") else cwds):
+        if base is None:
+            return [DYNAMIC]
+        # No glob(root_dir=): the hook also runs on Python 3.9 (macOS /usr/bin/python3).
+        prefix = os.path.join(base, "") if base else ""
+        matches = sorted(m[len(prefix):] for m in glob.glob(glob.escape(prefix) + word))
+        if len(matches) > 64 or (found is not None and matches != found):
+            return [DYNAMIC]
+        found = matches
+    return found or [word]
+
+
+def _literal_words(ctx, args, cwds):
+    """argv as the shell would pass it, where knowable; DYNAMIC where it only exists at run time.
+
+    The parser drops quotes, so quoting is assumed absent (fail-closed): a
+    variable's value is split on whitespace (DYNAMIC once the command sets IFS) and globbed, a literal word is
+    brace-expanded and globbed. A word xargs/find fill in, a backtick, an
+    unset or many-valued variable, or a {a..z} sequence is DYNAMIC.
+    """
+    marks = getattr(ctx, "runtime_marks", ())
+    out = []
+    for word in args:
+        plain = _unmark_braces(ctx, word) if isinstance(word, str) else word
+        if (word is DYNAMIC or not isinstance(word, str) or "`" in word or RUNTIME_WORD in word
+                or any(mark.search(plain) for mark in marks)
+                or re.search(r"\{[^{}]*\.\.[^{}]*\}", word)):
+            out.append(DYNAMIC)
+            continue
+        if "$" in word:
+            values = _expand_vars(ctx, plain, cwds)
+            if values is None or len(values) != 1 or getattr(ctx, "ifs_changed", False):
+                out.append(DYNAMIC)
+                continue
+            pieces = values[0].split()
+        else:
+            # The parser marks quoted braces, so only real (unquoted) ones expand.
+            pieces = _brace_expand(word)
+            if pieces is None:
+                out.append(DYNAMIC)
+                continue
+            pieces = [_unmark_braces(ctx, piece) for piece in pieces if piece or len(pieces) == 1]
+        for piece in pieces:
+            out.extend(_glob_word(piece, cwds))
+    return out
+
+
+def _unmark_braces(ctx, word):
+    """A token with the parser's quoted-brace markers turned back into braces."""
+    left = getattr(ctx.parser, "_QUOTED_LBRACE", "\ue000")
+    right = getattr(ctx.parser, "_QUOTED_RBRACE", "\ue001")
+    return word.replace(left, "{").replace(right, "}")
+
+
+def _cli_readings(words, values, slots=3, first=None, limit=4096):
+    """Every reading of a CLI argv's first `slots` positionals, as indexes into words (-1: run time).
+
+    An option we don't know might take the next word as its value (AWS CLI
+    takes unambiguous prefixes, so `--prof dev` is `--profile dev`), so both
+    readings are kept. A run-time word may stand for any number of words, so
+    every slot from it on is a run-time word. A reading whose first positional
+    is a literal outside `first` (canonical words) stops there: no later word
+    can make it a printer. Over `limit` states it fails closed (all run time).
+    """
+    readings, seen, stack = set(), set(), [(0, (), True)]
+    while stack:
+        state = stack.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        if len(seen) > limit:
+            return {(-1,) * slots}
+        i, got, options = state
+        if len(got) >= slots or i >= len(words):
+            readings.add(got)
+            continue
+        word = words[i]
+        if word is DYNAMIC:
+            readings.add((got + (-1,) * slots)[:slots])
+        elif options and word == "--":
+            stack.append((i + 1, got, False))
+        elif options and word.startswith("-") and word != "-":
+            nxt = words[i + 1] if i + 1 < len(words) else None
+            if "=" not in word and word in values:
+                stack.append((i + 2, got, True))
+            else:
+                stack.append((i + 1, got, True))
+                if "=" not in word and (nxt is DYNAMIC or (isinstance(nxt, str) and not nxt.startswith("-"))):
+                    stack.append((i + 2, got, True))
+        elif not got and first is not None and _canon(word) not in first:
+            readings.add((i,))
+        else:
+            stack.append((i + 1, got + (i,), options))
+    return readings
+
+
+def _cli_positionals(words, values, first=None):
+    """Each reading's positional words (DYNAMIC for run-time slots)."""
+    return [[DYNAMIC if k < 0 else words[k] for k in reading]
+            for reading in _cli_readings(words, values, first=first)]
+
+
+def _runner_targets(name, words):
+    """[(command, its argv)] a package runner may run; [] when it is no runner."""
+    if name in RUNNER_SUBS:
+        slots, first = 2, 1
+    elif name in RUNNERS:
+        slots, first = 1, 0
+    else:
+        return []
+    out = []
+    for reading in _cli_readings(words, RUNNER_VALUES, slots, RUNNER_SUBS.get(name)):
+        if len(reading) <= first:
+            continue
+        if first and reading[0] >= 0 and _canon(words[reading[0]]) not in RUNNER_SUBS[name]:
+            continue  # pnpm install, not pnpm dlx
+        k = reading[first]
+        if k < 0:
+            out.append((DYNAMIC, [DYNAMIC]))
+            continue
+        package = re.sub(r"(?<=.)@[^/]*$", "", words[k])
+        out.append((os.path.basename(package), words[k + 1:]))
+    return out
+
+
+TOKEN_CLIS = frozenset(("gh", "aws", "vercel", "vc"))
+GH_SHORT_VALUES = frozenset(v[1] for v in GH_VALUES if len(v) == 2)
+FALSE_WORDS = frozenset(("false", "f", "0"))
+
+
+def _token_printer_reason(ctx, cmd, args, cwds, literal=False):
+    """Refusal reason when argv runs a CLI subcommand that prints a stored token.
+
+    Fail-closed where the decisive word (subcommand, flag, key, output file)
+    only exists at run time: xargs input, $(...), an unset variable.
+    """
+    name = _canon(cmd)
+    if name not in TOKEN_CLIS and name not in RUNNERS and name not in RUNNER_SUBS:
+        return None
+    words = list(args) if literal else _literal_words(ctx, args, cwds)
+    for run_cmd, run_args in _runner_targets(name, words):
+        if run_cmd is not DYNAMIC and _canon(run_cmd) in TOKEN_CLIS:
+            reason = _token_printer_reason(ctx, run_cmd, run_args, cwds, literal=True)
+            if reason:
+                return reason
+    if name not in TOKEN_CLIS:
+        return None
+
+    def fold(word):
+        return DYNAMIC if word is DYNAMIC else _canon(word)
+
+    def shown(free, n):
+        return " ".join("<run-time word>" if w is DYNAMIC else w for w in [cmd] + free[:n])
+
+    if name == "gh":
+        for free in _cli_positionals(words, GH_VALUES, {"auth"}):
+            folded = [fold(w) for w in free]
+            if len(folded) < 2 or folded[0] not in ("auth", DYNAMIC):
+                continue
+            if folded[1] in ("token", DYNAMIC):
+                return REASON_TOKEN.format(what=shown(free, 2), family="GitHub CLI")
+            if folded[1] == "status":
+                flag = _gh_show_token(words)
+                if flag:
+                    return REASON_TOKEN.format(what=shown(free, 2) + " " + flag, family="GitHub CLI")
+        return None
+    if name == "aws":
+        for free in _cli_positionals(words, AWS_VALUES, {"configure"}):
+            folded = [fold(w) for w in free]
+            if len(folded) < 2 or folded[0] not in ("configure", DYNAMIC):
+                continue
+            if folded[1] in ("export-credentials", DYNAMIC):
+                return REASON_TOKEN.format(what=shown(free, 2), family="AWS CLI")
+            if folded[1] == "get":
+                for key in free[2:]:
+                    if key is DYNAMIC or ctx.secrets.secret_var_re.search(key):
+                        shown_key = "<run-time word>" if key is DYNAMIC else key
+                        return REASON_TOKEN.format(what=shown(free, 2) + " " + shown_key, family="AWS CLI")
+        return None
+    for free in _cli_positionals(words, VERCEL_VALUES, {"env"}):
+        folded = [fold(w) for w in free]
+        if len(folded) < 2 or folded[0] not in ("env", DYNAMIC) or folded[1] not in ("pull", DYNAMIC):
+            continue
+        targets = free[2:3] if folded[1] == "pull" else [DYNAMIC]
+        for target in targets:
+            paths = [] if target is DYNAMIC else (resolve(ctx, target, cwds) or [])
+            if (target is DYNAMIC or STDOUT_TARGETS.match(target)
+                    or any(DEVICE_STDOUT.match(p) for p in paths)):
+                return REASON_TOKEN.format(what=shown(free, 3), family="Vercel CLI")
+    return None
+
+
+def _gh_show_token(words):
+    """The flag that makes `gh auth status` print the token, or None.
+
+    -t / --show-token, in a cluster (-at), unless set false (--show-token=false,
+    -t=false). -h takes a value (`-ht` is host "t"). A run-time word that is
+    not an option's value could be -t.
+    """
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word is DYNAMIC:
+            return "<run-time option>"
+        if word == "--":
+            return None
+        if word.startswith("--"):
+            opt, eq, value = word.partition("=")
+            if opt in GH_VALUES and not eq:
+                i += 1
+            elif opt == "--show-token" and not (eq and value.lower() in FALSE_WORDS):
+                return word
+        elif word.startswith("-") and word != "-":
+            for k, char in enumerate(word[1:], 1):
+                if char in GH_SHORT_VALUES:
+                    if k == len(word) - 1:
+                        i += 1
+                    break
+                if char == "t":
+                    rest = word[k + 1:]
+                    if not (rest.startswith("=") and rest[1:].lower() in FALSE_WORDS):
+                        return word
+                    break
+        i += 1
+    return None
+
+
 def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
     s = ctx.secrets
     if s.is_helper(cmd):
         return REASON_HELPER.format(name=cmd)
+    reason = _token_printer_reason(ctx, cmd, args, cwds)
+    if reason:
+        return reason
+    if isinstance(raw, str) and re.search(r"[$`{*?\[]", raw):
+        # The command word itself expands: `$S` with S="gh auth token",
+        # `{claude-proxy-token,}`. Judge the words the shell would run.
+        expanded = _literal_words(ctx, [raw] + list(args), cwds)
+        if expanded and isinstance(expanded[0], str) and expanded[0] != raw:
+            run_cmd = os.path.basename(expanded[0]).lstrip("\\")
+            if s.is_helper(run_cmd):
+                return REASON_HELPER.format(name=run_cmd)
+            reason = _token_printer_reason(ctx, run_cmd, expanded[1:], cwds, literal=True)
+            if reason:
+                return reason
     if interpreter or cmd in SHELLS or cmd in ("source", ".", "exec"):
         for word in args:
             if s.is_helper(word):
@@ -1159,7 +1722,12 @@ def _judge_find(ctx, cmd, args, cwds, depth):
                 j += 1
             if sub:
                 sub = [w for w in sub if w != "{}"]
-                reason, _, _ = _judge_segment(ctx, sub, cwds, depth + 1, runtime_operand=not bounded)
+                outer = getattr(ctx, "runtime_marks", ())
+                ctx.runtime_marks = tuple(outer) + (re.compile(r"\{\}" if cmd == "find" else r"\{[^{}\s]*\}"),)
+                try:
+                    reason, _, _ = _judge_segment(ctx, sub, cwds, depth + 1, runtime_operand=not bounded)
+                finally:
+                    ctx.runtime_marks = outer
                 if reason:
                     return reason
             i = j

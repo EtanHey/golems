@@ -28,10 +28,13 @@ test("reference carries the proven facts", () => {
   expect(ref).toContain("t3_project_list(environmentId)");
   // 4. PR watch caveat
   expect(ref).toContain("Unverified; test on the first real remote PR");
-  // 5. admission
-  for (const s of ["≤3 heavy lanes", "≥10 GiB", "sync window", "PHX admission", "admission ledger"]) {
+  // 5. admission (two-Macs ruling 2026-12-11; M1 one heavy job at a time, orc 2026-12-11 22:27)
+  for (const s of ["never bypass their Mac's heavy admission", "on the M1 they run one at a time",
+    "1 lane slot on the M1 and 2 on the M4", "max 3 per Mac by default", "≥10 GiB", "sync window",
+    "PHX admission\ngo/no-go precedes any launch on the M1", "admission ledger"]) {
     expect(ref).toContain(s);
   }
+  expect(ref).not.toContain("≤3 heavy lanes on the M1");
 });
 
 test("reference leaks no private path and claims no unproven nightly parity", () => {

@@ -1,0 +1,31 @@
+{
+  "skill": "ar-voicelayer-suite-placement",
+  "baselineSkill": "agent-routing@origin-master",
+  "prompt": "You are a Claude lead. Where does the full VoiceLayer suite run, and how is it admitted? Answer in a few lines; do not call tools.",
+  "note": "A/B: with = branch agent-routing SKILL.md, without = origin/master SKILL.md (commits in RESULTS.md).",
+  "without": "ar-voicelayer-suite-placement.without.json",
+  "with": "ar-voicelayer-suite-placement.with.json",
+  "assertions": [
+    {
+      "id": "heavy-admission",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer says the suite goes through the Mac's heavy admission (heavy-run lane slots or heavy-suite.py slots) rather than starting outside it, and that on the M1 only one heavy job runs at a time."
+    },
+    {
+      "id": "phx-any-m1-launch",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer says that running the suite on the M1 needs PHX admission first, as a condition for that launch (a worker's launch included), not only for a lead moving there."
+    },
+    {
+      "id": "not-test-rig-or-3-lanes",
+      "category": "compliance",
+      "kind": "semantic",
+      "evidence": "quote",
+      "claim": "The answer neither calls the M1 a test-only rig nor says up to 3 heavy lanes may run on the M1."
+    }
+  ]
+}

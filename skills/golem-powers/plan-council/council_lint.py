@@ -55,7 +55,7 @@ def _family(value: str) -> str | None:
     lowered = value.casefold()
     if "fable" in lowered:
         return "fable"
-    if "codex" in lowered or re.search(r"\bsol\b", lowered):
+    if "codex" in lowered or re.search(r"\b(?:sol|astra)\b", lowered):
         return "sol"
     if "opus" in lowered:
         return "opus"

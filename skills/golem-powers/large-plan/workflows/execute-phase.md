@@ -1,6 +1,6 @@
 # Execute a Plan Phase
 
-> Run through a single phase: branch, implement, audit, PR, review cycle, merge. Works for both sequential phases and parallel phases (with collab).
+> Run one sequential or parallel phase from the plan check through implementation, lead-routed review and phase close.
 
 ## Inputs
 
@@ -32,80 +32,11 @@ Read that phase's README.md for steps
 - Run pre-flight checks first, then append one status line (`learning`, "Pre-flight: N tests green.") to collab.md per [Status and wakes](collab.md#status-and-wakes)
 - Append one line when your status moves to `working`
 
-### 2. Create Branch
+### 2. Implement and hand off for review
 
-```bash
-git checkout master && git pull
-git checkout -b feature/phase-<N>-<name>
-```
+Follow the [implementer workflow](implementer.md) through the assigned endpoint. In a sequential plan, you are also the lead. After the implementer handoff, route the review as lead and merge only when the [PR endpoint](../../pr-loop/SKILL.md#decision-table) permits it, approval covers the current head and required checks pass. If the PR stays unmerged, stop before step 3.
 
-### 3. Implement
-
-Follow the phase README steps. For each step:
-- Check if research is needed first (use specified CLI helper)
-- Implement the code changes
-- Write tests for logic-heavy code
-- Update findings.md with decisions and learnings
-
-**If collab:** commits get no collab line. Append one line only when your status changes (no big ledgers).
-
-### 4. Pre-Commit Checks
-
-Run tests:
-```bash
-bun test   # or npm test
-```
-
-### 5. Local CLI Audit (before push!)
-
-Run a CLI agent to audit your changes **before** pushing. This catches issues locally and saves PR review round-trips.
-
-No Cursor in the fleet. Use supported roles via `/agent-routing`; workers never start their own reviewer.
-
-Review the output. Fix any HIGH/MEDIUM issues. Re-run tests after fixes.
-
-**Why:** Bot reviewers are asynchronous and advisory. Local audit catches the same issues in one pass, reducing fix-push-wait cycles.
-
-### 6. Commit and Push
-
-```bash
-git add <files>
-git commit -m "<type>(scope): description"
-git push -u origin feature/phase-<N>-<name>
-```
-
-**If collab:** before committing, check your status is current; append one line only if it changed.
-
-### 7. Create PR
-
-Use `/create-pr` skill or:
-```bash
-gh pr create --title "<type>(scope): phase N description" --body "..."
-```
-
-**If collab:** Read other agents' Messages in collab.md for cross-references before creating PR.
-
-### 8. Review Cycle
-
-Wait ~20 min for reviewers (CodeRabbit, Cursor Bugbot, DeepSource). Start next phase prep while waiting.
-
-For each comment:
-- **Real bug** -> Fix it
-- **Style preference** -> Fix if better
-- **Over-engineering** -> Skip
-- **Out of context** -> Reply explaining
-
-Push fixes, repeat until clean.
-
-### 9. Merge
-
-```bash
-~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <green head>
-gh pr merge <N> --merge --match-head-commit <green head>
-git checkout master && git pull
-```
-
-### 10. Update Plan
+### 3. Update Plan
 
 **Phase-close gate — the lead owns it, and it runs BEFORE any `done` below.** The lead confirms that every
 worker's CLEANUP RECEIPT for this phase is present (`/pr-loop` `references/merge-and-verification.md` § Cleanup
@@ -115,7 +46,6 @@ Lane close and settle require the implementer's `git worktree remove` (no `--for
 and removal proof in the receipt: the path is absent from `git worktree list --porcelain`.
 Preserve dirty files or local-only commits; name the path and reason and escalate to the lead.
 A receipt without removal proof or a named, escalated exception is invalid.
-In a sequential plan the executing agent is the lead.
 
 Only after the gate passes, in `<plan-dir>/README.md`, mark the phase as done:
 ```
@@ -132,7 +62,7 @@ Update findings.md with final notes.
 
 **If blocked at any step:** append `### @<agent> → @<listen-name> — [ISO-timestamp] Phase N blocked: <need/from whom>`. STATUS.md changes and unaddressed prose do not wake the tag-scoped collab monitor (cmux adapter); in T3, append it, then end your task: the completion notification wakes the lead.
 
-### 11. Continue
+### 4. Continue
 
 **Sequential plan:** Check if there's a next phase. If yes, go back to step 2.
 

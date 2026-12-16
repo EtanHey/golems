@@ -153,9 +153,15 @@ Loop-record: implementer=<vendor/model/effort> reviewer=<vendor/model|none> roun
 EOF
 ```
 
-For every GitHub issue fully resolved by the PR, put `Fixes #N` (same repo) or `Fixes owner/repo#N` (cross-repo) in the **PR body**, one keyword line per issue. A bare mention does not close an issue. Cross-repo closing keywords work only where GitHub supports them; a non-default base may also leave an issue open. Partial work uses `Refs #N`, never `Fixes`. After merge, verify each issue with `gh issue view N --json state` (add `--repo owner/repo` for cross-repo issues); if still open, use `gh issue close N --comment "Resolved by <PR URL>"` with the same repo selector.
+For every GitHub issue fully resolved by the PR, put `Fixes #N` (same repo) or `Fixes owner/repo#N` (cross-repo) in the **PR body**, one keyword line per issue. A bare mention does not close an issue. Cross-repo closing keywords work only where GitHub supports them; a non-default base may also leave an issue open. Partial work uses `Refs #N`, never `Fixes`. A change that ships in a released or installed artifact also uses `Refs #N`, because GitHub closes a `Fixes` issue at merge and delivery is proved later; remove an existing closing keyword from the body before merge, and close the issue when the batch receipt proves delivery ([merged and done](merge-and-verification.md#feature-batch-gate)). After merge, verify each issue closed by a `Fixes` line with `gh issue view N --json state` (add `--repo owner/repo` for cross-repo issues); if still open, use `gh issue close N --comment "Resolved by <PR URL>"` with the same repo selector.
 
 A same-vendor review states its reason. Put the reason on its own line below Loop-record. Replace the Loop-record placeholders with observed values: rounds and defects are non-negative integers; reviewer is `none` until a review has occurred. The lane-approved Loop-record effort field supersedes the older public-effort restriction for this line only; identity signatures and commit trailers keep their existing schema. Model IDs use letters, digits, dots, underscores, plus or hyphen; no `[`, `:` or `@`. For example, write `claude/model-id`, not `claude-model-id[context]`. No Cursor in the fleet.
+
+Keep a compact finding ledger beside Loop-record: root finding id/link, reviewer, original head,
+BLOCKING/NON-BLOCKING classification, disposition, fix or refutation evidence, and rechecked head.
+After each repair push, update the ledger and contributor/round totals. A rewrite or revert links
+back to the same finding id; it does not count as another closed defect. No findings means no
+ledger rows; the review-round cap still applies.
 
 ### Size label (canon 9) — apply it at open, not later
 

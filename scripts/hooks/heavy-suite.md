@@ -70,27 +70,35 @@ Before acquiring a slot or legacy lock, the wrapper waits while uptime's
 WAIT logs are throttled to 30 seconds and report a blocking ticket's name, PID
 and identity status, a busy guard, a slot holder, or a resource gate.
 `GOLEMS_HEAVY_MAX_WAIT_SECONDS` / `--max-wait-seconds` sets one budget for slot,
-memory and load waits (default 1800 seconds). At slot expiry, an ordinary
-caller at the head may proceed unqueued with a loud warning. A caller still
-behind other waiters or unable to verify queue order refuses START (75).
-Load expiry proceeds to the FIFO slot attempt. The memory floor still applies.
-The private installer gate uses the same CPU-based default and
-load environment override, but refuses slot/load expiry as before.
-`GOLEMS_HEAVY_FORCE=1` explicitly bypasses all scheduling gates with a warning.
-Missing helper/Python or unusable physical slot setup retains its fallback.
-An unusable FIFO guard or ticket namespace refuses START. Where the helper is
-available, the memory floor still applies. A broken suite command or failing
-suite still fails the hook.
+memory and load waits (default 3900 seconds). Slot, load and memory expiry
+refuse execution with exit 75 and no SUITE START, including a caller at the
+head of the FIFO queue. Unavailable load or memory observations, unusable
+physical locks, FIFO guards or ticket namespaces also refuse with exit 75.
+The private installer gate uses the same CPU-based default and load environment
+override and continues to refuse slot/load expiry.
+`GOLEMS_HEAVY_FORCE=1` refuses with exit 75; it grants no scheduling bypass.
+Nonfinite load/wait/floor/poll settings, negative load/wait/floor values and
+nonpositive poll intervals refuse with exit 75 before SUITE START. Nonnumeric arguments are parser errors
+(exit 2), also without launch. Missing helper/Python retains the hook's existing
+full-suite fallback; an available wrapper never falls back to unqueued execution.
+A broken suite command or failing suite still fails the hook.
 
 Slot and legacy descriptors are O_CLOEXEC and non-inheritable; only the wrapper
 holds them.
 Children and detached descendants receive no slot fd. SIGKILL of the wrapper
 releases its slot even if its child survives. INT/TERM/HUP trigger verified
-tree cleanup. An inherited `GOLEMS_HEAVY_SUITE_HELD` marker makes nested
-wrappers re-entrant. QUEUED / SUITE START / SUITE DONE log tokens and exit status
+tree cleanup. An inherited `GOLEMS_HEAVY_SUITE_HELD` marker alone grants no
+admission. An ordinary nested wrapper must read the active outer run receipt,
+match its suite ID and root wrapper PID/birth identity, corroborate live flock
+holder metadata and a busy slot lock (or live lane owner metadata), and verify
+its native PID/birth ancestry to that holder. Unreadable, missing, terminal or
+uncorroborated receipts and unverified ownership/ancestry refuse with exit 75
+and no SUITE START. Verified nested wrappers preserve the root holder marker
+through further nesting and reuse admission without taking another slot.
+QUEUED / SUITE START / SUITE DONE log tokens and exit status
 are preserved; START/DONE include the slot index. Keep fleet START/DONE posts
-until all callers opt in; commands outside the wrapper, forced runs and expired
-slot waits may overlap. Tests use synthetic homes, slots and commands.
+until all callers opt in; commands outside the wrapper may overlap.
+Tests use synthetic homes, slots and commands.
 
 Set `GOLEMS_HEAVY_PRE_PUSH=1` only in Git pre-push hooks. It reads Git's inherited stdin
 before any scheduling gate: a nonempty list of valid ref lines with 40- or
@@ -103,10 +111,10 @@ so source and caller PRs can land independently. The deletion skip becomes activ
 after the owner updates the installed pin; these source PRs do not install it.
 
 Every launched command has an absolute execution budget: `--timeout-seconds` /
-`GOLEMS_HEAVY_TIMEOUT_SECONDS` (1800 by default, finite and > 0), followed by
+`GOLEMS_HEAVY_TIMEOUT_SECONDS` (3600 by default, finite and > 0), followed by
 `--kill-grace-seconds` / `GOLEMS_HEAVY_KILL_GRACE_SECONDS` (10 by default,
 finite and >= 0). CLI overrides environment. Invalid values return 2 before
-launch, including FORCE, HELD and unqueued paths. Timeout returns 124; caught
+launch, including FORCE and HELD paths. Timeout returns 124; caught
 INT/TERM/HUP return 130/143/129. Child errors retain their status. Cleanup failure
 changes a successful command to 70; other failures remain primary.
 
@@ -163,10 +171,11 @@ successful nested cleanup writes no record. The outer `SUITE DONE` notice adds
 even if outer cleanup succeeds. All outer record operations (directory creation, START and terminal writes, and
 successful-cleanup unlink), inner diagnostics writes and pointer discovery are
 best-effort: exceptions preserve the command result. Outer record failures emit
-at most one warning per wrapper run. Since #1118, a failed START write lets the
-suite run instead of refusing with exit 70: nothing reads these records, and
-cleanup decides from live process state. If a future guardian reads the active
-record to find orphans, the START write must become fail-closed again.
+at most one warning per wrapper run. A failed outer START write still lets
+that admitted outer command run: cleanup decides from live process state.
+Nested admission now reads the active outer record and refuses reuse when
+the record is missing, unreadable or cannot be corroborated with live ownership
+and ancestry; best-effort outer writes do not grant nested admission.
 Both outer records (including `.cleanup.json`) and inner records cap diagnostic
 lists and dictionaries at 200 entries, with `<field>_total` retaining the original
 size. Collections longer than 200 keep the first 100 and last 100 entries
@@ -190,14 +199,14 @@ all its slots. A registered waiter retains its place during pressure checks.
 
 **Never run `heavy-run` while holding a lane mkdir lock yourself; `heavy-run` IS
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
-until `--max-wait` expires on M1 (1800 seconds by default).
+until `--max-wait` expires on M1 (3900 seconds by default).
 
 Before each acquisition sweep, M4 runs `~/.local/bin/m4-heavy-gate --quiet`
 when present. Nonzero results (including 1 WAIT and 2 unmeasurable), execution
 errors and gate timeout all wait/refuse; no lock is held during the gate.
 Missing gate is recorded in the heavy log and stderr; admission then relies on the slot alone. Lane admission
 uses neither the heavy-suite RAM floor nor its load gate. The 8 GiB runtime
-watchdog remains active. `--max-wait` (alias `--max-wait-seconds`, default 1800)
+watchdog remains active. `--max-wait` (alias `--max-wait-seconds`, default 3900)
 bounds the whole admission, including the pressure gate; expiry returns 75 and
 never starts unqueued. WAIT notices repeat every 30 seconds.
 
@@ -221,7 +230,8 @@ an atomic filesystem fencing guarantee.
 
 There is never a nested lane/flock acquisition. Heavy-run refuses inherited
 `GOLEMS_HEAVY_SUITE_HELD` ownership, and refuses FORCE. Ordinary heavy-suite
-children under heavy-run inherit the existing HELD marker and reuse admission.
+children under heavy-run inherit the existing HELD marker and reuse admission
+only after the outer receipt, live lane owner and PID/birth ancestry checks above.
 Direct heavy-suite callers (even with `--limit-gb`) retain flock admission.
 GC retains its exclusive heavy-suite lock and never takes a lane slot; heavy-run
 never takes heavy-suite.lock, so these paths cannot deadlock. Consequently this

@@ -27,12 +27,23 @@ import proc_identity as proc
 
 runtime_wait = Event().wait
 
+# AIDEV-NOTE: the M1 is the slowest Mac and the one where performance is measured. A full VoiceLayer suite there
+# runs XCTest (~1,357 s) plus ~239 s before its bun suites, so the old 1800 s budget left no headroom and killed a
+# slow run (124). The run budget is the longest legal heavy job on the M1, with room to spare.
+DEFAULT_TIMEOUT_SECONDS = 3600
+DEFAULT_KILL_GRACE_SECONDS = 10
+# A waiter's patience must outlast one holder's whole budget plus its kill grace, or a legal suite ahead of it
+# makes the waiter refuse (75) on both the lane-slot and flock-head paths.
+# It covers one holder ahead, not a queue: a waiter behind another waiter on a busy slot can still time out.
+# It must hold for every repo's waiter, which is why it is the default and not a per-repo knob.
+DEFAULT_MAX_WAIT_SECONDS = DEFAULT_TIMEOUT_SECONDS + 300
+
 
 def notice(message):
     print(f"heavy-suite: {message}", file=sys.stderr, flush=True)
 
 
-def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=False):
+def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True):
     next_notice = 0
     while True:
         load = os.getloadavg()[0]  # Same 1-minute load reported by uptime.
@@ -40,10 +51,7 @@ def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=False):
             return
         now = time.monotonic()
         if now >= deadline:
-            if strict:
-                raise ValueError("load gate timed out; refusing execution")
-            notice(f"WARNING PROCEEDING under load={load:.2f} (max wait reached)")
-            return
+            raise ValueError("load gate timed out; refusing execution")
         if now >= next_notice:
             notice(f"WAIT load={load:.2f} max={max_load:g}")
             next_notice = now + 30
@@ -132,7 +140,8 @@ def try_slot(base, lease):
 
 @contextmanager
 def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executable,
-                 strict_load=False, strict_slot=False):
+                 strict_load=True, strict_slot=True):
+    # Retain the call signature for existing helpers; neither flag relaxes admission.
     base = Path(os.environ.get("GOLEMS_HEAVY_LOCK") or Path.home() / ".local/state/golems/heavy-suite.lock")
     base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     next_notice = 0
@@ -144,17 +153,11 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
                 wait_for_memory(min_free_gb, poll_seconds, deadline)
                 if max_load is not None:
                     try:
-                        if strict_load:
-                            wait_for_load(max_load, poll_seconds, deadline, True)
-                        else:
-                            wait_for_load(max_load, poll_seconds, deadline)
+                        wait_for_load(max_load, poll_seconds, deadline)
                     except OSError as error:
-                        if strict_load:
-                            raise
-                        notice(f"WARNING load unavailable ({error}); proceeding")
+                        raise ValueError(f"load unavailable; refusing START: {error}") from error
                     wait_for_memory(min_free_gb, poll_seconds, deadline)
 
-                head = False
                 summary = "waiting for the FIFO guard"
                 with queue.locked(deadline=deadline) as locked:
                     if locked:
@@ -162,7 +165,6 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
                         if blocker is not None:
                             summary = str(blocker)
                         else:
-                            head = True
                             fd, index, holders = try_slot(base, lease)
                             summary = "; ".join(holders)
                             if fd is not None:
@@ -176,10 +178,7 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
 
                 now = time.monotonic()
                 if now >= deadline:
-                    if strict_slot or not head:
-                        raise ValueError(f"slot wait timed out; refusing START ({summary})")
-                    notice(f"WARNING PROCEEDING unqueued after max wait; holders {summary}")
-                    break
+                    raise ValueError(f"slot wait timed out; refusing START ({summary})")
                 if now >= next_notice:
                     notice(f"WAIT {summary}")
                     next_notice = now + 30
@@ -391,10 +390,67 @@ def private_pipe():
     return descriptors
 
 
-def run_command(command, timeout=1800, grace=10, slot=None, limit_gb=None, lane="heavy-suite"):
-    # AIDEV-NOTE: START records are best-effort: no consumer reads them; cleanup
-    # uses live process state. If a future guardian uses active records to find
-    # orphans, START writes must become fail-closed again.
+def verified_nested_admission():
+    """A marker alone grants nothing: require the live outer receipt and ancestry."""
+    try:
+        holder = int(os.environ["GOLEMS_HEAVY_SUITE_HELD"])
+        suite_id = os.environ.get("GOLEMS_HEAVY_SUITE_ID", "")
+        if holder <= 1 or re.fullmatch(r"[0-9a-f]{32}", suite_id) is None:
+            return False
+        path = Path.home() / ".local/state/golems/runs" / (suite_id + ".json")
+        with heavy_queue.open_fd(path, os.O_RDONLY | os.O_NONBLOCK) as fd:
+            record = json.loads(os.pread(fd, 65536, 0))
+        if (record.get("suite_id") != suite_id or record.get("wrapper_pid") != holder
+                or "reason" in record):
+            return False
+        slot = record.get("slot")
+        if type(slot) is int and 0 <= slot < 8:
+            base = Path(os.environ.get("GOLEMS_HEAVY_LOCK") or Path.home() / ".local/state/golems/heavy-suite.lock")
+            with heavy_queue.open_fd(base.with_name(f"{base.stem}.slot{slot}{base.suffix}"), os.O_RDWR) as fd:
+                owner = read_record(fd)
+                if owner.get("pid") != holder or owner.get("state") != "running":
+                    return False
+                if heavy_queue.identity_status(holder, owner.get("pid_start")) != "live":
+                    return False
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    return False
+        elif isinstance(slot, str) and re.fullmatch(r"\.m[14]-heavy(?:-2)?\.lock", slot):
+            with heavy_queue.open_fd(Path.home() / slot, os.O_RDONLY | os.O_DIRECTORY) as directory:
+                with heavy_queue.open_fd("owner", os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
+                    owner = dict(line.split("=", 1) for line in os.pread(fd, 4096, 0).decode().splitlines())
+            if owner.get("pid") != str(holder) or heavy_queue.identity_status(holder, owner.get("pid_start")) != "live":
+                return False
+        else:
+            return False
+        chain, pid = [], os.getppid()
+        for _ in range(64):
+            row = proc.identity(pid)
+            if row is None or (row.uid, row.ruid) != (os.geteuid(), os.getuid()):
+                return False
+            if chain and chain[-1].start < row.start:
+                return False
+            chain.append(row)
+            if pid == holder:
+                birth = json.loads(json.dumps(row.start, default=lambda value: value.hex()))
+                return (record.get("wrapper_birth") == birth
+                        and all(proc.same_process(ancestor) for ancestor in chain))
+            if row.ppid <= 1 or row.ppid in {ancestor.pid for ancestor in chain}:
+                return False
+            pid = row.ppid
+    except (KeyError, OSError, ValueError, TypeError, AttributeError, proc.ProcIdentityUnavailable):
+        return False
+    return False
+
+
+def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite"):
+    # AIDEV-NOTE: record writes remain best-effort for this command; cleanup uses
+    # live process state. Nested admission requires the outer active record and
+    # refuses reuse if it cannot read or corroborate it with live slot ownership.
     if limit_gb is not None:
         import heavy_watchdog as watchdog
     record_warning = False
@@ -419,7 +475,7 @@ def run_command(command, timeout=1800, grace=10, slot=None, limit_gb=None, lane=
     try:
         owner, wrapper = proc.identity(os.getppid()), proc.identity(os.getpid())
         if owner is None or wrapper is None: raise proc.ProcIdentityUnavailable("owner unavailable")
-        record = dict(suite_id=suite_id, owner_pid=owner.pid, owner_birth=owner.start, wrapper_pid=wrapper.pid,
+        record = dict(suite_id=suite_id, slot=slot, owner_pid=owner.pid, owner_birth=owner.start, wrapper_pid=wrapper.pid,
             wrapper_birth=wrapper.start, leader_pid=None, leader_birth=None, pgid=None, wall_limit_s=timeout,
             cmd_sha256=hashlib.sha256(os.fsencode(" ".join(command))).hexdigest(), cwd=os.getcwd(), started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         if not nested:
@@ -454,7 +510,8 @@ os.read(control, 1)
             previous_sigchld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         child = subprocess.Popen([sys.executable, "-c", bootstrap, str(gate_read), str(status_write), *command],
             pass_fds=(gate_read, status_write), start_new_session=True, close_fds=True, env={**os.environ,
-            "GOLEMS_HEAVY_SUITE_HELD": str(os.getpid()), "GOLEMS_HEAVY_SUITE_ID": suite_id, "GOLEMS_HEAVY_RUN_ID": suite_id})
+            "GOLEMS_HEAVY_SUITE_HELD": os.environ.get("GOLEMS_HEAVY_SUITE_HELD", str(os.getpid())) if nested else str(os.getpid()),
+            "GOLEMS_HEAVY_SUITE_ID": suite_id, "GOLEMS_HEAVY_RUN_ID": suite_id})
         os.close(gate_read); gate_read = None
         os.close(status_write); status_write = None
         leader = proc.identity(child.pid)
@@ -531,9 +588,9 @@ os.read(control, 1)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag, env, default in (("max-load", "MAX_LOAD", str(2 * (os.cpu_count() or 1))), ("poll-seconds", "POLL_SECONDS", "5"), ("max-wait-seconds", "MAX_WAIT_SECONDS", "1800"), ("min-free-gb", "MIN_FREE_GB", "6")):
+    for flag, env, default in (("max-load", "MAX_LOAD", str(2 * (os.cpu_count() or 1))), ("poll-seconds", "POLL_SECONDS", "5"), ("max-wait-seconds", "MAX_WAIT_SECONDS", str(DEFAULT_MAX_WAIT_SECONDS)), ("min-free-gb", "MIN_FREE_GB", "6")):
         parser.add_argument("--" + flag, type=float, default=os.environ.get("GOLEMS_HEAVY_" + env, default))
-    for flag, default in (("timeout-seconds", "1800"), ("kill-grace-seconds", "10")):
+    for flag, default in (("timeout-seconds", str(DEFAULT_TIMEOUT_SECONDS)), ("kill-grace-seconds", str(DEFAULT_KILL_GRACE_SECONDS))):
         parser.add_argument("--" + flag, default=os.environ.get("GOLEMS_HEAVY_" + flag.upper().replace("-", "_"), default))
     parser.add_argument("--lane-slots", action="store_true", help="use one lane mkdir slot instead of flock admission")
     parser.add_argument("--limit-gb", type=float)
@@ -562,27 +619,24 @@ def main(argv=None):
                            for fields in updates):
             notice("SKIP delete-only push: no code to test")
             return 0
-    if os.environ.get("GOLEMS_HEAVY_SUITE_HELD"):
-        if args.lane_slots:
-            notice("lane admission refuses nesting inside an existing heavy suite")
-            return 75
-        return run()
     if os.environ.get("GOLEMS_HEAVY_FORCE") == "1":
-        if args.limit_gb is not None:
-            notice("watchdog refuses FORCE admission bypass")
-            return 75
-        notice("WARNING FORCE=1: running unqueued, bypassing slots, memory and load gates")
-        return run()
+        notice("refusing FORCE admission bypass; refusing START")
+        return 75
     if not math.isfinite(args.min_free_gb) or args.min_free_gb < 0:
         notice("invalid min-free-gb; refusing START")
         return 75
     for value, name, minimum in ((args.max_load, "max-load", 0), (args.poll_seconds, "poll-seconds", 0), (args.max_wait_seconds, "max-wait-seconds", 0)):
         if not math.isfinite(value) or value < minimum or (name == "poll-seconds" and value == 0):
-            if args.limit_gb is not None:
-                notice(f"invalid {name}; refusing START")
-                return 75
-            notice(f"WARNING invalid {name}; running unqueued")
-            return run()
+            notice(f"invalid {name}; refusing START")
+            return 75
+    if os.environ.get("GOLEMS_HEAVY_SUITE_HELD"):
+        if args.lane_slots:
+            notice("lane admission refuses nesting inside an existing heavy suite")
+            return 75
+        if not verified_nested_admission():
+            notice("unverified nested admission; refusing START")
+            return 75
+        return run()
     deadline = time.monotonic() + args.max_wait_seconds
     if args.lane_slots:
         import heavy_lane
@@ -593,16 +647,12 @@ def main(argv=None):
     try:
         with ExitStack() as lease:
             try:
-                notice(f"QUEUED pid={os.getpid()}")
+                notice(f"QUEUED pid={os.getpid()} max_wait={args.max_wait_seconds:g}")
                 fd, index, record = lease.enter_context(acquire_slot(
                     args.poll_seconds, deadline, args.min_free_gb, args.max_load,
-                    executable=Path(command[0]).name, strict_slot=args.limit_gb is not None))
+                    executable=Path(command[0]).name))
             except OSError as error:
-                if args.limit_gb is not None:
-                    raise ValueError(f"lock unavailable; refusing START: {error}") from error
-                notice(f"WARNING lock unavailable ({error}); running unqueued")
-                wait_for_memory(args.min_free_gb, args.poll_seconds, deadline)
-                return run()
+                raise ValueError(f"lock unavailable; refusing START: {error}") from error
             result = run(index)
             if fd is not None:
                 write_record(fd, {**record, "state": "done", "exit_code": result})

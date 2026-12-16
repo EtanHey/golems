@@ -135,7 +135,9 @@ for (const host of Object.keys(realManifest.codex_hosts)) {
     const config = readFileSync(path.join(f.codexHome, "config.toml"));
     const plan = planCodexHooks({ ...f, host, manifest: realManifest, live: repo });
     expect(plan.source).toBe(true);
-    const groups = JSON.parse(plan.next).hooks.PreToolUse;
+    const hooks = JSON.parse(plan.next).hooks;
+    const groups = realManifest.codex_hosts[host].map(e => hooks[e.event ?? "PreToolUse"].find(g =>
+      g.hooks[0].command.includes(`'${e.gate}'`)));
     expect(groups.length).toBe(realManifest.codex_hosts[host].length);
     const names = {
       "tmp-block": "golems tmp-block: keeps work out of /tmp",
@@ -144,11 +146,15 @@ for (const host of Object.keys(realManifest.codex_hosts)) {
       "heredoc-guard": "golems heredoc-guard: stops hidden commands in here-documents",
       "m1-window-gate": "golems m1-window-gate: waits while the M1 is installing",
       "secret-read-guard": "golems secret-read-guard: stops commands that would print a secret",
+      "secret-result-guard": "golems secret-read-guard: warns about key-shaped MCP results",
     };
     expect(groups.map(g => g.hooks[0].statusMessage)).toEqual(realManifest.codex_hosts[host].map(e => names[e.gate]));
     expect(groups.map(g => g.matcher)).toEqual(realManifest.codex_hosts[host].map(e => e.matcher));
     expect(gatesIn(plan)).toContain("heredoc-guard");
     expect(gatesIn(plan)).toContain("secret-read-guard");
+    expect(hooks.PostToolUse).toHaveLength(1);
+    expect(hooks.PostToolUse[0].matcher).toBe("mcp__.*");
+    expect(hooks.PreToolUse.every(g => !g.hooks[0].command.includes("'secret-result-guard'"))).toBe(true);
     expect(readFileSync(path.join(f.codexHome, "config.toml"))).toEqual(config);
     expect(readdirSync(f.codexHome)).toEqual(["config.toml"]);
   });
@@ -161,6 +167,20 @@ test("Codex matcher validation requires the standard matcher for every gate", ()
     manifest.codex_hosts.mbp.find(e => e.gate === gate).matcher = "^Bash$";
     expect(() => planCodexHooks({ ...f, manifest })).toThrow("Invalid Codex policy entry");
   }
+});
+
+test("MCP result hook installs once on PostToolUse and validates its event", () => {
+  const f = fixture();
+  const entry = { gate: "secret-result-guard", event: "PostToolUse", source: "scripts/hooks/codex-policy-hook.py",
+    matcher: "mcp__.*", timeout: 10 };
+  f.manifest.codex_hosts.mbp.push(entry);
+  applyCodexHooks(planCodexHooks(f));
+  const plan = planCodexHooks(f);
+  expect(plan.next).toBe(plan.old);
+  expect(plan.registered).toBe(true);
+  expect(JSON.parse(plan.next).hooks.PostToolUse).toHaveLength(1);
+  entry.event = "PreToolUse";
+  expect(() => planCodexHooks(f)).toThrow("Invalid Codex policy entry");
 });
 
 function releaseCheckFixture() {

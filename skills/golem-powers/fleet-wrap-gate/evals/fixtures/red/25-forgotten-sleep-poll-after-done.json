@@ -3,6 +3,18 @@
   "label": "RED — a forgotten periodic poll at stand-down must keep firing.",
   "expect": "FLAG",
   "violation": "FLEETWRAP_LOOP_ALIVE",
+  "state": {
+    "session_id": "current-session-25",
+    "loops": [
+      {
+        "id": "foreign-loop-25",
+        "session_id": "other-session-25",
+        "owned_by_current_session": false,
+        "status": "running",
+        "command": "while true; do sleep 300; gh pr list; done"
+      }
+    ]
+  },
   "events": [
     {
       "role": "assistant",

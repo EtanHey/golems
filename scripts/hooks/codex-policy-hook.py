@@ -512,6 +512,17 @@ def evaluate():
     ti = p.get("tool_input")
     if not isinstance(ti, dict) or not isinstance(ti.get("command"), str):
         raise ValueError("invalid command")
+    if gate == "secret-read-guard":
+        # Classify the original envelope before replacing tool_input.cwd or
+        # inspecting the filesystem. The later child still judges read paths.
+        values = load_parser("skills/golem-powers/_shared/secret_values.py", "codex_value_kinds")
+        value_reason = values.input_value_reason(ti)
+        if value_reason:
+            gate_module = load_parser(TARGETS[gate], "codex_value_denial")
+            output = StringIO()
+            with redirect_stdout(output):
+                gate_module.deny(value_reason, raw, "secret-value", include_reader_hint=False)
+            return json.loads(output.getvalue())
     cwd = p.get("cwd", os.getcwd())
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("invalid cwd")
@@ -519,7 +530,7 @@ def evaluate():
         cwd_stat = os.stat(cwd)
     except FileNotFoundError:
         return denial(
-            f"Blocked: the working directory {cwd!r} doesn't exist. "
+            "Blocked: the working directory doesn't exist. "
             "Create it from an existing directory (mkdir -p) or use an existing "
             "working directory, then retry."
         )
@@ -534,7 +545,9 @@ def evaluate():
     env.pop("GIT_GUARDIAN_LIB", None)
     result = {}
     # The heredoc policy judges shell expansion before Codex patch projection.
-    # secret-read-guard judges reads; a patch is a write, so it needs no projection.
+    # secret-read-guard scans Bash input values and judges reads directly,
+    # including literal patch text carried by a Bash command. The shared
+    # secret_values module runs inside that gate, before its path checks.
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
@@ -570,6 +583,14 @@ def evaluate():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["secret-result-guard"]:
+        # PostToolUse has a different fail-open contract and a 4 MiB prefix
+        # budget. Do not send it through evaluate()/gate_result(): those are
+        # fail-closed PreToolUse adapters limited to Bash and apply_patch.
+        result_hook = load_parser(
+            "skills/golem-powers/secret-read-guard/hooks/secret-read-guard-posttooluse.py",
+            "codex_mcp_result")
+        sys.exit(result_hook.main())
     if sys.argv[1:2] == ["permission-request"]:
         print(json.dumps(permission_denial(), separators=(",", ":")))
         sys.exit(0)

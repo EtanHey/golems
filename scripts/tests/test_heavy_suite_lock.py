@@ -159,29 +159,31 @@ def test_finished_suite_cleans_background_daemon_before_unlocking(tmp_path):
             with pytest.raises(ProcessLookupError): os.kill(int(pid.read_text()), 0)
 
 
-def test_force_skips_load_and_lock(tmp_path):
+def test_force_refuses_without_start(tmp_path):
     forced = {**env(tmp_path), "GOLEMS_HEAVY_FORCE": "1", "GOLEMS_HEAVY_MAX_LOAD": "0"}
     result = subprocess.run([sys.executable, str(SCRIPT), "--", sys.executable, "-c", "pass"], env=forced, capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0
+    assert result.returncode == 75
     assert "FORCE" in result.stderr
+    assert "SUITE START" not in result.stderr
     assert not list((tmp_path / ".local/state/golems").glob("*.lock"))
 
 
-def test_setup_failure_runs_suite_unlocked(tmp_path):
+def test_setup_failure_refuses_without_start(tmp_path):
     (tmp_path / "broken").write_text("not a directory")
     broken = {**env(tmp_path), "GOLEMS_HEAVY_LOCK": str(tmp_path / "broken/lock")}
     result = subprocess.run([sys.executable, str(SCRIPT), "--", sys.executable, "-c", "raise SystemExit(7)"], env=broken, capture_output=True, text=True, timeout=5)
-    assert result.returncode == 7
-    assert "unqueued" in result.stderr
+    assert result.returncode == 75
+    assert "refusing START" in result.stderr
+    assert "SUITE START" not in result.stderr
 
 
-def test_nested_wrapper_is_reentrant(monkeypatch, tmp_path):
+def test_unverified_nested_marker_refuses(monkeypatch, tmp_path):
     module = load_module(); monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GOLEMS_HEAVY_SUITE_HELD", "fixture-holder")
     def unexpected_lock(*args):
         raise AssertionError("nested wrapper attempted a new lock")
     monkeypatch.setattr(module.fcntl, "flock", unexpected_lock)
-    assert module.main(["--", sys.executable, "-c", "raise SystemExit(7)"]) == 7
+    assert module.main(["--", sys.executable, "-c", "raise SystemExit(7)"]) == 75
 
 
 def test_main_load_gate_precedes_launch_and_accepts_boundary(monkeypatch, tmp_path):
@@ -210,15 +212,16 @@ def test_main_load_gate_precedes_launch_and_accepts_boundary(monkeypatch, tmp_pa
     assert marker.exists() and waits == [0.01]
 
 
-def test_load_max_wait_proceeds_loudly(monkeypatch, tmp_path, capsys):
+def test_load_max_wait_refuses_without_start(monkeypatch, tmp_path, capsys):
     module = load_module(); monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GOLEMS_HEAVY_MAX_WAIT_SECONDS", "0")
     monkeypatch.setattr(module.os, "getloadavg", lambda: (99, 0, 0))
     def unexpected_sleep(_seconds):
         raise AssertionError("zero wait budget slept instead of proceeding")
     monkeypatch.setattr(module.time, "sleep", unexpected_sleep)
-    assert module.main(["--max-load", "20", "--", sys.executable, "-c", "pass"]) == 0
-    assert "PROCEEDING" in capsys.readouterr().err
+    assert module.main(["--max-load", "20", "--", sys.executable, "-c", "pass"]) == 75
+    output = capsys.readouterr().err
+    assert "load gate timed out" in output and "SUITE START" not in output
 
 
 @pytest.mark.parametrize("identity", ["live", "reused", "legacy"])
@@ -236,9 +239,9 @@ def test_lock_deadline_validates_holder_without_unlocking_it(monkeypatch, tmp_pa
         json.dump(record, holder)
         holder.flush()
         monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(lock)); monkeypatch.setenv("GOLEMS_HEAVY_MAX_WAIT_SECONDS", "0")
-        assert module.main(["--", sys.executable, "-c", "pass"]) == 0
+        assert module.main(["--", sys.executable, "-c", "pass"]) == 75
         output = capsys.readouterr().err
-        assert "PROCEEDING" in output
+        assert "slot wait timed out" in output and "SUITE START" not in output
         if identity == "live":
             assert f"pid={pid} cmd=fixture-suite" in output
         else:
@@ -429,3 +432,47 @@ def test_new_holder_blocks_old_exclusive_lock(tmp_path):
         release.touch()
         if proc.poll() is None: proc.wait(timeout=5)
         proc.communicate(timeout=5)
+
+
+@pytest.mark.parametrize("setting,value", [
+    ("FORCE", "1"), ("SUITE_HELD", "fixture"),
+    ("SUITE_HELD", "1"), ("SUITE_HELD", "self"),
+    ("MAX_LOAD", "nan"), ("MAX_LOAD", "-1"),
+    ("POLL_SECONDS", "0"), ("MAX_WAIT_SECONDS", "inf"),
+])
+def test_admission_bypass_cannot_start_child(tmp_path, setting, value):
+    marker = tmp_path / "started"
+    value = str(os.getpid()) if value == "self" else value
+    result = subprocess.run([
+        sys.executable, str(SCRIPT), "--", sys.executable, "-c",
+        f"from pathlib import Path; Path({str(marker)!r}).touch()",
+    ], env={**env(tmp_path), "GOLEMS_HEAVY_" + setting: value},
+        capture_output=True, text=True, timeout=5)
+    assert result.returncode == 75, result.stderr
+    assert not marker.exists()
+    assert "SUITE START" not in result.stderr
+
+
+def test_load_observation_failure_refuses(monkeypatch, tmp_path, capsys):
+    module = load_module(); marker = tmp_path / "started"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    def unavailable():
+        raise OSError("fixture load unavailable")
+    monkeypatch.setattr(module.os, "getloadavg", unavailable)
+    assert module.main(["--", sys.executable, "-c",
+        f"from pathlib import Path; Path({str(marker)!r}).touch()"]) == 75
+    assert not marker.exists()
+    assert "SUITE START" not in capsys.readouterr().err
+
+
+def test_three_real_nested_wrappers_reuse_one_admission(tmp_path):
+    command = [sys.executable, "-c", "raise SystemExit(7)"]
+    for _ in range(3):
+        command = [sys.executable, str(SCRIPT), "--", *command]
+    result = subprocess.run(command, env=env(tmp_path), capture_output=True,
+                            text=True, timeout=10)
+    assert result.returncode == 7, result.stderr
+    assert result.stderr.count("QUEUED") == 1
+    assert result.stderr.count("SUITE START") == 1
+    assert "exit=7 reason=child-exit cleanup=ok" in result.stderr
+    assert json.loads(next((tmp_path / ".local/state/golems/runs").glob("*.cleanup.json")).read_text())["cleanup"] == "ok"

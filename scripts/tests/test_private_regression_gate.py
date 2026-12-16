@@ -123,7 +123,7 @@ def test_queue_and_load_timeout_never_execute_unqueued(tmp_path, monkeypatch, bl
     monkeypatch.setattr(gate.Path, "home", lambda: tmp_path)
     monkeypatch.setenv("GOLEMS_HEAVY_MAX_LOAD", "20")
     monkeypatch.setattr(gate.os, "getloadavg", lambda: (0, 0, 0))
-    ticks = iter([0, 1801])
+    ticks = iter([0, gate.heavy_suite.DEFAULT_MAX_WAIT_SECONDS + 1])
     monkeypatch.setattr(gate.time, "monotonic", lambda: next(ticks))
     lock = tmp_path / "fixture.lock"
     monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(lock))
@@ -150,6 +150,18 @@ def test_slot_honors_shared_lock_override(tmp_path, monkeypatch):
     monkeypatch.setattr(gate.os, "getloadavg", lambda: (0, 0, 0))
     with gate.slot():
         assert lock.with_name("shared.slot0.lock").exists()
+
+
+def test_queued_line_states_max_wait(tmp_path, monkeypatch, capsys):
+    # Review r1 NB4: the installer gate can now wait ~65 min, so its QUEUED line names that patience like heavy-suite's.
+    monkeypatch.delenv("GOLEMS_HEAVY_SUITE_HELD", raising=False)
+    monkeypatch.setattr(gate.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(tmp_path / "queued.lock"))
+    monkeypatch.setattr(gate.os, "getloadavg", lambda: (0, 0, 0))
+    with gate.slot():
+        pass
+    queued = [line for line in capsys.readouterr().out.splitlines() if "QUEUED" in line]
+    assert queued == [f"private regression gate: QUEUED pid={os.getpid()} max_wait={gate.heavy_suite.DEFAULT_MAX_WAIT_SECONDS}"]
 
 
 def test_fully_absent_private_root_warns(tmp_path, capsys):
@@ -454,8 +466,18 @@ def test_private_gate_uses_same_semaphore_as_wrapper(tmp_path, monkeypatch):
         assert record["pid"] == os.getpid()
         assert record["pid_start"] == gate.proc.start_token(os.getpid())
         assert record["executable"] == "private-regression-gate"
-        with gate.heavy_suite.acquire_slot(.01, 0, 0, executable="fixture-wrapper") as acquired:
-            assert acquired == (None, None, None), "private gate bypassed the shared semaphore"
+        # An occupied semaphore refuses START; it never grants unqueued admission.
+        with pytest.raises(ValueError, match="slot wait timed out; refusing START"):
+            with gate.heavy_suite.acquire_slot(.01, 0, 0, executable="fixture-wrapper"):
+                pytest.fail("wrapper ran while the private gate held its slot")
+        assert json.loads((tmp_path / "shared.slot0.lock").read_text()) == record
+
+    # The gate's process is still alive, but leaving its context releases the flock.
+    assert json.loads((tmp_path / "shared.slot0.lock").read_text())["state"] == "done"
+    with gate.heavy_suite.acquire_slot(.01, 0, 0, executable="fixture-wrapper") as (fd, index, record):
+        assert fd is not None and index == 0
+        assert record["pid"] == os.getpid()
+        assert record["executable"] == "fixture-wrapper"
 
 
 def test_private_gate_memory_timeout_refuses(tmp_path, monkeypatch):
@@ -463,7 +485,7 @@ def test_private_gate_memory_timeout_refuses(tmp_path, monkeypatch):
     monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(tmp_path / "shared.lock"))
     monkeypatch.setenv("GOLEMS_HEAVY_MIN_FREE_GB", "6")
     monkeypatch.setattr(gate.heavy_suite, "free_inactive_bytes", lambda: 0)
-    ticks = iter([0, 1801]); monkeypatch.setattr(gate.time, "monotonic", lambda: next(ticks))
+    ticks = iter([0, gate.heavy_suite.DEFAULT_MAX_WAIT_SECONDS + 1]); monkeypatch.setattr(gate.time, "monotonic", lambda: next(ticks))
     with pytest.raises(ValueError, match="refusing START"):
         with gate.slot(): pytest.fail("low-memory gate executed")
 

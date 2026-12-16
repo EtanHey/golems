@@ -30,6 +30,9 @@ const PAYLOADS = {
   "pre_tool_use": { tool_name: "Bash", tool_input: { command: "git push origin main" }, deny: true, cwdOnMain: true },
   "collab-guard": { tool_name: "Write", tool_input: { content: "short\n" }, deny: true, collab: true },
   "stamp-lint": { tool_name: "Write", tool_input: { file_path: "notes.md", content: "hello\n" }, hook_event_name: "PostToolUse" },
+  // Warning-only result hooks: a clean MCP result or error, so the hook stays silent (exit 0).
+  "secret-result-guard": { hook_event_name: "PostToolUse", tool_name: "mcp__probe__read", tool_input: {}, tool_response: "ok" },
+  "secret-result-failure-guard": { hook_event_name: "PostToolUseFailure", tool_name: "mcp__probe__read", tool_input: {}, error: "probe failed" },
   "frustration-capture": { hook_event_name: "UserPromptSubmit", prompt: "no, that's wrong, I told you already" },
   "research-link-reminder": { hook_event_name: "UserPromptSubmit", prompt: "https://docs.google.com/document/d/FIXTURE_DOC_ID_0001/edit" },
   "daemon-gate-precheck": { tool_name: "Bash", tool_input: { command: "ls" } },

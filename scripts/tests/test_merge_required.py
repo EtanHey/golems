@@ -259,6 +259,7 @@ class AdvisoryPreflightTests(unittest.TestCase):
 
 class AdminReceiptTests(unittest.TestCase):
     def test_admin_marker_requires_success_and_behind(self):
+        import itertools
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
@@ -271,8 +272,8 @@ class AdminReceiptTests(unittest.TestCase):
                           mergeStateStatus=state)
                 rows = [dict(id=1, name='suite', status='COMPLETED', conclusion=conclusion)]
                 output = StringIO()
-                with self.subTest(state=state, conclusion=conclusion), patch.dict(watch, {**NO_FILES,
-                        'gh_json': lambda *a, **kw: pr,
+                fake, _ = bypass_watch(watch, itertools.repeat(pr))
+                with self.subTest(state=state, conclusion=conclusion), patch.dict(watch, {**fake,
                         'read_required_policy': lambda *a: ([('suite', None)], True),
                         'read_checks': lambda *a: rows}), redirect_stdout(output):
                     rc = preflight('owner/repo', 1, head)
@@ -289,16 +290,142 @@ class AdminReceiptTests(unittest.TestCase):
                 statusCheckRollup=[check], requiredChecks=[('suite', None)])), 'green')
 
 
+STRICT_RULES = [dict(type='required_status_checks', ruleset_id=7, parameters=dict(
+    required_status_checks=[dict(context='suite')], strict_required_status_checks_policy=True))]
+UNPROTECTED = dict(required_status_checks=None)
+# The caller can bypass ruleset 7 (the repo admin reading it with their own gh login).
+BYPASS = dict(id=7, bypass_actors=[dict(actor_id=5, actor_type='RepositoryRole', bypass_mode='always')],
+              current_user_can_bypass='always')
+NO_BYPASS = dict(id=7, bypass_actors=[], current_user_can_bypass='never')
+
+
+def bypass_watch(watch, pr_reads, ruleset=BYPASS, rules=STRICT_RULES, protection=UNPROTECTED):
+    """Fake gh for preflight: PR reads in order, then the base branch's rules, classic protection, ruleset."""
+    reads, seen = iter(pr_reads), []
+
+    def answer(value):
+        if value == 'error':
+            raise watch['GhProcessError']('gh exited unsuccessfully')
+        return value
+
+    def gh_json(argv, *a, **kw):
+        if argv[0] == 'api' and argv[1].endswith('/protection'):
+            return answer(protection)
+        if argv[0] == 'api' and '/rulesets/' in argv[1]:
+            seen.append(argv[1])
+            return answer(ruleset(argv[1]) if callable(ruleset) else ruleset)
+        return next(reads)
+
+    def api_list(endpoint, *a):
+        return answer(rules) if '/rules/branches/' in endpoint else []
+    return {'gh_json': gh_json, 'api_list': api_list}, seen
+
+
+class AdminBypassTests(unittest.TestCase):
+    """ADMIN-ELIGIBLE needs a strict ruleset the caller can bypass; anything unread fails closed."""
+    def gate(self, strict=True, conclusion='success', state='BEHIND', **fixture):
+        import itertools
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        watch = preflight.__globals__['watch']
+        pr = dict(headRefOid='a' * 40, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
+                  mergeStateStatus=state)
+        fake, seen = bypass_watch(watch, itertools.repeat(pr), **fixture)
+        out = StringIO()
+        with patch.dict(watch, {**fake, 'read_required_policy': lambda *a: ([('suite', None)], strict),
+                'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion=conclusion)]}), \
+                redirect_stdout(out):
+            rc = preflight('owner/repo', 1, 'a' * 40)
+        return rc, out.getvalue().splitlines(), seen
+
+    def test_strict_behind_green_without_bypass_actor_is_not_eligible(self):
+        rc, lines, seen = self.gate(ruleset=NO_BYPASS)
+        self.assertEqual(rc, 0)
+        self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+        self.assertIn('admin not allowed: ruleset 7 has no bypass actor; update the branch', lines)
+        self.assertEqual(seen, ['repos/owner/repo/rulesets/7'])
+        self.assertEqual(lines[-1], 'MERGE-READY (CI and UI gates passed; routed review and authority still required)')
+
+    def test_strict_behind_green_with_caller_bypass_is_eligible(self):
+        for mode in ['always', 'pull_requests_only', 'exempt']:
+            with self.subTest(mode=mode):
+                rc, lines, _ = self.gate(ruleset=dict(BYPASS, current_user_can_bypass=mode))
+                self.assertEqual(rc, 0)
+                self.assertIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+
+    def test_bypass_actor_the_caller_cannot_use_is_not_eligible(self):
+        rc, lines, _ = self.gate(ruleset=dict(BYPASS, current_user_can_bypass='never'))
+        self.assertEqual(rc, 0)
+        self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+        self.assertIn('admin not allowed: ruleset 7 grants the caller no bypass; update the branch', lines)
+
+    def test_unreadable_bypass_is_not_eligible(self):
+        hidden = {key: value for key, value in BYPASS.items() if key != 'bypass_actors'}
+        unknown = 'admin not allowed: ruleset bypass unknown; update the branch'
+        for name, fixture in [
+                ('hidden_actors', dict(ruleset=hidden)),
+                ('missing_mode', dict(ruleset={k: v for k, v in BYPASS.items() if k != 'current_user_can_bypass'})),
+                ('ruleset_403', dict(ruleset='error')),
+                ('rules_error', dict(rules='error')),
+                ('strict_not_from_a_ruleset', dict(rules=[])),
+                ('ruleset_id_missing', dict(rules=[dict(STRICT_RULES[0], ruleset_id=None)])),
+                # A second strict ruleset whose flag reads back unset must not be skipped while ruleset 7 grants bypass.
+                *[(f'second_rule_{name}', dict(rules=STRICT_RULES + [dict(STRICT_RULES[0], ruleset_id=8, parameters=params)]))
+                  for name, params in [('flag_missing', dict(required_status_checks=[dict(context='suite')])),
+                                       ('flag_null', dict(strict_required_status_checks_policy=None)),
+                                       ('flag_string', dict(strict_required_status_checks_policy='true')),
+                                       ('parameters_missing', None)]]]:
+            with self.subTest(case=name):
+                rc, lines, _ = self.gate(**fixture)
+                self.assertEqual(rc, 0)
+                self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+                self.assertIn(unknown, lines)
+
+    def test_every_strict_ruleset_must_grant_bypass(self):
+        rules = STRICT_RULES + [dict(STRICT_RULES[0], ruleset_id=8)]
+        rc, lines, seen = self.gate(rules=rules, ruleset=lambda path: BYPASS if path.endswith('/7') else NO_BYPASS)
+        self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+        self.assertIn('admin not allowed: ruleset 8 has no bypass actor; update the branch', lines)
+        self.assertEqual(seen, ['repos/owner/repo/rulesets/7', 'repos/owner/repo/rulesets/8'])
+
+    def test_classic_strict_protection_is_not_eligible(self):
+        for protection, line in [
+                (dict(required_status_checks=dict(strict=True, contexts=[])),
+                 'admin not allowed: classic protection bypass unknown; update the branch'),
+                ('error', 'admin not allowed: ruleset bypass unknown; update the branch'),
+                # Unread: only the unprotected-404 path's explicit None means no classic protection.
+                ({}, 'admin not allowed: classic protection bypass unknown; update the branch'),
+                # A real protection object with no required checks omits the key; kept fail-closed.
+                (dict(url='https://api.github.com/repos/owner/repo/branches/master/protection',
+                      enforce_admins=dict(enabled=False)),
+                 'admin not allowed: classic protection bypass unknown; update the branch')]:
+            with self.subTest(protection=protection):
+                rc, lines, _ = self.gate(protection=protection)
+                self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+                self.assertIn(line, lines)
+
+    def test_non_strict_and_not_behind_unchanged_and_skip_bypass_read(self):
+        for kwargs, line, rc in [(dict(strict=False), 'admin not allowed: up-to-date not required', 0),
+                                 (dict(state='CLEAN'), 'admin not allowed', 0),
+                                 (dict(conclusion='skipped'), 'admin not allowed', 1)]:
+            with self.subTest(**kwargs):
+                code, lines, seen = self.gate(**kwargs)
+                self.assertEqual(code, rc)
+                self.assertIn(line, lines)
+                self.assertEqual(seen, [])
+
+
 class PolicyAndWorkflowTests(unittest.TestCase):
     def gate(self, rows, before, after, strict):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
         preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
-        reads = iter([before, after])
+        fake, _ = bypass_watch(preflight.__globals__['watch'], [before, after])
         out = StringIO()
-        with patch.dict(preflight.__globals__['watch'], {**NO_FILES,
-                'gh_json': lambda *a, **kw: next(reads),
+        with patch.dict(preflight.__globals__['watch'], {**fake,
                 'read_required_policy': lambda *a: ([('suite', None)], strict),
                 'read_checks': lambda *a: rows}), redirect_stdout(out):
             rc = preflight('owner/repo', 1, 'a' * 40)

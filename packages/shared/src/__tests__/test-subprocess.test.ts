@@ -36,10 +36,15 @@ for (const helper of [false, true]) {
       }
       const result = Bun.spawnSync(["bash", join(root, ".githooks/pre-push")], {
         cwd, stdin: "ignore", timeout: 30_000,
-        env: { PATH: process.env.PATH, HOME: cwd, TMPDIR: cwd, NODE_ENV: "production", BUN_ENV: "production", SUPABASE_URL: "http://127.0.0.1:9", GOLEMS_HEAVY_SUITE_HELD: "synthetic-nested-fixture" },
+        // Obtain real admission in this disposable HOME; a forged HELD marker is refused.
+        env: { PATH: process.env.PATH, HOME: cwd, TMPDIR: cwd, NODE_ENV: "production", BUN_ENV: "production", SUPABASE_URL: "http://127.0.0.1:9", GOLEMS_HEAVY_SUITE_SLOTS: "1", GOLEMS_HEAVY_MIN_FREE_GB: "0", GOLEMS_HEAVY_MAX_LOAD: "99999", GOLEMS_HEAVY_MAX_WAIT_SECONDS: "5", GOLEMS_HEAVY_POLL_SECONDS: "0.02" },
       });
       expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
       expect(result.stderr.toString()).toContain("1 pass");
+      if (helper) {
+        expect(result.stderr.toString()).toContain("SUITE START");
+        expect(result.stderr.toString()).toContain("cleanup=ok");
+      }
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   }, 30_000);
 }
