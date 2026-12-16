@@ -51,3 +51,31 @@ and object key order may change. A nonzero exit invalidates the entire output.
 An already shortened source with consistently rewritten bounds cannot be
 detected without an independent original. Scheduling, cross-turn segmentation
 and publication are outside this single-stream codec.
+
+## Producing a source from one inventory entry
+
+Give `view_source.py` a private JSON object containing one single-copy domain
+unit or one selected session from the corpus manifest. Use an opaque stream
+label, a fresh output file and trusted local scanner directories.
+
+```sh
+python3 view_source.py selected.json source.json --stream example \
+  --root /local/scanners --tools core --extra-tools extra --index local/index.json
+```
+
+The equivalent Python call is `produce(session, stream, root=..., tools=...,
+extra_tools=..., index=...)` with Path arguments. Both interfaces check the
+encoded source and adjacent joined bodies through the reader privacy gate.
+Exit 2 or a `Deferred` exception withholds the unit. Keep all inputs and
+outputs private and gate the final packed files separately before distribution.
+
+In revision `d1-v1`, rows count projected events. Each carries its one-based
+`native_line`, native `channel` and full UTF-8 `size_bytes`. Metadata lines
+can yield no rows. An ordered message can yield several. Event, turn and
+call labels are local to the stream and assigned in first-seen order.
+Codex echoes require adjacent identical asks from opposite channels in
+one native turn. For Claude without explicit turns, a user message with
+an ask starts a turn. An explicit pasted block has delivery `pasted`.
+Ambiguous user text stays `mixed` and earns no direct owner attribution.
+Keep an independent native row and call map to detect omissions before
+projection. A self-consistent shorter inventory can pass the codec.
