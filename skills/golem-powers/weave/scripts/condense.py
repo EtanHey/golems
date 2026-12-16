@@ -32,7 +32,8 @@ selection pending independent reconciliation. v1 cannot certify an outside
 exception or detect omitted export rows. reconciliation_required always applies
 even to a complete local selection. Compare against an independent denominator.
 Shell prefixes match simple commands including env/assignments and sh, bash
-or zsh -c/-lc. Analyze bare and double-quoted $(...) recursively. A quoted
+or zsh -c/-lc. Analyze bare and double-quoted $(...) recursively. Hold a
+computed executable or wrapper argument with its substitution class. A quoted
 heredoc delimiter protects literal data. With an unquoted delimiter, analyze
 substitutions too. Shells reading stdin run the body as a script. Other known
 interpreters, ssh and unexplained wrappers hold for adjudication. Undated
@@ -1060,8 +1061,11 @@ DOUBLE_TOKEN = re.compile(r'\\.|"|\$\(|`', re.S)
 BODY_TOKEN = re.compile(r'\\[\\$`\n]|\$\(|`')
 DELIMITER = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\\\n]+)"|([\w./-]+))(?=[ \t\n;&|<>])""")
 STDIN_INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "ssh", "osascript", "deno", "bun"}
+COMMAND_RUNNERS = {"exec", "command", "builtin", "eval", "source", "."}
 OPAQUE_STDIN_WRAPPERS = WRAPPER_NAMES - {"bash", "sh", "zsh", "ssh", "xargs"}
-SUBSTITUTION_WORD = "__weave_substitution__"
+# NUL cannot occur in a shell word. Keep the class through shlex and word concatenation.
+SUBSTITUTION_WORD = "\0{}\0"
+SUBSTITUTION_MARKER = re.compile(r"\0(command_substitution|quoted_substitution)\0")
 
 
 def read_heredoc(text, start):
@@ -1092,8 +1096,7 @@ def read_heredoc(text, start):
     raise UnsupportedShellSyntax("heredoc")
 
 
-def substitution_end(text, start, depth, quoted=False):
-    kind = "quoted_substitution" if quoted else "command_substitution"
+def substitution_end(text, start, depth, kind="command_substitution"):
     if text.startswith("$((", start):
         raise UnsupportedShellSyntax("command_substitution")
     if depth >= 5:
@@ -1116,8 +1119,9 @@ def shell_tokens(text, pos, depth, closing=None):
         if op == '"':
             quoted = not quoted
         elif op == "$(":
-            pos = substitution_end(text, start, depth, quoted)
-            yield op, start, pos, text[start + 2:pos - 1]
+            kind = "quoted_substitution" if quoted else "command_substitution"
+            pos = substitution_end(text, start, depth, kind)
+            yield op, start, pos, (text[start + 2:pos - 1], kind)
         elif op == "<<":
             if pending:
                 raise UnsupportedShellSyntax("heredoc")
@@ -1158,7 +1162,7 @@ def expand_heredoc(body, depth, scripts):
         if match.group() == "$(":
             pos = substitution_end(body, match.start(), depth)
             scripts.append(body[match.end():pos - 1])
-            parts.append(SUBSTITUTION_WORD)
+            parts.append(SUBSTITUTION_WORD.format("command_substitution"))
         else:
             parts.append(match.group()[1:])
             pos = match.end()
@@ -1178,8 +1182,9 @@ def simple_commands(command, depth):
         parts.append(command[start:left])
         start = right
         if op == "$(":
-            scripts.append(data)
-            parts.append(SUBSTITUTION_WORD)
+            script, kind = data
+            scripts.append(script)
+            parts.append(SUBSTITUTION_WORD.format(kind))
         elif op == "<<":
             # Remove only the heredoc redirection, including an explicit stdin fd.
             fd = re.search(r"(?<!\S)(\d+)$", parts[-1])
@@ -1222,11 +1227,18 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
             if len(argv) == 1 or (len(argv) == 2 and re.fullmatch(r"(?:\d*|&)>>?", argv[0])):
                 continue
             raise UnsupportedShellSyntax("heredoc")
-        if stdin is not None and executable in OPAQUE_STDIN_WRAPPERS:
+        # A runner can consume the heredoc even via a substituted argument.
+        if stdin is not None and executable in COMMAND_RUNNERS:
             raise UnsupportedShellSyntax("heredoc")
+        words = argv if executable in WRAPPER_NAMES or executable in COMMAND_RUNNERS else argv[:1]
+        for word in words:
+            if marker := SUBSTITUTION_MARKER.search(word):
+                raise UnsupportedShellSyntax(marker[1])
         if stdin is not None and executable in STDIN_INTERPRETERS:
             yield adjudicate("heredoc_interpreter_stdin")
             continue
+        if stdin is not None and executable in OPAQUE_STDIN_WRAPPERS:
+            raise UnsupportedShellSyntax("heredoc")
         if executable in ("bash", "sh", "zsh"):
             if len(argv) >= 3 and argv[1] in ("-c", "-lc"):
                 script = argv[2]

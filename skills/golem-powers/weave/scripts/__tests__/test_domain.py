@@ -1247,7 +1247,7 @@ class Domain(unittest.TestCase):
             self.assertEqual([r["reasons"] for r in self.rows()], [[expected]])
 
     def test_parse_shell_nested(self):
-        for command in ('echo "$(echo "$(demo build)")"', "echo $( $(demo build) )",
+        for command in ('echo "$(echo "$(demo build)")"', "echo $(echo $(demo build))",
                         "echo $(# )\ndemo build)", r"""echo $(printf ')' ")" \); demo build)"""):
             self.shell(command)
             self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
@@ -1278,6 +1278,45 @@ class Domain(unittest.TestCase):
         raw = self.reason_output("--adjudicate-reasons", "--reason-classes")
         self.assertFalse(b"PRIVATE_MARK" in raw)
         self.assertEqual(json.loads(raw)["totals"], {"heredoc_interpreter_stdin": len(names)})
+
+    def test_parse_shell_interpreter_wrapper_overlap(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        # Simulate widening the wrapper list before its opaque subset is computed.
+        added = parser.STDIN_INTERPRETERS - parser.WRAPPER_NAMES
+        parser.WRAPPER_NAMES.update(added)
+        parser.OPAQUE_STDIN_WRAPPERS.update(added)
+        for name in sorted(parser.STDIN_INTERPRETERS):
+            with self.subTest(name=name):
+                causes = {}
+                operations = list(parser.shell_operations(f"{name} - <<'E'\nE", {}, causes=causes))
+                self.assertEqual(operations, ["adjudicate"])
+                self.assertEqual(causes, {"heredoc_interpreter_stdin": None})
+
+    def test_shell_command_position_holds(self):
+        cases = {
+            "command_substitution": ["$(echo demo) build", "$(echo de)mo build", "X=1 $(echo demo) build",
+                                     "timeout 5 $(echo demo) build", 'X="$(date)" $(echo demo) build',
+                                     "echo $( $(demo build) )"],
+            "quoted_substitution": ['"$(echo demo)" build', 'env X=$(date) "$(echo demo)" build',
+                                    '/bin/timeout 5 pre"$(date)"$(date)'] +
+                                   [f'{runner} "$(echo demo)" build' for runner in
+                                    ("exec", "command", "builtin", "eval", "source", ".")],
+            "heredoc": [f"{runner} <<'E'\nE" for runner in
+                        ("source /dev/stdin", ". /dev/stdin", 'eval "$(cat)"', "exec sh", "command sh", "builtin eval")],
+        }
+        expected = {}
+        for kind, commands in cases.items():
+            for i, command in enumerate(commands):
+                sid = f"{kind}-{i}"
+                self.reason_rows(sid, command)
+                expected[sid] = kind
+        report = json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes"))
+        units = {u["unit_id"]: u["adjudicate_reasons"] for u in report["units"]}
+        for sid, kind in expected.items():
+            with self.subTest(sid=sid):
+                self.assertEqual(units.get(self.claude_key(sid)), {"unsupported_shell_syntax": {kind: 1}})
 
     def test_parse_shell_tabs_and_header(self):
         self.shell("demo <<-END build | tee f\n\tdemo publish\n\tEND")

@@ -244,7 +244,10 @@ For a domain census, `--adjudicate-reasons` reports counts without shell text.
 Add `--reason-classes` to split `unsupported_shell_syntax` and
 `unknown_shell_wrapper` by the first class seen for each label on a line.
 The selector checks commands inside bare or double-quoted `$(...)` and
-expansions in unquoted heredocs. A quoted delimiter suppresses expansion.
+expansions in unquoted heredocs. A substitution in the executable name or
+a wrapper argument holds as `command_substitution` or `quoted_substitution`.
+Heredocs feeding `source`, `.`, `eval`, `exec`, `command` or `builtin` hold as
+`heredoc`. A quoted delimiter suppresses expansion.
 When `bash`, `sh` or `zsh` reads a script on stdin, the selector checks the
 script even with a quoted delimiter. Heredocs for `python`, `python3`, `node`,
 `ruby`, `perl`, `ssh`, `osascript`, `deno` or `bun` count under
