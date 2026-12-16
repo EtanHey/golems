@@ -46,11 +46,18 @@ and omitted. Unknown blocks, media, incomplete spans, ambiguous identities,
 adjudication, uncertainty and broken call links hold the whole unit.
 
 After the usual identity, integrity, media, cutoff and directory checks,
-the producer skips dated `queue-operation` rows for `enqueue`, `dequeue`,
-`remove` and `popAll` only when the fields are allowed and the selector
-yields nothing. Optional content must be a string or a list of text blocks.
-Each skip increments `skipped_queue` without changing turns, events or body
-bytes. Queued content never enters the output.
+the producer skips a dated row only if the Claude selector yields no events
+and the type is one of `queue-operation`, `attachment`, `progress`, `summary`,
+`file-history-snapshot` or `system`. A `queue-operation` still needs the
+closed field list and one of `enqueue`, `dequeue`, `remove` or `popAll`.
+Optional queue content must be a string or a list of text blocks. A `system`
+row with an error level or a populated error field still holds at block
+validation. Each skip increments `skipped` for
+that type and adds no turn, event or body bytes. `skipped_queue` stays equal
+to the `queue-operation` count. Text from a skipped row, including an
+attachment body, never enters the output. A raw line that contains
+`data:image/` or `data:audio/` still holds the unit for media. Dated copies
+of the undated bookkeeping types are not on this list.
 
 ## Outputs
 
