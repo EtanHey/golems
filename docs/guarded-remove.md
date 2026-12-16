@@ -68,7 +68,10 @@ cannot be read (for example a broken zip) refuses the entry.
 
 Give only the repository and tag in `release`. The tool looks up each local file by name
 and checks its bytes without downloading or opening the remote asset. The release may
-have other assets you didn't copy. For example, this folder holds `VoiceBar.zip`.
+have other assets you didn't copy. Any extra hidden file in the folder, including Finder's
+`.DS_Store`, causes the tool to refuse the entire entry.
+
+For example, this folder holds `VoiceBar.zip`.
 
 ```json
 [{

@@ -199,7 +199,7 @@ class GuardedRemoveTests(unittest.TestCase):
         return row
 
     # ------------------------------------------------------------ release asset copies
-    def asset_copy(self, files=('Fixture.zip',), *, draft=False, digest=True):
+    def asset_copy(self, files=('Fixture.zip',), *, tag_name='v1.2.3', draft=False, digest=True):
         folder = self.home / 'build/1.2.3'
         folder.mkdir(parents=True)
         assets = []
@@ -210,7 +210,9 @@ class GuardedRemoveTests(unittest.TestCase):
             if digest:
                 asset['digest'] = 'sha256:' + hashlib.sha256(data).hexdigest()
             assets.append(asset)
-        view = {'tagName': 'v1.2.3', 'isDraft': draft, 'assets': assets}
+        view = {'tagName': tag_name, 'assets': assets}
+        if draft is not None:
+            view['isDraft'] = draft
         (self.release_dir / 'v1.2.3.json').write_text(json.dumps(view))
         return folder, self.entry(folder, 'release-asset-copy', release={'repo': 'owner/app', 'tag': 'v1.2.3'})
 
@@ -253,9 +255,26 @@ class GuardedRemoveTests(unittest.TestCase):
         _, entry = self.asset_copy(())
         self.assert_refused(entry, 'release-asset-copy: directory is empty')
 
+    def test_asset_copy_wrong_repo(self):
+        _, entry = self.asset_copy()
+        entry['release']['repo'] = 'other/project'
+        self.assert_refused(entry, 'unexpected gh release view v1.2.3 --repo other/project')
+
+    def test_asset_copy_tag_mismatch(self):
+        _, entry = self.asset_copy(tag_name='v1.2.4')
+        self.assert_refused(entry, 'owner/app v1.2.3 is not a published release')
+
+    def test_asset_copy_isdraft_missing(self):
+        _, entry = self.asset_copy(draft=None)
+        self.assert_refused(entry, 'owner/app v1.2.3 is not a published release')
+
     def test_asset_copy_draft(self):
         _, entry = self.asset_copy(draft=True)
-        self.assert_refused(entry, 'is not a published release')
+        self.assert_refused(entry, 'owner/app v1.2.3 is not a published release')
+        # The asset-specific check would mask a regression in the shared lookup.
+        with mock.patch.dict(os.environ, {'PATH': str(self.bin) + os.pathsep + os.environ['PATH']}):
+            with self.assertRaisesRegex(self.module.Refused, 'is not a published release'):
+                self.module.release_view('owner/app', 'v1.2.3')
 
     def test_asset_copy_keeps_deny_lists(self):
         _, entry = self.asset_copy(('state.db',))
@@ -1460,6 +1479,12 @@ GH_STUB = r'''
 release="@RELEASE@"
 case "$1 $2" in
   "release view")
+    if [ "$#" -ne 7 ] || [ "$1" != release ] || [ "$2" != view ] || [ "$3" != v1.2.3 ] ||
+       [ "$4" != --repo ] || [ "$5" != owner/app ] ||
+       [ "$6" != --json ] || [ "$7" != tagName,isDraft,assets ]; then
+      echo "unexpected gh $* (expected release view v1.2.3 --repo owner/app --json tagName,isDraft,assets)" >&2
+      exit 1
+    fi
     file="$release/$3.json"
     [ -f "$file" ] || { echo "release not found" >&2; exit 1; }
     cat "$file" ;;
