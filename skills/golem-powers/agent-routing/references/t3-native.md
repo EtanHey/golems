@@ -205,12 +205,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ## 5. Review rounds
 
-- The reviewer starts only after the implementer reports done (§ Routing rules (SSOT), Inner loop).
-- Every round is a NEW `delegate_task` whose task carries the original brief, PR URL and head SHA,
-  prior findings, the implementer's responses, and open objections. New `taskId`, new
-  `clientRequestId`.
-- Never continue a review with `t3_thread_send` to the `childThreadId`; that thread is backing
-  storage, not a review channel.
+- After the implementer's report, start each [reviewer](../../large-plan/workflows/reviewer.md) round with a NEW `delegate_task`, fresh `taskId` and `clientRequestId`. Include the original brief, PR URL, head SHA, prior findings, responses and open objections. Count eligible rounds under the [review cap](../../pr-loop/references/review-loop.md#review-loop-one-clean-exact-head-review-may-merge), including disputed blockers. Never use `t3_thread_send` to the `childThreadId` for review.
 
 ## 6. Pending questions
 
