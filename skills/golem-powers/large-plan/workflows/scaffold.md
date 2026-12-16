@@ -281,17 +281,7 @@ Board state: <plan-dir>/STATUS.md — read it for phases, owners and status; onl
 Your phases: Phase N ([name]), Phase M ([name]).
 Your phase docs: <plan-dir>/phase-N-name/README.md
 
-Rules:
-1. Read collab.md FIRST, then STATUS.md for board state. You post as <lead>-w<N>.
-2. Run pre-flight checks (tests, build), then append one status line: `learning`, with the pre-flight count in it.
-3. Append one status line when you start each phase (`working`).
-4. One line per status change, appended with cat >> … <<'EOF'. Commits get no line; never edit STATUS.md (the lead owns it).
-5. Before creating PR, read other agents' Messages for cross-references.
-6. Append one line with the PR link when you open a PR.
-7. Full PR loop: push → create PR → wait for reviews on a notification, never a polling loop (T3: the parent's `watch_pull_request`; cmux adapter: addressed watch per `/collab-monitor`) → fix issues → merge → clean branch → CLEANUP RECEIPT in your done message.
-8. If blocked, append `blocked:reason` with exactly what's needed and from whom. Routing questions go to the lead, never Etan.
-9. When done with all your phases, append `done` with your CLEANUP RECEIPT, then `signed-off`.
-10. Do not poll this collab file. Read it at kickoff and at every Update Gate. T3: write your report and DONE line to this collab, then end your task; your final message is one line pointing at that collab entry, and its completion notification wakes the lead. cmux adapter: arm the addressed watch per `/collab-monitor` (Claude seats; Codex seats arm none).
+[Prepend any read restrictions, then “Read and follow <absolute assignment path>. Workflow <absolute path to implementer.md or reviewer.md>.” Select one for a PR worker.] Report to <assigned collab path>, not to the lead thread, then end your task. Use the assignment’s exact output paths in place of template defaults. In T3 the completion notification wakes the lead, who owns `watch_pull_request`.
 
 Start now.
 ```
