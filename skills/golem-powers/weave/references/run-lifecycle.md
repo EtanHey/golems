@@ -774,3 +774,7 @@ compensation. Guard `res == null` explicitly, surface `failed[]` coverage-loss,
 and put a **coverage-verify `agent()` between tree and fold** that `ls`/`wc -l`s
 the expected node keys. [g1:95 → 2026-07-10.md:27; g3:40-52 →
 tree-wf-review-priorart.md:37-38; tree-wf-review-design.md:54-57,84-87]
+
+## Masked views over the size bound
+
+`scripts/redact_view.py` publishes one gated `view.json` per held unit. Pass `--split` when the masked bodies exceed 300000 bytes: the unit is cut into contiguous parts that each stay within that bound, at a turn-starting owner event when the whole turn fits and otherwise at an event boundary that keeps a call with its result. One event that alone exceeds the bound is held with reason `size` and the bound stated, and no part directory is left. Every part is residual-scanned, packed, verified and gated like a whole view; any failure holds the unit and renames nothing into place. The parts land in `part-k-of-N` directories beside a `parts.json` manifest of each part's event range, byte count and digest. The proof then carries the part count and those byte counts. Omitting `--split` leaves the previous single-view hold unchanged.
