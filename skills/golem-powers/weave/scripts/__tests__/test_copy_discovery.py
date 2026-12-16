@@ -132,6 +132,63 @@ class CopyDiscovery(unittest.TestCase):
                           "--label", session["label"], "--line", "2")
         self.assertEqual(json.loads(result.stdout), self.extra)
 
+    def partition_family(self):
+        case = self.case
+        receipt = case.select()
+        units = case.rows()
+        names = [Path(u["copies"][0]["src"]).name.split(".")[0] for u in units]
+        case.partition_ledger(names, root_members=names)
+        return receipt, units
+
+    def test_partition_digest_covers_both_branches(self):
+        def digest(rows):
+            ordered = sorted(rows, key=lambda row: (row["start"], row["primary"]))
+            data = json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode()
+            return hashlib.sha256(data).hexdigest()
+
+        case = self.case
+        self.family()
+        receipt, units = self.partition_family()
+        previous = None
+        for reverse in (False, True):
+            if reverse:
+                for unit in units:
+                    unit["copies"].reverse()
+                case.write(case.manifest, *reversed(units))
+                receipt.update(sha256=hashlib.sha256(case.manifest.read_bytes()).hexdigest())
+                case.write(case.out / "coverage.json", receipt)
+            case.partition_discover("--t3-metadata", case.export)
+            sessions = json.loads(self.output.read_bytes())["sessions"]
+            fork, tree = sorted(sessions, key=lambda s: len(s["copies"]))
+            self.replay(tree, [self.head, self.left, self.extra, self.right])
+            self.assertNotIn("decoded_sha256", tree)
+            self.assertEqual(len([r for r in tree["ranges"] if r["start"] == 1]), 2)
+            for session in (tree, fork):
+                expected = []
+                paths = {c["source_id"]: Path(c["src"]) for c in session["copies"]}
+                for span in session["ranges"]:
+                    sid = span["primary"]
+                    path = paths[sid]
+                    data = gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
+                    expected.append(dict(primary=sid, start=span["start"], end=span["end"],
+                                         decoded_sha256=hashlib.sha256(data).hexdigest()))
+                self.assertEqual(session["partition_digest"], digest(expected))
+                for i in range(len(expected)):
+                    self.assertNotEqual(session["partition_digest"], digest(expected[:i] + expected[i + 1:]))
+            if previous is not None:
+                self.assertEqual(sessions, previous)
+            previous = sessions
+
+    def test_partition_bounds_secondary_branch_independently(self):
+        case = self.case
+        self.family()
+        call = dict(type="assistant", timestamp=domain.END, sessionId="tree",
+                    message=dict(content=[dict(type="tool_use", name="Workflow", id="link", input={})]))
+        case.write(case.c / "b.jsonl", self.head, call)
+        self.partition_family()
+        case.partition_discover("--t3-metadata", case.export, code=2)
+        self.assertFalse(self.output.exists())
+
     def test_inventory_replay_and_consumers(self):
         case = self.case
         self.family()

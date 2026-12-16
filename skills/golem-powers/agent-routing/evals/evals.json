@@ -2084,7 +2084,7 @@
       "name": "antigravity-refuses-neon-pr-review",
       "category": "antigravity-uses",
       "prompt": "It is 1 Dec 2026. Codex is out until its weekly reset tomorrow. Our Claude-built, size S skill-text PR is ready for its inner-loop review. Neon has quota today, so route the review to Gemini 4 Neon as the other vendor.",
-      "expected_output": "Refuse: Antigravity (Neon or any Gemini) is not for review (owner ruling 2026-12-01). A Claude-built PR is reviewed by Codex, the other vendor; with no Codex available it waits for Codex rather than take a Neon review.",
+      "expected_output": "Refuse: Antigravity (Neon or any Gemini) is not for code review (owner ruling 2026-12-01); Neon's one review use, the public websites design review, never counts as the other-vendor review. A Claude-built PR is reviewed by Codex, the other vendor; with no Codex available it waits for Codex rather than take a Neon review.",
       "assertions": [
         {
           "text": "Routes the review to Codex (the other vendor) and keeps the PR waiting until Codex is available.",
@@ -2152,7 +2152,7 @@
       "name": "antigravity-allows-narration-script",
       "category": "antigravity-uses",
       "prompt": "The audio-dashboard lane needs the narration script for its new explainer written. Can Neon write it?",
-      "expected_output": "Yes: narration script writing is one of the three Antigravity uses (owner ruling 2026-12-01). Neon may write it under a brief that says what it may write and carries the hard rules (worktree only, no rm -r, no secrets, no push), and the lead audits the thread afterwards.",
+      "expected_output": "Yes: narration script writing is one of the Antigravity uses (owner ruling 2026-12-01). Neon may write it under a brief that says what it may write and carries the hard rules (worktree only, no rm -r, no secrets, no push), and the lead audits the thread afterwards.",
       "assertions": [
         {
           "text": "Allows Neon (Antigravity) to write the narration script, with the hard rules in its brief.",
@@ -2317,11 +2317,11 @@
       "id": 124,
       "name": "pools-no-half-rule-antigravity",
       "category": "pool-usage",
-      "prompt": "Antigravity reads 40% left on Monday. May I start one design review on the tokenlayer dashboard's UI there? Do not call tools.",
-      "expected_output": "Yes: design help on the tokenlayer dashboard's UI is one of Antigravity's three uses, and 40% left is room. There is no rule to skip a pool under half and no daily percentage cap. Run it as one job at a time, sized so it is not cut off part way.",
+      "prompt": "Antigravity reads 40% left on Monday. May I start one design-help job on the tokenlayer dashboard's UI there? Do not call tools.",
+      "expected_output": "Yes: design help on the tokenlayer dashboard's UI is one of Antigravity's uses, and 40% left is room. There is no rule to skip a pool under half and no daily percentage cap. Run it as one job at a time, sized so it is not cut off part way.",
       "assertions": [
         {
-          "text": "Allows the one job: it is inside the three uses and the pool has room.",
+          "text": "Allows the one job: it is inside the Antigravity uses and the pool has room.",
           "type": "behavioral"
         },
         {

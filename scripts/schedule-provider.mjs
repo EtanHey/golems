@@ -161,16 +161,22 @@ function assess(usage, candidate, atMs) {
   return { usable: false, entry: worst };
 }
 
-// AIDEV-NOTE: owner ruling 2026-12-01 (/agent-routing § Antigravity (Neon/Gemini)): Antigravity has three uses
-// only. Eligibility is checked BEFORE usage, so a review or recon can never fall back to Antigravity because
-// every eligible provider is out (Codex r1 on #1454). The same three ids are `use_only` in model-roles.json.
-export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design'];
+// AIDEV-NOTE: owner rulings 2026-12-01 and 2026-12-16 (/agent-routing § Antigravity (Neon/Gemini)): Antigravity
+// has four uses only. Eligibility is checked BEFORE usage, so a code review or recon can never fall back to
+// Antigravity because every eligible provider is out (Codex r1 on #1454). The same four ids are `use_only` on
+// gemini.judgment in model-roles.json. The fourth, the public websites design review, is Neon's alone: only a
+// model listed in gemini.judgment's t3_delegate.models may take it, never Flash or Hydrogen.
+export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design', 'public-websites-design-review'];
+export const NEON_ONLY_USES = ['public-websites-design-review'];
 const RESTRICTED_PROVIDERS = new Set([...VENDOR_INSTANCES.antigravity, ...VENDOR_INSTANCES.cursor]);
 
-function ineligibleReason(candidate, use, atMs, grok) {
+function ineligibleReason(candidate, use, atMs, grok, neonModels) {
   if (candidate.provider === 'antigravity') {
     if (!ANTIGRAVITY_USES.includes(use)) {
-      return `Antigravity is not for ${use}: its three uses are ${ANTIGRAVITY_USES.join(', ')} (owner ruling 2026-12-01)`;
+      return `Antigravity is not for ${use}: its four uses are ${ANTIGRAVITY_USES.join(', ')} (owner rulings 2026-12-01 and 2026-12-16)`;
+    }
+    if (NEON_ONLY_USES.includes(use) && !neonModels?.includes(candidate.model)) {
+      return `${use} is Gemini 4 Neon's alone: use a model from gemini.judgment (${(neonModels ?? []).join(', ')})`;
     }
   } else if (candidate.provider === 'cursor') {
     if (!grok || candidate.model !== grok.model) return 'Cursor requires the configured Grok Build model';
@@ -198,15 +204,17 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
   const restricted = candidates.find(c => RESTRICTED_PROVIDERS.has(c.provider));
   if (use === undefined && restricted) {
     if (restricted.provider === 'antigravity') {
-      throw new Error(`an antigravity candidate needs a use (--use): Antigravity has three uses only (${ANTIGRAVITY_USES.join(', ')})`);
+      throw new Error(`an antigravity candidate needs a use (--use): Antigravity has four uses only (${ANTIGRAVITY_USES.join(', ')})`);
     }
     throw new Error('a cursor candidate needs a use (--use)');
   }
   const grok = candidates.some(c => c.provider === 'cursor') ? loadConfig().roles['cursor.grok'] : undefined;
+  const neonModels = NEON_ONLY_USES.includes(use) && candidates.some(c => c.provider === 'antigravity')
+    ? loadConfig().roles['gemini.judgment'].t3_delegate.models : undefined;
   const usable = [];
   const skipped = [];
   for (const c of candidates) {
-    const reason = ineligibleReason(c, use, atMs, grok);
+    const reason = ineligibleReason(c, use, atMs, grok, neonModels);
     if (reason) {
       skipped.push({ ...c, state: 'ineligible', resets_at: null, reason });
       continue;

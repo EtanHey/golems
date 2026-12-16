@@ -40,7 +40,8 @@ test('every gather role resolves an Antigravity model on every Mac, with no hard
   }
 });
 
-// AIDEV-NOTE: the gemini.judgment role (Neon) now serves only the three Antigravity uses (owner ruling 2026-12-01).
+// AIDEV-NOTE: the gemini.judgment role (Neon) now serves only the four Antigravity uses (owner rulings 2026-12-01
+// and 2026-12-16).
 // Same catalog rules as the other Gemini roles, plus the hard-rules pointer: an Antigravity thread runs without
 // guard hooks, so the check must send briefs to them.
 test('the Neon role resolves on every Mac, reads its option name from the catalog and names the hard rules', () => {
