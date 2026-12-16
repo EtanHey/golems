@@ -2,10 +2,19 @@ import { test, expect } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+
+function fakeHome(dir) {
+  const home = join(dir, 'home');
+  mkdirSync(join(home, '.golems'), { recursive: true });
+  writeFileSync(join(home, '.golems/release.json'), JSON.stringify({ version: '2026.11.28-c0ffee1' }));
+  return home;
+}
+
 test('post-merge wrapper requires --lease-pr and picks only that PR\'s clean exact-head worktree', () => {
   mkdirSync(resolve('docs.local/l3-tests'), { recursive: true }); // absent in a fresh CI checkout
   const dir = mkdtempSync(resolve('docs.local/l3-tests/post-merge-'));
   try {
+    const home = fakeHome(dir);
     mkdirSync(join(dir, 'scripts/ratchet'), { recursive: true });
     mkdirSync(join(dir, 'bin'));
     copyFileSync(resolve('scripts/ratchet/post-merge-live.mjs'), join(dir, 'scripts/ratchet/post-merge-live.mjs'));
@@ -24,7 +33,7 @@ if (name === 'gh') {
   if (a[0] === 'pr') console.log(JSON.stringify([{number:7,headRefName:'lease',headRefOid:'abc'}]));
   else console.log(JSON.stringify([[{user:{login:'EtanHey'},body:'<!-- ratchet-table: golems-ratchet-live -->',html_url:'https://example.invalid/comment'}]]));
 } else if (name === 'python3' && a.includes('--installed-release')) {
-  console.log('2026.11.28-c0ffee1');
+  console.log(JSON.parse(require('fs').readFileSync(e.HOME + '/.golems/release.json', 'utf8')).version);
   process.exit(0);
 } else if (a[0] === 'worktree') {
   const paths = ['/ordinary',e.HOME+'/.t3/worktrees/golems/dirty',e.HOME+'/.t3/worktrees/golems/mismatch',e.HOME+'/.t3/worktrees/golems/valid'];
@@ -40,13 +49,13 @@ else process.exit(9);
     writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'), `export { batchDeclaration } from ${JSON.stringify(new URL('../ratchet/live-freshness.mjs', import.meta.url).href)}; if(process.argv[1].endsWith('/live-freshness.mjs')) console.log('freshness PASS');`);
     const run = (extra = {}, args = []) => spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
       { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH,
-        EXPECT_PATH: process.env.HOME + '/.t3/worktrees/golems/valid', ...extra } });
+        HOME: home, EXPECT_PATH: home + '/.t3/worktrees/golems/valid', ...extra } });
     // Never auto-pick (#1007; FV3 TLA+ LiveReceiptIsolated): no --lease-pr fails closed with the fix in the message.
     const unpinned = run();
     expect(unpinned.status).toBe(1);
     expect(unpinned.stderr).toContain('--lease-pr is required');
     expect(unpinned.stderr).toContain('docs/architecture/post-merge-live-lease.md');
-    const valid = process.env.HOME + '/.t3/worktrees/golems/valid';
+    const valid = home + '/.t3/worktrees/golems/valid';
     const picked = run({}, ['--lease-pr', '7', '--lease-repo', valid]);
     expect(picked.status).toBe(0);
     expect(picked.stdout).toContain('https://example.invalid/comment\nfreshness PASS');
@@ -65,7 +74,7 @@ else process.exit(9);
     rmSync(join(dir, 'scripts/ratchet/prune-runs.mjs'));
     expect(run({ EXPECT_PATH: '/ordinary' }, ['--lease-pr', '7', '--lease-repo', '/ordinary']).status).toBe(0);
     for (const bad of ['dirty', 'mismatch']) {
-      const r = run({}, ['--lease-pr', '7', '--lease-repo', process.env.HOME + '/.t3/worktrees/golems/' + bad]);
+      const r = run({}, ['--lease-pr', '7', '--lease-repo', home + '/.t3/worktrees/golems/' + bad]);
       expect(r.status).toBe(1);
       expect(r.stderr).toContain('no valid lease: PR #7');
     }
@@ -83,6 +92,7 @@ else process.exit(9);
 function sandbox(prefix) {
   mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
   const dir = mkdtempSync(resolve('docs.local/l3-tests/' + prefix));
+  const home = fakeHome(dir);
   mkdirSync(join(dir, 'scripts/ratchet'), { recursive: true });
   mkdirSync(join(dir, 'bin'));
   copyFileSync(resolve('scripts/ratchet/post-merge-live.mjs'), join(dir, 'scripts/ratchet/post-merge-live.mjs'));
@@ -108,7 +118,7 @@ else if (name === 'gh' && a[0] === 'release') {
   else { console.error('release not found'); process.exit(1); }
 }
 else if (name === 'python3' && a.includes('--installed-release')) {
-  console.log('2026.11.28-c0ffee1');
+  console.log(JSON.parse(fs.readFileSync(e.HOME + '/.golems/release.json', 'utf8')).version);
   process.exit(0);
 }
 else if (name === 'python3') {
@@ -132,7 +142,7 @@ else process.exit(9);
   const run = (env = {}, args = ['--lease-pr', '7']) => {
     writeFileSync(log, ''); rmSync(log + '.posted', { force: true }); rmSync(log + '.looked', { force: true });
     const r = spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
-      { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH, CALL_LOG: log, ...env } });
+      { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: join(dir, 'bin') + ':' + process.env.PATH, CALL_LOG: log, ...env } });
     return { ...r, calls: readFileSync(log, 'utf8') };
   };
   return { dir, run };

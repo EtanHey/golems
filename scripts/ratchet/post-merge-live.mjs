@@ -88,9 +88,8 @@ try {
   // AIDEV-NOTE: never auto-pick a lease. A borrowed branch that moves mid-receipt denies the token (#1007,
   // FV3 TLA+ LiveReceiptIsolated). Fail closed before any side effect; see docs/architecture/post-merge-live-lease.md.
   // Order: arguments -> lease lookup and validation (read-only gh/git) -> hook install/status ->
-  // M4 release.json must match liveTarget -> M1 authorization and release wait -> live rows. The hook
-  // install changes the machine, so it runs only after a valid lease exists. The release check is after
-  // that install: liveTarget reads the hooks-live HEAD the install pins, which is the release the rows measure.
+  // M1 authorization unless skipped -> M4 release check and wait only for authorized sync -> live rows.
+  // The hook install changes the machine, so it runs only after a valid lease exists.
   if (!options['--lease-pr']) throw new Error('--lease-pr is required: pass an open PR you own and will not push during the receipt '
     + '(usage: post-merge-live.sh --merged-pr N --lease-pr <your PR> [--lease-repo <its clean worktree>]; '
     + 'see docs/architecture/post-merge-live-lease.md)');
@@ -212,19 +211,6 @@ try {
     console.log("No receipt posted, so live-freshness's grace window still applies.");
     process.exit(3);
   }
-  // AIDEV-NOTE: compare the M4 install with the receipt target before the release wait, the M1 sync, and the
-  // rows. liveTarget() is the same snapshot waitForRelease publishes, and readM4InstalledVersion() is the
-  // parity row's release.json reader. A lag used to spend the whole run and then fail that row.
-  const releaseTarget = liveTarget();
-  const installed = readM4InstalledVersion();
-  const rerun = replayCommand(options);
-  if (!installed.ok) {
-    const why = installed.missing ? 'missing' : 'unreadable';
-    throw new Error(`M4 release.json is ${why}. Install ${releaseTarget.version} on the M4, then rerun: ${rerun}`);
-  }
-  if (installed.version !== releaseTarget.version) {
-    throw new Error(`M4 release.json is ${installed.version}, receipt target is ${releaseTarget.version}. Install ${releaseTarget.version} on the M4, then rerun: ${rerun}`);
-  }
   // AIDEV-NOTE: a failing live row still posts its receipt (verdict ok:false) before live-rows.sh exits non-zero, and it can
   // also die before posting (exit 2). Either way the receipt URL, freshness and retention still run, then we exit non-zero.
   const findSticky = () => JSON.parse(run('gh', ['api', '--paginate', '--slurp', `repos/EtanHey/golems/issues/${options['--merged-pr']}/comments`])).flat()
@@ -232,9 +218,7 @@ try {
   // Attribution by the sticky's own identity, never by clock (Codex r1 #1368): a retry that dies before posting must not claim it.
   let before; try { before = findSticky() ?? null; } catch { before = undefined; }
   // AIDEV-NOTE: the M1 side belongs to sync-m1.py (Etan #32 standing authorization, verify, back up, install, marker);
-  // this script only asks for it. Order: lease -> hook install (moves hooks-live to master) -> M4 release
-  // matches liveTarget -> authorization -> bounded release wait -> live-rows.sh --sync-m1. Never create
-  // or fake the authorization file. The M4 check does not install the release.
+  // this script only asks for it. Never create or fake the authorization file.
   const syncArgs = [];
   if (options['--no-sync-m1']) {
     console.log(`post-merge-live: M1 sync skipped (--no-sync-m1): ${options['--no-sync-m1']}`);
@@ -242,6 +226,18 @@ try {
   } else {
     const auth = spawnSync('python3', ['-B', root + 'scripts/ratchet/sync-m1.py', '--check-authorization'], { encoding: 'utf8', cwd: root });
     if (auth.status === 0) {
+      // Only sync moves the M1 to the target. Read-only parity compares the two existing installs.
+      // Check the M4 against the same hooks-live snapshot we wait for before requesting the sync.
+      const releaseTarget = liveTarget();
+      const installed = readM4InstalledVersion();
+      const rerun = replayCommand(options);
+      if (!installed.ok) {
+        const why = installed.missing ? 'missing' : 'unreadable';
+        throw new Error(`M4 release.json is ${why}. Install ${releaseTarget.version} on the M4, then rerun: ${rerun}`);
+      }
+      if (installed.version !== releaseTarget.version) {
+        throw new Error(`M4 release.json is ${installed.version}, receipt target is ${releaseTarget.version}. Install ${releaseTarget.version} on the M4, then rerun: ${rerun}`);
+      }
       waitForRelease(releaseTarget, releaseWaitMin);
       syncArgs.push('--sync-m1');
     } else {

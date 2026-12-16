@@ -68,9 +68,9 @@ else process.exit(9);
     `console.log('Apply: 0/0 entries');`);
   const log = join(dir, 'calls');
   const releasePath = join(home, '.golems', 'release.json');
-  const run = () => {
+  const run = (auth, args) => {
     writeFileSync(log, '');
-    return spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', '--lease-pr', '7'], {
+    return spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', '--lease-pr', '7', ...args], {
       encoding: 'utf8',
       env: {
         ...process.env,
@@ -78,7 +78,7 @@ else process.exit(9);
         HOME: home,
         CALL_LOG: log,
         REAL_PYTHON: realPython(),
-        M1_AUTH: 'valid',
+        M1_AUTH: auth,
         RELEASE: 'ready',
       },
     });
@@ -86,18 +86,36 @@ else process.exit(9);
   return {
     dir,
     releasePath,
-    run: () => {
-      const r = run();
+    run: (auth = 'valid', args = []) => {
+      const r = run(auth, args);
       return { ...r, calls: readFileSync(log, 'utf8') };
     },
   };
+}
+
+for (const [scenario, auth, args, suffix] of [
+  ['without M1 authorization', 'denied', [], ''],
+  ['with --no-sync-m1', 'valid', ['--no-sync-m1', 'm1 offline'], ' --no-sync-m1'],
+]) {
+  test(`post-merge runs read-only rows ${scenario} when the M4 release differs from the target`, () => {
+    const { dir, releasePath, run } = sandbox('m4-read-only-');
+    try {
+      writeFileSync(releasePath, JSON.stringify({ version: BEHIND }) + '\n');
+      const r = run(auth, args);
+      expect(r.status).toBe(0);
+      expect(r.calls).toContain(`live-rows.sh --merged-pr 42 --lease-pr 7 --lease-repo /lease${suffix}\n`);
+      expect(r.calls).not.toContain('--installed-release');
+      expect(r.calls).not.toContain('gh release view');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 }
 
 function stoppedBeforeSync(r, line) {
   expect(r.status).toBe(1);
   expect(r.stderr.trim().split('\n')).toEqual([line]);
   expect(r.calls).toContain('install-hooks.sh --host mbp --update --apply');
-  expect(r.calls).not.toContain('sync-m1.py');
+  expect(r.calls).toContain('sync-m1.py --check-authorization');
+  expect(r.calls).toContain('--installed-release');
   expect(r.calls).not.toContain('gh release view');
   expect(r.calls).not.toContain('live-rows.sh');
 }
@@ -120,9 +138,9 @@ test('post-merge proceeds when the M4 release.json matches the receipt target', 
     const at = text => calls.findIndex(line => line.includes(text));
     expect(r.status).toBe(0);
     expect(r.stderr).not.toContain('M4 release.json');
-    expect(at('--installed-release')).toBeGreaterThan(at('install-hooks.sh --host mbp --status'));
-    expect(at('sync-m1.py --check-authorization')).toBeGreaterThan(at('--installed-release'));
-    expect(at('gh release view v' + TARGET)).toBeGreaterThan(at('sync-m1.py --check-authorization'));
+    expect(at('sync-m1.py --check-authorization')).toBeGreaterThan(at('install-hooks.sh --host mbp --status'));
+    expect(at('--installed-release')).toBeGreaterThan(at('sync-m1.py --check-authorization'));
+    expect(at('gh release view v' + TARGET)).toBeGreaterThan(at('--installed-release'));
     expect(at('live-rows.sh')).toBeGreaterThan(at('gh release view v' + TARGET));
     expect(r.stdout).toContain('post-merge-live: release v' + TARGET + ' published for c0ffee10');
   } finally { rmSync(dir, { recursive: true, force: true }); }
