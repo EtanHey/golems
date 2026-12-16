@@ -6,8 +6,9 @@ Domain corpus-manifest.json, sessions[].range_schema_version == 1:
   full decoded size and sha256, plus the admitted prefix's event count
   (events) and exclusive byte end (end). Future tails are verified but omitted.
   Iterate ranges in manifest order. For each, read primary[start:end] once
-  from the named copy's decoded JSONL records, counting from zero. sources
-  lists all copies sharing that branch and bytes[source_id] gives each one's
+  from the named copy's decoded JSONL records, counting from zero.
+  Framing: records are split on LF (0x0A) only; each record keeps its LF or CRLF ending.
+  sources lists all copies sharing that branch and bytes[source_id] gives each one's
   half-open decoded byte interval, including original line endings. A branch
   never rejoins another. Object key order is irrelevant. Session size sums
   primary bytes, src names only the first primary. show-line counts logical
@@ -191,7 +192,7 @@ def range_plan(unit, indexes):
             span["bytes"] = {sid: [indexes[sid].offsets[i] for i in (span["start"], span["end"])]
                              for sid in span["sources"]}
     decoded = {sid: dict(size=i.size, sha256=i.digest.hexdigest(), events=i.count, end=i.end)
-               for sid, i in indexes.items()}
+               for sid, i in sorted(indexes.items())}
     return dict(range_schema_version=1, ranges=ranges, decoded=decoded)
 
 

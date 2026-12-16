@@ -51,7 +51,11 @@ class CopyDiscovery(unittest.TestCase):
                 data = gzip.decompress(data)
             sid = copy["source_id"]
             self.assertEqual(session["decoded"][sid]["sha256"], hashlib.sha256(data).hexdigest())
-            streams[sid] = data.splitlines(keepends=True)
+            parts = data.split(b"\n")
+            streams[sid] = [part + b"\n" for part in parts[:-1]]
+            if parts[-1]:
+                streams[sid].append(parts[-1])
+            self.assertEqual(len(streams[sid]), session["decoded"][sid]["events"])
         covered = {sid: [] for sid in streams}
         actual = []
         for span in session["ranges"]:
@@ -69,6 +73,64 @@ class CopyDiscovery(unittest.TestCase):
         for sid, lines in streams.items():
             self.assertEqual(covered[sid], list(range(len(lines))))
         self.assertEqual(actual, expected)
+
+    def test_rebalanced_exclusion_cannot_hide_extension(self):
+        case = self.case
+        self.family()
+        case.write(case.c / "anonymous.jsonl", self.left)
+        receipt = case.select()
+        case.discover()
+        negatives = json.loads(self.output.read_bytes())["excluded_copies"]
+        self.assertCountEqual([e["empty"] for e in negatives], [True, False])
+        self.assertTrue(all(e["source_id"] == e["unit_id"] for e in negatives))
+        previous = self.output.read_bytes()
+
+        units = case.rows()
+        family = max(units, key=lambda u: len(u["copies"]))
+        long, = [c for c in family["copies"] if c["src"].endswith("long.jsonl.gz")]
+        family["copies"].remove(long)
+        family["ended_at"] = family["started_at"]
+        case.write(case.manifest, *units)
+        receipt["excluded"] += 1
+        receipt["duplicates"] -= 1
+        receipt["sha256"] = hashlib.sha256(case.manifest.read_bytes()).hexdigest()
+        case.write(case.out / "coverage.json", receipt)
+        exclusions = case.rows("exclusions.jsonl")
+        wrong_provider = hashlib.sha256(json.dumps(["codex", "tree", None]).encode()).hexdigest()
+        for variant, key in (("self_key", long["source_id"]), ("fake_key", hashlib.sha256(b"fake").hexdigest()),
+                             ("wrong_provider", wrong_provider)):
+            with self.subTest(variant=variant):
+                moved = dict(unit_id=key, reason="no_match", uncertainty=[],
+                             copies=[dict(long, reasons=[], operations=[])])
+                case.write(case.out / "exclusions.jsonl", *exclusions, moved)
+                result = case.discover(code=2)
+                self.assertEqual(result.stderr, "weave-run: invalid or incomplete domain inventory\n")
+                self.assertEqual(self.output.read_bytes(), previous)
+
+    def test_no_shared_first_event_keeps_and_flags_both_branches(self):
+        case = self.case
+        other = dict(self.head, message=dict(content="Verify synthetic other root"))
+        case.write(case.c / "a.jsonl", self.head, self.left)
+        case.write(case.c / "b.jsonl", other, self.left)
+        case.select()
+        case.discover()
+        session, = json.loads(self.output.read_bytes())["sessions"]
+        self.replay(session, [self.head, self.left, other, self.left])
+        self.assertEqual(session["uncertainty"], [session["label"] + ": no shared first event"])
+
+    def test_raw_cr_is_json_whitespace(self):
+        case = self.case
+        head = json.dumps(self.head).encode().replace(b", ", b",\r", 1) + b"\n"
+        (case.c / "a.jsonl").write_bytes(head)
+        data = head + json.dumps(self.extra).encode() + b"\n"
+        (case.c / "b.jsonl.gz").write_bytes(gzip.compress(data))
+        case.select()
+        case.discover()
+        session, = json.loads(self.output.read_bytes())["sessions"]
+        self.replay(session, [self.head, self.extra])
+        result = case.cli("weave-run.py", "show-line", "--workdir", case.work,
+                          "--label", session["label"], "--line", "2")
+        self.assertEqual(json.loads(result.stdout), self.extra)
 
     def test_inventory_replay_and_consumers(self):
         case = self.case
@@ -100,9 +162,27 @@ class CopyDiscovery(unittest.TestCase):
             self.replay(session, expected)
             self.assertEqual([(r["start"], r["end"], len(r["sources"])) for r in session["ranges"]],
                              [(0, 1, 4), (1, 2, 3), (2, 3, 1), (1, 2, 1)])
+            # The continuing gzip stream wins over both physically larger files.
+            ids = {Path(c["src"]).name: c["source_id"] for u in case.rows() for c in u["copies"]}
+            continuing = ids["long.jsonl.gz"]
+            self.assertEqual([r["primary"] for r in session["ranges"]],
+                             [continuing, continuing, continuing, ids["b.jsonl"]])
+            self.assertEqual(session["source_id"], continuing)
+            self.assertEqual(session["src"], str(case.c / "long.jsonl.gz"))
+            branch = original[case.c / "b.jsonl"].partition(b"\n")[2]
+            self.assertEqual(session["size"], len(gzip.decompress(original[case.c / "long.jsonl.gz"])) + len(branch))
+            self.assertNotIn("decoded_sha256", session)
+            self.assertEqual([r["primary"] for r in fork["ranges"]], [ids["fork.jsonl"]])
+            self.assertEqual(fork["src"], str(case.c / "fork.jsonl"))
+            fork_data = original[case.c / "fork.jsonl"]
+            self.assertEqual(fork["size"], len(fork_data))
+            self.assertEqual(fork["decoded_sha256"], hashlib.sha256(fork_data).hexdigest())
+            self.assertEqual(session["uncertainty"], [])
             if not reverse:
-                first = session["ranges"]
-            self.assertEqual(session["ranges"], first)
+                first = manifest["sessions"]
+            self.assertEqual(manifest["sessions"], first)
+            self.assertEqual([c["source_id"] for c in session["copies"]], sorted(session["decoded"]))
+            self.assertEqual(list(session["decoded"]), sorted(session["decoded"]))
             snapshot = self.output.read_bytes()
             case.cli("weave-run.py", "prepare", "--workdir", case.work)
             self.assertEqual(self.output.read_bytes(), snapshot)

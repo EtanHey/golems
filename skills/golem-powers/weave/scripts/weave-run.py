@@ -152,7 +152,18 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
     return tracking, delegates
 
 
-def _copy_window(copy, cutoff, provider, key, index=None):
+def _declared_ids(row):
+    """Collect every declaration, including conflicts that metadata() would overwrite."""
+    from condense import obj, string
+
+    ids = [row.get("sessionId"), row.get("session_id")]
+    if row.get("type") == "session_meta":
+        payload = obj(row.get("payload"))
+        ids.extend((payload.get("id"), payload.get("session_id")))
+    return {value for value in ids if string(value)}
+
+
+def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True):
     """Bind one copy to its native key and recover its inclusive census window.
 
     Mirror domain_scan's in-window metadata pass. Its source-id fallback for
@@ -161,7 +172,8 @@ def _copy_window(copy, cutoff, provider, key, index=None):
     from condense import claude_parent, empty_meta, metadata, native_key, obj, string
 
     meta = empty_meta(provider)
-    if provider == "claude" and claude_parent(Path(copy["src"])):
+    child_path = claude_parent(Path(copy["src"]))
+    if provider == "claude" and child_path:
         meta["is_subagent"] = True
     start = end = agent = None
     ids, agents, parents, forks = set(), set(), set(), set()
@@ -174,15 +186,12 @@ def _copy_window(copy, cutoff, provider, key, index=None):
         at = _utc(stamp) if stamp else None
         if index is not None:
             index.add(line, row, at is not None and at > cutoff)
-        if at is None:
+        if at is None and require_window:
             continue
-        if at <= cutoff:
-            start, end = min(start or at, at), max(end or at, at)
-            # metadata() retains just one ID. Check all declarations before
-            # treating a suffix as an extension of the same session.
-            ids.update(filter(None, (string(row.get("sessionId")), string(row.get("session_id")))))
-            if typ == "session_meta":
-                ids.update(filter(None, (string(payload.get("id")), string(payload.get("session_id")))))
+        if at is None or at <= cutoff:
+            if at is not None:
+                start, end = min(start or at, at), max(end or at, at)
+            ids.update(_declared_ids(row))
             if agent_id := string(row.get("agentId")):
                 agents.add(agent_id)
             for source in (row, payload if typ in ("session_meta", "turn_context") else {}):
@@ -195,6 +204,8 @@ def _copy_window(copy, cutoff, provider, key, index=None):
                 parents.add(parent_id)
             # Give the selector only identity fields, never content or workspace metadata.
             identity = {k: row.get(k) for k in ("type", "sessionId", "session_id", "isSidechain", "is_subagent")}
+            if isinstance(row.get("message"), dict):
+                identity["message"] = {}  # Preserve the selector's harness hint without content.
             identity["payload"] = {k: payload.get(k) for k in ("id", "session_id", "isSidechain", "is_subagent")}
             if isinstance(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"), dict):
                 identity["payload"]["source"] = {"subagent": {"thread_spawn": {}}}
@@ -202,14 +213,21 @@ def _copy_window(copy, cutoff, provider, key, index=None):
                 identity["payload"]["source"] = payload["source"]
             metadata(identity, meta, set())
             agent = agent or string(row.get("agentId"))
-    if start is None:
+    if require_window and start is None:
         raise ValueError("missing tracking window")
     sid = meta["session_id"]
-    shared = provider == "claude" and meta["is_subagent"]
-    if (not sid or not sid.strip() or ids != {sid} or (shared and (not agent or not agent.strip() or agents != {agent})) or
-            native_key(provider, sid, agent if shared else None) != key):
+    if not sid or not sid.strip() or ids != {sid}:
         raise ValueError("domain copy identity mismatch")
-    return start, end, meta["is_subagent"], parents, forks
+    # V1 exclusions omit the provider. Without export evidence the key must
+    # still match a supported provider using that provider's child-id rule.
+    harness = meta["harness"]
+    for candidate in (harness,) if harness else ("claude", "codex"):
+        shared = candidate == "claude" and (meta["is_subagent"] or child_path)
+        if shared and (not agent or not agent.strip() or agents != {agent}):
+            continue
+        if native_key(candidate, sid, agent if shared else None) == key:
+            return start, end, meta["is_subagent"], parents, forks
+    raise ValueError("domain copy identity mismatch")
 
 
 def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
@@ -224,9 +242,7 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
                 not isinstance(unit["copies"], list) or not unit["copies"]):
             raise ValueError("inconsistent domain disposition")
         known.add(key)
-        # Exclusions omit the provider. Its independent source is the export,
-        # even for rows without a matching folder or any tracking intervals.
-        provider, intervals = tracking.get(key, (unit.get("provider"), ()))
+        provider, intervals = tracking.get(key, (unit["provider"] if admitted else None, ()))
         if admitted and provider != unit["provider"]:
             raise ValueError("inconsistent export provider")
         indexes, starts, ends, flags, parents, forks = {}, set(), set(), set(), set(), set()
@@ -246,12 +262,22 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
                     raise ValueError("domain source identity mismatch")
             sources.add(source)
             paths.add(src)
-            if admitted and key == source:
-                raise ValueError("missing native session identity")
-            if admitted:
-                indexes[source] = CopyIndex(compare=len(unit["copies"]) > 1)
-            if admitted or key in tracking:
-                start, end, native, origins, branched = _copy_window(copy, cutoff, provider, key, indexes.get(source))
+            empty = False
+            if key == source:
+                if admitted or key in tracking:
+                    raise ValueError("missing native session identity")
+                # Source-id fallback is only for unidentified exclusions.
+                # Even an undated or future declaration rules it out.
+                empty = True
+                for _, row in decoded_records(copy, allow_empty=True):
+                    empty = False
+                    if _declared_ids(row):
+                        raise ValueError("unexpected native session identity")
+            else:
+                if admitted:
+                    indexes[source] = CopyIndex(compare=len(unit["copies"]) > 1)
+                start, end, native, origins, branched = _copy_window(
+                    copy, cutoff, provider, key, indexes.get(source), require_window=admitted or key in tracking)
                 starts.add(start)
                 ends.add(end)
                 flags.add(native)
@@ -260,11 +286,6 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
                 if any(lo <= end and (hi is None or start < hi) for lo, hi in intervals):
                     hits.add(key)
             if not admitted:
-                # No native identity can be recovered from an empty stream.
-                # Leave it on the physical exclusion ledger, never infer a mirror.
-                empty = False
-                if key == source:
-                    empty = sum(1 for _ in decoded_records(copy, allow_empty=True)) == 0
                 excluded_copies.append(dict(unit_id=key, source_id=source, reason=unit["reason"], empty=empty))
         if admitted:
             kind = "native" if True in flags else "main" if False in flags else "unknown"
@@ -408,7 +429,7 @@ def discover_domain(args):
     except (AttributeError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
         raise ValueError("invalid or incomplete domain inventory") from None
     sessions = {}
-    for key, unit in units.items():
+    for key, unit in sorted(units.items()):
         plan = unit["plan"]
         primary = plan["ranges"][0]["primary"]
         copy = next(c for c in unit["copies"] if c["source_id"] == primary)
@@ -418,11 +439,15 @@ def discover_domain(args):
             size += end - start
         # src is the first primary for compatibility. Only ranges describe
         # the complete ordered stream when branches diverge.
+        uncertainty = list(unit["uncertainty"])
+        if sum(span["start"] == 0 for span in plan["ranges"]) > 1:
+            uncertainty.append(f"{key}: no shared first event")
+        copies = sorted(unit["copies"], key=lambda c: c["source_id"])
         sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],
-                             source_id=primary, copies=unit["copies"], mac=unit["mac"],
+                             source_id=primary, copies=copies, mac=unit["mac"],
                              kind=unit["kind"], is_native=unit["is_native"], month=unit["month"],
                              size=size, mtime=copy["mtime"], centerpiece=False,
-                             uncertainty=unit["uncertainty"], **plan)
+                             uncertainty=uncertainty, **plan)
         if size == plan["decoded"][primary]["size"] and all(span["primary"] == primary for span in plan["ranges"]):
             sessions[key]["decoded_sha256"] = plan["decoded"][primary]["sha256"]
     wd = Path(args.workdir)

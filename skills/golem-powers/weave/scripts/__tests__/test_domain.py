@@ -807,7 +807,7 @@ class Domain(unittest.TestCase):
         self.discover()
         session, = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"]
         self.assertEqual(session["src"], str(plain))
-        self.assertEqual(session["copies"], self.rows()[0]["copies"])
+        self.assertEqual(session["copies"], sorted(self.rows()[0]["copies"], key=lambda c: c["source_id"]))
 
     def test_gzip_divergent_or_extended_mirror_keeps_both_ranges(self):
         archive, data = self.archive_fixture()
