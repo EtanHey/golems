@@ -16,6 +16,9 @@ Subcommands:
               the window → workdir/corpus-manifest.json
   discover  --hours 0 --workdir DIR --domain-manifest FILE --t3-metadata EXPORT
               --domain-config MAP   reconcile using the census inputs
+              [--partition LEDGER]  import only proved clean families. For a
+              census without an export replace --t3-metadata EXPORT with
+              --t3 unavailable (partition only). See domain_partition.py.
   prepare   --workdir DIR [--digest-min-mb 0.5]
               per session: (large Claude) run session-miner.py → digest, then
               prepare-mine-context.py → workdir/mine-context/<label>.md
@@ -99,15 +102,10 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
     from condense import native_key
 
     domain = json.loads(config.read_text(), object_pairs_hook=_unique_fields)
-    export = json.loads(metadata.read_text(), object_pairs_hook=_unique_fields)
-    for document in (domain, export):
-        if type(document["schema_version"]) is not int or document["schema_version"] != 1:
-            raise ValueError("invalid census input version")
-    if (domain["domain"] != receipt["domain"] or not isinstance(domain["paths"], list) or
+    if (type(domain["schema_version"]) is not int or domain["schema_version"] != 1 or
+            domain["domain"] != receipt["domain"] or not isinstance(domain["paths"], list) or
             not isinstance(domain.get("aliases", []), list) or
-            hashlib.sha256(json.dumps(domain, sort_keys=True).encode()).hexdigest() != receipt["map_sha256"] or
-            set(export) != {"schema_version", "as_of", "sessions"} or
-            _utc(export["as_of"]) != cutoff or not isinstance(export["sessions"], list)):
+            hashlib.sha256(json.dumps(domain, sort_keys=True).encode()).hexdigest() != receipt["map_sha256"]):
         raise ValueError("mismatched census inputs")
 
     def interval(spec):
@@ -129,6 +127,13 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
 
     roots = [interval(entry if isinstance(entry, dict) else {"path": entry})
              for entry in domain["paths"] + domain.get("aliases", [])]
+    if metadata is None:
+        return {}, {}
+    export = json.loads(metadata.read_text(), object_pairs_hook=_unique_fields)
+    if (type(export["schema_version"]) is not int or export["schema_version"] != 1 or
+            set(export) != {"schema_version", "as_of", "sessions"} or
+            _utc(export["as_of"]) != cutoff or not isinstance(export["sessions"], list)):
+        raise ValueError("mismatched census inputs")
     tracking, delegates = {}, {}
     for row in export["sessions"]:
         key = identity(row, ("tracked", "delegate_of"))
@@ -286,7 +291,7 @@ def _check_edges(edges, known, admitted, delegates):
             raise ValueError("unexplained domain ancestry")
 
 
-def _domain_inventory(path, metadata, config):
+def _domain_inventory(path, metadata, config, *, partition=None, unavailable=False):
     """Reconcile the v1 census before choosing any sources or touching the workdir.
 
     v1 has no independently verified exception list. An open tail needs a
@@ -294,12 +299,17 @@ def _domain_inventory(path, metadata, config):
     export row needs certified window evidence. Neither can be self-certified
     in coverage.json. Until those proofs exist, repair and rerun selection.
     """
-    receipt = json.loads(path.with_name("coverage.json").read_text())
+    if unavailable and (partition is None or metadata is not None):
+        raise ValueError("unavailable requires a partition and no export")
+    if not unavailable and metadata is None:
+        raise ValueError("missing tracking export")
+    receipt = json.loads(path.with_name("coverage.json").read_text(), object_pairs_hook=_unique_fields)
     data = path.read_bytes()
     cutoff = _utc(receipt["as_of"])
     if (type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1 or
-            receipt["valid"] is not True or receipt["complete"] is not True or
-            receipt["t3"] != "available" or not isinstance(receipt["domain"], str) or
+            receipt["valid"] is not True or receipt["complete"] is not (not unavailable) or
+            receipt["t3"] != ("unavailable" if unavailable else "available") or
+            not isinstance(receipt["domain"], str) or
             not receipt["domain"].strip() or not isinstance(receipt["groups"], list) or
             not re.fullmatch("[0-9a-f]{64}", receipt["map_sha256"]) or
             receipt["decoders"] != ["jsonl", "jsonl.gz"] or
@@ -313,6 +323,13 @@ def _domain_inventory(path, metadata, config):
         if receipt["reconciliation_required"] is not True or receipt["unresolved_edge_reasons"] != {}:
             raise ValueError("inconsistent reconciliation evidence")
         gaps += breakdown
+    if unavailable:
+        # The selector records unknown tracking counts as null. Never turn
+        # these into measured zeroes or mark the whole census complete.
+        unknown = {"unmatched", "unexplained", "future_only"}
+        if any(receipt[k] is not None for k in gaps if k in unknown):
+            raise ValueError("inconsistent unavailable tracking counts")
+        gaps = tuple(k for k in gaps if k not in unknown)
     for field in gaps + ("physical", "admitted", "excluded", "duplicates", "undated_rows"):
         if type(receipt[field]) is not int or receipt[field] < 0:
             raise ValueError("invalid domain count")
@@ -322,9 +339,12 @@ def _domain_inventory(path, metadata, config):
     tracking, delegates = _tracking_evidence(metadata, config, receipt, cutoff)
     admitted = {}
     groups = Counter()
-    units = [json.loads(line) for line in data.splitlines()]
+    units = [json.loads(line, object_pairs_hook=_unique_fields) for line in data.splitlines()]
     with path.with_name("exclusions.jsonl").open() as exclusions:
-        known, hits = _check_dispositions(units, (json.loads(line) for line in exclusions), receipt, tracking, cutoff)
+        excluded = (json.loads(line, object_pairs_hook=_unique_fields) for line in exclusions)
+        if partition is not None:
+            excluded = list(excluded)
+        known, hits = _check_dispositions(units, excluded, receipt, tracking, cutoff)
     for unit in units:
         start, end = _utc(unit["started_at"]), _utc(unit["ended_at"])
         if (type(unit["schema_version"]) is not int or unit["schema_version"] != 1 or
@@ -354,25 +374,44 @@ def _domain_inventory(path, metadata, config):
             raise ValueError("inconsistent domain group")
     if groups:
         raise ValueError("missing domain group")
-    with path.with_name("edges.jsonl").open() as edges:
-        _check_edges((json.loads(line) for line in edges), known, admitted, delegates)
+    with path.with_name("edges.jsonl").open() as stream:
+        edges = [json.loads(line, object_pairs_hook=_unique_fields) for line in stream]
+        _check_edges(edges, known, admitted, delegates)
+    if partition is not None:
+        from domain_partition import validate_partition
+        ledger = partition.read_bytes()
+        document = json.loads(ledger, object_pairs_hook=_unique_fields)
+        if _utc(document["cutoff"]) != cutoff:
+            raise ValueError("partition cutoff mismatch")
+        clean, counts = validate_partition(document, admitted, excluded, edges, cutoff)
+        receipt["partition"] = dict(counts, sha256=hashlib.sha256(ledger).hexdigest())
+        if unavailable:
+            receipt["tracking_only"] = "UNMEASURED"
+        admitted = {key: admitted[key] for key in sorted(clean)}
     return receipt, admitted
 
 
 def discover_domain(args):
     try:
-        receipt, units = _domain_inventory(args.domain_manifest, args.t3_metadata, args.domain_config)
+        receipt, units = _domain_inventory(args.domain_manifest, args.t3_metadata, args.domain_config,
+                                          partition=args.partition, unavailable=args.t3 == "unavailable")
     except (AttributeError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
         raise ValueError("invalid or incomplete domain inventory") from None
     sessions = {}
     for key, unit in units.items():
         copy, size, decoded_sha256 = select_copy(unit["copies"])
+        if args.partition is not None:
+            if decoded_sha256 is not None and decoded_sha256 != unit["partition_digest"]:
+                raise ValueError("partition source changed")
+            decoded_sha256 = unit["partition_digest"]
         # Session size describes the decoded stream. Physical sizes, source
         # coordinates and operation line numbers stay with their original copies.
         sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],
                              source_id=copy["source_id"], copies=unit["copies"],
                              size=size, mtime=copy["mtime"], centerpiece=False,
                              uncertainty=unit.get("uncertainty", []))
+        if args.t3 == "unavailable":
+            sessions[key]["coverage"] = "delegated descendants UNMEASURED"
         if decoded_sha256 is not None:
             sessions[key]["decoded_sha256"] = decoded_sha256
     wd = Path(args.workdir)
@@ -389,6 +428,10 @@ def discover_domain(args):
 
 def discover(args) -> int:
     census = [getattr(args, name, None) for name in ("domain_manifest", "t3_metadata", "domain_config")]
+    if args.partition is not None or args.t3 is not None:
+        if not args.partition or not args.domain_manifest or not args.domain_config or not (args.t3 or args.t3_metadata):
+            raise ValueError("partition requires --domain-manifest, --domain-config and --t3-metadata or --t3 unavailable")
+        return discover_domain(args)
     if any(census):
         if not all(census):
             raise ValueError("domain discovery requires --domain-manifest, --t3-metadata and --domain-config")
@@ -620,7 +663,10 @@ def main() -> int:
 
     d = sub.add_parser("discover"); d.set_defaults(func=discover)
     d.add_argument("--domain-manifest", type=Path, help="exact domain-units.jsonl with adjacent coverage.json")
-    d.add_argument("--t3-metadata", type=Path, help="v1 tracking export used for the domain census")
+    tracking = d.add_mutually_exclusive_group()
+    tracking.add_argument("--t3-metadata", type=Path, help="v1 tracking export used for the domain census")
+    tracking.add_argument("--t3", choices=["unavailable"], help="explicitly unmeasured T3 coverage (partition only)")
+    d.add_argument("--partition", type=Path, help="clean/deferred/unmeasured ledger for the entire admitted set")
     d.add_argument("--domain-config", type=Path, help="domain map used for the domain census")
     d.add_argument("--hours", type=float, default=24)
     d.add_argument("--workdir", required=True)

@@ -1,0 +1,201 @@
+"""Partition admission after full census reconciliation.
+
+The selection lead writes subset.json and pins its SHA-256 after eligibility
+checks. Required fields are cutoff (the census instant), integer admitted,
+clean, deferred and unmeasured_inside, and ledger (one row per admitted unit).
+Rows carry unit (native unit_id), family, bucket (clean/deferred/unmeasured)
+and why (reason codes, empty only for clean). Additional planning metadata
+cannot grant admission. Discovery records the digest of the exact bytes read.
+
+A family includes ledger links, census edges in either direction (including
+forks and excluded intermediates), and resolved native calls. A blocked
+family must be deferred in the input. Never silently change the signed counts.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import Counter, defaultdict
+from contextlib import closing
+from pathlib import Path
+
+from condense import DiskState, claude_parent, events, native_key, obj, string, unique_fields, utc
+from domain_source import decoded_lines, select_copy
+
+
+def _ledger(document, admitted, graph):
+    rows = document["ledger"]
+    if not isinstance(rows, list):
+        raise ValueError("invalid partition ledger")
+    seen, clean, families = set(), set(), {}
+    counts = Counter()
+    for row in rows:
+        key, family, bucket, why = row["unit"], row["family"], row["bucket"], row["why"]
+        if (key not in admitted or key in seen or not string(family) or not family.strip()
+                or bucket not in ("clean", "deferred", "unmeasured")
+                or not isinstance(why, list) or bool(why) != (bucket != "clean")
+                or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", code) for code in why)):
+            raise ValueError("invalid partition row")
+        if any(row[k] != admitted[key][k] for k in ("provider", "kind", "month") if k in row):
+            raise ValueError("partition identity mismatch")
+        seen.add(key)
+        _join(graph, key, families.setdefault(family, key))
+        counts[bucket] += 1
+        if bucket == "clean":
+            clean.add(key)
+    expected = dict(admitted=len(admitted), clean=counts["clean"], deferred=counts["deferred"],
+                    unmeasured_inside=counts["unmeasured"])
+    if seen != admitted.keys() or any(type(document[k]) is not int or document[k] != n
+                                      for k, n in expected.items()):
+        raise ValueError("unbalanced partition")
+    return clean, expected
+
+
+def _join(graph, a, b):
+    graph[a].add(b)
+    graph[b].add(a)
+
+
+# Only structured tool calls and their own returns constitute evidence.
+# Task handles, names in prose and a caller's asserted bound are insufficient.
+_FAMILY_TOOL = re.compile(r"(?:^|__|[./])(?:agent|task|spawn(?:_agent)?|delegate(?:_task)?|"
+                          r"(?:t3_thread_)?handoff)$", re.I)
+_TARGETS = ("agent_id", "agentId", "childThreadId", "child_thread_id", "threadId", "thread_id",
+            "sessionId", "session_id", "child_session_id", "childSessionId", "newThreadId")
+
+
+def _targets(body, details):
+    if details.get("is_error") or details.get("isError"):
+        return set()
+    try:
+        value = json.loads(body, object_pairs_hook=unique_fields)
+    except ValueError:
+        value = {}
+    targets = set()
+    for result in (details, obj(value), obj(obj(value).get("structuredContent"))):
+        if result.get("isError") or result.get("error"):
+            return set()
+        for field in _TARGETS:
+            if ident := string(result.get(field)):
+                targets.add(ident)
+    return targets
+
+
+def _native(unit, cutoff, state):
+    """Index identifiers only. Resolve returns after all sessions are known."""
+    copy, _, fingerprint = select_copy(unit["copies"])
+    provider = unit.get("provider")
+    state.reset()
+    sessions, agents, parents, future = set(), set(), set(), set()
+    calls, family_calls, results = Counter(), set(), defaultdict(list)
+    bad = in_window = undated = False
+    digest = hashlib.sha256()
+    for line in decoded_lines(dict(copy, decoded_sha256=fingerprint)):
+        digest.update(line)
+        row = json.loads(line, object_pairs_hook=unique_fields)
+        typ = row.get("type")
+        payload = obj(row.get("payload")) if typ in ("session_meta", "turn_context") else {}
+        stamp = row.get("timestamp") or payload.get("timestamp")
+        sid = (string(payload.get("id")) or string(payload.get("session_id")) if typ == "session_meta"
+               else string(row.get("sessionId")) or string(row.get("session_id")))
+        if not stamp:
+            undated = True
+        elif utc(stamp) > cutoff:
+            if sid:
+                future.add(sid)
+            continue
+        else:
+            in_window = True
+        if sid:
+            sessions.add(sid)
+        if agent := string(row.get("agentId")):
+            agents.add(agent)
+        for record in (row, payload):
+            for field in ("parentSessionId", "parent_session_id", "forkedFromId"):
+                if parent := string(record.get(field)):
+                    parents.add(parent)
+        spawn = obj(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"))
+        if spawn:
+            if parent := string(spawn.get("parent_thread_id")):
+                parents.add(parent)
+            else:
+                bad = True
+        # Exclusions lack a provider. Record type distinguishes the two native
+        # formats even when the identity record comes after the call.
+        harness = provider or ("codex" if typ in ("response_item", "session_meta", "event_msg") else "claude")
+        for kind, name, body, details, ident in events(row, harness, state):
+            if kind == "tool_call":
+                if string(ident):
+                    calls[ident] += 1
+                if _FAMILY_TOOL.search(name or ""):
+                    if not stamp or not string(ident):
+                        bad = True
+                    else:
+                        family_calls.add(ident)
+            elif kind == "tool_result" and ident in family_calls:
+                results[ident].append(_targets(body, details) if stamp else set())
+    key = unit["unit_id"]
+    # An excluded future-only copy can certify an outside target only from
+    # decoded timestamps and a unique identity. No ledger boolean can do so.
+    if not in_window and not undated and len(future) == 1 and "provider" not in unit:
+        return future, [], False, digest.hexdigest()
+    aliases = set()
+    if len(sessions) == 1:
+        sid, = sessions
+        if native_key("codex", sid) == key or native_key("claude", sid) == key:
+            aliases.add(sid)
+        elif len(agents) == 1 and native_key("claude", sid, next(iter(agents))) == key:
+            aliases.update(agents)
+            if not parents and (parent := claude_parent(Path(copy["src"]))):
+                parents.add(parent.stem)
+            if not parents:
+                bad = True
+    if not aliases:
+        bad = True
+    targets = [{parent} for parent in parents]
+    for ident in family_calls:
+        if calls[ident] != 1 or len(results[ident]) != 1 or not results[ident][0]:
+            bad = True
+        else:
+            targets.append(results[ident][0])
+    return aliases, targets, bad, digest.hexdigest()
+
+
+def validate_partition(document, admitted, excluded, edges, cutoff):
+    graph = defaultdict(set)
+    clean, counts = _ledger(document, admitted, graph)
+    for edge in edges:
+        _join(graph, edge["child"], edge["parent"])
+
+    aliases, references = defaultdict(set), {}
+    blocked = admitted.keys() - clean
+    state = DiskState(":memory:")
+    with closing(state.db):
+        for unit in [*admitted.values(), *excluded]:
+            key = unit["unit_id"]
+            names, references[key], bad, digest = _native(unit, cutoff, state)
+            if key in clean:
+                unit["partition_digest"] = digest
+            if bad:
+                blocked.add(key)
+            for name in names:
+                aliases[name].add(key)
+
+    for key, calls in references.items():
+        for names in calls:
+            matches = set().union(*(aliases[name] for name in names))
+            if len(matches) != 1 or key in matches or any(not aliases[name] for name in names):
+                blocked.add(key)
+            for target in matches:
+                _join(graph, key, target)
+
+    pending = list(blocked)
+    while pending:
+        key = pending.pop()
+        for other in graph[key] - blocked:
+            blocked.add(other)
+            pending.append(other)
+    if clean & blocked:
+        raise ValueError("partition includes an unbounded or deferred family")
+    return clean, counts
