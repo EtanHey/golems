@@ -59,13 +59,10 @@ def verify(name, output, expected):
         require(line == expected)
         return {"total": 0, "mode": "scan"}
     if name == "residual-count":
-        # This interface emits a Python dictionary, unlike the JSON counters.
-        tree = ast.parse(line, mode="eval")
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Dict):
-                keys = [ast.literal_eval(k) for k in node.keys]
-                require(len(keys) == len(set(keys)))
-        report = ast.literal_eval(tree)
+        # The scanner prints a Python dictionary. Round-trip its representation
+        # so comments and duplicate keys cannot disappear during parsing.
+        report = ast.literal_eval(line)
+        require(repr(report) == line)
     else:
         report = json.loads(line, object_pairs_hook=unique)
     # Python equality alone treats False, 0.0 and 0 as the same count.
