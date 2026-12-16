@@ -11,12 +11,20 @@ domain, paths and optional aliases (absolute strings or {path,start?,end?}),
 tools (exact name to build/publish/answers) and commands (operation to argv
 prefix). A v1 T3 export has as_of and sessions with provider, session_id,
 optional agent_id, tracked [{path,start,end?}] and delegate_of {provider,
-session_id,agent_id?}. Intervals are half-open, the session and cutoff inclusive.
+session_id,agent_id?}. Intervals are nonempty and half-open, the session and
+cutoff inclusive. Validate the entire export before joining. Unknown fields,
+including unsupported coverage claims or gap records, require a schema update.
 edges.jsonl includes excluded units. Only resolved native and delegate links
 carry selection downstream. Descendant-only units have reason "descendant"
 and retain empty per-copy reasons. Forks are context, never spawn evidence.
-Missing endpoints and conflicting native parents count as unresolved_edges.
-These gaps and cyclic ancestry prevent complete coverage.
+Missing spawn endpoints and conflicting parents count as unresolved_edges.
+Missing fork sources are counted separately. Unselected descendants of pending
+parents remain pending. These gaps and cycles prevent complete local selection.
+coverage.complete concerns only supplied evidence. unmatched includes both
+future_only (only later dated records observed) and unexplained rows. Both hold
+selection pending independent reconciliation. v1 cannot certify an outside
+exception or detect omitted export rows. reconciliation_required always applies
+even to a complete local selection. Compare against an independent denominator.
 Shell prefixes match simple commands including env/assignments and sh, bash
 or zsh -c/-lc. Unexplained wrappers are flagged for adjudication. Undated
 evidence and incomplete live tails are reported per unit. A valid inventory
@@ -708,6 +716,51 @@ def native_key(provider, session, agent=None):
     return digest(json.dumps([provider, session, agent]))
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate export field")
+    return fields
+
+
+def tracking_export(path, cutoff):
+    """Validate every v1 row, including rows with no local source."""
+    export = json.loads(path.read_text(), object_pairs_hook=unique_fields)
+    if (not isinstance(export, dict) or set(export) != {"schema_version", "as_of", "sessions"}
+            or type(export["schema_version"]) is not int or export["schema_version"] != 1
+            or utc(export["as_of"]) != cutoff or not isinstance(export["sessions"], list)):
+        raise ValueError("invalid tracking export")
+
+    def identity(row, extra=()):
+        if (not isinstance(row, dict) or row.keys() - {"provider", "session_id", "agent_id"} - set(extra)
+                or row["provider"] not in ("claude", "codex")
+                or not (string(row["session_id"]) or "").strip()
+                or (row.get("agent_id") is not None and not (string(row["agent_id"]) or "").strip())):
+            raise ValueError("invalid tracking identity")
+        return native_key(row["provider"], row["session_id"], row.get("agent_id"))
+
+    tracked = {}
+    for row in export["sessions"]:
+        key = identity(row, ("tracked", "delegate_of"))
+        if key in tracked:
+            raise ValueError("duplicate session")
+        parent = identity(row["delegate_of"]) if row.get("delegate_of") is not None else None
+        if not isinstance(row.get("tracked", []), list):
+            raise ValueError("invalid tracked folders")
+        intervals = []
+        for folder in row.get("tracked", []):
+            if (not isinstance(folder, dict) or folder.keys() - {"path", "start", "end"}
+                    or not string(folder["path"]) or not folder["path"].startswith(("/", "~/"))):
+                raise ValueError("invalid tracked path")
+            start = utc(folder["start"])
+            end = utc(folder["end"]) if folder.get("end") is not None else None
+            if end is not None and start >= end:
+                raise ValueError("invalid tracked interval")
+            intervals.append((folder["path"], start, end))
+        tracked[key] = dict(delegate_of=parent, tracked=intervals)
+    return tracked
+
+
 def simple_commands(command):
     """Yield (argv, receives_pipe) at unquoted operators. Arrays are already tokenized."""
     if isinstance(command, list) and all(isinstance(arg, str) for arg in command):
@@ -791,7 +844,7 @@ def operations(tool, body, config):
             yield "adjudicate"
 
 
-def domain_scan(path, provider, size, args, state, config, cutoff, matches, counts):
+def domain_scan(path, provider, size, args, state, config, cutoff, matches, counts, outside_dates):
     state.reset()
     meta = empty_meta(provider)
     parent = claude_parent(path) if provider == "claude" else None
@@ -801,7 +854,13 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
     parents, spawns, forks = set(), set(), set()
     reasons, calls, pending, uncertainty = set(), [], {}, set()
     adjudicate_lines = set()
+    # Record only identity and date quality outside the window. Never group
+    # these copies under an in-window unit or use their paths, edges or events.
+    outside_keys = set()
+    all_future = True
     for line, row, error, _ in records(path, size, args.max_record_bytes, live=True):
+        if error:
+            all_future = False
         if error == "open_tail":
             counts["open_tail"] += 1
             uncertainty.add(error)
@@ -814,13 +873,26 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
         try:
             stamp = utc(row.get("timestamp") or payload.get("timestamp"))
         except (AttributeError, ValueError, OverflowError):
+            stamp = None
+            all_future = False
             counts["undated_rows"] += 1
             if any(string(source.get("cwd")) for source in (row, payload)):
                 uncertainty.add("undated_cwd")
             if typ != "user" and any(event[0] == "tool_call" for event in events(row, provider, state)):
                 uncertainty.add("undated_tool_call")
-            continue
-        if stamp > cutoff:
+        if stamp is None or stamp > cutoff:
+            if typ == "session_meta":
+                sid = string(payload.get("id")) or string(payload.get("session_id"))
+            else:
+                sid = string(row.get("sessionId")) or string(row.get("session_id"))
+            if stamp is None and sid and typ != "summary":
+                uncertainty.add("undated_identity")
+            shared = provider == "claude" and (parent or row.get("isSidechain") or row.get("is_subagent"))
+            agent_id = string(row.get("agentId")) if shared else None
+            if sid and (not shared or agent_id):
+                outside_keys.add(native_key(provider, sid, agent_id))
+            elif sid:
+                all_future = False
             continue
         start, end = min(start or stamp, stamp), max(end or stamp, stamp)
         metadata(row, meta, set())
@@ -854,6 +926,10 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
                 status = "failed" if outcomes(kind, body, details) else "returned"
                 for call in pending.pop(str(ident)):
                     call["status"] = status
+    only_future = all_future and start is None and len(outside_keys) == 1
+    for identity in outside_keys:
+        if identity in outside_dates:
+            outside_dates[identity] = only_future and outside_dates[identity] is not False
     sid, native = meta["session_id"], meta["is_subagent"]
     source_id = digest(file_unit_id(args.mac, path))
     # A Claude child may share its parent's id. A filename alone never proves a mirror.
@@ -875,31 +951,42 @@ def domain_graph(grouped, tracked, reasons, counts):
     children = defaultdict(set)
     for key, items in grouped.items():
         provider = items[0]["provider"]
-        parents = {p for item in items if item["native"] for p in item["parents"]}
-        if len(parents) > 1:
-            gaps[key].add("conflicting_parents")
+        parents = {native_key(provider, p) for item in items if item["native"] for p in item["parents"]}
         if not parents and any(item["native"] and item["start"] for item in items):
             gaps[key].add("missing_parent_id")
         for parent in parents:
-            links.add(("native", native_key(provider, parent), key))
+            links.add(("native", parent, key))
+        if delegate := tracked.get(key, {}).get("delegate_of"):
+            parents.add(delegate)
+        if len(parents) > 1:
+            gaps[key].add("conflicting_parents")
         for item in items:
+            if item["copy"]["uncertainty"]:
+                gaps[key].update(item["copy"]["uncertainty"])
             for fork in item["forks"]:
                 links.add(("fork", native_key(provider, fork), key))
     for key, session in tracked.items():
-        if delegate := session.get("delegate_of"):
-            parent = native_key(delegate["provider"], delegate["session_id"], delegate.get("agent_id"))
+        if parent := session["delegate_of"]:
             links.add(("delegate", parent, key))
 
-    counts["unresolved_edges"] = 0
+    missing_forks = set()
+    unresolved = Counter()
     for kind, parent, child in links:
-        if parent not in grouped or child not in grouped:
-            counts["unresolved_edges"] += 1
+        if kind == "fork":
+            if parent not in grouped:
+                missing_forks.add(parent)
+        elif parent not in grouped or child not in grouped:
             if child in grouped:
                 gaps[child].add("missing_parent")
-        elif kind == "native" and "conflicting_parents" in gaps.get(child, ()):
-            counts["unresolved_edges"] += 1
-        elif kind in ("native", "delegate"):
+                unresolved["missing_parent"] += 1
+            else:
+                unresolved["missing_child" if parent in grouped else "missing_both"] += 1
+        elif "conflicting_parents" in gaps.get(child, ()):
+            unresolved["conflicting_parents"] += 1
+        else:
             children[parent].add(child)
+    counts["missing_fork_sources"] = len(missing_forks)
+    counts["unresolved_edges"] = sum(unresolved.values())
 
     # Peeling roots leaves only cycles and units whose ancestry runs through
     # one. Report them even in an excluded component with no direct hits.
@@ -920,7 +1007,21 @@ def domain_graph(grouped, tracked, reasons, counts):
             if not reasons[child]:
                 reasons[child].add("descendant")
                 pending.append(child)
-    return sorted(links), gaps
+    # Positive evidence wins. Only a dependent negative needs the parent's
+    # decision. Seed every unresolved component once, including cycles.
+    pending = [key for key in gaps if not reasons[key]]
+    visited = set(pending)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if not reasons[child] and child not in visited:
+                visited.add(child)
+                pending.append(child)
+    # A seed can also depend on another pending unit. Ignore self-links.
+    for parent in visited:
+        for child in children.get(parent, ()):
+            if child != parent and child in visited:
+                gaps[child].add("ancestor_adjudicate")
+    return sorted(links), gaps, unresolved
 
 
 def domain_census(args, roots, out, stage, state):
@@ -950,28 +1051,21 @@ def domain_census(args, roots, out, stage, state):
         return any((not lo or lo <= end and (not until or lo < until)) and (not hi or start < hi) and path.is_relative_to(root)
                    for root, lo, hi in paths)
 
-    tracked = {}
-    if args.t3_metadata:
-        export = json.loads(args.t3_metadata.read_text())
-        if export["schema_version"] != 1 or utc(export["as_of"]) != cutoff:
-            raise ValueError("stale export")
-        for session in export["sessions"]:
-            key = native_key(session["provider"], session["session_id"], session.get("agent_id"))
-            if key in tracked:
-                raise ValueError("duplicate session")
-            tracked[key] = session
+    tracked = tracking_export(args.t3_metadata, cutoff) if args.t3_metadata else {}
     outside = set()
     physical = discover(roots, state, archives=True, outside=outside) + len(outside)
     counts = Counter(physical=physical, admitted=0, excluded=len(outside), duplicates=0,
                      parse_errors=0, undated_rows=0, open_tail=0, uncertain_units=0, outside_root=len(outside))
     grouped = {}
+    # None = unseen, True = future-only, False = ambiguous in at least one copy.
+    outside_dates = dict.fromkeys(tracked)
     for raw, provider, size, device, inode in state.db.execute(
             "SELECT path,harness,bytes,device,inode FROM files ORDER BY path"):
         path = Path(raw)
         stat = path.stat()
         if (stat.st_dev, stat.st_ino) != (device, inode):
             raise ValueError("source replaced")
-        key, item = domain_scan(path, provider, size, args, state, config, cutoff, matches, counts)
+        key, item = domain_scan(path, provider, size, args, state, config, cutoff, matches, counts, outside_dates)
         if path.stat().st_size != size or path.stat().st_mtime_ns != stat.st_mtime_ns:
             raise ValueError("source changed during selection")
         grouped.setdefault(key, []).append(item)
@@ -981,12 +1075,11 @@ def domain_census(args, roots, out, stage, state):
         for item in items:
             if not item["start"]:
                 continue
-            for folder in tracked.get(key, {}).get("tracked", []):
-                lo = max(item["start"], utc(folder["start"]))
-                hi = utc(folder["end"]) if folder.get("end") else None
-                if lo <= item["end"] and (not hi or lo < hi) and matches(folder["path"], lo, item["end"], hi):
+            for folder, start, hi in tracked.get(key, {}).get("tracked", []):
+                lo = max(item["start"], start)
+                if lo <= item["end"] and (not hi or lo < hi) and matches(folder, lo, item["end"], hi):
                     reasons[key].add("tracked")
-    links, gaps = domain_graph(grouped, tracked, reasons, counts)
+    links, gaps, unresolved = domain_graph(grouped, tracked, reasons, counts)
     groups = Counter()
     with (stage / "domain-units.jsonl").open("w") as units, (stage / "edges.jsonl").open("w") as edges, \
             (stage / "exclusions.jsonl").open("w") as exclusions:
@@ -996,7 +1089,7 @@ def domain_census(args, roots, out, stage, state):
             emit(edges, dict(kind=kind, parent=parent, child=child))
         for key, items in grouped.items():
             copies = [i["copy"] for i in items]
-            uncertainty = sorted(gaps.get(key, set()) | {reason for c in copies for reason in c["uncertainty"]})
+            uncertainty = sorted(gaps.get(key, ()))
             counts["uncertain_units"] += bool(uncertainty)
             counts["duplicates"] += len(copies) - 1
             provider = items[0]["provider"]
@@ -1020,12 +1113,17 @@ def domain_census(args, roots, out, stage, state):
                              copies=copies, uncertainty=uncertainty,
                              operations=[op for c in copies for op in c["operations"]]))
     valid = not counts["parse_errors"]
+    unmatched = tracked.keys() - grouped.keys()
+    future = sum(bool(outside_dates.get(key)) for key in unmatched)
     coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, **counts,
                     complete=valid and bool(args.t3_metadata) and not counts["uncertain_units"]
-                    and not counts["unresolved_edges"] and not outside,
+                    and not counts["unresolved_edges"] and not outside and not unmatched,
+                    unresolved_edge_reasons=dict(sorted(unresolved.items())), reconciliation_required=True,
                     valid=valid,
                     t3="available" if args.t3_metadata else "unavailable",
-                    unmatched=len(tracked.keys() - grouped.keys()) if args.t3_metadata else None,
+                    unmatched=len(unmatched) if args.t3_metadata else None,
+                    future_only=future if args.t3_metadata else None,
+                    unexplained=len(unmatched) - future if args.t3_metadata else None,
                     decoders=["jsonl", "jsonl.gz"], map_sha256=digest(json.dumps(config, sort_keys=True)),
                     sha256=digest((stage / "domain-units.jsonl").read_text()),
                     groups=[dict(mac=args.mac, provider=p, kind=k, month=m, count=n)
