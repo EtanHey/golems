@@ -29,7 +29,7 @@ class DomainDates(unittest.TestCase):
 
     def write(self, name, *rows, codex=False):
         path = (self.x if codex else self.c) / (name + ".jsonl")
-        path.write_text("".join(json.dumps(dict(sessionId=name, **row)) + "\n" for row in rows))
+        path.write_text("".join(json.dumps({"sessionId": name, **row}) + "\n" for row in rows))
 
     def select(self, mac="east", code=0):
         out, config, export = self.home / f"out-{mac}", self.home / "config", self.home / "export"
@@ -55,7 +55,77 @@ class DomainDates(unittest.TestCase):
         self.excluded = indexed("exclusions.jsonl")
         self.edges = rows("edges.jsonl")
         self.coverage = json.loads((out / "coverage.json").read_text())
-        self.assertEqual(self.coverage["physical"], len(self.units) + len(self.excluded))
+        self.assertEqual(self.coverage["physical"],
+                         sum(len(u["copies"]) for u in (*self.units.values(), *self.excluded.values())))
+
+    def test_metadata_matches_dated_identity_in_either_order(self):
+        dated = dict(type="user", timestamp=START, cwd="/sample")
+        for kind, fields in [
+            ("custom-title", dict(customTitle="sample")), ("mode", dict(mode="plan")),
+            ("atis-latch", dict(atis="x")), ("tools-used", dict(tools=["fetch"])),
+            ("last-prompt", dict(lastPrompt="sample", leafUuid="a")),
+            ("cost-state", dict(modelUsage={}, totalDuration=20)),
+            ("api-request-route", dict(provider="test")),
+        ]:
+            self.write(kind, dict(type=kind, **fields), dated, dict(type=kind, **fields))
+        self.select()
+        self.assertEqual(self.coverage["undated_rows"], 14)
+        self.assertEqual(self.coverage["uncertain_units"], 0)
+        self.assertTrue(self.coverage["complete"])
+
+    def check_metadata_pair(self, **change):
+        dated = dict(type="user", timestamp=START, cwd="/sample")
+        meta = dict(type="mode", mode="plan")
+        self.write("clean", dated, meta)
+        self.write("held", dated, meta, dict(meta, **change))
+        self.select()
+        self.assertEqual({k: u["uncertainty"] for k, u in self.units.items()},
+                         {"clean": [], "held": ["undated_identity"]})
+
+    def test_metadata_other_session(self):
+        self.check_metadata_pair(sessionId="other")
+
+    def test_metadata_unknown_type(self):
+        self.check_metadata_pair(type="unknown")
+
+    def test_metadata_with_call(self):
+        self.check_metadata_pair(message=dict(content=[dict(type="tool_use", name="fetch", input={})]))
+
+    def check_blob(self, *tail):
+        dated = dict(type="user", timestamp=START, cwd="/sample")
+        blob = dict(type="api-request-blob", message=dict(content="sample"))
+        self.write("bounded", dated, blob, blob, dict(dated, timestamp=BEFORE))
+        self.write("probe", dated, blob, *tail)
+        self.select()
+        self.assertEqual({k: u["uncertainty"] for k, u in self.units.items()},
+                         {"bounded": [], "probe": ["undated_identity"]})
+
+    def test_blob_before_next_dated_row(self):
+        self.check_blob(dict(type="user", timestamp=AFTER))
+
+    def test_blob_at_exclusive_cutoff(self):
+        self.check_blob(dict(type="user", timestamp=BOUND), dict(type="user", timestamp=BEFORE))
+
+    def test_blob_trailing(self):
+        self.check_blob()
+
+    def test_blob_next_session_differs(self):
+        self.check_blob(dict(type="user", timestamp=BEFORE, sessionId="other"),
+                        dict(type="user", timestamp=BEFORE))
+
+    def test_undated_rows_cannot_supply_identity_or_cross_files(self):
+        meta = dict(type="mode", mode="plan")
+        self.write("alone", meta)
+        self.write("other", dict(type="user", timestamp=START, cwd="/sample"),
+                   dict(type="api-request-blob", message=dict(content="sample")))
+        self.write("z-mirror", dict(type="user", timestamp=BEFORE, sessionId="other"))
+        self.write("foreign", dict(type="user", timestamp=START, cwd="/sample"), meta, codex=True)
+        self.select()
+        self.assertEqual(self.excluded["alone"]["uncertainty"], ["undated_identity"])
+        self.assertEqual(len(self.units), 2)
+        self.assertEqual(self.coverage["duplicates"], 1)
+        for unit in self.units.values():
+            self.assertEqual(unit["uncertainty"], ["undated_identity"])
 
     def test_exclusive_cutoff(self):
         for name, stamp in [("before", BEFORE), ("at", BOUND), ("after", AFTER),

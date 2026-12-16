@@ -150,6 +150,13 @@ class Domain(unittest.TestCase):
                     self.write(self.c / "mirror.jsonl", later)
             if shape.endswith("_mirror"):
                 path.with_suffix(".jsonl.gz").write_bytes(gzip.compress(path.read_bytes()))
+            if shape == "undated_id":
+                # A future row cannot vouch for an undated summary's identity.
+                self.assertFalse(self.select()["complete"])
+                excluded, = self.rows("exclusions.jsonl")
+                self.assertEqual(excluded["uncertainty"], ["undated_identity"])
+                self.assertEqual(excluded["reason"], "adjudicate")
+                continue
             self.assertIs(self.select()["complete"], True)
             for partition in (False, True):
                 with self.subTest(shape=shape, partition=partition):

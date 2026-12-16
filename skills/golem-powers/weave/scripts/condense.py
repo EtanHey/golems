@@ -1158,6 +1158,48 @@ class DomainRules:
                 yield "adjudicate"
 
 
+# Only observed Claude bookkeeping fields. events() ignores unknown envelopes,
+# so an empty event stream alone cannot rule out embedded messages or calls.
+CLAUDE_METADATA_FIELDS = {
+    "api-request-route": {"provider", "credential"},
+    "atis-latch": {"atis"},
+    "custom-title": {"customTitle"},
+    "last-prompt": {"lastPrompt", "leafUuid"},
+    "mode": {"mode"},
+    "tools-used": {"tools"},
+    "cost-state": {"hasUnknownModelCost", "modelUsage", "startTime", "totalAPIDuration",
+                   "totalAPIDurationWithoutRetries", "totalCostUSD", "totalDuration",
+                   "totalLinesAdded", "totalLinesRemoved", "totalToolDuration"},
+}
+
+
+def claude_bookkeeping(row):
+    fields = CLAUDE_METADATA_FIELDS.get(string(row.get("type")))
+    if not fields or row.keys() - {"type", "sessionId", "session_id"} - fields:
+        return False
+    for key, value in row.items():
+        if key == "tools":
+            if not isinstance(value, list) or not all(isinstance(tool, str) for tool in value):
+                return False
+        elif key == "modelUsage":
+            if not isinstance(value, dict) or not all(
+                    isinstance(stats, dict) and all(isinstance(n, (int, float)) for n in stats.values())
+                    for stats in value.values()):
+                return False
+        elif isinstance(value, (dict, list)):
+            return False
+    return True
+
+
+def declared_ids(row):
+    """Collect every declaration, including conflicts that metadata() would overwrite."""
+    ids = [row.get("sessionId"), row.get("session_id")]
+    if row.get("type") == "session_meta":
+        payload = obj(row.get("payload"))
+        ids.extend((payload.get("id"), payload.get("session_id")))
+    return {value for value in ids if string(value)}
+
+
 def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outside_dates):
     state.reset()
     meta = empty_meta(provider)
@@ -1172,6 +1214,8 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
     # these copies under an in-window unit or use their paths, edges or events.
     outside_keys = set()
     all_future = True
+    undated_sid = None
+    pending_blob = False
     for line, row, error, _ in records(path, size, args.max_record_bytes, live=True):
         if error:
             all_future = False
@@ -1194,13 +1238,25 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
                 uncertainty.add("undated_cwd")
             if typ != "user" and any(event[0] == "tool_call" for event in events(row, provider, state)):
                 uncertainty.add("undated_tool_call")
+        if pending_blob and stamp is not None:
+            # Only the very next dated row in this file can bound a run
+            # of request snapshots. Never borrow its timestamp or events.
+            if stamp >= cutoff or declared_ids(row) != {undated_sid}:
+                uncertainty.add("undated_identity")
+            pending_blob = False
+        if stamp is None and (ids := declared_ids(row)):
+            undated_sid = undated_sid or next(iter(ids))
+            if provider != "claude" or not undated_sid.strip() or ids != {undated_sid}:
+                uncertainty.add("undated_identity")
+            elif typ == "api-request-blob":
+                pending_blob = True
+            elif not claude_bookkeeping(row):
+                uncertainty.add("undated_identity")
         if stamp is None or stamp >= cutoff:
             if typ == "session_meta":
                 sid = string(payload.get("id")) or string(payload.get("session_id"))
             else:
                 sid = string(row.get("sessionId")) or string(row.get("session_id"))
-            if stamp is None and sid and typ != "summary":
-                uncertainty.add("undated_identity")
             shared = provider == "claude" and (parent or row.get("isSidechain") or row.get("is_subagent"))
             agent_id = string(row.get("agentId")) if shared else None
             if sid and (not shared or agent_id):
@@ -1246,6 +1302,8 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
         if identity in outside_dates:
             outside_dates[identity] = only_future and outside_dates[identity] is not False
     sid, native = meta["session_id"], meta["is_subagent"]
+    if pending_blob or (undated_sid and undated_sid != sid):
+        uncertainty.add("undated_identity")
     source_id = digest(file_unit_id(args.mac, path))
     # A Claude child may share its parent's id. A filename alone never proves a mirror.
     shared = provider == "claude" and native

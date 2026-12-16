@@ -397,6 +397,18 @@
       "timeout_s": 30
     },
     {
+      "id": "weave-undated-identity",
+      "metric": "Weave inventory-census distinguishes matching Claude metadata and bounded request blobs from uncertain identities",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "7f9e2025c29bd6a3e25ad03c258f674138a8ffc7",
+      "fix_sha": "ac79ee5f269d29abb2d24930e4d95b38f0a86c8a",
+      "command": "python3 -B -m unittest discover -s skills/golem-powers/weave/scripts/__tests__ -p test_domain_dates.py -k metadata_ -k blob_ -v",
+      "timeout_s": 30
+    },
+    {
       "id": "weave-p0a-index-join",
       "metric": "weave real CLI joins native P0A identities and selects content matches without requeueing unrelated sessions",
       "kind": "real",
