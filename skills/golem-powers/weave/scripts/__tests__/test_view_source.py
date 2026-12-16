@@ -25,10 +25,20 @@ def item(kind, **fields):
 
 LONG = "λ" * 2200 + "x\r\n"
 META = dict(type="session_meta", payload=dict(id="private-native-id"))
+ASK = dict(type="user", sessionId="private-native-id", message=dict(content="Check"))
+ANSWER = dict(type="assistant", message=dict(content="Done"))
 
 
 def context(turn):
     return dict(type="turn_context", payload=dict(turn_id=turn))
+
+
+def completed(kind, **fields):
+    return dict(type="event_msg", payload=dict(type="item_completed", item=dict(type=kind, **fields)))
+
+
+def command(ident, text):
+    return completed("CommandExecution", id=ident, command=text, aggregated_output=LONG, exit_code=7)
 
 
 NATIVE = [
@@ -67,6 +77,8 @@ class ViewSource(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        self.scratch = self.root / "private"
+        self.scratch.mkdir(mode=0o700)
         self.session = self.root / "selected.json"
         self.output = self.root / "source.json"
         self.view = self.root / "view"
@@ -100,15 +112,17 @@ class ViewSource(unittest.TestCase):
     def invoke(self, reason=None):
         result = subprocess.run([sys.executable, SCRIPTS / "view_source.py", self.session,
                                  self.output, "--stream", "demo",
+                                 "--scratch-dir", self.scratch,
                                  "--root", self.root, "--index", "index.json"],
                                 capture_output=True, timeout=15, umask=0)
         self.assertEqual(result.stderr, b"")
         if reason:
-            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.returncode, 2, result.stdout)
             self.assertEqual(json.loads(result.stdout), dict(disposition="defer", reason=reason))
             self.assertFalse(self.output.exists())
             return
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.receipt = json.loads(result.stdout)
         self.assertNotIn(b"private-native-id", result.stdout + self.output.read_bytes())
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
         return view_pack.read(self.output)
@@ -204,7 +218,253 @@ class ViewSource(unittest.TestCase):
     def test_gate_is_mandatory(self):
         self.inventory(NATIVE)
         (self.root / "index.json").unlink()
+        self.invoke("gate_unavailable")
+
+    def test_missing_gate_tool(self):
+        self.inventory(NATIVE)
+        (self.root / "shapes.py").unlink()
+        self.invoke("gate_unavailable")
+
+    def test_scratch_must_exist_and_be_private(self):
+        self.inventory(NATIVE)
+        self.scratch.chmod(0o755)
+        self.invoke("invalid_scratch")
+        self.scratch = self.root / "absent"
+        self.invoke("invalid_scratch")
+        self.assertFalse(self.scratch.exists())
+
+    def test_scanner_sees_only_private_scratch_and_cleanup(self):
+        self.inventory(NATIVE)
+        tool = self.root / "shapes.py"
+        tool.write_text(tool.read_text() +
+                        "for path in map(Path, sys.argv[-2:]):\n"
+                        f"    assert path.parent.parent == Path({str(self.scratch)!r})\n"
+                        "    assert path.stat().st_mode & 0o777 == 0o600\n")
+        self.invoke()
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_web_search_call_keeps_query_and_distinct_links(self):
+        web = item("web_search_call", status="completed", action=dict(type="search", query="find λ"))
+        self.inventory(NATIVE[:8] + [web, web] + NATIVE[8:])
+        source = self.invoke()
+        view_pack.expected(source)
+        self.assertEqual([(r["kind"], r["text"], r["tool"], r["call_id"])
+                          for r in source["events"][5:7]],
+                         [("call", "find λ", "web_search", "c1"), ("call", "find λ", "web_search", "c2")])
+        self.assertEqual([r["call_id"] for r in source["events"][7:-1]], ["c3", "c4", "c4", "c3"])
+
+    def test_reasoning_keeps_summaries_and_skips_only_empty(self):
+        summary = [dict(type="summary_text", text=t) for t in ("first", "second")]
+        self.inventory(NATIVE[:-1] + [item("reasoning", summary=[]),
+                                      item("reasoning", summary=summary), NATIVE[-1]])
+        rows = self.invoke()["events"]
+        self.assertEqual([(r["native_line"], r["kind"], r["text"]) for r in rows[-2:]],
+                         [(14, "outcome", "first\nsecond"), (15, "outcome", "Complete")])
+        self.assertEqual(len(rows), 11)
+
+    def test_attachment_prompt_is_mixed(self):
+        attachment = dict(type="attachment", attachment=dict(type="queued_command", prompt="Queued"))
+        self.inventory([ASK, attachment, ANSWER], "claude")
+        rows = self.invoke()["events"]
+        self.assertEqual([(r["kind"], r["text"]) for r in rows],
+                         [("ask", "Check"), ("ask", "Queued"), ("outcome", "Done")])
+        self.assertEqual(rows[1]["provenance"]["delivery"], "mixed")
+
+    def test_unknown_record_midstream(self):
+        records = [item("future_kind", text="lost"), dict(type="future"),
+                   dict(type="event_msg", payload=dict(type="future")),
+                   item("web_search_call", action={}), item("reasoning", content="lost")]
+        for i, record in enumerate(records):
+            with self.subTest(record=record):
+                self.output = self.root / f"unknown{i}.json"
+                self.inventory(NATIVE[:-1] + [record, NATIVE[-1]])
+                self.invoke("unprojected_record")
+
+    def test_unknown_final_record_cannot_certify_earlier_row(self):
+        self.inventory(NATIVE + [item("future_kind", text="lost")])
+        self.invoke("unprojected_record")
+
+    def test_claude_zero_row_allowlist_excludes_unknown(self):
+        metadata = [dict(type="summary"), dict(type="file-history-snapshot"),
+                    dict(type="system", level="info")]
+        self.inventory([ASK, *metadata, ANSWER], "claude")
+        self.assertEqual([r["native_line"] for r in self.invoke()["events"]], [1, 5])
+        self.output = self.root / "unknown.json"
+        self.inventory([ASK, *metadata, dict(type="future"), ANSWER], "claude")
+        self.invoke("unprojected_record")
+
+    def test_codex_zero_row_mirror_keeps_summary(self):
+        mirror = dict(type="event_msg", payload=dict(type="agent_reasoning", text="summary"))
+        self.inventory([META, context("first"), mirror, item("reasoning", summary="summary"), NATIVE[-1]])
+        self.assertEqual([r["native_line"] for r in self.invoke()["events"]], [4, 5])
+
+    def test_ordered_command_mirrors_and_repeats(self):
+        self.inventory([META, context("a"),
+                        item("function_call", name="exec", call_id="x", arguments='{"cmd":"one"}'),
+                        item("function_call", name="exec_command", call_id="y", arguments={"command": "two"}),
+                        item("function_call_output", call_id="y", output="second"),
+                        item("function_call_output", call_id="x", output="first"),
+                        command("x", "two"), command("y", "one"), command("z", "two"),
+                        command("again", "two"), context("b"), command("other", ["shell", "one"])])
+        source = self.invoke()
+        view_pack.pack(source, self.view, 512)
+        rows = view_pack.verify(source, self.view)["events"]
+        self.assertEqual([(r["native_line"], r["call_id"]) for r in rows[4:]],
+                         [(7, "c3"), (7, "c3"), (10, "c4"), (10, "c4"), (12, "c5"), (12, "c5")])
+        self.assertEqual(json.loads(rows[-2]["text"]), ["shell", "one"])
+        for row in rows[5::2]:
+            self.assertEqual((row["tool"], row["kind"]), ("command_execution", "result"))
+            self.assertEqual(json.loads(row["text"]), dict(aggregated_output=LONG, exit_code=7))
+        self.assertEqual(self.receipt["zero_rows"]["CommandExecution"], 2)
+
+    def test_file_change_mirror_and_full_result(self):
+        changes = {"sample": {"patch": "line"}}
+        result = dict(stdout=LONG, stderr="warning", status="completed")
+        self.inventory([META, context("a"),
+                        item("custom_tool_call", name="apply_patch", call_id="item:f", input="patch"),
+                        item("custom_tool_call_output", call_id="item:f", output="ok"),
+                        completed("FileChange", id="m", command="patch", output="ok"),
+                        completed("FileChange", id="f", changes=changes, **result)])
+        rows = self.invoke()["events"]
+        self.assertEqual([(r["kind"], r["tool"], r["call_id"]) for r in rows[2:]],
+                         [("call", "file_change", "c2"), ("result", "file_change", "c2")])
+        self.assertEqual(json.loads(rows[2]["text"]), changes)
+        self.assertEqual(json.loads(rows[3]["text"]), result)
+        self.assertEqual(self.receipt["zero_rows"]["FileChange"], 1)
+
+    def test_action_matches_only_same_turn_exact_command(self):
+        self.inventory([META, context("one"),
+                        item("function_call", name="exec", call_id="s", arguments='{"cmd":"one"}'),
+                        item("function_call_output", call_id="s", output="ok"),
+                        completed("CommandExecution", id="s", command="one ", output=LONG),
+                        context("two"), command("t", "one")])
+        rows = self.invoke()["events"]
+        self.assertEqual([r["text"] for r in rows[2:5]], ["one ", LONG, "one"])
+        self.assertEqual(rows[-1]["call_id"], "c3")
+
+    def test_incomplete_actions_never_disappear(self):
+        for kind in ("CommandExecution", "FileChange"):
+            for fields in (dict(output="ok"), dict(command="x")):
+                with self.subTest(kind=kind, fields=fields):
+                    self.output = self.root / (kind + next(iter(fields)))
+                    self.inventory(NATIVE + [completed(kind, id="a", **fields)])
+                    self.invoke("unprojected_record")
+
+    def test_duplicate_action_identity(self):
+        self.inventory(NATIVE + [command("dup", "one"), command("dup", "two")])
+        self.invoke("invalid_link")
+
+    def test_argv_is_not_a_literal_json_command(self):
+        self.inventory([META, context("a"),
+                        item("function_call", name="exec", call_id="s", arguments={"cmd": ["one"]}),
+                        item("function_call_output", call_id="s", output="ok"),
+                        command("one", '["one"]'), command("two", ["one"])])
+        rows = self.invoke()["events"]
+        self.assertEqual([r["native_line"] for r in rows], [3, 4, 5, 5])
+        self.assertEqual(self.receipt["zero_rows"], {"CommandExecution": 1})
+
+    def test_completed_action_keeps_all_output_fields(self):
+        fields = dict(output="short", aggregated_output=LONG, exit_code=1)
+        self.inventory(NATIVE + [completed("CommandExecution", id="x", command="one", **fields)])
+        result = self.invoke()["events"][-1]
+        self.assertEqual(result["kind"], "result")
+        self.assertEqual(json.loads(result["text"]), fields)
+
+    def test_completed_messages_match_role_and_turn_once(self):
+        user = completed("UserMessage", content=[dict(type="Text", text="Again")])
+        agent = completed("AgentMessage", text="Complete")
+        self.inventory([META, context("a"), NATIVE[3], NATIVE[-1], user, agent])
+        self.assertEqual([r["text"] for r in self.invoke()["events"]], ["Again", "Complete"])
+        self.assertEqual(self.receipt.get("zero_rows"), {"UserMessage": 1, "AgentMessage": 1})
+
+    def test_unmatched_message_mirrors_stop(self):
+        for i, suffix in enumerate([
+                [completed("UserMessage", text="Again ")],
+                [completed("AgentMessage", text="Again")],
+                [context("b"), completed("UserMessage", text="Again")],
+                [completed("AgentMessage", text="Complete")] * 2]):
+            with self.subTest(i=i):
+                self.output = self.root / f"mismatch{i}"
+                self.inventory([META, context("a"), NATIVE[3], NATIVE[-1], *suffix])
+                self.invoke("unmatched_mirror")
+
+    def test_completed_reasoning_projects_summary_and_counts_empty(self):
+        self.inventory(NATIVE[:-1] + [completed("Reasoning", summary=[]),
+                        completed("Reasoning", summary=[dict(type="summary_text", text="summary")]),
+                        NATIVE[-1]])
+        rows = self.invoke()["events"]
+        self.assertEqual([(r["kind"], r["text"]) for r in rows[-2:]],
+                         [("outcome", "summary"), ("outcome", "Complete")])
+        self.assertEqual(self.receipt["zero_rows"], {"Reasoning": 1})
+
+    def test_completed_spans_are_checked_before_matching(self):
+        self.inventory(NATIVE + [completed("AgentMessage", content=[
+            dict(type="Text", text="Complete", redacted=True)])])
         self.invoke("redaction_required")
+
+    def test_future_completion_stops(self):
+        self.inventory(NATIVE + [completed("FutureAction", text="missing")])
+        self.invoke("unprojected_record")
+
+    def test_count_harness_and_lifecycle_records(self):
+        kinds = ["thread_settings_applied", "token_usage_record", "additional_tools", "world_state"]
+        extra = [dict(type="event_msg", payload=dict(type=k)) for k in kinds[:2]]
+        self.inventory(NATIVE + extra + [item(k) for k in kinds[2:]] + [item("world_state")])
+        self.assertEqual(self.invoke()["last_complete"], "e10")
+        self.assertEqual(self.receipt.get("zero_rows"), dict(dict.fromkeys(kinds, 1), world_state=2))
+
+    def test_claude_no_sessionId_wrong_unit(self):
+        self.inventory([dict(type="user", message=dict(content="Check")), ANSWER], "claude")
+        unit = view_pack.read(self.session)
+        unit["unit_id"] = condense.native_key("claude", "some-other-unit")
+        self.session.write_bytes(view_pack.encode(unit))
+        self.invoke("identity")
+
+    def test_claude_every_present_session_id_must_match(self):
+        for sid in ("", None, "other"):
+            with self.subTest(sid=sid):
+                self.output = self.root / f"identity{sid}.json"
+                self.inventory([ASK, dict(ANSWER, sessionId=sid)], "claude")
+                self.invoke("identity")
+
+    def test_claude_compaction_defers(self):
+        for marker in (dict(type="system", subtype="compact_boundary"),
+                       dict(ASK, isCompactSummary=True)):
+            with self.subTest(kind=marker["type"]):
+                self.output = self.root / (marker["type"] + ".json")
+                self.inventory([ASK, marker, ANSWER], "claude")
+                self.invoke("incomplete_span")
+
+    def test_signature_only_thinking_keeps_surrounding_text(self):
+        self.inventory([ASK, dict(type="assistant", message=dict(content=[
+            dict(type="thinking", thinking="", signature="sig"),
+            dict(type="text", text="Done")]))], "claude")
+        self.assertEqual([r["text"] for r in self.invoke()["events"]], ["Check", "Done"])
+
+    def test_user_rejected_tool_is_result(self):
+        self.inventory([ASK, dict(type="assistant", message=dict(content=[
+            dict(type="tool_use", id="t", name="read", input={})])),
+            dict(type="user", message=dict(content=[
+                dict(type="tool_result", tool_use_id="t", is_error=True,
+                     content=condense.CLAUDE_REJECTION)]))], "claude")
+        row = self.invoke()["events"][-1]
+        self.assertEqual((row["kind"], row["text"], row["call_id"]),
+                         ("result", condense.CLAUDE_REJECTION, "c1"))
+
+    def test_permission_denials_are_results(self):
+        for status in ("approval_denied", "permission_denied"):
+            with self.subTest(status=status):
+                self.output = self.root / f"{status}.json"
+                body = json.dumps(dict(status=status))
+                self.inventory(NATIVE[:-2] + [item("function_call_output", call_id="a", output=body),
+                                               NATIVE[-1]])
+                row = self.invoke()["events"][-2]
+                self.assertEqual((row["kind"], row["text"], row["call_id"]), ("result", body, "c1"))
+
+    def test_stop_reason_refusal_even_in_reasoning_summary(self):
+        self.inventory(NATIVE + [item("reasoning", summary=[
+            dict(type="summary_text", text="withheld", stop_reason="refusal")])])
+        self.invoke("refused_span")
 
     def test_unprojectable_or_incomplete_tail_is_not_silently_lost(self):
         for block, reason in [
@@ -213,7 +473,7 @@ class ViewSource(unittest.TestCase):
             (dict(type="future", data="private-native-id"), "incomplete_span"),
         ]:
             with self.subTest(kind=block["type"]):
-                self.inventory([dict(type="user", message=dict(content="Check")),
+                self.inventory([ASK,
                                 dict(type="assistant", message=dict(content=[block]))], "claude")
                 self.invoke(reason)
 
@@ -250,14 +510,14 @@ class ViewSource(unittest.TestCase):
 
     def test_structured_tool_text_does_not_replace_sibling_fields(self):
         data = {"text": "full", "other": 42}
-        self.inventory([dict(type="tool_use", name="read", id="test", input=data),
+        self.inventory([dict(type="tool_use", sessionId="private-native-id", name="read", id="test", input=data),
                         dict(type="tool_result", tool_use_id="test", content=[data])], "claude")
         call, result = self.invoke()["events"]
         self.assertEqual(json.loads(call["text"]), data)
         self.assertEqual(json.loads(result["text"]), [data])
 
     def test_claude_archive_keeps_blocks_and_repeats(self):
-        ask = dict(type="user", message=dict(content="Again"))
+        ask = dict(ASK, message=dict(content="Again"))
         self.inventory([ask, ask, dict(type="assistant", message=dict(content=[
             dict(type="text", text="refusal is a word"),
             dict(type="tool_use", id="probe", name="read", input={"x": 1})])),
