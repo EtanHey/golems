@@ -131,10 +131,12 @@ if __name__ == "__main__":
                    for n in ("privacy_gate.py", "condense.py", "domain_source.py")}
         return dict(scanner_versions=versions, scripts=scripts, index=index)
 
-    def fixture(self, group, body, *, unknown=False, flags=None, extra=(), dump_row=json.dumps):
-        records = [dict(type="session_meta", payload=dict(id="fixture")),
-                   dict(type="turn_context", payload=dict(turn_id="turn")),
-                   dict(type="response_item", payload=dict(type="message", role="user", content=body))]
+    def fixture(self, group, body, *, unknown=False, flags=None, extra=(), dump_row=json.dumps,
+                session_id="fixture", message=True, wanted_patch=None):
+        records = [dict(type="session_meta", payload=dict(id=session_id)),
+                   dict(type="turn_context", payload=dict(turn_id="turn"))]
+        if message:
+            records.append(dict(type="response_item", payload=dict(type="message", role="user", content=body)))
         if unknown:
             records.append(dict(type="event_msg", payload=dict(type="unmapped")))
         records.extend(extra)
@@ -156,6 +158,8 @@ if __name__ == "__main__":
             wanted["events"] += 1
             wanted["kinds"][kind] = wanted["kinds"].get(kind, 0) + 1
             wanted["body_bytes"] += len(condense.text(payload["arguments" if call else "output"]).encode())
+        if wanted_patch:
+            wanted.update(wanted_patch)
         scripts = self.pin["scripts"]
         checks = write(self.selection / "checks.json", dict(input_sha256=inventory, rows=[wanted],
                        selector=scripts["condense.py"], decoder=scripts["domain_source.py"]))
@@ -400,6 +404,29 @@ sys.exit(cli.main())
                         "redact_projection.py", "require(len(rows) == 1)")
         self.diagnostic(empty_turn, "project", "ValueError", "_project",
                         "redact_projection.py", "require(label(current))")
+
+    def test_split_compound_requires(self):
+        body = identifier()
+        mirror = dict(type="event_msg", payload=dict(
+            type="item_completed", item=dict(type="UserMessage", content=[dict(type="Text", text="only-mirror")])))
+        cases = (
+            ('identities == [unit["unit_id"]]', dict(session_id="other")),
+            ("require(events)", dict(message=False)),
+            ("not (mirrors - messages)", dict(extra=(mirror,))),
+            ('n == wanted["records"]', dict(wanted_patch={"records": 0})),
+            ('sum(kinds.values()) == wanted["events"]', dict(wanted_patch={"events": 2})),
+            ('dict(kinds) == wanted["kinds"]', dict(wanted_patch={"kinds": {"agent": 1}})),
+            ('body_bytes == wanted["body_bytes"]', dict(wanted_patch={"body_bytes": len(body.encode()) + 1})),
+        )
+        sites = []
+        for statement, kwargs in cases:
+            with self.subTest(statement=statement):
+                self.fixture("widened", body, **kwargs)
+                receipt = self.invoke("record")
+                self.diagnostic(receipt, "project", "ValueError", "_project",
+                                "redact_projection.py", statement)
+                sites.append(receipt["at"])
+        self.assertEqual(len(sites), len(set(sites)))
 
     def test_mismatch(self):
         self.fixture("widened", identifier())
@@ -679,6 +706,60 @@ sys.exit(cli.main())
         self.out = link
         self.invoke("scope")
 
+    def unknown_item_hold(self):
+        kind = "ZedUnknownItem"
+        self.fixture("widened", identifier(), extra=[completed(type=kind, id="e")])
+        proof = self.invoke("record")
+        self.assertNotIn(kind, json.dumps(proof))
+        return proof
+
+    def mcp_status_hold(self):
+        self.fixture("widened", identifier(), extra=[completed(
+            type="McpToolCall", id="e", server="srv", tool="find", arguments={}, status="nope")])
+        return self.invoke("record")
+
+    def user_call_hold(self):
+        marker = "call-marker-9"
+        self.fixture("widened", identifier(), extra=[dict(
+            type="response_item", payload=dict(type="additional_tools", role="user", call_id=marker))])
+        proof = self.invoke("record")
+        self.assertNotIn(marker, json.dumps(proof))
+        return proof
+
+    def test_unknown_completed_item_is_other(self):
+        proof = self.unknown_item_hold()
+        self.assertEqual(proof["item_type"], "other")
+        self.assertEqual(proof["record_type"], "event_msg")
+        self.diagnostic(proof, "project", "ValueError", "completed_action", "redact_projection.py",
+                        'raise ValueError("unsupported completed item")')
+
+    def test_mcp_bad_status_names_validator(self):
+        proof = self.mcp_status_hold()
+        self.assertEqual(proof["item_type"], "McpToolCall")
+        self.diagnostic(proof, "project", "ValueError", "completed_action", "redact_projection.py",
+                        'item["status"] == "completed" and isinstance(item.get("result"), dict)')
+        self.assertEqual(proof["record_type"], "event_msg")
+
+    def test_response_item_user_call_names_project(self):
+        proof = self.user_call_hold()
+        self.assertNotIn("item_type", proof)
+        self.diagnostic(proof, "project", "ValueError", "_project", "redact_projection.py",
+                        'p.get("role") != "user"')
+        self.assertEqual(proof["record_type"], "response_item")
+
+    def test_hold_histogram(self):
+        unknown, mcp, step = self.unknown_item_hold(), self.mcp_status_hold(), self.user_call_hold()
+        rows = [unknown, mcp, step, unknown, {"exit": 0, "unit": "U9999", "at": unknown["at"]}]
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, "--counts"],
+                                input=b"".join(json.dumps(row).encode() + b"\n" for row in rows),
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn(b"U0001", result.stdout)
+        self.assertNotIn(b"ZedUnknownItem", result.stdout)
+        self.assertNotIn(b"U9999", result.stdout)
+        self.assertEqual(json.loads(result.stdout), {"histogram": {"record": {
+            unknown["at"]: {"other": 2}, mcp["at"]: {"McpToolCall": 1},
+            step["at"]: {"response_item": 1}}}})
     def published_body_bytes(self, directory):
         view = json.loads((directory / "view.json").read_bytes())
         texts = []
