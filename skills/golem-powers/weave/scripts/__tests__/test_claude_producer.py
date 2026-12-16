@@ -382,6 +382,39 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertEqual(report["record_shape"], dict(has_timestamp=True, has_message=True,
                                                       has_content_key=True))
 
+    def assert_diagnostic_hold(self, typ, expected=None):
+        marker = "private-row-body"
+        report = self.invoke(ASK, dated(typ, content=marker), reason="unsupported_record")
+        self.assertEqual(report["at"], "validate_blocks:227")
+        self.assertFalse(report["admitted"])
+        self.assertNotIn(typ, report["skipped"])
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertEqual(list(self.output.parent.iterdir()), [])
+        self.assertEqual(report["record_type"], expected or typ)
+        return report
+
+    def test_diagnostic_api_request(self):
+        self.assert_diagnostic_hold("api-request")
+
+    def test_diagnostic_api_request_shape(self):
+        self.assert_diagnostic_hold("api-request-shape")
+
+    def test_diagnostic_data_flow_records(self):
+        self.assert_diagnostic_hold("data-flow-records")
+
+    def test_diagnostic_unknown(self):
+        report = self.assert_diagnostic_hold("invented-row", "other")
+        self.assertNotIn("invented-row", json.dumps(report))
+
+    def test_closed_record_vocabulary(self):
+        producer = load_producer()
+        extra = producer.DIAGNOSTIC_ONLY_TYPES
+        self.assertIsInstance(extra, frozenset)
+        self.assertTrue(extra.isdisjoint(producer.BASE_RECORD_TYPES))
+        for typ in extra:
+            self.assertRegex(typ, r"^[a-z][a-z0-9-]{0,39}\Z")
+            self.assertIn(typ, producer.RECORD_TYPES)
+
     def test_step_unknown(self):
         report = self.invoke(ASK, dict(ANSWER, type="zzz"), reason="unsupported_record")
         self.assertEqual(report["record_type"], "other")

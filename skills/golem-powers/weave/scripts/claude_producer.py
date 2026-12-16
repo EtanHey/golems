@@ -51,7 +51,7 @@ SKIP_TYPES = frozenset({
 
 
 # Diagnostic vocabulary only. Membership never admits a record or block.
-RECORD_TYPES = frozenset({
+BASE_RECORD_TYPES = frozenset({
     "user", "assistant", "tool_use", "tool_result", *SKIP_TYPES,
     "api-request-blob", "error", *condense.CLAUDE_METADATA_FIELDS,
 })
@@ -503,6 +503,18 @@ def main():
         return 2
     print(json.dumps(report))
     return 0
+
+
+# Keep the expandable vocabulary below the hold sites so their line numbers stay stable.
+DIAGNOSTIC_ONLY_TYPES = frozenset({
+    "agent-color", "agent-name", "agent-setting", "ai-title", "api-request",
+    "api-request-shape", "attribution-snapshot", "bridge-session", "content-replacement",
+    "create", "data-flow-records", "derived-from", "file-history-delta", "fork-context-ref",
+    "frame-link", "marble-origami-commit", "marble-origami-snapshot", "permission-mode",
+    "pr-link", "relocated", "repl-mode", "result", "session-owner", "speculation-accept",
+    "started", "tag", "task-summary", "worktree-state",
+})
+RECORD_TYPES = BASE_RECORD_TYPES | DIAGNOSTIC_ONLY_TYPES
 
 
 if __name__ == "__main__":

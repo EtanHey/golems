@@ -86,6 +86,10 @@ presence flags in `record_shape`. Content can be on the row or its message.
 Without a row the flags are false. Use the pinned producer version to
 interpret line numbers.
 
+The extra names in `DIAGNOSTIC_ONLY_TYPES` identify held rows in reports
+and batch counts. They never authorize admission or skipping. Unlisted
+record types still appear as `other`.
+
 Collect one stdout JSON line per invocation from the same installation.
 To generate the batch counts, run
 
