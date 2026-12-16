@@ -107,6 +107,18 @@
       "command": "node --test scripts/tests/boundary-clones-node.test.mjs"
     },
     {
+      "id": "boundary-custody-tracked-githooks",
+      "metric": "clones tracking .githooks/pre-push (fresh, and a {\"original\":null} record re-run) whose tracked pre-push did not run on a real push after the real installer",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "max",
+      "ceiling": 0,
+      "bug_sha": "5ff7afa36520231997dbe16cc19a7d78a8a772c5",
+      "fix_sha": "fbe7fae61bfea40d60243e40b7775d0554d85bfe",
+      "timeout_s": 120,
+      "command": "node scripts/ratchet/boundary-custody.mjs"
+    },
+    {
       "id": "private-gate-count",
       "metric": "candidate install: real private gate PASS with exactly expectedCases",
       "kind": "real",
