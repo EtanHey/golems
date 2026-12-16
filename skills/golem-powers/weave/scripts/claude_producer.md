@@ -45,6 +45,13 @@ in the current turn. User text has mixed provenance. Thinking is counted
 and omitted. Unknown blocks, media, incomplete spans, ambiguous identities,
 adjudication, uncertainty and broken call links hold the whole unit.
 
+After the usual identity, integrity, media, cutoff and directory checks,
+the producer skips dated `queue-operation` rows for `enqueue`, `dequeue`,
+`remove` and `popAll` only when the fields are allowed and the selector
+yields nothing. Optional content must be a string or a list of text blocks.
+Each skip increments `skipped_queue` without changing turns, events or body
+bytes. Queued content never enters the output.
+
 ## Outputs
 
 The producer screens complete event bodies, then the source, then twice

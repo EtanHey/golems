@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 S = Path(__file__).resolve().parents[1]
 CLI = S / "claude_producer.py"
@@ -27,6 +28,16 @@ def message(role, content, **extra):
 ASK = message("user", "garden")
 ANSWER = message("assistant", "rain")
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
+QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
+
+
+def load_producer():
+    sys.path.insert(0, str(S))
+    try:
+        import claude_producer
+        return claude_producer
+    finally:
+        sys.path.pop(0)
 
 
 class ClaudeProducer(unittest.TestCase):
@@ -102,6 +113,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.returncode, 2 if reason else 0, result.stdout)
         report = json.loads(result.stdout)
+        self.report = report
         self.assertEqual(report["deliveries"], 0)
         if reason:
             self.assertEqual(report["deferred" if reason == "size" else "held"], reason)
@@ -168,6 +180,97 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
     def test_bookkeeping(self):
         events = self.invoke(dict(type="mode", mode="plan", sessionId="main"), ASK)
         self.assertEqual([e["native_line"] for e in events], [2])
+
+    def assert_queue_private(self):
+        self.assertNotIn("queued-only", json.dumps(self.report))
+        for path in self.output.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"queued-only", path.read_bytes(), path)
+
+    def test_queue_exchange(self):
+        events = self.invoke(dict(QUEUE, operation="enqueue", content="queued-only"),
+                             ASK, ANSWER, dict(QUEUE, operation="dequeue"))
+        baseline = ClaudeProducer()
+        baseline.setUp()
+        self.addCleanup(baseline.doCleanups)
+        plain = baseline.invoke(ASK, ANSWER)
+        self.assertEqual(events, [dict(e, native_line=e["native_line"] + 1) for e in plain])
+        for key in ("events", "body_bytes"):
+            self.assertEqual(self.report[key], baseline.report[key])
+        self.assertEqual(baseline.report["skipped_queue"], 0)
+        self.assertEqual(self.report["skipped_queue"], 2)
+        self.assert_queue_private()
+
+    def test_queue_remove(self):
+        events = self.invoke(ASK, dict(QUEUE, operation="remove", content="queued-only"), ANSWER)
+        self.assertEqual([(e["turn_id"], e["text"]) for e in events], [("t1", "garden"), ("t1", "rain")])
+        self.assertEqual(self.report["skipped_queue"], 1)
+        self.assert_queue_private()
+
+    def test_queue_selector_parity(self):
+        condense = load_producer().condense
+        state = condense.DiskState(":memory:")
+        self.addCleanup(state.db.close)
+        rows = []
+        for operation in ("enqueue", "dequeue", "remove", "popAll"):
+            for fields in ({}, dict(content="queued-only"),
+                           dict(content=[dict(type="text", text="queued-only")], cwd="/sample",
+                                session_id="main", isSidechain=False, is_subagent=False,
+                                parentSessionId=None, parent_session_id=None)):
+                row = dict(QUEUE, operation=operation, **fields)
+                self.assertEqual(list(condense.events(row, "claude", state)), [])
+                rows.append(row)
+        events = self.invoke(ASK, *rows, ANSWER)
+        self.assertEqual([e["native_line"] for e in events], [1, len(rows) + 2])
+        self.assertEqual(self.report["skipped_queue"], len(rows))
+        self.assert_queue_private()
+
+    def test_queue_native(self):
+        row = dict(QUEUE, operation="popAll", isSidechain=True, agentId="a")
+        condense = load_producer().condense
+        state = condense.DiskState(":memory:")
+        self.addCleanup(state.db.close)
+        self.assertEqual(list(condense.events(row, "claude", state)), [])
+        self.invoke(ASK, row, ANSWER, child=True)
+        self.assertEqual(self.report["skipped_queue"], 1)
+
+    def assert_queue_hold(self, candidate, reason):
+        producer = load_producer()
+        with patch.object(producer.domain_source, "decoded_lines", return_value=[json.dumps(candidate).encode()]):
+            with self.assertRaisesRegex(producer.Hold, f"^{reason}$"):
+                producer.project(dict(as_of=END, is_native=False), dict(src="main.jsonl"),
+                                 dict(session_id="main"), "/sample", dict(skipped_queue=0))
+
+    def test_queue_selector_drift(self):
+        with patch.object(load_producer().condense, "events", return_value=iter([("owner",)])):
+            self.assert_queue_hold(dict(QUEUE, operation="enqueue"), "unsupported_record")
+
+    def test_queue_holds(self):
+        row = dict(QUEUE, operation="enqueue")
+        cases = [
+            (QUEUE, "unsupported_record"),
+            (dict(row, operation="clear"), "unsupported_record"),
+            (dict(row, operation=[]), "unsupported_record"),
+            (dict(row, message={}), "unsupported_record"),
+            (dict(row, content=None), "unsupported_record"),
+            (dict(row, content=["text"]), "unsupported_record"),
+            (dict(row, content=[{}]), "unsupported_record"),
+            (dict(row, content=[dict(type="text", text=5)]), "unsupported_record"),
+            (dict(row, content=[dict(type="future")]), "unsupported_record"),
+            (dict(row, content=[dict(type="image")]), "media"),
+            (dict(row, content=[dict(type="text", text="x", refused=True)]), "refused_span"),
+            (dict(type="queue-operation", operation="enqueue", sessionId="main"), "unsupported_record"),
+            (dict(type="queue-operation", operation="enqueue", session_id="main", timestamp=STAMP),
+             "unsupported_record"),
+            (dict(row, sessionId="other"), "identity"),
+            (dict(row, timestamp=END), "cutoff"),
+            (dict(row, cwd="/elsewhere"), "other_cwd"),
+            (dict(row, truncated=True), "refused_span"),
+            (dict(row, content="data:image/png"), "media"),
+        ]
+        for candidate, reason in cases:
+            with self.subTest(candidate=candidate):
+                self.assert_queue_hold(candidate, reason)
 
     def test_bounded_blob(self):
         events = self.invoke(ASK, BLOB, BLOB, ANSWER)
@@ -278,11 +381,7 @@ print(obj if"""))
     def test_codex_wire_bytes(self):
         # Projected rows of the twelve-record interim synthetic fixture. The
         # separate Codex reader still owns its native parsing and dispatch.
-        sys.path.insert(0, str(S))
-        try:
-            import claude_producer as producer
-        finally:
-            sys.path.pop(0)
+        producer = load_producer()
         item = "response_item"
         rows = [
             (3, item, "t1", "owner", None, "Repeat", None),
