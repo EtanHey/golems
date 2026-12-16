@@ -1,6 +1,6 @@
 # Execute a Plan Phase
 
-> Run through a single phase: branch, implement, audit, PR, review cycle, merge. Works for both sequential phases and parallel phases (with collab).
+> Run one sequential or parallel phase from the plan check through implementation, lead-routed review and phase close.
 
 ## Inputs
 
@@ -32,9 +32,11 @@ Read that phase's README.md for steps
 - Run pre-flight checks first, then append one status line (`learning`, "Pre-flight: N tests green.") to collab.md per [Status and wakes](collab.md#status-and-wakes)
 - Append one line when your status moves to `working`
 
-### 2. Follow the [implementer workflow](implementer.md) through the assigned endpoint
+### 2. Implement and hand off for review
 
-### 10. Update Plan
+Follow the [implementer workflow](implementer.md) through the assigned endpoint. In a sequential plan, you are also the lead. After the implementer handoff, route the review as lead and merge only when the [PR endpoint](../../pr-loop/SKILL.md#decision-table) permits it, approval covers the current head and required checks pass. If the PR stays unmerged, stop before step 3.
+
+### 3. Update Plan
 
 **Phase-close gate — the lead owns it, and it runs BEFORE any `done` below.** The lead confirms that every
 worker's CLEANUP RECEIPT for this phase is present (`/pr-loop` `references/merge-and-verification.md` § Cleanup
@@ -44,7 +46,6 @@ Lane close and settle require the implementer's `git worktree remove` (no `--for
 and removal proof in the receipt: the path is absent from `git worktree list --porcelain`.
 Preserve dirty files or local-only commits; name the path and reason and escalate to the lead.
 A receipt without removal proof or a named, escalated exception is invalid.
-In a sequential plan the executing agent is the lead.
 
 Only after the gate passes, in `<plan-dir>/README.md`, mark the phase as done:
 ```
@@ -61,7 +62,7 @@ Update findings.md with final notes.
 
 **If blocked at any step:** append `### @<agent> → @<listen-name> — [ISO-timestamp] Phase N blocked: <need/from whom>`. STATUS.md changes and unaddressed prose do not wake the tag-scoped collab monitor (cmux adapter); in T3, append it, then end your task: the completion notification wakes the lead.
 
-### 11. Continue
+### 4. Continue
 
 **Sequential plan:** Check if there's a next phase. If yes, go back to step 2.
 
