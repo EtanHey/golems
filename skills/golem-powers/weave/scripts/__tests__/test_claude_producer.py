@@ -398,8 +398,36 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
     def test_diagnostic_api_request(self):
         self.assert_diagnostic_hold("api-request")
 
-    def test_diagnostic_api_request_shape(self):
-        self.assert_diagnostic_hold("api-request-shape")
+    def test_skip_api_request_shape(self):
+        self.invoke(ASK, dated("api-request-shape", shape={}), ANSWER)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 1)
+        self.assertEqual(sum(self.report["skipped"].values()), 1)
+        self.assertEqual(self.count_holds([self.report]), {"histogram": {}})
+
+    def test_api_request_shape_selector_drift(self):
+        producer = load_producer()
+        marker = "private-shape-body"
+        row = dated("api-request-shape", message=dict(role="user", content=marker))
+        counts = producer.initial_counts()
+        # Today's selector ignores this type. Simulate future recognition of its message.
+        events = producer.condense.events
+        def select(record, harness, state):
+            return events(dict(record, type="user"), harness, state)
+
+        with patch.object(producer.domain_source, "decoded_lines", return_value=[json.dumps(row).encode()]), \
+                patch.object(producer.condense, "events", side_effect=select) as selector:
+            try:
+                producer.project(dict(as_of=END, is_native=False), dict(src="main.jsonl"),
+                                 dict(session_id="main"), "/sample", counts)
+            except producer.Hold as exc:
+                report = dict(admitted=False, held=str(exc), **counts, **producer.diagnostic(exc))
+            else:
+                self.fail("event-bearing shape must hold")
+        selector.assert_called_once()
+        self.assertEqual(report["skipped"]["api-request-shape"], 0)
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertEqual(self.count_holds([report]), {"histogram": {
+            "unsupported_record": {"validate_blocks:227": {"api-request-shape": 1}}}})
 
     def test_diagnostic_data_flow_records(self):
         self.assert_diagnostic_hold("data-flow-records")
