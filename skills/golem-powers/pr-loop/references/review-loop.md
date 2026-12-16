@@ -8,20 +8,7 @@ Read this when selecting PR-stage reviewers, waiting for them, classifying feedb
 
 **This is NOT optional. This is NOT "auto-merge."**
 
-**Review handoff:** bind readiness to one immutable head, its base, the complete allowed file list,
-proof artifacts and verdict destination. Resolve required-source access before dispatch; missing
-access returns REVIEW_NOT_STARTED, not a code rejection. If the implementer changes the tree,
-withdraw readiness and bind review to the new head before counting a round.
-
-A read-only reviewer never mutates the implementer checkout. Run an authorized mutation probe in
-a separate review checkout, preserve its starting diff, and verify the implementer head and
-uncommitted files are unchanged afterward. Read-only scope alone does not authorize a mutation probe.
-
-The first review names the changed behaviour, production entry path, fixtures, boundary states and
-files actually inspected. Declare the review axis and unreviewed surfaces before any APPROVE;
-truncated searches and unread changed files cannot support a complete verdict. Route a concrete
-contract violation outside that axis with its trigger, evidence and named owner. A scoped APPROVE
-does not establish whole-product readiness.
+Before dispatch, verify access and bind the review to the implementation receipt. Follow [reviewer steps 1–3](../../large-plan/workflows/reviewer.md) for readiness, isolation and scope.
 
 ### NEVER Merge With 0 Reviews
 
@@ -48,11 +35,7 @@ Finish the other-vendor inner review before opening a ready PR, then apply the p
 Request a bot manually only when required evidence is missing or stale and no eligible automatic
 review already covers the current head; do not duplicate that review.
 
-Only the lead routes the other-vendor inner-loop reviewer. Implementers and designated reviewers do their own
-assigned scope; missing or blocked review goes to the lead, never an extra reviewer subprocess,
-pane or nested review. A brief may exclude style and speculative future callers, but must require
-investigation of concrete current contract violations. Uncertain findings name missing evidence
-and a falsifier; rebuttals cite the exact current file or specification passage opened.
+The lead routes the other-vendor review. Follow [reviewer steps 4–7](../../large-plan/workflows/reviewer.md) for investigation, evidence and verdict.
 
 #### 8a.0 — Read the target repo's bot policy BEFORE summoning anything
 
@@ -474,7 +457,7 @@ Max 2 review-fix rounds (canon #9). There is no round 3: after round 2 the lead 
 
 ### Classify each review comment:
 
-Every reviewer brief, routed or panel, says: "Label every finding BLOCKING or NON-BLOCKING. BLOCKING = correctness, security, data loss, a broken contract, or a missing required proof; everything else is NON-BLOCKING. Zero BLOCKING findings = APPROVE." A brief that asks for a judgement call adds: "If you think this is a good idea, do it. Otherwise, suggest something else." (Theo, 2026-11-12, via orc: nitpicky review turns a 30-line PR into "a thousand plus", and judges are reluctant to say no.)
+Every routed or panel brief must include this rule directly or by reference. Label each finding **BLOCKING** for correctness, security, data loss, a broken contract or missing required proof. Label everything else **NON-BLOCKING**. Zero blockers means APPROVE within verified scope. For a judgment call, proceed if sound and propose an alternative otherwise.
 
 | Type | Action |
 |------|--------|
