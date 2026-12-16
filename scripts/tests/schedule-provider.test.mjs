@@ -19,7 +19,7 @@ const FIRE = '2026-11-19T20:00:00.000Z';
 const codex = { provider: 'codex-worker', model: 'gpt-6.1-sol' };
 const opus = { provider: 'claudeAgent', model: 'claude-opus-5-5' };
 const flash = { provider: 'antigravity', model: 'gemini-3.8-flash' };
-// Antigravity candidates need one of its three uses (owner ruling 2026-12-01); usage tests use narration.
+// Antigravity candidates need one of its four uses (owner rulings 2026-12-01 and 2026-12-16); usage tests use narration.
 const NARRATION = { use: 'narration-scripts' };
 
 function account(over = {}) {
@@ -191,7 +191,7 @@ const withVendors = vendors => ({ ...tokenlayer([account()]), vendors });
 const pickFrom = (usage, candidates, at = FIRE) => pickScheduleProvider(usageFromTokenlayer(usage, at), candidates, at, NARRATION);
 
 // AIDEV-NOTE: Codex r1 on #1454: with Codex out and Antigravity available, the usage-only selector picked
-// Antigravity for any work. Eligibility now runs first: Antigravity serves only its three uses.
+// Antigravity for any work. Eligibility now runs first: Antigravity serves only its four uses.
 test('eligibility: with Codex out and Antigravity available, a review is never routed to Gemini', () => {
   const usage = withVendors({ codex: fullCodex('2026-11-20T00:02:00.000Z'), antigravity: vendor({ source: 't3-cache:antigravity' }) });
   const only = pickScheduleProvider(usageFromTokenlayer(usage, FIRE), [codex, flash], FIRE, { use: 'review' });
@@ -203,9 +203,21 @@ test('eligibility: with Codex out and Antigravity available, a review is never r
   assert.equal(withClaude.fallback, null, 'Antigravity is never the fallback for recon');
 });
 
-test('eligibility: each of the three uses may pick Antigravity; any other use or a missing use may not', () => {
+test('eligibility: each of the four uses may pick Antigravity; any other use or a missing use may not', () => {
   const usage = { 'codex-worker': { state: 'exhausted', resets_at: null }, antigravity: { state: 'ok' } };
-  for (const use of sp.ANTIGRAVITY_USES) assert.deepEqual(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).pick, flash, use);
+  const shared = sp.ANTIGRAVITY_USES.filter(use => !sp.NEON_ONLY_USES.includes(use));
+  assert.equal(shared.length, 3);
+  for (const use of shared) assert.deepEqual(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).pick, flash, use);
+  // Owner ruling 2026-12-16: the public websites design review is Neon's alone; Flash is skipped, Neon is picked.
+  const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+  const design = pickScheduleProvider(usage, [codex, flash, neon], FIRE, { use: 'public-websites-design-review' });
+  assert.deepEqual(design.pick, neon);
+  assert.equal(design.fallback, null, 'Flash is never the fallback for the design review');
+  assert.deepEqual(design.skipped.map(s => [s.model, s.state]), [['gpt-6.1-sol', 'exhausted'], ['gemini-3.8-flash', 'ineligible']]);
+  assert.match(design.skipped[1].reason, /Neon's alone/);
+  assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use: 'public-websites-design-review' }).ok, false);
+  // The design review never makes Antigravity a candidate for a code review.
+  for (const use of ['review', 'core-pr-review', 'non-core-pr-review']) assert.equal(pickScheduleProvider(usage, [codex, neon], FIRE, { use }).ok, false, use);
   for (const use of ['review', 'build', 'council', 'lead', 'gather', 'recon']) {
     assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).ok, false, use);
   }

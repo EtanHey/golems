@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-14",
+  "updated": "2026-12-16",
   "swap_rule": "A model change = bench it with the skill-creator harness, then edit ONE line here. No skill/agent file names a role-owned model directly (drift lint).",
   "roles": {
     "claude.judgment": {
@@ -77,7 +77,7 @@
     "gemini.gather.text": {
       "model": "Gemini 3.8 Flash (High)",
       "launcher_tier": "flash-high",
-      "use_for": "only the three Antigravity uses (owner ruling 2026-12-01, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help",
+      "use_for": "only the first three Antigravity uses (owner ruling 2026-12-01, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help; the fourth use is Neon's alone (gemini.judgment)",
       "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design"],
       "never_for": "review, build, council (no /plan-council seat), lead, gather, recon, verifying, deciding: anything outside use_only (owner ruling 2026-12-01); any brief without the hard rules from /agent-routing § Antigravity (Neon/Gemini) (an Antigravity thread has no guard hooks)",
       "t3_delegate": {
@@ -93,7 +93,7 @@
     "gemini.gather.visual": {
       "model": "Gemini 3.8 Flash (High)",
       "launcher_tier": "flash-high",
-      "use_for": "only the three Antigravity uses (owner ruling 2026-12-01, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help",
+      "use_for": "only the first three Antigravity uses (owner ruling 2026-12-01, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help; the fourth use is Neon's alone (gemini.judgment)",
       "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design"],
       "evidence": "history only, routes nothing: 2026-09-30 visual re-bench 44/44 vs Pro-High 43/44 + fabricated timing",
       "never_for": "review, build, council (no /plan-council seat), lead, gather, recon, verifying, deciding: anything outside use_only (owner ruling 2026-12-01); any brief without the hard rules from /agent-routing § Antigravity (Neon/Gemini) (an Antigravity thread has no guard hooks)",
@@ -110,10 +110,10 @@
     "gemini.judgment": {
       "model": "Gemini 4 Neon (High)",
       "launcher_tier": "neon-high",
-      "use_for": "only the three Antigravity uses (owner ruling 2026-12-01, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help",
-      "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design"],
+      "use_for": "only the four Antigravity uses (owner rulings 2026-12-01 and 2026-12-16, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help, and the read-only design review for the public websites sprint, beside the routed code reviewer",
+      "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design", "public-websites-design-review"],
       "evidence": "history only, routes nothing: Neon-vs-Opus deletion-hazard and seeded-defect bench by skill-creator, 2026-11-24",
-      "never_for": "review, build, council (no /plan-council seat), lead, gather, recon, verifying, deciding: anything outside use_only (owner ruling 2026-12-01); any brief without the hard rules from /agent-routing § Antigravity (Neon/Gemini) (an Antigravity thread has no guard hooks)",
+      "never_for": "code review or the required other-vendor review (the public websites design review is read-only and extra, never counted as one), build, council (no /plan-council seat), lead, gather, recon, verifying, deciding: anything outside use_only (owner rulings 2026-12-01 and 2026-12-16); any brief without the hard rules from /agent-routing § Antigravity (Neon/Gemini) (an Antigravity thread has no guard hooks)",
       "t3_delegate": {
         "provider": "antigravity",
         "models": [
@@ -121,7 +121,7 @@
           "gemini-pro-orchestrator-neon"
         ],
         "thinking": "high",
-        "check": "Only when the work is one of the uses in use_only (owner ruling 2026-12-01); for anything else this role is never a candidate, as pick or fallback, whatever its usage. Then call orchestrator_capabilities on the Mac you dispatch to, and confirm the antigravity instance can run a child (2026-11-24: the M1 instance was disabled, Antigravity 1.4.5 too old; the M4 offered both models). Use the first model in this list that Mac's catalog offers, at high thinking, under the option name that catalog gives (thought_level on the M4 and thinking_level on the M1 on 2026-11-24; never hard-code one). Argon is excluded (owner ruling 2026-11-24). Every brief carries the hard rules from /agent-routing § Antigravity (Neon/Gemini); they are audited from the thread's activity (BrainLayer calls included), not prevented."
+        "check": "Only when the work is one of the uses in use_only (owner rulings 2026-12-01 and 2026-12-16); for anything else this role is never a candidate, as pick or fallback, whatever its usage. public-websites-design-review is dispatched only by the lead of the public websites sprint; its brief carries the PR's visual proof and the hard rules in read-only form (it writes nothing), and the PR still gets its routed other-vendor code review. Then call orchestrator_capabilities on the Mac you dispatch to, and confirm the antigravity instance can run a child (2026-11-24: the M1 instance was disabled, Antigravity 1.4.5 too old; the M4 offered both models). Use the first model in this list that Mac's catalog offers, at high thinking, under the option name that catalog gives (thought_level on the M4 and thinking_level on the M1 on 2026-11-24; never hard-code one). Argon is excluded (owner ruling 2026-11-24). Every brief carries the hard rules from /agent-routing § Antigravity (Neon/Gemini); they are audited from the thread's activity (BrainLayer calls included), not prevented."
       }
     },
     "claude.research.verifier": {
