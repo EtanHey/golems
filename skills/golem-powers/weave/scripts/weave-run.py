@@ -35,13 +35,16 @@ import argparse
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from graphlib import TopologicalSorter
 from pathlib import Path
 
 from domain_source import decoded_lines, select_copy, session_copy
@@ -75,22 +78,169 @@ def _is_noise_session(path) -> bool:
     return "subagents" in path.parts
 
 
-def discover_domain(args):
-    path = args.domain_manifest
+def _utc(value):
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("domain timestamp lacks a time zone")
+    return stamp.astimezone(timezone.utc)
+
+
+def _check_dispositions(units, exclusions, receipt):
+    """Count distinct physical copies across both sides of selection."""
+    known, sources, paths = set(), set(), set()
+    mac = units[0]["mac"] if units else None
+
+    def account(unit):
+        key = unit["unit_id"]
+        if (not re.fullmatch("[0-9a-f]{64}", key) or key in known or unit["uncertainty"] != [] or
+                not isinstance(unit["copies"], list) or not unit["copies"]):
+            raise ValueError("inconsistent domain disposition")
+        known.add(key)
+        for copy in unit["copies"]:
+            source, src = copy["source_id"], copy["src"]
+            if (not re.fullmatch("[0-9a-f]{64}", source) or source in sources or src in paths or
+                    not Path(src).is_absolute() or not src.endswith((".jsonl", ".jsonl.gz")) or
+                    type(copy["size"]) is not int or copy["size"] < 0 or
+                    type(copy["mtime"]) not in (float, int) or not math.isfinite(copy["mtime"]) or
+                    copy["uncertainty"] != [] or copy["adjudicate_lines"] != []):
+                raise ValueError("inconsistent domain copy")
+            # Exclusions do not repeat the host. A nonempty manifest fixes it.
+            if mac is not None:
+                identity = json.dumps([mac, src], ensure_ascii=False, separators=(",", ":"))
+                if source != hashlib.sha256(identity.encode()).hexdigest():
+                    raise ValueError("domain source identity mismatch")
+            sources.add(source)
+            paths.add(src)
+
+    for unit in units:
+        if not isinstance(mac, str) or not mac or unit["mac"] != mac:
+            raise ValueError("inconsistent domain host")
+        account(unit)
+    for excluded in exclusions:
+        if excluded["reason"] != "no_match":
+            raise ValueError("unexplained domain exclusion")
+        account(excluded)
+        if any(c["reasons"] != [] or c["operations"] != [] for c in excluded["copies"]):
+            raise ValueError("excluded domain hit")
+    if (receipt["physical"] != len(sources) or receipt["duplicates"] != len(sources) - len(known) or
+            receipt["admitted"] != len(units) or receipt["excluded"] != len(known) - len(units)):
+        raise ValueError("unbalanced domain inventory")
+    return known
+
+
+def _check_edges(edges, known, admitted):
+    """Excluded parents can explain direct hits. Only spawn edges propagate membership."""
+    parents = defaultdict(dict)
+    graph = TopologicalSorter()
+    seen = set()
+    for edge in edges:
+        kind, parent, child = edge["kind"], edge["parent"], edge["child"]
+        link = kind, parent, child
+        if (link in seen or parent not in known or child not in known or
+                kind not in ("native", "delegate", "fork") or parent == child):
+            raise ValueError("invalid domain edge")
+        seen.add(link)
+        if kind == "fork":
+            continue
+        if kind in parents[child] or (parent in admitted and child not in admitted):
+            raise ValueError("inconsistent domain ancestry")
+        parents[child][kind] = parent
+        graph.add(child, parent)
+    graph.prepare()  # Refuse cycles, including in excluded components.
+    for key, unit in admitted.items():
+        links = parents[key]
+        if (unit["is_native"] is not ("native" in links) or
+                (unit["kind"] == "delegate") != ("delegate" in links) or
+                ("delegate" not in links and (unit["kind"] == "native") != unit["is_native"]) or
+                ("descendant" in unit["reasons"] and not any(p in admitted for p in links.values()))):
+            raise ValueError("unexplained domain ancestry")
+
+
+def _domain_inventory(path):
+    """Reconcile the v1 census before choosing any sources or touching the workdir.
+
+    v1 has no independently verified exception list. An open tail needs a
+    verified prefix and last offset, an owner and a revisit. An unmatched
+    export row needs certified window evidence. Neither can be self-certified
+    in coverage.json. Until those proofs exist, repair and rerun selection.
+    """
     receipt = json.loads(path.with_name("coverage.json").read_text())
     data = path.read_bytes()
-    if (receipt["schema_version"] != 1 or not receipt["valid"] or
-            datetime.fromisoformat(receipt["as_of"]).tzinfo is None or
+    cutoff = _utc(receipt["as_of"])
+    if (type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1 or
+            receipt["valid"] is not True or receipt["complete"] is not True or
+            receipt["t3"] != "available" or not isinstance(receipt["domain"], str) or
+            not receipt["domain"].strip() or not isinstance(receipt["groups"], list) or
+            not re.fullmatch("[0-9a-f]{64}", receipt["map_sha256"]) or
+            receipt["decoders"] != ["jsonl", "jsonl.gz"] or
             receipt["sha256"] != hashlib.sha256(data).hexdigest()):
         raise ValueError("invalid or incomplete domain inventory")
-    sessions = {}
-    for line in data.splitlines():
-        unit = json.loads(line)
-        key = unit["unit_id"]
-        if (unit["schema_version"] != 1 or unit["as_of"] != receipt["as_of"] or
-                unit["domain"] != receipt["domain"] or key in sessions or not unit["copies"]):
+    gaps = ("unmatched", "outside_root", "parse_errors", "uncertain_units", "unresolved_edges", "open_tail")
+    # Earlier v1 receipts have no breakdown. Once present it must be
+    # complete, and neither class of unmatched row is a certified exception.
+    breakdown = ("unexplained", "future_only", "missing_fork_sources")
+    if any(k in receipt for k in breakdown + ("unresolved_edge_reasons", "reconciliation_required")):
+        if receipt["reconciliation_required"] is not True or receipt["unresolved_edge_reasons"] != {}:
+            raise ValueError("inconsistent reconciliation evidence")
+        gaps += breakdown
+    for field in gaps + ("physical", "admitted", "excluded", "duplicates", "undated_rows"):
+        if type(receipt[field]) is not int or receipt[field] < 0:
+            raise ValueError("invalid domain count")
+    if any(receipt[field] for field in gaps):
+        raise ValueError("unresolved domain inventory")
+
+    admitted = {}
+    groups = Counter()
+    units = [json.loads(line) for line in data.splitlines()]
+    with path.with_name("exclusions.jsonl").open() as exclusions:
+        known = _check_dispositions(units, (json.loads(line) for line in exclusions), receipt)
+    for unit in units:
+        start, end = _utc(unit["started_at"]), _utc(unit["ended_at"])
+        if (type(unit["schema_version"]) is not int or unit["schema_version"] != 1 or
+                unit["as_of"] != receipt["as_of"] or unit["domain"] != receipt["domain"] or
+                not start <= end <= cutoff or unit["month"] != start.strftime("%Y-%m") or
+                unit["provider"] not in ("claude", "codex") or
+                unit["kind"] not in ("main", "native", "delegate", "unknown")):
             raise ValueError("inconsistent domain unit")
+        direct = set()
+        operations = []
+        for copy in unit["copies"]:
+            names = {op["name"] for op in copy["operations"]}
+            if (not names <= {"build", "publish", "answers"} or
+                    set(copy["reasons"]) - {"cwd"} != names):
+                raise ValueError("inconsistent domain operations")
+            operations.extend(copy["operations"])
+            direct.update(copy["reasons"])
+        if "tracked" in unit["reasons"]:
+            direct.add("tracked")
+        if unit["operations"] != operations or unit["reasons"] != sorted(direct or {"descendant"}):
+            raise ValueError("unexplained domain membership")
+        admitted[unit["unit_id"]] = unit
+        groups[unit["mac"], unit["provider"], unit["kind"], unit["month"]] += 1
+    for group in receipt["groups"]:
+        index = group["mac"], group["provider"], group["kind"], group["month"]
+        if type(group["count"]) is not int or groups.pop(index, None) != group["count"]:
+            raise ValueError("inconsistent domain group")
+    if groups:
+        raise ValueError("missing domain group")
+    with path.with_name("edges.jsonl").open() as edges:
+        _check_edges((json.loads(line) for line in edges), known, admitted)
+    return receipt, admitted
+
+
+def discover_domain(args):
+    try:
+        receipt, units = _domain_inventory(args.domain_manifest)
+    except (AttributeError, KeyError, OSError, OverflowError, RecursionError, TypeError, ValueError):
+        raise ValueError("invalid or incomplete domain inventory") from None
+    sessions = {}
+    for key, unit in units.items():
         copy, size, decoded_sha256 = select_copy(unit["copies"])
+        if decoded_sha256 is None:
+            # The single plain-copy fast path skips decoding. Refuse a torn
+            # final record even when all uncertainty markers were stripped.
+            for _ in decoded_lines(copy):
+                pass
         # Session size describes the decoded stream. Physical sizes, source
         # coordinates and operation line numbers stay with their original copies.
         sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],
@@ -99,8 +249,6 @@ def discover_domain(args):
                              uncertainty=unit.get("uncertainty", []))
         if decoded_sha256 is not None:
             sessions[key]["decoded_sha256"] = decoded_sha256
-    if len(sessions) != receipt["admitted"]:
-        raise ValueError("partial domain inventory")
     wd = Path(args.workdir)
     wd.mkdir(mode=0o700, parents=True, exist_ok=True)
     manifest = dict(sessions=list(sessions.values()), deliberate_exclusions=[], coverage=receipt)

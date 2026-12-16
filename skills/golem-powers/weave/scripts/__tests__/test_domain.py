@@ -49,6 +49,165 @@ class Domain(unittest.TestCase):
         return self.cli("weave-run.py", "discover", "--workdir", self.work, "--hours", "0",
                         "--domain-manifest", self.manifest, code=code)
 
+    def admission_fixture(self, extra=()):
+        self.x.mkdir(parents=True, exist_ok=True)
+        row = dict(type="user", timestamp=START, sessionId="primary", cwd="/plugin", isSidechain=False)
+        self.write(self.c / "root.jsonl", row)
+        self.write(self.c / "child.jsonl", dict(row, sessionId="child", cwd="/other",
+                   isSidechain=True, agentId="child", parentSessionId="primary"))
+        self.write(self.c / "other.jsonl", dict(row, sessionId="other", cwd="/other"))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=list(extra))))
+        return self.select()
+
+    def test_admission_reconciles_ledgers_before_replacing_output(self):
+        receipt = self.admission_fixture()
+        self.assertTrue(receipt["complete"])
+        self.discover()
+        output = self.work / "corpus-manifest.json"
+        root, child = sorted(self.rows(), key=lambda u: u["is_native"])
+        excluded, = self.rows("exclusions.jsonl")
+        edge, = self.rows("edges.jsonl")
+        for case, changes in {
+            "tracking missing": {"unmatched": None},
+            "missing export": {"t3": "unavailable"},
+            "unmatched despite complete": {"unmatched": 1},
+            "physical imbalance": {"physical": 4},
+            "balanced phantom": {"physical": 4, "duplicates": 1},
+            "incomplete": {"complete": False},
+            "outside count without evidence": {"outside_root": 1},
+            "unexplained uncertainty": {"uncertain_units": 1},
+            "parse error": {"parse_errors": 1},
+            "unresolved edge": {"unresolved_edges": 1},
+            "unattested tail": {"open_tail": 1},
+            "boolean counter": {"unmatched": False},
+            "schema": {"schema_version": 2},
+            "missing map digest": {"map_sha256": None},
+            "missing archive decoder": {"decoders": ["jsonl"]},
+            "domain": {"domain": "unrelated"},
+            "cutoff": {"as_of": LATE},
+            "admitted": {"admitted": 1},
+            "groups": {"groups": [dict(receipt["groups"][0], count=2)]},
+            "digest": {"sha256": "0" * 64},
+        }.items():
+            with self.subTest(case=case):
+                original = output.stat().st_ino, output.read_bytes()
+                (self.out / "coverage.json").write_text(json.dumps(dict(receipt, **changes)))
+                self.discover(code=2)
+                self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+        for case, unit, negatives, edges in [
+            ("wrong month", dict(root, month="2026-04"), [excluded], [edge]),
+            ("impossible month", dict(root, month="2026-13"), [excluded], [edge]),
+            ("after cutoff", dict(root, ended_at=LATE), [excluded], [edge]),
+            ("unit gap", dict(root, uncertainty=["missing_parent"]), [excluded], [edge]),
+            ("copy gap", dict(root, copies=[dict(root["copies"][0], uncertainty=["open_tail"])]),
+             [excluded], [edge]),
+            ("unexplained admission", dict(root, reasons=[]), [excluded], [edge]),
+            ("duplicate copy", dict(root, copies=child["copies"]), [excluded], [edge]),
+            ("wrong source", dict(root, copies=[dict(root["copies"][0], source_id="0" * 64)]),
+             [excluded], [edge]),
+            ("missing exclusion", root, [], [edge]),
+            ("outside claim", root, [dict(source_id="0" * 64, reason="outside_root")], [edge]),
+            ("uncertain exclusion", root, [dict(excluded, uncertainty=["adjudicate"])], [edge]),
+            ("missing parent", root, [excluded], [dict(edge, parent="0" * 64)]),
+            ("lost edge", root, [excluded], []),
+            ("duplicate edge", root, [excluded], [edge, edge]),
+            ("cycle", root, [excluded], [dict(edge, parent=edge["child"])]),
+        ]:
+            with self.subTest(case=case):
+                original = output.stat().st_ino, output.read_bytes()
+                self.write(self.manifest, unit, child)
+                self.write(self.out / "exclusions.jsonl", *negatives)
+                self.write(self.out / "edges.jsonl", *edges)
+                digest = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+                rebound = dict(receipt, sha256=digest)
+                if case in ("wrong month", "impossible month"):
+                    rebound["groups"] = [dict(g, month=unit["month"]) if g["kind"] == "main" else g
+                                         for g in receipt["groups"]]
+                (self.out / "coverage.json").write_text(json.dumps(rebound))
+                result = self.discover(code=2)
+                self.assertNotIn("DISCOVERED", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+    def test_admission_uses_utc_and_accepts_empty_or_excluded_parent(self):
+        self.c.mkdir(parents=True)
+        self.x.mkdir(parents=True)
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.assertEqual(self.select()["physical"], 0)
+        self.discover()
+        stamp = "2026-04-01T01:59:59+02:00"
+        row = dict(type="user", timestamp=stamp, sessionId="external", isSidechain=False)
+        self.write(self.c / "parent.jsonl", row)
+        self.write(self.c / "child.jsonl", dict(row, isSidechain=True, parentSessionId="external",
+                   cwd="/plugin", agentId="worker"))
+        self.assertEqual(self.select()["excluded"], 1)
+        unit, = self.rows()
+        self.assertEqual(unit["month"], "2026-03")
+        self.write(self.manifest, dict(unit, started_at=stamp))
+        receipt = json.loads((self.out / "coverage.json").read_text())
+        receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        (self.out / "coverage.json").write_text(json.dumps(receipt))
+        self.discover()
+
+    def test_admission_requires_tracking_repair_even_for_outside_claim(self):
+        for start in (START, LATE):
+            with self.subTest(start=start):
+                receipt = self.admission_fixture([dict(provider="codex", session_id="unjoined",
+                    tracked=[dict(path="/plugin", start=start)])])
+                self.assertEqual(receipt["unmatched"], 1)
+                receipt.update(complete=True, certified_outside=True)
+                (self.out / "coverage.json").write_text(json.dumps(receipt))
+                self.discover(code=2)
+                self.assertFalse(self.work.exists())
+        self.write(self.x / "match.jsonl", dict(type="session_meta", timestamp=START,
+                   payload=dict(id="unjoined", source="cli", cwd="/other")))
+        receipt = self.admission_fixture([dict(provider="codex", session_id="unjoined",
+            tracked=[dict(path="/plugin", start=START)])])
+        self.assertEqual((receipt["unmatched"], receipt["admitted"]), (0, 3))
+        self.discover()
+
+    def test_admission_reconciles_tracking_breakdown(self):
+        receipt = dict(self.admission_fixture(), future_only=0, unexplained=0, missing_fork_sources=0,
+                       unresolved_edge_reasons={}, reconciliation_required=True)
+        coverage = self.out / "coverage.json"
+        coverage.write_text(json.dumps(receipt))
+        self.discover()
+        output = self.work / "corpus-manifest.json"
+        self.assertEqual(json.loads(output.read_text())["coverage"], receipt)
+        original = output.stat().st_ino, output.read_bytes()
+        for case, changes in {
+            "omitted future count": {"future_only": None},
+            "hidden future": {"future_only": 1},
+            "hidden unmatched": {"unexplained": 1},
+            "unverified future": {"unmatched": 1, "future_only": 1},
+            "unexplained fork": {"missing_fork_sources": 1},
+            "unexplained parent": {"unresolved_edge_reasons": {"missing_parent": 1}},
+            "clearance override": {"reconciliation_required": False},
+        }.items():
+            with self.subTest(case=case):
+                changed = dict(receipt, **changes)
+                coverage.write_text(json.dumps({k: v for k, v in changed.items() if v is not None}))
+                self.discover(code=2)
+                self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+    def test_admission_refuses_concealed_tail(self):
+        self.x.mkdir(parents=True)
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        source = self.c / "partial.jsonl"
+        self.write(source, dict(type="user", timestamp=START, cwd="/plugin"))
+        with source.open("ab") as handle:
+            handle.write(b'{"type":')
+        receipt = self.select()
+        unit, = self.rows()
+        unit["copies"][0]["uncertainty"] = unit["uncertainty"] = []
+        self.write(self.manifest, unit)
+        receipt.update(complete=True, open_tail=0, uncertain_units=0,
+                       sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        (self.out / "coverage.json").write_text(json.dumps(receipt))
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
+
     def test_selection(self):
         first = dict(type="user", sessionId="parent", isSidechain=False, timestamp=START, cwd="/else",
                      message=dict(content="secret-body"))
@@ -235,11 +394,13 @@ class Domain(unittest.TestCase):
         self.assertEqual(cov["undated_rows"], 2)
         self.assertCountEqual([u["uncertainty"] for u in self.rows()], [["undated_cwd"], []])
         self.assertEqual(self.rows("exclusions.jsonl")[0]["uncertainty"], ["undated_tool_call"])
-        self.discover()
-        self.assertEqual(json.loads((self.work / "corpus-manifest.json").read_text())["coverage"]["t3"], "unavailable")
+        self.assertEqual(cov["t3"], "unavailable")
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
 
     def test_b2_open_tail(self):
         self.x.mkdir(parents=True)
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
         path = self.c / "live.jsonl"
         self.write(path, dict(type="user", timestamp=START, cwd="/plugin"))
         with path.open("ab") as f:
@@ -247,11 +408,13 @@ class Domain(unittest.TestCase):
         cov = self.select()
         self.assertEqual((cov["open_tail"], cov["parse_errors"]), (1, 0))
         self.assertEqual(self.rows()[0]["uncertainty"], ["open_tail"])
-        self.discover()
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
         with path.open("ab") as f:
             f.write(b'{},"timestamp":"' + END.encode() + b'"}')
         self.assertEqual(self.select()["open_tail"], 0)
         self.assertEqual(self.rows()[0]["uncertainty"], [])
+        self.discover()
 
     def archive_fixture(self):
         self.x.mkdir(parents=True)
@@ -354,7 +517,7 @@ class Domain(unittest.TestCase):
         self.assertNotRegex(result.stderr, "Traceback|synthetic blue")
         self.assertFalse(list((self.work / "mine-context").glob("*.md")))
 
-    def test_gzip_codex_multimember_keeps_line_numbers_and_incomplete_coverage(self):
+    def test_gzip_codex_multimember_requires_export_and_keeps_line_numbers(self):
         self.c.mkdir(parents=True)
         self.x.mkdir(parents=True)
         archive = self.x / "only.jsonl.gz"
@@ -364,6 +527,11 @@ class Domain(unittest.TestCase):
         archive.write_bytes(b"".join(gzip.compress(json.dumps(r).encode() + b"\n") for r in (meta, call)))
         cov = self.select()
         self.assertFalse(cov["complete"])
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        cov = self.select()
+        self.assertTrue(cov["complete"])
         self.discover()
         result = json.loads((self.work / "corpus-manifest.json").read_text())
         self.assertEqual(result["coverage"], cov)
