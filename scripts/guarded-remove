@@ -986,15 +986,20 @@ UNSAFE_GIT_KEY = re.compile(
     rb'|core\.(?:sshcommand|fsmonitor|hookspath)|merge\..*\.driver)', re.DOTALL)
 
 
-def retirement_git(repo, *args, data=b''):
+def retirement_git(repo, *args, data=b'', scratch_unbundle=False):
     """Read the selected checkout without optional index writes, replacement objects or lazy fetch."""
     env = git_env()
     env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
                GIT_TERMINAL_PROMPT='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                GIT_ATTR_NOSYSTEM='1', GIT_ALLOW_PROTOCOL='https')
+    # Incremental unbundle in our fresh bare store warns on an explicit graft file.
+    if not scratch_unbundle:
+        env['GIT_GRAFT_FILE'] = os.devnull
     try:
         result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-                                 '-c', 'core.attributesFile=/dev/null', *args],
+                                 # Git warns even for the empty graft file at /dev/null.
+                                 '-c', 'advice.graftFileDeprecated=false',
+                                 '-c', 'core.attributesFile=/dev/null', '-c', 'core.commitGraph=false', *args],
                                 cwd=repo, input=data, capture_output=True, env=env, timeout=300)
     except (OSError, subprocess.SubprocessError) as error:
         raise Refused(f'cannot run git {args[0]} ({type(error).__name__})') from None
@@ -1029,7 +1034,7 @@ def bundle_commits(work_root, bundles):
         for path in bundles:
             try:
                 retirement_git(scratch, 'bundle', 'verify', path)
-                heads = retirement_git(scratch, 'bundle', 'unbundle', path)
+                heads = retirement_git(scratch, 'bundle', 'unbundle', path, scratch_unbundle=True)
                 for line in heads.splitlines():
                     oid, _ = line.split(b' ', 1)
                     if not re.fullmatch(b'[0-9a-f]{40}', oid):
@@ -1047,6 +1052,8 @@ def checkout_refs(repo):
     refs = {}
     for line in retirement_git(repo, 'for-each-ref', '--format=%(refname) %(objectname) %(objecttype)').splitlines():
         name, oid, kind = line.split(b' ')
+        if name.startswith(b'refs/replace/'):
+            raise Refused('replacement ref under refs/replace/')
         if kind != b'commit':
             oid = retirement_git(repo, 'rev-parse', '--verify', oid + b'^{commit}').strip()
         refs[name.decode()] = oid
@@ -1082,6 +1089,8 @@ def check_checkout_config(repo):
 def check_checkout_metadata(bound):
     """Repeat this walk before each proof, including the final one before removal."""
     for rel, info, fd, name in walk_fd(bound.root_fd):
+        if fold(rel) == '.git/info/grafts':
+            raise Refused('checkout contains .git/info/grafts')
         if rel.startswith('.git/worktrees/'):
             raise Refused('linked worktree')
         if rel.startswith('.git/branches/'):

@@ -118,6 +118,9 @@ The list takes one exact home-relative path per line. `#` starts a comment. Only
   `core.hooksPath`, `credential.*`, `url.*`, `gpg.*`, `merge.*.driver`, `include.*` and
   `includeIf.*`. A `filter=` or `diff=` assignment in any `.gitattributes` or
   `.git/info/attributes` also refuses the checkout.
+- The guard refuses any `.git/info/grafts` file, even an empty one, and disables grafts.
+  It refuses any ref under `refs/replace/` and disables replacement objects.
+  Git ignores the commit-graph so cached parent links cannot distort the remote proof.
 - The guard checks raw GitHub fetch and push URLs before any rewriting. It converts
   accepted GitHub SSH and HTTPS forms to HTTPS for live advertisements, runs outside
   the checkout and permits only the HTTPS transport.

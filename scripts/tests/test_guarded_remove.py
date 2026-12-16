@@ -382,11 +382,45 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assert_refused(entry, 'invalid raw GitHub remote')
                 self.repo_git('config', 'remote.origin.' + key, 'https://github.com/Fixture/sample.git')
 
+    def retired_side_branch(self):
+        entry = self.retired()
+        main = self.repo_git('rev-parse', 'HEAD').strip().decode()
+        side = self.repo_git('commit-tree', 'HEAD^{tree}', '-m', 'side').strip().decode()
+        self.repo_git('branch', 'side', side)
+        self.advertised.write_text(f'{side}\trefs/heads/side\n')
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+        self.advertised.write_text(f'{main}\trefs/heads/main\n')
+        self.assert_refused(entry, 'refs/heads/side is in no named bundle and on no remote')
+        return entry, main, side
+
+    def test_retired_graft(self):
+        entry, main, side = self.retired_side_branch()
+        self.repo_git('config', 'advice.graftFileDeprecated', 'false')
+        grafts = self.repo / '.git/info/grafts'
+        grafts.parent.mkdir(exist_ok=True)
+        grafts.write_text(f'{main} {side}\n')
+        self.assert_refused(entry, '.git/info/grafts')
+        grafts.write_text('')
+        self.advertised.write_text(f'{side}\trefs/heads/side\n')
+        self.assert_refused(entry, '.git/info/grafts')
+
+    def test_retired_replace(self):
+        entry, main, side = self.retired_side_branch()
+        self.repo_git('replace', '--graft', main, side)
+        self.assertIn(side.encode(), self.repo_git('rev-list', main).splitlines())
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['REFUSED'])
+        # Even publishing the replacement and its parent cannot authorize this ref.
+        replacement = self.repo_git('rev-parse', f'refs/replace/{main}').strip().decode()
+        self.advertised.write_text(f'{replacement}\trefs/heads/published\n')
+        self.assert_refused(entry, 'refs/replace/')
+
     def test_retired_remote_isolation(self):
         entry = self.retired()
         self.advertised.write_text(self.new_tip() + '\trefs/heads/main\n')
         self.stub('git', f'''
 if [ "$PWD" = "{self.repo}" ]; then
+  test "$GIT_GRAFT_FILE" = /dev/null && test "$GIT_NO_REPLACE_OBJECTS" = 1 || exit 5
+  case " $* " in *" -c core.commitGraph=false "*) ;; *) exit 6 ;; esac
   test "$GIT_CONFIG_NOSYSTEM" = 1 && test "$GIT_CONFIG_GLOBAL" = /dev/null || exit 2
 fi
 for last in "$@"; do :; done
