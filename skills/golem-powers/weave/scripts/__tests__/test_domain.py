@@ -32,6 +32,8 @@ class Domain(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPTS / script, *args], capture_output=True, text=True,
                            env=dict(os.environ, HOME=str(self.home)), timeout=15)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+        if code == 2 and "--partition" in args:
+            self.assertEqual(p.stderr, "weave-run: invalid or incomplete domain inventory\n")
         return p
 
     def write(self, path, *records):
@@ -60,21 +62,25 @@ class Domain(unittest.TestCase):
         self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=list(extra))))
         return self.select()
 
-    def partition_discover(self, *extra, code=0):
+    def partition_discover(self, *extra, code=0, pin_args=None):
+        path = self.home / "subset.json"
+        if pin_args is None:
+            pin_args = ("--partition-sha256", hashlib.sha256(path.read_bytes()).hexdigest())
         return self.cli("weave-run.py", "discover", "--workdir", self.work,
                         "--domain-manifest", self.manifest, "--domain-config", self.config,
-                        "--partition", self.home / "subset.json", *extra, code=code)
+                        "--partition", path, *extra, *pin_args, code=code)
 
-    def partition_ledger(self, clean, unmeasured=()):
+    def partition_ledger(self, clean, unmeasured=(), *, root_members=()):
         rows = []
         for unit in self.rows():
             name = Path(unit["copies"][0]["src"]).name.split(".")[0]
             bucket = "clean" if name in clean else "unmeasured" if name in unmeasured else "deferred"
             why = {"clean": [], "deferred": ["connected_quarantine"], "unmeasured": ["tracking_only"]}
-            family = "root" if name in {"alpha", "beta", "gamma"} else name
+            family = "root" if name in {"alpha", "beta", "gamma", *root_members} else name
             rows.append(dict(unit=unit["unit_id"], family=family, provider=unit["provider"],
                              kind=unit["kind"], month=unit["month"], bucket=bucket, why=why[bucket]))
-        ledger = dict(cutoff=END, admitted=len(rows), clean=len(clean), unmeasured_inside=len(unmeasured),
+        ledger = dict(cutoff=END, status="READY", reading_authorized=True,
+                      admitted=len(rows), clean=len(clean), unmeasured_inside=len(unmeasured),
                       deferred=len(rows)-len(clean)-len(unmeasured), ledger=rows)
         self.write(self.home / "subset.json", ledger)
         return ledger
@@ -110,6 +116,49 @@ class Domain(unittest.TestCase):
         self.assertEqual(receipt["admitted"], 6 if export else 5)
         return self.partition_ledger(["delta", "epsilon", "zeta"], ["gamma"] if export else [])
 
+    def test_partition_refuses_rebalanced_edit_after_pinning(self):
+        for export in (False, True):
+            with self.subTest(export=export):
+                self.partition_fixture(export=export)
+                pin = hashlib.sha256((self.home / "subset.json").read_bytes()).hexdigest()
+                clean = ["alpha", "beta", "delta", "epsilon", "zeta"]
+                if export:
+                    clean.append("gamma")
+                self.partition_ledger(clean)
+                args = ("--t3-metadata", self.export) if export else ("--t3", "unavailable")
+                self.partition_discover(*args, pin_args=("--partition-sha256", pin), code=2)
+                self.assertFalse(self.work.exists())
+
+    def test_partition_requires_pin(self):
+        self.partition_fixture()
+        for args in ((), ("--partition-sha256",), ("--partition-sha256", "short"),
+                     ("--partition-sha256", "g" * 64)):
+            with self.subTest(pin_args=args):
+                self.partition_discover("--t3-metadata", self.export, pin_args=args, code=2)
+                self.assertFalse(self.work.exists())
+
+    def test_partition_requires_authorized_ledger(self):
+        ledger = self.partition_fixture(export=False)
+        for case, changes in {
+            "hold and denied": dict(status="HOLD", reading_authorized=False),
+            "hold": dict(status="HOLD"),
+            "denied": dict(reading_authorized=False),
+            "integer": dict(reading_authorized=1),
+            "string": dict(reading_authorized="true"),
+            "missing status": {},
+            "missing authorization": {},
+            "wrong case": dict(Reading_Authorized=True),
+        }.items():
+            with self.subTest(case=case):
+                doc = dict(ledger, **changes)
+                if case == "missing status":
+                    del doc["status"]
+                if case in ("missing authorization", "wrong case"):
+                    del doc["reading_authorized"]
+                self.write(self.home / "subset.json", doc)
+                self.partition_discover("--t3", "unavailable", code=2)
+                self.assertFalse(self.work.exists())
+
     def test_partition_refuses_cut_manifest(self):
         ledger = self.partition_fixture()
         keep = {r["unit"] for r in ledger["ledger"] if r["bucket"] == "clean"}
@@ -138,6 +187,7 @@ class Domain(unittest.TestCase):
                                      [3, 2, 1, 6])
                     self.assertEqual(proof["sha256"], hashlib.sha256((self.home / "subset.json").read_bytes()).hexdigest())
                     sessions = result["sessions"]
+                    self.assertTrue(all("coverage" not in session for session in sessions))
                     self.assertEqual(sorted(Path(s["src"]).stem for s in sessions), ["delta", "epsilon", "zeta"])
                     self.assertEqual(sum(len(Path(s["src"]).read_bytes().splitlines()) for s in sessions), 9)
                     if expected is None:
@@ -216,7 +266,10 @@ class Domain(unittest.TestCase):
         def item(kind, **payload):
             return dict(type="response_item", timestamp=END, payload=dict(type=kind, call_id="link", **payload))
 
-        for tool in ("spawn_agent", "mcp__t3_code__delegate_task", "t3_thread_handoff"):
+        for tool in ("spawn_agent", "mcp__t3_code__delegate_task", "t3_thread_handoff",
+                     "mcp__t3-code__t3_thread_launch", "mcp__t3-code__create_threads",
+                     "mcp__t3-code__t3_worktree_handoff", "mcp__t3-code__t3_thread_transfer",
+                     "mcp__t3-code__t3_thread_send", "mcp__cmuxlayer__send_to"):
             with self.subTest(tool=tool):
                 call = item("function_call", name=tool, arguments="{}")
                 self.partition_fixture(export=False, extra=[call])
@@ -239,7 +292,28 @@ class Domain(unittest.TestCase):
                 self.partition_ledger(["alpha", "beta"])
                 self.partition_discover("--t3", "unavailable", code=2)
                 self.partition_ledger(["alpha", "beta", "delta"])
+                self.partition_discover("--t3", "unavailable", code=2)
+                self.partition_ledger(["alpha", "beta", "delta"], root_members=["delta"])
                 self.partition_discover("--t3", "unavailable")
+
+        for tool in ("exec_command", "agent__Read", "task.Read", "workflow/Read"):
+            with self.subTest(tool=tool):
+                call = item("function_call", name=tool, arguments=json.dumps({"cmd": "pwd"}))
+                self.partition_fixture(export=False, extra=[call])
+                self.partition_ledger(["alpha", "beta"])
+                self.partition_discover("--t3", "unavailable")
+
+        for tool in ("Task", "Agent", "Workflow", "Read"):
+            with self.subTest(tool=tool):
+                root = dict(type="assistant", sessionId="root", timestamp=START, cwd="/plugin",
+                            isSidechain=False, message=dict(content=[
+                                dict(type="tool_use", name=tool, id="fan", input={})]))
+                back = dict(type="user", sessionId="root", timestamp=END, toolUseResult=dict(status="ok"),
+                            message=dict(content=[dict(type="tool_result", tool_use_id="fan", content="ok")]))
+                self.write(self.c / "primary.jsonl", root, back)
+                self.select()
+                self.partition_ledger(["primary"])
+                self.partition_discover("--t3", "unavailable", code=0 if tool == "Read" else 2)
 
     def test_partition_refuses_ambiguous_results_and_unresolved_parent(self):
         call = dict(type="response_item", timestamp=START, payload=dict(
@@ -254,7 +328,7 @@ class Domain(unittest.TestCase):
                            ("contradictory identity", [call, ambiguous]), ("missing parent", [parent])):
             with self.subTest(case=case):
                 self.partition_fixture(export=False, extra=rows)
-                self.partition_ledger(["alpha", "beta", "delta"])
+                self.partition_ledger(["alpha", "beta", "delta"], root_members=["delta"])
                 self.partition_discover("--t3", "unavailable", code=2)
                 self.assertFalse(self.work.exists())
 
@@ -280,7 +354,7 @@ class Domain(unittest.TestCase):
         self.write(self.c / "worker.jsonl", dict(type="user", timestamp=END, sessionId="root",
                    isSidechain=True, agentId="worker", parentSessionId="root"))
         self.select()
-        self.partition_ledger(["root", "worker"])
+        self.partition_ledger(["root", "worker"], root_members=["worker"])
         self.partition_discover("--t3", "unavailable")
         result["toolUseResult"] = dict(agentId="outside")
         self.write(self.c / "root.jsonl", root, result)

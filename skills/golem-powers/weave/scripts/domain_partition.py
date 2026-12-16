@@ -1,8 +1,14 @@
 """Partition admission after full census reconciliation.
 
-The selection lead writes subset.json and pins its SHA-256 after eligibility
-checks. Required fields are cutoff (the census instant), integer admitted,
-clean, deferred and unmeasured_inside, and ledger (one row per admitted unit).
+The selection lead writes subset.json and supplies its SHA-256 independently.
+Discovery verifies the pin against the exact bytes it parses, binding them to
+what the lead reviewed. It trusts the lead's origin, closure, round trip, gate
+zeros and view checks. It re-checks the family bound and propagates deferred
+members across the family.
+
+Required fields are reading_authorized (true), status (not HOLD), cutoff
+(the census instant), integer admitted, clean, deferred and unmeasured_inside,
+and ledger (one row per admitted unit).
 Rows carry unit (native unit_id), family, bucket (clean/deferred/unmeasured)
 and why (reason codes, empty only for clean). Additional planning metadata
 cannot grant admission. Discovery records the digest of the exact bytes read.
@@ -25,31 +31,34 @@ from domain_source import decoded_lines, select_copy
 
 
 def _ledger(document, admitted, graph):
+    status = string(document["status"])
+    if document["reading_authorized"] is not True or not status or status.strip() in ("", "HOLD"):
+        raise ValueError("partition reading not authorized")
     rows = document["ledger"]
     if not isinstance(rows, list):
         raise ValueError("invalid partition ledger")
-    seen, clean, families = set(), set(), {}
+    families, clean, representatives = {}, set(), {}
     counts = Counter()
     for row in rows:
         key, family, bucket, why = row["unit"], row["family"], row["bucket"], row["why"]
-        if (key not in admitted or key in seen or not string(family) or not family.strip()
+        if (key not in admitted or key in families or not string(family) or not family.strip()
                 or bucket not in ("clean", "deferred", "unmeasured")
                 or not isinstance(why, list) or bool(why) != (bucket != "clean")
                 or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", code) for code in why)):
             raise ValueError("invalid partition row")
         if any(row[k] != admitted[key][k] for k in ("provider", "kind", "month") if k in row):
             raise ValueError("partition identity mismatch")
-        seen.add(key)
-        _join(graph, key, families.setdefault(family, key))
+        families[key] = family
+        _join(graph, key, representatives.setdefault(family, key))
         counts[bucket] += 1
         if bucket == "clean":
             clean.add(key)
     expected = dict(admitted=len(admitted), clean=counts["clean"], deferred=counts["deferred"],
                     unmeasured_inside=counts["unmeasured"])
-    if seen != admitted.keys() or any(type(document[k]) is not int or document[k] != n
-                                      for k, n in expected.items()):
+    if families.keys() != admitted.keys() or any(type(document[k]) is not int or document[k] != n
+                                                 for k, n in expected.items()):
         raise ValueError("unbalanced partition")
-    return clean, expected
+    return clean, expected, families
 
 
 def _join(graph, a, b):
@@ -59,8 +68,7 @@ def _join(graph, a, b):
 
 # Only structured tool calls and their own returns constitute evidence.
 # Task handles, names in prose and a caller's asserted bound are insufficient.
-_FAMILY_TOOL = re.compile(r"(?:^|__|[./])(?:agent|task|spawn(?:_agent)?|delegate(?:_task)?|"
-                          r"(?:t3_thread_)?handoff)$", re.I)
+_FAMILY_TOOL = re.compile(r"launch|spawn|delegate|handoff|transfer|create_threads|workflow|agent|task|send", re.I)
 _TARGETS = ("agent_id", "agentId", "childThreadId", "child_thread_id", "threadId", "thread_id",
             "sessionId", "session_id", "child_session_id", "childSessionId", "newThreadId")
 
@@ -128,7 +136,8 @@ def _native(unit, cutoff, state):
             if kind == "tool_call":
                 if string(ident):
                     calls[ident] += 1
-                if _FAMILY_TOOL.search(name or ""):
+                base = re.split(r"__|[./]", name or "")[-1]
+                if _FAMILY_TOOL.search(base):
                     if not stamp or not string(ident):
                         bad = True
                     else:
@@ -153,18 +162,18 @@ def _native(unit, cutoff, state):
                 bad = True
     if not aliases:
         bad = True
-    targets = [{parent} for parent in parents]
+    targets = [({parent}, False) for parent in parents]
     for ident in family_calls:
         if calls[ident] != 1 or len(results[ident]) != 1 or not results[ident][0]:
             bad = True
         else:
-            targets.append(results[ident][0])
+            targets.append((results[ident][0], True))
     return aliases, targets, bad, digest.hexdigest()
 
 
 def validate_partition(document, admitted, excluded, edges, cutoff):
     graph = defaultdict(set)
-    clean, counts = _ledger(document, admitted, graph)
+    clean, counts, families = _ledger(document, admitted, graph)
     for edge in edges:
         _join(graph, edge["child"], edge["parent"])
 
@@ -183,11 +192,14 @@ def validate_partition(document, admitted, excluded, edges, cutoff):
                 aliases[name].add(key)
 
     for key, calls in references.items():
-        for names in calls:
+        for names, is_call in calls:
             matches = set().union(*(aliases[name] for name in names))
             if len(matches) != 1 or key in matches or any(not aliases[name] for name in names):
                 blocked.add(key)
             for target in matches:
+                # Certified outside targets have no ledger row.
+                if is_call and key in families and target in families and families[key] != families[target]:
+                    blocked.add(key)
                 _join(graph, key, target)
 
     pending = list(blocked)

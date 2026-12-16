@@ -16,7 +16,8 @@ Subcommands:
               the window → workdir/corpus-manifest.json
   discover  --hours 0 --workdir DIR --domain-manifest FILE --t3-metadata EXPORT
               --domain-config MAP   reconcile using the census inputs
-              [--partition LEDGER]  import only proved clean families. For a
+              [--partition LEDGER --partition-sha256 HEX]
+              import only proved clean families. For a
               census without an export replace --t3-metadata EXPORT with
               --t3 unavailable (partition only). See domain_partition.py.
   prepare   --workdir DIR [--digest-min-mb 0.5]
@@ -291,7 +292,7 @@ def _check_edges(edges, known, admitted, delegates):
             raise ValueError("unexplained domain ancestry")
 
 
-def _domain_inventory(path, metadata, config, *, partition=None, unavailable=False):
+def _domain_inventory(path, metadata, config, *, partition=None, partition_sha256=None, unavailable=False):
     """Reconcile the v1 census before choosing any sources or touching the workdir.
 
     v1 has no independently verified exception list. An open tail needs a
@@ -299,6 +300,8 @@ def _domain_inventory(path, metadata, config, *, partition=None, unavailable=Fal
     export row needs certified window evidence. Neither can be self-certified
     in coverage.json. Until those proofs exist, repair and rerun selection.
     """
+    if partition is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", partition_sha256 or ""):
+        raise ValueError("missing or malformed partition pin")
     if unavailable and (partition is None or metadata is not None):
         raise ValueError("unavailable requires a partition and no export")
     if not unavailable and metadata is None:
@@ -380,11 +383,13 @@ def _domain_inventory(path, metadata, config, *, partition=None, unavailable=Fal
     if partition is not None:
         from domain_partition import validate_partition
         ledger = partition.read_bytes()
+        if hashlib.sha256(ledger).hexdigest() != partition_sha256.lower():
+            raise ValueError("partition pin mismatch")
         document = json.loads(ledger, object_pairs_hook=_unique_fields)
         if _utc(document["cutoff"]) != cutoff:
             raise ValueError("partition cutoff mismatch")
         clean, counts = validate_partition(document, admitted, excluded, edges, cutoff)
-        receipt["partition"] = dict(counts, sha256=hashlib.sha256(ledger).hexdigest())
+        receipt["partition"] = dict(counts, sha256=partition_sha256)
         if unavailable:
             receipt["tracking_only"] = "UNMEASURED"
         admitted = {key: admitted[key] for key in sorted(clean)}
@@ -394,7 +399,8 @@ def _domain_inventory(path, metadata, config, *, partition=None, unavailable=Fal
 def discover_domain(args):
     try:
         receipt, units = _domain_inventory(args.domain_manifest, args.t3_metadata, args.domain_config,
-                                          partition=args.partition, unavailable=args.t3 == "unavailable")
+                                          partition=args.partition, partition_sha256=args.partition_sha256,
+                                          unavailable=args.t3 == "unavailable")
     except (AttributeError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
         raise ValueError("invalid or incomplete domain inventory") from None
     sessions = {}
@@ -428,9 +434,9 @@ def discover_domain(args):
 
 def discover(args) -> int:
     census = [getattr(args, name, None) for name in ("domain_manifest", "t3_metadata", "domain_config")]
-    if args.partition is not None or args.t3 is not None:
-        if not args.partition or not args.domain_manifest or not args.domain_config or not (args.t3 or args.t3_metadata):
-            raise ValueError("partition requires --domain-manifest, --domain-config and --t3-metadata or --t3 unavailable")
+    if args.partition is not None or args.partition_sha256 is not None or args.t3 is not None:
+        if not args.partition or not args.domain_manifest or not args.domain_config:
+            raise ValueError("invalid or incomplete domain inventory")
         return discover_domain(args)
     if any(census):
         if not all(census):
@@ -663,10 +669,11 @@ def main() -> int:
 
     d = sub.add_parser("discover"); d.set_defaults(func=discover)
     d.add_argument("--domain-manifest", type=Path, help="exact domain-units.jsonl with adjacent coverage.json")
-    tracking = d.add_mutually_exclusive_group()
-    tracking.add_argument("--t3-metadata", type=Path, help="v1 tracking export used for the domain census")
-    tracking.add_argument("--t3", choices=["unavailable"], help="explicitly unmeasured T3 coverage (partition only)")
+    d.add_argument("--t3-metadata", type=Path, help="v1 tracking export used for the domain census")
+    d.add_argument("--t3", choices=["unavailable"], help="explicitly unmeasured T3 coverage (partition only)")
     d.add_argument("--partition", type=Path, help="clean/deferred/unmeasured ledger for the entire admitted set")
+    d.add_argument("--partition-sha256", nargs="?", const="", metavar="HEX",
+                   help="required with --partition, SHA-256 pinned by the selection lead")
     d.add_argument("--domain-config", type=Path, help="domain map used for the domain census")
     d.add_argument("--hours", type=float, default=24)
     d.add_argument("--workdir", required=True)
