@@ -410,7 +410,7 @@ class DiskState:
         self.db.execute("PRAGMA temp_store=FILE")
         self.db.executescript("""
             CREATE TABLE files(path TEXT PRIMARY KEY, harness TEXT, bytes INTEGER,
-                               device INTEGER, inode INTEGER, metadata TEXT,
+                               device INTEGER, inode INTEGER, mtime_ns INTEGER, prefix_hash BLOB, metadata TEXT,
                                session_id TEXT, resolved INTEGER DEFAULT 0);
             CREATE INDEX file_sessions ON files(harness,session_id);
             CREATE TABLE seen(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key));
@@ -892,6 +892,19 @@ def condense(path, meta, limit, text_limit, state, rows, owners, errors, redacti
     return counts
 
 
+def prefix_hash(path, size):
+    """Hash exactly the frozen JSONL prefix, even if more records arrive."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while size:
+            chunk = handle.read(min(size, 1024 * 1024))
+            if not chunk:
+                raise ValueError("source changed during selection")
+            digest.update(chunk)
+            size -= len(chunk)
+    return digest.digest()
+
+
 def discover(roots, state, archives=False, outside=None):
     count = 0
     for root, harness in roots:
@@ -909,8 +922,12 @@ def discover(roots, state, archives=False, outside=None):
                 continue
             path = resolved
             stat = path.stat()
-            cur = state.db.execute("INSERT OR IGNORE INTO files(path,harness,bytes,device,inode) VALUES(?,?,?,?,?)",
-                                   (str(path), harness, stat.st_size, stat.st_dev, stat.st_ino))
+            # Only the domain census can accept growth. Bind the prefix now,
+            # before the file waits behind other sources in the scan queue.
+            prefix = prefix_hash(path, stat.st_size) if archives and path.suffix == ".jsonl" else None
+            cur = state.db.execute(
+                "INSERT OR IGNORE INTO files(path,harness,bytes,device,inode,mtime_ns,prefix_hash) VALUES(?,?,?,?,?,?,?)",
+                (str(path), harness, stat.st_size, stat.st_dev, stat.st_ino, stat.st_mtime_ns, prefix))
             count += cur.rowcount
     state.db.commit()
     return count
@@ -1398,6 +1415,18 @@ def domain_graph(grouped, tracked, reasons, counts):
     return sorted(links), gaps, unresolved
 
 
+def check_source(path, device, inode, size, mtime_ns, allow_growth):
+    current = path.stat()
+    if (current.st_dev, current.st_ino) != (device, inode):
+        raise ValueError("source replaced")
+    if current.st_size == size:
+        if current.st_mtime_ns != mtime_ns:
+            raise ValueError("source changed during selection")
+    elif not allow_growth or current.st_size < size:
+        raise ValueError("source changed during selection")
+    return current
+
+
 def domain_census(args, roots, out, stage, state):
     config = json.loads(args.domain_config.read_text(), object_pairs_hook=unique_fields)
     cutoff = utc(args.as_of)
@@ -1407,20 +1436,22 @@ def domain_census(args, roots, out, stage, state):
     tracked = tracking_export(args.t3_metadata, cutoff) if args.t3_metadata else {}
     outside = set()
     physical = discover(roots, state, archives=True, outside=outside) + len(outside)
-    counts = Counter(physical=physical, admitted=0, excluded=len(outside), duplicates=0,
+    counts = Counter(physical=physical, admitted=0, excluded=len(outside), duplicates=0, grown_during_scan=0,
                      parse_errors=0, undated_rows=0, open_tail=0, uncertain_units=0, outside_root=len(outside))
     grouped = {}
     # None = unseen, True = future-only, False = ambiguous in at least one copy.
     outside_dates = dict.fromkeys(tracked)
-    for raw, provider, size, device, inode in state.db.execute(
-            "SELECT path,harness,bytes,device,inode FROM files ORDER BY path"):
+    for raw, provider, size, device, inode, mtime_ns, prefix in state.db.execute(
+            "SELECT path,harness,bytes,device,inode,mtime_ns,prefix_hash FROM files ORDER BY path"):
         path = Path(raw)
-        stat = path.stat()
-        if (stat.st_dev, stat.st_ino) != (device, inode):
-            raise ValueError("source replaced")
+        before = check_source(path, device, inode, size, mtime_ns, prefix is not None)
         key, item = domain_scan(path, provider, size, args, state, rules, cutoff, counts, outside_dates)
-        if path.stat().st_size != size or path.stat().st_mtime_ns != stat.st_mtime_ns:
-            raise ValueError("source changed during selection")
+        after = check_source(path, device, inode, before.st_size, before.st_mtime_ns, prefix is not None)
+        if after.st_size > size:
+            if prefix_hash(path, size) != prefix:
+                raise ValueError("source changed during selection")
+            check_source(path, device, inode, after.st_size, after.st_mtime_ns, allow_growth=True)
+            counts["grown_during_scan"] += 1
         grouped.setdefault(key, []).append(item)
     reasons = {}
     for key, items in grouped.items():
