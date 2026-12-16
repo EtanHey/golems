@@ -116,6 +116,59 @@ class Domain(unittest.TestCase):
         self.assertEqual(receipt["admitted"], 6 if export else 5)
         return self.partition_ledger(["delta", "epsilon", "zeta"], ["gamma"] if export else [])
 
+    def test_source_exclusions_without_in_window_identity(self):
+        self.x.mkdir(parents=True)
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        keep = dict(type="user", timestamp=START, sessionId="keep", cwd="/plugin", message=dict(content="k"))
+        later = dict(keep, timestamp=LATE, sessionId="later", cwd="/other")
+        projects = self.c
+        for shape in ("gzip_mirror", "two_plain", "leading_undated", "split_session",
+                      "undated_id", "child_without_agent"):
+            self.c = projects / shape
+            self.write(self.c / "keep.jsonl", keep)
+            path = self.c / "later.jsonl"
+            if shape == "child_without_agent":
+                self.write(self.c / "parent.jsonl", dict(later, timestamp=START))
+                self.write(path, dict(later, timestamp=START, isSidechain=True, parentSessionId="later"))
+            elif shape == "leading_undated":
+                self.write(path, dict(type="file-history-snapshot"), later)
+            elif shape == "undated_id":
+                self.write(path, dict(type="summary", sessionId="later"), later)
+            elif shape == "split_session":
+                self.write(path, dict(later, sessionId="keep"))
+            else:
+                self.write(path, later)
+                if shape == "gzip_mirror":
+                    path.with_suffix(".jsonl.gz").write_bytes(gzip.compress(path.read_bytes()))
+                else:
+                    self.write(self.c / "mirror.jsonl", later)
+            self.assertIs(self.select()["complete"], True)
+            for partition in (False, True):
+                with self.subTest(shape=shape, partition=partition):
+                    if partition:
+                        self.partition_ledger(["keep"])
+                        self.partition_discover("--t3-metadata", self.export)
+                    else:
+                        self.discover()
+                    manifest = json.loads((self.work / "corpus-manifest.json").read_bytes())
+                    self.assertIs(manifest["coverage"]["complete"], True)
+                    session, = manifest["sessions"]
+                    self.assertEqual(session["src"], str(self.c / "keep.jsonl"))
+
+    def test_partition_exclusions_allow_out_of_order_timestamps(self):
+        self.partition_fixture()
+        row = dict(type="user", sessionId="odd", cwd="/other", timestamp=START, message=dict(content="one"))
+        for stamps in ((START, LATE, START), (LATE, START, START)):
+            with self.subTest(stamps=stamps):
+                self.write(self.c / "odd.jsonl", *(dict(row, timestamp=t) for t in stamps))
+                receipt = self.select()
+                self.assertIs(receipt["complete"], True)
+                self.assertEqual(receipt["admitted"], 6)
+                self.partition_ledger(["delta", "epsilon", "zeta"], ["gamma"])
+                self.partition_discover("--t3-metadata", self.export)
+                manifest = json.loads((self.work / "corpus-manifest.json").read_bytes())
+                self.assertEqual(len(manifest["sessions"]), 3)
+
     def test_partition_refuses_rebalanced_edit_after_pinning(self):
         for export in (False, True):
             with self.subTest(export=export):

@@ -169,13 +169,59 @@ def _declared_ids(row):
     return {value for value in ids if string(value)}
 
 
-def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True):
+def _record_time(row, payload):
+    stamp = row.get("timestamp")
+    if not stamp and row.get("type") in ("session_meta", "turn_context"):
+        stamp = payload.get("timestamp")
+    return _utc(stamp) if stamp else None
+
+
+def _identity_metadata(row, payload, meta):
+    from condense import metadata, obj
+
+    # Give the selector only identity fields, never content or workspace metadata.
+    identity = {k: row.get(k) for k in ("type", "sessionId", "session_id", "isSidechain", "is_subagent")}
+    if isinstance(row.get("message"), dict):
+        identity["message"] = {}  # Preserve the selector's harness hint without content.
+    identity["payload"] = {k: payload.get(k) for k in ("id", "session_id", "isSidechain", "is_subagent")}
+    if isinstance(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"), dict):
+        identity["payload"]["source"] = {"subagent": {"thread_spawn": {}}}
+    elif payload.get("source") in ("cli", "exec", "vscode"):
+        identity["payload"]["source"] = payload["source"]
+    metadata(identity, meta, set())
+
+
+def _source_exclusion_empty(copy, cutoff, fingerprint):
+    """Allow a source key only where domain_scan lacks a dated native identity."""
+    from condense import claude_parent, empty_meta, obj, string
+
+    meta = empty_meta(None)
+    agent = None
+    empty = True
+    for line, row in decoded_records(copy, allow_empty=True):
+        empty = False
+        if fingerprint is not None:
+            fingerprint.update(line)
+        payload = obj(row.get("payload"))
+        at = _record_time(row, payload)
+        if at is not None and at <= cutoff:
+            _identity_metadata(row, payload, meta)
+            agent = agent or string(row.get("agentId"))
+    # V1 exclusions omit the provider. Claude children can share a parent's
+    # session ID, so both parts of the key must be present in the window.
+    child = meta["harness"] != "codex" and (meta["is_subagent"] or claude_parent(Path(copy["src"])))
+    if meta["session_id"] and (not child or agent):
+        raise ValueError("unexpected native session identity")
+    return empty
+
+
+def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True, fingerprint=None):
     """Bind one copy to its native key and recover its inclusive census window.
 
     Mirror domain_scan's in-window metadata pass. Its source-id fallback for
     unidentified files cannot prove a session identity, so fail closed here.
     """
-    from condense import claude_parent, empty_meta, metadata, native_key, obj, string
+    from condense import claude_parent, empty_meta, native_key, obj, string
 
     meta = empty_meta(provider)
     child_path = claude_parent(Path(copy["src"]))
@@ -187,19 +233,26 @@ def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True
     for line, row in decoded_records(copy):
         typ = row.get("type")
         payload = obj(row.get("payload"))
-        stamp = row.get("timestamp")
-        if not stamp and typ in ("session_meta", "turn_context"):
-            stamp = payload.get("timestamp")
-        at = _utc(stamp) if stamp else None
+        at = _record_time(row, payload)
         if index is not None:
             index.add(line, row, at is not None and at > cutoff)
+        if fingerprint is not None:
+            fingerprint.update(line)
         # A wholly future exclusion still has to prove its native key.
         # Never use a future tail to establish an in-window identity.
         if not require_window:
             if future_only is None:
                 future_only = at is not None and at > cutoff
             elif future_only and (at is None or at <= cutoff):
-                raise ValueError("non-prefix exclusion window")
+                # The leading future rows were only provisional evidence for
+                # a wholly future exclusion. Discard them before binding it.
+                future_only = False
+                meta = empty_meta(provider)
+                agent = None
+                ids.clear()
+                agents.clear()
+                parents.clear()
+                forks.clear()
         if at is None and require_window:
             continue
         if at is None or at <= cutoff or future_only:
@@ -216,16 +269,7 @@ def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True
             spawn = obj(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"))
             if parent_id := string(spawn.get("parent_thread_id")):
                 parents.add(parent_id)
-            # Give the selector only identity fields, never content or workspace metadata.
-            identity = {k: row.get(k) for k in ("type", "sessionId", "session_id", "isSidechain", "is_subagent")}
-            if isinstance(row.get("message"), dict):
-                identity["message"] = {}  # Preserve the selector's harness hint without content.
-            identity["payload"] = {k: payload.get(k) for k in ("id", "session_id", "isSidechain", "is_subagent")}
-            if isinstance(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"), dict):
-                identity["payload"]["source"] = {"subagent": {"thread_spawn": {}}}
-            elif payload.get("source") in ("cli", "exec", "vscode"):
-                identity["payload"]["source"] = payload["source"]
-            metadata(identity, meta, set())
+            _identity_metadata(row, payload, meta)
             agent = agent or string(row.get("agentId"))
     if require_window and start is None:
         raise ValueError("missing tracking window")
@@ -260,6 +304,7 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff, *, partiti
         if admitted and provider != unit["provider"]:
             raise ValueError("inconsistent export provider")
         indexes, starts, ends, flags, parents, forks = {}, set(), set(), set(), set(), set()
+        fingerprints = {}
         for copy in unit["copies"]:
             source, src = copy["source_id"], copy["src"]
             if (not re.fullmatch("[0-9a-f]{64}", source) or source in sources or src in paths or
@@ -277,23 +322,19 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff, *, partiti
             sources.add(source)
             paths.add(src)
             empty = False
-            if admitted or partitioned:
-                indexes[source] = CopyIndex(compare=admitted and len(unit["copies"]) > 1)
+            if admitted:
+                indexes[source] = CopyIndex(compare=len(unit["copies"]) > 1)
+            # Exclusions have no ranges. Bind every decoded byte without
+            # imposing the admitted stream's prefix constraint.
+            fingerprint = hashlib.sha256() if partitioned and not admitted else None
             if key == source:
                 if admitted or key in tracking:
                     raise ValueError("missing native session identity")
-                # Source-id fallback is only for unidentified exclusions.
-                # Even an undated or future declaration rules it out.
-                empty = True
-                for line, row in decoded_records(copy, allow_empty=True):
-                    if partitioned:
-                        indexes[source].add(line, row, False)
-                    empty = False
-                    if _declared_ids(row):
-                        raise ValueError("unexpected native session identity")
+                empty = _source_exclusion_empty(copy, cutoff, fingerprint)
             else:
                 start, end, native, origins, branched = _copy_window(
-                    copy, cutoff, provider, key, indexes.get(source), require_window=admitted or key in tracking)
+                    copy, cutoff, provider, key, indexes.get(source),
+                    require_window=admitted or key in tracking, fingerprint=fingerprint)
                 starts.add(start)
                 ends.add(end)
                 flags.add(native)
@@ -302,6 +343,8 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff, *, partiti
                 if any(lo <= end and (hi is None or start < hi) for lo, hi in intervals):
                     hits.add(key)
             if not admitted:
+                if fingerprint is not None:
+                    fingerprints[source] = fingerprint.hexdigest()
                 excluded_copies.append(dict(unit_id=key, source_id=source, reason=unit["reason"], empty=empty))
         if admitted:
             kind = "native" if True in flags else "main" if False in flags else "unknown"
@@ -312,7 +355,7 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff, *, partiti
                 raise ValueError("inconsistent domain origin or window")
             unit["plan"] = range_plan(unit, indexes)
         elif partitioned:
-            unit["fingerprints"] = {sid: index.digest.hexdigest() for sid, index in indexes.items()}
+            unit["fingerprints"] = fingerprints
 
     for unit in units:
         if not isinstance(mac, str) or not mac or unit["mac"] != mac:

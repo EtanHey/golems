@@ -173,6 +173,12 @@ class CopyDiscovery(unittest.TestCase):
                     expected.append(dict(primary=sid, start=span["start"], end=span["end"],
                                          decoded_sha256=hashlib.sha256(data).hexdigest()))
                 self.assertEqual(session["partition_digest"], digest(expected))
+                if session is tree:
+                    # Source IDs include a random temporary root. Freeze only that
+                    # input for the golden vector, retaining the actual range data.
+                    stable = [dict(row, primary=paths[row["primary"]].name) for row in expected]
+                    self.assertEqual(digest(stable),
+                                     "b16d682792473882211e346ce0474ece34e105923039bc208641e672b8bdb016")
                 for i in range(len(expected)):
                     self.assertNotEqual(session["partition_digest"], digest(expected[:i] + expected[i + 1:]))
             if previous is not None:
@@ -324,6 +330,10 @@ sys.exit(condense.main())
         case.write(case.c / "long.jsonl", self.head, dict(self.right, timestamp=domain.LATE), self.extra)
         case.select()
         case.discover(code=2)
+        # The partition prefix rule still applies to an admitted stream.
+        case.write(case.c / "long.jsonl", self.head, dict(self.right, timestamp=domain.LATE), self.left)
+        self.partition_family()
+        case.partition_discover("--t3-metadata", case.export, code=2)
 
     def test_secondary_branch_same_stat_swap_invalidates_even_first_citation(self):
         case = self.case
