@@ -27,13 +27,61 @@ import redact_projection
 import view_pack
 
 BOUND = 300_000
-CLASSES = ("redact-secrets", "redact-email", "shapes", "widened")
+SCANNERS = ("redact-secrets", "redact-email", "shapes", "widened")
+CLASSES = (*SCANNERS, "cred-shapes")
 CORE = Path("pilot/tool")
 EXTRA = Path("phase2/claude-stages/tool")
 HISTORY = Path("side/hotvals/HASHES.json")
 # ASCII equivalents of the LC_ALL=C expressions in privacy_gate.scan.
 WIDENED = re.compile(rb"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
                      rb"|sk_live_[a-zA-Z0-9_]{8,}|xox[a-z]-[-a-zA-Z0-9]{8,}|glpat-[-_a-zA-Z0-9]+")
+
+# Port of d1gate1599r3.py (cred-shapes-1599). Views are never gate receipts,
+# so the reader's path-specific counter exemption does not apply.
+EDGE = rb'(?:(?<![a-zA-Z0-9_-])|(?<=\\[nrt]))'
+NAME = re.compile(EDGE + rb'(?:[a-z0-9]+[-_]){0,8}'
+                  rb'(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key)'
+                  rb'(?:[-_](?:access[-_])?key)?[\\\x22\x27]*(?P<separator>[ \t]*[:=][ \t]*)(?=\S)', re.I)
+JWT = re.compile(EDGE + rb'eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+')
+URL = re.compile(rb'[a-zA-Z][a-zA-Z0-9+.-]{0,31}:(?:\\?/){2}(?P<authority>[^/?#\s\x22\x27<>]+)')
+DELIMITER = re.compile(rb'''[\s,;&"'}\]]|\\[nrt]''')
+
+
+def value_end(data, start):
+    # Quoted values can contain spaces, punctuation and escaped quotes.
+    for quote in (b'"', b"'", br'\"', br"\'"):
+        if data.startswith(quote, start):
+            slashes = 0
+            for pos in range(start + len(quote), len(data)):
+                if data[pos] == ord("\\"):
+                    slashes += 1
+                    continue
+                # An outer JSON string doubles each backslash and adds one
+                # before the quote. Three backslashes mean an embedded quote.
+                closes = slashes % 2 == 0 if len(quote) == 1 else slashes % 4 == 1
+                if data[pos] == quote[-1] and closes:
+                    return pos + 1
+                slashes = 0
+            return len(data)
+    delimiter = DELIMITER.search(data, start)
+    return delimiter.start() if delimiter else len(data)
+
+
+def cred_shapes(data):
+    """Yield byte ranges only. Never retain a matched value in diagnostics."""
+    for match in NAME.finditer(data):
+        # Keep the name. The separator must go too, since even the opening
+        # angle bracket of a replacement marker satisfies r3's lookahead.
+        yield match.start("separator"), value_end(data, match.end())
+    for match in JWT.finditer(data):
+        yield match.span()
+    for match in URL.finditer(data):
+        start, end = match.span("authority")
+        at = data.rfind(b"@", start, end)
+        if at > start:
+            colon = data.find(b":", start, at)
+            if colon >= start:
+                yield colon + 1, at
 
 
 def inside(path, parent):
@@ -68,7 +116,7 @@ def select(args):
     hold, prior, wanted = only(screen), only(rescan), only(checks)
     pos = hold["receipt_row_zero_based"]
     gate.require(type(pos) is int and pos >= 0 and rescan["rows"][pos] == prior
-                 and hold["status"] == "held" and hold["scanner"] in CLASSES
+                 and hold["status"] == "held" and hold["scanner"] in SCANNERS
                  and prior["receipt"] == dict(admitted=False, blocked=hold["scanner"])
                  and prior["events"] == wanted["events"] and hold["body_bytes"] == wanted["body_bytes"]
                  and wanted["flags"] == [])
@@ -126,6 +174,8 @@ class Rules:
 
     def spans(self, text):
         data = text.encode()
+        for start, end in cred_shapes(data):
+            yield start, end, "cred-shapes"
         for match in WIDENED.finditer(data):
             yield (*match.span(), "widened")
         for pattern in self.shapes.values():
