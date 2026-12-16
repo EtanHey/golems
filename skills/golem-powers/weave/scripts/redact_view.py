@@ -463,7 +463,7 @@ def _sites(namespace):
 
 
 def batch_counts(lines):
-    """Histogram of reason, projection or view site, and closed-list type. No unit ids."""
+    """Count held reports by site and type, plus reported unmatched keys by category."""
     histogram = {}
     reasons = {"arguments", "scope", "selection", "scanner", "record", "residual", "size", "view", "gate"}
     sites = _sites(globals()) | _sites(redact_projection.__dict__)
@@ -480,7 +480,7 @@ def batch_counts(lines):
             kind = report.get("record_type")
             label = kind if isinstance(kind, str) and kind in allowed else "other"
         bucket = histogram.setdefault(reason, {}).setdefault(at, {})
-        bucket[label] = bucket.get(label, 0) + 1
+        count_hold(bucket, label, report.get("mirror_mismatches"))
     return {"histogram": histogram}
 
 
@@ -529,6 +529,16 @@ def main():
                 proof["at"] = f"{site.tb_frame.f_code.co_name}:{site.tb_lineno}"
     print(json.dumps(proof, sort_keys=True))
     return proof["exit"]
+
+
+def count_hold(bucket, label, account):
+    bucket[label] = bucket.get(label, 0) + 1
+    entries = account.get("entries") if isinstance(account, dict) else None
+    if isinstance(entries, list):
+        for entry in entries[:redact_projection.MIRROR_LIMIT]:
+            category = entry.get("category") if isinstance(entry, dict) else None
+            if isinstance(category, str) and category in redact_projection.MIRROR_CATEGORIES:
+                bucket[category] = bucket.get(category, 0) + 1
 
 
 if __name__ == "__main__":
