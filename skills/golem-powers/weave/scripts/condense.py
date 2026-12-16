@@ -5,8 +5,21 @@ Usage: condense.py {inventory,census,inventory-census,condense,all}
                   --mac m1 --output-dir /caller/chosen/directory
                   [--claude-root PATH ...] [--codex-root PATH ...]
 
+Domain inventory-census requires explicit roots, --domain NAME --as-of UTC
+--domain-config FILE [--t3-metadata FILE]. JSON maps use schema_version 1,
+domain, paths and optional aliases (absolute strings or {path,start?,end?}),
+tools (exact name to build/publish/answers) and commands (operation to argv
+prefix). A v1 T3 export has as_of and sessions with provider, session_id,
+optional agent_id, tracked [{path,start,end?}] and delegate_of {provider,
+session_id}. Intervals are half-open, the session and cutoff inclusive.
+Shell prefixes match simple commands including env/assignments and sh, bash
+or zsh -c/-lc. Unexplained wrappers are flagged for adjudication. Undated
+evidence and incomplete live tails are reported per unit. A valid inventory
+can be incomplete. Inspect coverage and exclusions before claiming coverage.
+Keep all outputs private. Discovery needs the adjacent coverage.json receipt.
+
 Defaults scan ~/.claude/projects, ~/.codex/sessions and ~/.codex/archived_sessions.
-Only *.jsonl files are read, including nested Claude subagents. No input is changed.
+Reads nested *.jsonl including Claude subagents, plus *.jsonl.gz in domain mode.
 Unknown metadata is null. session_id remains the native record id, including a
 shared parent id in Claude children. unit_id is the unique file key: the JSON
 encoding of [mac, canonical absolute source path], stable across modes/reruns
@@ -69,12 +82,15 @@ The terminal prints JSON counts only, including on failure; no session text.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
 import re
+import shlex
 import sqlite3
 import sys
+import tempfile
 import uuid
 from collections import Counter
 from contextlib import ExitStack
@@ -163,13 +179,27 @@ class DiskState:
         self.db.commit()
 
 
-def records(path, size, limit):
+def incomplete_json(exc):
+    if isinstance(exc, UnicodeDecodeError):
+        return exc.reason == "unexpected end of data"
+    if not isinstance(exc, json.JSONDecodeError):
+        return False
+    suffix = exc.doc[exc.pos:]
+    return (not suffix or exc.msg.startswith("Unterminated string")
+            or any(word.startswith(suffix) for word in ("true", "false", "null"))
+            or bool(re.fullmatch(r"u[0-9a-fA-F]{0,3}|[eE][+-]?|[.-]", suffix)))
+
+
+def records(path, size, limit, *, live=False):
     """Yield (line, object-or-null, error-or-null, raw byte count) at a frozen EOF."""
-    with path.open("rb") as handle:
-        remaining, number = size, 0
+    archive = path.name.endswith(".jsonl.gz")
+    with (gzip.open(path, "rb") if archive else path.open("rb")) as handle:
+        remaining, number = sys.maxsize if archive else size, 0
         while remaining:
             chunk = handle.readline(min(limit + 1, remaining))
             if not chunk:
+                if archive:
+                    return
                 yield number + 1, None, "source_shrank", 0
                 return
             remaining -= len(chunk)
@@ -190,8 +220,11 @@ def records(path, size, limit):
                 if not isinstance(value, dict):
                     raise ValueError
                 yield number, value, None, length
-            except (ValueError, UnicodeError, RecursionError):
-                yield number, None, "invalid_json", length
+            except (ValueError, RecursionError) as exc:
+                # Only a truncated final record at the frozen boundary is resumable.
+                tail = live and not archive and not remaining and not chunk.endswith(b"\n")
+                error = "open_tail" if tail and incomplete_json(exc) else "invalid_json"
+                yield number, None, error, length
 
 
 def call_era(name):
@@ -439,11 +472,17 @@ def claude_parent(path):
     return None
 
 
-def scan(path, hint, size, limit, state, mac):
-    state.reset()
+def empty_meta(provider):
     meta = dict.fromkeys(("session_id", "harness", "started_at", "ended_at", "cwd", "repo",
                           "git_branch", "worktree_path", "parent_session_id", "is_subagent", "entrypoint"))
-    meta.update(mac=mac, path=str(path), bytes=size, records=0, owner_turns=0, harness=hint)
+    meta["harness"] = provider
+    return meta
+
+
+def scan(path, hint, size, limit, state, mac):
+    state.reset()
+    meta = empty_meta(hint)
+    meta.update(mac=mac, path=str(path), bytes=size, records=0, owner_turns=0)
     meta["unit_id"] = file_unit_id(mac, path)
     if hint == "claude" and claude_parent(path):
         meta["is_subagent"] = True
@@ -600,14 +639,22 @@ def condense(path, meta, limit, text_limit, state, rows, owners, errors):
     return counts
 
 
-def discover(roots, state):
+def discover(roots, state, archives=False, outside=None):
     count = 0
     for root, harness in roots:
-        paths = [root] if root.is_file() else root.rglob("*.jsonl")
+        paths = [root] if root.is_file() else root.rglob("*.jsonl*" if archives else "*.jsonl")
         for path in paths:
-            if path.suffix != ".jsonl" or not path.is_file():
+            if not (path.suffix == ".jsonl" or archives and path.name.endswith(".jsonl.gz")):
                 continue
-            path = path.resolve()
+            resolved = path.resolve()
+            if archives and not resolved.is_relative_to(root):
+                if outside is None:
+                    raise ValueError("source outside roots")
+                outside.add(digest(str(path)))
+                continue
+            if not resolved.is_file():
+                continue
+            path = resolved
             stat = path.stat()
             cur = state.db.execute("INSERT OR IGNORE INTO files(path,harness,bytes,device,inode) VALUES(?,?,?,?,?)",
                                    (str(path), harness, stat.st_size, stat.st_dev, stat.st_ino))
@@ -645,6 +692,278 @@ def source_error(exc):
     return str(exc) if isinstance(exc, ValueError) else "source_io_error"
 
 
+def utc(value):
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("naive timestamp")
+    return stamp.astimezone(timezone.utc)
+
+
+def native_key(provider, session, agent=None):
+    return digest(json.dumps([provider, session, agent]))
+
+
+def simple_commands(command):
+    """Yield (argv, receives_pipe) at unquoted operators. Arrays are already tokenized."""
+    if isinstance(command, list) and all(isinstance(arg, str) for arg in command):
+        yield command, False
+        return
+    if not isinstance(command, str):
+        raise ValueError("unsupported command")
+    # Keep quoted/escaped operators inside arguments, including nested shell scripts.
+    start, piped = 0, False
+    tokens = (r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*"""
+              r"""|&&|(?<![<>])&(?!>)|\|\||[;|\n]|<<|[$<>]\(|[\x60'"]""")
+    for token in re.finditer(tokens, command, re.S):
+        op = token.group()
+        # Double quotes still allow substitution. Ignore escaped dollars and backticks.
+        if op.startswith('"') and re.search(r"\$\(|`", re.sub(r"\\.", " ", op)):
+            raise ValueError("unsupported shell syntax")
+        if op in ("<<", "$(", "<(", ">(", "`", "'", '"'):
+            raise ValueError("unsupported shell syntax")
+        if op in ("&&", "&", "||", ";", "|", "\n") or op.startswith("#"):
+            argv = shlex.split(command[start:token.start()])
+            if argv:
+                yield argv, piped
+                piped = op == "|"
+            start = token.end()
+    yield shlex.split(command[start:]), piped
+
+
+def shell_operations(command, prefixes, depth=0):
+    if depth > 5:
+        raise ValueError("wrapper depth")
+    for argv, piped in simple_commands(command):
+        i = 0
+        while i < len(argv) and (argv[i] in ("env", "/usr/bin/env") or re.match(r"^[A-Za-z_]\w*=", argv[i])):
+            i += 1
+        argv = argv[i:]
+        if not argv:
+            continue
+        executable = os.path.basename(argv[0])
+        if executable in ("bash", "sh", "zsh"):
+            if len(argv) >= 3 and argv[1] in ("-c", "-lc"):
+                script = argv[2]
+                # shlex can retain escapes the outer shell removes inside double
+                # quotes. An argv array has no such outer shell to interpret them.
+                if isinstance(command, str) and (r"\$(" in script or r"\`" in script):
+                    yield "adjudicate"
+                else:
+                    yield from shell_operations(script, prefixes, depth + 1)
+                continue
+            if piped and (len(argv) == 1 or argv[1].startswith("-")):
+                yield "adjudicate"
+                continue
+        if executable == "xargs":
+            # Standard input can supply the rest of the configured prefix.
+            arguments = {os.path.basename(arg) for arg in argv[1:]}
+            if any(os.path.basename(p[0]) in arguments for p in prefixes.values()):
+                yield "adjudicate"
+                continue
+        if executable in ("echo", "printf"):
+            continue
+        for name, prefix in prefixes.items():
+            if prefix[0] in (argv[0], executable) and argv[1:len(prefix)] == prefix[1:]:
+                yield name
+                break
+        else:
+            # An opaque launcher can carry a whole command in one quoted argument.
+            words = re.split(r"[\s;&|]+", " ".join(argv))
+            unknown_shell = len(argv) >= 3 and argv[1] in ("-c", "-lc") and " " in argv[2]
+            if unknown_shell or any(words[j:j+len(p)] == p
+                                    for p in prefixes.values() for j in range(len(words))):
+                yield "adjudicate"
+
+
+def operations(tool, body, config):
+    if tool in config["tools"]:
+        yield config["tools"][tool]
+    elif tool in ("Bash", "exec_command", "shell", "shell_command"):
+        try:
+            args = obj(json.loads(body))
+            yield from shell_operations(args.get("command", args.get("cmd")), config["commands"])
+        except (ValueError, RecursionError):
+            yield "adjudicate"
+
+
+def domain_scan(path, provider, size, args, state, config, cutoff, matches, counts):
+    state.reset()
+    meta = empty_meta(provider)
+    parent = claude_parent(path) if provider == "claude" else None
+    if parent:
+        meta["is_subagent"] = True
+    start = end = agent = None
+    reasons, calls, pending, uncertainty = set(), [], {}, set()
+    adjudicate_lines = set()
+    for line, row, error, _ in records(path, size, args.max_record_bytes, live=True):
+        if error == "open_tail":
+            counts["open_tail"] += 1
+            uncertainty.add(error)
+            continue
+        if error:
+            counts["parse_errors"] += 1
+            continue
+        typ = row.get("type")
+        payload = obj(row.get("payload")) if typ in ("session_meta", "turn_context") else {}
+        try:
+            stamp = utc(row.get("timestamp") or payload.get("timestamp"))
+        except (AttributeError, ValueError, OverflowError):
+            counts["undated_rows"] += 1
+            if any(string(source.get("cwd")) for source in (row, payload)):
+                uncertainty.add("undated_cwd")
+            if typ != "user" and any(event[0] == "tool_call" for event in events(row, provider, state)):
+                uncertainty.add("undated_tool_call")
+            continue
+        if stamp > cutoff:
+            continue
+        start, end = min(start or stamp, stamp), max(end or stamp, stamp)
+        metadata(row, meta, set())
+        agent = agent or string(row.get("agentId"))
+        if any(matches(source.get("cwd"), stamp, stamp) for source in (row, payload)):
+            reasons.add("cwd")
+        for kind, tool, body, details, ident in events(row, provider, state):
+            if kind == "tool_call" and tool and typ != "user":
+                for name in operations(tool, body, config):
+                    if name == "adjudicate":
+                        uncertainty.add(name)
+                        adjudicate_lines.add(line)
+                        continue
+                    reasons.add(name)
+                    call = dict(name=name, tool=tool, at=stamp.isoformat(), line=line, status="unknown",
+                                call_id=digest(str(ident)) if ident else None)
+                    calls.append(call)
+                    if ident:
+                        pending.setdefault(str(ident), []).append(call)
+            elif kind == "tool_result" and ident and str(ident) in pending:
+                status = "failed" if outcomes(kind, body, details) else "returned"
+                for call in pending.pop(str(ident)):
+                    call["status"] = status
+    sid, native = meta["session_id"], meta["is_subagent"]
+    source_id = digest(file_unit_id(args.mac, path))
+    # A Claude child may share its parent's id. A filename alone never proves a mirror.
+    shared = provider == "claude" and native
+    key = native_key(provider, sid, agent if shared else None) if sid and (not shared or agent) else source_id
+    parent_id = meta["parent_session_id"] or (parent.stem if parent else None)
+    copy = dict(source_id=source_id, src=str(path), size=size, mtime=path.stat().st_mtime,
+                reasons=sorted(reasons), operations=calls, uncertainty=sorted(uncertainty),
+                adjudicate_lines=sorted(adjudicate_lines))
+    return key, dict(copy=copy, start=start, end=end, native=native, parent=parent_id, provider=provider)
+
+
+def domain_census(args, roots, out, stage, state):
+    config = json.loads(args.domain_config.read_text())
+    cutoff = utc(args.as_of)
+    if config["schema_version"] != 1 or config["domain"] != args.domain:
+        raise ValueError("domain map mismatch")
+    allowed = {"build", "publish", "answers"}
+    if not (set(config["tools"].values()) | set(config["commands"])) <= allowed:
+        raise ValueError("unknown operation")
+    for prefix in config["commands"].values():
+        if not isinstance(prefix, list) or not prefix or not all(map(string, prefix)):
+            raise ValueError("invalid command")
+    paths = []
+    for entry in config["paths"] + config.get("aliases", []):
+        spec = entry if isinstance(entry, dict) else {"path": entry}
+        root = Path(spec["path"]).expanduser()
+        if not root.is_absolute():
+            raise ValueError("absolute domain path required")
+        paths.append((root.resolve(), utc(spec["start"]) if spec.get("start") else None,
+                      utc(spec["end"]) if spec.get("end") else None))
+
+    def matches(raw, start, end, until=None):
+        if not string(raw) or not raw.startswith(("/", "~/")):
+            return False
+        path = Path(raw).expanduser().resolve()
+        return any((not lo or lo <= end and (not until or lo < until)) and (not hi or start < hi) and path.is_relative_to(root)
+                   for root, lo, hi in paths)
+
+    tracked = {}
+    if args.t3_metadata:
+        export = json.loads(args.t3_metadata.read_text())
+        if export["schema_version"] != 1 or utc(export["as_of"]) != cutoff:
+            raise ValueError("stale export")
+        for session in export["sessions"]:
+            key = native_key(session["provider"], session["session_id"], session.get("agent_id"))
+            if key in tracked:
+                raise ValueError("duplicate session")
+            tracked[key] = session
+    outside = set()
+    physical = discover(roots, state, archives=True, outside=outside) + len(outside)
+    counts = Counter(physical=physical, admitted=0, excluded=len(outside), duplicates=0,
+                     parse_errors=0, undated_rows=0, open_tail=0, uncertain_units=0, outside_root=len(outside))
+    grouped = {}
+    for raw, provider, size, device, inode in state.db.execute(
+            "SELECT path,harness,bytes,device,inode FROM files ORDER BY path"):
+        path = Path(raw)
+        stat = path.stat()
+        if (stat.st_dev, stat.st_ino) != (device, inode):
+            raise ValueError("source replaced")
+        key, item = domain_scan(path, provider, size, args, state, config, cutoff, matches, counts)
+        if path.stat().st_size != size or path.stat().st_mtime_ns != stat.st_mtime_ns:
+            raise ValueError("source changed during selection")
+        grouped.setdefault(key, []).append(item)
+    groups = Counter()
+    with (stage / "domain-units.jsonl").open("w") as units, (stage / "edges.jsonl").open("w") as edges, \
+            (stage / "exclusions.jsonl").open("w") as exclusions:
+        for source_id in sorted(outside):
+            emit(exclusions, dict(source_id=source_id, reason="outside_root"))
+        for key, items in grouped.items():
+            copies = [i["copy"] for i in items]
+            uncertainty = sorted({reason for c in copies for reason in c["uncertainty"]})
+            counts["uncertain_units"] += bool(uncertainty)
+            counts["duplicates"] += len(copies) - 1
+            provider = items[0]["provider"]
+            reasons = {r for c in copies for r in c["reasons"]}
+            session = tracked.pop(key, {})
+            delegate = session.get("delegate_of")
+            for item in items:
+                if not item["start"]:
+                    continue
+                for folder in session.get("tracked", []):
+                    lo = max(item["start"], utc(folder["start"]))
+                    hi = utc(folder["end"]) if folder.get("end") else None
+                    if lo <= item["end"] and (not hi or lo < hi) and matches(folder["path"], lo, item["end"], hi):
+                        reasons.add("tracked")
+            if not reasons:
+                emit(exclusions, dict(unit_id=key, copies=copies, uncertainty=uncertainty,
+                                      reason="adjudicate" if uncertainty else "no_match"))
+                counts["excluded"] += 1
+                continue
+            flags = {i["native"] for i in items}
+            kind = "native" if True in flags else "main" if False in flags else "unknown"
+            parents = {i["parent"] for i in items if i["parent"]}
+            if kind == "native":
+                for parent in sorted(parents):
+                    emit(edges, dict(kind="native", parent=native_key(provider, parent), child=key))
+            if delegate:
+                kind = "delegate"
+                emit(edges, dict(kind=kind, parent=native_key(delegate["provider"], delegate["session_id"]), child=key))
+            start = min(i["start"] for i in items if i["start"])
+            end = max(i["end"] for i in items if i["end"])
+            month = start.strftime("%Y-%m")
+            groups[provider, kind, month] += 1
+            counts["admitted"] += 1
+            emit(units, dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, unit_id=key,
+                             mac=args.mac, provider=provider, kind=kind, is_native=True in flags, month=month,
+                             started_at=start.isoformat(), ended_at=end.isoformat(), reasons=sorted(reasons),
+                             copies=copies, uncertainty=uncertainty,
+                             operations=[op for c in copies for op in c["operations"]]))
+    valid = not counts["parse_errors"]
+    coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, **counts,
+                    complete=valid and bool(args.t3_metadata) and not counts["uncertain_units"] and not outside,
+                    valid=valid,
+                    t3="available" if args.t3_metadata else "unavailable", unmatched=len(tracked) if args.t3_metadata else None,
+                    decoders=["jsonl", "jsonl.gz"], map_sha256=digest(json.dumps(config, sort_keys=True)),
+                    sha256=digest((stage / "domain-units.jsonl").read_text()),
+                    groups=[dict(mac=args.mac, provider=p, kind=k, month=m, count=n)
+                            for (p, k, m), n in sorted(groups.items())])
+    (stage / "coverage.json").write_text(json.dumps(coverage, indent=2) + "\n")
+    for name in ("domain-units.jsonl", "edges.jsonl", "exclusions.jsonl", "coverage.json"):
+        (stage / name).replace(out / name)
+    print(json.dumps(counts))
+    return 0 if valid else 1
+
+
 def run(args):
     roots = [(p.expanduser().resolve(), h) for h, paths in
              (("claude", args.claude_root), ("codex", args.codex_root)) for p in paths]
@@ -652,6 +971,17 @@ def run(args):
     if any(out == root or root in out.parents or out in root.parents for root, _ in roots):
         raise ValueError("output_overlaps_source")
     out.mkdir(parents=True, exist_ok=True)
+    if getattr(args, "domain", None):
+        (out / "coverage.json").unlink(missing_ok=True)
+        if any(not root.exists() for root, _ in roots):
+            raise ValueError("missing source")
+        with tempfile.TemporaryDirectory(dir=out) as folder:
+            stage = Path(folder)
+            state = DiskState(stage / "state.sqlite3")
+            try:
+                return domain_census(args, roots, out, stage, state)
+            finally:
+                state.db.close()
     # Never leave a previous success receipt beside an interrupted replacement.
     done = out / "done.json"
     if done.exists():
@@ -754,7 +1084,15 @@ def main():
     parser.add_argument("--codex-root", action="append", type=Path)
     parser.add_argument("--text-bytes", type=int, default=4000)
     parser.add_argument("--max-record-bytes", type=int, default=32 * 1024 * 1024)
+    parser.add_argument("--domain")
+    parser.add_argument("--domain-config", type=Path)
+    parser.add_argument("--as-of")
+    parser.add_argument("--t3-metadata", type=Path)
     args = parser.parse_args()
+    if any(v is not None for v in (args.domain, args.domain_config, args.as_of, args.t3_metadata)):
+        if not (args.mode == "inventory-census" and args.domain and args.domain_config and args.as_of
+                and (args.claude_root or args.codex_root)):
+            parser.error("domain inventory requires explicit roots, domain, config and cutoff")
     # Explicit roots select just those sources; absent roots select all defaults.
     if args.claude_root is None and args.codex_root is None:
         args.claude_root = [Path.home() / ".claude/projects"]
@@ -766,7 +1104,7 @@ def main():
         return 2
     try:
         return run(args)
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, EOFError, ValueError, sqlite3.Error, KeyError, TypeError, AttributeError, OverflowError):
         print('{"run_errors":1}')
         return 1
 
