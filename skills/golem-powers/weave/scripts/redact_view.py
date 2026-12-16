@@ -8,7 +8,7 @@ screen.json beside rescan.json. --output must already be private under the run.
 The only publication is OUTPUT/U####/view.json. Exit 2 always means hold.
 """
 import argparse
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from datetime import datetime
 import io
 import json
@@ -229,6 +229,10 @@ def verify(args, pin, indices, files):
     return expected[0]["sha256"]
 
 
+class Hold(Exception):
+    """A policy hold without an underlying scanner or decoder exception."""
+
+
 def build(args, proof):
     proof["reason"] = "scope"
     gate.require(sys.flags.isolated and sys.dont_write_bytecode and args.run.is_dir()
@@ -247,12 +251,14 @@ def build(args, proof):
     rules = Rules(paths)
     proof["reason"] = "record"
     source = redact_projection.project(unit, wanted)
+    proof["step"] = "mask"
     before = dict.fromkeys(CLASSES, 0)
     for row in source["events"]:
         for key in ("text", "tool"):
             if key in row:
                 row[key] = rules.mask(row[key], before)
         row["size_bytes"] = len(row["text"].encode())
+    proof["step"] = "expected"
     view_pack.expected(source)
     proof["before"] = before
     proof["reason"] = "scanner"
@@ -262,11 +268,11 @@ def build(args, proof):
     for text in (bodies, view_pack.encode(source).decode()):
         proof["after"] = rules.counts(text)
         if any(proof["after"].values()):
-            return
+            raise Hold
     proof["bytes"] = len(bodies.encode())
     if proof["bytes"] > BOUND:
         proof.update(reason="size", bound=BOUND)
-        return
+        raise Hold
     proof["reason"] = "view"
     with tempfile.TemporaryDirectory(dir=args.output) as tmp:
         stage = Path(tmp)
@@ -278,11 +284,11 @@ def build(args, proof):
         proof["bytes"] = len(data)
         if len(data) > BOUND:
             proof.update(reason="size", bound=BOUND)
-            return
+            raise Hold
         proof["after"] = rules.counts(data.decode())
         if any(proof["after"].values()):
             proof["reason"] = "residual"
-            return
+            raise Hold
         # Check decoded text as well as its JSON representation, including joins.
         joined = stage / "joined.txt"
         view_pack.write_private(joined, bodies.encode())
@@ -292,6 +298,7 @@ def build(args, proof):
         gate.require(not os.path.lexists(dest))
         view.rename(dest)
     proof.pop("reason")
+    proof.pop("step")
     proof.update(exit=0, parts=1, sha256=digest)
 
 
@@ -302,7 +309,8 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     os.umask(0o077)
-    proof = dict(exit=2, parts=0, reason="arguments")
+    # Include setup in project and final validation/publication in expected.
+    proof = dict(exit=2, parts=0, reason="arguments", step="project")
     parser = Parser(description=__doc__)
     for key in ("root", "run", "selection", "screen", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
@@ -310,16 +318,27 @@ def main():
     parser.add_argument("--screen-sha256", required=True)
     try:
         args = parser.parse_args()
-    except ValueError:
-        print(json.dumps(proof))
-        return 2
-    try:
         gate.require(re.fullmatch("U[0-9]{4}", args.unit))
         proof["unit"] = args.unit
         build(args, proof)
-    except (Exception, SystemExit):
-        # No native exception, path, scanner diagnostic or partial text escapes.
-        pass
+    except (Exception, SystemExit) as exc:
+        proof["error"] = type(exc).__name__
+        # Location is optional. A failed path lookup must never expose the traceback.
+        with suppress(Exception):
+            # Follow the traceback inward without formatting source, paths or values.
+            scripts = Path(__file__).resolve().parent
+            frame = exc.__traceback__
+            caller = site = None
+            while frame:
+                code = frame.tb_frame.f_code
+                if Path(code.co_filename).resolve().parent == scripts:
+                    caller, site = site, frame
+                frame = frame.tb_next
+            # A shared raising helper would collapse distinct checks to one line.
+            if caller and site.tb_frame.f_code.co_name in ("require", "need"):
+                site = caller
+            if site is not None:
+                proof["at"] = f"{site.tb_frame.f_code.co_name}:{site.tb_lineno}"
     print(json.dumps(proof, sort_keys=True))
     return proof["exit"]
 
