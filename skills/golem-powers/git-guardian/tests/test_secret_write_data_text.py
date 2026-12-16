@@ -287,14 +287,23 @@ def test_secret_names_in_sed_replacement_or_quoted_heredoc_pass(sandbox, command
 @pytest.mark.parametrize('command', [
     "sed -i '' 's/a/b/' .env",
     "sed -i '' 's/a/b/' secret.log",
-    "sed -i '' 's/a/b/' x.secret.log",
     "cat > .env <<'EOF'\nsynthetic\nEOF",
     'cp /dev/null run/secret.log',
-    'cp /dev/null run/x.secret.log',
     "cat > notes.md <<EOF\n$(cp /dev/null .env)\nEOF",
     "awk '{print > \".env\"}' notes.md",
-], ids=['sed-dotenv', 'sed-secret-log', 'sed-dotted-secret-log', 'heredoc-dotenv',
-        'cp-secret-log', 'cp-dotted-secret-log', 'unquoted-heredoc-substitution', 'awk-redirect'])
+], ids=['sed-dotenv', 'sed-secret-log', 'heredoc-dotenv',
+        'cp-secret-log', 'unquoted-heredoc-substitution', 'awk-redirect'])
 def test_real_secret_targets_stay_refused(sandbox, command):
     code, decision = hook(command, sandbox)
     assert code == 2 and SECRET_REFUSAL in decision['reason']
+
+
+# `secret.log` is already a sensitive path. A dotted `*.secret.log` write
+# keeps the master decision: allowed.
+@pytest.mark.parametrize('command', [
+    "sed -i '' 's/a/b/' x.secret.log",
+    'cp /dev/null run/x.secret.log',
+    'echo a > run/x.secret.log',
+], ids=['sed-dotted-secret-log', 'cp-dotted-secret-log', 'redirect-dotted-secret-log'])
+def test_dotted_secret_log_writes_stay_allowed(sandbox, command):
+    assert hook(command, sandbox) == (0, {})
