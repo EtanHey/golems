@@ -31,6 +31,20 @@ def address():
     return "someone" + "@" + "mail" + ".org"
 
 
+def completed(**fields):
+    return dict(type="event_msg", payload=dict(type="item_completed", item=fields))
+
+
+def response(name, arguments, output):
+    return [dict(type="response_item", payload=dict(type="function_call", name=name, call_id="r",
+                                                    arguments=json.dumps(arguments))),
+            dict(type="response_item", payload=dict(type="function_call_output", call_id="r", output=output))]
+
+
+def secret():
+    return "gh" + "p_" + "x" * 32
+
+
 class RedactView(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -103,11 +117,20 @@ if __name__ == "__main__":
         inventory = write(self.selection / "inventory/domain-units.jsonl", json.dumps(unit).encode() + b"\n")
         wanted = dict(unit=LABEL, events=1, records=len(records), body_bytes=len(body.encode()),
                       kinds={"owner": 1}, flags=flags or [])
+        for row in extra:
+            payload = row["payload"]
+            if row["type"] != "response_item" or payload["type"] not in ("function_call", "function_call_output"):
+                continue
+            call = payload["type"] == "function_call"
+            kind = "tool_call" if call else "tool_result"
+            wanted["events"] += 1
+            wanted["kinds"][kind] = wanted["kinds"].get(kind, 0) + 1
+            wanted["body_bytes"] += len(condense.text(payload["arguments" if call else "output"]).encode())
         scripts = self.pin["scripts"]
         checks = write(self.selection / "checks.json", dict(input_sha256=inventory, rows=[wanted],
                        selector=scripts["condense.py"], decoder=scripts["domain_source.py"]))
         pin = write(self.run_dir / "entry/release-pin.json", self.pin)
-        failed = dict(unit=LABEL, events=1, receipt=dict(admitted=False, blocked=group))
+        failed = dict(unit=LABEL, events=wanted["events"], receipt=dict(admitted=False, blocked=group))
         rescan = write(self.run_dir / "rescan.json", dict(checks=checks, rows=[failed],
                        gate=scripts["privacy_gate.py"]))
         row = dict(unit=LABEL, status="held", scanner=group, receipt_row_zero_based=0,
@@ -280,6 +303,156 @@ sys.exit(cli.main())
         rows = json.loads(data)["rows"]
         self.assertEqual([r[2] for r in rows], ["ask", "call", "result"])
         self.assertEqual(rows[1][3]["call_id"], rows[2][3]["call_id"])
+
+    def paired(self, item, name, args, hits=2):
+        # One earlier call consumes exactly one mirror. A repeat still needs its own pair.
+        rows = response(name, args, "first") + [completed(id=i, **item) for i in ("one", "two")]
+        self.fixture("widened", identifier(), extra=rows)
+        proof = self.invoke(forbidden=secret())
+        self.assertNotIn("item_type", proof)
+        self.assertEqual(sum(proof["after"].values()), 0)
+        raw = (self.out / LABEL / "view.json").read_bytes()
+        self.assertFalse(secret().encode() in raw)
+        view = json.loads(raw)
+        ask, call, result, added, output = view["rows"]
+        self.assertEqual([row[2] for row in view["rows"]], ["ask", "call", "result", "call", "result"])
+        self.assertEqual([row[3]["native_line"] for row in (added, output)], [7, 7])
+        self.assertEqual([row[3]["call_id"] for row in (call, result, added, output)], ["c1", "c1", "c2", "c2"])
+        texts = [view["prefixes"][view["bodies"][r[4]][0]] for r in (added, output)]
+        self.assertEqual(sum(text.count("<redacted:redact-secrets>") for text in texts), hits)
+        if hits == 2:
+            self.assertTrue(all("<redacted:redact-secrets>" in text for text in texts))
+
+    def test_mcp(self):
+        args = dict(text="input", nested=secret())
+        self.paired(dict(type="McpToolCall", server="example", tool="find", arguments=args,
+                         status="completed", result=dict(content=[dict(type="text", text=secret())])),
+                    "mcp__example__find", args)
+
+    def test_dynamic(self):
+        args = dict(q=secret())
+        self.paired(dict(type="DynamicToolCall", tool="lookup", arguments=args, status="completed",
+                         content_items=[dict(type="inputText", text=secret())], success=True), "lookup", args)
+
+    def test_collab(self):
+        args = dict(prompt=secret(), sender_thread_id="s", receiver_thread_ids=["r"])
+        self.paired(dict(type="CollabAgentToolCall", tool="spawn_agent", status="completed",
+                         agents_states={"r": dict(completed=secret())}, **args), "spawn_agent", args)
+
+    def test_web(self):
+        args = dict(query=secret(), action=dict(type="search"))
+        self.paired(dict(type="WebSearch", **args, results=[dict(title=secret())]), "web_search", args)
+
+    def test_extension_web(self):
+        args = dict(query=secret(), action=None)
+        self.paired(dict(type="Extension", kind="web.search", **args, results=[secret()]), "web.search", args)
+
+    def test_image_view(self):
+        args = dict(path="/" + secret())
+        self.paired(dict(type="ImageView", **args), "view_image", args, hits=1)
+
+    def test_image_generation(self):
+        args = dict(revised_prompt=secret())
+        self.paired(dict(type="ImageGeneration", status="completed", **args, saved_path="/" + secret(),
+                         result=""), "image_generation", args)
+
+    def test_extension_image(self):
+        args = dict(revisedPrompt=secret())
+        self.paired(dict(type="Extension", kind="image_gen.generation", status="completed",
+                         **args, fileId=secret()), "image_gen.generation", args)
+
+    def test_extension_sleep(self):
+        args = dict(durationMs=1000)
+        self.paired(dict(type="Extension", kind="clock.sleep", **args), "clock.sleep", args, hits=0)
+
+    def held(self, expected, **item):
+        self.fixture("widened", identifier(), extra=[completed(**item)])
+        proof = self.invoke("record", forbidden=secret())
+        self.assertEqual(proof.get("item_type"), expected)
+
+    def skipped(self, **item):
+        self.held(item["type"], **item, extra=secret())
+        self.fixture("widened", identifier(), extra=[completed(**item)])
+        self.invoke()
+        self.assertEqual(len(json.loads((self.out / LABEL / "view.json").read_bytes())["rows"]), 1)
+
+    def test_compaction(self):
+        self.skipped(type="ContextCompaction", id="one")
+
+    def test_activity(self):
+        self.skipped(type="SubAgentActivity", id="one", kind="started", agent_thread_id="agent",
+                     agent_path="/root/example", model=None, reasoning_effort=None)
+
+    def test_reasoning_keys(self):
+        self.skipped(type="Reasoning", id="one", summary_text=[], raw_content=[])
+
+    def test_error_item(self):
+        self.held("Error", type="Error", id="e", message=secret())
+
+    def test_unknown_item(self):
+        for kind in (secret(), ["Error"], None, "McpToolCall "):
+            self.held("other", type=kind, id="e")
+
+    def test_incomplete_items(self):
+        for item in (dict(type="FileChange", changes={}), dict(type="Plan", text=secret()),
+                     dict(type="Extension", kind=secret()), dict(type="ImageGeneration", result="cG5n",
+                     status="completed"), dict(type="DynamicToolCall", status="in_progress", tool="lookup",
+                     arguments={}), dict(type="McpToolCall", server="s", tool="lookup", arguments={},
+                     status="completed", result={"content": [{"type": "image", "data": "cG5n"}]})):
+            with self.subTest(kind=item["type"]):
+                self.held(item["type"], id="e", **item)
+
+    def test_function_output_mirror(self):
+        item = dict(type="FunctionCallOutput", id="r", name="find", output=secret())
+        self.held("FunctionCallOutput", **item)
+        self.fixture("redact-secrets", "ask", extra=response("find", {}, secret()) + [completed(**item)])
+        self.assertEqual(self.invoke()["before"]["redact-secrets"], 1)
+
+    def test_native_web_mirror(self):
+        action = dict(type="search", query=secret())
+        native = dict(type="response_item", payload=dict(type="web_search_call", action=action, status="completed"))
+        self.fixture("widened", identifier(), extra=[native])
+        self.invoke("record")
+        self.fixture("redact-secrets", "ask", extra=[native, completed(type="WebSearch", id="w",
+                     action=action, query=secret(), results=[secret()])])
+        self.assertEqual(self.invoke()["before"]["redact-secrets"], 3)
+
+    def test_missing_response_result(self):
+        call = response("lookup", {}, "absent")[0]
+        item = completed(id="d", type="DynamicToolCall", tool="lookup", arguments={}, status="completed",
+                         content_items=[], success=True)
+        self.fixture("widened", identifier(), extra=[call, item])
+        self.assertNotIn("item_type", self.invoke("record"))
+
+    def test_structured_mirror_keeps_sibling_fields(self):
+        args = dict(text="request", nested=secret())
+        output = [dict(text="response", nested=secret())]
+        rows = response("lookup", args, output)
+        rows[0]["payload"]["arguments"] = args
+        rows.append(completed(id="d", type="DynamicToolCall", tool="lookup", arguments=args,
+                              status="completed", content_items=output, success=True))
+        self.fixture("redact-secrets", "ask", extra=rows)
+        proof = self.invoke(forbidden=secret())
+        self.assertEqual(proof["before"]["redact-secrets"], 2)
+        self.assertEqual(sum(proof["after"].values()), 0)
+
+    def test_native_image_mirror(self):
+        fields = dict(status="completed", result="", revised_prompt=secret())
+        native = dict(type="response_item", payload=dict(type="image_generation_call", **fields))
+        self.fixture("widened", identifier(), extra=[native])
+        self.invoke("record")
+        self.fixture("widened", identifier(), extra=[native, completed(type="ImageGeneration", id="i",
+                     **dict(fields, status="failed"))])
+        self.invoke("record")
+        self.fixture("redact-secrets", "ask", extra=[native, completed(type="ImageGeneration", id="i", **fields)])
+        self.assertEqual(self.invoke()["before"]["redact-secrets"], 1)
+
+    def test_unmapped_native_field(self):
+        action = dict(type="search", query="example")
+        native = dict(type="response_item", payload=dict(type="web_search_call", action=action, extra=secret()))
+        self.fixture("widened", identifier(), extra=[native, completed(type="WebSearch", id="w",
+                     action=action, query="example")])
+        self.invoke("record", forbidden=secret())
 
     def test_unknown_nested_setting(self):
         settings = dict(type="thread_settings_applied", nested=dict(message="new"))

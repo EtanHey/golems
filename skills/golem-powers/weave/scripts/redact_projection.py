@@ -18,21 +18,81 @@ def require(ok):
         raise ValueError("invalid projection")
 
 
-def action_key(tool, body):
+# codex-rs/protocol/src/items.rs TurnItem (rust-v0.178.0), plus the
+# explicitly held Error sentinel. Never copy an unrecognized tag to a receipt.
+ITEM_TYPES = frozenset({
+    "UserMessage", "FunctionCallOutput", "HookPrompt", "AgentMessage", "Plan",
+    "Reasoning", "CommandExecution", "DynamicToolCall", "CollabAgentToolCall",
+    "SubAgentActivity", "WebSearch", "ImageView", "Extension", "ImageGeneration",
+    "EnteredReviewMode", "ExitedReviewMode", "FileChange", "McpToolCall",
+    "ContextCompaction", "Error",
+})
+
+
+def item_type(name):
+    return name if isinstance(name, str) and name in ITEM_TYPES else "other"
+
+
+def action_key(tool, block):
+    obj = block.get("arguments", block.get("input"))
+    if isinstance(obj, str):
+        try:
+            obj = json.loads(obj)
+        except ValueError:
+            pass  # Raw custom tool input.
     if tool in ("exec", "exec_command", "shell", "shell_command"):
         kind, field = "command_execution", "command"
     elif tool == "apply_patch":
         kind, field = "file_change", "patch"
     else:
-        return None
-    try:
-        obj = json.loads(body)
-    except ValueError:
-        obj = body
+        return (block.get("namespace"), tool), encode(obj)
     if isinstance(obj, dict):
         obj = obj.get(field, obj.get("cmd") if field == "command" else None)
     if isinstance(obj, (str, list)) and obj:
         return kind, encode(obj)
+
+
+def mirror_keys(tool, request):
+    if tool in ("command_execution", "file_change"):
+        yield tool, encode(request)
+        return
+    yield (None, tool), encode(request)
+    if tool == "mcp_tool_call":
+        server, name = request["server"], request["tool"]
+        yield (None, f"mcp__{server}__{name}"), encode(request["arguments"])
+        yield (f"mcp__{server}", name), encode(request["arguments"])
+    elif tool == "dynamic_tool_call":
+        yield (request.get("namespace"), request["tool"]), encode(request["arguments"])
+    elif tool == "collab_agent_tool_call":
+        yield (None, request["tool"]), encode({k: v for k, v in request.items() if k != "tool"})
+    elif tool == "image_view":
+        yield (None, "view_image"), encode(request)
+    elif tool == "web_search" and request["action"] == dict(type="search", query=request["query"]):
+        yield (None, tool), encode(dict(query=request["query"]))
+
+
+def check_action_content(value):
+    if isinstance(value, dict):
+        check_content(value)
+        require(value.get("type") not in ("image", "audio", "input_image", "inputImage", "input_audio",
+                                          "refusal", "redacted", "redacted_thinking", "compaction",
+                                          "compacted", "context_compacted")
+                and "blob" not in value and not value.get("needs_redaction") and value.get("stop_reason") != "refusal")
+        for nested in value.values():
+            check_action_content(nested)
+    elif isinstance(value, list):
+        for nested in value:
+            check_action_content(nested)
+
+
+def split_action(item, tool, inputs, outputs):
+    # No unclassified field can disappear, even on a potential mirror.
+    fields = item.keys() - {"type", "id"}
+    if item["type"] == "Extension":
+        fields.remove("kind")
+    require(fields <= inputs | outputs)
+    check_action_content(item)
+    return tool, {k: item[k] for k in fields & inputs}, {k: item[k] for k in fields & outputs}
 
 
 def completed_action(item):
@@ -41,12 +101,82 @@ def completed_action(item):
         require(label(cmd) or isinstance(cmd, list) and cmd and all(map(label, cmd)))
         require(isinstance(item["aggregated_output"], str) and type(item["exit_code"]) is int)
         return "command_execution", cmd, {k: item[k] for k in ("aggregated_output", "exit_code")}
-    require(item["type"] == "FileChange" and isinstance(item["changes"], (list, dict)) and item["changes"])
-    result = {k: item[k] for k in ("stdout", "stderr", "status")}
-    require(all(isinstance(v, str) for v in result.values()))
-    if "exit_code" in item:
-        result["exit_code"] = item["exit_code"]
-    return "file_change", item["changes"], result
+    kind = item["type"]
+    if kind == "FileChange":
+        require(isinstance(item["changes"], (list, dict)) and item["changes"])
+        result = {k: item[k] for k in ("stdout", "stderr", "status")}
+        require(all(isinstance(v, str) for v in result.values()))
+        if "exit_code" in item:
+            result["exit_code"] = item["exit_code"]
+        return "file_change", item["changes"], result
+    if kind == "McpToolCall":
+        require(label(item["server"]) and label(item["tool"]) and "arguments" in item)
+        require((item["status"] == "completed" and isinstance(item.get("result"), dict))
+                or (item["status"] == "failed" and isinstance(item.get("error"), dict)))
+        return split_action(item, "mcp_tool_call", {"server", "tool", "arguments", "environmentId"},
+                            {"status", "result", "error", "duration", "connectorId", "mcpAppResourceUri",
+                             "mcpAppUi", "linkId", "appName", "actionName", "pluginId", "readOnlyHint"})
+    if kind == "DynamicToolCall":
+        require(label(item["tool"]) and "arguments" in item and item["status"] in ("completed", "failed"))
+        require(isinstance(item.get("content_items"), list) or label(item.get("error"))
+                or type(item.get("success")) is bool)
+        return split_action(item, "dynamic_tool_call", {"namespace", "tool", "arguments"},
+                            {"status", "content_items", "success", "error", "duration"})
+    if kind == "CollabAgentToolCall":
+        require(label(item["tool"]) and item["status"] in ("completed", "failed", "interrupted"))
+        require(label(item["sender_thread_id"]) and isinstance(item.get("receiver_thread_ids", []), list)
+                and isinstance(item.get("agents_states", {}), dict))
+        return split_action(item, "collab_agent_tool_call",
+                            {"tool", "sender_thread_id", "receiver_thread_ids", "receiver_agents",
+                             "prompt", "model", "reasoning_effort"}, {"status", "agents_states"})
+    ext = item["kind"] if kind == "Extension" else None
+    if kind == "WebSearch" or ext == "web.search":
+        require(isinstance(item["query"], str) and (isinstance(item.get("action"), dict)
+                or ext and item.get("action") is None))
+        require(item.get("results") is None or isinstance(item["results"], list))
+        tool, request, result = split_action(item, ext or "web_search", {"query", "action"}, {"results"})
+        request.setdefault("action", None)
+        result.setdefault("results", None)
+        return tool, request, result
+    if kind == "ImageView" or ext == "clock.sleep":
+        if ext:
+            require(type(item["durationMs"]) is int and item["durationMs"] >= 0)
+        else:
+            require(label(item["path"]))
+        tool, request, _ = split_action(item, ext or "image_view", {"durationMs"} if ext else {"path"}, set())
+        # Only the completion event itself is available, never infer success or load a file.
+        return tool, request, {"completed": True}
+    if kind == "ImageGeneration" or ext == "image_gen.generation":
+        # Nonempty result is inline binary, outside the text-only scanner contract.
+        require(item["status"] in ("completed", "failed") and item.get("result", "") == "")
+        if ext:
+            require(label(item.get("fileId")) or "result" in item)
+            return split_action(item, ext, {"revisedPrompt", "transparentBackground", "inputImages"},
+                                {"status", "fileId", "result", "savedPath", "failure", "generationId", "imageMetadata"})
+        require("result" in item)
+        return split_action(item, "image_generation", {"revised_prompt"}, {"status", "result", "saved_path"})
+    raise ValueError("unsupported completed item")
+
+
+def excluded(item):
+    kind = item["type"]
+    if kind == "ContextCompaction":
+        require(item.keys() == {"type", "id"})
+    elif kind == "SubAgentActivity":
+        base = {"type", "id", "kind", "agent_thread_id", "agent_path"}
+        require(item.keys() in (base, base | {"model", "reasoning_effort"}))
+        require(item["kind"] in ("started", "interacted", "interrupted", "completed")
+                and label(item["agent_thread_id"]) and label(item["agent_path"]))
+        for key in ("model", "reasoning_effort"):
+            require(item.get(key) is None or label(item[key]))
+    elif kind == "Reasoning":
+        require(item.keys() in ({"type", "id", "summary_text"}, {"type", "id", "summary_text", "raw_content"}))
+        for parts in (item["summary_text"], item.get("raw_content", [])):
+            require(isinstance(parts, list) and all(isinstance(part, str) for part in parts))
+    else:
+        return False
+    require(label(item["id"]))
+    return True
 
 
 def check_content(obj):
@@ -88,6 +218,7 @@ def project(unit, wanted):
 def _project(unit, wanted, state):
     events, turns, calls, completed = [], {}, {}, set()
     messages, mirrors, actions, kinds = Counter(), Counter(), Counter(), Counter()
+    native, outputs = Counter(), Counter()
     current = None
     body_bytes = 0
     identities = []
@@ -137,30 +268,58 @@ def _project(unit, wanted, state):
         turn = p.get("turn_id") or current
         require(label(turn))
         rows = list(condense.events(record, "codex", state))
+        if pair in (("response_item", "web_search_call"), ("response_item", "image_generation_call")):
+            # These have no condense rows and no separate output. Require a later
+            # matching completion to supply the pair, including any out-of-band results.
+            require(p.get("status") in (None, "completed") and not p.get("encrypted_content"))
+            common = {"type", "id", "status", "encrypted_content"}
+            if tag == "web_search_call":
+                require(p.keys() <= common | {"action"} and isinstance(p["action"], dict))
+                native[turn, "web_search", encode(p["action"])] += 1
+            else:
+                require(p.keys() <= common | {"revised_prompt", "result"}
+                        and p["result"] == "" and p["status"] == "completed")
+                native[turn, "image_generation", encode(p.get("revised_prompt"))] += 1
+            continue
         if pair == ("event_msg", "item_completed"):
-            item = p["item"]
-            check_content(item)
-            if item["type"] == "Reasoning":
-                continue
-            if item["type"] in ("UserMessage", "AgentMessage"):
-                parts = item["content"]
-                require(isinstance(parts, list) and parts and all(isinstance(b, dict)
-                        and isinstance(b["text"], str) and not b.keys() - {"type", "text", "text_elements"}
-                        for b in parts))
-                role = "owner" if item["type"] == "UserMessage" else "agent"
-                mirrors[turn, role, condense.text(parts)] += 1
-                continue
-            ident = ("item", item["id"])
-            require(label(item["id"]) and ident not in completed)
-            completed.add(ident)
-            tool, request, result = completed_action(item)
-            key = turn, tool, encode(request)
-            if actions[key]:
-                actions[key] -= 1
-                continue
-            text = request if isinstance(request, str) else encode(request).decode()
-            rows = [("tool_call", tool, text, item, ident),
-                    ("tool_result", tool, encode(result).decode(), item, ident)]
+            item = p.get("item")
+            try:
+                check_content(item)
+                if excluded(item):
+                    continue
+                if item["type"] in ("UserMessage", "AgentMessage"):
+                    parts = item["content"]
+                    require(isinstance(parts, list) and parts and all(isinstance(b, dict)
+                            and isinstance(b["text"], str) and not b.keys() - {"type", "text", "text_elements"}
+                            for b in parts))
+                    role = "owner" if item["type"] == "UserMessage" else "agent"
+                    mirrors[turn, role, condense.text(parts)] += 1
+                    continue
+                ident = ("item", item["id"])
+                require(label(item["id"]) and ident not in completed)
+                completed.add(ident)
+                if item["type"] == "FunctionCallOutput":
+                    require(item.keys() <= {"id", "type", "name", "namespace", "output"})
+                    key = turn, item["id"], item["name"], item.get("namespace"), encode(item["output"])
+                    require(outputs[key])
+                    outputs[key] -= 1
+                    continue
+                tool, request, result = completed_action(item)
+                if tool == "web_search" or (tool == "image_generation" and result["status"] == "completed"):
+                    field = "action" if tool == "web_search" else "revised_prompt"
+                    native_key = turn, tool, encode(request.get(field))
+                    if native[native_key]:
+                        native[native_key] -= 1
+                key = next((key for key in mirror_keys(tool, request) if actions[turn, *key]), None)
+                if key:
+                    actions[turn, *key] -= 1
+                    continue
+                text = request if isinstance(request, str) else encode(request).decode()
+                rows = [("tool_call", tool, text, item, ident),
+                        ("tool_result", tool, encode(result).decode(), item, ident)]
+            except Exception as exc:
+                exc.item_type = item_type(item.get("type") if isinstance(item, dict) else None)
+                raise
         else:
             require(len(rows) == 1)
             kind, tool, body, _, ident = rows[0]
@@ -168,10 +327,19 @@ def _project(unit, wanted, state):
             body_bytes += len(body.encode())
             if kind in ("owner", "agent"):
                 messages[turn, kind, body] += 1
+            if kind in ("tool_call", "tool_result"):
+                # Keep the selector's flattened byte count above. The view needs
+                # all structured fields, including siblings of a "text" field.
+                value = p.get("arguments", p.get("input")) if kind == "tool_call" else p["output"]
+                if isinstance(value, (list, dict)):
+                    check_action_content(value)
+                    rows = [(kind, tool, encode(value).decode(), p, ident)]
             if kind == "tool_call":
-                key = action_key(tool, body)
+                key = action_key(tool, p)
                 if key:
                     actions[turn, *key] += 1
+            elif kind == "tool_result" and tag == "function_call_output":
+                outputs[turn, ident, tool, p.get("namespace"), encode(p["output"])] += 1
 
         tid = turns.setdefault(turn, f"t{len(turns) + 1}")
         for kind, tool, body, _, ident in rows:
@@ -200,6 +368,7 @@ def _project(unit, wanted, state):
             events.append(event)
 
     # view_pack.expected also rejects duplicate or out-of-order results.
+    require(not any(native.values()))
     require(identities == [unit["unit_id"]] and events and not (mirrors - messages))
     require(sum(e["kind"] == "result" for e in events) == len(calls))
     require(n == wanted["records"] and sum(kinds.values()) == wanted["events"]
