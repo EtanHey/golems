@@ -36,7 +36,9 @@ class ClaudeProducer(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.inputs = self.root / "inputs"
         self.inputs.mkdir()
-        self.output = self.root / "candidate"
+        workspace = self.root / "docs.local" / "private"
+        workspace.mkdir(mode=0o700, parents=True)
+        self.output = workspace / "candidate"
         self.versions = {"grep": digest(Path("/usr/bin/grep")), "gate": digest(S / "privacy_gate.py")}
         # External scanner protocol doubles. The gate's built-in checks run unchanged.
         for name in ("redact-secrets", "redact-gaps", "livekit-ids", "redact-email",
@@ -62,7 +64,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                           historical_sha256=digest(historical), built_utc=END, required_since=STAMP,
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
-    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None):
+    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4"):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -76,7 +78,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         for folder, args in [("prior", []), ("domain-out", ["--domain", "sample", "--as-of", END,
                                                            "--domain-config", config])]:
             subprocess.run([sys.executable, "-B", S / "condense.py", "inventory-census",
-                            "--mac", "M4", "--output-dir", self.root / folder,
+                            "--mac", prior_mac if folder == "prior" else "M4", "--output-dir", self.root / folder,
                             "--claude-root", self.inputs, *args], capture_output=True, check=True, timeout=10)
         inv = self.root / "domain-out"
         units = inv / "domain-units.jsonl"
@@ -115,6 +117,21 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertFalse((self.output / "event-bodies.txt").exists())
         return json.loads((self.output / "source.json").read_bytes())["events"]
 
+    def test_outside_docs_local(self):
+        self.output = self.root / "candidate"
+        report = self.invoke(ASK, reason="workspace")
+        self.assertEqual(report["records"], 0)
+
+    def test_shared_parent(self):
+        self.output.parent.chmod(0o750)
+        self.invoke(ASK, reason="workspace")
+
+    def test_symlink_parent(self):
+        alias = self.output.parent.with_name("alias")
+        alias.symlink_to(self.output.parent, target_is_directory=True)
+        self.output = alias / "candidate"
+        self.invoke(ASK, reason="workspace")
+
     def test_main(self):
         query = {"text": "rain", "q": "tomorrow"}
         call = message("assistant", [dict(type="tool_use", id="a", name="lookup", input=query)])
@@ -130,6 +147,16 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         events = self.invoke(ASK, ANSWER, child=True)
         self.assertEqual([e["text"] for e in events], ["garden", "rain"])
         self.assertNotEqual(events[0]["provenance"]["actor"], "owner")
+
+    def test_lowercase_prior(self):
+        events = self.invoke(ASK, child=True, prior_mac="m4")
+        self.assertEqual([e["text"] for e in events], ["garden"])
+
+    def test_wrong_prior_host(self):
+        self.invoke(ASK, prior_mac="m1", reason="invalid_or_changed")
+
+    def test_other_prior_spelling(self):
+        self.invoke(ASK, prior_mac="M4 ", reason="invalid_or_changed")
 
     def test_unbound(self):
         self.invoke(ASK, child=True, parent=False, reason="uncertainty")

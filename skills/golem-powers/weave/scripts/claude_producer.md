@@ -3,7 +3,10 @@
 Run from a trusted, reviewed installation. Keep all inputs, the destination
 parent and receipts private. The caller supplies one approved pin and its
 independently recorded SHA-256. Never derive that expected value from an
-unreviewed file at invocation time.
+unreviewed file at invocation time. The new directory must have an existing
+parent in a `docs.local` tree. Use a canonical path without symlinks and a
+parent owned by the current user with mode 0700. The producer rechecks
+the parent and its identity before publishing.
 
 ```sh
 python3 -I -B claude_producer.py PIN.json EXPECTED_PIN_SHA256 NEW_DIRECTORY
@@ -31,6 +34,8 @@ session ID across native children. The prior file path, native agent ID,
 parent unit, unique main identity and native edge must agree. A fork alone
 cannot establish parentage. A main unit with an outstanding child in the
 prior inventory stays held. Only single-copy M4 main and native units qualify.
+The domain census uses `M4`. The prior inventory accepts exactly `M4` and
+`m4`, with one unique path match across both spellings.
 
 Every Claude record must agree on the session. Undated bookkeeping uses
 the census allowlist. A request snapshot run needs a following dated

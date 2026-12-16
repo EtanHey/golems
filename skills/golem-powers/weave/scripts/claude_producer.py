@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -85,7 +86,7 @@ def select(info):
     units = list(rows(inv / "domain-units.jsonl", coverage["sha256"]))
     edges = rows(inv / "edges.jsonl", info["edges_sha256"])
     prior = [r for r in rows(Path(info["prior"]), info["prior_sha256"])
-             if r["harness"] == "claude" and r["mac"] == "M4"]
+             if r["harness"] == "claude" and r["mac"] in ("M4", "m4")]
     by_id = {u["unit_id"]: u for u in units}
     need(len(by_id) == len(units) == coverage["admitted"], "identity")
     unit = by_id[info["unit_id"]]
@@ -353,6 +354,19 @@ def produce(work, info, counts):
                 authorized=False, deliveries=0, **counts)
 
 
+def check_workspace(dest):
+    parent = dest.parent
+    try:
+        resolved = parent.resolve(strict=True)
+        meta = parent.lstat()
+    except (OSError, RuntimeError):
+        raise Hold("workspace") from None
+    need(resolved == parent and "docs.local" in resolved.parts
+         and stat.S_ISDIR(meta.st_mode) and stat.S_IMODE(meta.st_mode) == 0o700
+         and meta.st_uid == os.getuid() and not os.path.lexists(dest), "workspace")
+    return meta.st_dev, meta.st_ino
+
+
 def main():
     os.umask(0o077)
     counts = dict(records=0, events=0, body_bytes=0, excluded_reasoning=0)
@@ -360,7 +374,7 @@ def main():
         need(sys.flags.isolated and sys.dont_write_bytecode, "isolation")
         pin, expected, dest = sys.argv[1:]
         dest = Path(dest).absolute()
-        need(dest.resolve() == dest and not os.path.lexists(dest), "workspace")
+        workspace = check_workspace(dest)
         info = view_check.decode(checked(Path(pin), expected))
         need(re.fullmatch(r"U[0-9]{4}", info["unit"]) and Path(info["cwd"]).is_absolute(), "scope")
         verify_installation(info)
@@ -370,7 +384,7 @@ def main():
             verify_installation(info)
             checked(Path(pin), expected)
             save(work / "proof.json", dict(report, pin_sha256=expected))
-            need(not os.path.lexists(dest), "workspace")
+            need(check_workspace(dest) == workspace, "workspace")
             work.rename(dest)
     except Exception as exc:
         # No input paths, diagnostics, scanner stdout or source digests on a hold.
