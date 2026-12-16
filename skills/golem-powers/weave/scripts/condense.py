@@ -91,6 +91,18 @@ era evidence applies to earlier rows. Output may not be inside a source tree.
 Each artifact and the final done.json are published by atomic rename. A valid
 done.json has processed==total; it is a completion receipt, not live/billing proof.
 The terminal prints JSON counts only, including on failure; no session text.
+
+Credential gate: before any sheet is written, each row's full text is redacted
+(then truncated), and so are the inventory's cwd/repo/git_branch/worktree_path.
+Credential-like values (upper-case KEY/TOKEN/SECRET/PASSWORD settings, any-case
+password/secret/token/api_key and camelCase ...Token/...Secret assignments, quoted
+or not, at any JSON escape depth; Linear, Anthropic, OpenAI, GitHub, Slack, AWS,
+JWT, LiveKit API key ids; URL user:password@ or token@) become <redacted:<kind>:<length>>.
+Whole-value placeholders (${VAR}, xxxx, your_token_here), file paths and, for
+lower-case keywords, plain words or dotted identifiers stay. Text blocks the
+harness split are joined without the newline when a value runs across the seam.
+done.json and census.json carry per-kind counts as 'redactions' (null when the
+mode writes no text); the terminal adds the 'redacted' total. Never a value.
 """
 from __future__ import annotations
 
@@ -108,6 +120,7 @@ import uuid
 from collections import Counter, defaultdict
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
@@ -131,6 +144,60 @@ CLAUDE_REJECTION = (
 )
 INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 
+# Credential gate: every row's text, and the free-text inventory fields, are redacted
+# before any sheet is written. The named group 'val' becomes <redacted:<kind>:<length>>;
+# everything around it stays. A value is never printed or stored; only kinds and counts
+# reach the receipt. Patterns stay linear: a name is only tried at a word start and is
+# matched atomically (lookahead + backreference; CI still runs Python 3.9).
+# A credential name, its closing quote (any JSON escape depth), ':' or '=', and an
+# optional opening quote that selects the quoted value form below.
+_ASSIGN = r"""\\*["']?\s*[:=]\s*(?:(?P<esc>\\*)(?P<q>["']))?"""
+# Only a matching quote at the opening escape depth closes a serialized value.
+# Consume backslashes in runs so an escaped inner quote cannot end the match.
+_QUOTED = r"""(?:[^\r\n"'\\]|(?!(?P=esc)(?P=q))\\*["']|\\+(?![\\"']))+"""
+_UNQUOTED = r"""(?:[^\s"'`\\,;<>(){}\[\]]|\\+/)+"""
+_VALUE = r"(?P<val>(?(q)" + _QUOTED + "|" + _UNQUOTED + "))"
+
+
+SECRET_PATTERNS = (
+    # Vendor shapes and URL credentials run first, so a generic assignment rule never
+    # swallows a URL host after 'x-access-token:' (they see '<redacted' and skip).
+    # An explicit LiveKit key assignment needs no digit in the id's tail.
+    ("livekit-key-id", re.compile(r"LIVEKIT_API_KEY" + _ASSIGN + r"(?P<val>API[A-Za-z0-9]{12})(?![A-Za-z0-9])")),
+    ("linear", re.compile(r"(?P<val>lin_(?:api|oauth)_[A-Za-z0-9]{20,})")),
+    ("anthropic", re.compile(r"(?P<val>sk-ant-[A-Za-z0-9_\-]{20,})")),
+    ("openai", re.compile(r"(?P<val>sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,})")),
+    ("github", re.compile(r"(?P<val>(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})")),
+    ("slack", re.compile(r"(?P<val>xox[abposr]-[A-Za-z0-9\-]{20,})")),
+    ("aws", re.compile(r"(?P<val>AKIA[0-9A-Z]{16})")),
+    # The claims object can be empty (three encoded characters).
+    ("jwt", re.compile(r"(?P<val>eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{10,})")),
+    # Bare LiveKit API key id: 'API' + 12 base62 chars, a digit in the tail, not inside a
+    # longer word, so CamelCase words such as 'APIConnections' stay.
+    ("livekit-key-id", re.compile(
+        r"(?P<val>(?<![A-Za-z0-9])API(?=[A-Za-z0-9]{12}(?![A-Za-z0-9]))(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12})")),
+    # The password part of user:password@host in a URL.
+    ("url-cred", re.compile(r"""https?://[^/\s:@"'<>]{1,64}:(?P<val>[^@\s/"'<>]{8,})(?=@)""")),
+    ("url-cred", re.compile(r"""https?://(?P<val>[^/\s:@"'<>]{16,})(?=@)""")),
+    # Upper-case setting names: FOO_TOKEN=..., bare PASSWORD=..., X-API-KEY: ...
+    ("env-secret", re.compile(
+        r"(?P<name>(?<![A-Z0-9_])(?=[A-Z0-9_]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))"
+        r"(?=(?P<run>[A-Z0-9_]+))(?P=run))" + _ASSIGN + _VALUE)),
+    # Any-case bare keyword or camelCase tail: password: ..., "token": ..., apiKey=, clientSecret=
+    ("bare-secret", re.compile(
+        r"(?P<name>(?<![A-Za-z0-9_])(?i:password|passwd|secret|token|api_?key)"
+        r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _VALUE)),
+)
+SECRET_KINDS = tuple(dict.fromkeys(kind for kind, _ in SECRET_PATTERNS))
+PLACEHOLDER = re.compile(
+    r"<redacted:[a-z-]+:\d+>|\[REDACTED\]|\$\{[A-Z_][A-Z_0-9]*\}|\$[A-Z_][A-Z_0-9]*|[xX*]{3,}"
+    r"|(?i:your[-_](?:api[-_]key|token|password|secret)(?:[-_]here)?|your_value_goes_here_now"
+    r"|example_value_long_enough|placeholder_value_here|changeme|replace_me)")
+WORDISH = re.compile(r"[A-Za-z_][A-Za-z_]*(?:\.[A-Za-z_][A-Za-z_]*)*")
+PATH_NAME = re.compile(r"(?:PATH|FILE|DIR|LOCATION)S?$")
+PATH_VALUE = re.compile(r"(?:~|\.\.?|/(?:Users|home|etc|var|opt|private|tmp|usr|Library|Volumes))/")
+META_TEXT = ("cwd", "repo", "git_branch", "worktree_path")
+
 
 def obj(value):
     return value if isinstance(value, dict) else {}
@@ -144,7 +211,7 @@ def text(value):
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return "\n".join(text(v) for v in value)
+        return join_blocks([text(v) for v in value])
     if isinstance(value, dict) and isinstance(value.get("text"), str):
         return value["text"]
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -156,6 +223,91 @@ def emit(handle, value):
 
 def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def keep(kind, match):
+    """True for placeholders, file paths and code identifiers that only look like values."""
+    value = match.group("val")
+    if PLACEHOLDER.fullmatch(value):
+        return True
+    if kind in ("env-secret", "bare-secret"):
+        if len(value) < (16 if kind == "env-secret" else 12):
+            return True
+        if PATH_VALUE.match(value) or ("/" in value and PATH_NAME.search(match.group("name"))):
+            return True
+        # Plain words and dotted identifiers (config.secret, process.env.TOKEN) are code.
+        if kind == "bare-secret" and WORDISH.fullmatch(value) and not value.lower().startswith("your"):
+            return True
+    return False
+
+
+def redact(body, redactions):
+    """Replace credential-like values; add per-kind counts to redactions."""
+    for kind, pattern in SECRET_PATTERNS:
+        def replace(match, kind=kind):
+            if keep(kind, match):
+                return match.group(0)
+            redactions[kind] += 1
+            whole, start = match.group(0), match.start()
+            return "%s<redacted:%s:%d>%s" % (whole[:match.start("val") - start], kind, len(match.group("val")),
+                                             whole[match.end("val") - start:])
+        body = pattern.sub(replace, body)
+    return body
+
+
+def redact_meta(meta, redactions):
+    """Inventory rows carry record text too (a repository URL can embed a token)."""
+    return dict(meta, **{k: redact(meta[k], redactions) for k in META_TEXT if isinstance(meta.get(k), str)})
+
+
+def block_groups(parts):
+    """Yield (first index, text) without breaking a credential across blocks."""
+    if len(parts) < 2:
+        yield from enumerate(parts)
+        return
+    glued = "".join(parts)
+    seams, offset = [], 0
+    for part in parts:
+        seams.append(offset)
+        offset += len(part)
+    joined = set()
+    for kind, pattern in SECRET_PATTERNS:
+        i = 1
+        for match in pattern.finditer(glued):
+            if keep(kind, match):
+                continue
+            while i < len(seams) and seams[i] < match.end("val"):
+                # A preceding all-caps block can look like part of the name.
+                # Preserve its newline if the assignment starts in the next block.
+                if seams[i] > match.start() and not (
+                        kind == "env-secret" and seams[i] < match.end("name")
+                        and pattern.match(parts[i])):
+                    joined.add(i)
+                i += 1
+    first = 0
+    for i in range(1, len(parts)):
+        if i not in joined:
+            yield first, glued[seams[first]:seams[i]]
+            first = i
+    yield first, glued[seams[first]:]
+
+
+def join_blocks(parts):
+    return "\n".join(body for _, body in block_groups(parts))
+
+
+def assistant_blocks(blocks):
+    """Keep separate agent rows except where adjacent text splits a value."""
+    def is_text(block):
+        return obj(block).get("type") == "text" and isinstance(block.get("text"), str)
+
+    for plain, group in groupby(blocks, is_text):
+        if not plain:
+            yield from group
+            continue
+        run = list(group)
+        for first, body in block_groups([block["text"] for block in run]):
+            yield dict(run[first], text=body)
 
 
 def file_unit_id(mac, path):
@@ -266,7 +418,7 @@ def events(record, harness, state):
             return
         # One owner row per message even when its native content has several text blocks.
         owner = []
-        for block in blocks:
+        for block in assistant_blocks(blocks) if typ == "assistant" else blocks:
             if not isinstance(block, dict):
                 continue
             bt = block.get("type")
@@ -294,7 +446,7 @@ def events(record, harness, state):
                         details = dict(block, stop_reason=msg.get("stop_reason"))
                         yield "agent", None, body, details, None
         if owner:
-            yield "owner", None, "\n".join(owner), record, None
+            yield "owner", None, join_blocks(owner), record, None
     else:
         pt = p.get("type")
         if typ == "response_item":
@@ -309,9 +461,9 @@ def events(record, harness, state):
                             for block in parts:
                                 if isinstance(block, dict) and block.get("type") == "refusal":
                                     yield "agent", None, text(block.get("refusal", "")), block, None
-                        body = "\n".join(b["text"] for b in parts
-                                         if isinstance(b, dict) and b.get("type") != "refusal"
-                                         and isinstance(b.get("text"), str))
+                        body = join_blocks([b["text"] for b in parts
+                                            if isinstance(b, dict) and b.get("type") != "refusal"
+                                            and isinstance(b.get("text"), str)])
                     else:
                         body = ""
                     if body.strip():
@@ -614,7 +766,7 @@ def outcomes(kind, body, details):
     return found
 
 
-def condense(path, meta, limit, text_limit, state, rows, owners, errors):
+def condense(path, meta, limit, text_limit, state, rows, owners, errors, redactions):
     state.reset()
     counts = Counter()
     for number, record, error, raw_bytes in records(path, meta["bytes"], limit):
@@ -636,8 +788,10 @@ def condense(path, meta, limit, text_limit, state, rows, owners, errors):
                 if reason:
                     kind = "relay"
                     counts[reason] += 1
-            encoded = body.encode("utf-8")
-            row = dict(base, kind=kind, tool=tool, size_bytes=len(encoded),
+            # Redact the whole body before truncating, so a cut never leaves a partial value.
+            # size_bytes stays the raw body size.
+            encoded = redact(body, redactions).encode("utf-8")
+            row = dict(base, kind=kind, tool=tool, size_bytes=len(body.encode("utf-8")),
                        text=encoded[:text_limit].decode("utf-8", errors="ignore"),
                        truncated=len(encoded) > text_limit)
             if reason:
@@ -1161,6 +1315,7 @@ def run(args):
     stage.mkdir()
     state = DiskState(stage / "state.sqlite3")
     counts, groups = Counter(total=0, processed=0, bytes=0, parse_errors=0, file_errors=0), {}
+    redactions = Counter()
     names = []
     try:
         total = discover(roots, state)
@@ -1204,7 +1359,7 @@ def run(args):
                         if stat.st_dev != device or stat.st_ino != inode:
                             raise ValueError("source_replaced")
                         counts.update(condense(path, meta, args.max_record_bytes, args.text_bytes,
-                                               state, rows, owners, errors))
+                                               state, rows, owners, errors, redactions))
                     elif meta["parse_errors"]:
                         # Inventory/census proof also exposes every incomplete raw offset.
                         for number, _, error, length in records(path, size, args.max_record_bytes):
@@ -1213,7 +1368,7 @@ def run(args):
                                                   unit_id=meta["unit_id"],
                                                   outcome=error, size_bytes=length))
                     if inventory:
-                        emit(inventory, meta)
+                        emit(inventory, redact_meta(meta, redactions))
                     census_add(groups, meta)
                     counts["processed"] += 1
                     counts["bytes"] += size
@@ -1222,19 +1377,24 @@ def run(args):
                     emit(errors, dict(raw_path=raw_path, raw_line=None, kind="error",
                                       unit_id=file_unit_id(args.mac, path),
                                       outcome=source_error(exc)))
+            # Kinds and counts only; null when this mode writes no row text.
+            redacted = {k: redactions[k] for k in SECRET_KINDS} if rows or inventory else None
+            if redacted is not None:
+                counts["redacted"] = sum(redactions.values())
             if args.mode in ("all", "census", "inventory-census"):
                 handle = output("census.json")
                 json.dump({"schema_version": 1, "groups": list(groups.values()),
                            "usage_basis": "recorded session-file usage; fork history may overlap",
                            "input_semantics": "Codex input includes cache_read; Claude input excludes cache fields",
                            "unknown_counters": "null means unavailable; partial coverage is sessions_with_counter",
-                           "counts": dict(counts)}, handle, indent=2)
+                           "counts": dict(counts), "redactions": redacted}, handle, indent=2)
                 handle.write("\n")
         for name in names:
             (stage / name).replace(out / name)
         complete = counts.get("processed", 0) == total and not counts["file_errors"] and not counts["parse_errors"]
         receipt = dict(schema_version=1, mode=args.mode, mac=args.mac, complete=complete,
-                       finished_at=datetime.now(timezone.utc).isoformat(), **dict(counts))
+                       finished_at=datetime.now(timezone.utc).isoformat(), **dict(counts),
+                       redactions=redacted)
         (stage / "done.json").write_text(json.dumps(receipt, indent=2) + "\n")
         (stage / "done.json").replace(done)
         print(json.dumps(dict(counts), sort_keys=True))
