@@ -5,7 +5,9 @@ Run with python3 -I -B. Supply a trusted screening receipt digest independently.
 --root is the trusted scanner installation, --run contains entry/release-pin.json,
 --selection contains checks.json and inventory/domain-units.jsonl. --screen names
 screen.json beside rescan.json. --output must already be private under the run.
-The only publication is OUTPUT/U####/view.json. Exit 2 always means hold.
+The only publication is OUTPUT/U####/view.json. --split instead writes
+part-k-of-N directories and parts.json when masked bodies exceed the size
+bound; without the flag the publication stays one view. Exit 2 always means hold.
 """
 import argparse
 from contextlib import redirect_stdout, suppress
@@ -233,6 +235,149 @@ class Hold(Exception):
     """A policy hold without an underlying scanner or decoder exception."""
 
 
+def body_len(events):
+    return len("".join(event["text"] + "\n" for event in events).encode())
+
+
+def slice_source(source, start, end):
+    events = source["events"][start:end]
+    return dict(stream=source["stream"], revision=source["revision"],
+                first=events[0]["row"], last=events[-1]["row"],
+                last_complete=events[-1]["id"], events=events)
+
+
+def closed_slice(events, start, end):
+    """A part must keep each call with its result and each echo with its ask."""
+    chunk = events[start:end]
+    if not chunk:
+        return False
+    ids = {event["id"] for event in chunk}
+    calls = [event["call_id"] for event in chunk if event["kind"] == "call"]
+    results = [event["call_id"] for event in chunk if event["kind"] == "result"]
+    if len(calls) != len(set(calls)) or set(calls) != set(results):
+        return False
+    return all(event["kind"] != "echo" or event.get("echo_of") in ids for event in chunk)
+
+
+def view_within_bound(part, directory):
+    view_pack.pack(part, directory, BOUND)
+    view_pack.verify(part, directory)
+    return (directory / "view.json").stat().st_size <= BOUND
+
+
+def plan_ranges(source, scratch):
+    """Contiguous ranges of at most BOUND body bytes whose packed views fit.
+
+    Cut at a turn boundary when the whole turn fits. A turn that does not fit
+    is cut at a closed event boundary. One event that cannot fit returns None.
+    """
+    events = source["events"]
+    starts = [i for i, event in enumerate(events)
+              if i == 0 or event["turn_id"] != events[i - 1]["turn_id"]]
+    starts.append(len(events))
+    attempt = 0
+
+    def trial(start, end):
+        nonlocal attempt
+        if body_len(events[start:end]) > BOUND or not closed_slice(events, start, end):
+            return False
+        attempt += 1
+        return view_within_bound(slice_source(source, start, end), scratch / f"t{attempt}")
+
+    atoms = []
+    for begin, finish in zip(starts, starts[1:]):
+        if trial(begin, finish):
+            atoms.append((begin, finish))
+            continue
+        cursor = begin
+        while cursor < finish:
+            best = None
+            end = cursor + 1
+            while end <= finish:
+                if not closed_slice(events, cursor, end):
+                    end += 1
+                    continue
+                if body_len(events[cursor:end]) > BOUND or not trial(cursor, end):
+                    break
+                best = end
+                end += 1
+            if best is None:
+                return None
+            atoms.append((cursor, best))
+            cursor = best
+    ranges = []
+    index = 0
+    while index < len(atoms):
+        start, end = atoms[index]
+        nxt = index + 1
+        while nxt < len(atoms) and trial(start, atoms[nxt][1]):
+            end = atoms[nxt][1]
+            nxt += 1
+        ranges.append((start, end))
+        index = nxt
+    cursor = 0
+    for start, end in ranges:
+        if start != cursor:
+            return None
+        cursor = end
+    if cursor != len(events) or len(ranges) < 2:
+        return None
+    return ranges
+
+
+def publish_split(args, proof, source, rules, pin, indices):
+    dest = args.output / args.unit
+    with tempfile.TemporaryDirectory(dir=args.output) as tmp:
+        root = Path(tmp)
+        scratch = root / "scratch"
+        stage = root / "stage"
+        scratch.mkdir(mode=0o700)
+        stage.mkdir(mode=0o700)
+        proof["reason"] = "size"
+        ranges = plan_ranges(source, scratch)
+        if not ranges:
+            proof["bound"] = BOUND
+            raise Hold
+        sizes, entries = [], []
+        count = len(ranges)
+        for number, (start, end) in enumerate(ranges, 1):
+            part = slice_source(source, start, end)
+            text = "".join(event["text"] + "\n" for event in part["events"])
+            proof["reason"] = "residual"
+            for sample in (text, view_pack.encode(part).decode()):
+                proof["after"] = rules.counts(sample)
+                if any(proof["after"].values()):
+                    raise Hold
+            directory = stage / f"part-{number}-of-{count}"
+            proof["reason"] = "view"
+            view_pack.pack(part, directory, BOUND)
+            gate.require(view_pack.verify(part, directory) == part)
+            data = (directory / "view.json").read_bytes()
+            if len(data) > BOUND:
+                proof.update(reason="size", bound=BOUND, bytes=len(data))
+                raise Hold
+            proof["after"] = rules.counts(data.decode())
+            if any(proof["after"].values()):
+                proof["reason"] = "residual"
+                raise Hold
+            joined = scratch / f"joined-{number}.txt"
+            view_pack.write_private(joined, text.encode())
+            proof["reason"] = "gate"
+            digest = verify(args, pin, indices, [directory / "view.json", joined])
+            gate.require((directory / "view.json").read_bytes() == data and joined.read_bytes() == text.encode())
+            sizes.append(len(data))
+            entries.append(dict(part=number, of=count, first=part["first"], last=part["last"],
+                                bytes=len(data), digest=digest))
+        manifest = stage / "parts.json"
+        view_pack.write_private(manifest, view_pack.encode(dict(version=1, parts=entries)) + b"\n")
+        digest = gate.digest(manifest.read_bytes())
+        gate.require(not os.path.lexists(dest))
+        stage.rename(dest)
+    proof.pop("reason")
+    proof.pop("step")
+    proof.update(exit=0, parts=count, part_bytes=sizes, bytes=sum(sizes), sha256=digest)
+
+
 def build(args, proof):
     proof["reason"] = "scope"
     gate.require(sys.flags.isolated and sys.dont_write_bytecode and args.run.is_dir()
@@ -271,8 +416,11 @@ def build(args, proof):
             raise Hold
     proof["bytes"] = len(bodies.encode())
     if proof["bytes"] > BOUND:
-        proof.update(reason="size", bound=BOUND)
-        raise Hold
+        if not args.split:
+            proof.update(reason="size", bound=BOUND)
+            raise Hold
+        publish_split(args, proof, source, rules, pin, indices)
+        return
     proof["reason"] = "view"
     with tempfile.TemporaryDirectory(dir=args.output) as tmp:
         stage = Path(tmp)
@@ -316,6 +464,8 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--unit", required=True)
     parser.add_argument("--screen-sha256", required=True)
+    parser.add_argument("--split", action="store_true",
+                        help="cut a unit over the size bound into turn-aligned parts")
     try:
         args = parser.parse_args()
         gate.require(re.fullmatch("U[0-9]{4}", args.unit))
