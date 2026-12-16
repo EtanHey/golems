@@ -375,7 +375,7 @@ def _project(unit, wanted, state, proof=None):
                             and isinstance(b["text"], str) and not b.keys() - {"type", "text", "text_elements"}
                             for b in parts))
                     role = "owner" if item["type"] == "UserMessage" else "agent"
-                    remember_mirror(mirrors, mirror_shapes, turn, role, parts, n)
+                    remember_mirror(mirrors, mirror_shapes, turn, role, parts)
                     continue
                 ident = ("item", item["id"])
                 require(label(item["id"]) and ident not in completed)
@@ -452,22 +452,20 @@ def _project(unit, wanted, state, proof=None):
     require(not any(native.values()))
     require(identities == [unit["unit_id"]])
     require(events)
-    accepted = match_prefixes(mirrors, messages, mirror_shapes, proof)
+    accepted = match_prefixes(mirrors, messages, mirror_shapes)
     try:
         require(not (mirrors - messages))
     except ValueError as exc:
         exc.mirror_mismatches = mirror_account(mirrors - messages, messages, turn_indices, mirror_shapes)
         raise
+    finally:
+        if proof is not None:
+            proof["accepted_prefix_mirrors"] = accepted
     require(sum(e["kind"] == "result" for e in events) == len(calls))
     require(n == wanted["records"])
     require(sum(kinds.values()) == wanted["events"])
     require(dict(kinds) == wanted["kinds"])
     require(body_bytes == wanted["body_bytes"])
-    if accepted:
-        # Preserve the same view coordinates as omitting just the accepted rows.
-        from bisect import bisect_left
-        for event in events:
-            event["native_line"] -= bisect_left(accepted, event["native_line"])
     return dict(stream=wanted["unit"], revision="masked-v1", first=1, last=len(events),
                 last_complete=events[-1]["id"], events=events)
 
@@ -485,17 +483,17 @@ def remember_turn(indices, turn_id):
         indices.setdefault(turn_id, len(indices) + 1)
 
 
-def remember_mirror(mirrors, shapes, turn, role, parts, line):
+def remember_mirror(mirrors, shapes, turn, role, parts):
     key = turn, role, condense.text(parts)
     mirrors[key] += 1
-    shapes.setdefault(key, []).append((line, len(parts), any(part.get("text_elements") for part in parts)))
+    shapes.setdefault(key, []).append((len(parts), any(part.get("text_elements") for part in parts)))
 
 
-def match_prefixes(mirrors, messages, shapes, proof):
+def match_prefixes(mirrors, messages, shapes):
     """Reserve exact copies first. Longer prefixes have fewer possible matches."""
     unmatched = mirrors - messages
     if not unmatched:
-        return []
+        return 0
     available = messages - mirrors
     candidates = {}
     for turn, role, body in available:
@@ -504,7 +502,7 @@ def match_prefixes(mirrors, messages, shapes, proof):
     for bodies in candidates.values():
         bodies.sort(key=len)  # Stable: first seen breaks ties.
 
-    accepted = []
+    accepted = 0
     for key in sorted(unmatched, key=lambda key: -len(key[2])):
         turn, role, text = key
         if role != "agent" or not text.strip():
@@ -512,7 +510,7 @@ def match_prefixes(mirrors, messages, shapes, proof):
         # The same text can have several distinct shapes. Keep rejected copies
         # in input order for the mismatch report.
         copies = shapes[key][messages[key]:]
-        eligible = [line for line, parts, elements in copies if parts == 1 and not elements]
+        eligible = [i for i, (parts, elements) in enumerate(copies) if parts == 1 and not elements]
         count = 0
         for body in candidates.get(turn, ()):
             if count == len(eligible):
@@ -523,11 +521,9 @@ def match_prefixes(mirrors, messages, shapes, proof):
                 count += take
         matched = set(eligible[:count])
         mirrors[key] -= count
-        accepted.extend(matched)
-        shapes[key] = [copy for copy in copies if copy[0] not in matched]
-    if proof is not None:
-        proof["accepted_prefix_mirrors"] = len(accepted)
-    return sorted(accepted)
+        accepted += count
+        shapes[key] = [copy for i, copy in enumerate(copies) if i not in matched]
+    return accepted
 
 
 def mirror_category(key, messages, indices):
@@ -560,7 +556,7 @@ def mirror_account(unmatched, messages, indices, shapes):
     entries = []
     for key, excess in unmatched.items():
         turn, role, text = key
-        _, parts, elements = shapes[key][-1]
+        parts, elements = shapes[key][-1]
         entries.append(dict(role=role, turn_index=indices[turn], excess=excess, mirror_chars=len(text),
                             mirror_parts=parts, has_text_elements=elements,
                             **mirror_category(key, messages, indices)))

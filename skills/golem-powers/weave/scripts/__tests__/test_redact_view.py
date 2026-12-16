@@ -453,17 +453,22 @@ sys.exit(cli.main())
         return proof
 
     def test_agent_prefix_view(self):
-        message = agent_message("canary-answer done")
-        self.fixture("widened", identifier(), extra=[message])
-        baseline = self.invoke()
+        body = "canary-answer done"
+        message = agent_message(body)
+        owner = identifier()
+        self.fixture("widened", owner, extra=[agent_mirror(body), message])
+        baseline = self.invoke(forbidden="canary-")
         path = self.out / LABEL / "view.json"
         expected = path.read_bytes()
         path.parent.rename(self.out / "baseline")
-        self.fixture("widened", identifier(), extra=[agent_mirror("canary-answer"), message])
+        self.fixture("widened", owner, extra=[agent_mirror("canary-answer"), message])
         proof = self.invoke(forbidden="canary-")
         self.assertEqual(proof["accepted_prefix_mirrors"], 1)
-        self.assertEqual(baseline.get("accepted_prefix_mirrors", 0), 0)
-        self.assertEqual(path.read_bytes(), expected)
+        with self.subTest("exact mirror count"):
+            self.assertEqual(baseline["accepted_prefix_mirrors"], 0)
+        with self.subTest("source record numbers"):
+            self.assertEqual([row[3]["native_line"] for row in json.loads(expected)["rows"]], [3, 5])
+            self.assertEqual(path.read_bytes(), expected)
 
     def test_agent_prefix_assignment(self):
         # Reserve the exact match, then match the more specific prefix first.
@@ -495,7 +500,7 @@ sys.exit(cli.main())
                 account = proof["mirror_mismatches"]
                 self.assertEqual(account["total"], 1)
                 self.assertEqual(account["entries"][0]["category"], category)
-                self.assertEqual(proof.get("accepted_prefix_mirrors", 0), 0)
+                self.assertEqual(proof["accepted_prefix_mirrors"], 0)
 
     def test_agent_prefix_remaining_mismatches(self):
         msg = agent_message("canary-answer")

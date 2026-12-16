@@ -13,9 +13,10 @@ with one part, no text elements and some non-whitespace text may use a
 remaining agent message if the mirror is a strict prefix of its text.
 Longer prefixes go first, choosing the shortest match and breaking ties
 by input order. The selected message already contains every character,
-so the mirror adds no text or event. The view numbers lines as if these
-prefix rows were absent. The proof counts them in `accepted_prefix_mirrors`
-when the prefix check runs.
+so the mirror adds no text or event. The view drops accepted prefix mirrors
+just like exact mirrors. Each event keeps its source record number in
+`native_line`. Every built view's proof includes `accepted_prefix_mirrors`,
+even when the count is zero.
 
 Only a failure of this check adds `mirror_mismatches` to the proof.
 `total` counts distinct unmatched keys. `entries` describes the first 20 in
