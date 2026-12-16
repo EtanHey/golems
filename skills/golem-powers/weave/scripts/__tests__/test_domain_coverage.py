@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from env_redact import RedactedEnv
+
 CLI = Path(__file__).resolve().parents[1] / "condense.py"
 EARLY, NOW, LATE = ("2025-07-01T00:00:0%dZ" % n for n in range(3))
 CUTOFF = "2025-07-01T00:00:01.000001Z"
@@ -169,9 +171,10 @@ def select(rows, metadata, reverse, seed=None):
             if flag not in args:
                 (home / provider).mkdir()
                 args.extend([flag, home / provider])
-        env = dict(os.environ, HOME=folder)
+        updates = {"HOME": folder}
         if seed is not None:
-            env["PYTHONHASHSEED"] = str(seed)
+            updates["PYTHONHASHSEED"] = str(seed)
+        env = RedactedEnv(dict(os.environ, **updates))
         run = subprocess.run(args, timeout=10, capture_output=True, env=env)
         receipt = out / "coverage.json"
         result = {"exit": run.returncode, "coverage": receipt.exists()}
