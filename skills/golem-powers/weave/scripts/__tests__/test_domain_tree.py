@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from env_redact import RedactedEnv
+
 CLI = Path(__file__).resolve().parents[1] / "condense.py"
 STAMP = "2026-05-02T10:00:00Z"
 CUTOFF = "2026-05-02T10:00:00.000001Z"
@@ -40,7 +42,8 @@ class DomainTree(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_text(json.dumps(row) + "\n")
                 argv.extend(["--" + provider + "-root", root])
-            subprocess.run(argv, env=dict(os.environ, HOME=tmp), capture_output=True, check=True, timeout=15)
+            subprocess.run(argv, env=RedactedEnv(dict(os.environ, HOME=tmp)),
+                           capture_output=True, check=True, timeout=15)
 
             def rows(name):
                 return [json.loads(line) for line in (out / name).read_text().splitlines()]
