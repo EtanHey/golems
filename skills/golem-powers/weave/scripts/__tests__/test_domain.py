@@ -32,6 +32,8 @@ class Domain(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPTS / script, *args], capture_output=True, text=True,
                            env=dict(os.environ, HOME=str(self.home)), timeout=15)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+        if code == 2 and "--partition" in args:
+            self.assertEqual(p.stderr, "weave-run: invalid or incomplete domain inventory\n")
         return p
 
     def write(self, path, *records):
@@ -47,7 +49,713 @@ class Domain(unittest.TestCase):
 
     def discover(self, code=0):
         return self.cli("weave-run.py", "discover", "--workdir", self.work, "--hours", "0",
-                        "--domain-manifest", self.manifest, code=code)
+                        "--domain-manifest", self.manifest, "--t3-metadata", self.export,
+                        "--domain-config", self.config, code=code)
+
+    def admission_fixture(self, extra=()):
+        self.x.mkdir(parents=True, exist_ok=True)
+        row = dict(type="user", timestamp=START, sessionId="primary", cwd="/plugin", isSidechain=False)
+        self.write(self.c / "root.jsonl", row)
+        self.write(self.c / "child.jsonl", dict(row, sessionId="child", cwd="/other",
+                   isSidechain=True, agentId="child", parentSessionId="primary"))
+        self.write(self.c / "other.jsonl", dict(row, sessionId="other", cwd="/other"))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=list(extra))))
+        return self.select()
+
+    def partition_discover(self, *extra, code=0, pin_args=None):
+        path = self.home / "subset.json"
+        if pin_args is None:
+            pin_args = ("--partition-sha256", hashlib.sha256(path.read_bytes()).hexdigest())
+        return self.cli("weave-run.py", "discover", "--workdir", self.work,
+                        "--domain-manifest", self.manifest, "--domain-config", self.config,
+                        "--partition", path, *extra, *pin_args, code=code)
+
+    def partition_ledger(self, clean, unmeasured=(), *, root_members=()):
+        rows = []
+        for unit in self.rows():
+            name = Path(unit["copies"][0]["src"]).name.split(".")[0]
+            bucket = "clean" if name in clean else "unmeasured" if name in unmeasured else "deferred"
+            why = {"clean": [], "deferred": ["connected_quarantine"], "unmeasured": ["tracking_only"]}
+            family = "root" if name in {"alpha", "beta", "gamma", *root_members} else name
+            rows.append(dict(unit=unit["unit_id"], family=family, provider=unit["provider"],
+                             kind=unit["kind"], month=unit["month"], bucket=bucket, why=why[bucket]))
+        ledger = dict(cutoff=END, status="READY", reading_authorized=True,
+                      admitted=len(rows), clean=len(clean), unmeasured_inside=len(unmeasured),
+                      deferred=len(rows)-len(clean)-len(unmeasured), ledger=rows)
+        self.write(self.home / "subset.json", ledger)
+        return ledger
+
+    def partition_fixture(self, export=True, extra=()):
+        # C1 base. One primary per logical session, including delta's exact mirror.
+        self.c.mkdir(parents=True, exist_ok=True)
+        for name in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"):
+            meta = dict(id=name, source="cli", cwd="/other")
+            if name == "beta":
+                meta["source"] = dict(subagent=dict(thread_spawn=dict(parent_thread_id="alpha")))
+            start = dict(type="session_meta", timestamp=START, payload=meta)
+            if name in {"delta", "epsilon", "zeta"}:
+                command = {"delta": "demo build", "epsilon": "demo publish", "zeta": "answers"}[name]
+                second = dict(type="response_item", timestamp=START, payload=dict(
+                    type="function_call", name="new_answers" if name == "zeta" else "exec_command",
+                    arguments=json.dumps(dict(cmd=command)), call_id=name))
+                end = dict(type="response_item", timestamp=END, payload=dict(
+                    type="function_call_output", call_id=name, output="failed" if name == "epsilon" else "ok"))
+            else:
+                second = dict(type="turn_context", timestamp=START,
+                              payload=dict(cwd="/plugin" if name in {"alpha", "beta"} else "/other"))
+                end = dict(type="event_msg", timestamp=END, payload=dict(type="task_complete"))
+            self.write(self.x / (name + ".jsonl"), start, second, end, *(extra if name == "beta" else ()))
+        mirror = self.x / "delta.jsonl.gz"
+        mirror.write_bytes(gzip.compress(mirror.with_suffix("").read_bytes()))
+        if export:
+            self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+                dict(provider="codex", session_id="gamma", delegate_of=dict(provider="codex", session_id="alpha"),
+                     tracked=[dict(path="/plugin", start=START)]),
+                dict(provider="codex", session_id="theta", tracked=[dict(path="/plugin", start=LATE)])]))
+        receipt = self.select()
+        self.assertEqual(receipt["admitted"], 6 if export else 5)
+        return self.partition_ledger(["delta", "epsilon", "zeta"], ["gamma"] if export else [])
+
+    def test_partition_refuses_rebalanced_edit_after_pinning(self):
+        for export in (False, True):
+            with self.subTest(export=export):
+                self.partition_fixture(export=export)
+                pin = hashlib.sha256((self.home / "subset.json").read_bytes()).hexdigest()
+                clean = ["alpha", "beta", "delta", "epsilon", "zeta"]
+                if export:
+                    clean.append("gamma")
+                self.partition_ledger(clean)
+                args = ("--t3-metadata", self.export) if export else ("--t3", "unavailable")
+                self.partition_discover(*args, pin_args=("--partition-sha256", pin), code=2)
+                self.assertFalse(self.work.exists())
+
+    def test_partition_requires_pin(self):
+        self.partition_fixture()
+        for args in ((), ("--partition-sha256",), ("--partition-sha256", "short"),
+                     ("--partition-sha256", "g" * 64)):
+            with self.subTest(pin_args=args):
+                self.partition_discover("--t3-metadata", self.export, pin_args=args, code=2)
+                self.assertFalse(self.work.exists())
+
+    def test_partition_requires_authorized_ledger(self):
+        ledger = self.partition_fixture(export=False)
+        for case, changes in {
+            "hold and denied": dict(status="HOLD", reading_authorized=False),
+            "hold": dict(status="HOLD"),
+            "denied": dict(reading_authorized=False),
+            "integer": dict(reading_authorized=1),
+            "string": dict(reading_authorized="true"),
+            "missing status": {},
+            "missing authorization": {},
+            "wrong case": dict(Reading_Authorized=True),
+        }.items():
+            with self.subTest(case=case):
+                doc = dict(ledger, **changes)
+                if case == "missing status":
+                    del doc["status"]
+                if case in ("missing authorization", "wrong case"):
+                    del doc["reading_authorized"]
+                self.write(self.home / "subset.json", doc)
+                self.partition_discover("--t3", "unavailable", code=2)
+                self.assertFalse(self.work.exists())
+
+    def test_partition_refuses_cut_manifest(self):
+        ledger = self.partition_fixture()
+        keep = {r["unit"] for r in ledger["ledger"] if r["bucket"] == "clean"}
+        self.write(self.manifest, *(u for u in self.rows() if u["unit_id"] in keep))
+        self.assertIn("invalid or incomplete domain inventory", self.discover(code=2).stderr)
+        self.partition_discover("--t3-metadata", self.export, code=2)
+        self.assertFalse(self.work.exists())
+
+    def test_partition_primary_events_order_and_restart(self):
+        ledger = self.partition_fixture()
+        expected = None
+        for reverse in (False, True):
+            if reverse:
+                self.write(self.manifest, *reversed(self.rows()))
+                path = self.out / "coverage.json"
+                receipt = json.loads(path.read_text())
+                self.write(path, dict(receipt, sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest()))
+                ledger["ledger"].reverse()
+                self.write(self.home / "subset.json", ledger)
+            for restart in (False, True):
+                with self.subTest(reverse=reverse, restart=restart):
+                    self.partition_discover("--t3-metadata", self.export)
+                    result = json.loads((self.work / "corpus-manifest.json").read_text())
+                    proof = result["coverage"]["partition"]
+                    self.assertEqual([proof[k] for k in ("clean", "deferred", "unmeasured_inside", "admitted")],
+                                     [3, 2, 1, 6])
+                    self.assertEqual(proof["sha256"], hashlib.sha256((self.home / "subset.json").read_bytes()).hexdigest())
+                    sessions = result["sessions"]
+                    self.assertTrue(all("coverage" not in session for session in sessions))
+                    self.assertEqual(sorted(Path(s["src"]).stem for s in sessions), ["delta", "epsilon", "zeta"])
+                    self.assertEqual(sum(len(Path(s["src"]).read_bytes().splitlines()) for s in sessions), 9)
+                    if expected is None:
+                        expected = sessions
+                    self.assertEqual(sessions, expected)
+
+    def test_partition_unavailable_is_explicit_and_does_not_change_full_import(self):
+        ledger = self.partition_fixture(export=False)
+        args = ("--t3", "unavailable")
+        self.partition_discover(code=2)
+        self.partition_discover(*args, "--t3-metadata", self.export, code=2)
+        self.cli("weave-run.py", "discover", "--workdir", self.work, "--domain-manifest", self.manifest,
+                 "--domain-config", self.config, *args, code=2)
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
+        self.partition_discover(*args)
+        output = self.work / "corpus-manifest.json"
+        original = output.read_bytes()
+        result = json.loads(original)
+        coverage = result["coverage"]
+        self.assertIs(coverage["complete"], False)
+        self.assertIsNone(coverage["unmatched"])
+        self.assertEqual((coverage["t3"], coverage["tracking_only"]), ("unavailable", "UNMEASURED"))
+        self.assertEqual([s["coverage"] for s in result["sessions"]], ["delegated descendants UNMEASURED"] * 3)
+        clean = next(r for r in ledger["ledger"] if r["bucket"] == "clean")
+        for reason in ("tracking_only", "delegate_only"):
+            clean["why"] = [reason]
+            self.write(self.home / "subset.json", ledger)
+            self.partition_discover(*args, code=2)
+        clean["why"] = []
+        self.write(self.home / "subset.json", ledger)
+        # Even a re-digested manifest cannot introduce tracked membership.
+        units = self.rows()
+        unit = next(u for u in units if u["unit_id"] == clean["unit"])
+        unit["reasons"] = ["tracked"]
+        self.write(self.manifest, *units)
+        path = self.out / "coverage.json"
+        self.write(path, dict(json.loads(path.read_text()), sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest()))
+        self.partition_discover(*args, code=2)
+        self.assertEqual(output.read_bytes(), original)
+
+    def test_partition_refuses_unexplained_export_even_with_deferred_rows(self):
+        self.partition_fixture()
+        export = json.loads(self.export.read_text())
+        self.partition_discover("--t3", "unavailable", code=2)
+        self.partition_discover("--t3-metadata", self.export)
+        output = self.work / "corpus-manifest.json"
+        original = output.stat().st_ino, output.read_bytes()
+        export["sessions"].append(dict(provider="codex", session_id="stray"))
+        self.write(self.export, export)
+        self.partition_discover("--t3-metadata", self.export, code=2)
+        self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+    def test_partition_must_cover_exactly_the_admitted_units(self):
+        ledger = self.partition_fixture()
+        rows = ledger["ledger"]
+        deferred = next(r for r in rows if r["bucket"] == "deferred")
+        for case, changes in {
+            "missing": dict(ledger=rows[:-1]),
+            "duplicate": dict(ledger=rows + [rows[0]]),
+            "unexplained": dict(ledger=[dict(r, why=[]) if r == deferred else r for r in rows]),
+            "stray": dict(ledger=[dict(rows[0], unit="0"*64), *rows[1:]]),
+            "wrong bucket": dict(ledger=[dict(rows[0], bucket="unknown"), *rows[1:]]),
+            "cutoff": dict(cutoff=LATE),
+            "unbalanced": dict(deferred=0),
+            "rebalanced": dict(deferred=1, clean=4),
+            "boolean": dict(unmeasured_inside=True),
+            "extra admission": dict(admitted=7),
+        }.items():
+            with self.subTest(case=case):
+                self.write(self.home / "subset.json", dict(ledger, **changes))
+                self.partition_discover("--t3-metadata", self.export, code=2)
+                self.assertFalse(self.work.exists())
+
+    def test_partition_native_calls_bound_whole_family(self):
+        def item(kind, **payload):
+            return dict(type="response_item", timestamp=END, payload=dict(type=kind, call_id="link", **payload))
+
+        for tool in ("spawn_agent", "mcp__t3_code__delegate_task", "t3_thread_handoff",
+                     "mcp__t3-code__t3_thread_launch", "mcp__t3-code__create_threads",
+                     "mcp__t3-code__t3_worktree_handoff", "mcp__t3-code__t3_thread_transfer",
+                     "mcp__t3-code__t3_thread_send", "mcp__cmuxlayer__send_to"):
+            with self.subTest(tool=tool):
+                call = item("function_call", name=tool, arguments="{}")
+                self.partition_fixture(export=False, extra=[call])
+                # An unresolved call is permitted only when that entire family stays out.
+                self.partition_discover("--t3", "unavailable")
+                self.partition_ledger(["alpha", "beta"])
+                self.partition_discover("--t3", "unavailable", code=2)
+                result = item("function_call_output", output=json.dumps({"childThreadId": "absent"}))
+                self.partition_fixture(export=False, extra=[call, result])
+                self.partition_ledger(["alpha", "beta"])
+                self.partition_discover("--t3", "unavailable", code=2)
+                # Even if the ledger splits the family, the census edge still binds it.
+                ledger = self.partition_ledger(["alpha"])
+                for row in ledger["ledger"]:
+                    row.update(family=row["unit"])
+                self.write(self.home / "subset.json", ledger)
+                self.partition_discover("--t3", "unavailable", code=2)
+                result["payload"]["output"] = json.dumps({"childThreadId": "delta"})
+                self.partition_fixture(export=False, extra=[call, result])
+                self.partition_ledger(["alpha", "beta"])
+                self.partition_discover("--t3", "unavailable", code=2)
+                self.partition_ledger(["alpha", "beta", "delta"])
+                self.partition_discover("--t3", "unavailable", code=2)
+                self.partition_ledger(["alpha", "beta", "delta"], root_members=["delta"])
+                self.partition_discover("--t3", "unavailable")
+
+        for tool in ("exec_command", "agent__Read", "task.Read", "workflow/Read"):
+            with self.subTest(tool=tool):
+                call = item("function_call", name=tool, arguments=json.dumps({"cmd": "pwd"}))
+                self.partition_fixture(export=False, extra=[call])
+                self.partition_ledger(["alpha", "beta"])
+                self.partition_discover("--t3", "unavailable")
+
+        for tool in ("Task", "Agent", "Workflow", "Read"):
+            with self.subTest(tool=tool):
+                root = dict(type="assistant", sessionId="root", timestamp=START, cwd="/plugin",
+                            isSidechain=False, message=dict(content=[
+                                dict(type="tool_use", name=tool, id="fan", input={})]))
+                back = dict(type="user", sessionId="root", timestamp=END, toolUseResult=dict(status="ok"),
+                            message=dict(content=[dict(type="tool_result", tool_use_id="fan", content="ok")]))
+                self.write(self.c / "primary.jsonl", root, back)
+                self.select()
+                self.partition_ledger(["primary"])
+                self.partition_discover("--t3", "unavailable", code=0 if tool == "Read" else 2)
+
+    def test_partition_refuses_ambiguous_results_and_unresolved_parent(self):
+        call = dict(type="response_item", timestamp=START, payload=dict(
+            type="function_call", name="delegate_task", arguments="{}", call_id="shared"))
+        result = dict(type="response_item", timestamp=END, payload=dict(
+            type="function_call_output", call_id="shared", output=json.dumps(dict(childThreadId="delta"))))
+        unrelated = dict(call, payload=dict(call["payload"], name="other"))
+        ambiguous = dict(result, payload=dict(result["payload"], output=json.dumps(
+            dict(childThreadId="delta", session_id="absent"))))
+        parent = dict(type="turn_context", timestamp=END, payload=dict(parentSessionId="missing"))
+        for case, rows in (("reused id", [call, unrelated, result]), ("two returns", [call, result, result]),
+                           ("contradictory identity", [call, ambiguous]), ("missing parent", [parent])):
+            with self.subTest(case=case):
+                self.partition_fixture(export=False, extra=rows)
+                self.partition_ledger(["alpha", "beta", "delta"], root_members=["delta"])
+                self.partition_discover("--t3", "unavailable", code=2)
+                self.assertFalse(self.work.exists())
+
+    def test_partition_unavailable_still_checks_map_and_null_counts(self):
+        self.partition_fixture(export=False)
+        path = self.out / "coverage.json"
+        receipt = json.loads(path.read_text())
+        for field in ("unmatched", "future_only", "unexplained"):
+            self.write(path, dict(receipt, **{field: 0}))
+            self.partition_discover("--t3", "unavailable", code=2)
+        self.write(path, receipt)
+        self.write(self.config, dict(json.loads(self.config.read_text()), aliases=[]))
+        self.partition_discover("--t3", "unavailable", code=2)
+        self.assertFalse(self.work.exists())
+
+    def test_partition_claude_agent_and_certified_outside(self):
+        self.x.mkdir(parents=True)
+        root = dict(type="assistant", sessionId="root", timestamp=START, cwd="/plugin", isSidechain=False,
+                    message=dict(content=[dict(type="tool_use", name="Agent", id="spawn", input={})]))
+        result = dict(type="user", sessionId="root", timestamp=END, toolUseResult=dict(agentId="worker"),
+                      message=dict(content=[dict(type="tool_result", tool_use_id="spawn", content="ok")]))
+        self.write(self.c / "root.jsonl", root, result)
+        self.write(self.c / "worker.jsonl", dict(type="user", timestamp=END, sessionId="root",
+                   isSidechain=True, agentId="worker", parentSessionId="root"))
+        self.select()
+        self.partition_ledger(["root", "worker"], root_members=["worker"])
+        self.partition_discover("--t3", "unavailable")
+        result["toolUseResult"] = dict(agentId="outside")
+        self.write(self.c / "root.jsonl", root, result)
+        self.select()
+        self.partition_discover("--t3", "unavailable", code=2)
+        self.write(self.c / "outside.jsonl", dict(type="user", timestamp=LATE, sessionId="outside"))
+        self.select()
+        self.partition_discover("--t3", "unavailable")
+
+    def test_partition_refuses_divergence_and_open_tail_even_when_deferred(self):
+        self.partition_fixture()
+        source = self.x / "beta.jsonl"
+        mirror = source.with_suffix(".jsonl.gz")
+        mirror.write_bytes(gzip.compress(source.read_bytes() + b'{}\n'))
+        self.select()
+        self.partition_discover("--t3-metadata", self.export, code=2)
+        mirror.unlink()
+        with source.open("ab") as stream:
+            stream.write(b'{"type":')
+        self.assertEqual(self.select()["open_tail"], 1)
+        self.partition_discover("--t3-metadata", self.export, code=2)
+        self.assertFalse(self.work.exists())
+
+    def test_admission_refuses_available_flag_without_export(self):
+        self.x.mkdir(parents=True)
+        self.write(self.c / "root.jsonl", dict(type="user", timestamp=START, sessionId="primary",
+                                              cwd="/plugin", isSidechain=False))
+        receipt = self.select()
+        self.assertEqual((receipt["t3"], receipt["unmatched"], receipt["complete"]),
+                         ("unavailable", None, False))
+        self.discover(code=2)
+        receipt.update(t3="available", unmatched=0, complete=True)
+        self.write(self.out / "coverage.json", receipt)
+        self.cli("weave-run.py", "discover", "--workdir", self.work, "--hours", "0",
+                 "--domain-manifest", self.manifest, code=2)
+        self.assertIn("invalid or incomplete domain inventory", self.discover(code=2).stderr)
+        self.assertFalse(self.work.exists())
+
+    def test_admission_requires_both_census_inputs(self):
+        self.admission_fixture()
+        args = ("discover", "--workdir", self.work, "--hours", "0", "--domain-manifest", self.manifest)
+        for extra in [(), ("--domain-config", self.config), ("--t3-metadata", self.export)]:
+            with self.subTest(extra=extra):
+                self.cli("weave-run.py", *args, *extra, code=2)
+                self.assertFalse(self.work.exists())
+        self.discover()
+
+    def test_admission_reconciles_export_and_map(self):
+        row = dict(provider="claude", session_id="primary", tracked=[dict(path="/plugin", start=START)])
+        self.admission_fixture([row])
+        self.discover()
+        export = json.loads(self.export.read_text())
+        for case, changes in {
+            "schema": dict(schema_version=True),
+            "cutoff": dict(as_of=LATE),
+            "duplicate": dict(sessions=[row, row]),
+            "unmatched": dict(sessions=[row, dict(provider="codex", session_id="unjoined")]),
+            "missing tracked row": dict(sessions=[]),
+            "unrelated folder": dict(sessions=[dict(row, tracked=[dict(path="/plugin2", start=START)])]),
+            "unreported delegate": dict(sessions=[dict(row, delegate_of=dict(provider="claude", session_id="other"))]),
+        }.items():
+            with self.subTest(case=case):
+                self.write(self.export, dict(export, **changes))
+                result = self.discover(code=2)
+                self.assertIn("invalid or incomplete domain inventory", result.stderr)
+        self.write(self.export, export)
+        config = json.loads(self.config.read_text())
+        self.write(self.config, dict(config, aliases=[]))
+        self.discover(code=2)
+        self.config.write_text(json.dumps(config, sort_keys=True, indent=2))
+        self.discover()
+
+    def test_admission_rejects_shortened_tracking_window(self):
+        self.admission_fixture([dict(provider="claude", session_id="primary",
+                                     tracked=[dict(path="/plugin", start=END)])])
+        with (self.c / "root.jsonl").open("a") as source:
+            source.write(json.dumps(dict(type="user", timestamp=END, sessionId="primary")) + "\n")
+        receipt = self.select()
+        self.discover()
+        root, child = sorted(self.rows(), key=lambda u: u["is_native"])
+        self.assertEqual(root["reasons"], ["cwd", "tracked"])
+        self.write(self.manifest, dict(root, ended_at=START, reasons=["cwd"]), child)
+        receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.discover(code=2)
+
+    def test_admission_checks_tracking_boundaries_on_both_sides(self):
+        config = json.loads(self.config.read_text())
+        self.write(self.config, dict(config, aliases=[dict(path="/alias", start=START, end=END)]))
+        earlier = "2026-03-31T23:59:58Z"
+        rows = [dict(provider="claude", session_id="other", tracked=[
+                    dict(path="/plugin", start=earlier, end=START),
+                    dict(path="/alias/sub", start=END),
+                    dict(path="/plugin2", start=START)]),
+                dict(provider="claude", session_id="child", agent_id="child",
+                     tracked=[dict(path="/alias/sub", start=START)])]
+        receipt = self.admission_fixture(rows)
+        self.assertEqual(receipt["excluded"], 1)
+        self.assertIn(["tracked"], [u["reasons"] for u in self.rows()])
+        self.discover()
+        # A direct cwd match cannot hide an omitted tracking reason either.
+        rows.append(dict(provider="claude", session_id="primary", tracked=[dict(path="/plugin", start=START)]))
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=rows))
+        self.discover(code=2)
+
+    def test_admission_checks_excluded_archive_window(self):
+        self.c.mkdir(parents=True)
+        self.x.mkdir(parents=True)
+        with gzip.open(self.x / "other.jsonl.gz", "wt") as archive:
+            for stamp in (START, LATE):
+                row = dict(type="session_meta", payload=dict(id="other", source="cli", timestamp=stamp))
+                archive.write(json.dumps(row) + "\n")
+        session = dict(provider="codex", session_id="other", tracked=[dict(path="/plugin", start=END)])
+        export = dict(schema_version=1, as_of=END, sessions=[session])
+        self.write(self.export, export)
+        self.assertEqual(self.select()["excluded"], 1)
+        self.discover()
+        session["tracked"][0]["start"] = START
+        self.write(self.export, export)
+        self.discover(code=2)
+
+    def test_admission_refuses_rebalanced_tracked_exclusion(self):
+        receipt = self.admission_fixture([dict(provider="claude", session_id="other",
+                                              tracked=[dict(path="/plugin", start=START)])])
+        self.assertEqual(receipt["admitted"], 3)
+        self.discover()
+        output = self.work / "corpus-manifest.json"
+        original = output.stat().st_ino, output.read_bytes()
+        units = self.rows()
+        gone, = [u for u in units if u["reasons"] == ["tracked"]]
+        self.write(self.manifest, *(u for u in units if u != gone))
+        self.write(self.out / "exclusions.jsonl", dict(unit_id=gone["unit_id"], copies=gone["copies"],
+                                                      uncertainty=[], reason="no_match"))
+        for group in receipt["groups"]:
+            if group["kind"] == "main":
+                group["count"] -= 1
+        receipt.update(admitted=2, excluded=1, sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.discover(code=2)
+        self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+    def test_admission_refuses_tracked_id_on_old_exclusion(self):
+        self.x.mkdir(parents=True)
+        row = dict(type="user", timestamp=START, sessionId="other", cwd="/other", isSidechain=False)
+        self.write(self.c / "root.jsonl", dict(row, sessionId="primary", cwd="/plugin"))
+        self.write(self.c / "other.jsonl", row, dict(row, timestamp=END))
+        self.write(self.c / "old.jsonl", dict(row, sessionId="old", timestamp="2026-03-31T23:59:57Z"))
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+            dict(provider="claude", session_id="other", tracked=[dict(path="/plugin", start=END)])]))
+        receipt = self.select()
+        self.assertEqual(receipt["admitted"], 2)
+        self.discover()
+        root, tracked = sorted(self.rows(), key=lambda u: u["reasons"])
+        self.assertEqual(tracked["reasons"], ["tracked"])
+        old, = self.rows("exclusions.jsonl")
+        # Hide the tracked copy under the old id and give its id a pre-tracking window.
+        self.write(self.manifest, root)
+        self.write(self.out / "exclusions.jsonl", dict(old, unit_id=tracked["unit_id"]),
+                   dict(old, copies=tracked["copies"]))
+        group, = receipt["groups"]
+        receipt.update(admitted=1, excluded=2, groups=[dict(group, count=1)],
+                       sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.work = self.home / "forged"
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
+
+    def test_admission_refuses_stray_copy_under_tracked_id(self):
+        self.admission_fixture([dict(provider="claude", session_id="other",
+                                     tracked=[dict(path="/plugin", start=START)])])
+        self.write(self.c / "stray.jsonl", dict(type="user", timestamp=START, sessionId="stray",
+                                               cwd="/other", isSidechain=False))
+        receipt = self.select()
+        self.assertEqual(receipt["admitted"], 3)
+        self.discover()
+        units = self.rows()
+        tracked, = [u for u in units if u["reasons"] == ["tracked"]]
+        stray, = self.rows("exclusions.jsonl")
+        tracked["copies"], stray["copies"] = stray["copies"], tracked["copies"]
+        self.write(self.manifest, *units)
+        self.write(self.out / "exclusions.jsonl", stray)
+        receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.work = self.home / "forged"
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
+
+    def test_admission_checks_each_export_copy_without_tracking_intervals(self):
+        self.c.mkdir(parents=True)
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[
+            dict(provider="codex", session_id="other")]))
+        row = dict(type="session_meta", payload=dict(session_id="other", timestamp=START, source="cli"))
+        future = dict(type="session_meta", payload=dict(id="later", timestamp=LATE))
+        self.write(self.x / "other.jsonl", row, future)
+        mirror = self.x / "mirror.jsonl"
+        self.write(mirror, row, future)
+        self.assertEqual(self.select()["duplicates"], 1)
+        self.discover()
+        excluded, = self.rows("exclusions.jsonl")
+        copy, = [c for c in excluded["copies"] if c["src"] == str(mirror)]
+        for sid in ("stray", None):
+            with self.subTest(sid=sid):
+                self.write(mirror, dict(row, payload=dict(row["payload"], session_id=sid)), future)
+                copy.update(size=mirror.stat().st_size, mtime=mirror.stat().st_mtime)
+                self.write(self.out / "exclusions.jsonl", excluded)
+                self.discover(code=2)
+
+    def test_admission_checks_unexported_shared_child_agent(self):
+        self.admission_fixture()
+        self.discover()
+        child = self.c / "child.jsonl"
+        row = json.loads(child.read_text())
+        for agent in ("different", None):
+            with self.subTest(agent=agent):
+                self.write(child, dict(row, agentId=agent))
+                units = self.rows()
+                native, = [u for u in units if u["is_native"]]
+                native["copies"][0].update(size=child.stat().st_size, mtime=child.stat().st_mtime)
+                self.write(self.manifest, *units)
+                receipt = json.loads((self.out / "coverage.json").read_text())
+                receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+                self.write(self.out / "coverage.json", receipt)
+                self.discover(code=2)
+
+    def test_admission_refuses_source_id_fallback(self):
+        self.x.mkdir(parents=True)
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        path = self.c / "unidentified.jsonl"
+        self.write(path, dict(type="user", timestamp=START, cwd="/plugin"))
+        for source in (path, path.with_suffix(".jsonl.gz")):
+            with self.subTest(extension=source.suffix):
+                if source != path:
+                    source.write_bytes(gzip.compress(path.read_bytes()))
+                    path.unlink()
+                self.assertTrue(self.select()["complete"])
+                unit, = self.rows()
+                self.assertEqual(unit["unit_id"], unit["copies"][0]["source_id"])
+                self.discover(code=2)
+                self.assertFalse(self.work.exists())
+
+    def test_admission_refuses_relabelled_native_child(self):
+        receipt = self.admission_fixture()
+        self.discover()
+        root, child = sorted(self.rows(), key=lambda u: u["is_native"])
+        self.assertEqual(child["reasons"], ["descendant"])
+        self.write(self.manifest, root, dict(child, is_native=False, kind="main"))
+        self.write(self.out / "edges.jsonl")
+        main, = [g for g in receipt["groups"] if g["kind"] == "main"]
+        receipt.update(groups=[dict(main, count=2)], sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.write(self.out / "coverage.json", receipt)
+        self.discover(code=2)
+
+    def test_admission_reconciles_ledgers_before_replacing_output(self):
+        receipt = self.admission_fixture()
+        self.assertTrue(receipt["complete"])
+        self.discover()
+        output = self.work / "corpus-manifest.json"
+        root, child = sorted(self.rows(), key=lambda u: u["is_native"])
+        excluded, = self.rows("exclusions.jsonl")
+        edge, = self.rows("edges.jsonl")
+        for case, changes in {
+            "tracking missing": {"unmatched": None},
+            "missing export": {"t3": "unavailable"},
+            "unmatched despite complete": {"unmatched": 1},
+            "physical imbalance": {"physical": 4},
+            "balanced phantom": {"physical": 4, "duplicates": 1},
+            "incomplete": {"complete": False},
+            "outside count without evidence": {"outside_root": 1},
+            "unexplained uncertainty": {"uncertain_units": 1},
+            "parse error": {"parse_errors": 1},
+            "unresolved edge": {"unresolved_edges": 1},
+            "unattested tail": {"open_tail": 1},
+            "boolean counter": {"unmatched": False},
+            "schema": {"schema_version": 2},
+            "missing map digest": {"map_sha256": None},
+            "missing archive decoder": {"decoders": ["jsonl"]},
+            "domain": {"domain": "unrelated"},
+            "cutoff": {"as_of": LATE},
+            "admitted": {"admitted": 1},
+            "groups": {"groups": [dict(receipt["groups"][0], count=2)]},
+            "digest": {"sha256": "0" * 64},
+        }.items():
+            with self.subTest(case=case):
+                original = output.stat().st_ino, output.read_bytes()
+                (self.out / "coverage.json").write_text(json.dumps(dict(receipt, **changes)))
+                self.discover(code=2)
+                self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+        for case, unit, negatives, edges in [
+            ("wrong month", dict(root, month="2026-04"), [excluded], [edge]),
+            ("impossible month", dict(root, month="2026-13"), [excluded], [edge]),
+            ("after cutoff", dict(root, ended_at=LATE), [excluded], [edge]),
+            ("unit gap", dict(root, uncertainty=["missing_parent"]), [excluded], [edge]),
+            ("copy gap", dict(root, copies=[dict(root["copies"][0], uncertainty=["open_tail"])]),
+             [excluded], [edge]),
+            ("unexplained admission", dict(root, reasons=[]), [excluded], [edge]),
+            ("duplicate copy", dict(root, copies=child["copies"]), [excluded], [edge]),
+            ("duplicate unit", root, [dict(excluded, unit_id=root["unit_id"])], [edge]),
+            ("wrong source", dict(root, copies=[dict(root["copies"][0], source_id="0" * 64)]),
+             [excluded], [edge]),
+            ("missing exclusion", root, [], [edge]),
+            ("outside claim", root, [dict(source_id="0" * 64, reason="outside_root")], [edge]),
+            ("uncertain exclusion", root, [dict(excluded, uncertainty=["adjudicate"])], [edge]),
+            ("missing parent", root, [excluded], [dict(edge, parent="0" * 64)]),
+            ("lost edge", root, [excluded], []),
+            ("duplicate edge", root, [excluded], [edge, edge]),
+            ("cycle", root, [excluded], [dict(edge, parent=edge["child"])]),
+        ]:
+            with self.subTest(case=case):
+                original = output.stat().st_ino, output.read_bytes()
+                self.write(self.manifest, unit, child)
+                self.write(self.out / "exclusions.jsonl", *negatives)
+                self.write(self.out / "edges.jsonl", *edges)
+                digest = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+                rebound = dict(receipt, sha256=digest)
+                if case in ("wrong month", "impossible month"):
+                    rebound["groups"] = [dict(g, month=unit["month"]) if g["kind"] == "main" else g
+                                         for g in receipt["groups"]]
+                (self.out / "coverage.json").write_text(json.dumps(rebound))
+                result = self.discover(code=2)
+                self.assertNotIn("DISCOVERED", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+    def test_admission_uses_utc_and_accepts_empty_or_excluded_parent(self):
+        self.c.mkdir(parents=True)
+        self.x.mkdir(parents=True)
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        self.assertEqual(self.select()["physical"], 0)
+        self.discover()
+        stamp = "2026-04-01T01:59:59+02:00"
+        row = dict(type="user", timestamp=stamp, sessionId="external", isSidechain=False)
+        self.write(self.c / "parent.jsonl", row)
+        self.write(self.c / "child.jsonl", dict(row, isSidechain=True, parentSessionId="external",
+                   cwd="/plugin", agentId="worker"))
+        self.assertEqual(self.select()["excluded"], 1)
+        unit, = self.rows()
+        self.assertEqual(unit["month"], "2026-03")
+        self.write(self.manifest, dict(unit, started_at=stamp))
+        receipt = json.loads((self.out / "coverage.json").read_text())
+        receipt.update(sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        (self.out / "coverage.json").write_text(json.dumps(receipt))
+        self.discover()
+
+    def test_admission_requires_tracking_repair_even_for_outside_claim(self):
+        for start in (START, LATE):
+            with self.subTest(start=start):
+                receipt = self.admission_fixture([dict(provider="codex", session_id="unjoined",
+                    tracked=[dict(path="/plugin", start=start)])])
+                self.assertEqual(receipt["unmatched"], 1)
+                receipt.update(complete=True, certified_outside=True)
+                (self.out / "coverage.json").write_text(json.dumps(receipt))
+                self.discover(code=2)
+                self.assertFalse(self.work.exists())
+        self.write(self.x / "match.jsonl", dict(type="session_meta", timestamp=START,
+                   payload=dict(id="unjoined", source="cli", cwd="/other")))
+        receipt = self.admission_fixture([dict(provider="codex", session_id="unjoined",
+            tracked=[dict(path="/plugin", start=START)])])
+        self.assertEqual((receipt["unmatched"], receipt["admitted"]), (0, 3))
+        self.discover()
+
+    def test_admission_reconciles_tracking_breakdown(self):
+        receipt = dict(self.admission_fixture(), future_only=0, unexplained=0, missing_fork_sources=0,
+                       unresolved_edge_reasons={}, reconciliation_required=True)
+        coverage = self.out / "coverage.json"
+        coverage.write_text(json.dumps(receipt))
+        self.discover()
+        output = self.work / "corpus-manifest.json"
+        self.assertEqual(json.loads(output.read_text())["coverage"], receipt)
+        original = output.stat().st_ino, output.read_bytes()
+        for case, changes in {
+            "omitted future count": {"future_only": None},
+            "hidden future": {"future_only": 1},
+            "hidden unmatched": {"unexplained": 1},
+            "unverified future": {"unmatched": 1, "future_only": 1},
+            "unexplained fork": {"missing_fork_sources": 1},
+            "unexplained parent": {"unresolved_edge_reasons": {"missing_parent": 1}},
+            "clearance override": {"reconciliation_required": False},
+        }.items():
+            with self.subTest(case=case):
+                changed = dict(receipt, **changes)
+                coverage.write_text(json.dumps({k: v for k, v in changed.items() if v is not None}))
+                self.discover(code=2)
+                self.assertEqual((output.stat().st_ino, output.read_bytes()), original)
+
+    def test_admission_refuses_concealed_tail(self):
+        self.x.mkdir(parents=True)
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        source = self.c / "partial.jsonl"
+        self.write(source, dict(type="user", timestamp=START, cwd="/plugin"))
+        with source.open("ab") as handle:
+            handle.write(b'{"type":')
+        receipt = self.select()
+        unit, = self.rows()
+        unit["copies"][0]["uncertainty"] = unit["uncertainty"] = []
+        self.write(self.manifest, unit)
+        receipt.update(complete=True, open_tail=0, uncertain_units=0,
+                       sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        (self.out / "coverage.json").write_text(json.dumps(receipt))
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
 
     def test_selection(self):
         first = dict(type="user", sessionId="parent", isSidechain=False, timestamp=START, cwd="/else",
@@ -217,7 +925,7 @@ class Domain(unittest.TestCase):
     def test_b2_summary(self):
         self.x.mkdir(parents=True)
         self.write(self.c / "meta.jsonl", dict(type="summary", leafUuid="toy", summary="ignored"),
-                   dict(type="user", timestamp=START, cwd="/plugin"))
+                   dict(type="user", timestamp=START, sessionId="primary", cwd="/plugin"))
         self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
         cov = self.select()
         self.assertEqual(cov["undated_rows"], 1)
@@ -235,23 +943,27 @@ class Domain(unittest.TestCase):
         self.assertEqual(cov["undated_rows"], 2)
         self.assertCountEqual([u["uncertainty"] for u in self.rows()], [["undated_cwd"], []])
         self.assertEqual(self.rows("exclusions.jsonl")[0]["uncertainty"], ["undated_tool_call"])
-        self.discover()
-        self.assertEqual(json.loads((self.work / "corpus-manifest.json").read_text())["coverage"]["t3"], "unavailable")
+        self.assertEqual(cov["t3"], "unavailable")
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
 
     def test_b2_open_tail(self):
         self.x.mkdir(parents=True)
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
         path = self.c / "live.jsonl"
-        self.write(path, dict(type="user", timestamp=START, cwd="/plugin"))
+        self.write(path, dict(type="user", timestamp=START, sessionId="live", cwd="/plugin"))
         with path.open("ab") as f:
             f.write(b'{"type":"assistant","message":')
         cov = self.select()
         self.assertEqual((cov["open_tail"], cov["parse_errors"]), (1, 0))
         self.assertEqual(self.rows()[0]["uncertainty"], ["open_tail"])
-        self.discover()
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
         with path.open("ab") as f:
             f.write(b'{},"timestamp":"' + END.encode() + b'"}')
         self.assertEqual(self.select()["open_tail"], 0)
         self.assertEqual(self.rows()[0]["uncertainty"], [])
+        self.discover()
 
     def archive_fixture(self):
         self.x.mkdir(parents=True)
@@ -354,7 +1066,7 @@ class Domain(unittest.TestCase):
         self.assertNotRegex(result.stderr, "Traceback|synthetic blue")
         self.assertFalse(list((self.work / "mine-context").glob("*.md")))
 
-    def test_gzip_codex_multimember_keeps_line_numbers_and_incomplete_coverage(self):
+    def test_gzip_codex_multimember_requires_export_and_keeps_line_numbers(self):
         self.c.mkdir(parents=True)
         self.x.mkdir(parents=True)
         archive = self.x / "only.jsonl.gz"
@@ -364,6 +1076,11 @@ class Domain(unittest.TestCase):
         archive.write_bytes(b"".join(gzip.compress(json.dumps(r).encode() + b"\n") for r in (meta, call)))
         cov = self.select()
         self.assertFalse(cov["complete"])
+        self.discover(code=2)
+        self.assertFalse(self.work.exists())
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        cov = self.select()
+        self.assertTrue(cov["complete"])
         self.discover()
         result = json.loads((self.work / "corpus-manifest.json").read_text())
         self.assertEqual(result["coverage"], cov)
