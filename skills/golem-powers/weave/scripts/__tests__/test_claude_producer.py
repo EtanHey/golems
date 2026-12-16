@@ -29,6 +29,8 @@ ASK = message("user", "garden")
 ANSWER = message("assistant", "rain")
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
+NAME_UNLISTED = "--name-unlisted-types"
+INVALID_TAGS = ("Upper", "under_score", "1first", "a"*41, "newline\n", 1, [], None, "")
 
 
 def dated(typ, **fields):
@@ -89,7 +91,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                           historical_sha256=digest(historical), built_utc=END, required_since=STAMP,
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
-    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4"):
+    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=()):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -122,7 +124,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     scripts={p.name: digest(p) for p in (S / (n+".py") for n in SCRIPTS) if p.exists()},
                     root=str(self.root), scanner_versions=self.versions, index=self.index)
         pin.write_text(json.dumps(info))
-        result = subprocess.run([sys.executable, "-I", "-B", CLI, pin, digest(pin), self.output],
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, *flags, pin, digest(pin), self.output],
                                 capture_output=True, timeout=45)
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.returncode, 2 if reason else 0, result.stdout)
@@ -405,6 +407,50 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
     def test_diagnostic_unknown(self):
         report = self.assert_diagnostic_hold("invented-row", "other")
         self.assertNotIn("invented-row", json.dumps(report))
+
+    def count_holds(self, reports, *flags):
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, "--counts", *flags],
+                                input="".join(json.dumps(r) + "\n" for r in reports),
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.returncode, 0)
+        return json.loads(result.stdout)
+
+    def test_name_unlisted_hold(self):
+        marker = "private-row-body"
+        row = dated("invented-row", content=marker, extra=marker, message=dict(content=marker))
+        report = self.invoke(ASK, row, reason="unsupported_record", flags=[NAME_UNLISTED])
+        self.assertEqual(report["at"], "validate_blocks:227")
+        self.assertEqual(report["record_type"], "invented-row")
+        self.assertNotIn(marker, json.dumps(report))
+        for flags, label in [((), "other"), ((NAME_UNLISTED,), "invented-row")]:
+            counts = self.count_holds([report, report], *flags)
+            self.assertEqual(counts, {"histogram": {"unsupported_record": {report["at"]: {label: 2}}}})
+            self.assertNotIn(marker, json.dumps(counts))
+
+    def test_name_unlisted_listed(self):
+        report = self.invoke(ASK, dated("api-request"), reason="unsupported_record", flags=[NAME_UNLISTED])
+        self.assertEqual(report["at"], "validate_blocks:227")
+        self.assertEqual(report["record_type"], "api-request")
+
+    def test_name_unlisted_shapes(self):
+        for typ in INVALID_TAGS:
+            with self.subTest(typ=typ):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                report = case.invoke(ASK, dated(typ), reason="unsupported_record", flags=[NAME_UNLISTED])
+                self.assertEqual(report["at"], "validate_blocks:227")
+                self.assertEqual(report["record_type"], "other")
+
+    def test_name_unlisted_counts(self):
+        site = "validate_blocks:227"
+        tags = [*INVALID_TAGS, "a", "b"*40, "invented-2", "api-request", "tool_use"]
+        reports = [dict(admitted=False, held="unsupported_record", at=site, record_type=t) for t in tags]
+        buckets = {"other": len(INVALID_TAGS), "a": 1, "b"*40: 1, "invented-2": 1,
+                   "api-request": 1, "tool_use": 1}
+        self.assertEqual(self.count_holds(reports, NAME_UNLISTED),
+                         {"histogram": {"unsupported_record": {site: buckets}}})
 
     def test_closed_record_vocabulary(self):
         producer = load_producer()
