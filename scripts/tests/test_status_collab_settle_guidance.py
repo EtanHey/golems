@@ -161,9 +161,11 @@ def _rules_block(text, start_marker, end_marker):
 def test_preflight_runs_before_the_learning_line_is_appended():
     # Review round 1 MAJOR on #801: appending `learning` first, then reporting the
     # pre-flight count "in that line", forces an edit in place or an extra line.
-    scaffold = _rules_block(read(LARGE_PLAN / "workflows/scaffold.md"), "Rules:\n1.", "Start now.")
-    assert scaffold.index("pre-flight") < scaffold.index("`learning`")
-    assert "Report the count in your `learning` line" not in scaffold
+    kickoff = _rules_block(read(LARGE_PLAN / "workflows/scaffold.md"), "### Kickoff Prompt:", "Start now.")
+    assert "implementer.md" in kickoff
+    implementer = read(LARGE_PLAN / "workflows/implementer.md")
+    assert implementer.index("pre-flight") < implementer.index("`learning`")
+    assert "Report the count in your `learning` line" not in implementer
     execute = _rules_block(read(LARGE_PLAN / "workflows/execute-phase.md"),
                            "**If running as part of a collab:**", "### 2.")
     assert execute.lower().index("pre-flight") < execute.index("`learning`")
@@ -383,8 +385,8 @@ def test_collab_template_task_board_is_a_pointer_and_status_md_has_its_own_templ
     assert "| Phase/Task | Owner | Status | PR |" in status_tpl and "| Agent | Status |" in status_tpl
     scaffold = read(LARGE_PLAN / "workflows/scaffold.md")
     assert "Create `STATUS.md`" in scaffold and "collab.md#statusmd-template" in scaffold
-    kickoff = _rules_block(scaffold, "Rules:\n1.", "Start now.")
-    assert "STATUS.md" in kickoff and "board state" in kickoff
+    kickoff = _rules_block(scaffold, "### Kickoff Prompt:", "Start now.")
+    assert "Board state: <plan-dir>/STATUS.md" in kickoff and "only the lead writes it" in kickoff
 
 
 def test_recipe_uses_the_upstream_branch_when_the_local_name_differs(tmp_path):
