@@ -63,3 +63,23 @@ blocking reason. Scanner failure counts describe the unit, never an
 estimate of how many matches occurred. A separate redaction stage can
 use the approved input reference to process a held unit in private.
 Any transformed candidate needs fresh screening and binding.
+
+## Hold diagnostics and batch counts
+
+Exit 2 also prints the producer function and line in `at`, closed-list
+`record_type` and `block_type` labels (fallback `other`), and three key
+presence flags in `record_shape`. Content can be on the row or its message.
+Without a row the flags are false. Use the pinned producer version to
+interpret line numbers.
+
+Collect one stdout JSON line per invocation from the same installation.
+To generate the batch counts, run
+
+```sh
+python3 -I -B claude_producer.py --counts < reports.jsonl > counts.json
+```
+
+Check exit 0 before using the result. The `histogram` object nests reason,
+site and record type in that order. It counts holds and size deferrals,
+skips admissions and includes no unit identifiers. Existing batch writers
+can add that object to their own counts.
