@@ -1,0 +1,400 @@
+"""Screen one reviewed Claude census unit locally. No discovery, redaction or delivery.
+
+python3 -I -B claude_producer.py PIN.json EXPECTED_PIN_SHA256 NEW_PRIVATE_DIRECTORY
+See claude_producer.md for the private input contract.
+"""
+from collections import Counter
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+from types import SimpleNamespace
+
+S = Path(__file__).resolve().parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(S))
+
+import condense
+import domain_source
+import privacy_gate
+import view_check
+import view_owner
+import view_pack
+from view_pack import encode, label, read, write_private
+
+LIMIT = 300_000
+HISTORICAL = "side/hotvals/HASHES.json"
+SCRIPTS = ("condense", "domain_source", "view_pack", "view_owner", "view_check",
+           "privacy_gate", "claude_producer")
+
+
+class Hold(Exception):
+    """Only constant diagnostics may leave the private workspace."""
+
+
+def need(condition, reason):
+    if not condition:
+        raise Hold(reason)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def checked(path, digest):
+    data = view_check.file_bytes(path)
+    need(sha(data) == digest, "digest")
+    return data
+
+
+def save(path, obj):
+    data = encode(obj) + b"\n"
+    write_private(path, data)
+    return sha(data)
+
+
+def rows(path, digest):
+    for line in checked(path, digest).splitlines():
+        yield view_check.decode(line)
+
+
+def scope(unit, info, coverage):
+    need(unit["provider"] == "claude" and unit["mac"] == "M4" and unit["schema_version"] == 1
+         and unit["domain"] == coverage["domain"] == info["domain"]
+         and unit["as_of"] == coverage["as_of"] and len(unit["copies"]) == 1
+         and unit["kind"] in ("main", "native") and unit["is_native"] is (unit["kind"] == "native"),
+         "scope")
+    copy, = unit["copies"]
+    for item in (unit, copy):
+        need(not item.get("adjudicate") and not item.get("adjudicate_lines")
+             and "adjudicate" not in item["reasons"] and item.get("reason") != "adjudicate"
+             and all(op["name"] != "adjudicate" for op in item["operations"]), "adjudicate")
+        need(item["uncertainty"] == [], "uncertainty")
+    need(copy["source_id"] == condense.digest(condense.file_unit_id("M4", copy["src"])), "identity")
+    return copy
+
+
+def select(info):
+    inv = Path(info["inventory"])
+    coverage = view_check.decode(checked(inv / "coverage.json", info["coverage_sha256"]))
+    need(coverage["valid"] is True and coverage["parse_errors"] == 0, "coverage")
+    units = list(rows(inv / "domain-units.jsonl", coverage["sha256"]))
+    edges = rows(inv / "edges.jsonl", info["edges_sha256"])
+    prior = [r for r in rows(Path(info["prior"]), info["prior_sha256"])
+             if r["harness"] == "claude" and r["mac"] in ("M4", "m4")]
+    by_id = {u["unit_id"]: u for u in units}
+    need(len(by_id) == len(units) == coverage["admitted"], "identity")
+    unit = by_id[info["unit_id"]]
+    copy = scope(unit, info, coverage)
+    old, = [r for r in prior if r["path"] == copy["src"]]
+    sid = old["session_id"]
+    need(label(sid) and old["parse_errors"] == 0 and old["bytes"] == copy["size"]
+         and (old["is_subagent"] is True) == unit["is_native"], "prior_identity")
+    # A shared session id is not evidence that two native siblings parent each other.
+    need(not any(r.get("parent_unit_id") == old["unit_id"] or
+                 (not unit["is_native"] and r["parent_session_id"] == sid)
+                 for r in prior if r is not old), "outside_child")
+    incoming = [e for e in edges if e["child"] == unit["unit_id"] and e["kind"] != "fork"]
+    if unit["is_native"]:
+        parent = old.get("parent_session_id")
+        need(label(parent), "parent")
+        key = condense.native_key("claude", parent)
+        need(key in by_id and incoming == [dict(kind="native", parent=key, child=unit["unit_id"])],
+             "parent")
+        main = scope(by_id[key], info, coverage)
+        matches = [r for r in prior if r["session_id"] == parent and not r["is_subagent"]]
+        need(by_id[key]["kind"] == "main" and len(matches) == 1 and matches[0]["path"] == main["src"]
+             and matches[0]["parse_errors"] == 0 and matches[0]["bytes"] == main["size"]
+             and old.get("parent_unit_id") == matches[0]["unit_id"], "parent")
+    else:
+        need(not incoming and not old["parent_session_id"]
+             and sum(r["session_id"] == sid and not r["is_subagent"] for r in prior) == 1, "parent")
+    return unit, copy, old, coverage["sha256"]
+
+
+def intact(obj):
+    need(not any(obj.get(k) for k in ("truncated", "compacted", "redacted", "refused", "refusal"))
+         and obj.get("stop_reason") not in ("refusal", "max_tokens"), "refused_span")
+    need(not any(obj.get(k) for k in ("images", "local_images", "attachments"))
+         and obj.get("type") not in ("image", "image_url", "file", "document", "audio", "video"), "media")
+
+
+def validate_blocks(row, n, links):
+    typ = row["type"]
+    if typ in ("tool_use", "tool_result"):
+        blocks = [row]
+    else:
+        need(typ in ("assistant", "user") and isinstance(row.get("message"), dict), "unsupported_record")
+        msg = row["message"]
+        intact(msg)
+        need(msg.get("role", typ) == typ and msg.get("type", "message") == "message"
+             and not row.keys() & {"content", "payload", "text", "tool_use", "tool_result"},
+             "unsupported_record")
+        content = msg.get("content")
+        if isinstance(content, str):
+            need(label(content), "unsupported_block")
+            return
+        need(isinstance(content, list) and content, "unsupported_block")
+        blocks = content
+    for block in blocks:
+        need(isinstance(block, dict), "unsupported_block")
+        intact(block)
+        kind = block.get("type")
+        if kind == "tool_use":
+            need(typ != "user" and label(block.get("name")) and label(block.get("id"))
+                 and isinstance(block.get("input"), dict), "unsupported_block")
+            links.append((n, "call", block["id"]))
+        elif kind == "tool_result":
+            body = block.get("content")
+            need(typ != "assistant" and label(block.get("tool_use_id"))
+                 and (isinstance(body, str) or isinstance(body, list) and body
+                      and all(isinstance(b, dict) and b.get("type") == "text"
+                              and isinstance(b.get("text"), str) for b in body)), "unsupported_block")
+            if isinstance(body, list):
+                for part in body:
+                    intact(part)
+            links.append((n, "result", block["tool_use_id"]))
+        elif kind == "thinking" and typ == "assistant":
+            need(label(block.get("thinking")), "unsupported_block")
+        else:
+            need(kind == "text" and label(block.get("text")), "unsupported_block")
+
+
+def project(unit, copy, old, cwd, counts):
+    sid, native = old["session_id"], unit["is_native"]
+    cutoff = condense.utc(unit["as_of"])
+    path_parent = condense.claude_parent(Path(copy["src"]))
+    parent = old.get("parent_session_id")
+    need(not path_parent or native and path_parent.stem == parent, "parent")
+    pending = False
+    agents, links, projected = set(), [], []
+    turn = 0
+    state = condense.DiskState(":memory:")
+    with closing(state.db):
+        for n, line in enumerate(domain_source.decoded_lines(copy), 1):
+            counts["records"] = n
+            row = json.loads(line)
+            typ = row["type"]
+            need(condense.declared_ids(row) == {sid} and
+                 all(row.get(k, sid) == sid for k in ("sessionId", "session_id")), "identity")
+            need(all(row.get(k, parent) == parent for k in ("parentSessionId", "parent_session_id"))
+                 and not row.get("forkedFromId"), "parent")
+            if "agentId" in row:
+                need(native and label(row["agentId"]), "identity")
+                agents.add(row["agentId"])
+            need(all(row.get(k, native) is native for k in ("isSidechain", "is_subagent")), "identity")
+            intact(row)
+            need(b"data:image/" not in line and b"data:audio/" not in line, "media")
+            if "timestamp" not in row:
+                if typ == "api-request-blob":
+                    need(not row.keys() & {"cwd", "tool_use", "tool_result", "toolUseResult"}
+                         and any(row.get(k) for k in ("message", "blob", "data", "request")), "blob")
+                    pending = True
+                else:
+                    need(condense.claude_bookkeeping(row), "unsupported_record")
+                continue
+            need(condense.utc(row["timestamp"]) < cutoff, "cutoff")
+            pending = False
+            need(row.get("cwd", cwd) == cwd, "other_cwd")
+            validate_blocks(row, n, links)
+            events = list(condense.events(row, "claude", state))
+            need(events, "empty")
+            if not turn or any(kind == "owner" for kind, *_ in events):
+                turn += 1
+            for kind, tool, body, details, ident in events:
+                if kind == "agent" and details.get("type") == "thinking":
+                    counts["excluded_reasoning"] += 1
+                    continue
+                need(kind in ("owner", "agent", "tool_call", "tool_result"), "unsupported_event")
+                if kind == "tool_call":
+                    # condense.text treats a dict with a text key as a text block.
+                    # A tool's arguments must retain every field.
+                    body = encode(details["input"]).decode()
+                need("data:image/" not in body and "data:audio/" not in body, "media")
+                projected.append((n, typ, f"t{turn}", kind, tool, body, ident))
+                counts["events"] += 1
+                counts["body_bytes"] += len(body.encode())
+                need(counts["body_bytes"] <= LIMIT, "size")
+    need(not pending, "blob")
+    need(len(agents) == int(native)
+         and condense.native_key("claude", sid, next(iter(agents), None)) == unit["unit_id"], "identity")
+    need(projected, "empty")
+    return projected, links
+
+
+def source_for(stream, rows, links):
+    """Use the D1 wire format. Keep native call identities in memory only."""
+    events, calls, returned, observed = [], {}, set(), []
+    for i, (n, channel, tid, kind, tool, text, ident) in enumerate(rows, 1):
+        k, role, actor, how = {
+            "owner": ("ask", "user", "unknown", "mixed"),
+            "agent": ("outcome", "assistant", "agent", "direct"),
+            "tool_call": ("call", "assistant", "agent", "direct"),
+            "tool_result": ("result", "tool", "tool", "direct"),
+        }[kind]
+        fields = {}
+        if k == "ask" and events:
+            prev = events[-1]
+            if (prev["kind"] == "ask" and prev["turn_id"] == tid and prev["text"] == text
+                    and {prev["channel"], channel} == {"response_item", "event_msg"}):
+                k = "echo"
+                fields["echo_of"] = prev["id"]
+        if k in ("call", "result"):
+            if k == "call":
+                need(ident not in calls, "duplicate")
+                calls[ident] = ("c" + str(len(calls) + 1), tool)
+            else:
+                need(ident in calls and ident not in returned and calls[ident][1] == tool, "orphan")
+                returned.add(ident)
+            need(label(tool), "tool_identity")
+            fields.update(call_id=calls[ident][0], tool=tool)
+            observed.append((n, k, ident))
+        events.append(dict(row=i, id="e" + str(i), kind=k, text=text, turn_id=tid, role=role,
+                           provenance=dict(actor=actor, delivery=how), native_line=n, channel=channel,
+                           size_bytes=len(text.encode()), **fields))
+    need(set(calls) == returned, "open_call")
+    need(observed == links, "native_links")
+    return dict(stream=stream, revision="d1-v1", first=1, last=len(events),
+                last_complete=events[-1]["id"], events=events)
+
+
+def verify_installation(info):
+    for name in SCRIPTS:
+        script = S / (name + ".py")
+        need(script.resolve() == script, "script")
+        checked(script, info["scripts"][script.name])
+    root, index = Path(info["root"]), info["index"]
+    need(root.is_absolute() and root.resolve() == root, "workspace")
+    need(condense.utc(index["built_utc"]) >= condense.utc(index["required_since"]), "index_freshness")
+    checked(privacy_gate.local(root, Path(index["receipt"])), index["receipt_sha256"])
+    current = privacy_gate.local(root, Path(index["path"]))
+    need(current.resolve() != (root / HISTORICAL).resolve(), "index")
+    checked(current, index["sha256"])
+    checked(root / HISTORICAL, index["historical_sha256"])
+    for stage in privacy_gate.clean_reports(1):
+        folder = "phase2/claude-stages/tool" if stage in ("shapes", "hotvals") else "pilot/tool"
+        checked(root / folder / (stage + ".py"), info["scanner_versions"][stage])
+
+
+def screen(info, files):
+    index = info["index"]
+    expected = [dict(sha256=sha(view_check.file_bytes(p))) for p in files]
+    receipts = []
+    for name, digest in ((index["path"], index["sha256"]), (HISTORICAL, index["historical_sha256"])):
+        args = SimpleNamespace(root=Path(info["root"]), tools=Path("pilot/tool"),
+                               extra_tools=Path("phase2/claude-stages/tool"), index=Path(name),
+                               audience="reader", files=files)
+        receipt = privacy_gate.scan(args)
+        need(receipt["admitted"] is True, receipt.get("blocked", "scanner"))
+        need(len(receipt["groups"]) == 9 and receipt["files"] == expected
+             and receipt["versions"] == dict(info["scanner_versions"], index=digest), "scanner_binding")
+        receipts.append(receipt)
+    return receipts
+
+
+def pack(work, src):
+    """Check the complete stream and all overflow slots with a disposable coverage plan."""
+    source, view, side = work / "source.json", work / "view", work / "owner.json"
+    view_pack.pack(src, view, 4000)
+    save(side, view_owner.classify(src, {"schema": "synthetic-markers-v1", "rules": []}))
+    need(encode(view_pack.verify(src, view)) == encode(src), "roundtrip")
+    parts = [p for _, group in read(view / "view.json")["bodies"] for p in group]
+    identity = dict(stream=src["stream"], revision=src["revision"], source_sha256=sha(source.read_bytes()))
+    segment = dict(reader="check", first=1, last=src["last"])
+    overflow = [dict(reader=p["slot"], slot=p["slot"]) for p in parts]
+    events = [dict(row=e["row"], id=e["id"], size_bytes=e["size_bytes"], primary=True)
+              for e in src["events"]]
+    reports = [dict(identity, reader="check", events=events, findings=[])]
+    reports.extend(dict(identity, reader=p["slot"], part=p) for p in parts)
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        plan, probe = Path(tmp) / "plan", Path(tmp) / "probe"
+        save(plan, dict(identity, segments=[segment], overflow=overflow))
+        write_private(probe, b"".join(encode(r) + b"\n" for r in reports))
+        result = view_check.validate(source, view, plan, probe)
+        need(result["primary"] == len(events) and result["overflow"] == len(parts), "coverage")
+    return [source, side, view / "view.json", *(view / (p["slot"] + ".txt") for p in parts)]
+
+
+def produce(work, info, counts):
+    unit, copy, old, inventory = select(info)
+    projected, links = project(unit, copy, old, info["cwd"], counts)
+    src = source_for(info["unit"], projected, links)
+    checks = dict(unit=info["unit"], unit_id_sha256=sha(unit["unit_id"].encode()),
+                  kinds=dict(Counter(r[3] for r in projected)), flags=[], input_sha256=inventory,
+                  decoder=info["scripts"]["domain_source.py"], selector=info["scripts"]["condense.py"],
+                  **counts)
+    check_sha = save(work / "checks.json", checks)
+    bodies = work / "event-bodies.txt"
+    write_private(bodies, b"".join(r[5].encode() + b"\n" for r in projected))
+    preflight = screen(info, [bodies])
+    bodies.unlink()
+    prior = save(work / "preflight.json", dict(checks=check_sha, receipts=preflight))
+    source = work / "source.json"
+    source_sha = save(source, src)
+    before = screen(info, [source])
+    files = pack(work, src)
+    size = sum(p.stat().st_size for p in files[2:])
+    need(size <= LIMIT, "size")
+    first, second = screen(info, files), screen(info, files)
+    for i in (0, 1):
+        need(first[i]["files"] == second[i]["files"] and first[i]["files"][:1] == before[i]["files"]
+             and before[i]["files"] == [dict(sha256=source_sha)], "gate_drift")
+    need(first[0]["files"] == first[1]["files"] ==
+         [dict(sha256=sha(view_check.file_bytes(p))) for p in files], "gate_drift")
+    for name, pair in (("before", before), ("first", first), ("second", second)):
+        save(work / (name + ".json"), pair[0])
+        save(work / (name + "-historical.json"), pair[1])
+    return dict(admitted=True, unit=info["unit"], checks=check_sha, preflight=prior, source=source_sha,
+                view_bytes=size, gates=[len(first[0]["groups"]), len(second[0]["groups"])],
+                authorized=False, deliveries=0, **counts)
+
+
+def check_workspace(dest):
+    parent = dest.parent
+    try:
+        resolved = parent.resolve(strict=True)
+        meta = parent.lstat()
+    except (OSError, RuntimeError):
+        raise Hold("workspace") from None
+    need(resolved == parent and "docs.local" in resolved.parts
+         and stat.S_ISDIR(meta.st_mode) and stat.S_IMODE(meta.st_mode) == 0o700
+         and meta.st_uid == os.getuid() and not os.path.lexists(dest), "workspace")
+    return meta.st_dev, meta.st_ino
+
+
+def main():
+    os.umask(0o077)
+    counts = dict(records=0, events=0, body_bytes=0, excluded_reasoning=0)
+    try:
+        need(sys.flags.isolated and sys.dont_write_bytecode, "isolation")
+        pin, expected, dest = sys.argv[1:]
+        dest = Path(dest).absolute()
+        workspace = check_workspace(dest)
+        info = view_check.decode(checked(Path(pin), expected))
+        need(re.fullmatch(r"U[0-9]{4}", info["unit"]) and Path(info["cwd"]).is_absolute(), "scope")
+        verify_installation(info)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            work = Path(tmp)
+            report = produce(work, info, counts)
+            verify_installation(info)
+            checked(Path(pin), expected)
+            save(work / "proof.json", dict(report, pin_sha256=expected))
+            need(check_workspace(dest) == workspace, "workspace")
+            work.rename(dest)
+    except Exception as exc:
+        # No input paths, diagnostics, scanner stdout or source digests on a hold.
+        reason = str(exc) if isinstance(exc, Hold) else "invalid_or_changed"
+        key = "deferred" if reason == "size" else "held"
+        print(json.dumps({key: reason, "admitted": False, "deliveries": 0, **counts}))
+        return 2
+    print(json.dumps(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
