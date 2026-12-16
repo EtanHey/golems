@@ -13,7 +13,9 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import condense
 import privacy_gate
+import redact_projection
 import redact_view
+import view_pack
 
 CLI = SCRIPTS / "redact_view.py"
 LABEL = "U0001"
@@ -129,7 +131,7 @@ if __name__ == "__main__":
                    for n in ("privacy_gate.py", "condense.py", "domain_source.py")}
         return dict(scanner_versions=versions, scripts=scripts, index=index)
 
-    def fixture(self, group, body, *, unknown=False, flags=None, extra=()):
+    def fixture(self, group, body, *, unknown=False, flags=None, extra=(), dump_row=json.dumps):
         records = [dict(type="session_meta", payload=dict(id="fixture")),
                    dict(type="turn_context", payload=dict(turn_id="turn")),
                    dict(type="response_item", payload=dict(type="message", role="user", content=body))]
@@ -137,7 +139,7 @@ if __name__ == "__main__":
             records.append(dict(type="event_msg", payload=dict(type="unmapped")))
         records.extend(extra)
         self.copy = self.run_dir / "fixture.jsonl"
-        write(self.copy, b"".join(json.dumps(row).encode() + b"\n" for row in records))
+        write(self.copy, b"".join(dump_row(row).encode() + b"\n" for row in records))
         stat = self.copy.stat()
         unit = dict(schema_version=1, mac="M4", provider="codex", reasons=["cwd"], uncertainty=[],
                     unit_id=condense.native_key("codex", "fixture"),
@@ -409,6 +411,78 @@ sys.exit(cli.main())
         self.paired(dict(type="McpToolCall", server="example", tool="find", arguments=args,
                          status="completed", result=dict(content=[dict(type="text", text=secret())])),
                     "mcp__example__find", args)
+
+    def decimal_rows(self):
+        proof = self.invoke(forbidden=secret())
+        self.assertEqual(sum(proof["after"].values()), 0)
+        raw = (self.out / LABEL / "view.json").read_bytes()
+        self.assertFalse(secret().encode() in raw)
+        view = json.loads(raw)
+        return [(r[2], view["prefixes"][view["bodies"][r[4]][0]]) for r in view["rows"][1:]]
+
+    def test_decimal_mcp_result(self):
+        # Put exact number literals on disk without passing through binary floats.
+        def dump(row):
+            return json.dumps(row).replace('"elapsed"', '1.50').replace('"score"', '0.1234567890123456789')
+
+        item = completed(id="m", type="McpToolCall", server="example", tool="find", arguments={},
+                         status="completed", duration="elapsed", result=dict(value="score", note=secret()))
+        self.fixture("redact-secrets", "ask", extra=[item], dump_row=dump)
+        call, result = self.decimal_rows()
+        self.assertEqual(call[0], "call")
+        self.assertEqual(result, ("result", '{"duration":1.50,"result":{"note":"<redacted:redact-secrets>",'
+                                            '"value":0.1234567890123456789},"status":"completed"}'))
+
+    def test_decimal_mcp_mirror(self):
+        args = dict(x=1.5, y=1e-7)
+        rows = response("mcp__example__find", args, "first")
+        rows.append(completed(id="m", type="McpToolCall", server="example", tool="find",
+                              arguments=args, status="completed", result={}))
+        self.fixture("widened", identifier(), extra=rows)
+        self.assertEqual(self.decimal_rows(), [("call", json.dumps(args)), ("result", "first")])
+
+    def test_decimal_scale_is_distinct(self):
+        rows = response("mcp__example__find", {}, "first")
+        rows[0]["payload"]["arguments"] = '{"x":1.50}'
+        rows.append(completed(id="m", type="McpToolCall", server="example", tool="find",
+                              arguments=dict(x=1.5), status="completed", result={}))
+        self.fixture("widened", identifier(), extra=rows)
+        events = self.decimal_rows()
+        self.assertEqual([kind for kind, _ in events], ["call", "result", "call", "result"])
+        self.assertEqual(events[0][1], '{"x":1.50}')
+        self.assertIn('"arguments":{"x":1.5}', events[2][1])
+
+    def test_decimal_dynamic_and_command(self):
+        dynamic = completed(id="d", type="DynamicToolCall", tool="lookup", arguments={},
+                            status="completed", content_items=[dict(weight=0.25)])
+        command = completed(id="c", type="CommandExecution", command="echo ok",
+                            aggregated_output="ok", exit_code=0)
+        self.fixture("widened", identifier(), extra=[dynamic, command])
+        events = self.decimal_rows()
+        self.assertEqual([kind for kind, _ in events], ["call", "result", "call", "result"])
+        self.assertIn('"content_items":[{"weight":0.25}]', events[1][1])
+        self.assertEqual(events[2:], [("call", "echo ok"), ("result", '{"aggregated_output":"ok","exit_code":0}')])
+
+    def test_decimal_structured_output_mirror(self):
+        output = [dict(text="response", weight=0.5)]
+        rows = response("find", {}, output)
+        rows[0]["payload"]["arguments"] = dict(text="input", weight=0.25)
+        rows.append(completed(id="r", type="FunctionCallOutput", name="find", output=output))
+        self.fixture("widened", identifier(), extra=rows)
+        self.assertEqual(self.decimal_rows(), [("call", '{"text":"input","weight":0.25}'),
+                                               ("result", '[{"text":"response","weight":0.5}]')])
+
+    def test_decimal_structured_without_text(self):
+        rows = response("find", {}, [dict(weight=0.5), dict(text="response")])
+        rows[0]["payload"]["arguments"] = dict(weight=0.25)
+        self.fixture("widened", identifier(), extra=rows)
+        self.assertEqual(self.decimal_rows(), [("call", '{"weight":0.25}'),
+                                               ("result", '[{"weight":0.5},{"text":"response"}]')])
+
+    def test_projection_encoding_parity(self):
+        values = [None, False, True, 1, -2, 0.0, 1e-7, 'א\n"\\', [], {}, {"z": [1, "漢"], "a": {}}]
+        for value in [*values, values, {"items": values}]:
+            self.assertEqual(redact_projection.encode(value), view_pack.encode(value))
 
     def test_dynamic(self):
         args = dict(q=secret())
