@@ -15,7 +15,6 @@ import ast
 import datetime
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -103,8 +102,9 @@ def local(root, relative):
 
 
 def run(command, data=b""):
+    # Caller options such as GREP_OPTIONS can change what counts as a match.
     result = subprocess.run(command, input=data, capture_output=True, timeout=TIMEOUT,
-                            env={**os.environ, "LC_ALL": "C"})
+                            env={"LC_ALL": "C"})
     require(not result.stderr)
     return result
 
@@ -118,7 +118,7 @@ def scan(args):
         files = [read_regular(p) for p in paths]
         for data in files:
             require(b"\0" not in data)
-            require(data.decode("utf-8").strip())
+            require(re.search(r"[^\s\ufeff\u200b\u200c\u200d\u2060]", data.decode("utf-8")))
         root = args.root.resolve(strict=True)
         require(root.is_dir())
         groups = {}

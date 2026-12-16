@@ -111,6 +111,16 @@ class PrivacyGateTests(unittest.TestCase):
                 self.second.write_text(value)
                 self.invoke("inputs")
 
+    def test_invisible_only_input_blocks_the_whole_batch(self):
+        invisible = "\ufeff\u200b\u200c\u200d\u2060"
+        for value in (*invisible, " \t".join(invisible) + "\n"):
+            with self.subTest(value=ascii(value)):
+                self.second.write_text(value)
+                self.invoke("inputs")
+        self.second.write_text("\ufeffgarden\u200brain")
+        expected = hashlib.sha256(self.second.read_bytes()).hexdigest()
+        self.assertEqual(self.invoke()["files"][1]["sha256"], expected)
+
     def test_invalid_input(self):
         for value in (b"\x00", b"\xff"):
             self.second.write_bytes(value)
@@ -187,6 +197,11 @@ class PrivacyGateTests(unittest.TestCase):
         self.second.write_text("-".join("a" * n for n in (8, 4, 4, 4, 12)))
         self.invoke("widened", env={**os.environ, "PATH": str(self.root)})
 
+    def test_grep_options_cannot_hide_an_embedded_shape(self):
+        shape = "-".join("a" * n for n in (8, 4, 4, 4, 12))
+        self.second.write_text(f"synthetic {shape} inside a sentence\n")
+        self.invoke("widened", env={**os.environ, "GREP_OPTIONS": "-x"})
+
     def override_for_test(self, assignment):
         # Exercise the actual subprocess handling without a production override flag.
         self.args[1:2] = ["-c", (
@@ -201,6 +216,14 @@ class PrivacyGateTests(unittest.TestCase):
             grep.write_text(f"#!/bin/sh\necho {number}\nexit {status}\n")
             grep.chmod(0o700)
             self.invoke("widened")
+
+    def test_changed_grep_blocks_an_otherwise_clean_result(self):
+        grep = self.root / "grep"
+        grep.write_text('#!/bin/sh\necho "# modified" >> "$0"\necho 0\nexit 1\n')
+        grep.chmod(0o700)
+        self.override_for_test(f"gate.GREP = gate.Path({str(grep)!r})")
+        self.invoke("widened")
+        self.assertTrue(grep.read_text().endswith("# modified\n"))
 
     def test_scanner_timeout(self):
         self.scanner("redact-secrets", self.clean["redact-secrets"], "import time; time.sleep(5)")
