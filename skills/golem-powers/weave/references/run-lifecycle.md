@@ -280,9 +280,9 @@ python3 scripts/weave-run.py aggregate --workdir "$WD" --tokens <N> # → ACTION
 - **Whole sessions, K per miner** (never shards of one session; centerpieces get a
   dedicated miner). Parallelism = waves of ~5 miners. **Loop-until-dry** (see §2a) — stop
   after two consecutive non-empty dry rounds with no pending work; synthesis is last.
-- Miners read the compact `mine-context/<label>.md` (digest + grep excerpts),
-  then grep the raw JSONL only to quote verbatim. They never read a whole MB-scale
-  JSONL into context.
+- Miners read the compact `mine-context/<label>.md` and check individual quotes by line:
+  `grep`/`sed` on a plain `.jsonl` src, `weave-run.py show-line` on a `.jsonl.gz` src.
+  They never load a whole session into context.
 
 ### 2a. Phase-recursion loop — no fixed round cap (2026-07-10)
 
@@ -480,10 +480,18 @@ concurrency rule. [g3:66-75 → skills-audit-notes.md:180-181]
 
 ### Mine-context line cites — `jsonl_line=N` NOT digest §N
 
-`prepare-mine-context.py` emits **`jsonl_line=N`** for grep excerpts — these are
-**raw JSONL line numbers** (1-based `enumerate` over the file). Session-miner digest
-**§N / event indices are NOT jsonl lines** — misciting them produces false evidence
-(singles#2). Miners grep the raw JSONL by `jsonl_line=` only.
+`jsonl_line=N` counts decoded JSONL lines from 1 for both plain and gzip sources.
+Digest §N counts events. A plain `.jsonl` src may still be growing, so check it directly
+with `sed -n 'Np' "$src"` or `grep -n -F -- "$quote" "$src"`. A `.jsonl.gz` src is
+compressed: check it with the run's workdir and exact manifest label.
+
+```bash
+python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N
+python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --find="$quote"
+```
+
+`--find` prints only line numbers containing the literal text. Exit 1 means no match
+or no such line. Exit 2 means the lookup failed and the citation remains unverified.
 
 ### Dispatch brief validation (before send)
 
@@ -554,6 +562,7 @@ The corpus freezes at `discover`; live sessions keep appending during mining. **
 - **Local concurrency is an operator-facing cost.** ~40 local codex workers + BrainLayer daemons pushed load avg to 47.85 and stalled Etan's typing; ~27 workers with daemons stopped was ruled fine. Probe `uptime` before each wave; cap local workers ≈25; run queues with an atomic claim (`mkdir lock-<id>`), never a sequential loop that has to be killed to re-shape.
 - **Worker `gh` fails inside the codex-workflows sandbox on first call.** Six miners recovered on an escalated retry; five shipped "unavailable" and lost signal. Brief: escalate on the first `api.github.com` error. Lead: pull merged-PR lists itself (`gh pr list -R <owner/repo> --state merged --search "merged:>=<window>" --limit 500 --json number,title,mergedAt` — `gh` defaults to 30 items; set `--limit` above the window's count or paginate, and assert `count < limit`) as the free evidence upgrade.
 - **V1 verifier carve-outs (measured: 0 of 104 Luna FAILs survived Opus appeal across 7 rounds).** The same carve-out applies to the §3 denominator predicate (see the denominators bullet below). Six systematic verifier errors, now mandatory in the V1 brief: (1) long `tool_result`/multi-paragraph records are not "empty" — read the full line, `grep -n -F` the quote before calling it absent; (2) `promptSource:"queued"` and `sdk`+`entrypoint=sdk-cli` are operator speech; `sdk`+`sdk-ts` is a lead relay; `typed` is direct user capture by default (consistent with `/never-fabricate` §direct-capture) and is downgraded to relay ONLY on evidence — a `send_to` delivery receipt (live 9-tool surface; the pre-cut send tools count the same) in a lead session targeting that pane, or third-person self-attribution in the turn ("Etan has ruled…" — measured specimen cmuxlayer__d05bc84f#1). A shared provenance predicate used by weave and never-fabricate is owed (FOLLOW-UP, golems) so the two consumers cannot diverge; (3) `voice_ask` and `AskUserQuestion` tool_results ARE Etan speaking/typing — never reject them as tool_result; (4) verify `checked_lines` covers the cited `jsonl_line`; (5) ellipsis/backtick/markdown differences are not verbatim failures; (6) a "correction attributed to Etan" in a session where no operator turn mentions the topic is a FABRICATED-ATTRIBUTION finding → CORRECTED + importance cut. The appeal round is not optional; its rescue rate is V1's health metric.
+- **V1 citation checks for gzip sources.** For carve-out (1) on a plain `.jsonl` src, read the file as before. On a `.jsonl.gz` src, read the cited line with `python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N`. Replace `--line N` with `--find="$quote"` for a literal search in place of `grep -n -F`. Exit 1 means no match. Exit 2 leaves the citation unverified.
 - **Denominator VALUES come from the harness; miners copy, never count.** One owner per step, consistent with §3 and §4i (verification-and-discharge.md): `prepare-mine-context.py` COMPUTES `user_messages` + the resolved model into the context header (both formats — Codex support owed); each miner COPIES the header into `<label>.denominator.json` (§3 contract unchanged); `weave-run.py aggregate` COMPILES the sidecars into `correction-denominators.json` (automation owed; until then the lead runs the fold script). Miners wrote generic model names ("claude"); Codex contexts carry no `user_messages`. Resolve model per session from the raw JSONL `"model":` field (majority, above 80% or `mixed:`), normalize to a fixed set. **Never drop a correction because its model has no denominator** — keep it in the corpus, the ledger, and the per-model correction COUNT; mark that model's per-100 rate `unavailable` (the fail-closed contract in §4i (verification-and-discharge.md) and `scripts/corrections-rate.py` stands: a missing denominator is a hard error for the RATE, not a reason to shrink the numerator). Until `prepare-mine-context.py` emits `user_messages` for Codex, Codex has counts but no rate; say so. **Denominator predicate carve-out owed:** `prepare-mine-context.py:is_claude_operator_turn` still rejects every content list containing a `tool_result`; `voice_ask` and `AskUserQuestion` results are operator speech and must count in `user_messages` — until that lands, Claude rates are slightly inflated on voice-heavy sessions; disclose it.
 - **codex-workflows defects to route (cause_layer: code):** `harvest` aborts the whole run when a declared optional artifact is absent (copy from worktrees instead); `failed_launch` can occur with no log or diagnostic; `parallel` has no concurrency cap.
 - **tmp-block reads `k > 7` inside a heredoc as a redirect** — write helper scripts with the Write tool when comparisons are involved.
@@ -717,9 +726,11 @@ Miner prompt skeleton (**return-then-write: write the files, NO competing schema
 STATIC first and byte-identical across the wave; all paths belong in ITEMS last:
 ```
 You mine weave sessions. For EACH item in ITEMS below, in order: read its exact ctx path
-(digest + grep excerpts). For verbatim quotes, grep the raw JSONL
-by **jsonl_line=N** from the Grep excerpts section — never read the whole file. Digest §N is NOT
-a jsonl line. Emit findings (the JSON schema above), one per line, to
+(digest + grep excerpts). For each quote, take N from jsonl_line=N in the excerpts.
+For a plain .jsonl src, read line N with sed -n 'Np'. For a .jsonl.gz src, run
+python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N
+with the item's exact label and the directory containing mine-context/ as WD.
+Never read the whole file or use digest §N as a line number. Emit findings (the JSON schema above), one per line, to
 the item's exact out path; every correction includes session/model/bucket/ts. Read the
 whole question_bank into your working context, answer EVERY question (NO-EVIDENCE when
 absent), and write the answers mapping to the item's answers path. For each failure seek
