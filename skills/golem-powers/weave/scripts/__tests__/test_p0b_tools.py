@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from env_redact import RedactedEnv
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 
 
@@ -35,6 +37,8 @@ class Tools(unittest.TestCase):
         return path
 
     def cli(self, script, *args, rc=0, env=None):
+        if env is not None:
+            env = RedactedEnv(env)
         result = subprocess.run([sys.executable, '-B', str(SCRIPTS / script), *map(str, args)],
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
@@ -154,7 +158,7 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
                       "assert sys.argv[1:] == ['pr','view','https://example.test/repo/pull/1','--json','state,mergedAt']\n"
                       "print(json.dumps(dict(state='OPEN',mergedAt=None)))\n")
         gh.chmod(0o700)
-        test_env = dict(os.environ, PATH=str(bindir)+os.pathsep+os.environ.get('PATH',''))
+        test_env = RedactedEnv(dict(os.environ, PATH=str(bindir)+os.pathsep+os.environ.get('PATH','')))
         for _ in range(2):
             self.cli('pre-verify.py', findings, '--out', self.wd/'verdicts.jsonl',
                      '--pr-cache', self.wd/'pr-cache.json', rc=1, env=test_env)

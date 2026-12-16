@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from env_redact import RedactedEnv
+
 
 CLI = Path(__file__).resolve().parents[1] / "privacy_gate.py"
 
@@ -63,6 +65,8 @@ class PrivacyGateTests(unittest.TestCase):
             f"print({report!r})\n{after}\n")
 
     def invoke(self, blocked=None, **kwargs):
+        if "env" in kwargs:
+            kwargs["env"] = RedactedEnv(kwargs["env"])
         result = subprocess.run(self.args, text=True, capture_output=True, timeout=15, **kwargs)
         self.assertEqual(result.returncode, 2 if blocked else 0)
         self.assertEqual(result.stderr, "")

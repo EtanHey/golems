@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from env_redact import RedactedEnv
+
 CLI = Path(__file__).resolve().parents[1] / "condense.py"
 START = "2025-06-01T00:00:00Z"
 SWITCH = "2025-07-01T00:00:00Z"
@@ -38,7 +40,7 @@ class DomainDates(unittest.TestCase):
         command = [sys.executable, CLI, "inventory-census", "--mac", mac, "--output-dir", out,
                    "--claude-root", self.c, "--codex-root", self.x, "--domain", "sample",
                    "--domain-config", config, "--as-of", BOUND, "--t3-metadata", export]
-        result = subprocess.run(command, env=dict(os.environ, HOME=str(self.home)),
+        result = subprocess.run(command, env=RedactedEnv(dict(os.environ, HOME=str(self.home))),
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         if code:
