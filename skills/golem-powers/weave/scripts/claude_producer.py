@@ -33,6 +33,72 @@ SCRIPTS = ("condense", "domain_source", "view_pack", "view_owner", "view_check",
            "privacy_gate", "claude_producer")
 
 
+# Diagnostic vocabulary only. Membership never admits a record or block.
+RECORD_TYPES = frozenset({
+    "user", "assistant", "tool_use", "tool_result", "system", "summary",
+    "file-history-snapshot", "queue-operation", "attachment", "progress",
+    "api-request-blob", "error", *condense.CLAUDE_METADATA_FIELDS,
+})
+BLOCK_TYPES = frozenset({
+    "text", "thinking", "redacted_thinking", "tool_use", "tool_result",
+    "image", "document", "server_tool_use", "web_search_tool_result",
+    "image_url", "file", "audio", "video",
+})
+
+
+def category(obj, allowed):
+    value = obj.get("type") if isinstance(obj, dict) else None
+    return value if isinstance(value, str) and value in allowed else "other"
+
+
+def diagnostic(exc):
+    # Keep only this module's frames. Skip need itself to identify its caller.
+    at = "main:0"
+    row = block = None
+    tb = exc.__traceback__
+    while tb:
+        frame = tb.tb_frame
+        if frame.f_globals is globals() and frame.f_code is not need.__code__:
+            at = f"{frame.f_code.co_name}:{tb.tb_lineno}"
+            if frame.f_code is project.__code__:
+                row = frame.f_locals.get("row")
+            elif frame.f_code is validate_blocks.__code__:
+                block = frame.f_locals.get("block")
+        tb = tb.tb_next
+    row = row if isinstance(row, dict) else {}
+    message = row.get("message")
+    return dict(at=at, record_type=category(row, RECORD_TYPES),
+                block_type=category(block, BLOCK_TYPES),
+                record_shape=dict(has_timestamp="timestamp" in row, has_message="message" in row,
+                                  has_content_key="content" in row or
+                                  isinstance(message, dict) and "content" in message))
+
+
+def batch_counts(lines):
+    """Reduce JSONL stdout from this installation without copying unit fields."""
+    histogram = {}
+    reasons = set("""
+        digest scope adjudicate uncertainty identity coverage prior_identity outside_child parent
+        refused_span media unsupported_record unsupported_block blob cutoff other_cwd empty
+        unsupported_event size duplicate orphan tool_identity open_call native_links script
+        workspace index_freshness index scanner scanner_binding roundtrip gate_drift isolation
+        invalid_or_changed aiza inputs audience widened
+    """.split()) | set(privacy_gate.clean_reports(1))
+    sites = {f"{fn.__name__}:{line}" for fn in tuple(globals().values())
+             if getattr(fn, "__globals__", None) is globals()
+             for _, _, line in fn.__code__.co_lines() if line is not None}
+    for line in lines:
+        report = json.loads(line)
+        if report["admitted"] is True:
+            continue
+        reason = report.get("held", report.get("deferred"))
+        at = report["at"]
+        need(reason in reasons and at in sites, "scope")
+        bucket = histogram.setdefault(reason, {}).setdefault(at, Counter())
+        bucket[category({"type": report["record_type"]}, RECORD_TYPES)] += 1
+    return dict(histogram=histogram)
+
+
 class Hold(Exception):
     """Only constant diagnostics may leave the private workspace."""
 
@@ -178,6 +244,7 @@ def project(unit, copy, old, cwd, counts):
     with closing(state.db):
         for n, line in enumerate(domain_source.decoded_lines(copy), 1):
             counts["records"] = n
+            row = None
             row = json.loads(line)
             typ = row["type"]
             need(condense.declared_ids(row) == {sid} and
@@ -220,6 +287,8 @@ def project(unit, copy, old, cwd, counts):
                 counts["events"] += 1
                 counts["body_bytes"] += len(body.encode())
                 need(counts["body_bytes"] <= LIMIT, "size")
+        if not pending:
+            row = None
     need(not pending, "blob")
     need(len(agents) == int(native)
          and condense.native_key("claude", sid, next(iter(agents), None)) == unit["unit_id"], "identity")
@@ -372,6 +441,9 @@ def main():
     counts = dict(records=0, events=0, body_bytes=0, excluded_reasoning=0)
     try:
         need(sys.flags.isolated and sys.dont_write_bytecode, "isolation")
+        if sys.argv[1:] == ["--counts"]:
+            print(json.dumps(batch_counts(sys.stdin)))
+            return 0
         pin, expected, dest = sys.argv[1:]
         dest = Path(dest).absolute()
         workspace = check_workspace(dest)
@@ -390,7 +462,7 @@ def main():
         # No input paths, diagnostics, scanner stdout or source digests on a hold.
         reason = str(exc) if isinstance(exc, Hold) else "invalid_or_changed"
         key = "deferred" if reason == "size" else "held"
-        print(json.dumps({key: reason, "admitted": False, "deliveries": 0, **counts}))
+        print(json.dumps({key: reason, "admitted": False, "deliveries": 0, **counts, **diagnostic(exc)}))
         return 2
     print(json.dumps(report))
     return 0
