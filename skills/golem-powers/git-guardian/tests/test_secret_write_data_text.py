@@ -257,3 +257,44 @@ def test_inplace_glob_program_side_writes_stay_refused(sandbox, command):
 def test_substitution_only_inplace_glob_passes(sandbox, command):
     populate(sandbox[1])
     assert hook(command, sandbox) == (0, {})
+
+
+# A sed s/// replacement and a quoted heredoc are data. A name or a `>` that
+# appears only there is not a write. The file operands below are ordinary.
+@pytest.mark.parametrize('command', [
+    "sed -i '' 's/old wording/new wording about run\\/x.secret.log files/' docs.local/briefs/b.md",
+    "sed -i '' 's/old wording/new wording about > secret.log files/' docs.local/briefs/b.md",
+    "sed -i '' 's/old wording/new wording about > .env files/' docs.local/briefs/b.md",
+    "sed -i '' 's/old wording/new wording about > credentials.json files/' docs.local/briefs/b.md",
+    "sed -i '' 's/old wording/new wording about > client.key files/' docs.local/briefs/b.md",
+    "sed -i '' 's/old wording/new wording about > client.pem files/' docs.local/briefs/b.md",
+    "gsed -i 's/old wording/new wording about > secret.log files/' docs.local/briefs/b.md",
+    (
+        "cat > docs.local/posts/p.md <<'EOF'\n"
+        "The weave redactors are redact-secrets.py and redact-gaps.py.\n"
+        "Their stdout is a stem.secret.log beside the copies. STAMP\n"
+        "EOF\n"
+        "sed -i '' \"s/STAMP/16:00/\" docs.local/posts/p.md\n"
+        "ssh somehost 'cat >> /path/collab.md' < docs.local/posts/p.md"
+    ),
+], ids=['sed-names-secret-log', 'sed-replacement-secret-log', 'sed-replacement-dotenv',
+        'sed-replacement-credentials', 'sed-replacement-key', 'sed-replacement-pem',
+        'gsed-replacement-secret-log', 'heredoc-names-redactors'])
+def test_secret_names_in_sed_replacement_or_quoted_heredoc_pass(sandbox, command):
+    assert hook(command, sandbox) == (0, {})
+
+
+@pytest.mark.parametrize('command', [
+    "sed -i '' 's/a/b/' .env",
+    "sed -i '' 's/a/b/' secret.log",
+    "sed -i '' 's/a/b/' x.secret.log",
+    "cat > .env <<'EOF'\nsynthetic\nEOF",
+    'cp /dev/null run/secret.log',
+    'cp /dev/null run/x.secret.log',
+    "cat > notes.md <<EOF\n$(cp /dev/null .env)\nEOF",
+    "awk '{print > \".env\"}' notes.md",
+], ids=['sed-dotenv', 'sed-secret-log', 'sed-dotted-secret-log', 'heredoc-dotenv',
+        'cp-secret-log', 'cp-dotted-secret-log', 'unquoted-heredoc-substitution', 'awk-redirect'])
+def test_real_secret_targets_stay_refused(sandbox, command):
+    code, decision = hook(command, sandbox)
+    assert code == 2 and SECRET_REFUSAL in decision['reason']

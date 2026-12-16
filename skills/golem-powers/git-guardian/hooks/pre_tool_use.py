@@ -263,7 +263,7 @@ def safe_schema_edit(tool, inputs):
 # Keep master's whole-word redirect scan for every command except proven
 # echo/printf report data. Unknown runners may execute any argument.
 RED_PROGRAM_REDIRECT_RE = re.compile(
-    r'>{1,2}\s*["\']?(?:\S*/)?(?:\.env(?!\.example)[\w.-]*|credentials\.\w+|secrets?\.\w+|[\w.-]+\.pem|[\w.-]+\.key)(?:["\'\s;&|)]|$)'
+    r'>{1,2}\s*["\']?(?:\S*/)?(?:\.env(?!\.example)[\w.-]*|credentials\.\w+|secrets?\.\w+|[\w.-]*\.secret\.log|[\w.-]+\.pem|[\w.-]+\.key)(?:["\'\s;&|)]|$)'
 )
 
 # sed options that change neither the program nor where it writes. GNU
@@ -739,13 +739,19 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         # syntax remains unknown instead of executing or recursively resolving.
         return re.sub(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))', resolve, path)
 
+    def secret_log_basename(path):
+        # `secret.log` is already a sensitive_path. `x.secret.log` is the
+        # weave log shape: a real write target, not a name inside s/// text.
+        return os.path.basename(path).endswith('.secret.log')
+
     def guarded_target(path, glob_ok=False):
         # Resolve inherited simple variables when possible. Unknown variables
         # retain the existing conservative hold in a guarded-file context.
         resolved = inherited_path(path)
         if re.search(r'[$`]', resolved):
-            return sensitive_path(path) or guarded_context or bool(re.search(r'[*?\[]', path))
-        if sensitive_path(resolved):
+            return (sensitive_path(path) or secret_log_basename(path) or guarded_context
+                    or bool(re.search(r'[*?\[]', path)))
+        if sensitive_path(resolved) or secret_log_basename(resolved):
             return True
         if re.search(r'[*?\[]', resolved):
             return not (glob_ok and admitted_glob_target(resolved, glob_cwd))
@@ -893,7 +899,18 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                     if guarded_target(words[index + 1]):
                         report_data = False
         if not (report_data and stdout):
-            if any(not isinstance(word, operator) and RED_PROGRAM_REDIRECT_RE.search(word) for word in words):
+            # An s/// replacement is data. `>` inside it is not a redirect.
+            # awk/perl programs stay scanned: their `>` can open a file.
+            sed_script = any(
+                positions[index] and os.path.basename(str(words[index])) in {'sed', 'gsed'}
+                for index in range(len(words))
+            )
+            if any(
+                not isinstance(word, operator)
+                and RED_PROGRAM_REDIRECT_RE.search(word)
+                and not (sed_script and sed_substitutions_only(word))
+                for word in words
+            ):
                 return True
         for i, word in enumerate(words):
             name = os.path.basename(word)
