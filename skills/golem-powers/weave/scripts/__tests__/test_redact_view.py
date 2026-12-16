@@ -206,12 +206,19 @@ cli.redact_projection.project = malformed
 sys.exit(cli.main())
 """)
         self.diagnostic(self.invoke("record", command=command), "expected", "InvalidView",
-                        "require", "view_pack.py", "raise InvalidView(message)")
+                        "expected", "view_pack.py", "require(set(header) ==")
 
-    def test_unknown(self):
+    def test_distinct_projection_require_sites(self):
         self.fixture("widened", identifier(), unknown=True)
-        self.diagnostic(self.invoke("record"), "project", "ValueError", "require",
-                        "redact_projection.py", 'raise ValueError("invalid projection")')
+        unknown = self.invoke("record")
+        self.fixture("widened", identifier(), extra=[
+            dict(type="turn_context", payload=dict(turn_id=""))])
+        empty_turn = self.invoke("record")
+        self.assertNotEqual(unknown["at"], empty_turn["at"])
+        self.diagnostic(unknown, "project", "ValueError", "_project",
+                        "redact_projection.py", "require(len(rows) == 1)")
+        self.diagnostic(empty_turn, "project", "ValueError", "_project",
+                        "redact_projection.py", "require(label(current))")
 
     def test_mismatch(self):
         self.fixture("widened", identifier())

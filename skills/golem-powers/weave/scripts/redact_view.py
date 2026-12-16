@@ -275,11 +275,16 @@ def main():
         # Follow the traceback inward without formatting source, paths or values.
         scripts = Path(__file__).resolve().parent
         frame = exc.__traceback__
+        caller = site = None
         while frame:
             code = frame.tb_frame.f_code
             if Path(code.co_filename).parent == scripts:
-                proof["at"] = f"{code.co_name}:{frame.tb_lineno}"
+                caller, site = site, frame
             frame = frame.tb_next
+        # A shared raising helper would collapse distinct checks to one line.
+        if caller and site.tb_frame.f_code.co_name in ("require", "need"):
+            site = caller
+        proof["at"] = f"{site.tb_frame.f_code.co_name}:{site.tb_lineno}"
         proof["error"] = type(exc).__name__
     print(json.dumps(proof, sort_keys=True))
     return proof["exit"]
