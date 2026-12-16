@@ -80,11 +80,30 @@ Any transformed candidate needs fresh screening and binding.
 
 ## Hold diagnostics and batch counts
 
-Exit 2 also prints the producer function and line in `at`, closed-list
+By default, exit 2 prints the producer function and line in `at`, closed-list
 `record_type` and `block_type` labels (fallback `other`), and three key
 presence flags in `record_shape`. Content can be on the row or its message.
 Without a row the flags are false. Use the pinned producer version to
 interpret line numbers.
+
+The extra names in `DIAGNOSTIC_ONLY_TYPES` identify held rows in reports
+and batch counts. They never authorize admission or skipping. Unlisted
+record types appear as `other` by default.
+
+`--name-unlisted-types` is off by default. Use it only on a lead's explicit
+instruction for the specified holds. It names an unlisted top-level `type`
+in `record_type` only when the entire string matches `[a-z][a-z0-9-]{0,39}`.
+All other unlisted types remain `other`. Block labels stay closed-list.
+No other row values or their lengths are added to the report.
+
+Pass the flag separately to both commands to keep named tags in their own
+count buckets. Without the flag, `--counts` groups unlisted tags under
+`other` even if the producer named them.
+
+```sh
+python3 -I -B claude_producer.py --name-unlisted-types PIN.json EXPECTED_PIN_SHA256 NEW_DIRECTORY
+python3 -I -B claude_producer.py --counts --name-unlisted-types < reports.jsonl > counts.json
+```
 
 Collect one stdout JSON line per invocation from the same installation.
 To generate the batch counts, run

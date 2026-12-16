@@ -1,6 +1,6 @@
 """Screen one reviewed Claude census unit locally. No discovery, redaction or delivery.
 
-python3 -I -B claude_producer.py PIN.json EXPECTED_PIN_SHA256 NEW_PRIVATE_DIRECTORY
+python3 -I -B claude_producer.py [--name-unlisted-types] PIN.json EXPECTED_PIN_SHA256 NEW_PRIVATE_DIRECTORY
 See claude_producer.md for the private input contract.
 """
 from collections import Counter
@@ -51,7 +51,7 @@ SKIP_TYPES = frozenset({
 
 
 # Diagnostic vocabulary only. Membership never admits a record or block.
-RECORD_TYPES = frozenset({
+BASE_RECORD_TYPES = frozenset({
     "user", "assistant", "tool_use", "tool_result", *SKIP_TYPES,
     "api-request-blob", "error", *condense.CLAUDE_METADATA_FIELDS,
 })
@@ -67,7 +67,7 @@ def category(obj, allowed):
     return value if isinstance(value, str) and value in allowed else "other"
 
 
-def diagnostic(exc):
+def diagnostic(exc, *, name_unlisted_types=False):
     # Keep only this module's frames. Skip need itself to identify its caller.
     at = "main:0"
     row = block = None
@@ -83,14 +83,14 @@ def diagnostic(exc):
         tb = tb.tb_next
     row = row if isinstance(row, dict) else {}
     message = row.get("message")
-    return dict(at=at, record_type=category(row, RECORD_TYPES),
+    return dict(at=at, record_type=record_label(row.get("type"), name_unlisted_types),
                 block_type=category(block, BLOCK_TYPES),
                 record_shape=dict(has_timestamp="timestamp" in row, has_message="message" in row,
                                   has_content_key="content" in row or
                                   isinstance(message, dict) and "content" in message))
 
 
-def batch_counts(lines):
+def batch_counts(lines, *, name_unlisted_types=False):
     """Reduce JSONL stdout from this installation without copying unit fields."""
     histogram = {}
     reasons = set("""
@@ -111,7 +111,7 @@ def batch_counts(lines):
         at = report["at"]
         need(reason in reasons and at in sites, "scope")
         bucket = histogram.setdefault(reason, {}).setdefault(at, Counter())
-        bucket[category({"type": report["record_type"]}, RECORD_TYPES)] += 1
+        bucket[record_label(report["record_type"], name_unlisted_types)] += 1
     return dict(histogram=histogram)
 
 
@@ -474,14 +474,14 @@ def check_workspace(dest):
 
 def main():
     os.umask(0o077)
-    counts = dict(records=0, events=0, body_bytes=0, excluded_reasoning=0,
-                  skipped={typ: 0 for typ in sorted(SKIP_TYPES)}, skipped_queue=0)
+    counts = initial_counts()
+    args, name_unlisted_types = parse_options(sys.argv[1:])
     try:
         need(sys.flags.isolated and sys.dont_write_bytecode, "isolation")
-        if sys.argv[1:] == ["--counts"]:
-            print(json.dumps(batch_counts(sys.stdin)))
+        if args == ["--counts"]:
+            print(json.dumps(batch_counts(sys.stdin, name_unlisted_types=name_unlisted_types)))
             return 0
-        pin, expected, dest = sys.argv[1:]
+        pin, expected, dest = args
         dest = Path(dest).absolute()
         workspace = check_workspace(dest)
         info = view_check.decode(checked(Path(pin), expected))
@@ -499,10 +499,46 @@ def main():
         # No input paths, diagnostics, scanner stdout or source digests on a hold.
         reason = str(exc) if isinstance(exc, Hold) else "invalid_or_changed"
         key = "deferred" if reason == "size" else "held"
-        print(json.dumps({key: reason, "admitted": False, "deliveries": 0, **counts, **diagnostic(exc)}))
+        labels = diagnostic(exc, name_unlisted_types=name_unlisted_types)
+        print(json.dumps({key: reason, "admitted": False, "deliveries": 0, **counts, **labels}))
         return 2
     print(json.dumps(report))
     return 0
+
+
+# Keep the expandable vocabulary below the hold sites so their line numbers stay stable.
+DIAGNOSTIC_ONLY_TYPES = frozenset({
+    "agent-color", "agent-name", "agent-setting", "ai-title", "api-request",
+    "api-request-shape", "attribution-snapshot", "bridge-session", "content-replacement",
+    "create", "data-flow-records", "derived-from", "file-history-delta", "fork-context-ref",
+    "frame-link", "marble-origami-commit", "marble-origami-snapshot", "permission-mode",
+    "pr-link", "relocated", "repl-mode", "result", "session-owner", "speculation-accept",
+    "started", "tag", "task-summary", "worktree-state",
+})
+RECORD_TYPES = BASE_RECORD_TYPES | DIAGNOSTIC_ONLY_TYPES
+
+
+def record_label(value, name_unlisted_types):
+    if not isinstance(value, str):
+        return "other"
+    if value in RECORD_TYPES:
+        return value
+    if name_unlisted_types and re.fullmatch(r"[a-z][a-z0-9-]{0,39}", value):
+        return value
+    return "other"
+
+
+def initial_counts():
+    return dict(records=0, events=0, body_bytes=0, excluded_reasoning=0,
+                skipped={typ: 0 for typ in sorted(SKIP_TYPES)}, skipped_queue=0)
+
+
+def parse_options(args):
+    # The original three positional arguments may themselves be named like flags.
+    flag = "--name-unlisted-types"
+    if len(args) in (2, 4) and args.count(flag) == 1:
+        return [arg for arg in args if arg != flag], True
+    return args, False
 
 
 if __name__ == "__main__":
