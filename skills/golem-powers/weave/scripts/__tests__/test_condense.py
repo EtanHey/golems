@@ -599,13 +599,116 @@ class CondenseCLI(unittest.TestCase):
         self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
 
     def test_r1_long_uppercase_runs_redact_in_linear_time(self):
+        import statistics
         import time
         from collections import Counter
         module = self.module()
+        medians = []
+        for size in (1024, 4096):
+            body = "A" * size
+            samples = []
+            for _ in range(5):
+                start = time.perf_counter()
+                result = module.redact(body, Counter())
+                samples.append(time.perf_counter() - start)
+                self.assertEqual(result, body)
+            medians.append(statistics.median(samples))
+        self.assertLess(medians[1], 0.020)
+        self.assertLess(medians[1], 8 * medians[0])
         for body in ("A" * 32768, "PASSWORD" * 4096, "TOKEN_" * 5462, "Secret" * 5462):
             start = time.perf_counter()
             self.assertEqual(module.redact(body, Counter()), body)
             self.assertLess(time.perf_counter() - start, 0.5)
+
+    def test_r2_only_exact_placeholders_are_spared(self):
+        key = "PASS" + "WORD="
+        kept = ["your-api-key", "your_token_here", "your_password_here", "x" * 24, "$" + "{SYNTHETIC_VARIABLE}"]
+        values = [prefix + "AbCd" * 6 for prefix in ("your", "example", "placeholder", "***")]
+        self.write(self.claude, "exact.jsonl", [claude("user", key + v) for v in kept + values])
+        self.run_cli()
+        self.assertEqual(self.receipt()["redactions"]["env-secret"], len(values))
+        self.assertEqual([r["text"] for r in self.rows("owner.jsonl")],
+                         [key + v for v in kept] + [key + "<redacted:env-secret:%d>" % len(v) for v in values])
+
+    def test_r2_lowercase_assignment_with_placeholder_prefix(self):
+        key = "pass" + "word="
+        self.write(self.claude, "bare.jsonl", [claude("user", key + "your" + "AbCd" * 6)])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], key + "<redacted:bare-secret:28>")
+
+    def test_r2_short_jwt_header_and_empty_claims_object(self):
+        header = "ey" + "J" + self.FILL[:17]
+        value = header + "." + "e30" + "." + self.TAIL
+        self.write(self.claude, "claims.jsonl", [claude("user", value)])
+        self.run_cli()
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], "<redacted:jwt:49>")
+
+    def test_r2_nested_escaped_slash_and_livekit(self):
+        value = self.FILL[:10] + r"\/" + self.TAIL
+        inner = '{"SYNTHETIC_' + 'TOKEN":"' + value + '","LIVEKIT_' + 'API_KEY":"AP' + 'I' + 'AbCd' * 3 + '"}'
+        args = json.dumps({"input": json.dumps({"payload": inner})})
+        self.write(self.codex, "nested.jsonl", [codex("session_meta", id="synthetic-nested"),
+            codex("response_item", type="function_call", call_id="n", name="synthetic_exec", arguments=args)])
+        self.run_cli()
+        counts = self.receipt()["redactions"]
+        self.assertEqual((counts["env-secret"], counts["livekit-key-id"]), (1, 1))
+        outer = json.loads(self.rows("sessions.jsonl")[0]["text"])
+        fields = json.loads(json.loads(outer["input"])["payload"])
+        self.assertTrue(fields["SYNTHETIC_TOKEN"].startswith("<redacted:env-secret:"))
+        self.assertEqual(fields["LIVEKIT_API_KEY"], "<redacted:livekit-key-id:15>")
+        self.assert_unpublished("Zq9x", "Qw8e", "AbCd")
+
+    def test_r2_quoted_value_includes_spaces_and_inner_quotes(self):
+        key = "PASS" + 'WORD="'
+        value = self.FILL[:24] + r"""! ' \" """ + self.TAIL
+        self.write(self.claude, "quotes.jsonl", [claude("user", key + value + '" end')])
+        self.run_cli()
+        self.assertEqual(self.receipt()["redactions"]["env-secret"], 1)
+        self.assertEqual(self.rows("owner.jsonl")[0]["text"], key + '<redacted:env-secret:%d>" end' % len(value))
+        self.assert_unpublished("Qw8e")
+
+    def test_r2_split_across_multiple_blocks_and_long_values(self):
+        github = self.synthetic_values()["github"][1]
+        parts = ["note " + github[:10], github[10:20], github[20:] + " end", "next block",
+                 "PASS" + "WORD=" + self.FILL * 8, self.TAIL + " end"]
+        self.write(self.claude, "blocks.jsonl", [claude("user", [dict(type="text", text=p) for p in parts])])
+        self.run_cli()
+        for sheet in ("owner.jsonl", "sessions.jsonl"):
+            self.assertEqual(self.rows(sheet)[0]["text"],
+                             "note <redacted:github:40> end\nnext block\nPASSWORD=<redacted:env-secret:344> end")
+        self.assert_unpublished("Zq9x", "Qw8e")
+
+    def test_r2_inventory_token_without_username(self):
+        url = "https://" + self.TAIL + "@github.com/o/r.git"
+        github = self.synthetic_values()["github"][1]
+        self.write(self.codex, "url.jsonl", [codex("session_meta", id="synthetic-url",
+            cwd="/home/synthetic/" + github, git=dict(repository_url=url))])
+        for mode in ("inventory", "inventory-census", "all"):
+            self.out = self.base / mode
+            self.assertEqual(self.run_cli(mode)["redacted"], 2)
+            row = self.rows("session-inventory.jsonl")[0]
+            self.assertEqual(row["repo"], "https://<redacted:url-cred:24>@github.com/o/r.git")
+            self.assertEqual(row["cwd"], "/home/synthetic/<redacted:github:40>")
+            self.assertEqual(self.receipt()["redactions"]["url-cred"], 1)
+            self.assert_unpublished("Zq9x", "Qw8e")
+
+    def test_r2_adjacent_assistant_text_blocks(self):
+        github = self.synthetic_values()["github"][1]
+        parts = ["before", github[:16], github[16:] + " end", "after"]
+        self.write(self.claude, "agent.jsonl", [claude("assistant", [dict(type="text", text=p) for p in parts])])
+        self.run_cli()
+        self.assertEqual([row["text"] for row in self.rows("sessions.jsonl")],
+                         ["before", "<redacted:github:40> end", "after"])
+        self.assertEqual(self.receipt()["redactions"]["github"], 1)
+        self.assert_unpublished("Zq9x")
+
+    def test_r2_path_name_alone_is_not_a_path(self):
+        key = "SSH_" + "KEY_PATH="
+        path = "~/.ssh/id_ed25519"
+        self.write(self.claude, "path.jsonl", [claude("user", key + path), claude("user", key + self.TAIL)])
+        self.run_cli()
+        self.assertEqual([r["text"] for r in self.rows("owner.jsonl")],
+                         [key + path, key + "<redacted:env-secret:24>"])
 
 
 if __name__ == "__main__":

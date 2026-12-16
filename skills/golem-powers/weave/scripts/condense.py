@@ -71,7 +71,7 @@ Credential gate: before any sheet is written, each row's full text is redacted
 Credential-like values (upper-case KEY/TOKEN/SECRET/PASSWORD settings, any-case
 password/secret/token/api_key and camelCase ...Token/...Secret assignments, quoted
 or not, at any JSON escape depth; Linear, Anthropic, OpenAI, GitHub, Slack, AWS,
-JWT, LiveKit API key ids; URL user:password@) become <redacted:<kind>:<length>>.
+JWT, LiveKit API key ids; URL user:password@ or token@) become <redacted:<kind>:<length>>.
 Whole-value placeholders (${VAR}, xxxx, your_token_here), file paths and, for
 lower-case keywords, plain words or dotted identifiers stay. Text blocks the
 harness split are joined without the newline when a value runs across the seam.
@@ -91,6 +91,7 @@ import uuid
 from collections import Counter
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
@@ -121,47 +122,48 @@ INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for
 # matched atomically (lookahead + backreference; CI still runs Python 3.9).
 # A credential name, its closing quote (any JSON escape depth), ':' or '=', and an
 # optional opening quote that selects the quoted value form below.
-_ASSIGN = r"""\\*["']?\s*[:=]\s*(?:\\*(?P<q>["']))?"""
-
-
-def _value(least):
-    # Quoted: everything up to the closing quote or whitespace ('!', ',', '(' included).
-    # Unquoted: up to whitespace, a quote or a delimiter. Both keep JSON-escaped '\/'.
-    return (r"""(?P<val>(?(q)(?:[^"'\\\s]|\\/){%d,}|(?:[^\s"'`\\,;<>(){}\[\]]|\\/){%d,}))"""
-            % (least, least))
+_ASSIGN = r"""\\*["']?\s*[:=]\s*(?:(?P<esc>\\*)(?P<q>["']))?"""
+# Only a matching quote at the opening escape depth closes a serialized value.
+# Consume backslashes in runs so an escaped inner quote cannot end the match.
+_QUOTED = r"""(?:[^\r\n"'\\]|(?!(?P=esc)(?P=q))\\*["']|\\+(?![\\"']))+"""
+_UNQUOTED = r"""(?:[^\s"'`\\,;<>(){}\[\]]|\\+/)+"""
+_VALUE = r"(?P<val>(?(q)" + _QUOTED + "|" + _UNQUOTED + "))"
 
 
 SECRET_PATTERNS = (
     # Vendor shapes and URL credentials run first, so a generic assignment rule never
     # swallows a URL host after 'x-access-token:' (they see '<redacted' and skip).
     # An explicit LiveKit key assignment needs no digit in the id's tail.
-    ("livekit-key-id", re.compile(r"(?P<name>LIVEKIT_API_KEY)\W{1,6}(?P<val>API[A-Za-z0-9]{12})(?![A-Za-z0-9])")),
+    ("livekit-key-id", re.compile(r"LIVEKIT_API_KEY" + _ASSIGN + r"(?P<val>API[A-Za-z0-9]{12})(?![A-Za-z0-9])")),
     ("linear", re.compile(r"(?P<val>lin_(?:api|oauth)_[A-Za-z0-9]{20,})")),
     ("anthropic", re.compile(r"(?P<val>sk-ant-[A-Za-z0-9_\-]{20,})")),
     ("openai", re.compile(r"(?P<val>sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,})")),
     ("github", re.compile(r"(?P<val>(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})")),
     ("slack", re.compile(r"(?P<val>xox[abposr]-[A-Za-z0-9\-]{20,})")),
     ("aws", re.compile(r"(?P<val>AKIA[0-9A-Z]{16})")),
-    ("jwt", re.compile(r"(?P<val>eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})")),
+    # The claims object can be empty (three encoded characters).
+    ("jwt", re.compile(r"(?P<val>eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{10,})")),
     # Bare LiveKit API key id: 'API' + 12 base62 chars, a digit in the tail, not inside a
     # longer word, so CamelCase words such as 'APIConnections' stay.
     ("livekit-key-id", re.compile(
         r"(?P<val>(?<![A-Za-z0-9])API(?=[A-Za-z0-9]{12}(?![A-Za-z0-9]))(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12})")),
     # The password part of user:password@host in a URL.
     ("url-cred", re.compile(r"""https?://[^/\s:@"'<>]{1,64}:(?P<val>[^@\s/"'<>]{8,})(?=@)""")),
+    ("url-cred", re.compile(r"""https?://(?P<val>[^/\s:@"'<>]{16,})(?=@)""")),
     # Upper-case setting names: FOO_TOKEN=..., bare PASSWORD=..., X-API-KEY: ...
     ("env-secret", re.compile(
-        r"(?P<name>(?<![A-Za-z0-9_])(?=[A-Z0-9_]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))"
-        r"(?=(?P<run>[A-Z0-9_]+))(?P=run))" + _ASSIGN + _value(16))),
+        r"(?P<name>(?<![A-Z0-9_])(?=[A-Z0-9_]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))"
+        r"(?=(?P<run>[A-Z0-9_]+))(?P=run))" + _ASSIGN + _VALUE)),
     # Any-case bare keyword or camelCase tail: password: ..., "token": ..., apiKey=, clientSecret=
     ("bare-secret", re.compile(
         r"(?P<name>(?<![A-Za-z0-9_])(?i:password|passwd|secret|token|api_?key)"
-        r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _value(12))),
+        r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _VALUE)),
 )
 SECRET_KINDS = tuple(dict.fromkeys(kind for kind, _ in SECRET_PATTERNS))
-SAFE_PREFIX = re.compile(r"<redacted|\[REDACTED|\$\{|\$[A-Z]|\*\*\*")
-# A placeholder is the whole value: 'xxxx...' or 'your_token_here', never 'your' + a secret.
-PLACEHOLDER = re.compile(r"[xX*]{4,}[xX*_\-]*|(?i:your|example|placeholder|changeme|replace)[A-Za-z_\-.]*")
+PLACEHOLDER = re.compile(
+    r"<redacted:[a-z-]+:\d+>|\[REDACTED\]|\$\{[A-Z_][A-Z_0-9]*\}|\$[A-Z_][A-Z_0-9]*|[xX*]{3,}"
+    r"|(?i:your[-_](?:api[-_]key|token|password|secret)(?:[-_]here)?|your_value_goes_here_now"
+    r"|example_value_long_enough|placeholder_value_here|changeme|replace_me)")
 WORDISH = re.compile(r"[A-Za-z_][A-Za-z_]*(?:\.[A-Za-z_][A-Za-z_]*)*")
 PATH_NAME = re.compile(r"(?:PATH|FILE|DIR|LOCATION)S?$")
 PATH_VALUE = re.compile(r"(?:~|\.\.?|/(?:Users|home|etc|var|opt|private|tmp|usr|Library|Volumes))/")
@@ -197,13 +199,15 @@ def digest(value):
 def keep(kind, match):
     """True for placeholders, file paths and code identifiers that only look like values."""
     value = match.group("val")
-    if SAFE_PREFIX.match(value) or PLACEHOLDER.fullmatch(value):
+    if PLACEHOLDER.fullmatch(value):
         return True
     if kind in ("env-secret", "bare-secret"):
-        if PATH_VALUE.match(value) or (kind == "env-secret" and PATH_NAME.search(match.group("name"))):
+        if len(value) < (16 if kind == "env-secret" else 12):
+            return True
+        if PATH_VALUE.match(value) or ("/" in value and PATH_NAME.search(match.group("name"))):
             return True
         # Plain words and dotted identifiers (config.secret, process.env.TOKEN) are code.
-        if kind == "bare-secret" and WORDISH.fullmatch(value):
+        if kind == "bare-secret" and WORDISH.fullmatch(value) and not value.lower().startswith("your"):
             return True
     return False
 
@@ -227,22 +231,54 @@ def redact_meta(meta, redactions):
     return dict(meta, **{k: redact(meta[k], redactions) for k in META_TEXT if isinstance(meta.get(k), str)})
 
 
-def splits_credential(left, right):
-    """True when a credential runs across the seam between two native text blocks."""
-    left, right = left[-256:], right[:256]
-    seam, glued = len(left), left + right
-    return any(m.start("val") < seam < m.end("val") and not keep(kind, m)
-               for kind, pattern in SECRET_PATTERNS for m in pattern.finditer(glued))
+def block_groups(parts):
+    """Yield (first index, text) without breaking a credential across blocks."""
+    if len(parts) < 2:
+        yield from enumerate(parts)
+        return
+    glued = "".join(parts)
+    seams, offset = [], 0
+    for part in parts:
+        seams.append(offset)
+        offset += len(part)
+    joined = set()
+    for kind, pattern in SECRET_PATTERNS:
+        i = 1
+        for match in pattern.finditer(glued):
+            if keep(kind, match):
+                continue
+            while i < len(seams) and seams[i] < match.end("val"):
+                # A preceding all-caps block can look like part of the name.
+                # Preserve its newline if the assignment starts in the next block.
+                if seams[i] > match.start() and not (
+                        kind == "env-secret" and seams[i] < match.end("name")
+                        and pattern.match(parts[i])):
+                    joined.add(i)
+                i += 1
+    first = 0
+    for i in range(1, len(parts)):
+        if i not in joined:
+            yield first, glued[seams[first]:seams[i]]
+            first = i
+    yield first, glued[seams[first]:]
 
 
 def join_blocks(parts):
-    """Join native text blocks with newlines, but never cut a value the blocks split."""
-    out, tail = [], ""
-    for part in parts:
-        sep = ("" if splits_credential(tail, part) else "\n") if out else ""
-        out.extend((sep, part))
-        tail = (tail + sep + part)[-256:]
-    return "".join(out)
+    return "\n".join(body for _, body in block_groups(parts))
+
+
+def assistant_blocks(blocks):
+    """Keep separate agent rows except where adjacent text splits a value."""
+    def is_text(block):
+        return obj(block).get("type") == "text" and isinstance(block.get("text"), str)
+
+    for plain, group in groupby(blocks, is_text):
+        if not plain:
+            yield from group
+            continue
+        run = list(group)
+        for first, body in block_groups([block["text"] for block in run]):
+            yield dict(run[first], text=body)
 
 
 def file_unit_id(mac, path):
@@ -336,7 +372,7 @@ def events(record, harness, state):
             return
         # One owner row per message even when its native content has several text blocks.
         owner = []
-        for block in blocks:
+        for block in assistant_blocks(blocks) if typ == "assistant" else blocks:
             if not isinstance(block, dict):
                 continue
             bt = block.get("type")
