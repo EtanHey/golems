@@ -65,6 +65,14 @@ def completed(**fields):
     return dict(type="event_msg", payload=dict(type="item_completed", item=fields))
 
 
+def agent_message(body):
+    return dict(type="response_item", payload=dict(type="message", role="assistant", content=body))
+
+
+def agent_mirror(*parts, **fields):
+    return completed(type="AgentMessage", content=[dict(text=part, **fields) for part in parts])
+
+
 def response(name, arguments, output):
     return [dict(type="response_item", payload=dict(type="function_call", name=name, call_id="r",
                                                     arguments=json.dumps(arguments))),
@@ -151,6 +159,11 @@ if __name__ == "__main__":
                       kinds={"owner": 1}, flags=flags or [])
         for row in extra:
             payload = row["payload"]
+            if row["type"] == "response_item" and payload["type"] == "message" and payload["role"] == "assistant":
+                wanted["events"] += 1
+                wanted["kinds"]["agent"] = wanted["kinds"].get("agent", 0) + 1
+                wanted["body_bytes"] += len(payload["content"].encode())
+                continue
             if row["type"] != "response_item" or payload["type"] not in ("function_call", "function_call_output"):
                 continue
             call = payload["type"] == "function_call"
@@ -385,8 +398,8 @@ import sys
 sys.path.insert(0, {str(SCRIPTS)!r})
 import redact_view as cli
 project = cli.redact_projection.project
-def malformed(unit, wanted):
-    return dict(project(unit, wanted), stream="")
+def malformed(unit, wanted, proof):
+    return dict(project(unit, wanted, proof), stream="")
 cli.redact_projection.project = malformed
 sys.exit(cli.main())
 """)
@@ -438,6 +451,70 @@ sys.exit(cli.main())
         self.assertNotIn("canary-", json.dumps(proof))
         self.assertFalse(list(self.out.rglob("*")))
         return proof
+
+    def test_agent_prefix_view(self):
+        body = "canary-answer done"
+        message = agent_message(body)
+        owner = identifier()
+        self.fixture("widened", owner, extra=[agent_mirror(body), message])
+        baseline = self.invoke(forbidden="canary-")
+        path = self.out / LABEL / "view.json"
+        expected = path.read_bytes()
+        path.parent.rename(self.out / "baseline")
+        self.fixture("widened", owner, extra=[agent_mirror("canary-answer"), message])
+        proof = self.invoke(forbidden="canary-")
+        self.assertEqual(proof["accepted_prefix_mirrors"], 1)
+        with self.subTest("exact mirror count"):
+            self.assertEqual(baseline["accepted_prefix_mirrors"], 0)
+        with self.subTest("source record numbers"):
+            self.assertEqual([row[3]["native_line"] for row in json.loads(expected)["rows"]], [3, 5])
+            self.assertEqual(path.read_bytes(), expected)
+
+    def test_agent_prefix_assignment(self):
+        # Reserve the exact match, then match the more specific prefix first.
+        rows = [agent_mirror("canary-"), agent_mirror("canary-a"), agent_mirror("canary-abc"),
+                agent_message("canary-abc"), agent_message("canary-ab"), agent_message("canary-long")]
+        self.fixture("widened", identifier(), extra=rows)
+        proof = self.invoke(forbidden="canary-")
+        self.assertEqual(proof["accepted_prefix_mirrors"], 2)
+
+    def test_agent_prefix_rejections(self):
+        body = "canary-answer"
+        msg = agent_message(body)
+        prefix = agent_mirror("canary-")
+        other = dict(type="turn_context", payload=dict(turn_id="canary-other"))
+        cases = [
+            ("owner", "prefix", [completed(type="UserMessage", content=[dict(text="canary-")])]),
+            ("longer", "prefix", [msg, agent_mirror(body + "!")]),
+            ("empty", "prefix", [msg, agent_mirror("")]),
+            ("blank", "prefix", [agent_message("  " + body), agent_mirror("  ")]),
+            ("parts", "prefix", [agent_message("canary-\nanswer!"), agent_mirror("canary-", "answer")]),
+            ("elements", "prefix", [msg, agent_mirror("canary-", text_elements=["canary-element"])]),
+            ("turn", "no_message_in_turn", [msg, other, prefix]),
+            ("role", "no_message_in_turn", [prefix]),
+            ("exact first", "prefix", [msg, prefix, agent_mirror(body)]),
+        ]
+        for name, category, rows in cases:
+            with self.subTest(name=name):
+                proof = self.mirror_hold(body, *rows)
+                account = proof["mirror_mismatches"]
+                self.assertEqual(account["total"], 1)
+                self.assertEqual(account["entries"][0]["category"], category)
+                self.assertEqual(proof["accepted_prefix_mirrors"], 0)
+
+    def test_agent_prefix_remaining_mismatches(self):
+        msg = agent_message("canary-answer")
+        prefix = agent_mirror("canary-")
+        decorated = agent_mirror("canary-", text_elements=["canary-element"])
+        for first, second, elements in [(prefix, agent_mirror("canary-a"), False),
+                                        (prefix, prefix, False), (decorated, prefix, True),
+                                        (prefix, decorated, True)]:
+            with self.subTest(first=first, second=second):
+                proof = self.mirror_hold("canary-owner", msg, first, second)
+                self.assertEqual(proof["mirror_mismatches"], dict(total=1, entries=[
+                    dict(role="agent", turn_index=1, excess=1, mirror_chars=7, mirror_parts=1,
+                         has_text_elements=elements, category="prefix", message_chars=13)]))
+                self.assertEqual(proof["accepted_prefix_mirrors"], 1)
 
     def test_mirror_categories(self):
         body = "canary-message"

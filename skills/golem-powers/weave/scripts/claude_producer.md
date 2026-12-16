@@ -48,7 +48,7 @@ adjudication, uncertainty and broken call links hold the whole unit.
 After the usual identity, integrity, media, cutoff and directory checks,
 the producer skips a dated row only if the Claude selector yields no events
 and the type is one of `queue-operation`, `attachment`, `progress`, `summary`,
-`file-history-snapshot` or `system`. A `queue-operation` still needs the
+`file-history-snapshot`, `api-request-shape` or `system`. A `queue-operation` still needs the
 closed field list and one of `enqueue`, `dequeue`, `remove` or `popAll`.
 Optional queue content must be a string or a list of text blocks. A `system`
 row with an error level or a populated error field still holds at block

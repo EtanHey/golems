@@ -396,7 +396,7 @@ def build(args, proof):
     paths, indices = scanners(args, pin)
     rules = Rules(paths)
     proof["reason"] = "record"
-    source = redact_projection.project(unit, wanted)
+    source = redact_projection.project(unit, wanted, proof)
     proof["step"] = "mask"
     before = dict.fromkeys(CLASSES, 0)
     for row in source["events"]:
