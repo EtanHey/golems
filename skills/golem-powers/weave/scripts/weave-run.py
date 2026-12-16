@@ -85,9 +85,13 @@ def discover_domain(args):
         if (unit["schema_version"] != 1 or unit["as_of"] != receipt["as_of"] or
                 unit["domain"] != receipt["domain"] or key in sessions or not unit["copies"]):
             raise ValueError("inconsistent domain unit")
-        copy = max(unit["copies"], key=lambda c: (bool(c["reasons"]), c["src"].endswith(".jsonl"), c["size"]))
+        plain = [c for c in unit["copies"] if c["src"].endswith(".jsonl")]
+        if not plain:
+            raise ValueError("domain unit needs a plain JSONL copy for preparation")
+        copy = max(plain, key=lambda c: (bool(c["reasons"]), c["size"]))
         sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],
-                             size=copy["size"], mtime=copy["mtime"], centerpiece=False)
+                             size=copy["size"], mtime=copy["mtime"], centerpiece=False,
+                             uncertainty=unit.get("uncertainty", []))
     if len(sessions) != receipt["admitted"]:
         raise ValueError("partial domain inventory")
     wd = Path(args.workdir)

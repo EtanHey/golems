@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -118,3 +119,123 @@ class Domain(unittest.TestCase):
             f.write("{broken\n")
         self.assertEqual(self.select(code=1)["parse_errors"], 1)
         self.discover(code=2)
+
+    def rows(self, name="domain-units.jsonl"):
+        return list(map(json.loads, (self.out / name).read_text().splitlines()))
+
+    def shell(self, command):
+        self.c.mkdir(parents=True, exist_ok=True)
+        self.write(self.x / "shell.jsonl", dict(type="response_item", timestamp=END, payload=dict(
+            type="function_call", name="shell", arguments=json.dumps(dict(command=command)))))
+        self.select()
+
+    def test_b1_shell_wrappers(self):
+        for command in (["bash", "-lc", "demo build"], "sh -c 'demo build'",
+                        'zsh -lc "env A=1 demo build"', "cd /work && demo build",
+                        "VAR=1 demo build", "env FOO=1 BAR=2 demo build"):
+            with self.subTest(command=command):
+                self.shell(command)
+                self.assertEqual([u["reasons"] for u in self.rows()], [["build"]])
+
+    def test_b1_multiple_operations_and_result(self):
+        self.x.mkdir(parents=True)
+        self.write(self.c / "multi.jsonl", dict(type="tool_use", timestamp=START, id="multi", name="Bash",
+                   input=dict(command="false||demo build;demo publish | tee log")),
+                   dict(type="tool_result", timestamp=END, tool_use_id="multi", is_error=True))
+        self.assertEqual(self.select()["admitted"], 1)
+        self.assertEqual([(op["name"], op["status"]) for op in self.rows()[0]["operations"]],
+                         [("build", "failed"), ("publish", "failed")])
+
+    def test_b1_unexplained_calls(self):
+        for command in ("mystery demo publish", ["other", "demo build"], "npx demo build",
+                        ["other", "-lc", "run task"], "other 'demo build; echo ok'"):
+            with self.subTest(command=command):
+                self.shell(command)
+                self.assertEqual(self.rows(), [])
+                self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "adjudicate")
+                self.assertEqual(self.rows("exclusions.jsonl")[0]["copies"][0]["adjudicate_lines"], [1])
+                self.assertNotIn("demo build", (self.out / "exclusions.jsonl").read_text())
+        for command in ("echo demo build", "echo '&&' demo build", "echo 'cd /work && demo build'"):
+            self.shell(command)
+            self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "no_match")
+
+    def test_b2_summary(self):
+        self.x.mkdir(parents=True)
+        self.write(self.c / "meta.jsonl", dict(type="summary", leafUuid="toy", summary="ignored"),
+                   dict(type="user", timestamp=START, cwd="/plugin"))
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[])))
+        cov = self.select()
+        self.assertEqual(cov["undated_rows"], 1)
+        self.assertTrue(cov["valid"] and cov["complete"])
+        self.assertEqual(self.rows()[0]["uncertainty"], [])
+        self.discover()
+
+    def test_b2_uncertainty_is_local(self):
+        self.x.mkdir(parents=True)
+        row = dict(type="user", timestamp=START, cwd="/plugin")
+        self.write(self.c / "one.jsonl", row, dict(type="user", cwd="/else"))
+        self.write(self.c / "two.jsonl", row)
+        self.write(self.c / "three.jsonl", dict(type="tool_use", name="old_answers"))
+        cov = self.select()
+        self.assertEqual(cov["undated_rows"], 2)
+        self.assertCountEqual([u["uncertainty"] for u in self.rows()], [["undated_cwd"], []])
+        self.assertEqual(self.rows("exclusions.jsonl")[0]["uncertainty"], ["undated_tool_call"])
+        self.discover()
+        self.assertEqual(json.loads((self.work / "corpus-manifest.json").read_text())["coverage"]["t3"], "unavailable")
+
+    def test_b2_open_tail(self):
+        self.x.mkdir(parents=True)
+        path = self.c / "live.jsonl"
+        self.write(path, dict(type="user", timestamp=START, cwd="/plugin"))
+        with path.open("ab") as f:
+            f.write(b'{"type":"assistant","message":')
+        cov = self.select()
+        self.assertEqual((cov["open_tail"], cov["parse_errors"]), (1, 0))
+        self.assertEqual(self.rows()[0]["uncertainty"], ["open_tail"])
+        self.discover()
+        with path.open("ab") as f:
+            f.write(b'{},"timestamp":"' + END.encode() + b'"}')
+        self.assertEqual(self.select()["open_tail"], 0)
+        self.assertEqual(self.rows()[0]["uncertainty"], [])
+
+    def test_gzip_requires_plain_copy(self):
+        self.x.mkdir(parents=True)
+        self.c.mkdir(parents=True)
+        row = dict(type="user", timestamp=END, cwd="/plugin", sessionId="archived")
+        with gzip.open(self.c / "source.jsonl.gz", "wt") as f:
+            f.write(json.dumps(row) + "\n")
+        self.select()
+        self.discover(code=2)
+        self.assertFalse((self.work / "corpus-manifest.json").exists())
+        self.write(self.c / "source.jsonl", row)
+        self.select()
+        self.discover()
+        src = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"][0]["src"]
+        self.assertTrue(src.endswith(".jsonl"))
+
+    def test_legacy_skip_and_dangling_edge(self):
+        self.x.mkdir(parents=True)
+        main, child = self.c / "plain.jsonl", self.c / "plain/subagents/child.jsonl"
+        row = dict(type="assistant", sessionId="plain", timestamp=END, message=dict(content="demo build"))
+        self.write(main, row)
+        self.write(child, dict(row, cwd="/plugin", agentId="toy"))
+        for path in (main, child):
+            os.utime(path, (time.time() + 60,) * 2)
+        self.cli("weave-run.py", "discover", "--hours", "0", "--workdir", self.work)
+        legacy = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"]
+        self.assertEqual([s["src"] for s in legacy], [str(main)])
+        self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[
+            dict(provider="claude", session_id="plain", tracked=[dict(path="/plugin", start=START, end=END)])])))
+        self.assertEqual(self.select()["admitted"], 1)
+        self.assertEqual(self.rows("edges.jsonl"), [dict(kind="native", child=self.rows()[0]["unit_id"],
+                         parent=self.rows("exclusions.jsonl")[0]["unit_id"])])
+
+    def test_outside_root_is_opaque(self):
+        self.x.mkdir(parents=True)
+        self.write(self.c / "inside.jsonl", dict(type="user", timestamp=END, cwd="/plugin"))
+        self.write(self.home / "outside.jsonl", dict(type="user", timestamp=END, cwd="/plugin"))
+        (self.c / "escape.jsonl").symlink_to(self.home / "outside.jsonl")
+        cov = self.select()
+        self.assertEqual((cov["physical"], cov["admitted"], cov["excluded"]), (2, 1, 1))
+        self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "outside_root")
+        self.assertNotIn(".jsonl", (self.out / "exclusions.jsonl").read_text())
