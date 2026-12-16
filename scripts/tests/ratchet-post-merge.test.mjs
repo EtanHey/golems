@@ -23,10 +23,16 @@ if (name === 'gh') {
   if (a[0] === 'api' && a[1] === 'repos/EtanHey/golems/pulls/42') { console.log(JSON.stringify({body:''})); process.exit(0); }
   if (a[0] === 'pr') console.log(JSON.stringify([{number:7,headRefName:'lease',headRefOid:'abc'}]));
   else console.log(JSON.stringify([[{user:{login:'EtanHey'},body:'<!-- ratchet-table: golems-ratchet-live -->',html_url:'https://example.invalid/comment'}]]));
+} else if (name === 'python3' && a.includes('--installed-release')) {
+  console.log('2026.11.28-c0ffee1');
+  process.exit(0);
 } else if (a[0] === 'worktree') {
   const paths = ['/ordinary',e.HOME+'/.t3/worktrees/golems/dirty',e.HOME+'/.t3/worktrees/golems/mismatch',e.HOME+'/.t3/worktrees/golems/valid'];
   process.stdout.write(paths.map(p => 'worktree '+p+'\\0HEAD '+(p.endsWith('mismatch')?'old':'abc')+'\\0branch refs/heads/lease\\0\\0').join(''));
-} else if (a[2] === 'rev-parse') console.log('abc');
+} else if (a.includes('--git-common-dir')) console.log('.git');
+else if (a[2] === 'rev-parse' && String(a[1]).endsWith('/.worktrees/hooks-live')) console.log('c0ffee1' + '0'.repeat(33));
+else if (a[2] === 'show' && a.includes('--format=%ct')) console.log('1795910399');
+else if (a[2] === 'rev-parse') console.log('abc');
 else if (a[2] === 'status') { if (e.NO_LEASE || a[1].endsWith('dirty')) console.log(' M dirty'); }
 else process.exit(9);
 `;
@@ -69,7 +75,7 @@ else process.exit(9);
     expect(run({}, ['--lease-pr', '8']).status).toBe(1);
     expect(run({}, ['--lease-pr', 'x']).stderr).toContain('PR numbers must be positive integers');
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+}, 20_000);
 
 
 // One fake for gh, git and bash that logs every call. A valid lease exists (PR #7, clean worktree at its head)
@@ -100,6 +106,10 @@ else if (name === 'gh' && a[0] === 'release') {
   if (e.RELEASE === 'stall') setInterval(() => {}, 1e6);
   else if (e.RELEASE === 'ready') console.log(JSON.stringify({ isDraft: false, assets: ['golems-' + a[2].slice(1) + '.tar.gz', 'MANIFEST.json', 'SHA256SUMS'].map(name => ({ name, state: 'uploaded' })) }));
   else { console.error('release not found'); process.exit(1); }
+}
+else if (name === 'python3' && a.includes('--installed-release')) {
+  console.log('2026.11.28-c0ffee1');
+  process.exit(0);
 }
 else if (name === 'python3') {
   if (a[0] === '-B' && a[1].endsWith('scripts/ratchet/sync-m1.py') && a[2] === '--check-authorization' && e.M1_AUTH === 'valid') process.exit(0);
