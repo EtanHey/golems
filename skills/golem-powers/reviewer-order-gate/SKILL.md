@@ -12,8 +12,9 @@ disable-model-invocation: true
 ## What It Enforces
 
 A **PreToolUse** hook on `mcp__cmux(layer)?__spawn_agent` (`role: "reviewer"`)
-and `mcp__t3[-_]code__delegate_task` (`role: "review"`, `task`-only brief). Roles
-match exactly; T3 reviews citing no PR and other roles pass untouched.
+and T3 `delegate_task` (`role: "review"`, `task`-only brief) on `t3_code`, `t3-code`,
+`t3_code_direct`, `t3-code-direct` and `t3code`. Roles match exactly. T3 reviews
+citing no PR and other roles pass untouched.
 
 The boot brief is the inline `prompt`, or the file at `boot_prompt_path`, plus any
 file the brief points at with `Read and follow <path>` (one level deep).
