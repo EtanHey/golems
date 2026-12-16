@@ -39,11 +39,20 @@ QUEUE_KEYS = frozenset({
 })
 QUEUE_OPERATIONS = frozenset({"enqueue", "dequeue", "remove", "popAll"})
 
+# Only these dated records are candidates. The selector has the final say.
+SKIP_TYPES = frozenset({
+    "queue-operation",
+    "attachment",
+    "progress",
+    "summary",
+    "file-history-snapshot",
+    "system",
+})
+
 
 # Diagnostic vocabulary only. Membership never admits a record or block.
 RECORD_TYPES = frozenset({
-    "user", "assistant", "tool_use", "tool_result", "system", "summary",
-    "file-history-snapshot", "queue-operation", "attachment", "progress",
+    "user", "assistant", "tool_use", "tool_result", *SKIP_TYPES,
     "api-request-blob", "error", *condense.CLAUDE_METADATA_FIELDS,
 })
 BLOCK_TYPES = frozenset({
@@ -197,7 +206,7 @@ def intact(obj):
          and obj.get("type") not in ("image", "image_url", "file", "document", "audio", "video"), "media")
 
 
-def validate_queue(row, state):
+def validate_queue(row):
     operation = row.get("operation")
     need(row.keys() <= QUEUE_KEYS and "sessionId" in row
          and isinstance(operation, str) and operation in QUEUE_OPERATIONS, "unsupported_record")
@@ -208,8 +217,6 @@ def validate_queue(row, state):
             need(isinstance(block, dict), "unsupported_record")
             intact(block)
             need(block.get("type") == "text" and isinstance(block.get("text"), str), "unsupported_record")
-    # Fail closed if the selector ever assigns meaning to queue records.
-    need(not list(condense.events(row, "claude", state)), "unsupported_record")
 
 
 def validate_blocks(row, n, links):
@@ -290,10 +297,13 @@ def project(unit, copy, old, cwd, counts):
             need(condense.utc(row["timestamp"]) < cutoff, "cutoff")
             pending = False
             need(row.get("cwd", cwd) == cwd, "other_cwd")
-            if typ == "queue-operation":
-                validate_queue(row, state)
-                counts["skipped_queue"] += 1
-                continue
+            if isinstance(typ, str) and typ in SKIP_TYPES:
+                if typ == "queue-operation":
+                    validate_queue(row)
+                if not list(condense.events(row, "claude", state)):
+                    counts["skipped"][typ] += 1
+                    counts["skipped_queue"] = counts["skipped"]["queue-operation"]
+                    continue
             validate_blocks(row, n, links)
             events = list(condense.events(row, "claude", state))
             need(events, "empty")
@@ -464,7 +474,8 @@ def check_workspace(dest):
 
 def main():
     os.umask(0o077)
-    counts = dict(records=0, events=0, body_bytes=0, excluded_reasoning=0, skipped_queue=0)
+    counts = dict(records=0, events=0, body_bytes=0, excluded_reasoning=0,
+                  skipped={typ: 0 for typ in sorted(SKIP_TYPES)}, skipped_queue=0)
     try:
         need(sys.flags.isolated and sys.dont_write_bytecode, "isolation")
         if sys.argv[1:] == ["--counts"]:
