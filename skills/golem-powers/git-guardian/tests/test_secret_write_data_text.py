@@ -291,11 +291,35 @@ def test_secret_names_in_sed_replacement_or_quoted_heredoc_pass(sandbox, command
     'cp /dev/null run/secret.log',
     "cat > notes.md <<EOF\n$(cp /dev/null .env)\nEOF",
     "awk '{print > \".env\"}' notes.md",
+    "X=$(sed -n p notes.md) perl -e 'system qq(echo a>.env);#yy'",
+    "X=$(sed q notes.md) awk 's==s{print > \".env\"}#=' notes.md",
+    "sed -i 'svxv>/.env' 's/a/b/' notes.md",
+    "./sed -i '' 's/a/b > .env/' notes.md",
+    "/tmp/x/sed 's/a/b > .env files/' notes.md",
+    "sed -n 's/a/b/' 's/a/b > .env files/'",
+    "sed -e 's/a/b > .env files/' 's/a/b > .env files/'",
+    "sed -f script.sed 's/a/b > .env files/'",
+    "sed --unknown 's/a/b > .env files/' notes.md",
 ], ids=['sed-dotenv', 'sed-secret-log', 'heredoc-dotenv',
-        'cp-secret-log', 'unquoted-heredoc-substitution', 'awk-redirect'])
+        'cp-secret-log', 'unquoted-heredoc-substitution', 'awk-redirect',
+        'perl-after-sed', 'awk-after-sed', 'sed-backup-suffix', 'relative-sed',
+        'absolute-sed', 'sed-input', 'sed-input-same-as-script', 'sed-script-file',
+        'sed-unknown-option'])
 def test_real_secret_targets_stay_refused(sandbox, command):
     code, decision = hook(command, sandbox)
     assert code == 2 and SECRET_REFUSAL in decision['reason']
+
+
+@pytest.mark.parametrize('command', [
+    "sed -Ei.bak -n -e 's/a/b > .env files/' -e 's/c/d/' notes.md",
+    "gsed --posix -rsuz --expression 's/a/b > .env files/' notes.md",
+    "sed -i '' -e's/a/b > .env files/' notes.md",
+    "gsed --expression='s/a/b > .env files/' notes.md",
+    "echo '' && sed -i .bak -- 's/a/b > .env files/' notes.md",
+], ids=['cluster-backup', 'long-expression', 'attached-e', 'attached-expression',
+        'empty-before-command'])
+def test_sed_script_options_keep_replacement_as_data(sandbox, command):
+    assert hook(command, sandbox) == (0, {})
 
 
 # `secret.log` is already a sensitive path. A dotted `*.secret.log` write

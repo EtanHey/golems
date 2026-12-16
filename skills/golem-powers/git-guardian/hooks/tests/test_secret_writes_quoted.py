@@ -21,7 +21,7 @@ def test_separate_quoted_operator_and_name_are_data(tmp_path):
 @pytest.mark.parametrize('command', [
     "sed -i '' 's/old wording/new wording about > .env files/' notes.md",
     "sed -i '' 's/old wording/new wording about > secret.log files/' notes.md",
-    "gsed -i 's/old/> credentials.json/' notes.md",
+    "gsed -i 's/old/> credentials.json files/' notes.md",
 ])
 def test_sed_substitution_replacement_is_not_a_redirect(tmp_path, command):
     assert hook(tmp_path, 'Bash', command=command) == 0
