@@ -2,8 +2,11 @@
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
+
+KINDS = frozenset({"ask", "echo", "call", "result", "refusal", "correction", "revision", "outcome"})
 
 
 class InvalidView(ValueError):
@@ -46,27 +49,33 @@ def expected(source):
     first, last = header["first"], header["last"]
     require(type(first) is type(last) is int and first >= 0 and isinstance(events, list)
             and events and len(events) == last - first + 1, "incomplete bounds")
-    by_id, calls = {}, set()
+    by_id, calls, results = {}, set(), set()
     for index, event in enumerate(events, first):
         key, kind, text = event["id"], event["kind"], event["text"]
         require(type(event["row"]) is int and event["row"] == index and label(key)
-                and key not in by_id and label(kind) and isinstance(text, str), "bad row")
-        require(kind != "compaction" and event.get("compacted", False) is False,
-                "compacted source")
+                and key not in by_id and isinstance(text, str), "bad row")
+        require(isinstance(kind, str) and kind in KINDS, "unknown kind")
+        require(event.get("compacted", False) is False, "compacted source")
         size = len(text.encode("utf-8"))
         require(event.get("truncated", False) is False and
                 encode(event.get("size_bytes", size)) == encode(size), "incomplete payload")
         if kind in ("call", "result"):
-            call = event["call_id"]
+            call = event.get("call_id")
             require(label(call), "missing call id")
             if kind == "call":
                 require(call not in calls, "duplicate call")
                 calls.add(call)
             else:
                 require(call in calls, "unknown call")
+                require(call not in results, "duplicate result")
+                results.add(call)
+        else:
+            require("call_id" not in event, "unexpected call id")
         if kind == "echo":
             original = by_id[event["echo_of"]]
             require(original["kind"] == "ask" and original["text"] == text, "invalid echo")
+        else:
+            require("echo_of" not in event, "unexpected echo link")
         by_id[key] = event
     require(events[-1]["id"] == header["last_complete"], "wrong tail")
     return header, by_id
@@ -89,10 +98,18 @@ def receipt(number, data, start):
                 sha256=hashlib.sha256(data).hexdigest())
 
 
+def write_private(path, data):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
+        output.write(data)
+
+
 def pack(source, directory, limit):
     header, _ = expected(source)
     require(type(limit) is int and limit >= 4, "part size must fit a UTF-8 character")
-    directory.mkdir(mode=0o700)
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        raise InvalidView("output exists") from None
     rows, prefixes, bodies = [], {}, {}
     for event in source["events"]:
         fields = event.copy()
@@ -105,7 +122,7 @@ def pack(source, directory, limit):
             start = len(first)
             for data in parts:
                 path = directory / f"{len(bodies)}-{start}.txt"
-                path.write_bytes(data)
+                write_private(path, data)
                 offsets.append(receipt(len(bodies), data, start))
                 start += len(data)
             bodies[text] = (len(bodies), [prefix, offsets])
@@ -113,7 +130,10 @@ def pack(source, directory, limit):
                      fields, bodies[text][0]])
     view = dict(header, version=1, part_bytes=limit, rows=rows, prefixes=list(prefixes),
                 bodies=[body for _, body in bodies.values()])
-    (directory / "view.json").write_bytes(encode(view) + b"\n")
+    pending = directory / ".view.pending"
+    write_private(pending, encode(view) + b"\n")
+    _verify(source, pending)
+    pending.rename(directory / "view.json")
 
 
 def lookup(table, index):
@@ -122,8 +142,13 @@ def lookup(table, index):
 
 
 def verify(source, directory):
+    return _verify(source, directory / "view.json")
+
+
+def _verify(source, manifest):
     header, oracle = expected(source)
-    view = read(directory / "view.json")
+    directory = manifest.parent
+    view = read(manifest)
     rows, prefixes, bodies = (view.pop(k) for k in ("rows", "prefixes", "bodies"))
     limit = view.pop("part_bytes")
     require(type(limit) is int and limit >= 4 and encode(view) == encode(dict(header, version=1)),
@@ -131,7 +156,7 @@ def verify(source, directory):
     require(all(isinstance(t, list) for t in (rows, prefixes, bodies))
             and len(rows) == len(oracle), "incomplete view")
 
-    files = {"view.json"}
+    files = {manifest.name}
     texts = []
     for number, body in enumerate(bodies):
         require(isinstance(body, list), "bad body")
@@ -179,8 +204,8 @@ def main():
         source = read(args.source)
         if args.action == "pack":
             pack(source, args.directory, args.part_bytes)
-        restored = verify(source, args.directory)
-        if args.action == "verify":
+        else:
+            restored = verify(source, args.directory)
             sys.stdout.buffer.write(encode(restored) + b"\n")
     except InvalidView as error:
         sys.exit(f"view-pack: {error}")

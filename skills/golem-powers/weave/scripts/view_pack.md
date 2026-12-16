@@ -20,9 +20,16 @@ python3 view_pack.py verify example.json example-view > restored.json
 
 Rows are contiguous nonnegative integers with inclusive bounds. The final event ID
 must equal `last_complete`. Supply stable, nonempty string IDs, stream label and
-revision. Each event has a string kind and UTF-8 text. A `call` declares a unique
-`call_id`, and a `result` references an earlier call by that ID. An `echo` names
-an earlier identical ask via `echo_of`. Refusals and other kinds keep their positions.
+revision. Each event has UTF-8 text and one of eight case-sensitive kinds.
+
+| Kind | Link rules |
+| --- | --- |
+| `call` | Declare a unique `call_id`. |
+| `result` | Reference an earlier call by `call_id`. Each call accepts at most one result. |
+| `echo` | Name an earlier identical ask via `echo_of`. |
+| `ask`, `refusal`, `correction`, `revision`, `outcome` | Neither link field is allowed. |
+
+Only the indicated kinds accept each link field. All occurrences keep their positions.
 All additional event fields survive, including decision fields, timestamps and turn
 IDs. A declared `size_bytes` must match the full text and `truncated` must be false. Compaction markers are rejected.
 
@@ -35,7 +42,10 @@ half-open byte range and SHA-256. Slots are unique within a view. Gate all files
 before distribution and assign each slot to a reader. A file receipt alone
 does not certify review, context fit, or completion by a reader.
 
-Pack checks its output. Verify independently reconstructs against the retained
+Pack requires a new directory and returns `output exists` if the path is taken.
+It creates files with mode 0600 and publishes `view.json` only after checking
+the written manifest and payloads. Failed runs may leave partial files.
+Verify independently reconstructs against the retained
 stream and emits JSON only on success. Compare decoded JSON, since formatting
 and object key order may change. A nonzero exit invalidates the entire output.
 An already shortened source with consistently rewritten bounds cannot be

@@ -1,11 +1,14 @@
 """Synthetic CLI checks. The source is the oracle, independent of the view."""
 import hashlib
+import importlib.util
 import json
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 CLI = Path(__file__).resolve().parents[1] / "view_pack.py"
 
@@ -40,14 +43,16 @@ class ViewPackTest(unittest.TestCase):
     def write(self, source):
         self.source.write_text(json.dumps(source), encoding="utf-8")
 
-    def cli(self, action, *args, code=0):
+    def cli(self, action, *args, code=0, reason=None, umask=-1):
         result = subprocess.run([sys.executable, str(CLI), action, self.source, self.view, *args],
-                                capture_output=True, timeout=10)
+                                capture_output=True, timeout=10, umask=umask)
         self.assertEqual(result.returncode, code, result.stderr)
         if code:
             self.assertEqual(result.stdout, b"")
             self.assertIn(b"view-pack:", result.stderr)
             self.assertNotIn(b"synthetic-marker", result.stderr)
+            if reason:
+                self.assertEqual(result.stderr.decode().strip(), f"view-pack: {reason}")
         return result.stdout
 
     def pack(self, *args):
@@ -73,6 +78,51 @@ class ViewPackTest(unittest.TestCase):
         view["rows"].pop()
         view.update(last=17, last_complete="e17")
         self.reject(view)
+
+    def test_row_count_missing_repeated_tail(self):
+        source = sample()
+        source["events"][-1]["text"] = source["events"][0]["text"]
+        self.write(source)
+        view = self.pack()
+        removed = view["rows"].pop()
+        self.assertEqual(removed[-1], view["rows"][0][-1])
+        self.reject(view)
+
+    def test_row_count_duplicate_tail(self):
+        view = self.pack()
+        view["rows"].append(view["rows"][-1])
+        self.reject(view)
+
+    def reject_source(self, index, reason, **changes):
+        source = sample()
+        event = source["events"][index]
+        for key, value in changes.items():
+            if value is None:
+                del event[key]
+            else:
+                event[key] = value
+        self.write(source)
+        self.cli("pack", code=1, reason=reason)
+        self.assertFalse(self.view.exists())
+
+    def test_unknown_kind(self):
+        self.reject_source(4, "unknown kind", kind="tool_result", call_id=None)
+        self.reject_source(4, "unknown kind", kind="Result", call_id="absent")
+
+    def test_stray_call_id(self):
+        self.reject_source(5, "unexpected call id", call_id="a")
+
+    def test_stray_echo_of(self):
+        self.reject_source(7, "unexpected echo link", echo_of="e10")
+
+    def test_missing_result_call_id(self):
+        self.reject_source(4, "missing call id", call_id=None)
+
+    def test_dangling_result(self):
+        self.reject_source(4, "unknown call", call_id="absent")
+
+    def test_duplicate_result(self):
+        self.reject_source(6, "duplicate result", call_id="b")
 
     def test_reversed_results_cannot_be_relinked(self):
         view = self.pack()
@@ -115,11 +165,11 @@ class ViewPackTest(unittest.TestCase):
             lambda s: s.update(revision=""),
             lambda s: s["events"][1].update(row=12),
             lambda s: s["events"][2].update(id="e10"),
-            lambda s: s["events"][4].update(call_id="absent"),
             lambda s: s["events"][1].update(echo_of="e17"),
             lambda s: s["events"][6].update(truncated=True),
             lambda s: s["events"][6].update(size_bytes=4005),
             lambda s: s["events"][5].update(kind="compaction"),
+            lambda s: s["events"][5].update(compacted=True),
         ):
             source = sample()
             change(source)
@@ -172,8 +222,25 @@ class ViewPackTest(unittest.TestCase):
     def test_preserves_existing_directory(self):
         self.pack()
         before = self.manifest.read_bytes()
-        self.cli("pack", code=1)
+        self.cli("pack", code=1, reason="output exists")
         self.assertEqual(self.manifest.read_bytes(), before)
+
+    def test_private_output_even_with_permissive_umask(self):
+        self.cli("pack", umask=0)
+        self.assertTrue(self.manifest.exists())
+        self.assertTrue(list(self.view.glob("*.txt")))
+        for path in self.view.iterdir():
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_failed_self_check_does_not_publish_manifest(self):
+        spec = importlib.util.spec_from_file_location("view_pack", CLI)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # Simulate a faulty encoder. The real decoder must catch it before publication.
+        with patch.object(module, "_chunks", lambda text, limit: iter([b"wrong"])):
+            with self.assertRaisesRegex(module.InvalidView, "event mismatch"):
+                module.pack(sample(), self.view, 4000)
+        self.assertFalse(self.manifest.exists())
 
     def test_no_diagnostic_payload(self):
         self.source.write_bytes(b'{"unexpected":"synthetic-marker","unexpected":42}')
