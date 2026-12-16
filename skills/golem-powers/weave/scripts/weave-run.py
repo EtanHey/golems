@@ -191,7 +191,7 @@ def _identity_metadata(row, payload, meta):
     metadata(identity, meta, set())
 
 
-def _source_exclusion_empty(copy, cutoff, fingerprint):
+def _source_exclusion_empty(copy, cutoff, fingerprint, claude_roots):
     """Allow a source key only where domain_scan lacks a dated native identity."""
     from condense import claude_parent, empty_meta, obj, string
 
@@ -207,11 +207,13 @@ def _source_exclusion_empty(copy, cutoff, fingerprint):
         if at is not None and at <= cutoff:
             _identity_metadata(row, payload, meta)
             agent = agent or string(row.get("agentId"))
-    # V1 exclusions omit the provider. Claude children can share a parent's
-    # session ID, so both parts of the key must be present in the window.
-    child = meta["harness"] != "codex" and (meta["is_subagent"] or claude_parent(Path(copy["src"])))
-    if meta["session_id"] and (not child or agent):
-        raise ValueError("unexpected native session identity")
+    if meta["session_id"]:
+        # domain_scan takes the provider from the input root, even when
+        # no row identifies a harness. V1 exclusions cannot attest to it.
+        path = Path(copy["src"]).resolve()
+        claude = any(path.is_relative_to(root) for root in claude_roots)
+        if agent or not claude or not (meta["is_subagent"] or claude_parent(path)):
+            raise ValueError("unexpected native session identity")
     return empty
 
 
@@ -288,7 +290,7 @@ def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True
     raise ValueError("domain copy identity mismatch")
 
 
-def _check_dispositions(units, exclusions, receipt, tracking, cutoff, *, partitioned=False):
+def _check_dispositions(units, exclusions, receipt, tracking, cutoff, *, claude_roots, partitioned=False):
     """Count distinct physical copies across both sides of selection."""
     known, sources, paths, hits = set(), set(), set(), set()
     excluded_copies = []
@@ -330,7 +332,7 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff, *, partiti
             if key == source:
                 if admitted or key in tracking:
                     raise ValueError("missing native session identity")
-                empty = _source_exclusion_empty(copy, cutoff, fingerprint)
+                empty = _source_exclusion_empty(copy, cutoff, fingerprint, claude_roots)
             else:
                 start, end, native, origins, branched = _copy_window(
                     copy, cutoff, provider, key, indexes.get(source),
@@ -407,7 +409,8 @@ def _check_edges(edges, known, admitted, delegates):
             raise ValueError("unexplained domain ancestry")
 
 
-def _domain_inventory(path, metadata, config, *, partition=None, partition_sha256=None, unavailable=False):
+def _domain_inventory(path, metadata, config, *, partition=None, partition_sha256=None, unavailable=False,
+                      claude_roots=None):
     """Reconcile the v1 census before choosing any sources or touching the workdir.
 
     v1 has no independently verified exception list. An open tail needs a
@@ -461,8 +464,9 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
     with path.with_name("exclusions.jsonl").open() as exclusions:
         exclusions_iter = (json.loads(line, object_pairs_hook=_unique_fields) for line in exclusions)
         excluded_units = list(exclusions_iter) if partition is not None else exclusions_iter
+        roots = [root.expanduser().resolve() for root in claude_roots or [CLAUDE_PROJECTS]]
         known, hits, excluded = _check_dispositions(
-            units, excluded_units, receipt, tracking, cutoff, partitioned=partition is not None)
+            units, excluded_units, receipt, tracking, cutoff, claude_roots=roots, partitioned=partition is not None)
     for unit in units:
         start, end = _utc(unit["started_at"]), _utc(unit["ended_at"])
         if (type(unit["schema_version"]) is not int or unit["schema_version"] != 1 or
@@ -515,7 +519,8 @@ def discover_domain(args):
     try:
         receipt, units, edges, excluded = _domain_inventory(
             args.domain_manifest, args.t3_metadata, args.domain_config, partition=args.partition,
-            partition_sha256=args.partition_sha256, unavailable=args.t3 == "unavailable")
+            partition_sha256=args.partition_sha256, unavailable=args.t3 == "unavailable",
+            claude_roots=args.claude_root)
     except SourceError:
         if args.partition is None:
             raise
@@ -567,7 +572,7 @@ def discover(args) -> int:
         if not args.partition or not args.domain_manifest or not args.domain_config:
             raise ValueError("invalid or incomplete domain inventory")
         return discover_domain(args)
-    if any(census):
+    if any(census) or args.claude_root:
         if not all(census):
             raise ValueError("domain discovery requires --domain-manifest, --t3-metadata and --domain-config")
         return discover_domain(args)
@@ -811,6 +816,8 @@ def main() -> int:
     d.add_argument("--partition-sha256", nargs="?", const="", metavar="HEX",
                    help="required with --partition, SHA-256 pinned by the selection lead")
     d.add_argument("--domain-config", type=Path, help="domain map used for the domain census")
+    d.add_argument("--claude-root", type=Path, action="append",
+                   help="repeat the census Claude roots for shared child IDs (default ~/.claude/projects)")
     d.add_argument("--hours", type=float, default=24)
     d.add_argument("--workdir", required=True)
     d.add_argument("--centerpiece-repo", default="orchestrator")
