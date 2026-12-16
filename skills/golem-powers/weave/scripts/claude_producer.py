@@ -32,6 +32,13 @@ HISTORICAL = "side/hotvals/HASHES.json"
 SCRIPTS = ("condense", "domain_source", "view_pack", "view_owner", "view_check",
            "privacy_gate", "claude_producer")
 
+QUEUE_KEYS = frozenset({
+    "type", "operation", "timestamp", "sessionId", "content",
+    # Optional envelope fields checked by project before the skip.
+    "session_id", "parentSessionId", "parent_session_id", "agentId", "isSidechain", "is_subagent", "cwd",
+})
+QUEUE_OPERATIONS = frozenset({"enqueue", "dequeue", "remove", "popAll"})
+
 
 # Diagnostic vocabulary only. Membership never admits a record or block.
 RECORD_TYPES = frozenset({
@@ -190,6 +197,21 @@ def intact(obj):
          and obj.get("type") not in ("image", "image_url", "file", "document", "audio", "video"), "media")
 
 
+def validate_queue(row, state):
+    operation = row.get("operation")
+    need(row.keys() <= QUEUE_KEYS and "sessionId" in row
+         and isinstance(operation, str) and operation in QUEUE_OPERATIONS, "unsupported_record")
+    content = row.get("content", "")
+    if not isinstance(content, str):
+        need(isinstance(content, list), "unsupported_record")
+        for block in content:
+            need(isinstance(block, dict), "unsupported_record")
+            intact(block)
+            need(block.get("type") == "text" and isinstance(block.get("text"), str), "unsupported_record")
+    # Fail closed if the selector ever assigns meaning to queue records.
+    need(not list(condense.events(row, "claude", state)), "unsupported_record")
+
+
 def validate_blocks(row, n, links):
     typ = row["type"]
     if typ in ("tool_use", "tool_result"):
@@ -268,6 +290,10 @@ def project(unit, copy, old, cwd, counts):
             need(condense.utc(row["timestamp"]) < cutoff, "cutoff")
             pending = False
             need(row.get("cwd", cwd) == cwd, "other_cwd")
+            if typ == "queue-operation":
+                validate_queue(row, state)
+                counts["skipped_queue"] += 1
+                continue
             validate_blocks(row, n, links)
             events = list(condense.events(row, "claude", state))
             need(events, "empty")
@@ -438,7 +464,7 @@ def check_workspace(dest):
 
 def main():
     os.umask(0o077)
-    counts = dict(records=0, events=0, body_bytes=0, excluded_reasoning=0)
+    counts = dict(records=0, events=0, body_bytes=0, excluded_reasoning=0, skipped_queue=0)
     try:
         need(sys.flags.isolated and sys.dont_write_bytecode, "isolation")
         if sys.argv[1:] == ["--counts"]:
