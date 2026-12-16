@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from env_redact import RedactedEnv
+
 
 LEDGER = Path(os.environ.get(
     "WEAVE_LEDGER_UNDER_TEST", str(Path(__file__).resolve().parents[1] / "weave-ledger.py")
@@ -177,7 +179,8 @@ class RescoreCLI(unittest.TestCase):
         command = [sys.executable, str(LEDGER), "rescore", "--rows", str(paths[0]),
                    "--rows", str(paths[1]), "--landings", str(paths[2]), "--out", str(self.root / "out")]
         result = subprocess.run(command + (["--offline"] if offline else []), text=True,
-                                capture_output=True, env={**os.environ, "PATH": str(self.bin)})
+                                capture_output=True,
+                                env=RedactedEnv({**os.environ, "PATH": str(self.bin)}))
         self.assertEqual([p.read_bytes() for p in paths], before)
         if not ok:
             self.assertNotEqual(result.returncode, 0)

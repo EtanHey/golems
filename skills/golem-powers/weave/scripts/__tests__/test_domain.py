@@ -11,6 +11,8 @@ import time
 import unittest
 from pathlib import Path
 
+from env_redact import RedactedEnv
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 START, END, LATE = "2026-03-31T23:59:59Z", "2026-04-01T00:00:00Z", "2026-04-01T00:00:01Z"
 CUTOFF = "2026-04-01T00:00:00.000001Z"
@@ -31,7 +33,7 @@ class Domain(unittest.TestCase):
 
     def cli(self, script, *args, code=0):
         p = subprocess.run([sys.executable, SCRIPTS / script, *args], capture_output=True, text=True,
-                           env=dict(os.environ, HOME=str(self.home)), timeout=15)
+                           env=RedactedEnv(dict(os.environ, HOME=str(self.home))), timeout=15)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
         if code == 2 and "--partition" in args:
             self.assertEqual(p.stderr, "weave-run: invalid or incomplete domain inventory\n")
