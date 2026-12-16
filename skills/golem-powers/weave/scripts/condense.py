@@ -37,6 +37,20 @@ evidence and incomplete live tails are reported per unit. A valid inventory
 can be incomplete. Inspect coverage and exclusions before claiming coverage.
 Keep all outputs private. Discovery needs the adjacent coverage.json receipt.
 
+For diagnostics only, add --adjudicate-reasons to a domain inventory-census
+with an explicit --claude-root. It prints one JSON object with Claude units
+(hashed unit_id, existing uncertainty, adjudicate_reasons) and batch totals.
+It writes no census artifacts and changes no selection, admission or hold.
+Each label counts once per flagged line per copy. Two causes on one line
+count under both. ambiguous_path also counts each affected tracked interval
+once across copies. Graph causes count once per affected unit.
+Shell labels: bash_c_escaped_substitution, piped_shell_stdin, xargs_prefix_stdin,
+unknown_shell_wrapper, embedded_command_prefix, invalid_shell_input,
+unsupported_command, unsupported_shell_syntax, wrapper_depth.
+Record labels: ambiguous_path, open_tail, undated_cwd, undated_tool_call,
+undated_identity. Graph labels: missing_parent_id, conflicting_parents,
+missing_parent, cyclic_ancestry, ancestor_adjudicate.
+
 Defaults scan ~/.claude/projects, ~/.codex/sessions and ~/.codex/archived_sessions.
 Reads nested *.jsonl including Claude subagents, plus *.jsonl.gz in domain mode.
 Unknown metadata is null. session_id remains the native record id, including a
@@ -1045,7 +1059,12 @@ def simple_commands(command):
     yield shlex.split(command[start:]), piped
 
 
-def shell_operations(command, prefixes, depth=0):
+def shell_operations(command, prefixes, depth=0, *, causes=None):
+    def adjudicate(label):
+        if causes is not None:
+            causes.add(label)
+        return "adjudicate"
+
     if depth > 5:
         raise ValueError("wrapper depth")
     for argv, piped in simple_commands(command):
@@ -1062,18 +1081,18 @@ def shell_operations(command, prefixes, depth=0):
                 # shlex can retain escapes the outer shell removes inside double
                 # quotes. An argv array has no such outer shell to interpret them.
                 if isinstance(command, str) and (r"\$(" in script or r"\`" in script):
-                    yield "adjudicate"
+                    yield adjudicate("bash_c_escaped_substitution")
                 else:
-                    yield from shell_operations(script, prefixes, depth + 1)
+                    yield from shell_operations(script, prefixes, depth + 1, causes=causes)
                 continue
             if piped and (len(argv) == 1 or argv[1].startswith("-")):
-                yield "adjudicate"
+                yield adjudicate("piped_shell_stdin")
                 continue
         if executable == "xargs":
             # Standard input can supply the rest of the configured prefix.
             arguments = {os.path.basename(arg) for arg in argv[1:]}
             if any(os.path.basename(p[0]) in arguments for p in prefixes.values()):
-                yield "adjudicate"
+                yield adjudicate("xargs_prefix_stdin")
                 continue
         if executable in ("echo", "printf"):
             continue
@@ -1085,8 +1104,12 @@ def shell_operations(command, prefixes, depth=0):
             # An opaque launcher can carry a whole command in one quoted argument.
             words = re.split(r"[\s;&|]+", " ".join(argv))
             unknown_shell = len(argv) >= 3 and argv[1] in ("-c", "-lc") and " " in argv[2]
-            if unknown_shell or any(words[j:j+len(p)] == p
-                                    for p in prefixes.values() for j in range(len(words))):
+            if unknown_shell and causes is not None:
+                causes.add("unknown_shell_wrapper")
+            if (not unknown_shell or causes is not None) and any(
+                    words[j:j+len(p)] == p for p in prefixes.values() for j in range(len(words))):
+                yield adjudicate("embedded_command_prefix")
+            elif unknown_shell:
                 yield "adjudicate"
 
 
@@ -1160,7 +1183,7 @@ class DomainRules:
             return False
         return True
 
-    def operations(self, tool, body, stamp):
+    def operations(self, tool, body, stamp, causes=None):
         if tool in self.tools:
             operation, active = self.tools[tool]
             if active(stamp, stamp):
@@ -1170,8 +1193,18 @@ class DomainRules:
             prefixes = {name: argv for name, (argv, active) in self.commands.items() if active(stamp, stamp)}
             try:
                 args = obj(json.loads(body))
-                yield from shell_operations(args.get("command", args.get("cmd")), prefixes)
             except (ValueError, RecursionError):
+                if causes is not None:
+                    causes.add("invalid_shell_input")
+                yield "adjudicate"
+                return
+            try:
+                yield from shell_operations(args.get("command", args.get("cmd")), prefixes, causes=causes)
+            except (ValueError, RecursionError) as exc:
+                # Never expose exception text, including shlex diagnostics.
+                if causes is not None:
+                    causes.add({"unsupported command": "unsupported_command",
+                                "wrapper depth": "wrapper_depth"}.get(str(exc), "unsupported_shell_syntax"))
                 yield "adjudicate"
 
 
@@ -1227,18 +1260,27 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
     parents, spawns, forks = set(), set(), set()
     reasons, calls, pending, uncertainty = set(), [], {}, set()
     adjudicate_lines = set()
+    diagnostics = provider == "claude" and getattr(args, "adjudicate_reasons", False)
+    causes = Counter() if diagnostics else None
+    line_causes = set() if diagnostics else None
+
+    def flag(label, count=1):
+        uncertainty.add(label)
+        if diagnostics:
+            causes[label] += count
+
     # Record only identity and date quality outside the window. Never group
     # these copies under an in-window unit or use their paths, edges or events.
     outside_keys = set()
     all_future = True
     undated_sid = None
-    pending_blob = False
+    pending_blob = undated_declarations = 0
     for line, row, error, _ in records(path, size, args.max_record_bytes, live=True):
         if error:
             all_future = False
         if error == "open_tail":
             counts["open_tail"] += 1
-            uncertainty.add(error)
+            flag("open_tail")
             continue
         if error:
             counts["parse_errors"] += 1
@@ -1252,23 +1294,24 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
             all_future = False
             counts["undated_rows"] += 1
             if any(string(source.get("cwd")) for source in (row, payload)):
-                uncertainty.add("undated_cwd")
+                flag("undated_cwd")
             if typ != "user" and any(event[0] == "tool_call" for event in events(row, provider, state)):
-                uncertainty.add("undated_tool_call")
+                flag("undated_tool_call")
         if pending_blob and stamp is not None:
             # Only the very next dated row in this file can bound a run
             # of request snapshots. Never borrow its timestamp or events.
             if stamp >= cutoff or declared_ids(row) != {undated_sid}:
-                uncertainty.add("undated_identity")
-            pending_blob = False
+                flag("undated_identity", pending_blob)
+            pending_blob = 0
         if stamp is None and (ids := declared_ids(row)):
+            undated_declarations += 1
             undated_sid = undated_sid or next(iter(ids))
             if provider != "claude" or not undated_sid.strip() or ids != {undated_sid}:
-                uncertainty.add("undated_identity")
+                flag("undated_identity")
             elif typ == "api-request-blob":
-                pending_blob = True
+                pending_blob += 1
             elif not claude_bookkeeping(row):
-                uncertainty.add("undated_identity")
+                flag("undated_identity")
         if stamp is None or stamp >= cutoff:
             if typ == "session_meta":
                 sid = string(payload.get("id")) or string(payload.get("session_id"))
@@ -1294,12 +1337,16 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
         if parent_id := string(spawn.get("parent_thread_id")):
             spawns.add(parent_id)
         agent = agent or string(row.get("agentId"))
+        if diagnostics:
+            line_causes.clear()
         for source in (row, payload):
-            if rules.matches(source.get("cwd"), stamp, stamp, uncertainty):
+            if rules.matches(source.get("cwd"), stamp, stamp, line_causes if diagnostics else uncertainty):
                 reasons.add("cwd")
+        if diagnostics:
+            uncertainty.update(line_causes)
         for kind, tool, body, details, ident in events(row, provider, state):
             if kind == "tool_call" and tool and typ != "user":
-                for name in rules.operations(tool, body, stamp):
+                for name in rules.operations(tool, body, stamp, line_causes):
                     if name == "adjudicate":
                         uncertainty.add(name)
                         adjudicate_lines.add(line)
@@ -1314,13 +1361,19 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
                 status = "failed" if outcomes(kind, body, details) else "returned"
                 for call in pending.pop(str(ident)):
                     call["status"] = status
+        if diagnostics:
+            causes.update(line_causes)
     only_future = all_future and start is None and len(outside_keys) == 1
     for identity in outside_keys:
         if identity in outside_dates:
             outside_dates[identity] = only_future and outside_dates[identity] is not False
     sid, native = meta["session_id"], meta["is_subagent"]
     if pending_blob or (undated_sid and undated_sid != sid):
-        uncertainty.add("undated_identity")
+        flag("undated_identity", pending_blob)
+        # A mismatched anchor invalidates all undated declarations, including
+        # any already counted individually. Otherwise only trailing blobs remain.
+        if diagnostics and undated_sid != sid:
+            causes["undated_identity"] = undated_declarations
     source_id = digest(file_unit_id(args.mac, path))
     # A Claude child may share its parent's id. A filename alone never proves a mirror.
     shared = provider == "claude" and native
@@ -1331,7 +1384,7 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
     copy = dict(source_id=source_id, src=str(path), size=size, mtime=path.stat().st_mtime,
                 reasons=sorted(reasons), operations=calls, uncertainty=sorted(uncertainty),
                 adjudicate_lines=sorted(adjudicate_lines))
-    return key, dict(copy=copy, start=start, end=end, native=native, parents=parents, forks=forks,
+    return key, dict(copy=copy, causes=causes, start=start, end=end, native=native, parents=parents, forks=forks,
                      provider=provider, future_key=next(iter(outside_keys)) if only_future else None)
 
 
@@ -1427,6 +1480,35 @@ def check_source(path, device, inode, size, mtime_ns, allow_growth):
     return current
 
 
+GRAPH_CAUSES = {"missing_parent_id", "conflicting_parents", "missing_parent",
+                "cyclic_ancestry", "ancestor_adjudicate"}
+RECORD_CAUSES = {"ambiguous_path", "open_tail", "undated_cwd", "undated_tool_call", "undated_identity"}
+SHELL_CAUSES = {"bash_c_escaped_substitution", "piped_shell_stdin", "xargs_prefix_stdin",
+                "unknown_shell_wrapper", "embedded_command_prefix", "invalid_shell_input",
+                "unsupported_command", "unsupported_shell_syntax", "wrapper_depth"}
+
+
+def adjudication_report(grouped, gaps, tracked_gaps, unit_key):
+    """Reduce only closed counters. Never serialize a source, copy or operation."""
+    units, totals = [], Counter()
+    for key, items in grouped.items():
+        if items[0]["provider"] != "claude":
+            continue
+        uncertainty = gaps.get(key, set())
+        causes = Counter(uncertainty & GRAPH_CAUSES)
+        for item in items:
+            causes.update(item["causes"])
+        if key in tracked_gaps:
+            causes["ambiguous_path"] += len(tracked_gaps[key])
+        if (uncertainty - GRAPH_CAUSES - RECORD_CAUSES - {"adjudicate"}
+                or causes.keys() - GRAPH_CAUSES - RECORD_CAUSES - SHELL_CAUSES):
+            raise ValueError("unknown diagnostic label")
+        totals.update(causes)
+        units.append(dict(unit_id=unit_key(key, items), uncertainty=sorted(uncertainty),
+                          adjudicate_reasons=dict(sorted(causes.items()))))
+    return dict(units=units, totals=dict(sorted(totals.items())))
+
+
 def domain_census(args, roots, out, stage, state):
     config = json.loads(args.domain_config.read_text(), object_pairs_hook=unique_fields)
     cutoff = utc(args.as_of)
@@ -1453,23 +1535,40 @@ def domain_census(args, roots, out, stage, state):
             check_source(path, device, inode, after.st_size, after.st_mtime_ns, allow_growth=True)
             counts["grown_during_scan"] += 1
         grouped.setdefault(key, []).append(item)
-    reasons = {}
+    diagnostics = getattr(args, "adjudicate_reasons", False)
+    reasons, tracked_gaps = {}, defaultdict(set)
     for key, items in grouped.items():
         reasons[key] = {r for i in items for r in i["copy"]["reasons"]}
         for item in items:
             if not item["start"]:
                 continue
             uncertainty = set(item["copy"]["uncertainty"])
-            for folder, start, hi in tracked.get(key, {}).get("tracked", []):
+            for index, (folder, start, hi) in enumerate(tracked.get(key, {}).get("tracked", [])):
                 lo = max(item["start"], start)
+                flags = set() if diagnostics else uncertainty
                 if (lo <= item["end"] and (not hi or lo < hi)
-                        and rules.matches(folder, lo, item["end"], uncertainty, hi)):
+                        and rules.matches(folder, lo, item["end"], flags, hi)):
                     reasons[key].add("tracked")
+                if diagnostics and flags:
+                    uncertainty.update(flags)
+                    tracked_gaps[key].add(index)
             item["copy"]["uncertainty"] = sorted(uncertainty)
     links, gaps, unresolved = domain_graph(grouped, tracked, reasons, counts)
     # Bind future-only exclusions to their native identity without letting
     # them join the in-window graph, explain export rows or shadow a session.
     future_counts = Counter(item["future_key"] for items in grouped.values() for item in items)
+
+    def unit_key(key, items):
+        future = items[0]["future_key"]
+        if (not reasons[key] and future and len(items) == 1 and future_counts[future] == 1
+                and future not in grouped and future not in tracked):
+            return future
+        return key
+
+    if diagnostics:
+        print(json.dumps(adjudication_report(grouped, gaps, tracked_gaps, unit_key)))
+        return 1 if counts["parse_errors"] else 0
+
     groups = Counter()
     with (stage / "domain-units.jsonl").open("w") as units, (stage / "edges.jsonl").open("w") as edges, \
             (stage / "exclusions.jsonl").open("w") as exclusions:
@@ -1484,11 +1583,7 @@ def domain_census(args, roots, out, stage, state):
             counts["duplicates"] += len(copies) - 1
             provider = items[0]["provider"]
             if not reasons[key]:
-                future = items[0]["future_key"]
-                if (future and len(items) == 1 and future_counts[future] == 1
-                        and future not in grouped and future not in tracked):
-                    key = future
-                emit(exclusions, dict(unit_id=key, copies=copies, uncertainty=uncertainty,
+                emit(exclusions, dict(unit_id=unit_key(key, items), copies=copies, uncertainty=uncertainty,
                                       reason="adjudicate" if uncertainty else "no_match"))
                 counts["excluded"] += 1
                 continue
@@ -1537,7 +1632,8 @@ def run(args):
         raise ValueError("output_overlaps_source")
     out.mkdir(parents=True, exist_ok=True)
     if getattr(args, "domain", None):
-        (out / "coverage.json").unlink(missing_ok=True)
+        if not getattr(args, "adjudicate_reasons", False):
+            (out / "coverage.json").unlink(missing_ok=True)
         if any(not root.exists() for root, _ in roots):
             raise ValueError("missing source")
         with tempfile.TemporaryDirectory(dir=out) as folder:
@@ -1659,8 +1755,13 @@ def main():
     parser.add_argument("--domain-config", type=Path)
     parser.add_argument("--as-of")
     parser.add_argument("--t3-metadata", type=Path)
+    parser.add_argument("--adjudicate-reasons", action="store_true",
+                        help="only report Claude domain adjudication counts on stdout")
     args = parser.parse_args()
-    if any(v is not None for v in (args.domain, args.domain_config, args.as_of, args.t3_metadata)):
+    if args.adjudicate_reasons and not args.claude_root:
+        parser.error("adjudication diagnostics require an explicit Claude root")
+    if args.adjudicate_reasons or any(v is not None for v in (
+            args.domain, args.domain_config, args.as_of, args.t3_metadata)):
         if not (args.mode == "inventory-census" and args.domain and args.domain_config and args.as_of
                 and (args.claude_root or args.codex_root)):
             parser.error("domain inventory requires explicit roots, domain, config and cutoff")
