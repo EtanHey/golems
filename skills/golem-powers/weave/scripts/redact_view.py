@@ -323,6 +323,8 @@ def main():
         build(args, proof)
     except (Exception, SystemExit) as exc:
         proof["error"] = type(exc).__name__
+        if hasattr(exc, "item_type"):
+            proof["item_type"] = redact_projection.item_type(exc.item_type)
         # Location is optional. A failed path lookup must never expose the traceback.
         with suppress(Exception):
             # Follow the traceback inward without formatting source, paths or values.
