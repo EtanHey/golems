@@ -10,8 +10,10 @@ Domain inventory-census requires explicit roots, --domain NAME --as-of UTC
 domain, paths and optional aliases (absolute strings or {path,mac?,start?,end?}),
 tools (exact name to build/publish/answers) and commands (operation to argv
 prefix). Tool and command values also accept {operation,mac?,start?,end?}
-and {argv,mac?,start?,end?} respectively. mac matches --mac exactly. Scoped
-paths use the recorded spelling, independent of present-day symlink targets.
+and {argv,mac?,start?,end?} respectively. --mac must be nonblank and rules
+cannot differ from it only in case. A timeless root still covers its recorded
+subpaths when a matching alias is inactive. A match through today's symlink
+alone then needs adjudication.
 The as_of bound is exclusive. Regenerate older inclusive inventories.
 A v1 T3 export has as_of and sessions with provider, session_id,
 optional agent_id, tracked [{path,start,end?}] and delegate_of {provider,
@@ -842,7 +844,8 @@ def scoped_value(entry, field, mac):
     spec = entry if isinstance(entry, dict) else {field: entry}
     if spec.keys() - {field, "mac", "start", "end"}:
         raise ValueError("unknown scope field")
-    if "mac" in spec and not (string(spec["mac"]) or "").strip():
+    host = spec.get("mac", mac)
+    if not (string(host) or "").strip() or (host != mac and host.casefold() == mac.casefold()):
         raise ValueError("invalid mac")
     lo = utc(spec["start"]) if spec.get("start") is not None else None
     hi = utc(spec["end"]) if spec.get("end") is not None else None
@@ -851,7 +854,7 @@ def scoped_value(entry, field, mac):
 
     def active(start, end, until=None):
         # The tracked interval may end before the last observed event.
-        return (spec.get("mac", mac) == mac and (not hi or start < hi)
+        return (host == mac and (not hi or start < hi)
                 and (not lo or (lo <= end and (not until or lo < until))))
 
     return spec[field], active
@@ -868,7 +871,8 @@ class DomainRules:
             if isinstance(entry, dict) and entry.keys() - {"path"}:
                 self.historical.append((root, active))
             else:
-                self.timeless.append(root.resolve())
+                self.timeless.append(root)
+        self.resolved_roots = [root.resolve() for root in self.timeless]
 
         allowed = {"build", "publish", "answers"}
         self.tools, self.commands = {}, {}
@@ -890,13 +894,20 @@ class DomainRules:
             uncertainty.add("ambiguous_path")
             return False
         path = Path(raw).expanduser()
-        # A known historical name cannot fall through to today's destination
-        # when its interval has expired or the host differs.
         scopes = [active for root, active in self.historical if path.is_relative_to(root)]
         if scopes:
-            return any(active(start, end, until) for active in scopes)
+            if any(active(start, end, until) for active in scopes):
+                return True
+            if any(path.is_relative_to(root) for root in self.timeless):
+                return True
         resolved = path.resolve()
-        return any(resolved.is_relative_to(root) for root in self.timeless)
+        if not any(resolved.is_relative_to(root) for root in self.resolved_roots):
+            return False
+        if scopes:
+            # Today's destination alone cannot establish historical membership.
+            uncertainty.add("ambiguous_path")
+            return False
+        return True
 
     def operations(self, tool, body, stamp):
         if tool in self.tools:
@@ -1316,6 +1327,8 @@ def main():
         if not (args.mode == "inventory-census" and args.domain and args.domain_config and args.as_of
                 and (args.claude_root or args.codex_root)):
             parser.error("domain inventory requires explicit roots, domain, config and cutoff")
+        if not args.mac.strip():
+            parser.error("--mac must not be empty")
     # Explicit roots select just those sources; absent roots select all defaults.
     if args.claude_root is None and args.codex_root is None:
         args.claude_root = [Path.home() / ".claude/projects"]

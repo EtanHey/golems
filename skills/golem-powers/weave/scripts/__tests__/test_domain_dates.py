@@ -31,8 +31,8 @@ class DomainDates(unittest.TestCase):
         path = (self.x if codex else self.c) / (name + ".jsonl")
         path.write_text("".join(json.dumps(dict(sessionId=name, **row)) + "\n" for row in rows))
 
-    def select(self, mac="east", invalid=False):
-        out, config, export = self.home / mac, self.home / "config", self.home / "export"
+    def select(self, mac="east", code=0):
+        out, config, export = self.home / f"out-{mac}", self.home / "config", self.home / "export"
         config.write_text(json.dumps(self.config))
         export.write_text(json.dumps(dict(schema_version=1, as_of=BOUND, sessions=self.sessions)))
         command = [sys.executable, CLI, "inventory-census", "--mac", mac, "--output-dir", out,
@@ -40,10 +40,10 @@ class DomainDates(unittest.TestCase):
                    "--domain-config", config, "--as-of", BOUND, "--t3-metadata", export]
         result = subprocess.run(command, env=dict(os.environ, HOME=str(self.home)),
                                 capture_output=True, text=True, timeout=15)
-        self.assertEqual(result.returncode, int(invalid), result.stdout + result.stderr)
-        if invalid:
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        if code:
             self.assertFalse((out / "coverage.json").exists())
-            return
+            return result.stderr
 
         def rows(name):
             return list(map(json.loads, (out / name).read_text().splitlines()))
@@ -96,6 +96,23 @@ class DomainDates(unittest.TestCase):
         self.assertEqual(unit["started_at"], unit["ended_at"])
         self.assertTrue(self.coverage["complete"])
 
+    def test_children_at_cutoff_hold_coverage(self):
+        self.write("parent", dict(type="user", timestamp=START, cwd="/sample"))
+        self.write("child", dict(type="user", timestamp=BOUND, isSidechain=True,
+                                 agentId="a", parentSessionId="parent"))
+        self.write("leaf", dict(type="session_meta", timestamp=BOUND, payload=dict(id="leaf")), codex=True)
+        # The native edge itself is outside the window. The export still names
+        # that child, and independently supplies the delegate edge.
+        self.sessions = [dict(provider="claude", session_id="child", agent_id="a"),
+                         dict(provider="codex", session_id="leaf",
+                              delegate_of=dict(provider="claude", session_id="parent"))]
+        self.select()
+        self.assertEqual(list(self.units), ["parent"])
+        self.assertEqual([edge["kind"] for edge in self.edges], ["delegate"])
+        self.assertEqual(self.coverage["unresolved_edge_reasons"], {"missing_child": 1})
+        self.assertEqual((self.coverage["unmatched"], self.coverage["future_only"]), (2, 2))
+        self.assertFalse(self.coverage["complete"])
+
     def test_unresolved_paths_hold_coverage(self):
         self.config["aliases"] = [dict(WINDOW, path="/old")]
         self.write("relative", dict(type="user", timestamp=START, cwd="old"))
@@ -130,6 +147,29 @@ class DomainDates(unittest.TestCase):
         self.select("west")
         self.assertEqual(self.units, {})
 
+    def check_timeless_root(self, path):
+        for name, stamp in [("inside", START), ("outside", "2025-07-15T00:00:00Z")]:
+            self.write(name, dict(type="user", timestamp=stamp, cwd=path))
+        for mac in ("east", "west"):
+            with self.subTest(mac=mac):
+                self.select(mac)
+                self.assertEqual(sorted(self.units), ["inside", "outside"])
+                self.assertTrue(self.coverage["complete"])
+
+    def test_nested_alias_keeps_timeless_root(self):
+        self.config["aliases"] = [dict(WINDOW, path="/sample/legacy")]
+        self.check_timeless_root("/sample/legacy/x")
+
+    def test_same_path_alias_keeps_timeless_root(self):
+        self.config["aliases"] = [dict(path="/sample", mac="east")]
+        self.check_timeless_root("/sample/other")
+
+    def test_timeless_root_uses_configured_spelling(self):
+        link = self.home / "project"
+        link.symlink_to("/sample")
+        self.config.update(paths=[str(link)], aliases=[dict(WINDOW, path=str(link))])
+        self.check_timeless_root(str(link / "sub"))
+
     def test_reassigned_symlink_does_not_rewrite_history(self):
         alias = self.home / "formerly"
         alias.symlink_to("/sample")
@@ -139,6 +179,17 @@ class DomainDates(unittest.TestCase):
         self.write("target", dict(type="user", timestamp=START, cwd="/sample"))
         self.select()
         self.assertEqual(sorted(self.units), ["target", "then"])
+        self.assertEqual(self.excluded["now"]["reason"], "adjudicate")
+        self.assertEqual(self.excluded["now"]["uncertainty"], ["ambiguous_path"])
+        self.assertEqual(self.coverage["uncertain_units"], 1)
+        self.assertFalse(self.coverage["complete"])
+
+    def test_empty_mac_rejected(self):
+        self.assertIn("--mac must not be empty", self.select("", code=2))
+
+    def test_mac_case_mismatch_rejected(self):
+        self.config["aliases"] = [dict(WINDOW, path="/old")]
+        self.select("EAST", code=1)
 
     def test_rename_and_family(self):
         self.config["tools"] = {"old_fetch": dict(WINDOW, operation="answers"),
@@ -174,4 +225,4 @@ class DomainDates(unittest.TestCase):
                      dict(mac=""), dict(start=""), dict(mca="east")):
             with self.subTest(spec=spec):
                 self.config["aliases"] = [dict(spec, path="/old")]
-                self.select(invalid=True)
+                self.select(code=1)
