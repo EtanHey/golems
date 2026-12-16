@@ -180,17 +180,18 @@ SECRET_PATTERNS = (
     ("aws", re.compile(r"(?P<val>AKIA[0-9A-Z]{16})")),
     # Only try the start of a base64url run. Repeated header prefixes must
     # not rescan the rest of the run. Empty claims encode to three characters.
-    # In serialized tool input, an escaped newline, carriage return or tab starts a new run.
+    # Escaped whitespace starts a new run too. A diff's removal marker is a
+    # boundary only at the start of a line, including in serialized output.
     ("jwt", re.compile(
-        r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))"
+        r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=\n-)|(?<=\\n-)|(?<=^-))"
         r"(?P<val>eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)*)")),
     # Bare LiveKit API key id: 'API' + 12 base62 chars, a digit in the tail, not inside a
     # longer word, so CamelCase words such as 'APIConnections' stay.
     ("livekit-key-id", re.compile(
         r"(?P<val>(?<![A-Za-z0-9])API(?=[A-Za-z0-9]{12}(?![A-Za-z0-9]))(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12})")),
-    # Greedy scan to the authority boundary, then back up to a single literal @.
+    # The user can contain @. Split at the first colon and the last @ in the authority.
     # This is rpartition("@") with the exact val span also available to block_groups.
-    ("url-cred", re.compile(_SCHEME + r"""[^/?#\s:@"'<>]*:(?P<val>[^/?#\s"'<>]+)@""")),
+    ("url-cred", re.compile(_SCHEME + r"""[^/?#\s:"'<>]*:(?P<val>[^/?#\s"'<>]+)@""")),
     ("url-cred", re.compile(_SCHEME + r"""(?P<val>[^/?#\s:@"'<>]{16,})(?=@)""")),
     # Upper-case setting names: FOO_TOKEN=..., bare PASSWORD=..., X-API-KEY: ...
     ("env-secret", re.compile(
@@ -208,6 +209,8 @@ PLACEHOLDER = re.compile(
     r"|(?i:your[-_](?:api[-_]key|token|password|secret)(?:[-_]here)?|your_value_goes_here_now"
     r"|example_value_long_enough|placeholder_value_here|changeme|replace_me)")
 WORDISH = re.compile(r"[A-Za-z_][A-Za-z_]*(?:\.[A-Za-z_][A-Za-z_]*)*")
+_CALL_ARG = r"""(?:%s|"[^"]{0,11}"|'[^']{0,11}'|[0-9]{1,6})""" % WORDISH.pattern
+CALL_ARGS = re.compile(r"(?:%s(?:,%s)*)?" % (_CALL_ARG, _CALL_ARG))
 PATH_NAME = re.compile(r"(?:PATH|FILE|DIR|LOCATION)S?$")
 PATH_VALUE = re.compile(r"(?:~|\.\.?|/(?:Users|home|etc|var|opt|private|tmp|usr|Library|Volumes))/")
 META_TEXT = ("cwd", "repo", "git_branch", "worktree_path")
@@ -245,6 +248,12 @@ def keep(kind, match):
     if PLACEHOLDER.fullmatch(value):
         return True
     if kind in ("env-secret", "bare-secret"):
+        # A wrapper can contain a literal secret. Only exempt complete calls
+        # with simple identifiers or short literals, even for a short wrapper.
+        if kind == "bare-secret" and not match.group("q") and "(" in value:
+            head, _, rest = value.rstrip(",;]}'\"").partition("(")
+            if rest.endswith(")") and WORDISH.fullmatch(head):
+                return not head.lower().startswith("your") and bool(CALL_ARGS.fullmatch(rest[:-1]))
         if len(value) < (16 if kind == "env-secret" else 12):
             return True
         if PATH_VALUE.match(value) or ("/" in value and PATH_NAME.search(match.group("name"))):
@@ -253,11 +262,6 @@ def keep(kind, match):
         # needs redaction, its full unquoted span (including any suffix) still goes.
         if kind == "bare-secret" and not value.lower().startswith("your"):
             if WORDISH.fullmatch(value.rstrip("),;]}'\"")):
-                return True
-            # Require a complete unquoted call. An opening parenthesis alone
-            # can be part of a secret and must not exempt the remaining suffix.
-            if (not match.group("q") and value.rstrip(",;]}'\"").endswith(")")
-                    and WORDISH.fullmatch(value.partition("(")[0])):
                 return True
     return False
 
