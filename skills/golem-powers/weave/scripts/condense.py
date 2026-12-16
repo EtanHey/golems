@@ -82,7 +82,10 @@ sentence, Claude's two exact user-interrupt markers, and Codex's whole-line
 'Process exited with code N' or JSON metadata.exit_code. Interrupt markers
 are error events, never owner turns. Ordinary output words are not evidence.
 
-Bounded memory: one JSON record (default <=32 MiB), fixed SQLite page cache,
+Bounded memory: one JSON record (default <=32 MiB) or one run of consecutive
+Claude records for the same message (<=4096 records and <=32 MiB or the record
+limit, whichever is larger). Larger runs fail the file with message_too_large.
+Fixed SQLite page cache,
 disk-backed exact-repeat/message-id/call-id indices, streamed outputs. Oversized
 or malformed lines produce outcome rows and incompleteness counters, never a
 silent successful parse. Discovery snapshots file sizes; growing files stop at
@@ -99,8 +102,9 @@ password/secret/token/api_key and camelCase ...Token/...Secret assignments, quot
 or not, at any JSON escape depth; Linear, Anthropic, OpenAI, GitHub, Slack, AWS,
 JWT, LiveKit API key ids; URL user:password@ or token@) become <redacted:<kind>:<length>>.
 Whole-value placeholders (${VAR}, xxxx, your_token_here), file paths and, for
-lower-case keywords, plain words or dotted identifiers stay. Text blocks the
-harness split are joined without the newline when a value runs across the seam.
+lower-case keywords, plain words, dotted identifiers and simple calls stay. Text blocks the
+harness split are joined without the newline when a value runs across the seam,
+including consecutive Claude records with the same role and message id.
 done.json and census.json carry per-kind counts as 'redactions' (null when the
 mode writes no text); the terminal adds the 'redacted' total. Never a value.
 """
@@ -155,13 +159,17 @@ _ASSIGN = r"""\\*["']?\s*[:=]\s*(?:(?P<esc>\\*)(?P<q>["']))?"""
 # Only a matching quote at the opening escape depth closes a serialized value.
 # Consume backslashes in runs so an escaped inner quote cannot end the match.
 _QUOTED = r"""(?:[^\r\n"'\\]|(?!(?P=esc)(?P=q))\\*["']|\\+(?![\\"']))+"""
-_UNQUOTED = r"""(?:[^\s"'`\\,;<>(){}\[\]]|\\+/)+"""
+# Punctuation is part of an unquoted value. Do not reinterpret a quoted opener
+# or a URL password already replaced by an earlier rule as a new value.
+_UNQUOTED = r"""(?!["']|<redacted:[a-z-]+:\d+>@)\S+"""
 _VALUE = r"(?P<val>(?(q)" + _QUOTED + "|" + _UNQUOTED + "))"
+# Try each scheme run only once, including on long strings with no colon.
+_SCHEME = r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://"
 
 
 SECRET_PATTERNS = (
     # Vendor shapes and URL credentials run first, so a generic assignment rule never
-    # swallows a URL host after 'x-access-token:' (they see '<redacted' and skip).
+    # swallows a URL host after 'x-access-token:' (see _UNQUOTED).
     # An explicit LiveKit key assignment needs no digit in the id's tail.
     ("livekit-key-id", re.compile(r"LIVEKIT_API_KEY" + _ASSIGN + r"(?P<val>API[A-Za-z0-9]{12})(?![A-Za-z0-9])")),
     ("linear", re.compile(r"(?P<val>lin_(?:api|oauth)_[A-Za-z0-9]{20,})")),
@@ -170,22 +178,29 @@ SECRET_PATTERNS = (
     ("github", re.compile(r"(?P<val>(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})")),
     ("slack", re.compile(r"(?P<val>xox[abposr]-[A-Za-z0-9\-]{20,})")),
     ("aws", re.compile(r"(?P<val>AKIA[0-9A-Z]{16})")),
-    # The claims object can be empty (three encoded characters).
-    ("jwt", re.compile(r"(?P<val>eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{10,})")),
+    # Only try the start of a base64url run. Repeated header prefixes must
+    # not rescan the rest of the run. Empty claims encode to three characters.
+    # Escaped whitespace starts a new run too. A diff's removal marker is a
+    # boundary only at the start of a line, including in serialized output.
+    ("jwt", re.compile(
+        r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=\n-)|(?<=\\n-)|(?<=^-))"
+        r"(?P<val>eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)*)")),
     # Bare LiveKit API key id: 'API' + 12 base62 chars, a digit in the tail, not inside a
     # longer word, so CamelCase words such as 'APIConnections' stay.
     ("livekit-key-id", re.compile(
         r"(?P<val>(?<![A-Za-z0-9])API(?=[A-Za-z0-9]{12}(?![A-Za-z0-9]))(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12})")),
-    # The password part of user:password@host in a URL.
-    ("url-cred", re.compile(r"""https?://[^/\s:@"'<>]{1,64}:(?P<val>[^@\s/"'<>]{8,})(?=@)""")),
-    ("url-cred", re.compile(r"""https?://(?P<val>[^/\s:@"'<>]{16,})(?=@)""")),
+    # The user can contain @. Split at the first colon and the last @ in the authority.
+    # This is rpartition("@") with the exact val span also available to block_groups.
+    ("url-cred", re.compile(_SCHEME + r"""[^/?#\s:"'<>]*:(?P<val>[^/?#\s"'<>]+)@""")),
+    ("url-cred", re.compile(_SCHEME + r"""(?P<val>[^/?#\s:@"'<>]{16,})(?=@)""")),
     # Upper-case setting names: FOO_TOKEN=..., bare PASSWORD=..., X-API-KEY: ...
     ("env-secret", re.compile(
         r"(?P<name>(?<![A-Z0-9_])(?=[A-Z0-9_]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL))"
         r"(?=(?P<run>[A-Z0-9_]+))(?P=run))" + _ASSIGN + _VALUE)),
     # Any-case bare keyword or camelCase tail: password: ..., "token": ..., apiKey=, clientSecret=
     ("bare-secret", re.compile(
-        r"(?P<name>(?<![A-Za-z0-9_])(?i:password|passwd|secret|token|api_?key)"
+        r"(?P<name>(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
+        r"(?i:(?:password|passwd|secret|token|api[-_]?key)(?:[-_](?:access[-_])?key)?)"
         r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _VALUE)),
 )
 SECRET_KINDS = tuple(dict.fromkeys(kind for kind, _ in SECRET_PATTERNS))
@@ -194,6 +209,8 @@ PLACEHOLDER = re.compile(
     r"|(?i:your[-_](?:api[-_]key|token|password|secret)(?:[-_]here)?|your_value_goes_here_now"
     r"|example_value_long_enough|placeholder_value_here|changeme|replace_me)")
 WORDISH = re.compile(r"[A-Za-z_][A-Za-z_]*(?:\.[A-Za-z_][A-Za-z_]*)*")
+_CALL_ARG = r"""(?:%s|"[^"]{0,11}"|'[^']{0,11}'|[0-9]{1,6})""" % WORDISH.pattern
+CALL_ARGS = re.compile(r"(?:%s(?:,%s)*)?" % (_CALL_ARG, _CALL_ARG))
 PATH_NAME = re.compile(r"(?:PATH|FILE|DIR|LOCATION)S?$")
 PATH_VALUE = re.compile(r"(?:~|\.\.?|/(?:Users|home|etc|var|opt|private|tmp|usr|Library|Volumes))/")
 META_TEXT = ("cwd", "repo", "git_branch", "worktree_path")
@@ -231,13 +248,21 @@ def keep(kind, match):
     if PLACEHOLDER.fullmatch(value):
         return True
     if kind in ("env-secret", "bare-secret"):
+        # A wrapper can contain a literal secret. Only exempt complete calls
+        # with simple identifiers or short literals, even for a short wrapper.
+        if kind == "bare-secret" and not match.group("q") and "(" in value:
+            head, _, rest = value.rstrip(",;]}'\"").partition("(")
+            if rest.endswith(")") and WORDISH.fullmatch(head):
+                return not head.lower().startswith("your") and bool(CALL_ARGS.fullmatch(rest[:-1]))
         if len(value) < (16 if kind == "env-secret" else 12):
             return True
         if PATH_VALUE.match(value) or ("/" in value and PATH_NAME.search(match.group("name"))):
             return True
-        # Plain words and dotted identifiers (config.secret, process.env.TOKEN) are code.
-        if kind == "bare-secret" and WORDISH.fullmatch(value) and not value.lower().startswith("your"):
-            return True
+        # Ignore surrounding code punctuation only for classification. If the value
+        # needs redaction, its full unquoted span (including any suffix) still goes.
+        if kind == "bare-secret" and not value.lower().startswith("your"):
+            if WORDISH.fullmatch(value.rstrip("),;]}'\"")):
+                return True
     return False
 
 
@@ -296,11 +321,12 @@ def join_blocks(parts):
     return "\n".join(body for _, body in block_groups(parts))
 
 
+def is_text(block):
+    return obj(block).get("type") == "text" and isinstance(block.get("text"), str)
+
+
 def assistant_blocks(blocks):
     """Keep separate agent rows except where adjacent text splits a value."""
-    def is_text(block):
-        return obj(block).get("type") == "text" and isinstance(block.get("text"), str)
-
     for plain, group in groupby(blocks, is_text):
         if not plain:
             yield from group
@@ -308,6 +334,60 @@ def assistant_blocks(blocks):
         run = list(group)
         for first, body in block_groups([block["text"] for block in run]):
             yield dict(run[first], text=body)
+
+
+def join_record_text(batch):
+    """Move only split values to their first block. Preserve line and usage metadata."""
+    def blocks():
+        for _, record, _, _ in batch:
+            msg = record["message"]
+            content = msg.get("content")
+            if isinstance(content, str):
+                content = msg["content"] = [dict(type="text", text=content)]
+            if isinstance(content, list) and content:
+                yield from content
+            else:
+                yield None  # break adjacency
+
+    for plain, group in groupby(blocks(), is_text):
+        if plain:
+            run = list(group)
+            parts = [block["text"] for block in run]
+            for block in run:
+                block["text"] = ""
+            for first, body in block_groups(parts):
+                run[first]["text"] = body
+
+
+def message_records(path, size, limit, harness):
+    """Apply the same Claude seams in both the owner census and publication passes."""
+    stream = records(path, size, limit)
+    if harness != "claude":
+        yield from stream
+        return
+
+    def message_key(item):
+        record = item[1]
+        if record and record.get("type") in ("assistant", "user"):
+            ident = string(obj(record.get("message")).get("id"))
+            if ident:
+                return record["type"], ident
+        return None
+
+    for key, group in groupby(stream, message_key):
+        if key is None:
+            yield from group
+            continue
+        batch, total = [], 0
+        for item in group:
+            total += item[3]
+            # Fail closed instead of exposing a fragment at a forced flush.
+            if total > max(limit, 32 * 1024 * 1024) or len(batch) >= 4096:
+                raise ValueError("message_too_large")
+            batch.append(item)
+        if len(batch) > 1:
+            join_record_text(batch)
+        yield from batch
 
 
 def file_unit_id(mac, path):
@@ -653,7 +733,7 @@ def scan(path, hint, size, limit, state, mac):
         meta["is_subagent"] = True
     usage, eras, counts = Usage(state), set(), Counter()
     previous_owner_candidates = 0
-    for number, record, error, _ in records(path, size, limit):
+    for number, record, error, _ in message_records(path, size, limit, hint):
         meta["records"] += 1
         if error:
             counts[error] += 1
@@ -769,7 +849,7 @@ def outcomes(kind, body, details):
 def condense(path, meta, limit, text_limit, state, rows, owners, errors, redactions):
     state.reset()
     counts = Counter()
-    for number, record, error, raw_bytes in records(path, meta["bytes"], limit):
+    for number, record, error, raw_bytes in message_records(path, meta["bytes"], limit, meta["harness"]):
         base = {k: meta[k] for k in ("mac", "era", "session_id", "unit_id")}
         base.update(ts=(string(record.get("timestamp")) if record else None),
                     raw_path=str(path), raw_line=number)
