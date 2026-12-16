@@ -17,6 +17,8 @@ Subcommands:
   prepare   --workdir DIR [--digest-min-mb 0.5]
               per session: (large Claude) run session-miner.py → digest, then
               prepare-mine-context.py → workdir/mine-context/<label>.md
+  show-line --workdir DIR --label LABEL (--line N | --find TEXT)
+              read one decoded JSONL line or list literal matches by line number
   batches   --workdir DIR [--size 10]
               centerpieces-first batch plan → workdir/batch-manifest.json
   status    --workdir DIR
@@ -42,7 +44,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from domain_source import select_copy
+from domain_source import decoded_lines, select_copy, session_copy
 
 HERE = Path(__file__).resolve().parent
 SESSION_MINER = HERE.parent.parent / "skill-creator" / "scripts" / "session-miner.py"
@@ -88,13 +90,15 @@ def discover_domain(args):
         if (unit["schema_version"] != 1 or unit["as_of"] != receipt["as_of"] or
                 unit["domain"] != receipt["domain"] or key in sessions or not unit["copies"]):
             raise ValueError("inconsistent domain unit")
-        copy, size = select_copy(unit["copies"])
+        copy, size, decoded_sha256 = select_copy(unit["copies"])
         # Session size describes the decoded stream. Physical sizes, source
         # coordinates and operation line numbers stay with their original copies.
         sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],
                              source_id=copy["source_id"], copies=unit["copies"],
                              size=size, mtime=copy["mtime"], centerpiece=False,
                              uncertainty=unit.get("uncertainty", []))
+        if decoded_sha256 is not None:
+            sessions[key]["decoded_sha256"] = decoded_sha256
     if len(sessions) != receipt["admitted"]:
         raise ValueError("partial domain inventory")
     wd = Path(args.workdir)
@@ -191,6 +195,36 @@ def load_manifest(wd: Path) -> list[dict]:
 
 def findings_path(wd: Path, label: str) -> Path:
     return wd / "findings" / (label.replace("/", "__") + ".jsonl")
+
+
+def show_line(args) -> int:
+    """Hold the requested evidence until EOF verifies the archive and digest."""
+    sessions = [s for s in load_manifest(Path(args.workdir)) if s["label"] == args.label]
+    if len(sessions) != 1:
+        raise ValueError("unknown or ambiguous session label")
+    if args.line is not None and args.line < 1:
+        raise ValueError("line numbers start at 1")
+    if args.find == "":
+        raise ValueError("empty search text")
+    needle = args.find.encode("utf-8") if args.find is not None else None
+    selected = None
+    # One bit per line keeps even a search matching every record bounded.
+    hits = bytearray()
+    for number, line in enumerate(decoded_lines(session_copy(sessions[0])), 1):
+        if number == args.line:
+            selected = line
+        if needle is not None and needle in line:
+            index, bit = divmod(number - 1, 8)
+            hits.extend(bytes(index + 1 - len(hits)))
+            hits[index] |= 1 << bit
+    if selected is not None:
+        sys.stdout.buffer.write(selected)
+    for index, mask in enumerate(hits):
+        if mask:
+            for bit in range(8):
+                if mask & (1 << bit):
+                    print(index * 8 + bit + 1)
+    return 0 if selected is not None or hits else 1
 
 
 # ----------------------------------------------------------------- prepare ---
@@ -319,6 +353,14 @@ def main() -> int:
     pr = sub.add_parser("prepare"); pr.set_defaults(func=prepare)
     pr.add_argument("--workdir", required=True)
     pr.add_argument("--digest-min-mb", type=float, default=0.5)
+
+    show = sub.add_parser("show-line", help="resolve a citation in plain or gzip JSONL")
+    show.set_defaults(func=show_line)
+    show.add_argument("--workdir", required=True)
+    show.add_argument("--label", required=True)
+    mode = show.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--line", type=int, help="print this 1-based line")
+    mode.add_argument("--find", help="print only line numbers containing this literal text")
 
     b = sub.add_parser("batches"); b.set_defaults(func=batches)
     b.add_argument("--workdir", required=True)

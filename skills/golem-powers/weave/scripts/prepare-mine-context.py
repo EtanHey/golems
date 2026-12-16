@@ -4,7 +4,7 @@
 A weave miner should NEVER read a whole multi-MB JSONL into context. This builds
 a compact per-session context file = (the session-miner digest, if one exists)
 + keyword-grep excerpts with raw JSONL line numbers (jsonl_line=N). The miner
-reads THIS, then greps the raw JSONL only for the lines it wants to quote verbatim.
+reads THIS, then uses weave-run.py show-line for the lines it wants to quote verbatim.
 
 Note: Digest section-N references are session-miner EVENT indices — NOT jsonl_line
 numbers. Only jsonl_line= cites in the Grep excerpts section are safe for verbatim grep.
@@ -31,7 +31,7 @@ import re
 import sys
 from pathlib import Path
 
-from domain_source import decoded_lines
+from domain_source import decoded_lines, session_copy
 
 # The keyword net: corrections, failures, fixes, merges, blockers, verification.
 PAT = re.compile(
@@ -198,15 +198,16 @@ def main() -> int:
 
     excerpts: list[str] | None = None
     user_messages: int | None = None
-    archive = None
-    if src.name.endswith(".jsonl.gz"):
-        archive, = [c for c in session["copies"]
-                    if c["src"] == str(src) and c["source_id"] == session["source_id"]]
-    if archive is not None or (src.suffix == ".jsonl" and src.exists()):
-        if source == "claude":
-            excerpts, user_messages = excerpt_claude(src, archive=archive)
-        else:
-            excerpts = excerpt_codex(src, archive=archive)
+    try:
+        archive = session_copy(session) if src.name.endswith(".jsonl.gz") else None
+        if archive is not None or (src.suffix == ".jsonl" and src.exists()):
+            if source == "claude":
+                excerpts, user_messages = excerpt_claude(src, archive=archive)
+            else:
+                excerpts = excerpt_codex(src, archive=archive)
+    except ValueError as error:
+        print(f"prepare-mine-context: {error}", file=sys.stderr)
+        return 1
 
     lines = [
         f"# Mine context — {label}\n",

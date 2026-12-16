@@ -294,6 +294,66 @@ class Domain(unittest.TestCase):
             outputs.append((session["label"], session["source"], session["size"], hits))
         self.assertEqual(outputs[0], outputs[1])
 
+    def test_show_line_plain_and_gzip(self):
+        archive, data = self.archive_fixture()
+        data += b'\n{"type":"summary","text":"blue.*"}\n' + b"{}\n" * 12 + b'{"text":"blue"}'
+        archive.write_bytes(gzip.compress(data))
+        for path in (archive, archive.with_suffix("")):
+            with self.subTest(suffix=path.suffix):
+                if path != archive:
+                    archive.unlink()
+                    path.write_bytes(data)
+                self.select()
+                self.discover()
+                manifest = self.work / "corpus-manifest.json"
+                before = manifest.read_bytes()
+                label = self.rows()[0]["unit_id"]
+                args = ("weave-run.py", "show-line", "--workdir", self.work, "--label", label)
+                self.assertEqual(self.cli(*args, "--line", "2").stdout, data.splitlines()[1].decode() + "\n")
+                self.assertEqual(self.cli(*args, "--find", "blue").stdout, "2\n3\n16\n")
+                self.assertEqual(self.cli(*args, "--line", "16").stdout, '{"text":"blue"}')
+                self.assertEqual(self.cli(*args, "--find", "blue.*").stdout, "3\n")
+                self.assertEqual(self.cli(*args, "--find", "absent", code=1).stdout, "")
+                self.assertEqual(self.cli(*args, "--line", "17", code=1).stdout, "")
+                self.assertEqual(self.cli(*args, "--line", "0", code=2).stdout, "")
+                self.assertEqual(self.cli(*args[:-1], "missing", "--line", "1", code=2).stdout, "")
+                self.assertEqual(manifest.read_bytes(), before)
+                self.assertEqual(list(self.work.iterdir()), [manifest])
+
+    def test_gzip_prepare_and_citations_refuse_same_stat_swap(self):
+        archive, data = self.archive_fixture()
+        # Stored blocks guarantee equal compressed sizes across zlib versions.
+        archive.write_bytes(gzip.compress(data, compresslevel=0))
+        stat = archive.stat()
+        self.select()
+        self.discover()
+        session, = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"]
+        archive.write_bytes(gzip.compress(data.replace(b"blue", b"pink"), compresslevel=0))
+        os.utime(archive, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual((archive.stat().st_size, archive.stat().st_mtime_ns), (stat.st_size, stat.st_mtime_ns))
+        for command, *extra in [("prepare",), ("show-line", "--label", session["label"], "--line", "2"),
+                                ("show-line", "--label", session["label"], "--find", "pink")]:
+            with self.subTest(command=command, extra=extra):
+                result = self.cli("weave-run.py", command, "--workdir", self.work, *extra,
+                                  code=1 if command == "prepare" else 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("decoded source digest mismatch", result.stderr)
+                self.assertNotRegex(result.stderr, "Traceback|pink|blue")
+        self.assertEqual(session["decoded_sha256"], hashlib.sha256(data).hexdigest())
+        self.assertFalse(list((self.work / "mine-context").glob("*.md")))
+
+    def test_gzip_prepare_reports_corruption_without_traceback(self):
+        archive, _ = self.archive_fixture()
+        self.select()
+        self.discover()
+        stat = archive.stat()
+        archive.write_bytes(archive.read_bytes()[:-8] + bytes(8))
+        os.utime(archive, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        result = self.cli("weave-run.py", "prepare", "--workdir", self.work, code=1)
+        self.assertIn("unreadable or corrupt domain source", result.stderr)
+        self.assertNotRegex(result.stderr, "Traceback|synthetic blue")
+        self.assertFalse(list((self.work / "mine-context").glob("*.md")))
+
     def test_gzip_codex_multimember_keeps_line_numbers_and_incomplete_coverage(self):
         self.c.mkdir(parents=True)
         self.x.mkdir(parents=True)
@@ -406,6 +466,9 @@ class Domain(unittest.TestCase):
         self.cli("weave-run.py", "discover", "--hours", "0", "--workdir", self.work)
         legacy = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"]
         self.assertEqual([s["src"] for s in legacy], [str(main)])
+        result = self.cli("weave-run.py", "show-line", "--workdir", self.work,
+                          "--label", legacy[0]["label"], "--line", "1")
+        self.assertEqual(result.stdout, main.read_text())
         self.export.write_text(json.dumps(dict(schema_version=1, as_of=END, sessions=[
             dict(provider="claude", session_id="plain", tracked=[dict(path="/plugin", start=START, end=END)])])))
         self.assertEqual(self.select()["admitted"], 1)

@@ -22,11 +22,32 @@ def _identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def session_copy(session):
+    """Resolve the selected physical copy, including its discovery-time digest."""
+    src = session["src"]
+    if "copies" not in session and src.endswith(".jsonl"):
+        # Window discovery stores plain-file mtimes at whole-second precision.
+        mtime = Path(src).stat().st_mtime
+        if int(mtime) != session["mtime"]:
+            raise ValueError("session source changed")
+        return dict(session, mtime=mtime)
+    matches = [c for c in session.get("copies", [])
+               if c["src"] == src and c["source_id"] == session["source_id"]]
+    if len(matches) != 1:
+        raise ValueError("missing or ambiguous session source")
+    expected = session.get("decoded_sha256")
+    if src.endswith(".gz") and not expected:
+        raise ValueError("missing decoded source digest; repeat discovery")
+    return dict(matches[0], decoded_sha256=expected)
+
+
 def decoded_lines(copy):
     """Yield exact JSONL bytes, including line endings. Exhaust to check the trailer."""
     path = Path(copy["src"])
     if not path.is_absolute() or not path.name.endswith((".jsonl", ".jsonl.gz")):
         raise ValueError("unsupported domain source")
+    expected = copy.get("decoded_sha256")
+    digest = hashlib.sha256() if expected is not None else None
     try:
         before = path.lstat()
         if (not stat.S_ISREG(before.st_mode) or path.resolve(strict=True) != path or
@@ -52,11 +73,15 @@ def decoded_lines(copy):
                             raise ValueError
                     except (ValueError, RecursionError):
                         raise ValueError("invalid domain JSONL record") from None
+                    if digest is not None:
+                        digest.update(line)
                     yield line
                 if not total:
                     raise ValueError("empty domain source")
         if _identity(path.lstat()) != _identity(before):
             raise ValueError("domain source changed during import")
+        if digest is not None and digest.hexdigest() != expected:
+            raise ValueError("decoded source digest mismatch")
     except (OSError, EOFError, zlib.error):
         raise ValueError("unreadable or corrupt domain source") from None
 
@@ -69,7 +94,7 @@ def select_copy(copies):
         raise ValueError("duplicate domain source")
     if len(copies) == 1 and copies[0]["src"].endswith(".jsonl"):
         # Plain live sources can have an explicitly reported open tail.
-        return copies[0], copies[0]["size"]
+        return copies[0], copies[0]["size"], None
     fingerprints = set()
     for copy in copies:
         digest = hashlib.sha256()
@@ -77,9 +102,9 @@ def select_copy(copies):
         for line in decoded_lines(copy):
             size += len(line)
             digest.update(line)
-        fingerprints.add((size, digest.digest()))
+        fingerprints.add((size, digest.hexdigest()))
     if len(fingerprints) != 1:
         raise ValueError("ambiguous domain copies require range reconciliation")
     primary = min(copies, key=lambda c: (c["src"].endswith(".gz"), c["src"]))
-    decoded_size, _ = fingerprints.pop()
-    return primary, decoded_size
+    decoded_size, decoded_sha256 = fingerprints.pop()
+    return primary, decoded_size, decoded_sha256
