@@ -53,7 +53,7 @@ from datetime import datetime, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path
 
-from domain_source import decoded_lines, select_copy, session_copy
+from domain_source import CopyIndex, SourceError, decoded_records, primary_lines, range_plan
 
 HERE = Path(__file__).resolve().parent
 SESSION_MINER = HERE.parent.parent / "skill-creator" / "scripts" / "session-miner.py"
@@ -158,49 +158,142 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
     return tracking, delegates
 
 
-def _copy_window(copy, cutoff, provider, key):
+def _declared_ids(row):
+    """Collect every declaration, including conflicts that metadata() would overwrite."""
+    from condense import obj, string
+
+    ids = [row.get("sessionId"), row.get("session_id")]
+    if row.get("type") == "session_meta":
+        payload = obj(row.get("payload"))
+        ids.extend((payload.get("id"), payload.get("session_id")))
+    return {value for value in ids if string(value)}
+
+
+def _record_time(row, payload):
+    stamp = row.get("timestamp")
+    if not stamp and row.get("type") in ("session_meta", "turn_context"):
+        stamp = payload.get("timestamp")
+    return _utc(stamp) if stamp else None
+
+
+def _identity_metadata(row, payload, meta):
+    from condense import metadata, obj
+
+    # Give the selector only identity fields, never content or workspace metadata.
+    identity = {k: row.get(k) for k in ("type", "sessionId", "session_id", "isSidechain", "is_subagent")}
+    if isinstance(row.get("message"), dict):
+        identity["message"] = {}  # Preserve the selector's harness hint without content.
+    identity["payload"] = {k: payload.get(k) for k in ("id", "session_id", "isSidechain", "is_subagent")}
+    if isinstance(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"), dict):
+        identity["payload"]["source"] = {"subagent": {"thread_spawn": {}}}
+    elif payload.get("source") in ("cli", "exec", "vscode"):
+        identity["payload"]["source"] = payload["source"]
+    metadata(identity, meta, set())
+
+
+def _source_exclusion_empty(copy, cutoff, fingerprint, claude_roots):
+    """Allow a source key only where domain_scan lacks a dated native identity."""
+    from condense import claude_parent, empty_meta, obj, string
+
+    meta = empty_meta(None)
+    agent = None
+    empty = True
+    for line, row in decoded_records(copy, allow_empty=True):
+        empty = False
+        if fingerprint is not None:
+            fingerprint.update(line)
+        payload = obj(row.get("payload"))
+        at = _record_time(row, payload)
+        if at is not None and at <= cutoff:
+            _identity_metadata(row, payload, meta)
+            agent = agent or string(row.get("agentId"))
+    if meta["session_id"]:
+        # domain_scan takes the provider from the input root, even when
+        # no row identifies a harness. V1 exclusions cannot attest to it.
+        path = Path(copy["src"]).resolve()
+        claude = any(path.is_relative_to(root) for root in claude_roots)
+        if agent or not claude or not (meta["is_subagent"] or claude_parent(path)):
+            raise ValueError("unexpected native session identity")
+    return empty
+
+
+def _copy_window(copy, cutoff, provider, key, index=None, *, require_window=True, fingerprint=None):
     """Bind one copy to its native key and recover its inclusive census window.
 
     Mirror domain_scan's in-window metadata pass. Its source-id fallback for
     unidentified files cannot prove a session identity, so fail closed here.
     """
-    from condense import claude_parent, empty_meta, metadata, native_key, obj, string
+    from condense import claude_parent, empty_meta, native_key, obj, string
 
     meta = empty_meta(provider)
-    if provider == "claude" and claude_parent(Path(copy["src"])):
+    child_path = claude_parent(Path(copy["src"]))
+    if provider == "claude" and child_path:
         meta["is_subagent"] = True
     start = end = agent = None
-    for line in decoded_lines(copy):
-        row = json.loads(line)
+    ids, agents, parents, forks = set(), set(), set(), set()
+    future_only = None
+    for line, row in decoded_records(copy):
         typ = row.get("type")
         payload = obj(row.get("payload"))
-        stamp = row.get("timestamp")
-        if not stamp and typ in ("session_meta", "turn_context"):
-            stamp = payload.get("timestamp")
-        if not stamp:
+        at = _record_time(row, payload)
+        if index is not None:
+            index.add(line, row, at is not None and at > cutoff)
+        if fingerprint is not None:
+            fingerprint.update(line)
+        # A wholly future exclusion still has to prove its native key.
+        # Never use a future tail to establish an in-window identity.
+        if not require_window:
+            if future_only is None:
+                future_only = at is not None and at > cutoff
+            elif future_only and (at is None or at <= cutoff):
+                # The leading future rows were only provisional evidence for
+                # a wholly future exclusion. Discard them before binding it.
+                future_only = False
+                meta = empty_meta(provider)
+                agent = None
+                ids.clear()
+                agents.clear()
+                parents.clear()
+                forks.clear()
+        if at is None and require_window:
             continue
-        at = _utc(stamp)
-        if at <= cutoff:
-            start, end = min(start or at, at), max(end or at, at)
-            # Give the selector only identity fields, never content or workspace metadata.
-            identity = {k: row.get(k) for k in ("type", "sessionId", "session_id", "isSidechain", "is_subagent")}
-            identity["payload"] = {k: payload.get(k) for k in ("id", "session_id", "isSidechain", "is_subagent")}
-            if isinstance(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"), dict):
-                identity["payload"]["source"] = {"subagent": {"thread_spawn": {}}}
-            metadata(identity, meta, set())
+        if at is None or at <= cutoff or future_only:
+            if at is not None and not future_only:
+                start, end = min(start or at, at), max(end or at, at)
+            ids.update(_declared_ids(row))
+            if agent_id := string(row.get("agentId")):
+                agents.add(agent_id)
+            for source in (row, payload if typ in ("session_meta", "turn_context") else {}):
+                parents.update(filter(None, (string(source.get("parent_session_id")),
+                                             string(source.get("parentSessionId")))))
+                if fork := string(source.get("forkedFromId")):
+                    forks.add(fork)
+            spawn = obj(obj(obj(payload.get("source")).get("subagent")).get("thread_spawn"))
+            if parent_id := string(spawn.get("parent_thread_id")):
+                parents.add(parent_id)
+            _identity_metadata(row, payload, meta)
             agent = agent or string(row.get("agentId"))
-    if start is None:
+    if require_window and start is None:
         raise ValueError("missing tracking window")
     sid = meta["session_id"]
-    shared = provider == "claude" and meta["is_subagent"]
-    if not sid or (shared and not agent) or native_key(provider, sid, agent if shared else None) != key:
+    if not sid or not sid.strip() or ids != {sid}:
         raise ValueError("domain copy identity mismatch")
-    return start, end
+    # V1 exclusions omit the provider. Without export evidence the key must
+    # still match a supported provider using that provider's child-id rule.
+    harness = meta["harness"]
+    for candidate in (harness,) if harness else ("claude", "codex"):
+        shared = candidate == "claude" and (meta["is_subagent"] or child_path)
+        if shared and (not agent or not agent.strip() or agents != {agent}):
+            continue
+        if native_key(candidate, sid, agent if shared else None) == key:
+            return start, end, meta["is_subagent"], parents, forks
+    raise ValueError("domain copy identity mismatch")
 
 
-def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
+def _check_dispositions(units, exclusions, receipt, tracking, cutoff, *, claude_roots, partitioned=False):
     """Count distinct physical copies across both sides of selection."""
     known, sources, paths, hits = set(), set(), set(), set()
+    excluded_copies = []
     mac = units[0]["mac"] if units else None
 
     def account(unit, *, admitted):
@@ -209,14 +302,15 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
                 not isinstance(unit["copies"], list) or not unit["copies"]):
             raise ValueError("inconsistent domain disposition")
         known.add(key)
-        # Exclusions omit the provider. Its independent source is the export,
-        # even for rows without a matching folder or any tracking intervals.
-        provider, intervals = tracking.get(key, (unit.get("provider"), ()))
+        provider, intervals = tracking.get(key, (unit["provider"] if admitted else None, ()))
         if admitted and provider != unit["provider"]:
             raise ValueError("inconsistent export provider")
+        indexes, starts, ends, flags, parents, forks = {}, set(), set(), set(), set(), set()
+        fingerprints = {}
         for copy in unit["copies"]:
             source, src = copy["source_id"], copy["src"]
             if (not re.fullmatch("[0-9a-f]{64}", source) or source in sources or src in paths or
+                    copy.get("mac", mac) != mac or copy.get("provider", provider) != provider or
                     not Path(src).is_absolute() or not src.endswith((".jsonl", ".jsonl.gz")) or
                     type(copy["size"]) is not int or copy["size"] < 0 or
                     type(copy["mtime"]) not in (float, int) or not math.isfinite(copy["mtime"]) or
@@ -229,18 +323,41 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
                     raise ValueError("domain source identity mismatch")
             sources.add(source)
             paths.add(src)
-            if admitted and key == source:
-                raise ValueError("missing native session identity")
-            # Fold the single plain source's torn-record check into this pass.
-            # Other unexported archives and mirrors decode inside select_copy.
-            if key in tracking or (admitted and len(unit["copies"]) == 1 and src.endswith(".jsonl")):
-                start, end = _copy_window(copy, cutoff, provider, key)
-                # Admitted mirrors must be identical. Never accept a window
-                # shortened to conceal a tracking hit (or enlarged to add one).
-                if intervals and admitted and (start, end) != (_utc(unit["started_at"]), _utc(unit["ended_at"])):
-                    raise ValueError("inconsistent tracking window")
+            empty = False
+            if admitted:
+                indexes[source] = CopyIndex(compare=len(unit["copies"]) > 1)
+            # Exclusions have no ranges. Bind every decoded byte without
+            # imposing the admitted stream's prefix constraint.
+            fingerprint = hashlib.sha256() if partitioned and not admitted else None
+            if key == source:
+                if admitted or key in tracking:
+                    raise ValueError("missing native session identity")
+                empty = _source_exclusion_empty(copy, cutoff, fingerprint, claude_roots)
+            else:
+                start, end, native, origins, branched = _copy_window(
+                    copy, cutoff, provider, key, indexes.get(source),
+                    require_window=admitted or key in tracking, fingerprint=fingerprint)
+                starts.add(start)
+                ends.add(end)
+                flags.add(native)
+                parents.update(origins)
+                forks.update(branched)
                 if any(lo <= end and (hi is None or start < hi) for lo, hi in intervals):
                     hits.add(key)
+            if not admitted:
+                if fingerprint is not None:
+                    fingerprints[source] = fingerprint.hexdigest()
+                excluded_copies.append(dict(unit_id=key, source_id=source, reason=unit["reason"], empty=empty))
+        if admitted:
+            kind = "native" if True in flags else "main" if False in flags else "unknown"
+            if (starts != {_utc(unit["started_at"])} or max(ends) != _utc(unit["ended_at"]) or
+                    unit["kind"] not in (kind, "delegate") or
+                    len(parents) > 1 or len(forks) > 1 or {True, False} <= flags or
+                    unit["is_native"] is not (True in flags)):
+                raise ValueError("inconsistent domain origin or window")
+            unit["plan"] = range_plan(unit, indexes)
+        elif partitioned:
+            unit["fingerprints"] = fingerprints
 
     for unit in units:
         if not isinstance(mac, str) or not mac or unit["mac"] != mac:
@@ -259,7 +376,7 @@ def _check_dispositions(units, exclusions, receipt, tracking, cutoff):
         raise ValueError("unbalanced domain inventory")
     if tracking.keys() - known:
         raise ValueError("unmatched export session")
-    return known, hits
+    return known, hits, excluded_copies
 
 
 def _check_edges(edges, known, admitted, delegates):
@@ -292,7 +409,8 @@ def _check_edges(edges, known, admitted, delegates):
             raise ValueError("unexplained domain ancestry")
 
 
-def _domain_inventory(path, metadata, config, *, partition=None, partition_sha256=None, unavailable=False):
+def _domain_inventory(path, metadata, config, *, partition=None, partition_sha256=None, unavailable=False,
+                      claude_roots=None):
     """Reconcile the v1 census before choosing any sources or touching the workdir.
 
     v1 has no independently verified exception list. An open tail needs a
@@ -344,10 +462,11 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
     groups = Counter()
     units = [json.loads(line, object_pairs_hook=_unique_fields) for line in data.splitlines()]
     with path.with_name("exclusions.jsonl").open() as exclusions:
-        excluded = (json.loads(line, object_pairs_hook=_unique_fields) for line in exclusions)
-        if partition is not None:
-            excluded = list(excluded)
-        known, hits = _check_dispositions(units, excluded, receipt, tracking, cutoff)
+        exclusions_iter = (json.loads(line, object_pairs_hook=_unique_fields) for line in exclusions)
+        excluded_units = list(exclusions_iter) if partition is not None else exclusions_iter
+        roots = [root.expanduser().resolve() for root in claude_roots or [CLAUDE_PROJECTS]]
+        known, hits, excluded = _check_dispositions(
+            units, excluded_units, receipt, tracking, cutoff, claude_roots=roots, partitioned=partition is not None)
     for unit in units:
         start, end = _utc(unit["started_at"]), _utc(unit["ended_at"])
         if (type(unit["schema_version"]) is not int or unit["schema_version"] != 1 or
@@ -388,41 +507,56 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
         document = json.loads(ledger, object_pairs_hook=_unique_fields)
         if _utc(document["cutoff"]) != cutoff:
             raise ValueError("partition cutoff mismatch")
-        clean, counts = validate_partition(document, admitted, excluded, edges, cutoff)
+        clean, counts = validate_partition(document, admitted, excluded_units, edges, cutoff)
         receipt["partition"] = dict(counts, sha256=partition_sha256)
         if unavailable:
             receipt["tracking_only"] = "UNMEASURED"
         admitted = {key: admitted[key] for key in sorted(clean)}
-    return receipt, admitted
+    return receipt, admitted, edges, excluded
 
 
 def discover_domain(args):
     try:
-        receipt, units = _domain_inventory(args.domain_manifest, args.t3_metadata, args.domain_config,
-                                          partition=args.partition, partition_sha256=args.partition_sha256,
-                                          unavailable=args.t3 == "unavailable")
+        receipt, units, edges, excluded = _domain_inventory(
+            args.domain_manifest, args.t3_metadata, args.domain_config, partition=args.partition,
+            partition_sha256=args.partition_sha256, unavailable=args.t3 == "unavailable",
+            claude_roots=args.claude_root)
+    except SourceError:
+        if args.partition is None:
+            raise
+        raise ValueError("invalid or incomplete domain inventory") from None
     except (AttributeError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
         raise ValueError("invalid or incomplete domain inventory") from None
     sessions = {}
-    for key, unit in units.items():
-        copy, size, decoded_sha256 = select_copy(unit["copies"])
-        if args.partition is not None:
-            if decoded_sha256 is not None and decoded_sha256 != unit["partition_digest"]:
-                raise ValueError("partition source changed")
-            decoded_sha256 = unit["partition_digest"]
-        # Session size describes the decoded stream. Physical sizes, source
-        # coordinates and operation line numbers stay with their original copies.
+    for key, unit in sorted(units.items()):
+        plan = unit["plan"]
+        primary = plan["ranges"][0]["primary"]
+        copy = next(c for c in unit["copies"] if c["source_id"] == primary)
+        size = 0
+        for span in plan["ranges"]:
+            start, end = span["bytes"][span["primary"]]
+            size += end - start
+        # src is the first primary for compatibility. Only ranges describe
+        # the complete ordered stream when branches diverge.
+        uncertainty = list(unit["uncertainty"])
+        if sum(span["start"] == 0 for span in plan["ranges"]) > 1:
+            uncertainty.append(f"{key}: no shared first event")
+        copies = sorted(unit["copies"], key=lambda c: c["source_id"])
         sessions[key] = dict(label=key, source=unit["provider"], src=copy["src"],
-                             source_id=copy["source_id"], copies=unit["copies"],
+                             source_id=primary, copies=copies, mac=unit["mac"],
+                             kind=unit["kind"], is_native=unit["is_native"], month=unit["month"],
                              size=size, mtime=copy["mtime"], centerpiece=False,
-                             uncertainty=unit.get("uncertainty", []))
+                             uncertainty=uncertainty, **plan)
+        if size == plan["decoded"][primary]["size"] and all(span["primary"] == primary for span in plan["ranges"]):
+            sessions[key]["decoded_sha256"] = plan["decoded"][primary]["sha256"]
+        if args.partition is not None:
+            sessions[key]["partition_digest"] = unit["partition_digest"]
         if args.t3 == "unavailable":
             sessions[key]["coverage"] = "delegated descendants UNMEASURED"
-        if decoded_sha256 is not None:
-            sessions[key]["decoded_sha256"] = decoded_sha256
     wd = Path(args.workdir)
     wd.mkdir(mode=0o700, parents=True, exist_ok=True)
-    manifest = dict(sessions=list(sessions.values()), deliberate_exclusions=[], coverage=receipt)
+    manifest = dict(sessions=list(sessions.values()), deliberate_exclusions=[], coverage=receipt,
+                    edges=edges, excluded_copies=excluded)
     with tempfile.TemporaryDirectory(dir=wd) as stage:
         staged = Path(stage) / "corpus-manifest.json"
         staged.touch(mode=0o600)
@@ -438,7 +572,7 @@ def discover(args) -> int:
         if not args.partition or not args.domain_manifest or not args.domain_config:
             raise ValueError("invalid or incomplete domain inventory")
         return discover_domain(args)
-    if any(census):
+    if any(census) or args.claude_root:
         if not all(census):
             raise ValueError("domain discovery requires --domain-manifest, --t3-metadata and --domain-config")
         return discover_domain(args)
@@ -536,7 +670,7 @@ def show_line(args) -> int:
     selected = None
     # One bit per line keeps even a search matching every record bounded.
     hits = bytearray()
-    for number, line in enumerate(decoded_lines(session_copy(sessions[0])), 1):
+    for number, line in enumerate(primary_lines(sessions[0]), 1):
         if number == args.line:
             selected = line
         if needle is not None and needle in line:
@@ -565,7 +699,7 @@ def prepare(args) -> int:
     for s in sessions:
         # The optional digest tool accepts plain JSONL only. Archived sessions
         # go directly through the streaming context reader.
-        if (s["source"] == "claude" and s["src"].endswith(".jsonl") and
+        if ("ranges" not in s and s["source"] == "claude" and s["src"].endswith(".jsonl") and
                 s["size"] >= min_bytes and SESSION_MINER.exists()):
             dg = digests / (s["label"].replace("/", "__") + ".md")
             if not dg.exists():
@@ -589,6 +723,11 @@ def prepare(args) -> int:
             print(f"  ctx FAIL {s['label']}: {r.stderr.strip()[:200]}", file=sys.stderr)
             return 1
         print(r.stdout.strip())
+    # Range contexts have no separate digest. Keep the atomically published
+    # inventory intact even if preparation is interrupted.
+    if sessions and all("ranges" in s for s in sessions):
+        print(f"prepared {len(sessions)} context files -> {ctx}")
+        return 0
     # persist any digest paths we filled in (preserve deliberate_exclusions wrapper)
     manifest_path = wd / "corpus-manifest.json"
     raw = json.loads(manifest_path.read_text())
@@ -616,7 +755,9 @@ def batches(args) -> int:
         "total_remaining": len(need),
         "batches": [
             {"batch_id": i + 1,
-             "sessions": [{"label": s["label"], "src": s["src"], "source": s["source"],
+             "sessions": [{"label": s["label"], "source": s["source"],
+                           **({"range_manifest": str(wd / "corpus-manifest.json")}
+                              if "ranges" in s else {"src": s["src"]}),
                            "centerpiece": s["centerpiece"],
                            "ctx": str(wd / "mine-context" / (s["label"].replace("/", "__") + ".md")),
                            "out": str(findings_path(wd, s["label"]))}
@@ -675,6 +816,8 @@ def main() -> int:
     d.add_argument("--partition-sha256", nargs="?", const="", metavar="HEX",
                    help="required with --partition, SHA-256 pinned by the selection lead")
     d.add_argument("--domain-config", type=Path, help="domain map used for the domain census")
+    d.add_argument("--claude-root", type=Path, action="append",
+                   help="repeat the census Claude roots for shared child IDs (default ~/.claude/projects)")
     d.add_argument("--hours", type=float, default=24)
     d.add_argument("--workdir", required=True)
     d.add_argument("--centerpiece-repo", default="orchestrator")

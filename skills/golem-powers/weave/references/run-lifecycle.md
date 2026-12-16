@@ -280,8 +280,8 @@ python3 scripts/weave-run.py aggregate --workdir "$WD" --tokens <N> # → ACTION
 - **Whole sessions, K per miner** (never shards of one session; centerpieces get a
   dedicated miner). Parallelism = waves of ~5 miners. **Loop-until-dry** (see §2a) — stop
   after two consecutive non-empty dry rounds with no pending work; synthesis is last.
-- Miners read the compact `mine-context/<label>.md` and check individual quotes by line:
-  `grep`/`sed` on a plain `.jsonl` src, `weave-run.py show-line` on a `.jsonl.gz` src.
+- Miners read the compact `mine-context/<label>.md` and check individual quotes by
+  logical line with `weave-run.py show-line` using the exact label and workdir.
   They never load a whole session into context.
 
 ### 2a. Phase-recursion loop — no fixed round cap (2026-07-10)
@@ -302,7 +302,7 @@ python3 scripts/weave_loop.py status --workdir "$WD"
 `loop/state.json` persists scheduled stable keys, rounds, parent yields, the dry
 streak, pending work, question growth and unresolved claims. `next` emits a flat
 items list; `mine` targets index the original manifest data in `state.sessions`.
-The brief adapter keeps that session's `src`/`ctx` and sidecar paths, overrides
+The brief adapter keeps that session's `range_manifest` or `src`, `ctx` and sidecar paths, overrides
 findings `out` with the round item's `out`, and supplies the complete bank.
 Findings go to `loop/round-N/<key>.jsonl`, including an empty file for no findings.
 Ingest requires every planned output; missing or malformed receipts fail without
@@ -480,10 +480,13 @@ concurrency rule. [g3:66-75 → skills-audit-notes.md:180-181]
 
 ### Mine-context line cites — `jsonl_line=N` NOT digest §N
 
-`jsonl_line=N` counts decoded JSONL lines from 1 for both plain and gzip sources.
-Digest §N counts events. A plain `.jsonl` src may still be growing, so check it directly
-with `sed -n 'Np' "$src"` or `grep -n -F -- "$quote" "$src"`. A `.jsonl.gz` src is
-compressed: check it with the run's workdir and exact manifest label.
+`jsonl_line=N` counts logical records from 1. Digest §N counts events.
+For an item with `range_manifest`, always use `show-line`, even when the first
+primary is plain. The item's label selects the session. In manifest order, each
+range contributes its `primary` copy's decoded records from zero-based `start`
+up to but excluding `end`. Split only on LF (0x0A) and keep each LF or CRLF
+ending. A bare CR stays inside its record. The first `src` alone can miss
+branches. Use the same commands for single-source items with `src`.
 
 ```bash
 python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N
@@ -562,7 +565,7 @@ The corpus freezes at `discover`; live sessions keep appending during mining. **
 - **Local concurrency is an operator-facing cost.** ~40 local codex workers + BrainLayer daemons pushed load avg to 47.85 and stalled Etan's typing; ~27 workers with daemons stopped was ruled fine. Probe `uptime` before each wave; cap local workers ≈25; run queues with an atomic claim (`mkdir lock-<id>`), never a sequential loop that has to be killed to re-shape.
 - **Worker `gh` fails inside the codex-workflows sandbox on first call.** Six miners recovered on an escalated retry; five shipped "unavailable" and lost signal. Brief: escalate on the first `api.github.com` error. Lead: pull merged-PR lists itself (`gh pr list -R <owner/repo> --state merged --search "merged:>=<window>" --limit 500 --json number,title,mergedAt` — `gh` defaults to 30 items; set `--limit` above the window's count or paginate, and assert `count < limit`) as the free evidence upgrade.
 - **V1 verifier carve-outs (measured: 0 of 104 Luna FAILs survived Opus appeal across 7 rounds).** The same carve-out applies to the §3 denominator predicate (see the denominators bullet below). Six systematic verifier errors, now mandatory in the V1 brief: (1) long `tool_result`/multi-paragraph records are not "empty" — read the full line, `grep -n -F` the quote before calling it absent; (2) `promptSource:"queued"` and `sdk`+`entrypoint=sdk-cli` are operator speech; `sdk`+`sdk-ts` is a lead relay; `typed` is direct user capture by default (consistent with `/never-fabricate` §direct-capture) and is downgraded to relay ONLY on evidence — a `send_to` delivery receipt (live 9-tool surface; the pre-cut send tools count the same) in a lead session targeting that pane, or third-person self-attribution in the turn ("Etan has ruled…" — measured specimen cmuxlayer__d05bc84f#1). A shared provenance predicate used by weave and never-fabricate is owed (FOLLOW-UP, golems) so the two consumers cannot diverge; (3) `voice_ask` and `AskUserQuestion` tool_results ARE Etan speaking/typing — never reject them as tool_result; (4) verify `checked_lines` covers the cited `jsonl_line`; (5) ellipsis/backtick/markdown differences are not verbatim failures; (6) a "correction attributed to Etan" in a session where no operator turn mentions the topic is a FABRICATED-ATTRIBUTION finding → CORRECTED + importance cut. The appeal round is not optional; its rescue rate is V1's health metric.
-- **V1 citation checks for gzip sources.** For carve-out (1) on a plain `.jsonl` src, read the file as before. On a `.jsonl.gz` src, read the cited line with `python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N`. Replace `--line N` with `--find="$quote"` for a literal search in place of `grep -n -F`. Exit 1 means no match. Exit 2 leaves the citation unverified.
+- **V1 citation checks.** For carve-out (1), use `python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N`. For a literal search use `--find="$quote"` in place of `--line N`. This follows all primaries for `range_manifest` items. Exit 1 means no match. Exit 2 leaves the citation unverified.
 - **Denominator VALUES come from the harness; miners copy, never count.** One owner per step, consistent with §3 and §4i (verification-and-discharge.md): `prepare-mine-context.py` COMPUTES `user_messages` + the resolved model into the context header (both formats — Codex support owed); each miner COPIES the header into `<label>.denominator.json` (§3 contract unchanged); `weave-run.py aggregate` COMPILES the sidecars into `correction-denominators.json` (automation owed; until then the lead runs the fold script). Miners wrote generic model names ("claude"); Codex contexts carry no `user_messages`. Resolve model per session from the raw JSONL `"model":` field (majority, above 80% or `mixed:`), normalize to a fixed set. **Never drop a correction because its model has no denominator** — keep it in the corpus, the ledger, and the per-model correction COUNT; mark that model's per-100 rate `unavailable` (the fail-closed contract in §4i (verification-and-discharge.md) and `scripts/corrections-rate.py` stands: a missing denominator is a hard error for the RATE, not a reason to shrink the numerator). Until `prepare-mine-context.py` emits `user_messages` for Codex, Codex has counts but no rate; say so. **Denominator predicate carve-out owed:** `prepare-mine-context.py:is_claude_operator_turn` still rejects every content list containing a `tool_result`; `voice_ask` and `AskUserQuestion` results are operator speech and must count in `user_messages` — until that lands, Claude rates are slightly inflated on voice-heavy sessions; disclose it.
 - **codex-workflows defects to route (cause_layer: code):** `harvest` aborts the whole run when a declared optional artifact is absent (copy from worktrees instead); `failed_launch` can occur with no log or diagnostic; `parallel` has no concurrency cap.
 - **tmp-block reads `k > 7` inside a heredoc as a redirect** — write helper scripts with the Write tool when comparisons are involved.
@@ -697,7 +700,7 @@ This is **new/manual orchestration guidance**, not a runtime batching change.
 or concurrency cap. Regroup its `batch-manifest.json` explicitly:
 
 1. Flatten `batches[*].sessions` in manifest order across all slices. Keep each item
-   intact, including its exact `label`, `src`, `ctx`, and `out` paths; never interpolate
+   intact, including its exact `label`, `range_manifest` or `src`, `ctx`, and `out`. Never interpolate
    raw labels into filenames (the manifest already normalizes `/` to `__`).
 2. Extract centerpiece items into dedicated single-item miners and run them first.
 3. Partition the remaining items into consecutive K-sized groups, keeping the short
@@ -727,7 +730,7 @@ STATIC first and byte-identical across the wave; all paths belong in ITEMS last:
 ```
 You mine weave sessions. For EACH item in ITEMS below, in order: read its exact ctx path
 (digest + grep excerpts). For each quote, take N from jsonl_line=N in the excerpts.
-For a plain .jsonl src, read line N with sed -n 'Np'. For a .jsonl.gz src, run
+For both range_manifest and src items, run
 python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N
 with the item's exact label and the directory containing mine-context/ as WD.
 Never read the whole file or use digest §N as a line number. Emit findings (the JSON schema above), one per line, to
@@ -747,8 +750,8 @@ Write ALL files for a label before starting the next. When every label is done, 
 line per label: WEAVE_MINE_DONE <label> <count>.
 
 ITEMS:
-{label: ..., src: ..., ctx: ..., out: ..., denominator: ..., children: ..., question_bank: ..., answers: ...}
-... (K items, exact manifest paths and derived sidecar paths)
+{label: ..., range_manifest: ..., ctx: ..., out: ..., denominator: ..., children: ..., question_bank: ..., answers: ...}
+... (K items, preserve src instead of range_manifest when supplied, exact manifest paths and derived sidecar paths)
 ```
 [g1:66 → 2026-05-30.md:93-98; 2026-05-31.md:103; 2026-06-06.md:12]
 

@@ -4,7 +4,9 @@ The selection lead writes subset.json and supplies its SHA-256 independently.
 Discovery verifies the pin against the exact bytes it parses, binding them to
 what the lead reviewed. It trusts the lead's origin, closure, round trip, gate
 zeros and view checks. It re-checks the family bound and propagates deferred
-members across the family.
+members across the family. Calls between admitted units must stay within
+one ledger family. Each clean session's partition_digest binds all primary
+ranges, including every fork, separately from any single-copy decoded_sha256.
 
 Required fields are reading_authorized (true), status (not HOLD), cutoff
 (the census instant), integer admitted, clean, deferred and unmeasured_inside,
@@ -27,7 +29,7 @@ from contextlib import closing
 from pathlib import Path
 
 from condense import DiskState, claude_parent, events, native_key, obj, string, unique_fields, utc
-from domain_source import decoded_lines, select_copy
+from domain_source import decoded_records
 
 
 def _ledger(document, admitted, graph):
@@ -90,17 +92,38 @@ def _targets(body, details):
     return targets
 
 
-def _native(unit, cutoff, state):
-    """Index identifiers only. Resolve returns after all sessions are known."""
-    copy, _, fingerprint = select_copy(unit["copies"])
-    provider = unit.get("provider")
+def partition_digest(plan):
+    """Bind the complete ordered range evidence, including equal-start siblings."""
+    ranges = [
+        dict(primary=r["primary"], start=r["start"], end=r["end"],
+             decoded_sha256=plan["decoded"][r["primary"]]["sha256"])
+        for r in sorted(plan["ranges"], key=lambda r: (r["start"], r["primary"]))
+    ]
+    return hashlib.sha256(json.dumps(ranges, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _branches(unit, admitted):
+    if admitted:
+        plan = unit["plan"]
+        # A continuing primary carries its whole ancestry. Replay each distinct
+        # path independently so a sibling's result cannot resolve its call.
+        copies = {c["source_id"]: c for c in unit["copies"]}
+        for sid in dict.fromkeys(r["primary"] for r in plan["ranges"]):
+            yield dict(copies[sid], decoded_sha256=plan["decoded"][sid]["sha256"])
+    else:
+        # Exclusions have no published ranges. Check every physical path.
+        for copy in unit["copies"]:
+            yield dict(copy, decoded_sha256=unit["fingerprints"][copy["source_id"]])
+
+
+def _native(key, provider, copy, cutoff, state):
+    """Index identifiers on one verified branch. Resolve after all sessions are known."""
     state.reset()
     sessions, agents, parents, future = set(), set(), set(), set()
+    future_agents = set()
     calls, family_calls, results = Counter(), set(), defaultdict(list)
     bad = in_window = undated = False
-    digest = hashlib.sha256()
-    for line in decoded_lines(dict(copy, decoded_sha256=fingerprint)):
-        digest.update(line)
+    for line, _ in decoded_records(copy, allow_empty=provider is None):
         row = json.loads(line, object_pairs_hook=unique_fields)
         typ = row.get("type")
         payload = obj(row.get("payload")) if typ in ("session_meta", "turn_context") else {}
@@ -112,6 +135,8 @@ def _native(unit, cutoff, state):
         elif utc(stamp) > cutoff:
             if sid:
                 future.add(sid)
+            if agent := string(row.get("agentId")):
+                future_agents.add(agent)
             continue
         else:
             in_window = True
@@ -144,11 +169,14 @@ def _native(unit, cutoff, state):
                         family_calls.add(ident)
             elif kind == "tool_result" and ident in family_calls:
                 results[ident].append(_targets(body, details) if stamp else set())
-    key = unit["unit_id"]
     # An excluded future-only copy can certify an outside target only from
     # decoded timestamps and a unique identity. No ledger boolean can do so.
-    if not in_window and not undated and len(future) == 1 and "provider" not in unit:
-        return future, [], False, digest.hexdigest()
+    if not in_window and not undated and len(future) == 1 and provider is None:
+        sid, = future
+        if key in (native_key("codex", sid), native_key("claude", sid)):
+            return future, [], False
+        if len(future_agents) == 1 and key == native_key("claude", sid, next(iter(future_agents))):
+            return future_agents, [], False
     aliases = set()
     if len(sessions) == 1:
         sid, = sessions
@@ -168,7 +196,7 @@ def _native(unit, cutoff, state):
             bad = True
         else:
             targets.append((results[ident][0], True))
-    return aliases, targets, bad, digest.hexdigest()
+    return aliases, targets, bad
 
 
 def validate_partition(document, admitted, excluded, edges, cutoff):
@@ -183,13 +211,17 @@ def validate_partition(document, admitted, excluded, edges, cutoff):
     with closing(state.db):
         for unit in [*admitted.values(), *excluded]:
             key = unit["unit_id"]
-            names, references[key], bad, digest = _native(unit, cutoff, state)
+            references[key] = []
+            provider = unit["provider"] if key in admitted else None
+            for copy in _branches(unit, key in admitted):
+                names, targets, bad = _native(key, provider, copy, cutoff, state)
+                references[key].extend(targets)
+                if bad:
+                    blocked.add(key)
+                for name in names:
+                    aliases[name].add(key)
             if key in clean:
-                unit["partition_digest"] = digest
-            if bad:
-                blocked.add(key)
-            for name in names:
-                aliases[name].add(key)
+                unit["partition_digest"] = partition_digest(unit["plan"])
 
     for key, calls in references.items():
         for names, is_call in calls:

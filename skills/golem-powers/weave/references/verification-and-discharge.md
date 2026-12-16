@@ -188,9 +188,15 @@ Structure it as **Red / Blue / Red, looping until a round yields nothing new**
 - **Stamps come from `date`. Always.** Head-math timestamps were the systematic
   fabrication class. [g1:79 → 2026-06-07.md:22]
 
-**Mechanism (a fan-out workflow):** one verifier per batch of claims, each
-re-reads the cited line (a raw grep on a plain `.jsonl` src; `weave-run.py
-show-line` on a `.jsonl.gz` src, never a raw grep) and returns `{claim, verbatim_match, correct_attribution,
+**Mechanism (a fan-out workflow)** Assign one verifier per batch of claims.
+Re-read each cited logical line with
+`python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N`.
+For `range_manifest` items this is required even if the first copy is plain.
+Count from 1 across ranges in manifest order. Each range contributes the
+decoded `primary` copy's records from zero-based `start` through `end` exclusive.
+Split on LF (0x0A) only and keep each LF or CRLF ending. Use `--find="$quote"`
+in place of `--line N` to search across branches. Exit 2 leaves the claim
+unverified. Each verifier returns `{claim, verbatim_match, correct_attribution,
 corrected_value, verdict}`. Any claim that fails is **corrected in place or
 dropped with a reason** in the ledger before the plan/retro/`brain_store` are
 trusted. **A claim only counts once it survives re-verify after re-mine; a

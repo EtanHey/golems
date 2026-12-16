@@ -31,7 +31,7 @@ import re
 import sys
 from pathlib import Path
 
-from domain_source import decoded_lines, session_copy
+from domain_source import primary_lines
 
 # The keyword net: corrections, failures, fixes, merges, blockers, verification.
 PAT = re.compile(
@@ -102,7 +102,7 @@ def session_lines(path, archive):
         with path.open(errors="replace") as stream:
             yield from stream
     else:
-        for line in decoded_lines(archive):
+        for line in primary_lines(archive):
             yield line.decode("utf-8")
 
 
@@ -199,7 +199,7 @@ def main() -> int:
     excerpts: list[str] | None = None
     user_messages: int | None = None
     try:
-        archive = session_copy(session) if src.name.endswith(".jsonl.gz") else None
+        archive = session if "ranges" in session or "range_schema_version" in session or src.name.endswith(".jsonl.gz") else None
         if archive is not None or (src.suffix == ".jsonl" and src.exists()):
             if source == "claude":
                 excerpts, user_messages = excerpt_claude(src, archive=archive)
@@ -211,7 +211,8 @@ def main() -> int:
 
     lines = [
         f"# Mine context — {label}\n",
-        f"**src:** `{src}`  ",
+        ("**src:** ordered primary ranges in corpus-manifest.json (logical line numbers)  "
+         if "ranges" in session else f"**src:** `{src}`  "),
         f"**source:** {source}  ",
         f"**digest:** `{digest if digest else '(none)'}`  ",
     ]

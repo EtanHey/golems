@@ -116,6 +116,145 @@ class Domain(unittest.TestCase):
         self.assertEqual(receipt["admitted"], 6 if export else 5)
         return self.partition_ledger(["delta", "epsilon", "zeta"], ["gamma"] if export else [])
 
+    def test_source_exclusions_without_in_window_identity(self):
+        self.x.mkdir(parents=True)
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        keep = dict(type="user", timestamp=START, sessionId="keep", cwd="/plugin", message=dict(content="k"))
+        later = dict(keep, timestamp=LATE, sessionId="later", cwd="/other")
+        projects = self.c
+        for shape in ("single", "gzip_mirror", "two_plain", "leading_undated", "split_session",
+                      "undated_id", "child_without_agent", "untyped_child", "future_child",
+                      "future_child_mirror", "undated_mirror"):
+            self.c = projects / shape
+            self.write(self.c / "keep.jsonl", keep)
+            path = self.c / "later.jsonl"
+            if shape in ("child_without_agent", "untyped_child"):
+                self.write(self.c / "parent.jsonl", dict(later, timestamp=START))
+                child = dict(later, timestamp=START, isSidechain=True, parentSessionId="later")
+                if shape == "untyped_child":
+                    child.pop("message")
+                self.write(path, child)
+            elif shape in ("future_child", "future_child_mirror"):
+                path = self.c / "keep" / "subagents" / "agent-kid.jsonl"
+                self.write(path, dict(later, sessionId="keep", isSidechain=True, agentId="kid"))
+            elif shape in ("leading_undated", "undated_mirror"):
+                self.write(path, dict(type="file-history-snapshot"), later)
+            elif shape == "undated_id":
+                self.write(path, dict(type="summary", sessionId="later"), later)
+            elif shape == "split_session":
+                self.write(path, dict(later, sessionId="keep"))
+            else:
+                self.write(path, later)
+                if shape == "two_plain":
+                    self.write(self.c / "mirror.jsonl", later)
+            if shape.endswith("_mirror"):
+                path.with_suffix(".jsonl.gz").write_bytes(gzip.compress(path.read_bytes()))
+            self.assertIs(self.select()["complete"], True)
+            for partition in (False, True):
+                with self.subTest(shape=shape, partition=partition):
+                    if partition:
+                        self.partition_ledger(["keep"])
+                        self.partition_discover("--t3-metadata", self.export)
+                    else:
+                        self.discover()
+                    manifest = json.loads((self.work / "corpus-manifest.json").read_bytes())
+                    self.assertIs(manifest["coverage"]["complete"], True)
+                    session, = manifest["sessions"]
+                    self.assertEqual(session["src"], str(self.c / "keep.jsonl"))
+
+    def test_untyped_child_uses_explicit_census_root(self):
+        self.c = self.home / "custom"
+        self.x.mkdir(parents=True)
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        row = dict(type="compacted", session_id="parent", timestamp=START, cwd="/other")
+        self.write(self.c / "parent.jsonl", row)
+        self.write(self.c / "child.jsonl", dict(row, is_subagent=True, parentSessionId="parent"))
+        self.write(self.c / "keep.jsonl", dict(row, session_id="keep", cwd="/plugin"))
+        self.assertIs(self.select()["complete"], True)
+        self.partition_ledger(["keep"])
+        for partition in (False, True):
+            with self.subTest(partition=partition):
+                extra = ["--claude-root", self.c]
+                if partition:
+                    self.partition_discover("--t3-metadata", self.export, code=2)
+                    self.partition_discover("--t3-metadata", self.export, *extra)
+                else:
+                    self.discover(code=2)
+                    self.cli("weave-run.py", "discover", "--workdir", self.work, "--domain-manifest",
+                             self.manifest, "--t3-metadata", self.export, "--domain-config", self.config, *extra)
+                manifest = json.loads((self.work / "corpus-manifest.json").read_bytes())
+                self.assertIs(manifest["coverage"]["complete"], True)
+
+    def test_codex_child_flag_cannot_hide_native_session(self):
+        self.check_codex_source_exclusion(flag=True)
+
+    def test_codex_subagents_path_cannot_hide_native_session(self):
+        self.check_codex_source_exclusion(flag=False)
+
+    def check_codex_source_exclusion(self, *, flag):
+        self.write(self.export, dict(schema_version=1, as_of=END, sessions=[]))
+        self.write(self.c / "keep.jsonl", dict(type="user", timestamp=START, sessionId="keep",
+                                              cwd="/plugin", message=dict(content="k")))
+        row = dict(type="compacted", timestamp=START, session_id="cx", cwd="/plugin")
+        path = self.x / "p" / "subagents" / "cx.jsonl"
+        if flag:
+            self.write(self.x / "pa.jsonl", dict(type="session_meta", timestamp=START,
+                                                payload=dict(id="pa", source="cli", cwd="/plugin")))
+            path = self.x / "cx.jsonl"
+            row.update(is_subagent=True, parentSessionId="pa")
+        self.write(path, row, dict(row, message="more"))
+        receipt = self.select()
+        self.assertIs(receipt["complete"], True)
+        units = self.rows()
+        native = hashlib.sha256(json.dumps(["codex", "cx", None]).encode()).hexdigest()
+        owner, = [u for u in units if u["unit_id"] == native]
+        copy, = owner["copies"]
+        self.assertEqual(copy["src"], str(path))
+        clean = ["keep", "pa", "cx"] if flag else ["keep", "cx"]
+        self.partition_ledger(clean, root_members=["pa", "cx"] if flag else [])
+        for partition in (False, True):
+            with self.subTest(partition=partition, forged=False):
+                if partition:
+                    self.partition_discover("--t3-metadata", self.export)
+                else:
+                    self.discover()
+                manifest = json.loads((self.work / "corpus-manifest.json").read_bytes())
+                self.assertIs(manifest["coverage"]["complete"], True)
+                self.assertIn(str(path), [s["src"] for s in manifest["sessions"]])
+
+        # Rebalance every ledger, leaving only the source/native mismatch.
+        units.remove(owner)
+        self.write(self.manifest, *units)
+        self.write(self.out / "edges.jsonl")
+        self.write(self.out / "exclusions.jsonl", dict(unit_id=copy["source_id"], reason="no_match",
+                   uncertainty=[], copies=[dict(copy, reasons=[], operations=[])]))
+        receipt.update(admitted=len(units), excluded=1, sha256=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        receipt["groups"] = [g for g in receipt["groups"] if g["provider"] != "codex" or g["kind"] != owner["kind"]]
+        self.write(self.out / "coverage.json", receipt)
+        # Keep the parent deferred so partition family checks cannot mask
+        # a source identity error when the child is no longer listed.
+        self.partition_ledger(["keep"])
+        for partition in (False, True):
+            with self.subTest(partition=partition, forged=True):
+                if partition:
+                    self.partition_discover("--t3-metadata", self.export, code=2)
+                else:
+                    self.discover(code=2)
+
+    def test_partition_exclusions_allow_out_of_order_timestamps(self):
+        self.partition_fixture()
+        row = dict(type="user", sessionId="odd", cwd="/other", timestamp=START, message=dict(content="one"))
+        for stamps in ((START, LATE, START), (LATE, START, START)):
+            with self.subTest(stamps=stamps):
+                self.write(self.c / "odd.jsonl", *(dict(row, timestamp=t) for t in stamps))
+                receipt = self.select()
+                self.assertIs(receipt["complete"], True)
+                self.assertEqual(receipt["admitted"], 6)
+                self.partition_ledger(["delta", "epsilon", "zeta"], ["gamma"])
+                self.partition_discover("--t3-metadata", self.export)
+                manifest = json.loads((self.work / "corpus-manifest.json").read_bytes())
+                self.assertEqual(len(manifest["sessions"]), 3)
+
     def test_partition_refuses_rebalanced_edit_after_pinning(self):
         for export in (False, True):
             with self.subTest(export=export):
@@ -363,20 +502,35 @@ class Domain(unittest.TestCase):
         self.write(self.c / "outside.jsonl", dict(type="user", timestamp=LATE, sessionId="outside"))
         self.select()
         self.partition_discover("--t3", "unavailable")
+        outside, = self.rows("exclusions.jsonl")
+        expected = hashlib.sha256(json.dumps(["claude", "outside", None]).encode()).hexdigest()
+        self.assertEqual(outside["unit_id"], expected)
+        outside["unit_id"] = outside["copies"][0]["source_id"]
+        self.write(self.out / "exclusions.jsonl", outside)
+        self.partition_discover("--t3", "unavailable", code=2)
 
-    def test_partition_refuses_divergence_and_open_tail_even_when_deferred(self):
+    def test_partition_refuses_conflicting_identity_and_open_tail_even_when_deferred(self):
         self.partition_fixture()
         source = self.x / "beta.jsonl"
         mirror = source.with_suffix(".jsonl.gz")
+        # A verified extension is a range, even on a deferred unit. An
+        # incompatible declaration in that extension still blocks admission.
         mirror.write_bytes(gzip.compress(source.read_bytes() + b'{}\n'))
         self.select()
+        self.partition_discover("--t3-metadata", self.export)
+        output = self.work / "corpus-manifest.json"
+        previous = output.read_bytes()
+        conflict = dict(type="event_msg", timestamp=END, session_id="different", payload={})
+        mirror.write_bytes(gzip.compress(source.read_bytes() + json.dumps(conflict).encode() + b"\n"))
+        self.select()
         self.partition_discover("--t3-metadata", self.export, code=2)
+        self.assertEqual(output.read_bytes(), previous)
         mirror.unlink()
         with source.open("ab") as stream:
             stream.write(b'{"type":')
         self.assertEqual(self.select()["open_tail"], 1)
         self.partition_discover("--t3-metadata", self.export, code=2)
-        self.assertFalse(self.work.exists())
+        self.assertEqual(output.read_bytes(), previous)
 
     def test_admission_refuses_available_flag_without_export(self):
         self.x.mkdir(parents=True)
@@ -1125,17 +1279,19 @@ class Domain(unittest.TestCase):
         self.discover()
         session, = json.loads((self.work / "corpus-manifest.json").read_text())["sessions"]
         self.assertEqual(session["src"], str(plain))
-        self.assertEqual(session["copies"], self.rows()[0]["copies"])
+        self.assertEqual(session["copies"], sorted(self.rows()[0]["copies"], key=lambda c: c["source_id"]))
 
-    def test_gzip_divergent_or_extended_mirror_blocks_discovery(self):
+    def test_gzip_divergent_or_extended_mirror_keeps_both_ranges(self):
         archive, data = self.archive_fixture()
         archive.with_suffix("").write_bytes(data)
         for changed in (data.replace(b"blue", b"pink"), data + b"\n{}\n"):
             with self.subTest(length=len(changed)):
                 archive.write_bytes(gzip.compress(changed))
                 self.select()
-                self.assertIn("ambiguous", self.discover(code=2).stderr)
-                self.assertFalse(self.work.exists())
+                self.discover()
+                session, = json.loads((self.work / "corpus-manifest.json").read_bytes())["sessions"]
+                self.assertEqual(sum(r["end"] - r["start"] for r in session["ranges"]), 3)
+                self.assertEqual(len(session["ranges"][0]["sources"]), 2)
 
     def test_gzip_invalid_stream_alone(self):
         self.check_invalid_archive(mirror=False)

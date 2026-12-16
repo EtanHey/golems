@@ -1175,7 +1175,8 @@ def domain_scan(path, provider, size, args, state, config, cutoff, matches, coun
     copy = dict(source_id=source_id, src=str(path), size=size, mtime=path.stat().st_mtime,
                 reasons=sorted(reasons), operations=calls, uncertainty=sorted(uncertainty),
                 adjudicate_lines=sorted(adjudicate_lines))
-    return key, dict(copy=copy, start=start, end=end, native=native, parents=parents, forks=forks, provider=provider)
+    return key, dict(copy=copy, start=start, end=end, native=native, parents=parents, forks=forks,
+                     provider=provider, future_key=next(iter(outside_keys)) if only_future else None)
 
 
 def domain_graph(grouped, tracked, reasons, counts):
@@ -1314,6 +1315,9 @@ def domain_census(args, roots, out, stage, state):
                 if lo <= item["end"] and (not hi or lo < hi) and matches(folder, lo, item["end"], hi):
                     reasons[key].add("tracked")
     links, gaps, unresolved = domain_graph(grouped, tracked, reasons, counts)
+    # Bind future-only exclusions to their native identity without letting
+    # them join the in-window graph, explain export rows or shadow a session.
+    future_counts = Counter(item["future_key"] for items in grouped.values() for item in items)
     groups = Counter()
     with (stage / "domain-units.jsonl").open("w") as units, (stage / "edges.jsonl").open("w") as edges, \
             (stage / "exclusions.jsonl").open("w") as exclusions:
@@ -1328,6 +1332,10 @@ def domain_census(args, roots, out, stage, state):
             counts["duplicates"] += len(copies) - 1
             provider = items[0]["provider"]
             if not reasons[key]:
+                future = items[0]["future_key"]
+                if (future and len(items) == 1 and future_counts[future] == 1
+                        and future not in grouped and future not in tracked):
+                    key = future
                 emit(exclusions, dict(unit_id=key, copies=copies, uncertainty=uncertainty,
                                       reason="adjudicate" if uncertainty else "no_match"))
                 counts["excluded"] += 1
