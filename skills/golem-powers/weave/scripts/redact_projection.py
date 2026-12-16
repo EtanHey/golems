@@ -286,18 +286,17 @@ def check_settings(value, settings, key=None):
         require(key in SETTING_FIELDS and re.fullmatch(r"[A-Za-z0-9_./:+-]{1,256}", value))
 
 
-def project(unit, wanted):
+def project(unit, wanted, proof=None):
     state = condense.DiskState(":memory:")
     with closing(state.db):
-        return _project(unit, wanted, state)
+        return _project(unit, wanted, state, proof)
 
 
-def _project(unit, wanted, state):
+def _project(unit, wanted, state, proof=None):
     events, turns, calls, completed = [], {}, {}, set()
     messages, mirrors, actions, kinds = Counter(), Counter(), Counter(), Counter()
     native, outputs = Counter(), Counter()
-    current = None
-    turn_indices, mirror_shapes = {}, {}
+    current, turn_indices, mirror_shapes = None, {}, {}
     body_bytes, identities = 0, []
     for n, (raw, record) in enumerate(domain_source.decoded_records(unit["copies"][0]), 1):
         require(b"data:image/" not in raw and b"data:audio/" not in raw)
@@ -453,11 +452,15 @@ def _project(unit, wanted, state):
     require(not any(native.values()))
     require(identities == [unit["unit_id"]])
     require(events)
+    accepted = match_prefixes(mirrors, messages, mirror_shapes)
     try:
         require(not (mirrors - messages))
     except ValueError as exc:
         exc.mirror_mismatches = mirror_account(mirrors - messages, messages, turn_indices, mirror_shapes)
         raise
+    finally:
+        if proof is not None:
+            proof["accepted_prefix_mirrors"] = accepted
     require(sum(e["kind"] == "result" for e in events) == len(calls))
     require(n == wanted["records"])
     require(sum(kinds.values()) == wanted["events"])
@@ -483,7 +486,44 @@ def remember_turn(indices, turn_id):
 def remember_mirror(mirrors, shapes, turn, role, parts):
     key = turn, role, condense.text(parts)
     mirrors[key] += 1
-    shapes[key] = len(parts), any(part.get("text_elements") for part in parts)
+    shapes.setdefault(key, []).append((len(parts), any(part.get("text_elements") for part in parts)))
+
+
+def match_prefixes(mirrors, messages, shapes):
+    """Reserve exact copies first. Longer prefixes have fewer possible matches."""
+    unmatched = mirrors - messages
+    if not unmatched:
+        return 0
+    available = messages - mirrors
+    candidates = {}
+    for turn, role, body in available:
+        if role == "agent":
+            candidates.setdefault(turn, []).append(body)
+    for bodies in candidates.values():
+        bodies.sort(key=len)  # Stable: first seen breaks ties.
+
+    accepted = 0
+    for key in sorted(unmatched, key=lambda key: -len(key[2])):
+        turn, role, text = key
+        if role != "agent" or not text.strip():
+            continue
+        # The same text can have several distinct shapes. Keep rejected copies
+        # in input order for the mismatch report.
+        copies = shapes[key][messages[key]:]
+        eligible = [i for i, (parts, elements) in enumerate(copies) if parts == 1 and not elements]
+        count = 0
+        for body in candidates.get(turn, ()):
+            if count == len(eligible):
+                break
+            if len(body) > len(text) and body.startswith(text):
+                take = min(len(eligible) - count, available[turn, role, body])
+                available[turn, role, body] -= take
+                count += take
+        matched = set(eligible[:count])
+        mirrors[key] -= count
+        accepted += count
+        shapes[key] = [copy for i, copy in enumerate(copies) if i not in matched]
+    return accepted
 
 
 def mirror_category(key, messages, indices):
@@ -516,7 +556,7 @@ def mirror_account(unmatched, messages, indices, shapes):
     entries = []
     for key, excess in unmatched.items():
         turn, role, text = key
-        parts, elements = shapes[key]
+        parts, elements = shapes[key][-1]
         entries.append(dict(role=role, turn_index=indices[turn], excess=excess, mirror_chars=len(text),
                             mirror_parts=parts, has_text_elements=elements,
                             **mirror_category(key, messages, indices)))
