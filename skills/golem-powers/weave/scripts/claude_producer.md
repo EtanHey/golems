@@ -69,11 +69,19 @@ hex digits or a `sha256:` prefix followed by 64 lowercase hex digits.
 The source identifier must start with an ASCII letter and contain at most
 64 ASCII letters, digits, underscores or hyphens.
 
-[Agentgrep's Claude inventory](https://agentgrep.org/backends/claude/)
-lists `shape` on shape records and `base`, `cacheControl`, `keep`, `params`
-and `tail` on requests. It does not establish text-free scalar formats for
-them. Treat all six as potentially text-bearing. Any extra field or invalid
-structural value holds the unit with `unsupported_record`.
+Only `api-request-shape` allows optional `version` and `shape`. The version
+has one to three numeric parts and an optional suffix. It must fully match
+`[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}(?:[-+][0-9A-Za-z.]{1,24})?`.
+Because the selector skips the body, the producer checks the entire shape
+as structure so free text cannot ride along in a nested field.
+
+- The root is an object. Objects and lists nest at most eight levels including
+  the root. Each list has at most 4,096 items.
+- Keys fully match `[A-Za-z_][A-Za-z0-9_.:-]{0,63}`. Leaves are integers,
+  finite floats, booleans, null or strings matching `[A-Za-z0-9_.:/+-]{0,64}` in full.
+- Sorted, compact JSON for the shape must fit in 65,536 bytes.
+
+Any extra field or invalid value holds the unit with `unsupported_record`.
 
 ## Outputs
 
@@ -126,7 +134,9 @@ classes only for failures in `validate_api_request`. Each entry in
 `api_fields` has a key (or `other` for names outside
 `[A-Za-z][A-Za-z0-9_]{0,39}`), failure kind and shape. String shapes
 combine a character class with a length bucket. Unlisted non-string
-values have a null shape. Pass the flag again with `--counts` for totals
+values have a null shape. A failed `shape` reports `shape_rule` with one of
+`not_object`, `depth`, `size`, `key_name`, `leaf_type`, `leaf_text` or
+`list_length`. Nested names and values stay private. Pass the flag again with `--counts` for totals
 by `key|kind|shape`. Both diagnostic flags can be used together.
 
 Collect one stdout JSON line per invocation from the same installation.

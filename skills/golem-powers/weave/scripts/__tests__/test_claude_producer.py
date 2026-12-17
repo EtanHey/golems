@@ -91,7 +91,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                           historical_sha256=digest(historical), built_utc=END, required_since=STAMP,
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
-    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=()):
+    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=(),
+               encode_row=json.dumps):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -99,7 +100,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             path = self.inputs / "main/subagents/agent-a.jsonl"
             path.parent.mkdir(parents=True)
             rows = [dict(r, isSidechain=True, agentId="a") for r in rows]
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        path.write_text("".join(encode_row(row) + "\n" for row in rows))
         config = self.root / "domain"
         config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"], tools={}, commands={})))
         for folder, args in [("prior", []), ("domain-out", ["--domain", "sample", "--as-of", END,
@@ -403,6 +404,73 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                   querySource="synthetic_source")], ["synthetic_source"])
         self.assertEqual(self.count_holds([self.report]), {"histogram": {}})
 
+    def test_structural_shape_admission(self):
+        marker = "SyntheticNode_7.:/+-"
+        shape = {"_item.name:1-": [1, -2.5, True, None, {"id": marker}, ""]}
+        self.assert_skipped_exchange([
+            dated("api-request-shape", shapeHash="a"*16, version="1.23.4", shape=shape),
+            dated("api-request-shape", shape={}, version="123456.2.3+" + "A.0"*8),
+        ], [marker])
+
+    def test_structural_shape_limits(self):
+        producer = load_producer()
+        deep = {"id": "x"*64}
+        for _ in range(6):
+            deep = [deep]
+        exact = {"abcd": ["x"*64]*978}
+        self.assertEqual(len(json.dumps(exact, separators=(",", ":"))), 65536)
+        for shape in ({"x"*64: deep}, exact, {"items": [0]*4096}):
+            producer.validate_api_request(dated("api-request-shape", shape=shape))
+
+    def test_structural_shape_rules(self):
+        cases = [
+            ([], "not_object"), ({"n": [[[[[[[[]]]]]]]]}, "depth"),
+            ({"abcde": ["x"*64]*978}, "size"), ({"items": [0]*4097}, "list_length"),
+            ({"items": [{"bad name": 1}]}, "key_name"), ({"x"*65: 0}, "key_name"),
+            ({"n": float("inf")}, "leaf_type"),
+            ({"n": ["hidden words"]}, "leaf_text"), ({"n": 'hidden"quote'}, "leaf_text"),
+            ({"n": "x"*65}, "leaf_text"),
+        ]
+        for i, (shape, rule) in enumerate(cases):
+            with self.subTest(case=i, rule=rule):
+                row = dated("api-request-shape", shape=shape, version="1.0-beta")
+                # The source reader rejects literal Infinity. A JSON exponent can still overflow binary64.
+                report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"],
+                                     encode_row=lambda r: json.dumps(r).replace("Infinity", "1e999"))
+                self.assertEqual(report["api_fields"], [dict(key="shape", kind="shape_rule", shape=rule)])
+                counts = self.count_holds([report], "--name-api-fields")
+                self.assertEqual(counts["api_fields"], {f"shape|shape_rule|{rule}": 1})
+                output = json.dumps([report, counts])
+                self.assertFalse(any(s in output for s in ("hidden", "bad name", "x"*64, "1.0-beta")))
+
+    def test_structural_shape_nan(self):
+        producer = load_producer()
+        row = dated("api-request-shape", shape={"n": float("nan")})
+        self.invoke(ASK, row, reason="invalid_or_changed")
+        self.assertEqual(producer.valid_shape(row["shape"]), "leaf_type")
+
+    def test_structural_shape_version(self):
+        for i, version in enumerate(("1.2.3 beta", "v1", "1..2", "1234567", "1.2.3-"+"a"*25,
+                                     "1+_", "1\n", "١", 1)):
+            with self.subTest(case=i):
+                row = dated("api-request-shape", version=version)
+                report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+                field, = report["api_fields"]
+                self.assertEqual(field["key"], "version")
+                self.assertEqual(field["kind"], "pattern_mismatch" if isinstance(version, str) else "not_string")
+
+    def test_structural_shape_counts_closed(self):
+        producer = load_producer()
+        field = dict(key="shape", kind="shape_rule", shape="depth")
+        row = dict(admitted=False, held="unsupported_record", at="validate_api_request:527",
+                   record_type="api-request-shape", api_fields=[field])
+        self.assertEqual(producer.batch_counts([json.dumps(row)], name_api_fields=True)["api_fields"],
+                         {"shape|shape_rule|depth": 1})
+        for change in (dict(shape="unknown"), dict(key="shapeHash")):
+            row["api_fields"] = [dict(field, **change)]
+            with self.assertRaises(producer.Hold):
+                producer.batch_counts([json.dumps(row)], name_api_fields=True)
+
     def test_api_fields_default_bytes(self):
         # SHA-256 of complete synthetic stdout at 1f4af5a3, including the newline.
         for typ, expected in [
@@ -461,10 +529,10 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             cases = [dict(request=dict(messages=[message])), dict(messages=[message]),
                      dict(message=message), dict(content=marker), dict(text=marker),
                      dict(system=marker), dict(tail=marker), dict(keep=1), dict(base=False),
-                     dict(params={}), dict(shape={}), dict(cacheControl={}), dict(unlisted=marker),
+                     dict(params={}), dict(cacheControl={}), dict(unlisted=marker),
                      dict(shapeHash=marker*20), dict(shapeHash=["a"*16]), dict(shapeHash="sha256:bad")]
             if typ == "api-request":
-                cases.extend([dict(querySource=marker), dict(querySource="x"*65),
+                cases.extend([dict(shape={}), dict(version="1.0"), dict(querySource=marker), dict(querySource="x"*65),
                               dict(requestDigest=marker), dict(querySource={})])
             else:
                 cases.extend([dict(querySource="source"), dict(requestDigest="a"*16)])
