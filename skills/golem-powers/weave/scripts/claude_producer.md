@@ -136,7 +136,13 @@ classes only for failures in `validate_api_request`. Each entry in
 combine a character class with a length bucket. Unlisted non-string
 values have a null shape. A failed `shape` reports `shape_rule` with one of
 `not_object`, `depth`, `size`, `key_name`, `leaf_type`, `leaf_text` or
-`list_length`. Nested names and values stay private. Pass the flag again with `--counts` for totals
+`list_length`. Only a `leaf_text` failure adds `shape_leaf` entries. The walk checks every leaf string
+in the whole shape and adds none if a depth, list-length or size bound stops it. Entries include
+`char:<name>` for each disallowed class present (printable ASCII names, `control` or `non_ascii`),
+`len:65-128`, `len:129-1024` or `len:1025+` for leaves over 64 characters, and exactly one of
+`leaves:1`, `leaves:2-15`, `leaves:16-128` or `leaves:129+` for the number of failing leaves.
+They print no value, path, key name or position. Counts total by `shape|shape_leaf|<token>`.
+Nested names and values stay private. Pass the flag again with `--counts` for totals
 by `key|kind|shape`. Both diagnostic flags can be used together.
 
 Collect one stdout JSON line per invocation from the same installation.
