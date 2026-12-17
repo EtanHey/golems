@@ -57,6 +57,10 @@ class GuardedRemoveTests(unittest.TestCase):
         # LaunchServices answer for unreleased-bundle: no app registered for the bundle id.
         self.stub('osascript', 'echo none')
         self.module = load_module()
+        # Direct module calls below spawn tools too: the whole test runs on the scrubbed environment.
+        scrubbed = mock.patch.dict(os.environ, self.child_env(stubs=False), clear=True)
+        scrubbed.start()
+        self.addCleanup(scrubbed.stop)
         # A fake process list and fake /Applications: tests never read the real ones.
         self.processes = [(1, '/sbin/launchd')]
         self.system_apps = self.base / 'SystemApplications'
@@ -73,17 +77,26 @@ class GuardedRemoveTests(unittest.TestCase):
         path.write_text('#!/bin/sh\n' + body + '\n')
         path.chmod(0o755)
 
+    def child_env(self, home=None, stubs=True, **extra):
+        """The minimal environment every subprocess and in-process run here gets: an allow-list
+        pointed at the fixture home, never os.environ or a copy of it (CONTRIBUTING.md § Tests).
+        stubs=False leaves the stub bin off PATH, for fixture setup that needs the real tools."""
+        path = os.environ.get('PATH', '/usr/bin:/bin')
+        env = {'PATH': str(self.bin) + os.pathsep + path if stubs else path,
+               'HOME': str(home or self.home), 'LANG': 'C.UTF-8', 'TMPDIR': str(self.base)}
+        env.update(extra)
+        return env
+
     def run_tool(self, manifest, *args, env_home=None, patches=(), extra_env=None):
         """Run main() in-process with the passwd home patched to the fixture home. $HOME is the
-        fixture home unless env_home says otherwise; patches are extra mock contexts."""
+        fixture home unless env_home says otherwise; patches are extra mock contexts. os.environ is
+        replaced (clear=True), so the tool's own subprocesses see only the fixture environment."""
         path = self.base / 'manifest.json'
         path.write_text(json.dumps(manifest))
-        env = {'HOME': str(env_home or self.home), 'PATH': str(self.bin) + os.pathsep + os.environ.get('PATH', ''),
-               'T3CODE_THREAD_ID': 'thread:fixture'}
-        env.update(extra_env or {})
+        env = self.child_env(env_home, T3CODE_THREAD_ID='thread:fixture', **(extra_env or {}))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(os.environ, env))
+            stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
             stack.enter_context(mock.patch.object(self.module, 'passwd_home', lambda: str(self.home), create=True))
             for patch in patches:
                 stack.enter_context(patch)
@@ -145,6 +158,332 @@ class GuardedRemoveTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
 
+    def archive_fixture(self, relative='notes/page.txt', *, ignored=True, repository='sample'):
+        repo = self.home / repository
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
+        if ignored:
+            (repo / '.gitignore').write_text('/docs.local/\n')
+        source = repo / 'docs.local' / 'chapter'
+        target = source / relative
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'page')
+        folder = self.home / 'receipts' / 'sample'
+        folder.mkdir(parents=True)
+        archive = self.home / 'packs' / '2026-01-01-sample-batch.tar.gz'
+        member = dict(path=relative, bytes=4, sha256=hashlib.sha256(b'page').hexdigest())
+        pack = dict(archive=str(archive), bytes=100, sha256='a' * 64, status='ok')
+        self.proof = {
+            'verify': dict(pack, step='verify', local_path=None, drive_id='object', removed_at=None,
+                           uploaded_at='2026-01-01', verified_at='2026-01-02'),
+            'pack': dict(pack, step='pack', local_path=str(source), held={}, source_bytes=4),
+            'recovery': dict(status='VERIFIED', drive_id='object', archive_bytes=100, sha256='a' * 64,
+                             download=str(self.home / 'readback' / archive.name), files=1, bytes=4,
+                             members=[dict(member, path='chapter/' + relative)]),
+            'MANIFEST': dict(source=str(source), unit='chapter', local=str(archive), total_bytes=4,
+                             archive='folder/' + archive.name, files=[member]),
+            'receipt': [dict(root=str(source), status='CLEAR', heldMembers=0, held=[], reasons={},
+                             files=1, members=[member])],
+        }
+        self.folder, self.original = folder, target
+        self.archive_entry = self.entry(target, 'verified-archive', receipt_dir=str(folder))
+        self.write_archive_proof()
+        return self.archive_entry
+
+    def write_archive_proof(self, held=''):
+        for name, data in self.proof.items():
+            (self.folder / (name + '.json')).write_text(json.dumps(data))
+        (self.folder / 'held.tsv').write_text('path\treasons\n' + held)
+
+    def test_verified_archive_member(self):
+        entry = self.archive_fixture()
+        self.stub('lsof', 'test "$2" = "--" && exit 1; exit 2')
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.assertEqual(self.receipts()[0]['bytes'], self.original.stat().st_blocks * 512)
+        seen = []
+
+        def observe(name, *, dir_fd):
+            seen.append((name, os.path.samestat(os.fstat(dir_fd), self.original.parent.stat())))
+
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview),
+                               patches=[mock.patch.object(os, 'unlink', observe)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, [(self.original.name, True)])
+        self.assertTrue(self.original.parent.is_dir())
+        self.assertEqual(self.receipts()[-1]['verdict'], 'REMOVED')
+
+    def test_verified_archive_changed_byte(self):
+        entry = self.archive_fixture()
+        self.original.write_bytes(b'Page')
+        self.assert_refused(entry, 'sha256 now differs')
+
+    def test_verified_archive_size(self):
+        entry = self.archive_fixture()
+        self.original.write_bytes(b'pages')
+        self.assert_refused(entry, 'size now differs')
+
+    def test_verified_archive_missing_member(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['members'][0]['path'] = 'chapter/other'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'recovery members')
+
+    def test_verified_archive_duplicate(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['members'] *= 2
+        self.write_archive_proof()
+        self.assert_refused(entry, 'duplicate member')
+
+    def test_verified_archive_held_count(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['heldMembers'] = 1
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_pack_held(self):
+        entry = self.archive_fixture()
+        self.proof['pack']['held'] = {'x': 'r'}
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_scanner_held_rows(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['held'] = ['x']
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_scanner_reasons(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['reasons'] = {'x': 'r'}
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_already_removed(self):
+        entry = self.archive_fixture()
+        self.proof['verify']['removed_at'] = '2026-01-03'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'verify.json status is not verified')
+
+    def test_verified_archive_scanner_member_mismatch(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['members'][0] = dict(self.proof['MANIFEST']['files'][0], sha256='b' * 64)
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner members disagree with MANIFEST.json')
+
+    def test_verified_archive_member_count(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['files'] = 2
+        self.write_archive_proof()
+        self.assert_refused(entry, 'member count or byte total mismatch')
+
+    def test_verified_archive_byte_total(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['bytes'] = 5
+        self.write_archive_proof()
+        self.assert_refused(entry, 'member count or byte total mismatch')
+
+    def test_verified_archive_download_name(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['download'] = str(self.home / 'readback' / 'other.tar.gz')
+        self.write_archive_proof()
+        self.assert_refused(entry, 'archive path mismatch')
+
+    def test_verified_archive_held_tsv(self):
+        entry = self.archive_fixture()
+        self.write_archive_proof('notes/page.txt\tHOLD\n')
+        self.assert_refused(entry, 'held.tsv')
+
+    def test_verified_archive_scanner_status(self):
+        entry = self.archive_fixture()
+        self.proof['receipt'][0]['status'] = 'HOLD'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'scanner HOLD')
+
+    def test_verified_archive_missing_verify(self):
+        entry = self.archive_fixture()
+        (self.folder / 'verify.json').rename(self.folder / 'missing')
+        self.assert_refused(entry, 'verify.json')
+
+    def test_verified_archive_missing_recovery(self):
+        entry = self.archive_fixture()
+        (self.folder / 'recovery.json').rename(self.folder / 'missing')
+        self.assert_refused(entry, 'recovery.json')
+
+    def test_verified_archive_verify_status(self):
+        entry = self.archive_fixture()
+        self.proof['verify']['status'] = 'pending'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'verify.json status')
+
+    def test_verified_archive_recovery_status(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['status'] = 'pending'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'recovery.json status')
+
+    def test_verified_archive_pack_digest(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['sha256'] = '0' * 64
+        self.write_archive_proof()
+        self.assert_refused(entry, 'pack sha256')
+
+    def test_verified_archive_pack_size(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['archive_bytes'] = 101
+        self.write_archive_proof()
+        self.assert_refused(entry, 'pack size')
+
+    def test_verified_archive_drive_id(self):
+        entry = self.archive_fixture()
+        self.proof['recovery']['drive_id'] = 'other'
+        self.write_archive_proof()
+        self.assert_refused(entry, 'drive_id')
+
+    def test_verified_archive_manifest_digest(self):
+        entry = self.archive_fixture()
+        self.proof['MANIFEST']['files'][0] = dict(self.proof['MANIFEST']['files'][0], sha256='b' * 64)
+        self.write_archive_proof()
+        self.assert_refused(entry, 'MANIFEST.json')
+
+    def test_verified_archive_outside(self):
+        entry = self.archive_fixture()
+        outside = self.home / 'sample' / 'page.txt'
+        self.original.rename(outside)
+        self.assert_refused(dict(entry, path=str(outside)), 'docs.local')
+
+    def test_verified_archive_not_ignored(self):
+        self.assert_refused(self.archive_fixture(ignored=False), 'not ignored')
+
+    def test_verified_archive_tracked(self):
+        entry = self.archive_fixture()
+        subprocess.run(['git', '-C', str(self.home / 'sample'), 'add', '-f', '--', str(self.original)],
+                       env=self.module.git_env(), check=True)
+        self.assert_refused(entry, 'not ignored')
+
+    def test_verified_archive_other_repo(self):
+        self.assert_refused(self.archive_fixture(repository='other'), 'repository')
+
+    def test_verified_archive_symlink(self):
+        entry = self.archive_fixture()
+        dest = self.original.rename(self.home / 'copy')
+        self.original.symlink_to(dest)
+        self.assert_refused(entry, 'symlink')
+
+    def test_verified_archive_parent_symlink(self):
+        entry = self.archive_fixture()
+        dest = self.original.parent.rename(self.home / 'other')
+        self.original.parent.symlink_to(dest)
+        self.assert_refused(entry, 'symlink')
+
+    def test_verified_archive_directory(self):
+        entry = self.archive_fixture()
+        self.assert_refused(dict(entry, path=str(self.original.parent)), 'regular file')
+
+    def test_verified_archive_hard_link(self):
+        entry = self.archive_fixture()
+        os.link(self.original, self.home / 'copy')
+        self.assert_refused(entry, 'link count')
+
+    def test_verified_archive_changed_since_preview(self):
+        entry = self.archive_fixture()
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.original.write_bytes(b'Page')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('changed since preview', result.stderr)
+        self.assertEqual(self.original.read_bytes(), b'Page')
+
+    def test_verified_archive_late_change(self):
+        entry = self.archive_fixture()
+        check = self.module.confirm_root
+
+        def change(bound):
+            check(bound)
+            self.original.write_bytes(b'Page')
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'confirm_root', change)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.original.read_bytes(), b'Page')
+
+    def test_verified_archive_missing_key(self):
+        entry = self.archive_fixture()
+        del self.proof['receipt'][0]['heldMembers']
+        self.write_archive_proof()
+        self.assert_refused(entry, 'heldMembers')
+
+    def test_verified_archive_malformed(self):
+        entry = self.archive_fixture()
+        (self.folder / 'receipt.json').write_text('[')
+        self.assert_refused(entry, 'receipt.json')
+
+    def test_verified_archive_deny(self):
+        self.assert_refused(self.archive_fixture('notes/data.sqlite'), 'database deny list')
+
+    def test_verified_archive_busy(self):
+        entry = self.archive_fixture()
+        self.stub('lsof', 'exit 0')
+        self.assert_refused(entry, 'busy')
+
+    def test_verified_archive_batch_busy(self):
+        entry = self.archive_fixture()
+        other = self.original.with_name('other.txt')
+        other.write_bytes(b'page')
+        for record, key in ((self.proof['MANIFEST'], 'files'), (self.proof['receipt'][0], 'members'),
+                            (self.proof['recovery'], 'members')):
+            row = record[key][0]
+            record[key].append(dict(row, path=row['path'].replace('page.txt', 'other.txt')))
+        self.proof['receipt'][0]['files'] = 2
+        self.proof['recovery'].update(files=2, bytes=8)
+        self.proof['MANIFEST']['total_bytes'] = self.proof['pack']['source_bytes'] = 8
+        self.write_archive_proof()
+        self.stub('lsof', 'case "$*" in *other.txt*) echo busy;; esac; exit 1')
+        result = self.run_tool([entry, dict(entry, path=str(other))])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE', 'REFUSED'], result.stdout)
+        self.assertIn('busy:', result.stdout)
+
+    def test_verified_archive_new_hold_after_preview(self):
+        entry = self.archive_fixture()
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.write_archive_proof('notes/page.txt\treview\n')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(self.original.exists())
+
+    def test_verified_archive_receipt_pin(self):
+        entry = self.archive_fixture()
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.proof['verify']['drive_id'] = self.proof['recovery']['drive_id'] = 'different'
+        self.write_archive_proof()
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(self.original.exists())
+
+    def test_verified_archive_duplicate_key(self):
+        entry = self.archive_fixture()
+        path = self.folder / 'verify.json'
+        path.write_text('{"status":"pending",' + path.read_text()[1:])
+        self.assert_refused(entry, 'invalid verify.json')
+
+    def test_verified_archive_receipt_symlink(self):
+        entry = self.archive_fixture()
+        receipt = self.folder / 'MANIFEST.json'
+        receipt.symlink_to(receipt.rename(self.home / 'other'))
+        self.assert_refused(entry, 'invalid MANIFEST.json')
+
+    def test_verified_archive_no_checkout(self):
+        entry = self.archive_fixture()
+        (self.home / 'sample' / '.git').rename(self.home / 'metadata')
+        self.assert_refused(entry, 'Git repository root')
+
+    def test_verified_archive_pack_source(self):
+        entry = self.archive_fixture()
+        self.proof['pack']['local_path'] = str(self.home / 'other' / 'docs.local' / 'chapter')
+        self.write_archive_proof()
+        self.assert_refused(entry, 'repository source')
+
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
         app = self.home / parent / name
@@ -197,6 +536,684 @@ class GuardedRemoveTests(unittest.TestCase):
                          release={'repo': 'owner/app', 'tag': 'v' + version, 'asset': 'Fixture.zip'})
         row.update(overrides)
         return row
+
+    # ------------------------------------------------------------ retired checkouts
+    def fixture_git_env(self):
+        return {'HOME': str(self.home), 'PATH': os.environ.get('PATH', os.defpath),
+                'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': 'file',
+                'LC_ALL': 'C'}
+
+    def repo_git(self, *args):
+        result = subprocess.run(['git', *args], cwd=self.repo, capture_output=True, env=self.fixture_git_env())
+        self.assertEqual(result.returncode, 0)
+        return result.stdout
+
+    def retired(self, *, stash=False, edits=False):
+        self.driver_marker = self.base / 'driver-called'
+        self.repo = self.home / 'Gits/cmux'
+        self.repo.mkdir(parents=True)
+        self.repo_git('init', '-b', 'main')
+        self.repo_git('config', 'user.name', 'Fixture')
+        self.repo_git('config', 'user.email', 'fixture@example.org')
+        self.tracked = self.repo / 'file'
+        self.tracked.write_text('first\n')
+        (self.repo / '.gitignore').write_text('docs.local/\ndist/\n')
+        self.repo_git('add', '.')
+        self.repo_git('commit', '-m', 'first')
+        self.repo_git('tag', '-a', 'start', '-m', 'first')
+        self.repo_git('remote', 'add', 'origin', 'git@github.com:Fixture/sample.git')
+        self.advertised = self.base / 'advertised'
+        self.advertised.write_text('')
+        # Keep real Git for all local operations. No transports, even on a failed assertion.
+        self.stub('git', f'''
+for arg in "$@"; do
+  if [ "$arg" = ls-remote ]; then cat "{self.advertised}"; exit $?; fi
+done
+GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
+''')
+        self.stub('gh', 'test "$1 $2 $3 $4" = "pr list --repo Fixture/sample" || exit 2\necho "[]"')
+        self.bundle = self.base / 'archive.bundle'
+        self.patch = self.base / 'changes.patch'
+        patches = []
+        if stash:
+            (self.repo / 'new').write_bytes(b'\0extra')
+            self.tracked.write_text('stashed')
+            self.repo_git('stash', 'push', '-u')
+            saved = self.base / 'stash.patch'
+            saved.write_bytes(self.repo_git('stash', 'show', '-p', '--binary', '--include-untracked', 'stash@{0}'))
+            patches.append(str(saved))
+        self.repo_git('bundle', 'create', str(self.bundle), '--all')
+        if edits:
+            self.tracked.write_bytes(b'\0edit')
+            self.patch.write_bytes(self.repo_git('diff', '--binary', 'HEAD'))
+            patches.append(str(self.patch))
+        return self.entry(self.repo, 'retired-checkout', bundles=[str(self.bundle)], patches=patches)
+
+    def new_tip(self):
+        self.tracked.write_text('not bundled')
+        self.repo_git('commit', '-am', 'second')
+        return self.repo_git('rev-parse', 'HEAD').strip().decode()
+
+    def test_retired_archived(self):
+        entry = self.retired(stash=True, edits=True)
+        (self.repo / 'dist').mkdir()
+        (self.repo / 'dist/out').write_text('generated')
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_retired_unlisted(self):
+        entry = self.retired()
+        other = self.home / 'Gits/other'
+        self.repo.rename(other)
+        self.assert_refused(dict(entry, path=str(other)), 'path is not on scripts/lib/retired-checkouts.txt')
+
+    def test_retired_spelling(self):
+        entry = self.retired()
+        self.assert_refused(dict(entry, path=str(self.repo.with_name('CMUX'))), 'path is not on scripts/lib/')
+
+    def test_retired_branch(self):
+        entry = self.retired()
+        self.new_tip()
+        self.assert_refused(entry, 'refs/heads/main is in no named bundle and on no remote')
+
+    def test_retired_tag(self):
+        entry = self.retired()
+        self.repo_git('switch', '--detach')
+        self.new_tip()
+        self.repo_git('tag', 'lost')
+        self.repo_git('switch', 'main')
+        self.assert_refused(entry, 'refs/tags/lost is in no named bundle')
+
+    def test_retired_other_ref(self):
+        entry = self.retired()
+        self.repo_git('switch', '--detach')
+        self.repo_git('update-ref', 'refs/custom/save', self.new_tip())
+        self.repo_git('switch', 'main')
+        self.assert_refused(entry, 'refs/custom/save is in no named bundle')
+
+    def test_retired_detached(self):
+        entry = self.retired()
+        self.repo_git('switch', '--detach')
+        self.new_tip()
+        self.assert_refused(entry, 'HEAD is in no named bundle')
+
+    def test_retired_invalid_bundle(self):
+        entry = self.retired()
+        self.bundle.write_bytes(b'broken')
+        self.assert_refused(entry, 'bundle verify')
+
+    def test_retired_bundle_needs_local_history(self):
+        entry = self.retired()
+        self.new_tip()
+        thin = self.base / 'thin.bundle'
+        self.repo_git('bundle', 'create', str(thin), 'main', '^start')
+        self.assert_refused(dict(entry, bundles=[str(thin)]), 'bundle verify')
+
+    def test_retired_bundle_inside(self):
+        entry = self.retired()
+        inside = self.repo / 'archive.bundle'
+        self.bundle.rename(inside)
+        self.assert_refused(dict(entry, bundles=[str(inside)]), 'archive is inside')
+
+    def test_retired_stale_tracking(self):
+        entry = self.retired()
+        self.repo_git('switch', '--detach')
+        self.repo_git('update-ref', 'refs/remotes/origin/gone', self.new_tip())
+        self.repo_git('switch', 'main')
+        self.assert_refused(entry, 'refs/remotes/origin/gone is in no named bundle and on no remote')
+
+    def assert_config_refused(self, entry):
+        result = self.run_tool([entry])
+        self.assertFalse(self.driver_marker.exists())
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout)
+        self.assertIn('unsafe Git config', result.stdout)
+
+    def test_retired_clean_filter(self):
+        entry = self.retired(edits=True)
+        self.repo_git('config', 'filter.fixture.clean', f'touch "{self.driver_marker}" && cat')
+        (self.repo / '.git/info/attributes').write_text('file filter=fixture\n')
+        self.assert_config_refused(entry)
+
+    def test_retired_textconv(self):
+        entry = self.retired(stash=True)
+        Path(entry['patches'][0]).write_bytes(self.repo_git('show', '--format=oneline', '-p', '--binary', 'stash@{0}'))
+        self.repo_git('config', 'diff.fixture.textconv', f'touch "{self.driver_marker}" && cat')
+        (self.repo / '.git/info/attributes').write_text('file diff=fixture\n')
+        self.assert_config_refused(entry)
+
+    def test_retired_include_path(self):
+        entry = self.retired(edits=True)
+        included = self.base / 'included'
+        self.repo_git('config', '--file', str(included), 'filter.fixture.clean', f'touch "{self.driver_marker}" && cat')
+        self.repo_git('config', 'include.path', str(included))
+        (self.repo / '.git/info/attributes').write_text('file filter=fixture\n')
+        self.assert_config_refused(entry)
+
+    def test_retired_ssh_command(self):
+        entry = self.retired()
+        self.new_tip()
+        self.repo_git('config', 'core.sshCommand', f'touch "{self.driver_marker}"')
+        self.assert_config_refused(entry)
+
+    def test_retired_attributes(self):
+        entry = self.retired()
+        for path, attr in (('.git/info/attributes', 'filter'), ('nested/.gitattributes', 'diff')):
+            with self.subTest(path=path):
+                attrs = self.repo / path
+                attrs.parent.mkdir(exist_ok=True)
+                attrs.write_text(f'*.txt {attr}=fixture\n')
+                self.assert_refused(entry, 'unsafe Git attributes')
+                attrs.write_text('# no driver\n')
+
+    def test_retired_chained_insteadof(self):
+        entry = self.retired()
+        self.repo_git('remote', 'set-url', 'origin', 'x:sample.git')
+        self.repo_git('config', 'url.https://github.com/Fixture/.insteadOf', 'x:')
+        self.repo_git('config', f'url.{self.base}/.insteadOf', 'https://github.com/Fixture/')
+        self.assert_refused(entry, 'unsafe Git config')
+
+    def test_retired_local_remote(self):
+        entry = self.retired()
+        for key, url in (('pushurl', self.base.as_uri()), ('url', str(self.base))):
+            with self.subTest(key=key):
+                self.repo_git('config', 'remote.origin.' + key, url)
+                self.assert_refused(entry, 'invalid raw GitHub remote')
+                self.repo_git('config', 'remote.origin.' + key, 'https://github.com/Fixture/sample.git')
+
+    def retired_side_branch(self):
+        entry = self.retired()
+        main = self.repo_git('rev-parse', 'HEAD').strip().decode()
+        side = self.repo_git('commit-tree', 'HEAD^{tree}', '-m', 'side').strip().decode()
+        self.repo_git('branch', 'side', side)
+        self.advertised.write_text(f'{side}\trefs/heads/side\n')
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+        self.advertised.write_text(f'{main}\trefs/heads/main\n')
+        self.assert_refused(entry, 'refs/heads/side is in no named bundle and on no remote')
+        return entry, main, side
+
+    def test_retired_graft(self):
+        entry, main, side = self.retired_side_branch()
+        self.repo_git('config', 'advice.graftFileDeprecated', 'false')
+        grafts = self.repo / '.git/info/grafts'
+        grafts.parent.mkdir(exist_ok=True)
+        grafts.write_text(f'{main} {side}\n')
+        self.assert_refused(entry, '.git/info/grafts')
+        grafts.write_text('')
+        self.advertised.write_text(f'{side}\trefs/heads/side\n')
+        self.assert_refused(entry, '.git/info/grafts')
+
+    def test_retired_replace(self):
+        entry, main, side = self.retired_side_branch()
+        self.repo_git('replace', '--graft', main, side)
+        self.assertIn(side.encode(), self.repo_git('rev-list', main).splitlines())
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['REFUSED'])
+        # Even publishing the replacement and its parent cannot authorize this ref.
+        replacement = self.repo_git('rev-parse', f'refs/replace/{main}').strip().decode()
+        self.advertised.write_text(f'{replacement}\trefs/heads/published\n')
+        self.assert_refused(entry, 'refs/replace/')
+
+    def test_retired_remote_isolation(self):
+        entry = self.retired()
+        self.advertised.write_text(self.new_tip() + '\trefs/heads/main\n')
+        self.stub('git', f'''
+if [ "$PWD" = "{self.repo}" ]; then
+  test "$GIT_GRAFT_FILE" = /dev/null && test "$GIT_NO_REPLACE_OBJECTS" = 1 || exit 5
+  case " $* " in *" -c core.commitGraph=false "*) ;; *) exit 6 ;; esac
+  test "$GIT_CONFIG_NOSYSTEM" = 1 && test "$GIT_CONFIG_GLOBAL" = /dev/null || exit 2
+fi
+for last in "$@"; do :; done
+for arg in "$@"; do
+  if [ "$arg" = ls-remote ]; then
+    test "$GIT_CONFIG_NOSYSTEM" = 1 && test "$GIT_CONFIG_GLOBAL" = /dev/null || exit 2
+    test "$PWD" = / && test "$GIT_ALLOW_PROTOCOL" = https || exit 3
+    test "$last" = https://github.com/Fixture/sample.git || exit 4
+    cat "{self.advertised}"
+    exit $?
+  fi
+done
+GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
+''')
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_retired_deinitialized_submodule(self):
+        entry = self.retired()
+        source = self.base / 'source.git'
+        self.repo_git('clone', '--bare', '.', str(source))
+        self.repo_git('submodule', 'add', str(source), 'mod')
+        self.repo_git('commit', '-m', 'add submodule')
+        (self.repo / 'mod/file').write_text('unpublished\n')
+        self.repo_git('-C', 'mod', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org',
+                      'commit', '-am', 'unpublished')
+        self.repo_git('add', 'mod')
+        self.repo_git('commit', '-m', 'record updated gitlink')
+        self.repo_git('submodule', 'deinit', 'mod')
+        self.repo_git('bundle', 'create', str(self.bundle), '--all')
+        self.assert_refused(entry, 'unproven .git/modules')
+
+    def test_retired_lfs_objects(self):
+        entry = self.retired()
+        objects = self.repo / '.git/lfs/objects'
+        objects.mkdir(parents=True)
+        (objects / 'local').write_bytes(b'unpublished')
+        self.assert_refused(entry, 'unproven .git/lfs')
+
+    def test_retired_unknown_metadata(self):
+        entry = self.retired()
+        (self.repo / '.git/notes-local').write_text('keep')
+        self.assert_refused(entry, 'unproven .git/notes-local')
+
+    def test_retired_live_remote_ancestor(self):
+        entry = self.retired()
+        self.repo_git('branch', 'ancestor', self.new_tip())
+        self.tracked.write_text('third')
+        self.repo_git('commit', '-am', 'third')
+        self.advertised.write_bytes(self.repo_git('rev-parse', 'HEAD').strip() + b'\trefs/heads/published\n')
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+
+    def test_retired_no_patch(self):
+        entry = self.retired()
+        self.tracked.write_text('changed')
+        self.assert_refused(entry, 'working tree')
+
+    def test_retired_changed_patch(self):
+        entry = self.retired(edits=True)
+        self.patch.write_bytes(self.patch.read_bytes()[:-1] + b'x')
+        self.assert_refused(entry, 'working tree')
+
+    def test_retired_hidden_index(self):
+        entry = self.retired(edits=True)
+        self.tracked.write_text('only staged')
+        self.repo_git('add', 'file')
+        self.tracked.write_bytes(b'\0edit')
+        self.assert_refused(entry, 'staged')
+
+    def test_retired_untracked(self):
+        entry = self.retired()
+        (self.repo / 'lost').write_text('important')
+        self.assert_refused(entry, 'untracked')
+
+    def test_retired_stash(self):
+        entry = self.retired(stash=True)
+        self.assert_refused(dict(entry, patches=[]), 'stash@{0}')
+
+    def test_retired_uncovered_stash_commit(self):
+        entry = self.retired(stash=True)
+        self.tracked.write_text('second stash')
+        self.repo_git('stash', 'push')
+        self.patch.write_bytes(self.repo_git('stash', 'show', '-p', '--binary', '--include-untracked', 'stash@{0}'))
+        entry['patches'].append(str(self.patch))
+        # --all includes refs/stash, but the older stash lives only in its reflog.
+        self.repo_git('bundle', 'create', str(self.bundle), '--all')
+        self.assert_refused(entry, 'stash@{1} is in no named bundle and on no remote')
+
+    def test_retired_linked(self):
+        entry = self.retired()
+        self.repo_git('worktree', 'add', '--detach', str(self.base / 'linked'))
+        self.assert_refused(entry, 'linked worktree')
+
+    def test_retired_gitfile(self):
+        entry = self.retired()
+        original = self.home / 'Gits/original'
+        self.repo.rename(original)
+        self.repo = original
+        self.repo_git('worktree', 'add', '--detach', entry['path'])
+        self.assert_refused(entry, '.git must be a directory')
+
+    def test_retired_ignored(self):
+        entry = self.retired()
+        (self.repo / 'docs.local').mkdir()
+        (self.repo / 'docs.local/notes').write_text('important')
+        self.assert_refused(entry, '1 ignored path(s) outside build/cache directories: docs.local')
+
+    def test_retired_deny(self):
+        entry = self.retired()
+        (self.repo / '.env').write_text('fixture')
+        self.assert_refused(entry, 'contains secret (.env)')
+
+    def test_retired_nested_git(self):
+        entry = self.retired()
+        (self.repo / 'nested/.git').mkdir(parents=True)
+        self.assert_refused(entry, 'contains Git metadata: nested/.git')
+
+    def test_retired_open_branch(self):
+        entry = self.retired()
+        self.stub('gh', "echo '" + json.dumps([dict(headRefName='main', headRefOid=COMMIT,
+                                                    headRepositoryOwner={'login': 'EtanHey'})]) + "'")
+        self.assert_refused(entry, 'open PR')
+
+    def test_retired_open_commit(self):
+        entry = self.retired()
+        oid = self.repo_git('rev-parse', 'HEAD').decode().strip()
+        self.stub('gh', "echo '" + json.dumps([dict(headRefName='other', headRefOid=oid,
+                                                    headRepositoryOwner={'login': 'Fixture'})]) + "'")
+        self.assert_refused(entry, 'open PR')
+
+    def test_retired_gh_fails(self):
+        entry = self.retired()
+        self.stub('gh', 'exit 2')
+        self.assert_refused(entry, 'gh pr list failed')
+
+    def test_retired_changed_since_preview(self):
+        entry = self.retired()
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+        self.repo_git('branch', 'also-archived')
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(result))
+        self.assertIn('changed since preview', applied.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_retired_late_archive_change(self):
+        entry = self.retired(edits=True)
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: self.patch.write_bytes(b'gone'))])
+        self.assertIn('working tree', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_retired_archive_under_other_target(self):
+        entry = self.retired()
+        output = self.build_output()
+        archive = output / 'archive.bundle'
+        self.bundle.rename(archive)
+        result = self.run_tool([dict(entry, bundles=[str(archive)]), self.entry(output)])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('archive is inside another manifest target', result.stdout)
+
+    # ------------------------------------------------------------ mixed kinds: one row's target vs another's proof
+    def member_bytes(self, data):
+        """Make the verified-archive member hold data, with receipts that agree."""
+        self.original.write_bytes(data)
+        size, digest = len(data), hashlib.sha256(data).hexdigest()
+        for rows in (self.proof['MANIFEST']['files'], self.proof['receipt'][0]['members'],
+                     self.proof['recovery']['members']):
+            rows[0].update(bytes=size, sha256=digest)
+        self.proof['MANIFEST']['total_bytes'] = self.proof['recovery']['bytes'] = size
+        self.proof['pack']['source_bytes'] = size
+        self.write_archive_proof()
+
+    def assert_conflict(self, manifest, keep):
+        """Every row refuses with one manifest-conflict reason in preview, apply skips every row,
+        and every path in keep survives."""
+        rows = len(manifest)
+        preview = self.run_tool(manifest)
+        self.assertEqual(self.verdicts(preview), ['REFUSED'] * rows, preview.stdout + preview.stderr)
+        self.assertEqual(preview.stdout.count('manifest conflict'), rows, preview.stdout)
+        applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(applied.stdout.count('SKIPPED'), rows, applied.stdout + applied.stderr)
+        for path in keep:
+            self.assertTrue(path.exists(), path)
+
+    def proof_as_member(self, proof):
+        checkout = self.retired(edits=True)
+        member = self.archive_fixture()
+        self.member_bytes(getattr(self, proof).read_bytes())
+        getattr(self, proof).unlink()
+        key = 'bundles' if proof == 'bundle' else 'patches'
+        checkout[key] = [str(self.original)]
+        return checkout, member
+
+    def member_is_proof(self, proof, member_first):
+        checkout, member = self.proof_as_member(proof)
+        self.assert_conflict([member, checkout] if member_first else [checkout, member],
+                             [self.original, self.tracked])
+
+    def test_mixed_member_is_bundle_checkout_first(self):
+        self.member_is_proof('bundle', member_first=False)
+
+    def test_mixed_member_is_bundle_member_first(self):
+        self.member_is_proof('bundle', member_first=True)
+
+    def test_mixed_member_is_patch_checkout_first(self):
+        self.member_is_proof('patch', member_first=False)
+
+    def test_mixed_member_is_patch_member_first(self):
+        self.member_is_proof('patch', member_first=True)
+
+    def receipts_in_checkout(self, member_first):
+        checkout = self.retired()
+        member = self.archive_fixture()
+        folder = self.repo / 'dist' / self.folder.name
+        folder.parent.mkdir()
+        self.folder.rename(folder)
+        member['receipt_dir'] = str(folder)
+        self.assert_conflict([member, checkout] if member_first else [checkout, member],
+                             [folder / 'verify.json', self.original, self.tracked])
+
+    def test_mixed_receipts_inside_checkout_checkout_first(self):
+        self.receipts_in_checkout(member_first=False)
+
+    def test_mixed_receipts_inside_checkout_member_first(self):
+        self.receipts_in_checkout(member_first=True)
+
+    def disjoint(self, member_first):
+        checkout = self.retired(edits=True)
+        member = self.archive_fixture()
+        result = self.apply_with([member, checkout] if member_first else [checkout, member])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('REMOVED'), 2, result.stdout)
+        self.assertFalse(self.repo.exists())
+        self.assertFalse(self.original.exists())
+        for proof in (self.bundle, self.patch, self.folder / 'pack.json'):
+            self.assertTrue(proof.exists(), proof)
+
+    def test_mixed_disjoint_checkout_first(self):
+        self.disjoint(member_first=False)
+
+    def test_mixed_disjoint_member_first(self):
+        self.disjoint(member_first=True)
+
+    # Round-2 cases: the authority record is a proof; every pair is found; identity beats link count.
+    def authority_under_build_output(self, bundle_first):
+        bundle = self.candidate_entry(self.candidate())
+        output = self.build_output('proj/dist')
+        record = output / 'RULINGS.md'
+        Path(bundle['authority_file']).rename(record)
+        bundle['authority_file'] = str(record)
+        other = self.entry(output)
+        self.assert_conflict([bundle, other] if bundle_first else [other, bundle], [record, output])
+
+    def test_mixed_authority_under_build_output_bundle_first(self):
+        self.authority_under_build_output(bundle_first=True)
+
+    def test_mixed_authority_under_build_output_output_first(self):
+        self.authority_under_build_output(bundle_first=False)
+
+    def authority_is_member(self, bundle_first):
+        bundle = self.candidate_entry(self.candidate())
+        member = self.archive_fixture()
+        record = Path(bundle['authority_file'])
+        self.member_bytes(record.read_bytes())
+        record.unlink()
+        bundle['authority_file'] = str(self.original)
+        self.assert_conflict([bundle, member] if bundle_first else [member, bundle],
+                             [self.original, Path(bundle['path'])])
+
+    def test_mixed_authority_is_member_bundle_first(self):
+        self.authority_is_member(bundle_first=True)
+
+    def test_mixed_authority_is_member_member_first(self):
+        self.authority_is_member(bundle_first=False)
+
+    def shared_receipts_under_build_output(self, output_first):
+        page = self.archive_fixture()
+        other = self.original.with_name('other.txt')
+        other.write_bytes(b'page')
+        for record, key in ((self.proof['MANIFEST'], 'files'), (self.proof['receipt'][0], 'members'),
+                            (self.proof['recovery'], 'members')):
+            row = record[key][0]
+            record[key].append(dict(row, path=row['path'].replace('page.txt', 'other.txt')))
+        self.proof['receipt'][0]['files'] = 2
+        self.proof['recovery'].update(files=2, bytes=8)
+        self.proof['MANIFEST']['total_bytes'] = self.proof['pack']['source_bytes'] = 8
+        self.write_archive_proof()
+        output = self.build_output('proj/dist')
+        folder = output / self.folder.name
+        self.folder.rename(folder)
+        page['receipt_dir'] = str(folder)
+        rows = [self.entry(output), page, dict(page, path=str(other))]
+        self.assert_conflict(rows if output_first else rows[::-1],
+                             [self.original, other, folder / 'verify.json', output])
+
+    def test_mixed_shared_receipts_under_build_output_output_first(self):
+        self.shared_receipts_under_build_output(output_first=True)
+
+    def test_mixed_shared_receipts_under_build_output_output_last(self):
+        self.shared_receipts_under_build_output(output_first=False)
+
+    def bundle_hard_linked_to_member(self, member_first):
+        checkout, member = self.proof_as_member('bundle')
+        link = self.home / 'bundles' / 'linked.bundle'
+        link.parent.mkdir()
+        os.link(self.original, link)
+        checkout['bundles'] = [str(link)]
+        self.assert_conflict([member, checkout] if member_first else [checkout, member],
+                             [self.original, link, self.tracked])
+
+    def test_mixed_bundle_hard_linked_checkout_first(self):
+        self.bundle_hard_linked_to_member(member_first=False)
+
+    def test_mixed_bundle_hard_linked_member_first(self):
+        self.bundle_hard_linked_to_member(member_first=True)
+
+    def test_retired_archive_symlink(self):
+        entry = self.retired()
+        link = self.base / 'link'
+        link.symlink_to(self.bundle)
+        self.assert_refused(dict(entry, bundles=[str(link)]), 'without symlinks')
+
+    def test_retired_incremental(self):
+        entry = self.retired()
+        self.new_tip()
+        thin = self.base / 'thin.bundle'
+        self.repo_git('bundle', 'create', str(thin), 'main', '^start')
+        entry['bundles'].append(str(thin))
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+
+    def test_retired_combined_stash(self):
+        entry = self.retired(stash=True)
+        Path(entry['patches'][0]).write_bytes(self.repo_git('show', '--format=oneline', '-p', '--binary', 'stash@{0}'))
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+
+    def test_retired_older_stash_missing_patch(self):
+        entry = self.retired(stash=True)
+        self.tracked.write_text('another stash')
+        self.repo_git('stash', 'push')
+        self.patch.write_bytes(self.repo_git('stash', 'show', '-p', '--binary', '--include-untracked', 'stash@{0}'))
+        self.assert_refused(dict(entry, patches=[str(self.patch)]), 'stash@{1}')
+
+    def test_retired_malformed_gh(self):
+        entry = self.retired()
+        self.stub('gh', "echo '[{}]'")
+        self.assert_refused(entry, 'gh pr list returned incomplete')
+
+    def test_retired_hidden_edit(self):
+        entry = self.retired()
+        self.repo_git('update-index', '--assume-unchanged', 'file')
+        self.tracked.write_text('hidden')
+        self.assert_refused(entry, 'index has hidden')
+
+    def test_retired_final_checks_reach_bound_removal(self):
+        entry = self.retired(stash=True, edits=True)
+        with mock.patch.object(self.module, 'remove_bound') as remove:
+            result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        remove.assert_called_once()
+        self.assertIn('.git/HEAD', remove.call_args.args[1])
+        self.assertTrue(self.tracked.exists())
+
+    # ------------------------------------------------------------ release asset copies
+    def asset_copy(self, files=('Fixture.zip',), *, tag_name='v1.2.3', draft=False, digest=True):
+        folder = self.home / 'build/1.2.3'
+        folder.mkdir(parents=True)
+        assets = []
+        for name in files:
+            data = name.encode()
+            (folder / name).write_bytes(data)
+            asset = {'name': name}
+            if digest:
+                asset['digest'] = 'sha256:' + hashlib.sha256(data).hexdigest()
+            assets.append(asset)
+        view = {'tagName': tag_name, 'assets': assets}
+        if draft is not None:
+            view['isDraft'] = draft
+        (self.release_dir / 'v1.2.3.json').write_text(json.dumps(view))
+        return folder, self.entry(folder, 'release-asset-copy', release={'repo': 'owner/app', 'tag': 'v1.2.3'})
+
+    def test_asset_copy_matches(self):
+        folder, entry = self.asset_copy(('Fixture.zip', 'Notes.txt'))
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+        self.assertEqual((folder / 'Fixture.zip').read_bytes(), b'Fixture.zip')
+
+    def test_asset_copy_extra_file(self):
+        folder, entry = self.asset_copy()
+        (folder / 'extra').write_bytes(b'local')
+        self.assert_refused(entry, 'no single asset named extra')
+
+    def test_asset_copy_subfolder(self):
+        folder, entry = self.asset_copy()
+        (folder / 'nested').mkdir()
+        self.assert_refused(entry, 'nested is not a regular file')
+
+    def test_asset_copy_symlink(self):
+        folder, entry = self.asset_copy()
+        (folder / 'link').symlink_to('Fixture.zip')
+        self.assert_refused(entry, 'link is not a regular file')
+
+    def test_asset_copy_changed_byte(self):
+        folder, entry = self.asset_copy(('Fixture.zip', 'Notes.txt'))
+        (folder / 'Notes.txt').write_bytes(b'Notes.txX')
+        self.assert_refused(entry, 'Notes.txt sha256 does not match owner/app v1.2.3 asset digest')
+
+    def test_asset_copy_wrong_name(self):
+        folder, entry = self.asset_copy()
+        (folder / 'Fixture.zip').rename(folder / 'Other.zip')
+        self.assert_refused(entry, 'no single asset named Other.zip')
+
+    def test_asset_copy_missing_digest(self):
+        _, entry = self.asset_copy(digest=False)
+        self.assert_refused(entry, 'Fixture.zip has no sha256 digest')
+
+    def test_asset_copy_empty(self):
+        _, entry = self.asset_copy(())
+        self.assert_refused(entry, 'release-asset-copy: directory is empty')
+
+    def test_asset_copy_wrong_repo(self):
+        _, entry = self.asset_copy()
+        entry['release']['repo'] = 'other/project'
+        self.assert_refused(entry, 'unexpected gh release view v1.2.3 --repo other/project')
+
+    def test_asset_copy_tag_mismatch(self):
+        _, entry = self.asset_copy(tag_name='v1.2.4')
+        self.assert_refused(entry, 'owner/app v1.2.3 is not a published release')
+
+    def test_asset_copy_isdraft_missing(self):
+        _, entry = self.asset_copy(draft=None)
+        self.assert_refused(entry, 'owner/app v1.2.3 is not a published release')
+
+    def test_asset_copy_draft(self):
+        _, entry = self.asset_copy(draft=True)
+        self.assert_refused(entry, 'owner/app v1.2.3 is not a published release')
+        # The asset-specific check would mask a regression in the shared lookup.
+        with mock.patch.dict(os.environ, self.child_env(), clear=True):
+            with self.assertRaisesRegex(self.module.Refused, 'is not a published release'):
+                self.module.release_view('owner/app', 'v1.2.3')
+
+    def test_asset_copy_keeps_deny_lists(self):
+        _, entry = self.asset_copy(('state.db',))
+        self.assert_refused(entry, 'contains database (state.db)')
+
+    def test_asset_copy_outside_home(self):
+        _, entry = self.asset_copy()
+        self.assert_refused(dict(entry, path=str(self.release_dir)), 'outside the home')
+
+    def test_asset_copy_forbids_asset_field(self):
+        _, entry = self.asset_copy()
+        entry['release']['asset'] = 'Fixture.zip'
+        self.assert_refused(entry, 'release-asset-copy: release must contain only')
 
     # ------------------------------------------------------------ happy paths
     def test_build_output_preview_then_apply(self):
@@ -446,8 +1463,7 @@ class GuardedRemoveTests(unittest.TestCase):
         target = self.build_output()
         path = self.base / 'manifest.json'
         path.write_text(json.dumps([self.entry(target)]))
-        env = {'HOME': str(self.home), 'PATH': str(self.bin) + os.pathsep + os.environ.get('PATH', '')}
-        result = subprocess.run([sys.executable, str(SCRIPT), '--manifest', str(path)], env=env,
+        result = subprocess.run([sys.executable, str(SCRIPT), '--manifest', str(path)], env=self.child_env(),
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('passwd home', result.stderr)
@@ -456,7 +1472,7 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def test_receipt_dir_inside_a_repo_is_refused(self):
         target = self.build_output()
-        subprocess.run(['git', 'init', '-q', str(self.home)], check=True)
+        subprocess.run(['git', 'init', '-q', str(self.home)], check=True, env=self.child_env(stubs=False))
         result = self.run_tool([self.entry(target)])
         self.assertEqual(result.returncode, 2)
         self.assertIn('inside a Git work tree', result.stderr)
@@ -464,7 +1480,7 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def test_receipt_dir_needs_git_to_say_not_a_repo(self):
         target = self.build_output()
-        subprocess.run(['git', 'init', '-q', str(self.home)], check=True)
+        subprocess.run(['git', 'init', '-q', str(self.home)], check=True, env=self.child_env(stubs=False))
         self.stub('git', 'echo "fatal: fixture git error" >&2; exit 128')
         result = self.run_tool([self.entry(target)])
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -480,7 +1496,8 @@ class GuardedRemoveTests(unittest.TestCase):
                 shutil.rmtree(self.home)
                 self.home.mkdir()
                 target = self.build_output()
-                subprocess.run(['git', 'init', '-q', '--bare', str(self.home / where)], check=True)
+                subprocess.run(['git', 'init', '-q', '--bare', str(self.home / where)], check=True,
+                               env=self.child_env(stubs=False))
                 result = self.run_tool([self.entry(target)])
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn('bare repository', result.stderr)
@@ -491,7 +1508,7 @@ class GuardedRemoveTests(unittest.TestCase):
         # The receipt directory exists, so discovery starts there; the ceiling would stop it
         # before it reaches the repository at the home.
         target = self.build_output()
-        subprocess.run(['git', 'init', '-q', str(self.home)], check=True)
+        subprocess.run(['git', 'init', '-q', str(self.home)], check=True, env=self.child_env(stubs=False))
         (self.home / '.golems/guarded-remove').mkdir(parents=True)
         result = self.run_tool([self.entry(target)], extra_env={'GIT_CEILING_DIRECTORIES': str(self.home)})
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -511,6 +1528,14 @@ class GuardedRemoveTests(unittest.TestCase):
         with mock.patch.object(self.module.os.path, 'ismount', lambda p: Path(p) == target):
             with self.assertRaisesRegex(self.module.Refused, 'mount point'):
                 self.module.check_path(target, self.home)
+
+    def test_check_path_refuses_archive_file_and_retired_together(self):
+        target = self.build_output()
+        with mock.patch.object(self.module, 'open_parent') as opened:
+            with self.assertRaisesRegex(self.module.Refused, 'archive_file and retired cannot both be set'):
+                self.module.check_path(target, self.home, archive_file=True, retired=True)
+        opened.assert_not_called()
+        self.assertTrue(target.exists())
 
     # ------------------------------------------------------------ preview / apply binding
     def test_tree_change_after_preview_refuses_apply(self):
@@ -1138,11 +2163,12 @@ class GuardedRemoveTests(unittest.TestCase):
         app = self.candidate()
         sleeper = app / 'Contents/MacOS/Fixture'
         sleeper.write_bytes(Path('/bin/sleep').read_bytes())
-        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True)
+        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True,
+                       env=self.child_env(stubs=False))
         children = []
 
         def start():
-            children.append(subprocess.Popen([str(sleeper), '30']))
+            children.append(subprocess.Popen([str(sleeper), '30'], env=self.child_env(stubs=False)))
         real = self.module._process_executables_from_kernel
         try:
             applied = self.apply_with([self.candidate_entry(app)], patches=[
@@ -1368,9 +2394,10 @@ class GuardedRemoveTests(unittest.TestCase):
         # A plain byte copy (copy2 would carry the restricted flag), re-signed ad hoc: the kernel
         # kills a platform binary that runs from outside its sealed location.
         sleeper.write_bytes(Path('/bin/sleep').read_bytes())
-        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True)
+        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True,
+                       env=self.child_env(stubs=False))
         real = self.module._process_executables_from_kernel
-        child = subprocess.Popen([str(sleeper), '30'])
+        child = subprocess.Popen([str(sleeper), '30'], env=self.child_env(stubs=False))
         try:
             listed = dict(real())
             self.assertEqual(os.path.realpath(listed[child.pid]), str(sleeper))
@@ -1388,6 +2415,12 @@ GH_STUB = r'''
 release="@RELEASE@"
 case "$1 $2" in
   "release view")
+    if [ "$#" -ne 7 ] || [ "$1" != release ] || [ "$2" != view ] || [ "$3" != v1.2.3 ] ||
+       [ "$4" != --repo ] || [ "$5" != owner/app ] ||
+       [ "$6" != --json ] || [ "$7" != tagName,isDraft,assets ]; then
+      echo "unexpected gh $* (expected release view v1.2.3 --repo owner/app --json tagName,isDraft,assets)" >&2
+      exit 1
+    fi
     file="$release/$3.json"
     [ -f "$file" ] || { echo "release not found" >&2; exit 1; }
     cat "$file" ;;

@@ -32,10 +32,34 @@ selection pending independent reconciliation. v1 cannot certify an outside
 exception or detect omitted export rows. reconciliation_required always applies
 even to a complete local selection. Compare against an independent denominator.
 Shell prefixes match simple commands including env/assignments and sh, bash
-or zsh -c/-lc. Unexplained wrappers are flagged for adjudication. Undated
+or zsh -c/-lc. Analyze bare and double-quoted $(...) recursively. Hold a
+computed executable or wrapper argument with its substitution class. A quoted
+heredoc delimiter protects literal data. With an unquoted delimiter, analyze
+substitutions too. Shells reading stdin run the body as a script. Other known
+interpreters, ssh and unexplained wrappers hold for adjudication. Undated
 evidence and incomplete live tails are reported per unit. A valid inventory
 can be incomplete. Inspect coverage and exclusions before claiming coverage.
 Keep all outputs private. Discovery needs the adjacent coverage.json receipt.
+
+For diagnostics only, add --adjudicate-reasons to a domain inventory-census
+with an explicit --claude-root. It prints one JSON object with Claude units
+(hashed unit_id, existing uncertainty, adjudicate_reasons) and batch totals.
+It writes no census artifacts and changes no selection, admission or hold.
+Each label counts once per flagged line per copy. Two causes on one line
+count under both. ambiguous_path also counts each affected tracked interval
+once across copies. Graph causes count once per affected unit.
+Add --reason-classes to split unsupported_shell_syntax and unknown_shell_wrapper
+into class counts in each unit and in totals. The first class per label on a
+line wins. WRAPPER_NAMES and WRAPPER_COUNT_CLASSES in condense.py list the
+wrapper classes. Unlisted names count as other. Other labels keep their integer counts.
+grep, egrep, fgrep, rg, jq and yq use -c for counting or formatting.
+Shell labels: bash_c_escaped_substitution, heredoc_interpreter_stdin,
+piped_shell_stdin, xargs_prefix_stdin,
+unknown_shell_wrapper, embedded_command_prefix, invalid_shell_input,
+unsupported_command, unsupported_shell_syntax, wrapper_depth.
+Record labels: ambiguous_path, open_tail, undated_cwd, undated_tool_call,
+undated_identity. Graph labels: missing_parent_id, conflicting_parents,
+missing_parent, cyclic_ancestry, ancestor_adjudicate.
 
 Defaults scan ~/.claude/projects, ~/.codex/sessions and ~/.codex/archived_sessions.
 Reads nested *.jsonl including Claude subagents, plus *.jsonl.gz in domain mode.
@@ -1018,37 +1042,198 @@ def tracking_export(path, cutoff):
     return tracked
 
 
-def simple_commands(command):
-    """Yield (argv, receives_pipe) at unquoted operators. Arrays are already tokenized."""
+SHELL_OPERATORS = {"<<": "heredoc", "$(": "command_substitution", "<(": "process_substitution",
+                   ">(": "process_substitution", "`": "backtick", "'": "unterminated_quote",
+                   '"': "unterminated_quote"}
+WRAPPER_NAMES = {"timeout", "nohup", "env", "sudo", "xargs", "nice", "time", "caffeinate",
+                 "uv", "npx", "bunx", "pnpm", "poetry", "pipx", "docker", "ssh", "bash", "sh", "zsh",
+                 "python", "python3", "node", "ruby", "perl", "fish", "dash", "ksh", "osascript",
+                 "deno", "bun", "gtimeout", "script", "su", "screen", "tmux", "ash", "csh", "tcsh", "mksh"}
+# For these tools -c is a count or format flag.
+NON_SCRIPT_C = {"grep", "egrep", "fgrep", "rg", "jq", "yq"}
+# Count classes for the hold only. Membership does not imply a launcher.
+WRAPPER_COUNT_CLASSES = {
+    "jq", "yq", "grep", "egrep", "fgrep", "rg", "ag", "wc", "head", "tail", "cut",
+    "awk", "gawk", "sed", "sort", "uniq", "tr",
+    "psql", "mysql", "sqlite3", "redis-cli", "duckdb",
+    "git", "gh", "npm", "yarn", "pip", "pip3", "make", "cargo", "go", "swift", "xcrun",
+    "codex", "claude", "gemini",
+    "python3.9", "python3.10", "python3.11", "python3.12", "python3.13", "python3.14",
+    "tar",   # -c creates an archive from paths that may contain spaces.
+    "gzip",  # -c writes compressed file contents to stdout.
+    "bzip2", # -c streams compressed output for named files.
+    "xz",    # -c sends output to stdout for a given path.
+}
+REASON_CLASSES = {
+    "unsupported_shell_syntax": {*SHELL_OPERATORS.values(), "quoted_substitution", "shlex_error"},
+    "unknown_shell_wrapper": WRAPPER_NAMES | WRAPPER_COUNT_CLASSES | {"other"},
+}
+
+
+class UnsupportedShellSyntax(ValueError):
+    """Only a fixed parser class, never the rejected text."""
+
+
+SHELL_TOKEN = re.compile(
+    r"""\\.|'[^']*'|"|(?<![^\s;|&(])#[^\n]*|&&|(?<![<>])&(?!>)|\|\||[;|\n]|<<|[$<>]\(|[\x60'()]|\bcase\b""", re.S)
+DOUBLE_TOKEN = re.compile(r'\\.|"|\$\(|`', re.S)
+BODY_TOKEN = re.compile(r'\\[\\$`\n]|\$\(|`')
+DELIMITER = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\\\n]+)"|([\w./-]+))(?=[ \t\n;&|<>])""")
+STDIN_INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "ssh", "osascript", "deno", "bun"}
+COMMAND_RUNNERS = {"exec", "command", "builtin", "eval", "source", "."}
+OPAQUE_STDIN_WRAPPERS = WRAPPER_NAMES - {"bash", "sh", "zsh", "ssh", "xargs"}
+# NUL cannot occur in a shell word. Keep the class through shlex and word concatenation.
+SUBSTITUTION_WORD = "\0{}\0"
+SUBSTITUTION_MARKER = re.compile(r"\0(command_substitution|quoted_substitution)\0")
+
+
+def read_heredoc(text, start):
+    """Return the header span, the lines to skip and the receiving command's input."""
+    delimiter = DELIMITER.match(text, start)
+    if not delimiter:
+        raise UnsupportedShellSyntax("heredoc")
+    tabs, single, double, bare = delimiter.groups()
+    word = single or double or bare
+    newline = text.find("\n", delimiter.end())
+    if newline < 0:
+        raise UnsupportedShellSyntax("heredoc")
+    pos = newline + 1
+    while pos < len(text):
+        end = text.find("\n", pos)
+        if end < 0:
+            end = len(text)
+        line = text[pos:end]
+        if (line.lstrip("\t") if tabs else line) == word:
+            body = text[newline + 1:pos]
+            if tabs:
+                body = re.sub(r"^\t+", "", body, flags=re.M)
+            return delimiter.end(), newline, end + 1, (body, bare is not None)
+        # A continued line can swallow or form the delimiter.
+        if bare and line.endswith("\\"):
+            raise UnsupportedShellSyntax("heredoc")
+        pos = end + 1
+    raise UnsupportedShellSyntax("heredoc")
+
+
+def substitution_end(text, start, depth, kind="command_substitution"):
+    if text.startswith("$((", start):
+        raise UnsupportedShellSyntax("command_substitution")
+    if depth >= 5:
+        raise ValueError("wrapper depth")
+    for op, _, end, _ in shell_tokens(text, start + 2, depth + 1, kind):
+        if op == ")":
+            return end
+    raise UnsupportedShellSyntax(kind)
+
+
+def shell_tokens(text, pos, depth, closing=None):
+    """Scan one quote scope. A nested substitution has its own quotes and comments."""
+    quoted = False
+    pending = None
+    while match := (DOUBLE_TOKEN if quoted else SHELL_TOKEN).search(text, pos):
+        start, pos = match.span()
+        op = match.group()
+        if pending and pos > pending[0] and start != pending[0]:
+            raise UnsupportedShellSyntax("heredoc")
+        if op == '"':
+            quoted = not quoted
+        elif op == "$(":
+            kind = "quoted_substitution" if quoted else "command_substitution"
+            pos = substitution_end(text, start, depth, kind)
+            yield op, start, pos, (text[start + 2:pos - 1], kind)
+        elif op == "<<":
+            if pending:
+                raise UnsupportedShellSyntax("heredoc")
+            pos, newline, after, body = read_heredoc(text, start)
+            pending = newline, after
+            yield op, start, pos, body
+        elif op in SHELL_OPERATORS:
+            if quoted:
+                raise UnsupportedShellSyntax("quoted_substitution")
+            raise UnsupportedShellSyntax(SHELL_OPERATORS[op])
+        elif op in ("case", "(", ")"):
+            if closing:
+                if op != ")" or pending:
+                    raise UnsupportedShellSyntax(closing)
+                yield op, start, pos, None
+                return
+        elif op in ("&&", "&", "||", ";", "|", "\n") or op.startswith("#"):
+            if op == "\n" and pending:
+                pos = pending[1]
+                pending = None
+            yield op, start, pos, None
+    if closing:
+        raise UnsupportedShellSyntax(closing)
+    if quoted:
+        raise UnsupportedShellSyntax("unterminated_quote")
+    if pending:
+        raise UnsupportedShellSyntax("heredoc")
+
+
+def expand_heredoc(body, depth, scripts):
+    """Quotes are ordinary data here. Only the outer shell's expansions run."""
+    parts = []
+    pos = 0
+    while match := BODY_TOKEN.search(body, pos):
+        parts.append(body[pos:match.start()])
+        if match.group() == "`":
+            raise UnsupportedShellSyntax("backtick")
+        if match.group() == "$(":
+            pos = substitution_end(body, match.start(), depth)
+            scripts.append(body[match.end():pos - 1])
+            parts.append(SUBSTITUTION_WORD.format("command_substitution"))
+        else:
+            parts.append(match.group()[1:])
+            pos = match.end()
+    return "".join(parts) + body[pos:]
+
+
+def simple_commands(command, depth):
+    """Yield argv, pipe flag, substitutions and optional stdin for each command."""
     if isinstance(command, list) and all(isinstance(arg, str) for arg in command):
-        yield command, False
+        yield command, False, [], None
         return
     if not isinstance(command, str):
         raise ValueError("unsupported command")
-    # Keep quoted/escaped operators inside arguments, including nested shell scripts.
     start, piped = 0, False
-    tokens = (r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*"""
-              r"""|&&|(?<![<>])&(?!>)|\|\||[;|\n]|<<|[$<>]\(|[\x60'"]""")
-    for token in re.finditer(tokens, command, re.S):
-        op = token.group()
-        # Double quotes still allow substitution. Ignore escaped dollars and backticks.
-        if op.startswith('"') and re.search(r"\$\(|`", re.sub(r"\\.", " ", op)):
-            raise ValueError("unsupported shell syntax")
-        if op in ("<<", "$(", "<(", ">(", "`", "'", '"'):
-            raise ValueError("unsupported shell syntax")
-        if op in ("&&", "&", "||", ";", "|", "\n") or op.startswith("#"):
-            argv = shlex.split(command[start:token.start()])
-            if argv:
-                yield argv, piped
+    parts, scripts, stdin = [], [], None
+    for op, left, right, data in shell_tokens(command, 0, depth):
+        parts.append(command[start:left])
+        start = right
+        if op == "$(":
+            script, kind = data
+            scripts.append(script)
+            parts.append(SUBSTITUTION_WORD.format(kind))
+        elif op == "<<":
+            # Remove only the heredoc redirection, including an explicit stdin fd.
+            fd = re.search(r"(?<!\S)(\d+)$", parts[-1])
+            if fd:
+                if fd[1] != "0":
+                    raise UnsupportedShellSyntax("heredoc")
+                parts[-1] = parts[-1][:fd.start()]
+            body, expand = data
+            stdin = expand_heredoc(body, depth, scripts) if expand else body
+            parts.append(" ")
+        else:
+            argv = shlex.split("".join(parts))
+            if argv or scripts or stdin is not None:
+                yield argv, piped, scripts, stdin
                 piped = op == "|"
-            start = token.end()
-    yield shlex.split(command[start:]), piped
+            parts, scripts, stdin = [], [], None
+    yield shlex.split("".join(parts) + command[start:]), piped, scripts, stdin
 
 
-def shell_operations(command, prefixes, depth=0):
+def shell_operations(command, prefixes, depth=0, *, causes=None):
+    def adjudicate(label):
+        if causes is not None:
+            causes.setdefault(label)
+        return "adjudicate"
+
     if depth > 5:
         raise ValueError("wrapper depth")
-    for argv, piped in simple_commands(command):
+    for argv, piped, scripts, stdin in simple_commands(command, depth):
+        for inner in scripts:
+            yield from shell_operations(inner, prefixes, depth + 1, causes=causes)
         i = 0
         while i < len(argv) and (argv[i] in ("env", "/usr/bin/env") or re.match(r"^[A-Za-z_]\w*=", argv[i])):
             i += 1
@@ -1056,24 +1241,47 @@ def shell_operations(command, prefixes, depth=0):
         if not argv:
             continue
         executable = os.path.basename(argv[0])
+        if stdin is not None and re.match(r"^\d*[<>]|^&>", argv[0]):
+            # A redirect alone is data. More words can hide the stdin consumer.
+            if len(argv) == 1 or (len(argv) == 2 and re.fullmatch(r"(?:\d*|&)>>?", argv[0])):
+                continue
+            raise UnsupportedShellSyntax("heredoc")
+        # A runner can consume the heredoc even via a substituted argument.
+        if stdin is not None and executable in COMMAND_RUNNERS:
+            raise UnsupportedShellSyntax("heredoc")
+        words = argv if executable in WRAPPER_NAMES or executable in COMMAND_RUNNERS else argv[:1]
+        for word in words:
+            if marker := SUBSTITUTION_MARKER.search(word):
+                raise UnsupportedShellSyntax(marker[1])
+        if stdin is not None and executable in STDIN_INTERPRETERS:
+            yield adjudicate("heredoc_interpreter_stdin")
+            continue
+        if stdin is not None and executable in OPAQUE_STDIN_WRAPPERS:
+            raise UnsupportedShellSyntax("heredoc")
         if executable in ("bash", "sh", "zsh"):
             if len(argv) >= 3 and argv[1] in ("-c", "-lc"):
                 script = argv[2]
                 # shlex can retain escapes the outer shell removes inside double
                 # quotes. An argv array has no such outer shell to interpret them.
                 if isinstance(command, str) and (r"\$(" in script or r"\`" in script):
-                    yield "adjudicate"
+                    yield adjudicate("bash_c_escaped_substitution")
                 else:
-                    yield from shell_operations(script, prefixes, depth + 1)
+                    yield from shell_operations(script, prefixes, depth + 1, causes=causes)
+                continue
+            if stdin is not None:
+                if any(re.match(r"^-[a-zA-Z]*c", arg) for arg in argv[1:]):
+                    # Unrecognized option grouping or redirect before -c.
+                    raise UnsupportedShellSyntax("heredoc")
+                yield from shell_operations(stdin, prefixes, depth + 1, causes=causes)
                 continue
             if piped and (len(argv) == 1 or argv[1].startswith("-")):
-                yield "adjudicate"
+                yield adjudicate("piped_shell_stdin")
                 continue
         if executable == "xargs":
             # Standard input can supply the rest of the configured prefix.
             arguments = {os.path.basename(arg) for arg in argv[1:]}
             if any(os.path.basename(p[0]) in arguments for p in prefixes.values()):
-                yield "adjudicate"
+                yield adjudicate("xargs_prefix_stdin")
                 continue
         if executable in ("echo", "printf"):
             continue
@@ -1083,10 +1291,21 @@ def shell_operations(command, prefixes, depth=0):
                 break
         else:
             # An opaque launcher can carry a whole command in one quoted argument.
-            words = re.split(r"[\s;&|]+", " ".join(argv))
-            unknown_shell = len(argv) >= 3 and argv[1] in ("-c", "-lc") and " " in argv[2]
-            if unknown_shell or any(words[j:j+len(p)] == p
-                                    for p in prefixes.values() for j in range(len(words))):
+            # Markers contain no separators. Keep adjacent text on the same word.
+            words = [word for arg in argv for word in re.findall(r"[^\s;&|]+", arg)]
+            # We search anywhere, so a bare substitution (zero or more words)
+            # can supply a whole prefix by itself. Other markers cover one word.
+            bare = any(SUBSTITUTION_WORD.format("command_substitution") in word for word in words)
+            words = [None if SUBSTITUTION_MARKER.search(word) else word for word in words]
+            unknown_shell = (executable not in NON_SCRIPT_C and len(argv) >= 3
+                             and argv[1] in ("-c", "-lc") and " " in argv[2])
+            if unknown_shell and causes is not None:
+                causes.setdefault("unknown_shell_wrapper", executable if executable in WRAPPER_NAMES | WRAPPER_COUNT_CLASSES else "other")
+            if (not unknown_shell or causes is not None) and prefixes and (bare or any(
+                    all(words[j+i] in (None, part) for i, part in enumerate(p))
+                    for p in prefixes.values() for j in range(len(words) - len(p) + 1))):
+                yield adjudicate("embedded_command_prefix")
+            elif unknown_shell:
                 yield "adjudicate"
 
 
@@ -1160,7 +1379,7 @@ class DomainRules:
             return False
         return True
 
-    def operations(self, tool, body, stamp):
+    def operations(self, tool, body, stamp, causes=None):
         if tool in self.tools:
             operation, active = self.tools[tool]
             if active(stamp, stamp):
@@ -1170,8 +1389,22 @@ class DomainRules:
             prefixes = {name: argv for name, (argv, active) in self.commands.items() if active(stamp, stamp)}
             try:
                 args = obj(json.loads(body))
-                yield from shell_operations(args.get("command", args.get("cmd")), prefixes)
             except (ValueError, RecursionError):
+                if causes is not None:
+                    causes.setdefault("invalid_shell_input")
+                yield "adjudicate"
+                return
+            try:
+                yield from shell_operations(args.get("command", args.get("cmd")), prefixes, causes=causes)
+            except (ValueError, RecursionError) as exc:
+                # Never expose exception text, including shlex diagnostics.
+                if causes is not None:
+                    label = {"unsupported command": "unsupported_command", "wrapper depth": "wrapper_depth"}.get(str(exc))
+                    if label:
+                        causes.setdefault(label)
+                    else:
+                        kind = exc.args[0] if isinstance(exc, UnsupportedShellSyntax) else "shlex_error"
+                        causes.setdefault("unsupported_shell_syntax", kind)
                 yield "adjudicate"
 
 
@@ -1227,18 +1460,29 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
     parents, spawns, forks = set(), set(), set()
     reasons, calls, pending, uncertainty = set(), [], {}, set()
     adjudicate_lines = set()
+    diagnostics = provider == "claude" and getattr(args, "adjudicate_reasons", False)
+    causes = Counter() if diagnostics else None
+    line_causes = set() if diagnostics else None
+    shell_causes = {} if diagnostics else None
+    split = diagnostics and getattr(args, "reason_classes", False)
+
+    def flag(label, count=1):
+        uncertainty.add(label)
+        if diagnostics:
+            causes[label] += count
+
     # Record only identity and date quality outside the window. Never group
     # these copies under an in-window unit or use their paths, edges or events.
     outside_keys = set()
     all_future = True
     undated_sid = None
-    pending_blob = False
+    pending_blob = undated_declarations = 0
     for line, row, error, _ in records(path, size, args.max_record_bytes, live=True):
         if error:
             all_future = False
         if error == "open_tail":
             counts["open_tail"] += 1
-            uncertainty.add(error)
+            flag("open_tail")
             continue
         if error:
             counts["parse_errors"] += 1
@@ -1252,23 +1496,24 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
             all_future = False
             counts["undated_rows"] += 1
             if any(string(source.get("cwd")) for source in (row, payload)):
-                uncertainty.add("undated_cwd")
+                flag("undated_cwd")
             if typ != "user" and any(event[0] == "tool_call" for event in events(row, provider, state)):
-                uncertainty.add("undated_tool_call")
+                flag("undated_tool_call")
         if pending_blob and stamp is not None:
             # Only the very next dated row in this file can bound a run
             # of request snapshots. Never borrow its timestamp or events.
             if stamp >= cutoff or declared_ids(row) != {undated_sid}:
-                uncertainty.add("undated_identity")
-            pending_blob = False
+                flag("undated_identity", pending_blob)
+            pending_blob = 0
         if stamp is None and (ids := declared_ids(row)):
+            undated_declarations += 1
             undated_sid = undated_sid or next(iter(ids))
             if provider != "claude" or not undated_sid.strip() or ids != {undated_sid}:
-                uncertainty.add("undated_identity")
+                flag("undated_identity")
             elif typ == "api-request-blob":
-                pending_blob = True
+                pending_blob += 1
             elif not claude_bookkeeping(row):
-                uncertainty.add("undated_identity")
+                flag("undated_identity")
         if stamp is None or stamp >= cutoff:
             if typ == "session_meta":
                 sid = string(payload.get("id")) or string(payload.get("session_id"))
@@ -1294,12 +1539,17 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
         if parent_id := string(spawn.get("parent_thread_id")):
             spawns.add(parent_id)
         agent = agent or string(row.get("agentId"))
+        if diagnostics:
+            line_causes.clear()
+            shell_causes.clear()
         for source in (row, payload):
-            if rules.matches(source.get("cwd"), stamp, stamp, uncertainty):
+            if rules.matches(source.get("cwd"), stamp, stamp, line_causes if diagnostics else uncertainty):
                 reasons.add("cwd")
+        if diagnostics:
+            uncertainty.update(line_causes)
         for kind, tool, body, details, ident in events(row, provider, state):
             if kind == "tool_call" and tool and typ != "user":
-                for name in rules.operations(tool, body, stamp):
+                for name in rules.operations(tool, body, stamp, shell_causes):
                     if name == "adjudicate":
                         uncertainty.add(name)
                         adjudicate_lines.add(line)
@@ -1314,13 +1564,20 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
                 status = "failed" if outcomes(kind, body, details) else "returned"
                 for call in pending.pop(str(ident)):
                     call["status"] = status
+        if diagnostics:
+            causes.update(line_causes)
+            causes.update((label, kind) if split and kind else label for label, kind in shell_causes.items())
     only_future = all_future and start is None and len(outside_keys) == 1
     for identity in outside_keys:
         if identity in outside_dates:
             outside_dates[identity] = only_future and outside_dates[identity] is not False
     sid, native = meta["session_id"], meta["is_subagent"]
     if pending_blob or (undated_sid and undated_sid != sid):
-        uncertainty.add("undated_identity")
+        flag("undated_identity", pending_blob)
+        # A mismatched anchor invalidates all undated declarations, including
+        # any already counted individually. Otherwise only trailing blobs remain.
+        if diagnostics and undated_sid != sid:
+            causes["undated_identity"] = undated_declarations
     source_id = digest(file_unit_id(args.mac, path))
     # A Claude child may share its parent's id. A filename alone never proves a mirror.
     shared = provider == "claude" and native
@@ -1331,7 +1588,7 @@ def domain_scan(path, provider, size, args, state, rules, cutoff, counts, outsid
     copy = dict(source_id=source_id, src=str(path), size=size, mtime=path.stat().st_mtime,
                 reasons=sorted(reasons), operations=calls, uncertainty=sorted(uncertainty),
                 adjudicate_lines=sorted(adjudicate_lines))
-    return key, dict(copy=copy, start=start, end=end, native=native, parents=parents, forks=forks,
+    return key, dict(copy=copy, causes=causes, start=start, end=end, native=native, parents=parents, forks=forks,
                      provider=provider, future_key=next(iter(outside_keys)) if only_future else None)
 
 
@@ -1427,6 +1684,49 @@ def check_source(path, device, inode, size, mtime_ns, allow_growth):
     return current
 
 
+GRAPH_CAUSES = {"missing_parent_id", "conflicting_parents", "missing_parent",
+                "cyclic_ancestry", "ancestor_adjudicate"}
+RECORD_CAUSES = {"ambiguous_path", "open_tail", "undated_cwd", "undated_tool_call", "undated_identity"}
+SHELL_CAUSES = {"bash_c_escaped_substitution", "heredoc_interpreter_stdin", "piped_shell_stdin", "xargs_prefix_stdin",
+                "unknown_shell_wrapper", "embedded_command_prefix", "invalid_shell_input",
+                "unsupported_command", "unsupported_shell_syntax", "wrapper_depth"}
+
+
+def diagnostic_counts(causes):
+    result = {}
+    for key, count in causes.items():
+        if isinstance(key, tuple):
+            label, kind = key
+            if kind not in REASON_CLASSES.get(label, ()):
+                raise ValueError("unknown diagnostic class")
+            result.setdefault(label, {})[kind] = count
+        elif key in GRAPH_CAUSES or key in RECORD_CAUSES or key in SHELL_CAUSES:
+            result[key] = count
+        else:
+            raise ValueError("unknown diagnostic label")
+    return dict(sorted(result.items()))
+
+
+def adjudication_report(grouped, gaps, tracked_gaps, unit_key):
+    """Reduce only closed counters. Never serialize a source, copy or operation."""
+    units, totals = [], Counter()
+    for key, items in grouped.items():
+        if items[0]["provider"] != "claude":
+            continue
+        uncertainty = gaps.get(key, set())
+        causes = Counter(uncertainty & GRAPH_CAUSES)
+        for item in items:
+            causes.update(item["causes"])
+        if key in tracked_gaps:
+            causes["ambiguous_path"] += len(tracked_gaps[key])
+        if uncertainty - GRAPH_CAUSES - RECORD_CAUSES - {"adjudicate"}:
+            raise ValueError("unknown diagnostic label")
+        totals.update(causes)
+        units.append(dict(unit_id=unit_key(key, items), uncertainty=sorted(uncertainty),
+                          adjudicate_reasons=diagnostic_counts(causes)))
+    return dict(units=units, totals=diagnostic_counts(totals))
+
+
 def domain_census(args, roots, out, stage, state):
     config = json.loads(args.domain_config.read_text(), object_pairs_hook=unique_fields)
     cutoff = utc(args.as_of)
@@ -1453,23 +1753,40 @@ def domain_census(args, roots, out, stage, state):
             check_source(path, device, inode, after.st_size, after.st_mtime_ns, allow_growth=True)
             counts["grown_during_scan"] += 1
         grouped.setdefault(key, []).append(item)
-    reasons = {}
+    diagnostics = getattr(args, "adjudicate_reasons", False)
+    reasons, tracked_gaps = {}, defaultdict(set)
     for key, items in grouped.items():
         reasons[key] = {r for i in items for r in i["copy"]["reasons"]}
         for item in items:
             if not item["start"]:
                 continue
             uncertainty = set(item["copy"]["uncertainty"])
-            for folder, start, hi in tracked.get(key, {}).get("tracked", []):
+            for index, (folder, start, hi) in enumerate(tracked.get(key, {}).get("tracked", [])):
                 lo = max(item["start"], start)
+                flags = set() if diagnostics else uncertainty
                 if (lo <= item["end"] and (not hi or lo < hi)
-                        and rules.matches(folder, lo, item["end"], uncertainty, hi)):
+                        and rules.matches(folder, lo, item["end"], flags, hi)):
                     reasons[key].add("tracked")
+                if diagnostics and flags:
+                    uncertainty.update(flags)
+                    tracked_gaps[key].add(index)
             item["copy"]["uncertainty"] = sorted(uncertainty)
     links, gaps, unresolved = domain_graph(grouped, tracked, reasons, counts)
     # Bind future-only exclusions to their native identity without letting
     # them join the in-window graph, explain export rows or shadow a session.
     future_counts = Counter(item["future_key"] for items in grouped.values() for item in items)
+
+    def unit_key(key, items):
+        future = items[0]["future_key"]
+        if (not reasons[key] and future and len(items) == 1 and future_counts[future] == 1
+                and future not in grouped and future not in tracked):
+            return future
+        return key
+
+    if diagnostics:
+        print(json.dumps(adjudication_report(grouped, gaps, tracked_gaps, unit_key)))
+        return 1 if counts["parse_errors"] else 0
+
     groups = Counter()
     with (stage / "domain-units.jsonl").open("w") as units, (stage / "edges.jsonl").open("w") as edges, \
             (stage / "exclusions.jsonl").open("w") as exclusions:
@@ -1484,11 +1801,7 @@ def domain_census(args, roots, out, stage, state):
             counts["duplicates"] += len(copies) - 1
             provider = items[0]["provider"]
             if not reasons[key]:
-                future = items[0]["future_key"]
-                if (future and len(items) == 1 and future_counts[future] == 1
-                        and future not in grouped and future not in tracked):
-                    key = future
-                emit(exclusions, dict(unit_id=key, copies=copies, uncertainty=uncertainty,
+                emit(exclusions, dict(unit_id=unit_key(key, items), copies=copies, uncertainty=uncertainty,
                                       reason="adjudicate" if uncertainty else "no_match"))
                 counts["excluded"] += 1
                 continue
@@ -1537,7 +1850,8 @@ def run(args):
         raise ValueError("output_overlaps_source")
     out.mkdir(parents=True, exist_ok=True)
     if getattr(args, "domain", None):
-        (out / "coverage.json").unlink(missing_ok=True)
+        if not getattr(args, "adjudicate_reasons", False):
+            (out / "coverage.json").unlink(missing_ok=True)
         if any(not root.exists() for root, _ in roots):
             raise ValueError("missing source")
         with tempfile.TemporaryDirectory(dir=out) as folder:
@@ -1659,8 +1973,18 @@ def main():
     parser.add_argument("--domain-config", type=Path)
     parser.add_argument("--as-of")
     parser.add_argument("--t3-metadata", type=Path)
+    parser.add_argument("--adjudicate-reasons", action="store_true",
+                        help="only report Claude domain adjudication counts on stdout")
+    parser.add_argument("--reason-classes", action="store_true",
+                        help="split syntax and wrapper counts by fixed class with --adjudicate-reasons. "
+                             "Wrapper classes: " + ", ".join(sorted(REASON_CLASSES["unknown_shell_wrapper"])))
     args = parser.parse_args()
-    if any(v is not None for v in (args.domain, args.domain_config, args.as_of, args.t3_metadata)):
+    if args.reason_classes and not args.adjudicate_reasons:
+        parser.error("--reason-classes requires --adjudicate-reasons")
+    if args.adjudicate_reasons and not args.claude_root:
+        parser.error("adjudication diagnostics require an explicit Claude root")
+    if args.adjudicate_reasons or any(v is not None for v in (
+            args.domain, args.domain_config, args.as_of, args.t3_metadata)):
         if not (args.mode == "inventory-census" and args.domain and args.domain_config and args.as_of
                 and (args.claude_root or args.codex_root)):
             parser.error("domain inventory requires explicit roots, domain, config and cutoff")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove exact, enumerated directories under the passwd home from a manifest. Preview first; fail closed.
+"""Remove enumerated directories or verified archive members under the passwd home. Preview first.
 
 Usage:
   guarded-remove --manifest FILE                  # preview: verdict per entry + preview id
@@ -33,12 +33,15 @@ import time
 import unicodedata
 import zipfile
 
-KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'unreleased-bundle')
+KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
+         'unreleased-bundle', 'verified-archive')
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
 UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'authority_line'}
-KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'unreleased-bundle': UNRELEASED_KEYS}
+KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
+             'retired-checkout': {'bundles', 'patches'},
+             'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'}}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
 # Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
@@ -172,7 +175,7 @@ def validate_entry(entry, home):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
-        if key in ('release', 'identity'):
+        if key in ('release', 'identity', 'bundles', 'patches'):
             continue
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             raise Refused(f'field {key!r} must be a non-empty string')
@@ -199,10 +202,38 @@ def validate_entry(entry, home):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
             raise Refused(f'path is inside protected root ~/{root}')
     rel_posix = rel.as_posix()
+    if kind == 'retired-checkout':
+        allow = Path(__file__).resolve().parent / 'lib/retired-checkouts.txt'
+        if rel_posix not in {line.partition('#')[0].strip() for line in allow.read_text().splitlines()}:
+            raise Refused('retired-checkout: path is not on scripts/lib/retired-checkouts.txt')
+        for key in ('bundles', 'patches'):
+            files = entry.get(key)
+            if not isinstance(files, list) or (key == 'bundles' and not files) or any(
+                    not isinstance(p, str) or not os.path.isabs(p) or os.path.normpath(p) != p
+                    or set(p) & (GLOB_CHARS | set('\0\n\r\t$')) for p in files):
+                raise Refused(f'retired-checkout: expected absolute {key} paths and at least one bundle')
     if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES:
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
+    if kind == 'verified-archive':
+        folder = entry['receipt_dir']
+        if (not Path(folder).is_relative_to(home) or str(Path(folder)) != folder or
+                '..' in Path(folder).parts or any(c in folder for c in '\0\n\r\t$') or set(folder) & GLOB_CHARS):
+            raise Refused('verified-archive: receipt_dir must be a literal absolute path under the home')
+        if target.is_relative_to(folder):
+            raise Refused('verified-archive: cannot remove a receipt')
+        if 'docs.local' not in rel.parts[1:-1]:
+            raise Refused('verified-archive: expected a file inside a repository docs.local')
+    if kind == 'release-asset-copy':
+        release = entry.get('release')
+        if not isinstance(release, dict) or set(release) != {'repo', 'tag'} or not all(
+                isinstance(value, str) and value.strip() for value in release.values()):
+            raise Refused('release-asset-copy: release must contain only repo and tag as non-empty strings')
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+', release['repo']):
+            raise Refused('release-asset-copy: repo must be owner/name')
+        if release['tag'].startswith('-') or any(ch.isspace() or ch == '\0' for ch in release['tag']):
+            raise Refused('release-asset-copy: expected a literal release tag')
     if kind == 'app-bundle-with-release':
         if not target.name.endswith('.app'):
             raise Refused('app-bundle-with-release path must end in .app')
@@ -300,7 +331,7 @@ def check_overlaps(paths):
 # ---------------------------------------------------------------- filesystem checks (fd-bound)
 
 class Bound:
-    """Open directory fds for the target's parent and the target itself, reached from / one
+    """Open fds for the target's parent and the target itself, reached from / one
     component at a time with O_NOFOLLOW. Every later check and the removal go through them."""
 
     def __init__(self, target, parent_fd, root_fd, info):
@@ -348,7 +379,7 @@ def open_dir(name, dir_fd, where):
         raise error
 
 
-def open_parent(target):
+def open_parent(target, *, mount_root=None):
     """Open target's parent from / with O_NOFOLLOW, checking each component's spelling."""
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     current = Path('/')
@@ -357,8 +388,13 @@ def open_parent(target):
             current = current / part
             check_spelling(fd, part, current)
             child = open_dir(part, fd, current)
-            os.close(fd)
-            fd = child
+            previous, fd = fd, child
+            try:
+                if (mount_root is not None and current != mount_root and current.is_relative_to(mount_root)
+                        and os.fstat(fd).st_dev != os.fstat(previous).st_dev):
+                    raise Refused('path crosses a mount point')
+            finally:
+                os.close(previous)
         check_spelling(fd, target.name, target)
         return fd
     except BaseException:
@@ -366,17 +402,25 @@ def open_parent(target):
         raise
 
 
-def check_path(target, home):
-    """Refuse symlinks anywhere on the path, alias spellings, non-directories, repos and mount
-    points. Returns a Bound holding the parent and target fds; the caller closes it."""
-    parent_fd = open_parent(target)
+def check_path(target, home, *, archive_file=False, retired=False):
+    """Bind one directory or archive member. Refuse links, aliases, repos and mount points.
+    The caller closes the parent and target fds."""
+    if archive_file and retired:
+        raise Refused('archive_file and retired cannot both be set')
+    parent_fd = open_parent(target, mount_root=home if archive_file else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        if not stat.S_ISDIR(info.st_mode):
-            raise Refused('path is not a directory')
-        root_fd = open_dir(target.name, parent_fd, target)
+        if archive_file:
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused('verified-archive: expected one regular file')
+            root_fd = os.open(target.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              dir_fd=parent_fd)
+        else:
+            if not stat.S_ISDIR(info.st_mode):
+                raise Refused('path is not a directory')
+            root_fd = open_dir(target.name, parent_fd, target)
     except BaseException:
         os.close(parent_fd)
         raise
@@ -386,12 +430,20 @@ def check_path(target, home):
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
-        try:
-            os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
-            raise Refused('path is a Git repository root')
-        except FileNotFoundError:
-            pass
-        label = deny_class(target.name, target.relative_to(home).parts[:-1])
+        if archive_file:
+            if bound.info.st_nlink != 1:
+                raise Refused('verified-archive: link count must be one')
+        else:
+            try:
+                metadata = os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
+                if not retired:
+                    raise Refused('path is a Git repository root')
+                if not stat.S_ISDIR(metadata.st_mode) or '.git' not in os.listdir(root_fd):
+                    raise Refused('retired-checkout: .git must be a directory at the checkout root')
+            except FileNotFoundError:
+                if retired:
+                    raise Refused('retired-checkout: missing .git directory') from None
+        label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, archive_file)
         if label:
             raise Refused(f'path name matches the {label} deny list')
     except BaseException:
@@ -423,10 +475,12 @@ def identity_row(rel, info):
     return [rel, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode]
 
 
-def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset()):
+def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
+                 retired=False):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
-    and deny_skip drops single name patterns."""
+    and deny_skip drops single name patterns. Asset copies keep the full deny lists and are
+    hashed in the same walk that records their identity."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
@@ -440,14 +494,16 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             raise Refused(f'contains a special file: {rel}')
         if info.st_dev != root_info.st_dev:
             raise Refused(f'contains a mount point: {rel}')
-        if fold(name) == '.git':
+        if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
         if release_tree is None:
             label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode), deny_labels,
                                deny_skip)
             if label:
                 raise Refused(f'contains {label} ({rel})')
-        else:
+        if asset_release is not None and not stat.S_ISREG(mode):
+            raise Refused(f'release-asset-copy: {rel} is not a regular file')
+        if release_tree is not None or asset_release is not None:
             observed[rel] = describe(fd, name, info)
         identity.append(identity_row(rel, info))
         key = (info.st_dev, info.st_ino)
@@ -458,6 +514,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             size += info.st_blocks * 512
     if release_tree is not None:
         compare_trees(observed, release_tree)
+    if asset_release is not None:
+        check_asset_copies(observed, asset_release)
     return size, sha256_bytes(canonical_json(identity))
 
 
@@ -504,17 +562,251 @@ def compare_trees(observed, release):
 
 
 def unused(target):
+    check_lsof(['+D', str(target)])
+
+
+class Busy(Refused):
+    pass
+
+
+def check_lsof(args):
     try:
-        result = subprocess.run(['lsof', '-nP', '+D', str(target)], capture_output=True, timeout=300)
+        result = subprocess.run(['lsof', '-nP', *args], capture_output=True, timeout=300)
     except (OSError, subprocess.SubprocessError) as error:
         raise Refused(f'cannot run lsof to prove the path unused ({type(error).__name__})') from None
+    if args[0] == '--' and (result.stderr or result.returncode not in (0, 1)):
+        raise Refused('lsof error: cannot prove the path unused')
     if result.returncode == 0 or result.stdout:
-        raise Refused('busy: a process has a file open under the path')
+        raise Busy('busy: a process has a file open under the path')
     if result.returncode != 1 or result.stderr:
         raise Refused('lsof error: cannot prove the path unused')
 
 
+def check_archive_busy(batch):
+    """One lsof scan for a clean batch. Split busy batches to identify the open files."""
+    try:
+        check_lsof(['--', *(row['path'] for row in batch)])
+    except Refused as error:
+        if len(batch) > 1 and isinstance(error, Busy):
+            mid = len(batch) // 2
+            check_archive_busy(batch[:mid])
+            check_archive_busy(batch[mid:])
+        else:
+            for row in batch:
+                row.update(verdict='REFUSED', why=str(error))
+
+
+# ---------------------------------------------------------------- verified archive members
+
+def archive_require(ok, message):
+    if not ok:
+        raise Refused('verified-archive: ' + message)
+
+
+def archive_repo(target):
+    """Ask Git from the actual parent so a nested checkout cannot borrow an outer ignore rule."""
+    def git(folder, *args, data=None):
+        try:
+            result = subprocess.run(['git', '-C', str(folder), *args], input=data, capture_output=True,
+                                    timeout=30, env=git_env())
+        except (OSError, subprocess.SubprocessError):
+            raise Refused('verified-archive: cannot run git') from None
+        return result.stdout if result.returncode == 0 and not result.stderr else None
+
+    top = git(target.parent, 'rev-parse', '--show-toplevel')
+    archive_require(top, 'cannot establish the Git repository root')
+    repo = Path(os.fsdecode(top.removesuffix(b'\n')))
+    archive_require(target.is_relative_to(repo / 'docs.local'), 'outside the repository docs.local')
+    paths = b'docs.local/\0' + os.fsencode(target.relative_to(repo)) + b'\0'
+    archive_require(git(repo, 'check-ignore', '--stdin', '-z', data=paths) == paths,
+                    'docs.local or file is not ignored by the repository')
+    return repo
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate key')
+    return obj
+
+
+def invalid_constant(value):
+    raise ValueError('invalid JSON constant')
+
+
+MAX_RECEIPT_BYTES = 16 * 1024 * 1024
+RECEIPT_FILES = ('verify.json', 'recovery.json', 'MANIFEST.json', 'receipt.json', 'held.tsv', 'pack.json')
+
+
+def read_archive_records(folder):
+    """Read the proof as regular files through one directory fd. Never echo private values."""
+    try:
+        fd = open_parent(folder)
+        try:
+            directory = open_dir(folder.name, fd, folder)
+        finally:
+            os.close(fd)
+    except (Refused, OSError):
+        raise Refused('verified-archive: cannot open receipt_dir without symlinks') from None
+    records, pins = {}, {}
+    try:
+        for name in RECEIPT_FILES:
+            try:
+                check_spelling(directory, name, name)
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+                with os.fdopen(fd, 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise ValueError
+                    data = stream.read(MAX_RECEIPT_BYTES + 1)
+                if len(data) > MAX_RECEIPT_BYTES:
+                    raise ValueError
+                pins[name] = sha256_bytes(data)
+                text = data.decode('utf-8')
+                if name == 'held.tsv':
+                    if text.splitlines() != ['path\treasons']:
+                        raise ValueError
+                else:
+                    records[name] = json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+            except (OSError, ValueError, Refused, RecursionError):
+                raise Refused(f'verified-archive: missing, unreadable or invalid {name}'
+                              + (' (possible scanner HOLD)' if name == 'held.tsv' else '')) from None
+    finally:
+        os.close(directory)
+    return records, sha256_bytes(canonical_json(pins))
+
+
+def archive_members(rows, label):
+    archive_require(isinstance(rows, list) and rows, f'invalid {label}')
+    members = {}
+    for row in rows:
+        path, size, digest = row['path'], row['bytes'], row['sha256']
+        archive_require(isinstance(path, str) and not set(path.split('/')) & {'', '.', '..'}
+                        and type(size) is int and size >= 0 and isinstance(digest, str)
+                        and re.fullmatch('[0-9a-f]{64}', digest), f'invalid member in {label}')
+        archive_require(path not in members, f'duplicate member in {label}')
+        members[path] = size, digest
+    return members
+
+
+def archive_index(folder, repo):
+    records, pin = read_archive_records(folder)
+    verify, recovery = records['verify.json'], records['recovery.json']
+    manifest, pack = records['MANIFEST.json'], records['pack.json']
+    scans = records['receipt.json']
+    archive_require(isinstance(scans, list) and len(scans) == 1, 'expected one scanner result in receipt.json')
+    scan = scans[0]
+    archive_require(verify['step'] == 'verify' and verify['status'] == 'ok'
+                    and verify['removed_at'] is None and all(isinstance(verify[k], str) and verify[k].strip()
+                    for k in ('verified_at', 'uploaded_at')), 'verify.json status is not verified')
+    archive_require(recovery['status'] == 'VERIFIED', 'recovery.json status is not VERIFIED')
+    archive_require(isinstance(verify['drive_id'], str) and verify['drive_id'].strip()
+                    and verify['drive_id'] == recovery['drive_id'], 'drive_id mismatch')
+    archive_require(pack['step'] == 'pack' and pack['status'] == 'ok', 'pack.json status is not ok')
+    archive_require(re.fullmatch('[0-9a-f]{64}', verify['sha256'])
+                    and verify['sha256'] == recovery['sha256'] == pack['sha256'], 'pack sha256 mismatch')
+    sizes = (verify['bytes'], recovery['archive_bytes'], pack['bytes'])
+    archive_require(all(type(n) is int and n > 0 for n in sizes) and len(set(sizes)) == 1, 'pack size mismatch')
+
+    # The verify step records the archive, but leaves local_path null. The pack step
+    # records the source. Require both links, including the scanner's absolute root.
+    source, archive = Path(manifest['source']), Path(verify['archive'])
+    archive_require(source.is_relative_to(repo / 'docs.local') and '..' not in source.parts
+                    and str(source) == manifest['source'] == pack['local_path'] == scan['root']
+                    and source.name == manifest['unit'] and folder.name == repo.name,
+                    'receipt unit does not match the repository source')
+    download = Path(recovery['download'])
+    archive_require(archive.is_absolute() and str(archive) == pack['archive'] == verify['archive'] == manifest['local']
+                    and verify['local_path'] in (None, str(source))
+                    and Path(manifest['archive']).name == archive.name == download.name
+                    and download.is_absolute() and '..' not in archive.parts and '..' not in download.parts
+                    and archive != download, 'archive path mismatch')
+    archive_require(scan['status'] == 'CLEAR' and type(scan['heldMembers']) is int and scan['heldMembers'] == 0
+                    and scan['held'] == [] and scan['reasons'] == {} and pack['held'] == {}, 'scanner HOLD')
+
+    members = archive_members(manifest['files'], 'MANIFEST.json')
+    for copy in (archive, download):
+        if copy.is_relative_to(source):
+            archive_require(copy.relative_to(source).as_posix() not in members, 'pack copies are not eligible')
+    restored = archive_members(recovery['members'], 'recovery members')
+    archive_require({source.name + '/' + p: value for p, value in members.items()} == restored,
+                    'MANIFEST.json disagrees with recovery members')
+    archive_require(archive_members(scan['members'], 'receipt.json') == members,
+                    'scanner members disagree with MANIFEST.json')
+    total = sum(size for size, _ in members.values())
+    archive_require(all(type(n) is int and n == len(members) for n in (scan['files'], recovery['files']))
+                    and all(type(n) is int and n == total for n in
+                            (manifest['total_bytes'], recovery['bytes'], pack['source_bytes'])),
+                    'member count or byte total mismatch')
+    return source, members, pin
+
+
+def file_identity(info):
+    return [info.st_dev, *identity_row('.', info)[1:], info.st_ctime_ns, info.st_nlink]
+
+
+def inspect_archive(bound, entry, cache):
+    repo = archive_repo(bound.target)
+    folder = Path(entry['receipt_dir'])
+    key = folder, repo
+    if key not in cache:
+        try:
+            cache[key] = archive_index(folder, repo)
+        except KeyError as error:
+            raise Refused(f'verified-archive: missing receipt key {error.args[0]}') from None
+        except (TypeError, ValueError, IndexError):
+            raise Refused('verified-archive: malformed receipt fields') from None
+    source, members, pin = cache[key]
+    archive_require(bound.target.is_relative_to(source), 'file is outside the archived unit')
+    relative = bound.target.relative_to(source).as_posix()
+    archive_require(relative in members, 'file absent from recovery members')
+    size, expected = members[relative]
+    archive_require(bound.info.st_size == size, 'size now differs from the recovery receipt')
+    with os.fdopen(os.dup(bound.root_fd), 'rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    archive_require(digest == expected, 'sha256 now differs from the recovery receipt')
+    identity = file_identity(bound.info)
+    archive_require(file_identity(os.fstat(bound.root_fd)) == identity, 'file changed while checking it')
+    return bound.info.st_blocks * 512, sha256_bytes(canonical_json([identity, digest, pin]))
+
+
 # ---------------------------------------------------------------- release verification
+
+def release_view(repo, tag):
+    view = gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName,isDraft,assets'])
+    try:
+        data = json.loads(view)
+    except ValueError:
+        raise Refused('gh release view returned unreadable JSON') from None
+    if not isinstance(data, dict) or data.get('tagName') != tag or data.get('isDraft'):
+        raise Refused(f'{repo} {tag} is not a published release')
+    return data
+
+
+def asset_digest(data, repo, tag, asset):
+    matches = [a for a in data.get('assets') or [] if isinstance(a, dict) and a.get('name') == asset]
+    if len(matches) != 1:
+        raise Refused(f'{repo} {tag} has no single asset named {asset}')
+    digest = str(matches[0].get('digest') or '')
+    if not digest.startswith('sha256:') or len(digest) != 71:
+        raise Refused(f'{repo} {tag} {asset} has no sha256 digest to verify against')
+    return digest
+
+
+def check_asset_copies(observed, release):
+    if not observed:
+        raise Refused('release-asset-copy: directory is empty')
+    repo, tag = release['repo'], release['tag']
+    try:
+        data = release_view(repo, tag)
+        # Copies rely solely on the metadata, so require an explicit published status.
+        if data.get('isDraft') is not False:
+            raise Refused(f'{repo} {tag} is not a published release')
+        for name, (_, sha256, _) in observed.items():
+            if 'sha256:' + sha256 != asset_digest(data, repo, tag, name):
+                raise Refused(f'{name} sha256 does not match {repo} {tag} asset digest')
+    except Refused as error:
+        raise Refused(f'release-asset-copy: {error}') from None
+
 
 class ReleaseCache:
     def __init__(self, work_root):
@@ -537,19 +829,7 @@ class ReleaseCache:
 
     def fetch(self, release):
         repo, tag, asset = release['repo'], release['tag'], release['asset']
-        view = gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName,isDraft,assets'])
-        try:
-            data = json.loads(view)
-        except ValueError:
-            raise Refused('gh release view returned unreadable JSON') from None
-        if not isinstance(data, dict) or data.get('tagName') != tag or data.get('isDraft'):
-            raise Refused(f'{repo} {tag} is not a published release')
-        matches = [a for a in data.get('assets') or [] if isinstance(a, dict) and a.get('name') == asset]
-        if len(matches) != 1:
-            raise Refused(f'{repo} {tag} has no single asset named {asset}')
-        digest = str(matches[0].get('digest') or '')
-        if not digest.startswith('sha256:') or len(digest) != 71:
-            raise Refused(f'{repo} {tag} {asset} has no sha256 digest to verify against')
+        digest = asset_digest(release_view(repo, tag), repo, tag, asset)
         self.work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='release-', dir=self.work_root) as scratch:
             gh(['release', 'download', tag, '--repo', repo, '--pattern', asset, '--dir', scratch])
@@ -920,11 +1200,353 @@ def unreleased_late_checks(checks, bound, entry, target, result):
     run_check(checks, 'no_process', check_no_process, target)
 
 
+# ---------------------------------------------------------------- retired checkouts
+
+GIT_FILES = {'HEAD', 'config', 'description', 'index', 'packed-refs', 'FETCH_HEAD', 'ORIG_HEAD', 'COMMIT_EDITMSG'}
+GIT_DIRS = {'info', 'logs', 'objects', 'refs', 'hooks', 'branches', 'worktrees'}
+UNSAFE_GIT_KEY = re.compile(
+    rb'(?:(?:filter|credential|url|gpg|include|includeif)\..*|diff\.(?:external|.*\.(?:textconv|command))'
+    rb'|core\.(?:sshcommand|fsmonitor|hookspath)|merge\..*\.driver)', re.DOTALL)
+
+
+def retirement_git(repo, *args, data=b'', scratch_unbundle=False):
+    """Read the selected checkout without optional index writes, replacement objects or lazy fetch."""
+    env = git_env()
+    env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
+               GIT_TERMINAL_PROMPT='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_ATTR_NOSYSTEM='1', GIT_ALLOW_PROTOCOL='https')
+    # Incremental unbundle in our fresh bare store warns on an explicit graft file.
+    if not scratch_unbundle:
+        env['GIT_GRAFT_FILE'] = os.devnull
+    try:
+        result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                                 # Git warns even for the empty graft file at /dev/null.
+                                 '-c', 'advice.graftFileDeprecated=false',
+                                 '-c', 'core.attributesFile=/dev/null', '-c', 'core.commitGraph=false', *args],
+                                cwd=repo, input=data, capture_output=True, env=env, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused(f'cannot run git {args[0]} ({type(error).__name__})') from None
+    # git bundle verify prints its success message on stderr.
+    if result.returncode or (result.stderr and args[:2] != ('bundle', 'verify')):
+        raise Refused(f'git {" ".join(args[:2])} failed or warned (exit {result.returncode})')
+    return result.stdout
+
+
+def archive_stamp(path, bound):
+    if os.path.realpath(path) != path or not stat.S_ISREG(os.lstat(path).st_mode):
+        raise Refused(f'archive must be a regular file reached without symlinks: {path}')
+    if inside_by_identity(path, bound.info):
+        raise Refused(f'archive is inside the checkout: {path}')
+    info = os.lstat(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns
+
+
+def reachable(repo, tips):
+    if not tips:
+        return set()
+    data = b''.join(oid + b'\n' for oid in tips)
+    return set(retirement_git(repo, 'rev-list', '--stdin', data=data).splitlines())
+
+
+def bundle_commits(work_root, bundles):
+    """Prove reachability in a new object store. A header alone proves nothing."""
+    work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='retired-', dir=work_root) as scratch:
+        retirement_git(scratch, 'init', '--bare', '--quiet', '--template=', '--initial-branch=main')
+        tips = set()
+        for path in bundles:
+            try:
+                retirement_git(scratch, 'bundle', 'verify', path)
+                heads = retirement_git(scratch, 'bundle', 'unbundle', path, scratch_unbundle=True)
+                for line in heads.splitlines():
+                    oid, _ = line.split(b' ', 1)
+                    if not re.fullmatch(b'[0-9a-f]{40}', oid):
+                        raise Refused('invalid bundle head')
+                    tips.add(oid)
+            except Refused as error:
+                raise Refused(f'{error}: {path}') from None
+        if not tips:
+            raise Refused('bundle has no heads')
+        retirement_git(scratch, 'fsck', '--full', '--no-reflogs', '--no-progress', *sorted(tips))
+        return reachable(scratch, tips)
+
+
+def checkout_refs(repo):
+    refs = {}
+    for line in retirement_git(repo, 'for-each-ref', '--format=%(refname) %(objectname) %(objecttype)').splitlines():
+        name, oid, kind = line.split(b' ')
+        if name.startswith(b'refs/replace/'):
+            raise Refused('replacement ref under refs/replace/')
+        if kind != b'commit':
+            oid = retirement_git(repo, 'rev-parse', '--verify', oid + b'^{commit}').strip()
+        refs[name.decode()] = oid
+    refs['HEAD'] = retirement_git(repo, 'rev-parse', '--verify', 'HEAD^{commit}').strip()
+    return refs
+
+
+def check_checkout_config(repo):
+    """Parse only the named file from outside the checkout. Reject includes without opening them."""
+    config = repo / '.git/config'
+    if not stat.S_ISREG(os.lstat(config).st_mode):
+        raise Refused('expected a regular .git/config')
+    records = retirement_git('/', 'config', '--file', str(config), '--no-includes', '--null', '--list')
+    urls = set()
+    for record in records.split(b'\0'):
+        key, _, value = record.partition(b'\n')
+        key = key.lower()
+        if UNSAFE_GIT_KEY.fullmatch(key):
+            raise Refused('unsafe Git config')
+        if key.startswith(b'remote.') and key.endswith((b'.url', b'.pushurl')):
+            urls.add(value)
+    remotes = set()
+    for url in urls:
+        match = re.fullmatch(rb'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'
+                             rb'([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?', url)
+        if not match or match[1].split(b'/')[1] in (b'.', b'..'):
+            raise Refused('invalid raw GitHub remote')
+        slug = match[1].decode('ascii')
+        remotes.add((slug, f'https://github.com/{slug}.git'))
+    return remotes
+
+
+def check_checkout_metadata(bound):
+    """Repeat this walk before each proof, including the final one before removal."""
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        if fold(rel) == '.git/info/grafts':
+            raise Refused('checkout contains .git/info/grafts')
+        if rel.startswith('.git/worktrees/'):
+            raise Refused('linked worktree')
+        if rel.startswith('.git/branches/'):
+            raise Refused('unproven .git/branches')
+        if rel.startswith('.git/') and rel.count('/') == 1:
+            if not ((name in GIT_FILES and stat.S_ISREG(info.st_mode)) or
+                    (name in GIT_DIRS and stat.S_ISDIR(info.st_mode))):
+                raise Refused(f'unproven {rel}')
+        if fold(name) == '.gitattributes' or fold(rel) == '.git/info/attributes':
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused(f'unsafe Git attributes in {rel}')
+            attr_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            with os.fdopen(attr_fd, 'rb') as attrs:
+                for line in attrs:
+                    if not line.lstrip().startswith(b'#') and re.search(rb'(?:^|\s)(?:filter|diff)=', line):
+                        raise Refused(f'unsafe Git attributes in {rel}')
+
+
+def remote_commits(repo, remotes):
+    tips = set()
+    for _, url in sorted(remotes):
+        for line in retirement_git('/', 'ls-remote', '--refs', url).splitlines():
+            oid, name = line.split(b'\t', 1)
+            if name.startswith(b'refs/') and re.fullmatch(b'[0-9a-f]{40}', oid):
+                tips.add(oid)
+    # Missing objects are normal: an upstream may have advanced since the last fetch.
+    data = b''.join(oid + b'^{commit}\n' for oid in tips)
+    answer = retirement_git(repo, 'cat-file', '--batch-check=%(objectname) %(objecttype)', data=data)
+    return reachable(repo, {line.split()[0] for line in answer.splitlines() if line.endswith(b' commit')})
+
+
+def check_open_prs(remotes, refs):
+    owners = {'etanhey'} | {slug.split('/')[0].lower() for slug, _ in remotes}
+    commits = set(refs.values())
+    for slug in sorted({slug for slug, _ in remotes}):
+        answer = gh(['pr', 'list', '--repo', slug, '--state', 'open', '--limit', '1000',
+                     '--json', 'headRefName,headRefOid,headRepositoryOwner'])
+        try:
+            prs = json.loads(answer)
+            if not isinstance(prs, list) or len(prs) >= 1000:
+                raise ValueError
+            for pr in prs:
+                owner = pr['headRepositoryOwner']['login']
+                branch, oid = pr['headRefName'], pr['headRefOid']
+                if not all(isinstance(s, str) and s for s in (owner, branch, oid)) or not re.fullmatch(
+                        '[0-9a-f]{40}', oid):
+                    raise ValueError
+                if owner.lower() in owners and ('refs/heads/' + branch in refs or oid.encode() in commits):
+                    raise Refused(f'open PR in {slug} from {owner}/{branch}')
+        except (TypeError, KeyError, ValueError):
+            raise Refused(f'gh pr list returned incomplete or unreadable results for {slug}') from None
+
+
+def checkout_edits(repo, patches, refs):
+    def git(*args):
+        return retirement_git(repo, *args)
+
+    if git('ls-files', '-z', '--others', '--exclude-standard'):
+        raise Refused('untracked files outside the ignore rules')
+    ignored = git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory')
+    unexpected = []
+    for raw in ignored.split(b'\0'):
+        if not raw:
+            continue
+        path = raw.decode()
+        if not any(part in BUILD_OUTPUT_NAMES for part in path.split('/')[:-1]) and not any(
+                path.startswith(cache + '/') for cache in CACHE_DIRS):
+            unexpected.append(path.split('/')[0])
+    if unexpected:
+        raise Refused(f'{len(unexpected)} ignored path(s) outside build/cache directories: '
+                      + ', '.join(sorted(set(unexpected))))
+    for row in git('ls-files', '-v', '--stage', '-z').split(b'\0'):
+        if row and not row.startswith(b'H '):
+            raise Refused('index has hidden, skipped or unmerged paths')
+        if row.startswith(b'H 160000 '):
+            # Git omits files below a gitlink even when its .git file is missing.
+            path = repo / row.split(b'\t', 1)[1].decode()
+            if path.is_symlink() or (path.exists() and (not path.is_dir() or os.listdir(path))):
+                raise Refused(f'populated submodule path: {path}')
+    for label, flags in (('working tree', ()), ('staged changes', ('--cached',))):
+        diff = git('diff', '--binary', '--no-ext-diff', '--no-textconv', *flags, 'HEAD', '--')
+        if diff and sha256_bytes(diff) not in patches:
+            raise Refused(f'{label} does not match any named patch')
+    for index, oid in enumerate(git('stash', 'list', '--format=%H').splitlines()):
+        name = f'stash@{{{index}}}'
+        # A combined diff can omit files. Require the actual stash commit (all parents) as well.
+        refs[name] = oid
+        diff = git('stash', 'show', '-p', '--binary', '--no-textconv', '--no-ext-diff', '--include-untracked', name)
+        if sha256_bytes(diff) not in patches and sha256_bytes(
+                git('show', '--format=oneline', '-p', '--binary', '--no-textconv', '--no-ext-diff', name)) not in patches:
+            raise Refused(f'{name} does not match any named patch')
+
+
+def check_retired(bound, entry, work_root):
+    repo = bound.target
+    try:
+        confirm_root(bound)
+        remotes = check_checkout_config(repo)
+        check_checkout_metadata(bound)
+        top = retirement_git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir',
+                             '--show-toplevel', '--is-bare-repository')
+        if top != os.fsencode(repo / '.git') + b'\n' + os.fsencode(repo) + b'\nfalse\n':
+            raise Refused('expected a non-bare checkout root')
+        worktrees = retirement_git(repo, 'worktree', 'list', '--porcelain', '-z')
+        if [r for r in worktrees.split(b'\0') if r.startswith(b'worktree ')] != [b'worktree ' + os.fsencode(repo)]:
+            raise Refused('linked worktree or unexpected main worktree')
+        stamps = {p: archive_stamp(p, bound) for p in entry['bundles'] + entry['patches']}
+        refs = checkout_refs(repo)
+        checkout_edits(repo, {sha256_file(p) for p in entry['patches']}, refs)
+        covered = bundle_commits(work_root, entry['bundles'])
+        if not covered.issuperset(refs.values()):
+            covered.update(remote_commits(repo, remotes))
+        for name, oid in refs.items():
+            if oid not in covered:
+                raise Refused(f'{name} is in no named bundle and on no remote')
+        check_open_prs(remotes, refs)
+        for path, stamp in stamps.items():
+            if archive_stamp(path, bound) != stamp:
+                raise Refused(f'archive changed during verification: {path}')
+        confirm_root(bound)
+    except (Refused, OSError, ValueError) as error:
+        raise Refused(f'retired-checkout: {error}') from None
+
+
 # ---------------------------------------------------------------- evaluation
+
+def manifest_proofs(entries, targets):
+    """The proof files and receipt folders that validated rows rely on: proofs as (owner row, role, path),
+    folders as (owner row, path). A new kind lists its proof files here; every other row's target is
+    then checked against them."""
+    proofs, folders = [], []
+    for index in targets:
+        entry = entries[index]
+        if entry['kind'] == 'retired-checkout':
+            proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
+        elif entry['kind'] == 'verified-archive':
+            folders.append((index, entry['receipt_dir']))
+            proofs += [(index, 'receipt', os.path.join(entry['receipt_dir'], name)) for name in RECEIPT_FILES]
+        elif entry['kind'] == 'unreleased-bundle':
+            proofs.append((index, 'authority file', entry['authority_file']))
+    return proofs, folders
+
+
+def present(path):
+    """stat of path, or None when it does not exist. An absent proof cannot be removed by another
+    row, and its own row refuses it. Other errors propagate (fail closed)."""
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def bind_identity(target):
+    """lstat of target reached from / without symlinks and with its stored spelling (open_parent), or
+    None when it cannot be reached. A row whose target cannot be reached here refuses later: its own
+    check_path walks the same way and must find this same (st_dev, st_ino)."""
+    try:
+        fd = open_parent(target)
+    except (Refused, OSError):
+        return None
+    try:
+        return os.stat(target.name, dir_fd=fd, follow_symlinks=False)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def manifest_conflicts(entries, targets, results):
+    """One pass over the whole manifest before any eligibility check. Bind every validated target,
+    including rows already refused for another reason, and compare it by (st_dev, st_ino) with every
+    other row's proofs: a target that is a proof file, a directory target that is or contains a proof
+    file or a receipt_dir, or a file target inside a receipt_dir. Every pair is collected first; then
+    every row in any pair is refused, naming the other row. Returns the bound identities, which the
+    eligibility pass requires its own binding to match."""
+    proofs, folders = manifest_proofs(entries, targets)
+    idents = {index: bind_identity(Path(path)) for index, path in targets.items()}
+    notes, paired = {}, set()
+
+    def same(info, path):
+        other = present(path)
+        return other is not None and (other.st_dev, other.st_ino) == (info.st_dev, info.st_ino)
+
+    def contains(info, path):
+        real = os.path.realpath(path)
+        return same(info, real) or (present(os.path.dirname(real)) is not None and inside_by_identity(real, info))
+
+    def inside_folder(target, folder):
+        info = present(folder)
+        return info is not None and stat.S_ISDIR(info.st_mode) and inside_by_identity(target, info)
+
+    for index, info in idents.items():
+        if info is None:
+            continue
+        is_dir = stat.S_ISDIR(info.st_mode)
+        pairs = [(owner, role, path, contains, 'contains', 'is inside') if is_dir else
+                 (owner, role, path, same, 'is', 'is') for owner, role, path in proofs]
+        if is_dir:
+            pairs += [(owner, 'receipt_dir', folder, contains, 'contains', 'is inside')
+                      for owner, folder in folders]
+        else:
+            pairs += [(owner, 'receipt_dir', folder, lambda _, f: inside_folder(targets[index], f),
+                       'is inside', 'contains') for owner, folder in folders]
+        for owner, role, path, test, mine, theirs in pairs:
+            if owner == index or frozenset((index, owner)) in paired:
+                continue  # one reason per pair of rows is enough to refuse both
+            try:
+                hit = test(info, path)
+            except (Refused, OSError):
+                hit, mine, theirs = True, 'cannot be compared with', 'cannot be compared with'
+            if hit:
+                paired.add(frozenset((index, owner)))
+                notes.setdefault(index, []).append(f'this target {mine} the {role} {path} of row {owner}')
+                notes.setdefault(owner, []).append(f'{role} {theirs} another manifest target (row {index}): {path}')
+    for index, parts in notes.items():
+        why = 'manifest conflict: ' + '; '.join(parts)
+        if results[index].get('verdict') == 'REFUSED':
+            why = results[index]['why'] + '; ' + why
+        results[index].update(verdict='REFUSED', why=why)
+    return idents
+
+
+def require_bound_as_checked(bound, idents, index):
+    """The eligibility binding must be the target the manifest-conflict pass compared."""
+    want = idents.get(index)
+    if want is None or (want.st_dev, want.st_ino) != (bound.info.st_dev, bound.info.st_ino):
+        raise Refused('path changed after the manifest conflict check')
+
 
 def evaluate(entries, home, releases):
     """Return one result dict per manifest entry. Never deletes."""
     results, targets = [], {}
+    archive_cache, files = {}, []
     for index, entry in enumerate(entries):
         result = {'index': index, 'path': entry.get('path') if isinstance(entry, dict) else None,
                   'kind': entry.get('kind') if isinstance(entry, dict) else None, 'bytes': None}
@@ -937,16 +1559,27 @@ def evaluate(entries, home, releases):
         for index, target in targets.items():
             if target == path:
                 results[index].update(verdict='REFUSED', why=why)
+    idents = manifest_conflicts(entries, targets, results)
     for index, path in targets.items():
         result = results[index]
         if result.get('verdict'):
             continue
         entry, target = entries[index], Path(path)
         try:
+            if entry['kind'] == 'verified-archive':
+                with check_path(target, home, archive_file=True) as bound:
+                    require_bound_as_checked(bound, idents, index)
+                    result['bytes'], result['tree_sha256'] = inspect_archive(bound, entry, archive_cache)
+                    result['root'] = bound.root_id()
+                result.update(verdict='ELIGIBLE', why='all checks passed')
+                files.append(result)
+                continue
             checks = None
             if entry['kind'] == 'unreleased-bundle':
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
-            with check_path(target, home) as bound:
+            retired = entry['kind'] == 'retired-checkout'
+            with check_path(target, home, retired=retired) as bound:
+                require_bound_as_checked(bound, idents, index)
                 release_tree, deny_labels, deny_skip = None, None, frozenset()
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)
@@ -956,8 +1589,13 @@ def evaluate(entries, home, releases):
                     unreleased_late_checks(checks, bound, entry, target, result)
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
-                result['bytes'], result['tree_sha256'] = inspect_tree(bound, home, release_tree, deny_labels,
-                                                                      deny_skip)
+                asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
+                result['bytes'], result['tree_sha256'] = inspect_tree(
+                    bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired)
+                if retired:
+                    check_retired(bound, entry, releases.work_root)
+                    if tree_identity(bound)[0] != result['tree_sha256']:
+                        raise Refused('retired-checkout: tree changed during verification')
                 result['root'] = bound.root_id()
             unused(target)
             result.update(verdict='ELIGIBLE', why='all checks passed')
@@ -967,6 +1605,8 @@ def evaluate(entries, home, releases):
             result.update(verdict='REFUSED', why=f'filesystem error: {type(error).__name__}: {error.strerror}')
         except Exception as error:
             result.update(verdict='REFUSED', why=f'unexpected error: {type(error).__name__}: {error}')
+    for start in range(0, len(files), 128):
+        check_archive_busy(files[start:start + 128])
     return results
 
 
@@ -1040,16 +1680,29 @@ def remove_bound(bound, ids):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan):
+def remove_entry(entry, home, plan, work_root):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
     the store) first, then the tree identity walk, then the owner record and the process list as
     the last reads before the removal, so neither can change unseen behind a slow check."""
+    if entry['kind'] == 'verified-archive':
+        target = validate_entry(entry, home)
+        check_lsof(['--', str(target)])
+        with check_path(target, home, archive_file=True) as bound:
+            archive_require(bound.root_id() == plan['root'], 'file replaced since preview')
+            _, digest = inspect_archive(bound, entry, {})
+            archive_require(digest == plan['tree_sha256'], 'file or receipts changed since preview')
+            confirm_root(bound)
+            now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+            archive_require(file_identity(now) == file_identity(bound.info), 'file changed before unlink')
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
     unused(Path(entry['path']))
     target = validate_entry(entry, home)
     unreleased = entry['kind'] == 'unreleased-bundle'
-    with check_path(target, home) as bound:
+    retired = entry['kind'] == 'retired-checkout'
+    with check_path(target, home, retired=retired) as bound:
         if entry['kind'] == 'app-bundle-with-release':
             check_app(bound, entry)
         if unreleased:
@@ -1059,6 +1712,8 @@ def remove_entry(entry, home, plan):
             failed_checks(checks, ('identity', 'not_installed', 'rollback_store'))
         if bound.root_id() != plan.get('root'):
             raise Refused('the directory at the path is not the one previewed')
+        if retired:
+            check_retired(bound, entry, work_root)
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
@@ -1241,7 +1896,7 @@ def apply(raw, entries, home, state, preview_id):
                 status = 1
                 continue
             try:
-                remove_entry(entry, home, plan)
+                remove_entry(entry, home, plan, state / 'work')
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')

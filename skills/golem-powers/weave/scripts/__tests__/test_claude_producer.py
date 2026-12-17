@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 S = Path(__file__).resolve().parents[1]
 CLI = S / "claude_producer.py"
@@ -27,6 +28,32 @@ def message(role, content, **extra):
 ASK = message("user", "garden")
 ANSWER = message("assistant", "rain")
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
+QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
+NAME_UNLISTED = "--name-unlisted-types"
+INVALID_TAGS = ("Upper", "under_score", "1first", "a"*41, "newline\n", 1, [], None, "")
+
+
+def dated(typ, **fields):
+    return dict(type=typ, timestamp=STAMP, sessionId="main", cwd="/sample", **fields)
+
+
+ATTACHMENT = dated("attachment", attachment=dict(type="file", filename="skip-note.txt",
+                                                 content="skip-attachment-body"))
+PROGRESS = dated("progress", toolUseID="tool-1",
+                 data=dict(type="tool_heartbeat", message="skip-progress-body"))
+SUMMARY = dated("summary", leafUuid="leaf-1", summary="skip-summary-body")
+HISTORY = dated("file-history-snapshot", messageId="m1", isSnapshotUpdate=False,
+                snapshot=dict(note="skip-history-body"))
+SYSTEM_NOTE = dated("system", subtype="turn_duration", durationMs=1, content="skip-system-body")
+
+
+def load_producer():
+    sys.path.insert(0, str(S))
+    try:
+        import claude_producer
+        return claude_producer
+    finally:
+        sys.path.pop(0)
 
 
 class ClaudeProducer(unittest.TestCase):
@@ -64,7 +91,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                           historical_sha256=digest(historical), built_utc=END, required_since=STAMP,
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
-    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4"):
+    def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=(),
+               encode_row=json.dumps):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -72,7 +100,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             path = self.inputs / "main/subagents/agent-a.jsonl"
             path.parent.mkdir(parents=True)
             rows = [dict(r, isSidechain=True, agentId="a") for r in rows]
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        path.write_text("".join(encode_row(row) + "\n" for row in rows))
         config = self.root / "domain"
         config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"], tools={}, commands={})))
         for folder, args in [("prior", []), ("domain-out", ["--domain", "sample", "--as-of", END,
@@ -97,11 +125,13 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     scripts={p.name: digest(p) for p in (S / (n+".py") for n in SCRIPTS) if p.exists()},
                     root=str(self.root), scanner_versions=self.versions, index=self.index)
         pin.write_text(json.dumps(info))
-        result = subprocess.run([sys.executable, "-I", "-B", CLI, pin, digest(pin), self.output],
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, *flags, pin, digest(pin), self.output],
                                 capture_output=True, timeout=45)
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.returncode, 2 if reason else 0, result.stdout)
         report = json.loads(result.stdout)
+        self.stdout = result.stdout
+        self.report = report
         self.assertEqual(report["deliveries"], 0)
         if reason:
             self.assertEqual(report["deferred" if reason == "size" else "held"], reason)
@@ -169,6 +199,163 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         events = self.invoke(dict(type="mode", mode="plan", sessionId="main"), ASK)
         self.assertEqual([e["native_line"] for e in events], [2])
 
+    def assert_queue_private(self):
+        self.assertNotIn("queued-only", json.dumps(self.report))
+        for path in self.output.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"queued-only", path.read_bytes(), path)
+
+    def test_queue_exchange(self):
+        events = self.invoke(dict(QUEUE, operation="enqueue", content="queued-only"),
+                             ASK, ANSWER, dict(QUEUE, operation="dequeue"))
+        baseline = ClaudeProducer()
+        baseline.setUp()
+        self.addCleanup(baseline.doCleanups)
+        plain = baseline.invoke(ASK, ANSWER)
+        self.assertEqual(events, [dict(e, native_line=e["native_line"] + 1) for e in plain])
+        for key in ("events", "body_bytes"):
+            self.assertEqual(self.report[key], baseline.report[key])
+        self.assertEqual(baseline.report["skipped_queue"], 0)
+        self.assertEqual(self.report["skipped_queue"], 2)
+        self.assert_queue_private()
+
+    def test_queue_remove(self):
+        events = self.invoke(ASK, dict(QUEUE, operation="remove", content="queued-only"), ANSWER)
+        self.assertEqual([(e["turn_id"], e["text"]) for e in events], [("t1", "garden"), ("t1", "rain")])
+        self.assertEqual(self.report["skipped_queue"], 1)
+        self.assert_queue_private()
+
+    def test_queue_selector_parity(self):
+        condense = load_producer().condense
+        state = condense.DiskState(":memory:")
+        self.addCleanup(state.db.close)
+        rows = []
+        for operation in ("enqueue", "dequeue", "remove", "popAll"):
+            for fields in ({}, dict(content="queued-only"),
+                           dict(content=[dict(type="text", text="queued-only")], cwd="/sample",
+                                session_id="main", isSidechain=False, is_subagent=False,
+                                parentSessionId=None, parent_session_id=None)):
+                row = dict(QUEUE, operation=operation, **fields)
+                self.assertEqual(list(condense.events(row, "claude", state)), [])
+                rows.append(row)
+        events = self.invoke(ASK, *rows, ANSWER)
+        self.assertEqual([e["native_line"] for e in events], [1, len(rows) + 2])
+        self.assertEqual(self.report["skipped_queue"], len(rows))
+        self.assert_queue_private()
+
+    def assert_skipped_exchange(self, rows, markers):
+        condense = load_producer().condense
+        state = condense.DiskState(":memory:")
+        self.addCleanup(state.db.close)
+        for row in rows:
+            self.assertEqual(list(condense.events(row, "claude", state)), [])
+
+        events = self.invoke(rows[0], ASK, rows[1], ANSWER, *rows[2:])
+        baseline = ClaudeProducer()
+        baseline.setUp()
+        self.addCleanup(baseline.doCleanups)
+        plain = baseline.invoke(ASK, ANSWER)
+        self.assertEqual(events, [dict(plain[0], native_line=2), dict(plain[1], native_line=4)])
+        for key in ("events", "body_bytes"):
+            self.assertEqual(self.report[key], baseline.report[key])
+        types = [row["type"] for row in rows]
+        expected = {typ: types.count(typ) for typ in load_producer().SKIP_TYPES}
+        self.assertEqual(self.report["skipped"], expected)
+        self.assertEqual(self.report["skipped_queue"], expected["queue-operation"])
+        for marker in markers:
+            self.assertNotIn(marker, json.dumps(self.report))
+            for path in self.output.rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(marker.encode(), path.read_bytes(), path)
+
+    def test_skip_exchange(self):
+        self.assert_skipped_exchange(
+            [ATTACHMENT, PROGRESS, SUMMARY, PROGRESS],
+            ["skip-note.txt", "skip-attachment-body", "skip-progress-body", "skip-summary-body"])
+
+    def test_skip_history_and_system(self):
+        self.assert_skipped_exchange(
+            [HISTORY, SYSTEM_NOTE, dict(QUEUE, operation="dequeue")],
+            ["skip-history-body", "skip-system-body"])
+
+    def test_error_system_not_skipped(self):
+        row = dated("system", level="error", subtype="api_error", content="skip-error-system-body")
+        condense = load_producer().condense
+        state = condense.DiskState(":memory:")
+        self.addCleanup(state.db.close)
+        self.assertTrue(list(condense.events(row, "claude", state)))
+        report = self.invoke(ASK, row, reason="unsupported_record")
+        self.assertRegex(report["at"], r"^validate_blocks:[1-9]\d*$")
+        self.assertEqual(report["record_type"], "system")
+        self.assertEqual(report["record_shape"], dict(has_timestamp=True, has_message=False,
+                                                      has_content_key=True))
+        self.assertNotIn("skip-error-system-body", json.dumps(report))
+        self.assertEqual(report["skipped"]["system"], 0)
+
+    def test_attachment_media(self):
+        marker = "data:" + "image/" + "png;base64,AAAA"
+        report = self.invoke(ASK, dated("attachment", attachment=dict(type="file"), rendered=marker),
+                             reason="media")
+        self.assertEqual(report["record_type"], "attachment")
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertEqual(report["skipped"]["attachment"], 0)
+
+    def test_unlisted_type_holds(self):
+        report = self.invoke(ASK, PROGRESS, dated("error", content="skip-error-body"),
+                             reason="unsupported_record")
+        self.assertRegex(report["at"], r"^validate_blocks:[1-9]\d*$")
+        self.assertEqual(report["record_type"], "error")
+        self.assertNotIn("skip-error-body", json.dumps(report))
+        self.assertNotIn("error", report["skipped"])
+        self.assertEqual(report["skipped"]["progress"], 1)
+
+    def test_queue_native(self):
+        row = dict(QUEUE, operation="popAll", isSidechain=True, agentId="a")
+        condense = load_producer().condense
+        state = condense.DiskState(":memory:")
+        self.addCleanup(state.db.close)
+        self.assertEqual(list(condense.events(row, "claude", state)), [])
+        self.invoke(ASK, row, ANSWER, child=True)
+        self.assertEqual(self.report["skipped_queue"], 1)
+
+    def assert_queue_hold(self, candidate, reason):
+        producer = load_producer()
+        with patch.object(producer.domain_source, "decoded_lines", return_value=[json.dumps(candidate).encode()]):
+            with self.assertRaisesRegex(producer.Hold, f"^{reason}$"):
+                producer.project(dict(as_of=END, is_native=False), dict(src="main.jsonl"),
+                                 dict(session_id="main"), "/sample", dict(skipped_queue=0))
+
+    def test_queue_selector_drift(self):
+        with patch.object(load_producer().condense, "events", return_value=iter([("owner",)])):
+            self.assert_queue_hold(dict(QUEUE, operation="enqueue"), "unsupported_record")
+
+    def test_queue_holds(self):
+        row = dict(QUEUE, operation="enqueue")
+        cases = [
+            (QUEUE, "unsupported_record"),
+            (dict(row, operation="clear"), "unsupported_record"),
+            (dict(row, operation=[]), "unsupported_record"),
+            (dict(row, message={}), "unsupported_record"),
+            (dict(row, content=None), "unsupported_record"),
+            (dict(row, content=["text"]), "unsupported_record"),
+            (dict(row, content=[{}]), "unsupported_record"),
+            (dict(row, content=[dict(type="text", text=5)]), "unsupported_record"),
+            (dict(row, content=[dict(type="future")]), "unsupported_record"),
+            (dict(row, content=[dict(type="image")]), "media"),
+            (dict(row, content=[dict(type="text", text="x", refused=True)]), "refused_span"),
+            (dict(type="queue-operation", operation="enqueue", sessionId="main"), "unsupported_record"),
+            (dict(type="queue-operation", operation="enqueue", session_id="main", timestamp=STAMP),
+             "unsupported_record"),
+            (dict(row, sessionId="other"), "identity"),
+            (dict(row, timestamp=END), "cutoff"),
+            (dict(row, cwd="/elsewhere"), "other_cwd"),
+            (dict(row, truncated=True), "refused_span"),
+            (dict(row, content="data:image/png"), "media"),
+        ]
+        for candidate, reason in cases:
+            with self.subTest(candidate=candidate):
+                self.assert_queue_hold(candidate, reason)
+
     def test_bounded_blob(self):
         events = self.invoke(ASK, BLOB, BLOB, ANSWER)
         self.assertEqual([e["native_line"] for e in events], [1, 4])
@@ -192,11 +379,345 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertNotIn(body, json.dumps(report))
 
     def test_step_system(self):
-        report = self.invoke(ASK, dict(ANSWER, type="system"), reason="unsupported_record")
+        # A non-error system row is skipped. This sample is the error-level row that still reaches validation.
+        report = self.invoke(ASK, dict(ANSWER, type="system", level="error"), reason="unsupported_record")
         self.assertRegex(report["at"], r"^validate_blocks:[1-9]\d*$")
         self.assertEqual(report["record_type"], "system")
         self.assertEqual(report["record_shape"], dict(has_timestamp=True, has_message=True,
                                                       has_content_key=True))
+
+    def assert_diagnostic_hold(self, typ, expected=None):
+        marker = "private-row-body"
+        report = self.invoke(ASK, dated(typ, content=marker), reason="unsupported_record")
+        self.assertEqual(report["at"], "validate_blocks:227")
+        self.assertFalse(report["admitted"])
+        self.assertNotIn(typ, report["skipped"])
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertEqual(list(self.output.parent.iterdir()), [])
+        self.assertEqual(report["record_type"], expected or typ)
+        return report
+
+    def test_skip_api_requests(self):
+        self.assert_skipped_exchange([
+            dated("api-request-shape", shapeHash="a"*16),
+            dated("api-request", shapeHash="b"*128, requestDigest="sha256:" + "c"*64,
+                  querySource="synthetic_source")], ["synthetic_source"])
+        self.assertEqual(self.count_holds([self.report]), {"histogram": {}})
+
+    def test_structural_shape_admission(self):
+        marker = "SyntheticNode_7.:/+-"
+        shape = {"_item.name:1-": [1, -2.5, True, None, {"id": marker}, ""]}
+        self.assert_skipped_exchange([
+            dated("api-request-shape", shapeHash="a"*16, version="1.23.4", shape=shape),
+            dated("api-request-shape", shape={}, version="123456.2.3+" + "A.0"*8),
+        ], [marker])
+
+    def test_structural_shape_limits(self):
+        producer = load_producer()
+        deep = {"id": "x"*64}
+        for _ in range(6):
+            deep = [deep]
+        exact = {"abcd": ["x"*64]*978}
+        self.assertEqual(len(json.dumps(exact, separators=(",", ":"))), 65536)
+        for shape in ({"x"*64: deep}, exact, {"items": [0]*4096}):
+            producer.validate_api_request(dated("api-request-shape", shape=shape))
+
+    def test_structural_shape_rules(self):
+        cases = [
+            ([], "not_object"), ({"n": [[[[[[[[]]]]]]]]}, "depth"),
+            ({"abcde": ["x"*64]*978}, "size"), ({"items": [0]*4097}, "list_length"),
+            ({"items": [{"bad name": 1}]}, "key_name"), ({"x"*65: 0}, "key_name"),
+            ({"n": float("inf")}, "leaf_type"),
+            ({"n": ["hidden words"]}, "leaf_text"), ({"n": 'hidden"quote'}, "leaf_text"),
+            ({"n": "x"*65}, "leaf_text"),
+        ]
+        for i, (shape, rule) in enumerate(cases):
+            with self.subTest(case=i, rule=rule):
+                row = dated("api-request-shape", shape=shape, version="1.0-beta")
+                # The source reader rejects literal Infinity. A JSON exponent can still overflow binary64.
+                report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"],
+                                     encode_row=lambda r: json.dumps(r).replace("Infinity", "1e999"))
+                expected = [dict(key="shape", kind="shape_rule", shape=rule)]
+                if rule == "leaf_text":
+                    cause = {"hidden words": "char:space", 'hidden"quote': "char:dquote",
+                             "x"*65: "len:65-128"}
+                    leaf = shape["n"]
+                    token = cause[leaf[0] if isinstance(leaf, list) else leaf]
+                    expected[:0] = [dict(key="shape", kind="shape_leaf", shape=t)
+                                    for t in sorted([token, "leaves:1", "bytes:0-65536", "depth:1-8"])]
+                self.assertEqual(report["api_fields"], expected)
+                counts = self.count_holds([report], "--name-api-fields")
+                self.assertEqual(counts["api_fields"],
+                                 {f"shape|{f['kind']}|{f['shape']}": 1 for f in expected})
+                output = json.dumps([report, counts])
+                self.assertFalse(any(s in output for s in ("hidden", "bad name", "x"*64, "1.0-beta")))
+
+    def test_shape_leaf_classes(self):
+        for items, tokens in [
+            (["a b", {"x": "|"}], ["char:space", "char:pipe", "leaves:2-15"]),
+            (["a |", "ok"], ["char:space", "char:pipe", "leaves:1"]),
+            (["a"*70], ["len:65-128", "leaves:1"]),
+            (["é", "\t", "\x7f"], ["char:non_ascii", "char:control", "leaves:2-15"]),
+            (["x"*129]*16, ["len:129-1024", "leaves:16-128"]),
+            (["x"*1025] + ["|"]*128, ["char:pipe", "len:1025+", "leaves:129+"]),
+        ]:
+            with self.subTest(tokens=tokens):
+                row = dated("api-request-shape", shape={"n": items})
+                plain = self.invoke(ASK, row, reason="unsupported_record")
+                # Complete default stdout on db80781f, including the newline.
+                self.assertEqual(hashlib.sha256(self.stdout).hexdigest(),
+                                 "de53ba76fdeef7e351a80d1194734442bd8f5d72e2845c540383b048a7c92726")
+                named = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+                expected = [dict(key="shape", kind="shape_leaf", shape=t) for t in sorted(tokens + ["bytes:0-65536", "depth:1-8"])]
+                expected.append(dict(key="shape", kind="shape_rule", shape="leaf_text"))
+                self.assertEqual(named.pop("api_fields"), expected)
+                self.assertEqual(named, plain)
+
+    def test_shape_leaf_bounds(self):
+        producer = load_producer()
+        marker = "SyntheticMarker"
+
+        def nested(depth):
+            tail = 0
+            for _ in range(depth - 2):  # root object and outer list already count
+                tail = [tail]
+            return tail
+
+        for case, tail, expected in [
+            ("100 KiB", "x"*102400, {"len:1025+", "leaves:2-15", "bytes:65537-262144", "depth:1-8"}),
+            ("5 MiB", "x"*(5 << 20), {"walk:size", "bytes:4194305+", "depth:1-8"}),
+            ("escaped", "\t"*32768, {"char:control", "len:1025+", "leaves:2-15",
+                                     "bytes:65537-262144", "depth:1-8"}),
+            ("depth 12", nested(12), {"leaves:1", "bytes:0-65536", "depth:9-16"}),
+            ("depth 40", nested(40), {"walk:depth", "bytes:0-65536", "depth:33+"}),
+            ("long list", [0]*70000, {"walk:list_length", "bytes:0-65536", "depth:1-8"}),
+        ]:
+            with self.subTest(case=case):
+                row = dated("api-request-shape", shape={marker: [marker + " ", tail]})
+                report = producer.add_api_fields(dict(held="unsupported_record", at="validate_api_request:527",
+                                                      record_type=row["type"]), row)
+                counts = list(producer.api_field_counts(report))
+                self.assertNotIn(marker, json.dumps([report, counts]))
+                self.assertCountEqual(counts, ["shape|shape_rule|leaf_text"] +
+                                      ["shape|shape_leaf|" + t for t in expected | {"char:space"}])
+
+    def test_shape_leaf_exact_limits(self):
+        producer = load_producer()
+        for size, bucket in [(65536, "0-65536"), (65537, "65537-262144"),
+                             (262144, "65537-262144"), (262145, "262145-1048576"),
+                             (1048576, "262145-1048576"), (1048577, "1048577-4194304"),
+                             (4194304, "1048577-4194304")]:
+            with self.subTest(size=size):
+                shape = {"x": " "*(size - 8)}
+                self.assertEqual(producer.shape_leaf_classes(shape),
+                                 {"char:space", "len:1025+", "leaves:1", "bytes:" + bucket, "depth:1-8"})
+        tail = [" "]*65536
+        for _ in range(30):
+            tail = [tail]
+        self.assertEqual(producer.shape_leaf_classes({"x": tail}),
+                         {"char:space", "leaves:129+", "bytes:262145-1048576", "depth:17-32"})
+
+    def test_shape_leaf_counts_closed(self):
+        producer = load_producer()
+        field = dict(key="shape", kind="shape_leaf", shape="char:space")
+        row = dict(held="unsupported_record", at="validate_api_request:527",
+                   record_type="api-request-shape", api_fields=[field])
+        self.assertEqual(list(producer.api_field_counts(row)), ["shape|shape_leaf|char:space"])
+        for bad in (dict(row, record_type="api-request"), dict(row, api_fields=[dict(field, key="version")]),
+                    dict(row, api_fields=[dict(field, shape="char:unknown")])):
+            with self.assertRaises(producer.Hold):
+                list(producer.api_field_counts(bad))
+
+    def test_structural_shape_nan(self):
+        producer = load_producer()
+        row = dated("api-request-shape", shape={"n": float("nan")})
+        self.invoke(ASK, row, reason="invalid_or_changed")
+        self.assertEqual(producer.valid_shape(row["shape"]), "leaf_type")
+
+    def test_structural_shape_version(self):
+        for i, version in enumerate(("1.2.3 beta", "v1", "1..2", "1234567", "1.2.3-"+"a"*25,
+                                     "1+_", "1\n", "١", 1)):
+            with self.subTest(case=i):
+                row = dated("api-request-shape", version=version)
+                report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+                field, = report["api_fields"]
+                self.assertEqual(field["key"], "version")
+                self.assertEqual(field["kind"], "pattern_mismatch" if isinstance(version, str) else "not_string")
+
+    def test_structural_shape_counts_closed(self):
+        producer = load_producer()
+        field = dict(key="shape", kind="shape_rule", shape="depth")
+        row = dict(admitted=False, held="unsupported_record", at="validate_api_request:527",
+                   record_type="api-request-shape", api_fields=[field])
+        self.assertEqual(producer.batch_counts([json.dumps(row)], name_api_fields=True)["api_fields"],
+                         {"shape|shape_rule|depth": 1})
+        for change in (dict(shape="unknown"), dict(key="shapeHash")):
+            row["api_fields"] = [dict(field, **change)]
+            with self.assertRaises(producer.Hold):
+                producer.batch_counts([json.dumps(row)], name_api_fields=True)
+
+    def test_api_fields_default_bytes(self):
+        # SHA-256 of complete synthetic stdout at 1f4af5a3, including the newline.
+        for typ, expected in [
+            ("api-request", "5c086ade872b4778e137ccc6f94f6338af323e0c142f36e2609750ff006bd732"),
+            ("api-request-shape", "de53ba76fdeef7e351a80d1194734442bd8f5d72e2845c540383b048a7c92726"),
+        ]:
+            row = dated(typ, shapeHash=False)
+            plain = self.invoke(ASK, row, reason="unsupported_record")
+            self.assertEqual(hashlib.sha256(self.stdout).hexdigest(), expected)
+            named = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+            self.assertEqual(named.pop("api_fields"), [dict(key="shapeHash", kind="not_string", shape="bool")])
+            self.assertEqual(named, plain)
+
+    def test_api_fields_shapes(self):
+        strings = [("af01", "hex/1-15"), ("sha256:" + "B"*64, "sha256_prefixed/16-128"),
+                   ("Z_"*65, "base64url/129+"), ("Z9"*8, "alnum/16-128"),
+                   ("private marker", "other/1-15"), ("", "other/0")]
+        for typ in ("api-request", "api-request-shape"):
+            for value, shape in strings + [(1, "int"), (1.5, "float"), (True, "bool"),
+                                           (None, "null"), ([], "list"), ({}, "dict")]:
+                row = dated(typ, shapeHash=value, **{"bad-key": {}, "unknown_2": value})
+                report = self.invoke(ASK, row, reason="unsupported_record",
+                                     flags=[NAME_UNLISTED, "--name-api-fields"])
+                string = isinstance(value, str)
+                fields = [dict(key="other", kind="unlisted_key", shape=None),
+                          dict(key="shapeHash", kind="pattern_mismatch" if string else "not_string", shape=shape),
+                          dict(key="unknown_2", kind="unlisted_key", shape=shape if string else None)]
+                self.assertEqual(report["api_fields"], fields)
+                counts = self.count_holds([report, report], "--name-api-fields")
+                self.assertEqual(counts["api_fields"], {
+                    f"{f['key']}|{f['kind']}|{f['shape'] or 'null'}": 2 for f in fields})
+                if string and value:
+                    self.assertNotIn(value, json.dumps([report, counts]))
+
+    def test_api_fields_refuse_labels(self):
+        producer = load_producer()
+        for change in [dict(key="bad-key"), dict(kind="unknown"), dict(shape="hex/16"),
+                       dict(shape="int"), dict(shape=None)]:
+            field = dict(key="shapeHash", kind="pattern_mismatch", shape="hex/1-15")
+            field.update(change)
+            row = dict(admitted=False, held="unsupported_record", at="validate_api_request:527",
+                       record_type="api-request", api_fields=[field])
+            with self.assertRaises(producer.Hold):
+                producer.batch_counts([json.dumps(row)], name_api_fields=True)
+
+    def test_api_fields_admission(self):
+        self.invoke(ASK, dated("api-request", shapeHash="b"*16), ANSWER, flags=["--name-api-fields"])
+        self.assertNotIn("api_fields", self.report)
+        self.assertEqual(self.count_holds([self.report], "--name-api-fields"),
+                         {"histogram": {}, "api_fields": {}})
+
+    def test_api_request_closed_fields(self):
+        marker = "private row body"
+        message = dict(role="user", content=marker)
+        for typ in ("api-request-shape", "api-request"):
+            cases = [dict(request=dict(messages=[message])), dict(messages=[message]),
+                     dict(message=message), dict(content=marker), dict(text=marker),
+                     dict(system=marker), dict(tail=marker), dict(keep=1), dict(base=False),
+                     dict(params={}), dict(cacheControl={}), dict(unlisted=marker),
+                     dict(shapeHash=marker*20), dict(shapeHash=["a"*16]), dict(shapeHash="sha256:bad")]
+            if typ == "api-request":
+                cases.extend([dict(shape={}), dict(version="1.0"), dict(querySource=marker), dict(querySource="x"*65),
+                              dict(requestDigest=marker), dict(querySource={})])
+            else:
+                cases.extend([dict(querySource="source"), dict(requestDigest="a"*16)])
+            for fields in cases:
+                with self.subTest(typ=typ, fields=fields):
+                    case = ClaudeProducer()
+                    case.setUp()
+                    self.addCleanup(case.doCleanups)
+                    report = case.invoke(ASK, dated(typ, **fields), ANSWER, reason="unsupported_record")
+                    self.assertEqual(report["record_type"], typ)
+                    self.assertEqual(report["skipped"].get(typ, 0), 0)
+                    self.assertNotIn(marker, json.dumps(report))
+
+    def test_api_request_shape_selector_drift(self):
+        producer = load_producer()
+        marker = "private-shape-body"
+        row = dated("api-request-shape", shapeHash="a"*16)
+        counts = producer.initial_counts()
+        # Today's selector ignores this type. Simulate a future selector emitting an event.
+        events = producer.condense.events
+        def select(record, harness, state):
+            return events(dict(record, type="user", message=dict(content=marker)), harness, state)
+
+        with patch.object(producer.domain_source, "decoded_lines", return_value=[json.dumps(row).encode()]), \
+                patch.object(producer.condense, "events", side_effect=select) as selector:
+            try:
+                producer.project(dict(as_of=END, is_native=False), dict(src="main.jsonl"),
+                                 dict(session_id="main"), "/sample", counts)
+            except producer.Hold as exc:
+                report = dict(admitted=False, held=str(exc), **counts, **producer.diagnostic(exc))
+            else:
+                self.fail("event-bearing shape must hold")
+        selector.assert_called_once()
+        self.assertEqual(report["skipped"]["api-request-shape"], 0)
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertEqual(self.count_holds([report]), {"histogram": {
+            "unsupported_record": {"validate_blocks:227": {"api-request-shape": 1}}}})
+
+    def test_diagnostic_data_flow_records(self):
+        self.assert_diagnostic_hold("data-flow-records")
+
+    def test_diagnostic_unknown(self):
+        report = self.assert_diagnostic_hold("invented-row", "other")
+        self.assertNotIn("invented-row", json.dumps(report))
+
+    def count_holds(self, reports, *flags):
+        result = subprocess.run([sys.executable, "-I", "-B", CLI, "--counts", *flags],
+                                input="".join(json.dumps(r) + "\n" for r in reports),
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.returncode, 0)
+        return json.loads(result.stdout)
+
+    def test_name_unlisted_hold(self):
+        marker = "private-row-body"
+        row = dated("invented-row", content=marker, extra=marker, message=dict(content=marker))
+        report = self.invoke(ASK, row, reason="unsupported_record", flags=[NAME_UNLISTED])
+        self.assertEqual(report["at"], "validate_blocks:227")
+        self.assertEqual(report["record_type"], "invented-row")
+        self.assertNotIn(marker, json.dumps(report))
+        for flags, label in [((), "other"), ((NAME_UNLISTED,), "invented-row")]:
+            counts = self.count_holds([report, report], *flags)
+            self.assertEqual(counts, {"histogram": {"unsupported_record": {report["at"]: {label: 2}}}})
+            self.assertNotIn(marker, json.dumps(counts))
+
+    def test_name_unlisted_listed(self):
+        report = self.invoke(ASK, dated("api-request", content="private-row-body"),
+                             reason="unsupported_record", flags=[NAME_UNLISTED])
+        self.assertRegex(report["at"], r"^validate_api_request:\d+$")
+        self.assertEqual(report["record_type"], "api-request")
+        self.assertEqual(self.count_holds([report]), {"histogram": {
+            "unsupported_record": {report["at"]: {"api-request": 1}}}})
+
+    def test_name_unlisted_shapes(self):
+        for typ in INVALID_TAGS:
+            with self.subTest(typ=typ):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                report = case.invoke(ASK, dated(typ), reason="unsupported_record", flags=[NAME_UNLISTED])
+                self.assertEqual(report["at"], "validate_blocks:227")
+                self.assertEqual(report["record_type"], "other")
+
+    def test_name_unlisted_counts(self):
+        site = "validate_blocks:227"
+        tags = [*INVALID_TAGS, "a", "b"*40, "invented-2", "api-request", "tool_use"]
+        reports = [dict(admitted=False, held="unsupported_record", at=site, record_type=t) for t in tags]
+        buckets = {"other": len(INVALID_TAGS), "a": 1, "b"*40: 1, "invented-2": 1,
+                   "api-request": 1, "tool_use": 1}
+        self.assertEqual(self.count_holds(reports, NAME_UNLISTED),
+                         {"histogram": {"unsupported_record": {site: buckets}}})
+
+    def test_closed_record_vocabulary(self):
+        producer = load_producer()
+        extra = producer.DIAGNOSTIC_ONLY_TYPES
+        self.assertIsInstance(extra, frozenset)
+        self.assertTrue(extra.isdisjoint(producer.BASE_RECORD_TYPES))
+        for typ in extra:
+            self.assertRegex(typ, r"^[a-z][a-z0-9-]{0,39}\Z")
+            self.assertIn(typ, producer.RECORD_TYPES)
 
     def test_step_unknown(self):
         report = self.invoke(ASK, dict(ANSWER, type="zzz"), reason="unsupported_record")
@@ -220,7 +741,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertEqual(report["record_type"], "user")
 
     def test_step_batch(self):
-        first = self.invoke(ASK, dict(ANSWER, type="system"), reason="unsupported_record")
+        first = self.invoke(ASK, dict(ANSWER, type="system", level="error"), reason="unsupported_record")
         second = ClaudeProducer()
         second.setUp()
         self.addCleanup(second.doCleanups)
@@ -278,11 +799,7 @@ print(obj if"""))
     def test_codex_wire_bytes(self):
         # Projected rows of the twelve-record interim synthetic fixture. The
         # separate Codex reader still owns its native parsing and dispatch.
-        sys.path.insert(0, str(S))
-        try:
-            import claude_producer as producer
-        finally:
-            sys.path.pop(0)
+        producer = load_producer()
         item = "response_item"
         rows = [
             (3, item, "t1", "owner", None, "Repeat", None),

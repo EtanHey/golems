@@ -1,0 +1,4 @@
+# Repositories whose clones the boundary installer may point at their tracked
+# .githooks folder automatically. One GitHub owner/repo per line; a clone counts
+# only when its own remote.origin.url names it (https or ssh, github.com).
+EtanHey/golems
