@@ -334,3 +334,208 @@ test('returning to the managed path does not leave a duplicate guard', t => {
   assert.equal(push.status, 0, push.stderr);
   assert.equal(push.stderr.match(/boundary-prepush: PASS \(1 commits\)/g)?.length, 1, push.stderr);
 });
+
+// Custody of a tracked .githooks folder when core.hooksPath was never set (M1, 17 Dec).
+// Only repositories in scripts/hooks/githooks-enrolled.txt are adopted.
+function trackHooks(fx) {
+  const { repo, git } = fx;
+  mkdirSync(join(repo, '.githooks'), { recursive: true });
+  writeFileSync(join(repo, '.githooks/pre-push'), '#!/bin/sh\necho tracked >> .git/tracked-pre-push-ran\n', { mode: 0o755 });
+  git('add', '.githooks/pre-push');
+  git('commit', '-qm', 'track pre-push');
+}
+const enroll = (fx, url = 'https://github.com/EtanHey/golems.git') => fx.git('remote', 'add', 'origin', url);
+const custodyOf = repo => JSON.parse(readFileSync(join(repo, '.git/golems-boundary-hooks.json'), 'utf8'));
+const prePush = repo => readFileSync(join(repo, '.git/golems-boundary-hooks/pre-push'), 'utf8');
+
+test('an unset hooks path with a tracked .githooks pre-push chains to it on a real push', t => {
+  const fx = fixture(t);
+  const { repo, git, run, sync } = fx;
+  enroll(fx);
+  trackHooks(fx);
+  const lines = [];
+  assert.equal(sync(undefined, true, line => lines.push(line)), 0, lines.join('\n'));
+  assert.ok(lines.some(line => line.endsWith(' custody=.githooks repaired')), lines.join('\n'));
+  assert.deepEqual(custodyOf(repo), { original: '.githooks' });
+  assert.ok(prePush(repo).includes("'.githooks/pre-push'"));
+  const custody = readFileSync(join(repo, '.git/golems-boundary-hooks.json'), 'utf8');
+  const again = [];
+  assert.equal(sync(undefined, true, line => again.push(line)), 0);
+  assert.ok(again.every(line => !line.includes('custody=')), again.join('\n'));
+  assert.equal(readFileSync(join(repo, '.git/golems-boundary-hooks.json'), 'utf8'), custody);
+  const push = run('git', startLocalPush(fx));
+  assert.equal(push.status, 0, push.stderr);
+  assert.equal(readFileSync(join(repo, '.git/tracked-pre-push-ran'), 'utf8'), 'tracked\n');
+  assert.equal(git('config', '--get', 'core.hooksPath'), join(repo, '.git/golems-boundary-hooks'));
+});
+
+test('a null custody record is repaired once the clone tracks .githooks', t => {
+  const fx = fixture(t);
+  const { repo, run, sync } = fx;
+  enroll(fx, 'git@github.com:EtanHey/golems.git');
+  assert.equal(sync(undefined, true), 0);
+  assert.deepEqual(custodyOf(repo), { original: null });
+  trackHooks(fx);
+  const status = [];
+  assert.equal(sync(undefined, false, line => status.push(line)), 1);
+  assert.ok(status.some(line => line.endsWith(' custody=.githooks drift')), status.join('\n'));
+  assert.deepEqual(custodyOf(repo), { original: null }, 'status never writes');
+  assert.equal(sync(undefined, true), 0);
+  assert.deepEqual(custodyOf(repo), { original: '.githooks' });
+  const push = run('git', startLocalPush(fx));
+  assert.equal(push.status, 0, push.stderr);
+  assert.equal(readFileSync(join(repo, '.git/tracked-pre-push-ran'), 'utf8'), 'tracked\n');
+});
+
+test('an explicit custody record is kept even when .githooks is tracked', t => {
+  const fx = fixture(t);
+  const { repo, sync } = fx;
+  enroll(fx);
+  trackHooks(fx);
+  writeFileSync(join(repo, '.git/golems-boundary-hooks.json'), JSON.stringify({ original: '.other-hooks' }) + '\n');
+  const lines = [];
+  assert.equal(sync(undefined, true, line => lines.push(line)), 0);
+  assert.ok(lines.every(line => !line.includes('custody=')), lines.join('\n'));
+  assert.deepEqual(custodyOf(repo), { original: '.other-hooks' });
+  assert.ok(prePush(repo).includes("'.other-hooks/pre-push'"));
+});
+
+test('a third-party hooks path set over a null record keeps the record and the path', t => {
+  const fx = fixture(t);
+  const { repo, git, sync } = fx;
+  enroll(fx);
+  git('commit', '--allow-empty', '-qm', 'seed');
+  assert.equal(sync(undefined, true), 0);
+  trackHooks(fx);
+  git('config', 'core.hooksPath', '.husky/_');
+  const lines = [];
+  sync(undefined, true, line => lines.push(line));
+  assert.ok(lines.every(line => !line.includes('custody=')), lines.join('\n'));
+  assert.deepEqual(custodyOf(repo), { original: null });
+  assert.equal(git('config', '--get', 'core.hooksPath'), '.husky/_');
+});
+
+test('a clone without a tracked .githooks pre-push still chains to its common hooks folder', t => {
+  const fx = fixture(t);
+  const { repo, git, sync } = fx;
+  enroll(fx);
+  mkdirSync(join(repo, '.githooks'));
+  writeFileSync(join(repo, '.githooks/pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });  // present, untracked
+  git('commit', '--allow-empty', '-qm', 'seed');
+  assert.equal(sync(undefined, true), 0);
+  assert.deepEqual(custodyOf(repo), { original: null });
+  assert.ok(prePush(repo).includes(`'${join(repo, '.git/hooks/pre-push')}'`));
+});
+
+// B1: automatic adoption is only for enrolled repositories, matched on the raw origin URL.
+for (const [label, setup] of [
+  ['no origin remote', () => {}],
+  ['an origin naming another GitHub repository', fx => enroll(fx, 'https://github.com/someone/golems.git')],
+  ['an origin on another host', fx => enroll(fx, 'https://gitlab.com/EtanHey/golems.git')],
+  ['an origin that only insteadOf rewrites to the enrolled repository', fx => {
+    enroll(fx, 'gh:EtanHey/golems');
+    fx.git('config', 'url.https://github.com/.insteadOf', 'gh:');
+  }],
+]) {
+  test(`a tracked .githooks pre-push is not adopted for ${label}`, t => {
+    const fx = fixture(t);
+    const { repo, git, run, sync } = fx;
+    setup(fx);
+    trackHooks(fx);
+    const lines = [];
+    assert.equal(sync(undefined, true, line => lines.push(line)), 0, lines.join('\n'));
+    assert.ok(lines.every(line => !line.includes('custody=') && !line.includes('CONFLICT')), lines.join('\n'));
+    assert.deepEqual(custodyOf(repo), { original: null });
+    assert.ok(prePush(repo).includes(`'${join(repo, '.git/hooks/pre-push')}'`));
+    const push = run('git', startLocalPush(fx));
+    assert.equal(push.status, 0, push.stderr);
+    assert.equal(existsSync(join(repo, '.git/tracked-pre-push-ran')), false);
+    assert.equal(git('config', '--get', 'core.hooksPath'), join(repo, '.git/golems-boundary-hooks'));
+  });
+}
+
+test('an ssh:// origin for the enrolled repository is adopted', t => {
+  const fx = fixture(t);
+  const { repo, sync } = fx;
+  enroll(fx, 'ssh://git@github.com/EtanHey/golems');
+  trackHooks(fx);
+  assert.equal(sync(undefined, true), 0);
+  assert.deepEqual(custodyOf(repo), { original: '.githooks' });
+});
+
+// B2: a working default hook would stop running after adoption, so it wins and the report says CONFLICT.
+for (const event of ['pre-push', 'post-checkout']) {
+  test(`a default ${event} hook blocks adoption and is reported as a CONFLICT`, t => {
+    const fx = fixture(t);
+    const { repo, run, sync } = fx;
+    enroll(fx);
+    const body = `#!/bin/sh\necho default-${event}-secret-body >> .git/default-hook-ran\n`;
+    writeFileSync(join(repo, '.git/hooks', event), body, { mode: 0o755 });
+    trackHooks(fx);
+    const lines = [];
+    assert.equal(sync(undefined, true, line => lines.push(line)), 0, lines.join('\n'));
+    const conflicts = lines.filter(line => line.startsWith('boundary-prepush CONFLICT '));
+    assert.equal(conflicts.length, 1, lines.join('\n'));
+    assert.ok(conflicts[0].includes(`clone=${repo} `) && conflicts[0].includes(`default-hooks=${event}`), conflicts[0]);
+    assert.ok(lines.every(line => !line.includes('secret-body') && !line.includes('custody=')), lines.join('\n'));
+    assert.deepEqual(custodyOf(repo), { original: null });
+    const status = [];
+    assert.equal(sync(undefined, false, line => status.push(line)), 0, 'a kept default is not drift');
+    assert.ok(status.some(line => line.startsWith('boundary-prepush CONFLICT ')), status.join('\n'));
+    if (event !== 'pre-push') return;
+    const push = run('git', startLocalPush(fx));
+    assert.equal(push.status, 0, push.stderr);
+    assert.equal(readFileSync(join(repo, '.git/default-hook-ran'), 'utf8'), 'default-pre-push-secret-body\n');
+    assert.equal(existsSync(join(repo, '.git/tracked-pre-push-ran')), false);
+  });
+}
+
+// B3: the shared record is decided from the main worktree's HEAD, never from linked worktrees.
+for (const name of ['aaa-linked', 'zzz-linked']) {
+  test(`a linked worktree named ${name} on an older commit does not block adoption`, t => {
+    const fx = fixture(t);
+    const { repo, git, sync } = fx;
+    enroll(fx);
+    git('commit', '--allow-empty', '-qm', 'seed');
+    const seed = git('rev-parse', 'HEAD');
+    trackHooks(fx);
+    git('worktree', 'add', '--detach', '-q', join(dirname(repo), name), seed);
+    const lines = [];
+    assert.equal(sync(undefined, true, line => lines.push(line)), 0, lines.join('\n'));
+    assert.deepEqual(custodyOf(repo), { original: '.githooks' });
+  });
+  test(`a linked worktree named ${name} that tracks .githooks does not adopt for a main worktree that does not`, t => {
+    const fx = fixture(t);
+    const { repo, git, sync } = fx;
+    enroll(fx);
+    git('commit', '--allow-empty', '-qm', 'seed');
+    git('switch', '-qc', 'hooks');
+    trackHooks(fx);
+    git('switch', '-q', '-');
+    git('worktree', 'add', '-q', join(dirname(repo), name), 'hooks');
+    const lines = [];
+    assert.equal(sync(undefined, true, line => lines.push(line)), 0, lines.join('\n'));
+    assert.ok(lines.every(line => !line.includes('custody=')), lines.join('\n'));
+    assert.deepEqual(custodyOf(repo), { original: null });
+  });
+  // r2 B3: the main worktree's hooks path is the baseline; a linked override never supplies it.
+  test(`a linked worktree named ${name} with its own hooks path needs reconciliation and writes nothing`, t => {
+    const fx = fixture(t);
+    const { repo, git, run, sync } = fx;
+    enroll(fx);
+    trackHooks(fx);
+    git('config', 'extensions.worktreeConfig', 'true');
+    const linked = join(dirname(repo), name);
+    git('worktree', 'add', '--detach', '-q', linked);
+    git('-C', linked, 'config', '--worktree', 'core.hooksPath', '.other-hooks');
+    assert.equal(git('-C', linked, 'config', '--get', 'core.hooksPath'), '.other-hooks');
+    assert.equal(run('git', ['config', '--get', 'core.hooksPath']).status, 1, 'main worktree path stays unset');
+    const lines = [];
+    assert.throws(() => sync(undefined, true, line => lines.push(line)),
+      /^Error: worktree-specific hooks override requires explicit reconciliation$/, lines.join('\n'));
+    assert.equal(existsSync(join(repo, '.git/golems-boundary-hooks.json')), false, 'no shared custody record');
+    assert.equal(existsSync(join(repo, '.git/golems-boundary-hooks')), false, 'no managed wrappers');
+    assert.equal(run('git', ['config', '--get', 'core.hooksPath']).status, 1, 'main worktree path still unset');
+    assert.throws(() => sync(), /^Error: worktree-specific hooks override requires explicit reconciliation$/);
+  });
+}
