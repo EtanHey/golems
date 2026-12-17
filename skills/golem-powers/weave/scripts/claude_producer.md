@@ -48,7 +48,7 @@ adjudication, uncertainty and broken call links hold the whole unit.
 After the usual identity, integrity, media, cutoff and directory checks,
 the producer skips a dated row only if the Claude selector yields no events
 and the type is one of `queue-operation`, `attachment`, `progress`, `summary`,
-`file-history-snapshot` or `system`. A `queue-operation` still needs the
+`file-history-snapshot`, `api-request-shape`, `api-request` or `system`. A `queue-operation` still needs the
 closed field list and one of `enqueue`, `dequeue`, `remove` or `popAll`.
 Optional queue content must be a string or a list of text blocks. A `system`
 row with an error level or a populated error field still holds at block
@@ -58,6 +58,30 @@ to the `queue-operation` count. Text from a skipped row, including an
 attachment body, never enters the output. A raw line that contains
 `data:image/` or `data:audio/` still holds the unit for media. Dated copies
 of the undated bookkeeping types are not on this list.
+
+The Claude events gate cannot see the bodies of `api-request-shape` or
+`api-request`. Before consulting it, the producer checks a closed field list.
+Both types allow the checked envelope (`type`, `timestamp`, `sessionId`,
+`session_id`, `parentSessionId`, `parent_session_id`, `agentId`, `isSidechain`,
+`is_subagent`, `cwd`) and an optional `shapeHash`. Only `api-request` also
+allows `requestDigest` and `querySource`. Hashes must be 16–128 lowercase
+hex digits or a `sha256:` prefix followed by 64 lowercase hex digits.
+The source identifier must start with an ASCII letter and contain at most
+64 ASCII letters, digits, underscores or hyphens.
+
+Only `api-request-shape` allows optional `version` and `shape`. The version
+has one to three numeric parts and an optional suffix. It must fully match
+`[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}(?:[-+][0-9A-Za-z.]{1,24})?`.
+Because the selector skips the body, the producer checks the entire shape
+as structure so free text cannot ride along in a nested field.
+
+- The root is an object. Objects and lists nest at most eight levels including
+  the root. Each list has at most 4,096 items.
+- Keys fully match `[A-Za-z_][A-Za-z0-9_.:-]{0,63}`. Leaves are integers,
+  finite floats, booleans, null or strings matching `[A-Za-z0-9_.:/+-]{0,64}` in full.
+- Sorted, compact JSON for the shape must fit in 65,536 bytes.
+
+Any extra field or invalid value holds the unit with `unsupported_record`.
 
 ## Outputs
 
@@ -104,6 +128,16 @@ count buckets. Without the flag, `--counts` groups unlisted tags under
 python3 -I -B claude_producer.py --name-unlisted-types PIN.json EXPECTED_PIN_SHA256 NEW_DIRECTORY
 python3 -I -B claude_producer.py --counts --name-unlisted-types < reports.jsonl > counts.json
 ```
+
+`--name-api-fields` is also off by default. It prints key names and closed
+classes only for failures in `validate_api_request`. Each entry in
+`api_fields` has a key (or `other` for names outside
+`[A-Za-z][A-Za-z0-9_]{0,39}`), failure kind and shape. String shapes
+combine a character class with a length bucket. Unlisted non-string
+values have a null shape. A failed `shape` reports `shape_rule` with one of
+`not_object`, `depth`, `size`, `key_name`, `leaf_type`, `leaf_text` or
+`list_length`. Nested names and values stay private. Pass the flag again with `--counts` for totals
+by `key|kind|shape`. Both diagnostic flags can be used together.
 
 Collect one stdout JSON line per invocation from the same installation.
 To generate the batch counts, run
