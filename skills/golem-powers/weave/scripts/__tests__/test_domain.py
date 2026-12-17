@@ -1040,9 +1040,9 @@ class Domain(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_reason_classes_syntax(self):
-        cases = {"heredoc": "cat <<END", "command_substitution": "echo $(date)",
+        cases = {"heredoc": "cat <<END", "command_substitution": "echo $(date",
                  "process_substitution": "cat <(date)", "backtick": "echo `date`",
-                 "quoted_substitution": 'echo "$(date)"', "unterminated_quote": "echo 'oops",
+                 "quoted_substitution": 'echo "$(date"', "unterminated_quote": "echo 'oops",
                  "shlex_error": "echo tail\\"}
         for sid, cmd in cases.items():
             self.reason_rows(sid, cmd)
@@ -1069,6 +1069,33 @@ class Domain(unittest.TestCase):
         names = ("python python3 node ruby perl fish dash ksh osascript deno bun gtimeout "
                  "script su screen tmux ash csh tcsh mksh").split()
         self.check_wrapper_classes(names)
+
+    def test_count_classes_keep_launcher_set(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        launchers = ("timeout nohup env sudo xargs nice time caffeinate uv npx bunx pnpm poetry pipx "
+                     "docker ssh bash sh zsh python python3 node ruby perl fish dash ksh osascript "
+                     "deno bun gtimeout script su screen tmux ash csh tcsh mksh").split()
+        self.assertEqual(parser.WRAPPER_NAMES, set(launchers))
+        self.assertTrue(parser.WRAPPER_NAMES.isdisjoint(parser.WRAPPER_COUNT_CLASSES))
+
+    def test_count_classes_keep_shell_operations(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        prefixes = {"build": ["demo", "build"], "commit": ["git", "commit"]}
+        cases = [
+            ("git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"", ["commit"]),
+            ("grep x <<EOF\ny\nEOF", []),
+            ("jq . <<EOF\ny\nEOF", []),
+            ("git -c a=b status", []),
+        ]
+        for command, expected in cases:
+            with self.subTest(command=command):
+                causes = {}
+                self.assertEqual(list(parser.shell_operations(command, prefixes, causes=causes)), expected)
+                self.assertEqual(causes, {})
 
     def test_reason_classes_count_classes(self):
         names = ("jq yq grep egrep fgrep rg ag wc head tail cut awk gawk sed sort uniq tr "
@@ -1101,7 +1128,7 @@ class Domain(unittest.TestCase):
         self.assertEqual(json.loads(raw)["totals"], {"unknown_shell_wrapper": {"other": 1}})
 
     def test_reason_classes_default_bytes(self):
-        self.reason_rows("same", "ssh -c 'demo build'; uv -c 'run task'; echo $(date)")
+        self.reason_rows("same", "ssh -c 'demo build'; uv -c 'run task'; echo $(date")
         key = self.claude_key("same")
         counts = dict(embedded_command_prefix=1, unknown_shell_wrapper=1, unsupported_shell_syntax=1)
         unit = dict(unit_id=key, uncertainty=["adjudicate"], adjudicate_reasons=counts)
@@ -1119,7 +1146,7 @@ class Domain(unittest.TestCase):
             "unknown_shell_wrapper": "other -lc 'run task'",
             "embedded_command_prefix": "launcher demo build",
             "unsupported_command": [1],
-            "unsupported_shell_syntax": 'echo "$(demo build)"',
+            "unsupported_shell_syntax": 'echo "$(demo build"',
             "wrapper_depth": "echo ok",
             "invalid_shell_input": None,
         }
@@ -1264,10 +1291,135 @@ class Domain(unittest.TestCase):
         self.assertEqual(exclusion["reason"], "adjudicate")
         self.assertEqual(exclusion["copies"][0]["adjudicate_lines"], [1])
 
+    def test_parse_shell_substitution(self):
+        self.shell("X=$(demo build) demo publish")
+        self.assertEqual([r["reasons"] for r in self.rows()], [["build", "publish"]])
+
+    def test_parse_shell_quoted(self):
+        for command, expected in (('OUT="$(demo build 2>&1)"', "build"), ('echo "$(demo publish)"', "publish"),
+                                  ('X="${Y:-$(demo build)}"', "build"), ('tee log "$(demo publish)"', "publish")):
+            self.shell(command)
+            self.assertEqual([r["reasons"] for r in self.rows()], [[expected]])
+
+    def test_parse_shell_nested(self):
+        for command in ('echo "$(echo "$(demo build)")"', "echo $(echo $(demo build))",
+                        "echo $(# )\ndemo build)", r"""echo $(printf ')' ")" \); demo build)"""):
+            self.shell(command)
+            self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
+
+    def test_parse_shell_literal_data(self):
+        for header in ("cat > f <<'END'", 'tee f <<"END"', "> f <<'END'"):
+            self.shell(f"{header}\n$(demo publish)\ndemo build\nEND")
+            self.assertEqual(self.rows("exclusions.jsonl")[0]["reason"], "no_match")
+
+    def test_parse_shell_data_expansion(self):
+        self.shell("cat <<END\n'$(demo build)'\n\\$(demo publish)\nEND\ndemo publish")
+        self.assertEqual([op["name"] for r in self.rows() for op in r["operations"]], ["build", "publish"])
+        self.shell("X=$(cat <<END\n) $(demo build)\nEND\n)")
+        self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
+
+    def test_parse_shell_script_input(self):
+        for shell in ("bash", "env X=1 /bin/sh -s", "zsh"):
+            self.shell(f"{shell} <<'END'\ndemo build\nEND")
+            self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
+        self.shell("bash <<END -c 'demo publish'\ndemo build\nEND")
+        self.assertEqual([r["reasons"] for r in self.rows()], [["publish"]])
+        self.shell("bash <<END\necho $(demo publish)\ndemo build\nEND")
+        self.assertEqual([op["name"] for r in self.rows() for op in r["operations"]], ["publish", "build"])
+
+    def test_parse_shell_interpreter(self):
+        names = "python python3 node ruby perl ssh osascript deno bun".split()
+        self.reason_rows("stdin", *(f"{name} - <<'END'\nPRIVATE_MARK\nEND" for name in names))
+        raw = self.reason_output("--adjudicate-reasons", "--reason-classes")
+        self.assertFalse(b"PRIVATE_MARK" in raw)
+        self.assertEqual(json.loads(raw)["totals"], {"heredoc_interpreter_stdin": len(names)})
+
+    def test_parse_shell_interpreter_wrapper_overlap(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        # Simulate widening the wrapper list before its opaque subset is computed.
+        added = parser.STDIN_INTERPRETERS - parser.WRAPPER_NAMES
+        parser.WRAPPER_NAMES.update(added)
+        parser.OPAQUE_STDIN_WRAPPERS.update(added)
+        for name in sorted(parser.STDIN_INTERPRETERS):
+            with self.subTest(name=name):
+                causes = {}
+                operations = list(parser.shell_operations(f"{name} - <<'E'\nE", {}, causes=causes))
+                self.assertEqual(operations, ["adjudicate"])
+                self.assertEqual(causes, {"heredoc_interpreter_stdin": None})
+
+    def test_embedded_prefix_substitutions(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        prefixes = {"build": ["demo", "build"], "commit": ["git", "commit"]}
+        message = "$(cat <<'EOF'\ndemo build\nEOF\n)"
+        cases = [
+            ("bare", "watch $(echo demo) build", ["adjudicate"]),
+            ("quoted", 'watch "$(echo demo)" build', ["adjudicate"]),
+            ("whole", "watch $(echo demo build)", ["adjudicate"]),
+            ("joined", "watch de$(echo mo) build", ["adjudicate"]),
+            ("two words", 'watch "$(echo demo)" "$(echo build)"', ["adjudicate"]),
+            ("quoted alone", 'watch "$(echo demo build)"', []),
+            ("joined alone", "watch de$(echo mo build)", []),
+            ("wrong neighbor", 'watch "$(echo demo)" other', []),
+            ("commit message", f'git commit -m "{message}"', ["commit"]),
+        ]
+        for label, command, expected in cases:
+            with self.subTest(case=label):
+                causes = {}
+                self.assertEqual(list(parser.shell_operations(command, prefixes, causes=causes)), expected)
+                self.assertEqual(causes, {"embedded_command_prefix": None} if expected == ["adjudicate"] else {})
+
+    def test_shell_command_position_holds(self):
+        cases = {
+            "command_substitution": ["$(echo demo) build", "$(echo de)mo build", "X=1 $(echo demo) build",
+                                     "timeout 5 $(echo demo) build", 'X="$(date)" $(echo demo) build',
+                                     "echo $( $(demo build) )"],
+            "quoted_substitution": ['"$(echo demo)" build', 'env X=$(date) "$(echo demo)" build',
+                                    '/bin/timeout 5 pre"$(date)"$(date)'] +
+                                   [f'{runner} "$(echo demo)" build' for runner in
+                                    ("exec", "command", "builtin", "eval", "source", ".")],
+            "heredoc": [f"{runner} <<'E'\nE" for runner in
+                        ("source /dev/stdin", ". /dev/stdin", 'eval "$(cat)"', "exec sh", "command sh", "builtin eval")],
+        }
+        expected = {}
+        for kind, commands in cases.items():
+            for i, command in enumerate(commands):
+                sid = f"{kind}-{i}"
+                self.reason_rows(sid, command)
+                expected[sid] = kind
+        report = json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes"))
+        units = {u["unit_id"]: u["adjudicate_reasons"] for u in report["units"]}
+        for sid, kind in expected.items():
+            with self.subTest(sid=sid):
+                self.assertEqual(units.get(self.claude_key(sid)), {"unsupported_shell_syntax": {kind: 1}})
+
+    def test_parse_shell_tabs_and_header(self):
+        self.shell("demo <<-END build | tee f\n\tdemo publish\n\tEND")
+        self.assertEqual([r["reasons"] for r in self.rows()], [["build"]])
+
+    def test_parse_shell_inner_holds(self):
+        self.reason_rows("inner", "echo $(cat f | sh)", "echo $(" * 6 + "date" + ")" * 6)
+        self.assertEqual(self.diagnostics()[1], {"piped_shell_stdin": 1, "wrapper_depth": 1})
+
+    def test_shell_ambiguous_holds(self):
+        cases = {
+            "command_substitution": ["echo $(date", "echo $((1+2))", "echo $(case x in x) :;; esac)"],
+            "quoted_substitution": ['echo "$(date"', 'echo "$(case x in x) :;; esac)"'],
+            "heredoc": ["cat <<END\n END", "cat <<<x", "cat <<A <<B\nA\nB", "cat <<A; cat <<B\nA\nB",
+                        "bash -e -c 'demo build' <<A\nA", "> f bash <<A\nA", "sudo bash <<A\nA"],
+            "backtick": ["cat <<END\n`date`\nEND"],
+            "process_substitution": ["echo $(cat <(date))"],
+        }
+        for label, commands in cases.items():
+            self.reason_rows(label, *commands)
+        report = json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes"))
+        self.assertEqual(report["totals"], {"unsupported_shell_syntax": {k: len(v) for k, v in cases.items()}})
+
     def test_r2_substitutions(self):
-        for command in ('OUT="$(demo build 2>&1)"', 'echo "$(demo publish)"',
-                        'OUT="`demo build`"', 'X="${Y:-$(demo build)}"',
-                        'tee log "$(demo publish)"', "diff <(demo build) x",
+        for command in ('OUT="`demo build`"', "diff <(demo build) x",
                         "cat <(demo build)", "tee >(demo publish)"):
             with self.subTest(command=command):
                 self.assert_adjudicated(command)
