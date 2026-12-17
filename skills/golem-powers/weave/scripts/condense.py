@@ -36,7 +36,17 @@ or zsh -c/-lc. Analyze bare and double-quoted $(...) recursively. Hold a
 computed executable or wrapper argument with its substitution class. A quoted
 heredoc delimiter protects literal data. With an unquoted delimiter, analyze
 substitutions too. Shells reading stdin run the body as a script. Other known
-interpreters, ssh and unexplained wrappers hold for adjudication. Undated
+interpreters, ssh and unexplained wrappers hold for adjudication.
+python, python3 and python3.N -c (also after env, assignments or a bare
+uv run) clear only on a static ast read, never by running the script: imports
+at top level from PY_MODULES only, names from PY_BUILTINS or bound in the
+script, attributes from PY_ATTRS, open() only with a literal read mode, no
+dunder names, no shell expansion that could change the script text and no
+redirect to a file other than /dev/null. A relative interpreter path keeps the
+wrapper rule. Options outside PY_FLAGS, assignments outside PY_SAFE_ENV and prefix words
+anywhere on the line, comments and strings included, keep the hold. No
+operation is ever read from inside a script. The proof trusts the interpreter
+on PATH and its startup files, as every rule here trusts its executables. Undated
 evidence and incomplete live tails are reported per unit. A valid inventory
 can be incomplete. Inspect coverage and exclusions before claiming coverage.
 Keep all outputs private. Discovery needs the adjacent coverage.json receipt.
@@ -48,15 +58,20 @@ It writes no census artifacts and changes no selection, admission or hold.
 Each label counts once per flagged line per copy. Two causes on one line
 count under both. ambiguous_path also counts each affected tracked interval
 once across copies. Graph causes count once per affected unit.
-Add --reason-classes to split unsupported_shell_syntax and unknown_shell_wrapper
-into class counts in each unit and in totals. The first class per label on a
+Add --reason-classes to split unsupported_shell_syntax, unknown_shell_wrapper
+and python_c_script into class counts in each unit and in totals. The first class per label on a
 line wins. WRAPPER_NAMES and WRAPPER_COUNT_CLASSES in condense.py list the
 wrapper classes. Unlisted names count as other. Other labels keep their integer counts.
 grep, egrep, fgrep, rg, jq and yq use -c for counting or formatting.
+A held python -c line counts python_c_script beside its wrapper class, with
+one PY_CLASSES class: py_option_unmodelled, py_env_unmodelled,
+py_shell_expansion, py_parse_error, py_process_api, py_dynamic_exec,
+py_import:<name> (PY_KNOWN_IMPORTS only), py_import_other, py_import_scope,
+py_file_write, py_attr_other, py_name_other or py_prefix_words.
 Shell labels: bash_c_escaped_substitution, heredoc_interpreter_stdin,
 piped_shell_stdin, xargs_prefix_stdin,
 unknown_shell_wrapper, embedded_command_prefix, invalid_shell_input,
-unsupported_command, unsupported_shell_syntax, wrapper_depth.
+unsupported_command, unsupported_shell_syntax, wrapper_depth, python_c_script.
 Record labels: ambiguous_path, open_tail, undated_cwd, undated_tool_call,
 undated_identity. Graph labels: missing_parent_id, conflicting_parents,
 missing_parent, cyclic_ancestry, ancestor_adjudicate.
@@ -141,6 +156,8 @@ mode writes no text); the terminal adds the 'redacted' total. Never a value.
 from __future__ import annotations
 
 import argparse
+import ast
+import builtins
 import gzip
 import hashlib
 import json
@@ -151,6 +168,7 @@ import sqlite3
 import sys
 import tempfile
 import uuid
+import warnings
 from collections import Counter, defaultdict
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -1067,7 +1085,7 @@ WRAPPER_COUNT_CLASSES = {
 REASON_CLASSES = {
     "unsupported_shell_syntax": {*SHELL_OPERATORS.values(), "quoted_substitution", "shlex_error"},
     "unknown_shell_wrapper": WRAPPER_NAMES | WRAPPER_COUNT_CLASSES | {"other"},
-}
+}  # python_c_script is added below, beside PY_CLASSES.
 
 
 class UnsupportedShellSyntax(ValueError):
@@ -1189,14 +1207,15 @@ def expand_heredoc(body, depth, scripts):
 
 
 def simple_commands(command, depth):
-    """Yield argv, pipe flag, substitutions and optional stdin for each command."""
+    """Yield argv, pipe flag, substitutions, optional stdin, the word text and
+    whether the outer shell expands that stdin, for each command."""
     if isinstance(command, list) and all(isinstance(arg, str) for arg in command):
-        yield command, False, [], None
+        yield command, False, [], None, None, False
         return
     if not isinstance(command, str):
         raise ValueError("unsupported command")
     start, piped = 0, False
-    parts, scripts, stdin = [], [], None
+    parts, scripts, stdin, expanding = [], [], None, False
     for op, left, right, data in shell_tokens(command, 0, depth):
         parts.append(command[start:left])
         start = right
@@ -1213,17 +1232,323 @@ def simple_commands(command, depth):
                 parts[-1] = parts[-1][:fd.start()]
             body, expand = data
             stdin = expand_heredoc(body, depth, scripts) if expand else body
+            expanding = expand
             parts.append(" ")
         else:
-            argv = shlex.split("".join(parts))
+            text = "".join(parts)
+            argv = shlex.split(text)
             if argv or scripts or stdin is not None:
-                yield argv, piped, scripts, stdin
+                yield argv, piped, scripts, stdin, text, expanding
                 piped = op == "|"
-            parts, scripts, stdin = [], [], None
-    yield shlex.split("".join(parts) + command[start:]), piped, scripts, stdin
+            parts, scripts, stdin, expanding = [], [], None, False
+    text = "".join(parts) + command[start:]
+    yield shlex.split(text), piped, scripts, stdin, text, expanding
 
 
-def shell_operations(command, prefixes, depth=0, *, causes=None):
+PYTHON_NAME = re.compile(r"^python(?:3(?:\.\d{1,2})?)?$")
+# Flag-only interpreter options: bytecode, isolation, buffering and banner.
+# None changes what a script can reach. -i reads code from stdin, -W imports a
+# category by name and -m runs a module, so they and every other option hold.
+PY_FLAGS = frozenset("BEIPSsuq")
+# Startup variables that only set encoding, buffering, hashing or isolation.
+# PYTHONPATH, PYTHONINSPECT, PYTHONWARNINGS, loader variables and the rest hold.
+PY_SAFE_ENV = frozenset({"PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE", "PYTHONIOENCODING", "PYTHONUTF8",
+                         "PYTHONHASHSEED", "PYTHONSAFEPATH", "PYTHONNOUSERSITE", "LANG", "LC_ALL", "LC_CTYPE",
+                         "TZ", "NO_COLOR", "TERM", "COLUMNS"})
+# The only modules a cleared script may import, at top level. None offers a way
+# to start a process, run text as code, import a module by name or write a file
+# by itself. Their members are reachable only through PY_ATTRS.
+PY_MODULES = {
+    "json": "parses and prints JSON; dump writes only to a stream the script already holds",
+    "sys": "argv, the three standard streams, exit and version facts; modules and path stay out of PY_ATTRS",
+    "re": "pattern matching over strings; a replacement is a string or a vetted callable",
+    "math": "arithmetic on numbers",
+    "collections": "Counter, defaultdict, OrderedDict, deque and ChainMap containers (namedtuple stays out)",
+    "itertools": "lazy iteration over values the script already holds",
+    "functools": "reduce, partial, caching and cmp_to_key over vetted callables",
+    "operator": "itemgetter and arithmetic only (attrgetter and methodcaller stay out)",
+    "datetime": "date and time arithmetic and formatting",
+    "time": "clocks, sleep and time formatting",
+    "string": "character-class constants, capwords and Template (named lookups only)",
+    "textwrap": "string wrapping and indentation",
+    "base64": "encoding and decoding bytes",
+    "hashlib": "digests of bytes",
+    "statistics": "averages and spreads of numbers",
+    "csv": "reading and writing rows through a stream the script already holds",
+    "shlex": "splitting and quoting strings; nothing runs them",
+    "unicodedata": "character properties and normalisation",
+    "pprint": "pretty-printing values",
+}
+# Attribute and imported member names a cleared script may use, on any object.
+# No name here reaches a module, a frame, a code loader or a process API from
+# any value the script can hold; test_domain checks that against the modules.
+PY_ATTRS = frozenset("""
+    loads load dumps dump JSONDecodeError JSONDecoder JSONEncoder decode encode default
+    argv stdin stdout stderr exit version_info version platform maxsize byteorder
+    compile match search fullmatch findall finditer sub subn split escape error
+    IGNORECASE I MULTILINE M DOTALL S VERBOSE X ASCII A
+    group groups groupdict span start end string pos endpos lastindex lastgroup pattern flags
+    pi e tau inf nan sqrt isqrt floor ceil trunc log log2 log10 exp fabs fsum prod gcd lcm isnan isinf
+    isfinite isclose comb perm factorial hypot dist sin cos tan asin acos atan atan2 radians degrees
+    copysign fmod modf
+    Counter defaultdict OrderedDict deque ChainMap most_common elements total subtract default_factory
+    appendleft popleft extendleft rotate maxlen maps new_child parents
+    chain from_iterable groupby islice count cycle repeat product permutations combinations
+    combinations_with_replacement accumulate zip_longest starmap takewhile dropwhile filterfalse compress
+    tee pairwise batched
+    reduce partial lru_cache cache cmp_to_key cache_info cache_clear
+    itemgetter add mul neg truediv floordiv mod eq ne lt le gt ge
+    datetime date time timedelta timezone UTC MINYEAR MAXYEAR now utcnow today fromisoformat
+    fromtimestamp utcfromtimestamp strptime strftime isoformat timestamp astimezone year month day hour
+    minute second microsecond weekday isoweekday isocalendar tzinfo utc utcoffset total_seconds days
+    seconds microseconds combine min max resolution
+    sleep monotonic perf_counter time_ns monotonic_ns perf_counter_ns gmtime localtime mktime
+    tm_year tm_mon tm_mday tm_hour tm_min tm_sec tm_wday tm_yday
+    ascii_letters ascii_lowercase ascii_uppercase digits hexdigits octdigits punctuation whitespace
+    printable capwords Template substitute safe_substitute template
+    dedent indent wrap fill shorten
+    b64encode b64decode urlsafe_b64encode urlsafe_b64decode b32encode b32decode b16encode b16decode
+    sha256 sha1 md5 sha224 sha384 sha512 blake2b blake2s hexdigest digest update digest_size block_size
+    mean fmean geometric_mean harmonic_mean median median_low median_high mode multimode pstdev stdev
+    pvariance variance quantiles
+    reader writer DictReader DictWriter QUOTE_ALL QUOTE_MINIMAL QUOTE_NONE QUOTE_NONNUMERIC
+    writerow writerows writeheader fieldnames line_num dialect delimiter quotechar
+    quote join
+    name category normalize east_asian_width numeric decimal digit
+    pprint pformat
+    strip lstrip rstrip rsplit splitlines replace startswith endswith lower upper title capitalize
+    casefold find rfind index rindex format format_map isdigit isalpha isalnum isspace isupper
+    islower isnumeric isdecimal isidentifier isprintable isascii istitle zfill ljust rjust center
+    partition rpartition removeprefix removesuffix expandtabs swapcase translate maketrans hex fromhex
+    append extend insert pop remove sort reverse copy clear get items keys values setdefault popitem
+    fromkeys discard union intersection difference symmetric_difference issubset issuperset isdisjoint
+    bit_length bit_count to_bytes from_bytes is_integer real imag conjugate as_integer_ratio
+    numerator denominator
+    read readline readlines write writelines flush close closed buffer encoding errors newlines
+    isatty readable writable seekable mode
+    args
+""".split())
+# Builtins a cleared script may name. Every exception class is also allowed.
+PY_BUILTINS = frozenset("""
+    print len range enumerate zip map filter sorted reversed sum min max abs round int float complex
+    str bool list dict set tuple frozenset bytes bytearray repr ascii format isinstance issubclass
+    hasattr any all ord chr hex oct bin divmod pow hash id iter next slice callable input open exit
+    quit super property staticmethod classmethod dir NotImplemented Ellipsis
+""".split()) | {name for name, value in vars(builtins).items()
+                if not name.startswith("_") and isinstance(value, type) and issubclass(value, BaseException)}
+# Builtins that run text, reach any attribute by name or open a debugger or pager.
+PY_DYNAMIC = frozenset({"exec", "eval", "compile", "getattr", "setattr", "delattr", "globals", "locals",
+                        "vars", "breakpoint", "help"})
+PY_PROCESS_MODULES = frozenset({"os", "posix", "subprocess", "pty", "ctypes", "multiprocessing", "asyncio",
+                                "concurrent", "signal", "webbrowser", "platform", "socket", "selectors",
+                                "venv", "ensurepip"})
+PY_DYNAMIC_MODULES = frozenset({"importlib", "runpy", "code", "codeop", "pydoc", "pdb", "pickle", "marshal",
+                                "zipimport", "pkgutil", "builtins", "inspect", "types", "gc", "timeit", "doctest",
+                                "unittest", "site", "cProfile", "profile", "trace", "shelve", "dbm"})
+# Diagnostic names only. An import outside this list counts as py_import_other.
+PY_KNOWN_IMPORTS = ("pathlib", "shutil", "glob", "io", "tempfile", "typing", "dataclasses", "uuid", "zlib",
+                    "gzip", "tarfile", "zipfile", "plistlib", "argparse", "threading", "urllib", "http",
+                    "sqlite3", "random", "decimal", "fractions", "copy", "enum", "struct", "binascii",
+                    "fnmatch", "getpass", "locale", "logging", "sysconfig", "traceback", "warnings",
+                    "difflib", "html", "xml", "email", "yaml", "requests", "numpy", "pandas")
+# Hold classes for python -c, in priority order. One per line; the first wins.
+PY_CLASSES = ("py_option_unmodelled", "py_env_unmodelled", "py_shell_expansion", "py_parse_error",
+              "py_process_api", "py_dynamic_exec", *(f"py_import:{name}" for name in PY_KNOWN_IMPORTS),
+              "py_import_other", "py_import_scope", "py_file_write", "py_attr_other", "py_name_other",
+              "py_prefix_words")
+REASON_CLASSES["python_c_script"] = set(PY_CLASSES)
+# A redirect word left in argv by shlex, with its target if attached.
+PY_REDIRECT = re.compile(r"^(?:\d*|&)>>?\|?(.*)$")
+# Words of a python -c line, split also at Python punctuation, for the prefix check.
+PY_WORD = re.compile(r"[^\s;&|'\"`()\[\]{},#=+%:]+")
+# A $ the shell expands inside double quotes; unquoted, $'...' and $"..." too.
+QUOTED_EXPANSION = re.compile(r"\$[A-Za-z_0-9{(\[@*#?$!-]")
+BARE_EXPANSION = re.compile(r"\$[A-Za-z_0-9{(\[@*#?$!'\"-]")
+
+
+def expanding_words(text):
+    """Per shlex word, whether the shell can change its text after shlex reads it.
+
+    That is a parameter expansion outside single quotes, an escaped $ or
+    backtick that shlex keeps but the shell strips, or a line continuation.
+    Returns None when the word split does not line up with shlex."""
+    words, flag, started, quote, i = [], False, False, None, 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+        elif quote == '"':
+            if ch == "\\" and i + 1 < len(text):
+                if text[i + 1] in "$`\n":
+                    flag = True
+                i += 1
+            elif ch == '"':
+                quote = None
+            elif QUOTED_EXPANSION.match(text, i) or ch == "`":
+                flag = True
+        elif ch in " \t\r\n":
+            if started:
+                words.append(flag)
+            flag, started = False, False
+        else:
+            started = True
+            if ch == "\\":
+                flag = flag or text[i + 1:i + 2] == "\n"
+                i += 1
+            elif ch in "'\"":
+                quote = ch
+            elif BARE_EXPANSION.match(text, i) or ch == "`":
+                flag = True
+        if quote:
+            started = True
+        i += 1
+    if quote:
+        return None
+    if started:
+        words.append(flag)
+    return words
+
+
+def python_c_script(argv):
+    """Return (word index, script) for python -c, "py_option_unmodelled", or None."""
+    if not any(re.match(r"^-[A-Za-z]*c", arg) for arg in argv[1:]):
+        return None
+    for i, arg in enumerate(argv[1:], 1):
+        if arg in ("-", "--") or not arg.startswith("-"):
+            return None
+        if arg.startswith("--"):
+            return "py_option_unmodelled"
+        for k, ch in enumerate(arg[1:], 2):
+            if ch == "m":
+                return None
+            if ch == "c":
+                if arg[k:]:
+                    return i, arg[k:]
+                return (i + 1, argv[i + 1]) if i + 1 < len(argv) else "py_option_unmodelled"
+            if ch not in PY_FLAGS:
+                return "py_option_unmodelled"
+    return None
+
+
+def python_import_class(module, level):
+    top = module.split(".")[0]
+    if level == 0 and module in PY_MODULES:
+        return None
+    if top in PY_PROCESS_MODULES:
+        return "py_process_api"
+    if top in PY_DYNAMIC_MODULES:
+        return "py_dynamic_exec"
+    if level == 0 and top in PY_KNOWN_IMPORTS:
+        return f"py_import:{top}"
+    return "py_import_other"
+
+
+def python_script_class(script):
+    """"" when a static read proves the script launches nothing, else its hold class.
+
+    The script is parsed with ast and never run. Every name, attribute, import
+    and open() call must sit inside the closed lists above."""
+    try:
+        with warnings.catch_warnings():
+            # Invalid escape warnings would print script text.
+            warnings.simplefilter("ignore")
+            tree = ast.parse(script)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return "py_parse_error"
+    found, bound, opened = set(), set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
+        elif type(node).__name__ in ("TypeVar", "ParamSpec", "TypeVarTuple"):
+            bound.add(node.name)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open":
+            opened.add(node.func)
+            mode = node.args[1] if len(node.args) > 1 else None
+            if len(node.args) > 6 or any(isinstance(arg, ast.Starred) for arg in node.args):
+                found.add("py_file_write")
+            for keyword in node.keywords:
+                if keyword.arg not in ("mode", "buffering", "encoding", "errors", "newline"):
+                    found.add("py_file_write")
+                elif keyword.arg == "mode":
+                    mode = keyword.value
+            if mode is not None and not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+                                         and set(mode.value) <= set("rbt")):
+                found.add("py_file_write")
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if node not in tree.body:
+                found.add("py_import_scope")
+            if isinstance(node, ast.Import):
+                found.update(python_import_class(alias.name, 0) for alias in node.names)
+            else:
+                found.add(python_import_class(node.module or "", node.level))
+                for alias in node.names:
+                    if alias.name == "*":
+                        found.add("py_import_scope")
+                    elif alias.name.startswith("_"):
+                        found.add("py_dynamic_exec")
+                    elif alias.name not in PY_ATTRS:
+                        found.add("py_attr_other")
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("_"):
+                found.add("py_dynamic_exec")
+            elif node.attr not in PY_ATTRS:
+                found.add("py_attr_other")
+        elif isinstance(node, ast.Name):
+            name = node.id
+            # Dunder globals reach the import system and the builtins module.
+            if name.startswith("__") or name in PY_DYNAMIC:
+                found.add("py_dynamic_exec")
+            elif name == "open":
+                if node not in opened:
+                    found.add("py_file_write")
+            elif hasattr(builtins, name) and name not in PY_BUILTINS:
+                found.add("py_name_other")
+            elif name not in PY_BUILTINS and name not in bound:
+                found.add("py_name_other")
+    found.discard(None)
+    return min(found, key=PY_CLASSES.index) if found else ""
+
+
+def python_c_verdict(argv, assigned, expands, expanded):
+    """None leaves the command to the wrapper rules. "" clears it. Else a PY_CLASSES hold."""
+    # A relative path can name any local program.
+    if not PYTHON_NAME.match(os.path.basename(argv[0])) or ("/" in argv[0] and not argv[0].startswith("/")):
+        return None
+    if any(SUBSTITUTION_MARKER.search(arg) for arg in argv):
+        return None
+    found = python_c_script(argv)
+    if found is None or isinstance(found, str):
+        return found
+    index, script = found
+    # Output sent to a file could become a script that a later command runs.
+    for k, word in enumerate(argv):
+        if redirect := PY_REDIRECT.match(word):
+            target = redirect[1] or (argv[k + 1] if k + 1 < len(argv) else "")
+            if target != "/dev/null" and not re.fullmatch(r"&\d+", target):
+                return "py_file_write"
+    if any(name not in PY_SAFE_ENV for name in assigned):
+        return "py_env_unmodelled"
+    # An outer shell already expanded this text, so any $ may have changed it.
+    if any(expands[:index + 1]) or (expanded and BARE_EXPANSION.search(script)):
+        return "py_shell_expansion"
+    return python_script_class(script)
+
+
+def shell_operations(command, prefixes, depth=0, *, causes=None, expanded=False):
     def adjudicate(label):
         if causes is not None:
             causes.setdefault(label)
@@ -1231,13 +1556,17 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
 
     if depth > 5:
         raise ValueError("wrapper depth")
-    for argv, piped, scripts, stdin in simple_commands(command, depth):
+    for argv, piped, scripts, stdin, text, stdin_expanded in simple_commands(command, depth):
         for inner in scripts:
-            yield from shell_operations(inner, prefixes, depth + 1, causes=causes)
+            yield from shell_operations(inner, prefixes, depth + 1, causes=causes, expanded=expanded)
+        expands = expanding_words(text) if text is not None else [False] * len(argv)
+        if expands is None or len(expands) != len(argv):
+            expands = [True] * len(argv)
         i = 0
         while i < len(argv) and (argv[i] in ("env", "/usr/bin/env") or re.match(r"^[A-Za-z_]\w*=", argv[i])):
             i += 1
-        argv = argv[i:]
+        assigned = [word.split("=", 1)[0] for word in argv[:i] if "=" in word]
+        argv, expands = argv[i:], expands[i:]
         if not argv:
             continue
         executable = os.path.basename(argv[0])
@@ -1249,7 +1578,8 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
         # A runner can consume the heredoc even via a substituted argument.
         if stdin is not None and executable in COMMAND_RUNNERS:
             raise UnsupportedShellSyntax("heredoc")
-        words = argv if executable in WRAPPER_NAMES or executable in COMMAND_RUNNERS else argv[:1]
+        wrapper = executable in WRAPPER_NAMES or executable in COMMAND_RUNNERS or PYTHON_NAME.match(executable)
+        words = argv if wrapper else argv[:1]
         for word in words:
             if marker := SUBSTITUTION_MARKER.search(word):
                 raise UnsupportedShellSyntax(marker[1])
@@ -1266,13 +1596,15 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
                 if isinstance(command, str) and (r"\$(" in script or r"\`" in script):
                     yield adjudicate("bash_c_escaped_substitution")
                 else:
-                    yield from shell_operations(script, prefixes, depth + 1, causes=causes)
+                    yield from shell_operations(script, prefixes, depth + 1, causes=causes,
+                                                expanded=expanded or expands[2])
                 continue
             if stdin is not None:
                 if any(re.match(r"^-[a-zA-Z]*c", arg) for arg in argv[1:]):
                     # Unrecognized option grouping or redirect before -c.
                     raise UnsupportedShellSyntax("heredoc")
-                yield from shell_operations(stdin, prefixes, depth + 1, causes=causes)
+                yield from shell_operations(stdin, prefixes, depth + 1, causes=causes,
+                                            expanded=expanded or stdin_expanded)
                 continue
             if piped and (len(argv) == 1 or argv[1].startswith("-")):
                 yield adjudicate("piped_shell_stdin")
@@ -1297,13 +1629,31 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
             # can supply a whole prefix by itself. Other markers cover one word.
             bare = any(SUBSTITUTION_WORD.format("command_substitution") in word for word in words)
             words = [None if SUBSTITUTION_MARKER.search(word) else word for word in words]
+            prefix_hit = bool(prefixes) and (bare or any(
+                all(words[j+i] in (None, part) for i, part in enumerate(p))
+                for p in prefixes.values() for j in range(len(words) - len(p) + 1)))
+            # python -c (also behind env or a bare uv run): clear it only on a static proof.
+            offset = 2 if executable == "uv" and argv[1:2] == ["run"] and len(argv) > 2 else 0
+            verdict = python_c_verdict(argv[offset:], assigned, expands[offset:], expanded)
+            if verdict is not None:
+                # Prefix words inside the script's strings or comments still hold.
+                script_words = [word for arg in argv for word in PY_WORD.findall(arg)]
+                prefix_hit = prefix_hit or any(script_words[j:j + len(p)] == p for p in prefixes.values()
+                                               for j in range(len(script_words) - len(p) + 1))
+                if verdict == "" and not prefix_hit:
+                    continue
+                if causes is not None:
+                    name = os.path.basename(argv[offset])
+                    causes.setdefault("unknown_shell_wrapper",
+                                      name if name in WRAPPER_NAMES | WRAPPER_COUNT_CLASSES else "other")
+                    causes.setdefault("python_c_script", verdict or "py_prefix_words")
+                yield adjudicate("embedded_command_prefix") if prefix_hit else "adjudicate"
+                continue
             unknown_shell = (executable not in NON_SCRIPT_C and len(argv) >= 3
                              and argv[1] in ("-c", "-lc") and " " in argv[2])
             if unknown_shell and causes is not None:
                 causes.setdefault("unknown_shell_wrapper", executable if executable in WRAPPER_NAMES | WRAPPER_COUNT_CLASSES else "other")
-            if (not unknown_shell or causes is not None) and prefixes and (bare or any(
-                    all(words[j+i] in (None, part) for i, part in enumerate(p))
-                    for p in prefixes.values() for j in range(len(words) - len(p) + 1))):
+            if (not unknown_shell or causes is not None) and prefix_hit:
                 yield adjudicate("embedded_command_prefix")
             elif unknown_shell:
                 yield "adjudicate"
@@ -1689,7 +2039,7 @@ GRAPH_CAUSES = {"missing_parent_id", "conflicting_parents", "missing_parent",
 RECORD_CAUSES = {"ambiguous_path", "open_tail", "undated_cwd", "undated_tool_call", "undated_identity"}
 SHELL_CAUSES = {"bash_c_escaped_substitution", "heredoc_interpreter_stdin", "piped_shell_stdin", "xargs_prefix_stdin",
                 "unknown_shell_wrapper", "embedded_command_prefix", "invalid_shell_input",
-                "unsupported_command", "unsupported_shell_syntax", "wrapper_depth"}
+                "unsupported_command", "unsupported_shell_syntax", "wrapper_depth", "python_c_script"}
 
 
 def diagnostic_counts(causes):
