@@ -1,9 +1,9 @@
-# Remove a directory you were told to remove
+# Remove a directory or a verified archive member
 
 git-guardian denies `rm -r` outside the few cleanups it can prove safe, and moving a folder
 to the Trash or deleting it from an interpreter one-liner is a workaround. When a ruling says a directory
 goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
-directories under your home after checks, and logs every verdict.
+directories and individually verified archived files under your home after checks, and logs every verdict.
 
 ```sh
 scripts/guarded-remove --manifest rollback.json                    # preview, prints an id
@@ -26,7 +26,7 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 
 ## Manifest
 
-A JSON list. Each entry names one directory:
+A JSON list. Each entry names one directory, except for `verified-archive`, which names one file.
 
 ```json
 [{
@@ -55,13 +55,74 @@ names (case-folded, NFC), so a parent folder can never sweep the entries below i
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
+| `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
+| `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
 
-Anything else is refused. The release rule reads the zip without extracting it. `ditto`
+Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
 packs extended attributes as AppleDouble members (`._name` beside `name`); those become
 attributes on extraction, not files, so a `._name` member is ignored only when `name` is
 also in the zip. Extended attributes are not compared on either side. A release asset that
 cannot be read (for example a broken zip) refuses the entry.
+
+## `release-asset-copy`: copies of published files
+
+Give only the repository and tag in `release`. The tool looks up each local file by name
+and checks its bytes without downloading or opening the remote asset. The release may
+have other assets you didn't copy. Any extra hidden file in the folder, including Finder's
+`.DS_Store`, causes the tool to refuse the entire entry.
+
+For example, this folder holds `VoiceBar.zip`.
+
+```json
+[{
+  "path": "/Users/<you>/Gits/voicelayer/.build.noindex/voicebar-release/2.4.18",
+  "kind": "release-asset-copy",
+  "reason": "The published release keeps the same VoiceBar.zip",
+  "authority": "<who authorized removing this copy and where>",
+  "release": {"repo": "EtanHey/voicelayer", "tag": "v2.4.18"}
+}]
+```
+
+## `verified-archive` files
+
+Give the original file in `path` and the absolute receipt folder in `receipt_dir`.
+The folder name must match the checkout name. For example, a synthetic entry is
+
+```json
+[{
+  "kind": "verified-archive",
+  "path": "/Users/<you>/Gits/sample/docs.local/chapter/notes/page.txt",
+  "receipt_dir": "/Users/<you>/archive-receipts/sample",
+  "reason": "The downloaded archive contains this exact file",
+  "authority": "Example owner decision, row 1"
+}]
+```
+
+Git must identify the checkout from the file's parent and report both `docs.local/`
+and the file as ignored. All deny lists apply. The six proof files below must be regular
+files without symlinks, each at most 16 MiB. These are local receipts. The remover does
+not contact Drive or authenticate who wrote them.
+
+- `pack.json` and `verify.json` must record successful pack and verify steps for the
+  same archive. Verification must record upload and verification times and no removal.
+  `recovery.json` must say `VERIFIED` for the same Drive ID. Its `archive_bytes` and
+  SHA-256 must match both pack and verify records. Its `bytes` counts unpacked files.
+- `MANIFEST.json` ties the local archive to the source directory. The pack's
+  `local_path`, scanner root and manifest source must agree exactly. Verification can
+  have a null `local_path` because its `archive` identifies the pack. A populated source
+  must agree. For the example, if the source ends in `chapter`, the manifest and scanner
+  list `notes/page.txt` and recovery lists `chapter/notes/page.txt`. The lists must
+  agree on every path, size and SHA-256, with no duplicate members.
+- `receipt.json` must contain one `CLEAR` scan with zero `heldMembers`, no held rows
+  and no reasons. The pack must have no holds and `held.tsv` must contain only the
+  `path` and `reasons` header. Any hold refuses the unit.
+
+Preview binds the file identity, content hash and hashes of all six proof files.
+Apply repeats the checks, including a fresh read of the receipts and file immediately
+before removal. It rechecks the name and identity through the held parent descriptor
+and unlinks only that file. Empty directories stay in place. Local packs and verification
+downloads are outside this kind.
 
 ## `unreleased-bundle`: five checks
 
@@ -158,7 +219,7 @@ refusals below still apply.
 
 ## Refusals (the whole entry; nothing removed)
 
-- The path, or any directory on the way to it, is a symlink; the path is missing or not a directory;
+- The path, or any directory on the way to it, is a symlink; the path is missing or has the wrong type;
   a component is not spelled as stored on disk.
 - Outside the home; the home itself or a top-level home directory; inside a protected root
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
@@ -166,7 +227,8 @@ refusals below still apply.
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
   inside; a mount point, or a mount inside; a special file inside (FIFO, socket, device).
-- A process has a file open under the path (`lsof -nP +D`); an lsof warning, error or timeout also refuses.
+- A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
+  individual files). An lsof warning, error or timeout also refuses.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively:
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
@@ -181,7 +243,7 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-The deny lists apply to `build-output` and `cache` entries in full; a `node_modules` tree with
+The deny lists apply in full to `build-output`, `cache` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
@@ -202,7 +264,8 @@ download and comparison). If any entry that was eligible at preview is no longer
 its root or tree identity moved, nothing is removed. Entries refused at preview are skipped
 (and the run exits 1).
 
-Each removal then runs in this order, with nothing slow between the checks and the removal:
+Directory removals then run in this order, with nothing slow between the checks and the removal.
+The single-file sequence is under [verified archive files](#verified-archive-files).
 
 1. The lsof busy check (it can take minutes on a large tree).
 2. The path is opened from `/` one component at a time with `O_NOFOLLOW` and the spelling
@@ -257,7 +320,7 @@ directories cannot, since every directory is opened and checked through a descri
 the only by-name directory removal left, and it holds nothing. A process already inside the
 checked tree can also make the run stop partway, leaving the rest of the checked tree in
 place. Run it after producers have stopped (quit the app first). Network access to GitHub (`gh`, logged in) is
-needed for the release kind. `unreleased-bundle` needs macOS (`osascript` and `libproc`);
+needed for `app-bundle-with-release` and `release-asset-copy`. `unreleased-bundle` needs macOS (`osascript` and `libproc`);
 elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and
