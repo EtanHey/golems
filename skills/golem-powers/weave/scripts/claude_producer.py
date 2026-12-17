@@ -1,7 +1,7 @@
 """Screen one reviewed Claude census unit locally. No discovery, redaction or delivery.
-
 python3 -I -B claude_producer.py [--name-unlisted-types] [--name-api-fields] PIN.json EXPECTED_PIN_SHA256 NEW_PRIVATE_DIRECTORY
---name-api-fields prints key names and closed classes only. See claude_producer.md.
+--name-api-fields prints key names and closed classes only, including shape_leaf.
+shape_leaf reports char: classes, len: ranges and leaves: counts. See claude_producer.md.
 """
 from collections import Counter
 from contextlib import closing
@@ -609,7 +609,71 @@ STRING_CLASSES = {
 }
 STRING_SHAPES = {f"{name}/{bucket}" for name in (*STRING_CLASSES, "other")
                  for bucket in ("0", "1-15", "16-128", "129+")}
+LEAF_CHARS = {
+    " ": "space", "!": "exclam", '"': "dquote", "#": "hash", "$": "dollar", "%": "percent",
+    "&": "amp", "'": "squote", "(": "paren", ")": "paren", "*": "star", ",": "comma",
+    ";": "semicolon", "<": "angle", ">": "angle", "=": "equals", "?": "question", "@": "at",
+    "[": "bracket", "]": "bracket", "\\": "backslash", "^": "caret", "`": "backtick",
+    "{": "brace", "}": "brace", "|": "pipe", "~": "tilde",
+}
+LEAF_LENGTHS = {"len:65-128", "len:129-1024", "len:1025+"}
+LEAF_COUNTS = {"leaves:1", "leaves:2-15", "leaves:16-128", "leaves:129+"}
+
+
+def shape_leaf_classes(shape):
+    """Collect all failing strings or discard the diagnostic on any traversal limit."""
+    tokens = set()
+    failures = 0
+    remaining = 65536
+
+    def visit(value, depth):
+        nonlocal remaining, failures
+        if isinstance(value, (dict, list)):
+            if depth > 8 or (isinstance(value, list) and len(value) > 4096):
+                return False
+            # Compact JSON delimiters and commas. Charge keys and scalars as we go.
+            remaining -= 2 + max(0, len(value) - 1)
+            if remaining < 0:
+                return False
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if len(key) > remaining:
+                        return False
+                    remaining -= len(json.dumps(key)) + 1
+                    if remaining < 0 or not visit(child, depth + 1):
+                        return False
+                return True
+            return all(visit(child, depth + 1) for child in value)
+
+        if isinstance(value, str) and len(value) > remaining:
+            return False
+        remaining -= len(json.dumps(value))
+        if remaining < 0:
+            return False
+        if isinstance(value, str) and not SHAPE_TEXT.fullmatch(value):
+            failures += 1
+            if len(value) > 64:
+                tokens.add("len:65-128" if len(value) <= 128 else
+                           "len:129-1024" if len(value) <= 1024 else "len:1025+")
+            for char in value:
+                if ord(char) > 127:
+                    tokens.add("char:non_ascii")
+                elif ord(char) < 32 or ord(char) == 127:
+                    tokens.add("char:control")
+                elif char in LEAF_CHARS:
+                    tokens.add("char:" + LEAF_CHARS[char])
+        return True
+
+    if not visit(shape, 1) or not failures:
+        return set()
+    tokens.add("leaves:1" if failures == 1 else "leaves:2-15" if failures < 16 else
+               "leaves:16-128" if failures <= 128 else "leaves:129+")
+    return tokens
+
+
 FIELD_SHAPES = {
+    "shape_leaf": ({"char:" + name for name in LEAF_CHARS.values()}
+                   | {"char:control", "char:non_ascii"} | LEAF_LENGTHS | LEAF_COUNTS),
     "shape_rule": {"not_object", "depth", "size", "key_name", "leaf_type", "leaf_text", "list_length"},
     "not_string": set(JSON_SHAPES.values()),
     "pattern_mismatch": STRING_SHAPES,
@@ -647,6 +711,9 @@ def add_api_fields(labels, row):
         kind, shape = failure
         label = key if key in fields or API_KEY.fullmatch(key) else "other"
         failures.append(dict(key=label, kind=kind, shape=shape))
+        if failure == ("shape_rule", "leaf_text"):
+            failures.extend(dict(key="shape", kind="shape_leaf", shape=token)
+                            for token in shape_leaf_classes(row[key]))
     labels["api_fields"] = sorted(failures, key=lambda f: (f["key"], f["kind"], f["shape"] or ""))
     return labels
 
@@ -663,7 +730,7 @@ def api_field_counts(report):
         need(isinstance(key, str) and API_KEY.fullmatch(key) and isinstance(kind, str)
              and kind in FIELD_SHAPES and (shape is None or isinstance(shape, str))
              and shape in FIELD_SHAPES[kind], "scope")
-        if kind == "shape_rule":
+        if kind in ("shape_rule", "shape_leaf"):
             need(report["record_type"] == "api-request-shape" and key == "shape", "scope")
         yield f"{key}|{kind}|{shape or 'null'}"
 

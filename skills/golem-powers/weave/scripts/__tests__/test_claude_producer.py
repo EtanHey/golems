@@ -437,11 +437,59 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                 # The source reader rejects literal Infinity. A JSON exponent can still overflow binary64.
                 report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"],
                                      encode_row=lambda r: json.dumps(r).replace("Infinity", "1e999"))
-                self.assertEqual(report["api_fields"], [dict(key="shape", kind="shape_rule", shape=rule)])
+                expected = [dict(key="shape", kind="shape_rule", shape=rule)]
+                if rule == "leaf_text":
+                    cause = {"hidden words": "char:space", 'hidden"quote': "char:dquote",
+                             "x"*65: "len:65-128"}
+                    leaf = shape["n"]
+                    token = cause[leaf[0] if isinstance(leaf, list) else leaf]
+                    expected[:0] = [dict(key="shape", kind="shape_leaf", shape=t)
+                                    for t in sorted([token, "leaves:1"])]
+                self.assertEqual(report["api_fields"], expected)
                 counts = self.count_holds([report], "--name-api-fields")
-                self.assertEqual(counts["api_fields"], {f"shape|shape_rule|{rule}": 1})
+                self.assertEqual(counts["api_fields"],
+                                 {f"shape|{f['kind']}|{f['shape']}": 1 for f in expected})
                 output = json.dumps([report, counts])
                 self.assertFalse(any(s in output for s in ("hidden", "bad name", "x"*64, "1.0-beta")))
+
+    def test_shape_leaf_classes(self):
+        for items, tokens in [
+            (["a b", {"x": "|"}], ["char:space", "char:pipe", "leaves:2-15"]),
+            (["a |", "ok"], ["char:space", "char:pipe", "leaves:1"]),
+            (["a"*70], ["len:65-128", "leaves:1"]),
+            (["é", "\t", "\x7f"], ["char:non_ascii", "char:control", "leaves:2-15"]),
+            (["x"*129]*16, ["len:129-1024", "leaves:16-128"]),
+            (["x"*1025] + ["|"]*128, ["char:pipe", "len:1025+", "leaves:129+"]),
+        ]:
+            with self.subTest(tokens=tokens):
+                row = dated("api-request-shape", shape={"n": items})
+                plain = self.invoke(ASK, row, reason="unsupported_record")
+                # Complete default stdout on db80781f, including the newline.
+                self.assertEqual(hashlib.sha256(self.stdout).hexdigest(),
+                                 "de53ba76fdeef7e351a80d1194734442bd8f5d72e2845c540383b048a7c92726")
+                named = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+                expected = [dict(key="shape", kind="shape_leaf", shape=t) for t in sorted(tokens)]
+                expected.append(dict(key="shape", kind="shape_rule", shape="leaf_text"))
+                self.assertEqual(named.pop("api_fields"), expected)
+                self.assertEqual(named, plain)
+
+    def test_shape_leaf_bounds(self):
+        producer = load_producer()
+        for tail in ([[[[[[[]]]]]]], [0]*4097, "x"*65536, "\t"*32768):
+            row = dated("api-request-shape", shape={"n": ["|", tail]})
+            self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                             [dict(key="shape", kind="shape_rule", shape="leaf_text")])
+
+    def test_shape_leaf_counts_closed(self):
+        producer = load_producer()
+        field = dict(key="shape", kind="shape_leaf", shape="char:space")
+        row = dict(held="unsupported_record", at="validate_api_request:527",
+                   record_type="api-request-shape", api_fields=[field])
+        self.assertEqual(list(producer.api_field_counts(row)), ["shape|shape_leaf|char:space"])
+        for bad in (dict(row, record_type="api-request"), dict(row, api_fields=[dict(field, key="version")]),
+                    dict(row, api_fields=[dict(field, shape="char:unknown")])):
+            with self.assertRaises(producer.Hold):
+                list(producer.api_field_counts(bad))
 
     def test_structural_shape_nan(self):
         producer = load_producer()
