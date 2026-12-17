@@ -134,6 +134,65 @@ before removal. It rechecks the name and identity through the held parent descri
 and unlinks only that file. Empty directories stay in place. Local packs and verification
 downloads are outside this kind.
 
+### Staged receipts (a packed copy, split into units)
+
+Some receipts did not pack the source itself. They copied it to a stage first, packed
+the stage, and split the files into units. The remover treats a receipt as staged when
+`MANIFEST.json` has both `stage` and `units`. It decides this from those fields alone,
+never from folder names. A receipt without them is checked exactly as described above.
+
+A staged receipt looks like this (synthetic names):
+
+- `source` is the repository's whole `docs.local`, for example
+  `/Users/<you>/Gits/sample/docs.local`, and `unit` is `docs.local`.
+- `stage` is the copy that was packed, for example
+  `/Users/<you>/w46/stage/sample/docs.local`.
+- `units` lists folders under `docs.local`, such as `notes` or `weave/deep/x`.
+- `files` lists each file once by its path under both `source` and `stage`.
+
+Each staged file is eligible only when every link in this chain holds. If any link
+breaks, the remover refuses every target in that unit and names the unit, not the file:
+
+1. **The receipt describes the stage.** The stage is an absolute, clean path with the
+   same last name as the source, and it is not the source. The pack's `local_path` and
+   the scanner's `root` must both equal `stage`. The source must still lie inside the
+   repository's `docs.local`, and the receipt folder must have the repository's name.
+2. **The units split the files cleanly.** Every unit is a clean relative path. No unit
+   appears twice, compared as APFS compares names. Every file lies under exactly one unit.
+3. **`MANIFEST.json` matches what was packed.** `pack.json` `manifest_sha256` binds it. If
+   that is the SHA-256 of `MANIFEST.json` itself, those bytes are enough. Otherwise it is
+   the SHA-256 of the manifest that the pack step wrote. BrainLayer's `drive_archive`
+   pack step writes that file at `pack.json` `manifest`. The remover reads that file
+   without following symlinks and checks its hash. It must name the stage, this archive,
+   the pack's SHA-256 and the pack's holds. Its files must equal `MANIFEST.json` exactly,
+   by path, size and SHA-256, and it must list no symlinks. The stage must still be the
+   directory it recorded, by device and inode.
+4. **The pack matches the Drive download.** The same verify, recovery and pack checks as
+   above apply. Recovery lists every file as `docs.local/<path>`.
+5. **Each unit holds together.** The first time a target in a unit is checked, the
+   remover checks every member of that unit. Each original and each staged copy must
+   exist and be a regular file reached without symlinks. Each must have the size and
+   SHA-256 recorded in `MANIFEST.json`. A staged copy must not be the original itself
+   through a hard link. One changed or missing file refuses the whole unit, including
+   its unchanged files. The verdict is cached for each receipt folder and unit, so a
+   large unit is hashed once in each run.
+6. **Each target is checked again.** The target keeps the size, SHA-256 and identity
+   checks above.
+
+Some paths are never eligible: the stage, the receipt folder, the folder holding the
+verification download, the download itself, the archive, its listing and the pack
+manifest. A target equal to one of them or inside one is refused. This is checked by
+path and by identity. A unit that contains any of them or lies inside one refuses as
+a whole. This matters when the proof tree lives inside the repository's own
+`docs.local`. These paths also join the manifest-conflict proofs, so a row of any
+kind that would remove them is refused.
+
+Apply checks every unit again in its own preview pass, before it removes anything.
+The removal of each file then repeats only that file's checks, so removing a file
+cannot make the rest of its unit fail. An apply that stops partway leaves its unit
+incomplete. Every later preview of that unit is refused. Restore the missing files
+from the archive or repack that unit.
+
 ## `retired-checkout`
 
 The list takes one exact home-relative path per line. `#` starts a comment. Only
