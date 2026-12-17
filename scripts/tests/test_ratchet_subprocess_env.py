@@ -151,6 +151,19 @@ def test_positive_allow_lists_are_not_counted(expr):
     assert sites(FILTERED.format(expr)) == []
 
 
+@pytest.mark.parametrize('wrapper', ['sorted', 'list', 'reversed', 'iter', 'tuple'])
+def test_a_filtered_copy_through_an_order_wrapper_is_counted(wrapper):
+    # Round-2 B2: sorting or listing the pairs keeps every pair, so the deny-list still leaks the rest.
+    expr = '{k: v for k, v in ' + wrapper + '(os.environ.items()) if k != "DROP"}'
+    assert sites(FILTERED.format(expr)) == [4]
+
+
+@pytest.mark.parametrize('wrapper', ['sorted', 'list', 'tuple'])
+def test_an_allow_list_through_an_order_wrapper_is_not_counted(wrapper):
+    expr = '{k: v for k, v in ' + wrapper + '(os.environ.items()) if k in ("PATH", "HOME")}'
+    assert sites(FILTERED.format(expr)) == []
+
+
 def test_a_filtered_copy_reused_through_a_name_is_counted():
     assert sites('''
         import os, subprocess
@@ -217,6 +230,50 @@ def test_none_passed_through_an_outer_helper_is_counted():
     ''') == [4]
 
 
+# Round-2 B3 (a): a keyword-only env is never supplied by positional unpacking or an empty `**{}`.
+KWONLY = 'import subprocess\ndef run_cli(*args, env=None):\n    return subprocess.run(args, env=env)\n' \
+         'def test_a():\n    {}\n'
+
+
+@pytest.mark.parametrize('calls, expected', [
+    ('run_cli(*["x"])', [3]),
+    ('run_cli("x", **{})', [3]),
+    ('run_cli(*["x"], **{})', [3]),
+    ('run_cli("x", **{"env": None})', [3]),
+    ('run_cli(*["x"], env={"PATH": "/bin"})', []),
+    ('run_cli("x", **{"env": {"PATH": "/bin"}})', []),
+])
+def test_unpacking_that_cannot_supply_a_keyword_only_env_is_resolved(calls, expected):
+    assert sites(KWONLY.format(calls)) == expected
+
+
+# Round-2 B3 (b): a call whose arguments cannot be resolved may leave env unset: count it.
+@pytest.mark.parametrize('helper, test', [
+    ('def run_cli(args, env=None):', 'def test_a(**opts):\n    run_cli(["x"], **opts)'),
+    ('def run_cli(args, env=None):', 'def test_a(*rest):\n    run_cli(*rest)'),
+    ('def run_cli(args, env):', 'def test_a(**opts):\n    run_cli(**opts)'),
+])
+def test_an_unresolvable_call_counts_as_possible_inheritance(helper, test):
+    assert sites(f'import subprocess\n{helper}\n    return subprocess.run(args, env=env)\n{test}\n') == [3]
+
+
+# Round-2 B3 (c): None survives a plain assignment between the parameter and env=.
+@pytest.mark.parametrize('calls, expected', [
+    ('run_cli(["x"])', [6]),
+    ('run_cli(["x"], env=None)', [6]),
+    ('run_cli(["x"], env={"PATH": "/bin"})', []),
+])
+def test_none_propagates_through_plain_assignment(calls, expected):
+    assert sites(
+        'import subprocess\n'
+        'def run_cli(args, env=None):\n'
+        '    child = env\n'
+        '    other: dict = child\n'
+        '    print(other)\n'
+        '    return subprocess.run(args, env=other)\n'
+        f'def test_a():\n    {calls}\n') == expected
+
+
 # ---- B4: a fixture resolves by pytest's rule and is read in its defining module.
 PARENT_FIXTURE = '''import os
 import pytest
@@ -252,6 +309,49 @@ def test_nearest_fixture_wins_over_outer_conftests():
         'own/test_b.py': CLEAN_FIXTURE + USES_FIXTURE,  # the module's own fixture wins
         'other/test_c.py': USES_FIXTURE,
     }) == [('other/test_c.py', 3)]
+
+
+# Round-2 B4 (a): a fixture is known by its registered name, not its function name.
+NAMED_FIXTURE = '''import os
+import pytest
+@pytest.fixture(name="child_env")
+def make_child_env():
+    return dict(os.environ)
+'''
+
+
+def test_a_fixture_is_indexed_by_its_registered_name():
+    assert scan({'suite/conftest.py': NAMED_FIXTURE, 'suite/test_a.py': USES_FIXTURE}) == \
+        [('suite/test_a.py', 3)]
+
+
+def test_the_function_name_of_a_renamed_fixture_is_not_a_fixture():
+    uses_function_name = 'import subprocess\ndef test_a(make_child_env):\n' \
+                         '    subprocess.run(["x"], env=make_child_env)\n'
+    assert scan({'suite/conftest.py': NAMED_FIXTURE, 'suite/test_a.py': uses_function_name}) == []
+
+
+# Round-2 B4 (b): a fixture requesting its own name gets the next outer definition, as pytest does.
+OVERRIDE_FIXTURE = '''import pytest
+@pytest.fixture
+def child_env(child_env):
+    return child_env.copy()
+'''
+
+
+@pytest.mark.parametrize('files, expected', [
+    ({'conftest.py': PARENT_FIXTURE, 'deep/conftest.py': OVERRIDE_FIXTURE, 'deep/test_a.py': USES_FIXTURE},
+     [('deep/test_a.py', 3)]),
+    ({'conftest.py': PARENT_FIXTURE, 'own/test_b.py': OVERRIDE_FIXTURE + USES_FIXTURE},
+     [('own/test_b.py', 7)]),
+    ({'conftest.py': PARENT_FIXTURE, 'deep/conftest.py': OVERRIDE_FIXTURE,
+      'deep/own/test_c.py': OVERRIDE_FIXTURE + USES_FIXTURE},
+     [('deep/own/test_c.py', 7)]),
+    ({'conftest.py': CLEAN_FIXTURE, 'deep/conftest.py': OVERRIDE_FIXTURE, 'deep/test_a.py': USES_FIXTURE},
+     []),
+])
+def test_a_fixture_requesting_its_own_name_reads_the_next_outer_one(files, expected):
+    assert scan(files) == expected
 
 
 # ---- B1: the probe counts as run only when the synthetic child really ran.

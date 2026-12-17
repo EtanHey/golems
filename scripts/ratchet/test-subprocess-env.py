@@ -8,14 +8,20 @@ The number is the sum of two parts:
      subprocess and hands it the parent environment, which is one of:
        - no env= at all (the child inherits os.environ), or env=None;
        - env=os.environ, dict(os.environ), os.environ.copy(), {**os.environ}, os.environ | {...},
-         copy.copy(os.environ), a comprehension that filters os.environ (a deny-list still hands
-         on the rest; only a positive allow-list of named keys is scrubbed), or a name, self
-         attribute, fixture or local helper whose value is built from one of those;
+         copy.copy(os.environ), a comprehension that filters os.environ, also through sorted(),
+         list(), reversed(), iter() or tuple() (a deny-list still hands on the rest; only a
+         positive allow-list of named keys is scrubbed), or a name, self attribute, fixture or
+         local helper whose value is built from one of those;
        - env=<helper parameter> when the parameter defaults to None (or a parent copy) and a
-         caller in the file omits it, or any caller passes None or a parent copy;
+         caller in the file omits it (`*iterable` never fills a keyword-only parameter, `**{}`
+         fills nothing), any caller passes None or a parent copy, or a caller's arguments cannot
+         be resolved (`**kwargs` from elsewhere, `*args` reaching the parameter); None also
+         survives plain assignment (`child = env`);
        - a call that cannot take an env (os.system, os.popen, subprocess.getoutput, pty.spawn...).
      A fixture is resolved by pytest's own rule (the test module, then the nearest conftest.py up
-     the directory tree) and its body is read with its defining module's imports.
+     the directory tree) under its registered name (`name=` when given), and its body is read
+     with its defining module's imports. A fixture that requests its own name gets the next
+     outer definition, as pytest resolves an override.
   2. Behaviour leaks (the real pytest CLI under the measured tree's own pytest config): a
      synthetic failing test whose helper takes an `env` argument holding a random marker runs
      once with no traceback options and once per forbidden option (-l, --tb=long|auto|native,
@@ -23,6 +29,11 @@ The number is the sum of two parts:
      when it exits 1 with "1 failed" and shows a random completion token the synthetic child
      prints after it exits as expected; a run counts as refused only when it exits 4 with the
      root conftest's own refusal message. Any other outcome fails closed.
+
+Known limits: the row exists to stop new common sites, not to prove there are none. The static
+part does not follow getattr() or other dynamic dispatch, an env built in another module and
+imported as a value, helpers called from another file, fixtures from plugins outside the repo,
+or code run through exec/eval; any of those can still hand on the parent environment unseen.
 
 Fails closed (exit 2, no number) when git, pytest or the probe fixture is missing, when no test
 file is found, when a test file does not parse, or when the probe did not actually run and fail.
@@ -53,7 +64,9 @@ ASYNCIO_ENV = {'create_subprocess_exec', 'create_subprocess_shell'}
 OS_NO_ENV = {'system', 'popen', 'execl', 'execlp', 'execv', 'execvp', 'spawnl', 'spawnlp', 'spawnv', 'spawnvp'}
 OS_ENV_POSITIONAL = {'execve': 2, 'execvpe': 2, 'spawnve': 3, 'spawnvpe': 3, 'posix_spawn': 2, 'posix_spawnp': 2}
 OS_ENV_LAST = {'execle', 'execlpe', 'spawnle', 'spawnlpe'}
-PROBE_OPTIONS = ([], ['-l'], ['--tb=long'], ['--tb=auto'], ['--tb=native'], ['--full-trace'])
+# Builtins that hand on every item of their first argument, only reordered or re-wrapped.
+ORDER_WRAPPERS = {'sorted', 'list', 'reversed', 'iter', 'tuple'}
+PROBE_OPTIONS = ([],['-l'], ['--tb=long'], ['--tb=auto'], ['--tb=native'], ['--full-trace'])
 # The root conftest.py's own refusal; any other usage error is not the intended refusal.
 REFUSAL = 'golems tests refuse traceback options that can print a subprocess environment'
 # What the synthetic child prints, before its reversed completion token, once it ran as expected.
@@ -93,13 +106,20 @@ def is_none(node):
     return isinstance(node, ast.Constant) and node.value is None
 
 
-def is_fixture(function):
+def fixture_name(function):
+    """The name pytest registers `function` under (its `name=` when given), or None when it is not
+    a fixture."""
     for decorator in function.decorator_list:
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
         if isinstance(target, ast.Attribute) and target.attr == 'fixture' or \
                 isinstance(target, ast.Name) and target.id == 'fixture':
-            return True
-    return False
+            if isinstance(decorator, ast.Call):
+                for keyword in decorator.keywords:
+                    if keyword.arg == 'name' and isinstance(keyword.value, ast.Constant) and \
+                            isinstance(keyword.value.value, str):
+                        return keyword.value.value
+            return function.name
+    return None
 
 
 class Module:
@@ -109,8 +129,8 @@ class Module:
         self.tree = tree
         self.rel = rel
         self.registry = registry if registry is not None else {rel: self}  # rel path -> Module
-        self.own_fixtures = {n.name: n for n in tree.body
-                             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and is_fixture(n)}
+        self.own_fixtures = {fixture_name(n): n for n in tree.body
+                             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and fixture_name(n)}
         self.parent = {}
         for node in ast.walk(tree):
             for child in ast.iter_child_nodes(node):
@@ -144,17 +164,22 @@ class Module:
             node = self.parent.get(node)
         return node
 
-    def resolve_fixture(self, name):
+    def resolve_fixture(self, name, requester=None):
         """(defining Module, FunctionDef) for fixture `name` by pytest's rule: this module's own
-        fixtures first, then the nearest conftest.py up the directory tree; None when not found."""
-        if name in self.own_fixtures:
-            return self, self.own_fixtures[name]
+        fixtures first, then the nearest conftest.py up the directory tree; None when not found.
+        When `requester` is itself a definition of `name` (a fixture asking for its own name), the
+        request goes to the next outer definition, as pytest resolves an override."""
+        candidates = [(self, self.own_fixtures[name])] if name in self.own_fixtures else []
         parts = self.rel.split('/')[:-1]
         for depth in range(len(parts), -1, -1):
             module = self.registry.get('/'.join(parts[:depth] + ['conftest.py']))
             if module is not None and module is not self and name in module.own_fixtures:
-                return module, module.own_fixtures[name]
-        return None
+                candidates.append((module, module.own_fixtures[name]))
+        for index, (_, function) in enumerate(candidates):
+            if function is requester:
+                candidates = candidates[index + 1:]
+                break
+        return candidates[0] if candidates else None
 
     # ------------------------------------------------------------------ taint
     def inherits(self, expr, scope, depth=0):
@@ -179,6 +204,9 @@ class Module:
                     any(self.tainted(k.value, scope, depth + 1) for k in expr.keywords if k.arg is None)
             if self.ref(func) in (('copy', 'copy'), ('copy', 'deepcopy')):
                 return any(self.tainted(a, scope, depth + 1) for a in expr.args)
+            if isinstance(func, ast.Name) and func.id in ORDER_WRAPPERS and expr.args:
+                # sorted(os.environ.items()) and friends keep every pair, only in another order.
+                return self.tainted(expr.args[0], scope, depth + 1)
             if isinstance(func, ast.Attribute) and func.attr in ('copy', 'items', 'keys'):
                 return self.tainted(func.value, scope, depth + 1)
             target = self.callee(func, scope)
@@ -269,10 +297,23 @@ class Module:
 
     @staticmethod
     def argument(call, function, name, offset):
-        """('passed', expr), ('missing', None) or ('unknown', None) for parameter `name` at call."""
+        """('passed', expr), ('missing', None) or ('unknown', None) for parameter `name` at call.
+        A `**{...}` literal with string keys is read like keywords (`**{}` supplies nothing); any
+        other `**mapping` is unknown. `*iterable` can only fill a positional parameter, never a
+        keyword-only one."""
+        unknown_mapping = False
         for keyword in call.keywords:
             if keyword.arg == name:
                 return 'passed', keyword.value
+            if keyword.arg is None:
+                mapping = keyword.value
+                if isinstance(mapping, ast.Dict) and all(isinstance(k, ast.Constant) and isinstance(k.value, str)
+                                                         for k in mapping.keys):
+                    for key, value in zip(mapping.keys, mapping.values):
+                        if key.value == name:
+                            return 'passed', value
+                else:
+                    unknown_mapping = True
         positional = [a.arg for a in function.args.posonlyargs + function.args.args]
         if name in positional:
             index = positional.index(name) - offset
@@ -280,7 +321,7 @@ class Module:
                 return 'unknown', None
             if 0 <= index < len(call.args):
                 return 'passed', call.args[index]
-        if any(k.arg is None for k in call.keywords) or any(isinstance(a, ast.Starred) for a in call.args):
+        if unknown_mapping:
             return 'unknown', None
         return 'missing', None
 
@@ -300,6 +341,8 @@ class Module:
             kind, value = self.argument(call, function, name, offset)
             if kind == 'missing' and missing_inherits:
                 return True
+            if kind == 'unknown':
+                return True  # unresolvable arguments: never assume they supplied a scrubbed env
             if kind == 'passed':
                 scope = self.enclosing(call, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
                 if check(value, scope, depth):
@@ -317,7 +360,8 @@ class Module:
     def assigned_taint(self, body_owner, matches, scope, depth, none=False):
         """Any assignment or .update() inside body_owner that matches and carries the environment
         (or, with none=True, can leave the name None)."""
-        check = (lambda value: is_none(value) or self.tainted(value, scope, depth)) if none else \
+        # With none=True a plain `child = env` keeps whatever None `env` can hold.
+        check = (lambda value: self.inherits(value, scope, depth)) if none else \
             (lambda value: self.tainted(value, scope, depth))
         for node in ast.walk(body_owner):
             if isinstance(node, ast.Assign) and any(matches(t) for t in node.targets):
@@ -352,8 +396,8 @@ class Module:
             if any(a.arg == name for a in params):
                 local = True  # a parameter shadows every outer binding
                 result = result or self.param_taint(owner, name, depth, none)
-                fixture = self.resolve_fixture(name)
-                if not result and fixture is not None and fixture[1] is not owner:
+                fixture = self.resolve_fixture(name, requester=owner)
+                if not result and fixture is not None:
                     module, function = fixture
                     result = module.returns_taint(function, depth)
             owner = self.enclosing(owner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
