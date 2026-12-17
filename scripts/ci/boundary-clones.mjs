@@ -23,14 +23,20 @@ function git(repo, ...args) {
   if (r.status !== 0) throw new Error('clone Git evidence unavailable');
   return r.stdout.trim();
 }
-function configValue(repo, key, options = [], error = 'cannot read hooks config') {
-  const r = spawnSync('git', ['-C', repo, 'config', '--null', ...options, '--get', key], { encoding: 'utf8' });
+function configValue(repo, key, options = [], error = 'cannot read hooks config', target = ['-C', repo]) {
+  const r = spawnSync('git', [...target, 'config', '--null', ...options, '--get', key], { encoding: 'utf8' });
   if (![0, 1].includes(r.status)) throw new Error(error);
   return r.status === 0 ? r.stdout.slice(0, -1) : null;
 }
 // The repository's own hooks folder, for a clone that never set core.hooksPath to it.
 // Only `.githooks` counts: husky hooks need husky's generated runner, not a raw chain.
 const trackedHooksDir = '.githooks';
+// The main worktree's effective hooks path. The common dir is the main worktree's own
+// Git dir, so its config.worktree counts and a linked checkout's never does, whichever
+// checkout the scan met first.
+function mainHooksPath(common) {
+  return configValue(common, 'core.hooksPath', [], 'cannot read hooks config', ['--git-dir', common]);
+}
 // Decided once per Git common dir from its own HEAD, which is the main worktree's
 // checkout: linked worktree names, their order and their checkouts never decide.
 function tracksPrePush(common) {
@@ -154,7 +160,8 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
     targets.add(common);
     const managed = join(common, 'golems-boundary-hooks');
     const record = join(common, 'golems-boundary-hooks.json');
-    const current = configValue(repo, 'core.hooksPath');
+    // The baseline every linked checkout is checked against below, before any write.
+    const current = mainHooksPath(common);
     // Alias spellings must not become custody pointing back to these wrappers.
     const isManaged = p => p === managed || (typeof p === 'string' && isAbsolute(p) && existsSync(p) && existsSync(managed) && realpathSync.native(p) === managed);
     const recorded = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')).original : current;

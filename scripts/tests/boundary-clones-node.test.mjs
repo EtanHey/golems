@@ -518,4 +518,24 @@ for (const name of ['aaa-linked', 'zzz-linked']) {
     assert.ok(lines.every(line => !line.includes('custody=')), lines.join('\n'));
     assert.deepEqual(custodyOf(repo), { original: null });
   });
+  // r2 B3: the main worktree's hooks path is the baseline; a linked override never supplies it.
+  test(`a linked worktree named ${name} with its own hooks path needs reconciliation and writes nothing`, t => {
+    const fx = fixture(t);
+    const { repo, git, run, sync } = fx;
+    enroll(fx);
+    trackHooks(fx);
+    git('config', 'extensions.worktreeConfig', 'true');
+    const linked = join(dirname(repo), name);
+    git('worktree', 'add', '--detach', '-q', linked);
+    git('-C', linked, 'config', '--worktree', 'core.hooksPath', '.other-hooks');
+    assert.equal(git('-C', linked, 'config', '--get', 'core.hooksPath'), '.other-hooks');
+    assert.equal(run('git', ['config', '--get', 'core.hooksPath']).status, 1, 'main worktree path stays unset');
+    const lines = [];
+    assert.throws(() => sync(undefined, true, line => lines.push(line)),
+      /^Error: worktree-specific hooks override requires explicit reconciliation$/, lines.join('\n'));
+    assert.equal(existsSync(join(repo, '.git/golems-boundary-hooks.json')), false, 'no shared custody record');
+    assert.equal(existsSync(join(repo, '.git/golems-boundary-hooks')), false, 'no managed wrappers');
+    assert.equal(run('git', ['config', '--get', 'core.hooksPath']).status, 1, 'main worktree path still unset');
+    assert.throws(() => sync(), /^Error: worktree-specific hooks override requires explicit reconciliation$/);
+  });
 }
