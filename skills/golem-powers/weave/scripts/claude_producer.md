@@ -48,7 +48,7 @@ adjudication, uncertainty and broken call links hold the whole unit.
 After the usual identity, integrity, media, cutoff and directory checks,
 the producer skips a dated row only if the Claude selector yields no events
 and the type is one of `queue-operation`, `attachment`, `progress`, `summary`,
-`file-history-snapshot`, `api-request-shape` or `system`. A `queue-operation` still needs the
+`file-history-snapshot`, `api-request-shape`, `api-request` or `system`. A `queue-operation` still needs the
 closed field list and one of `enqueue`, `dequeue`, `remove` or `popAll`.
 Optional queue content must be a string or a list of text blocks. A `system`
 row with an error level or a populated error field still holds at block
@@ -58,6 +58,22 @@ to the `queue-operation` count. Text from a skipped row, including an
 attachment body, never enters the output. A raw line that contains
 `data:image/` or `data:audio/` still holds the unit for media. Dated copies
 of the undated bookkeeping types are not on this list.
+
+The Claude events gate cannot see the bodies of `api-request-shape` or
+`api-request`. Before consulting it, the producer checks a closed field list.
+Both types allow the checked envelope (`type`, `timestamp`, `sessionId`,
+`session_id`, `parentSessionId`, `parent_session_id`, `agentId`, `isSidechain`,
+`is_subagent`, `cwd`) and an optional `shapeHash`. Only `api-request` also
+allows `requestDigest` and `querySource`. Hashes must be 16–128 lowercase
+hex digits or a `sha256:` prefix followed by 64 lowercase hex digits.
+The source identifier must start with an ASCII letter and contain at most
+64 ASCII letters, digits, underscores or hyphens.
+
+[Agentgrep's Claude inventory](https://agentgrep.org/backends/claude/)
+lists `shape` on shape records and `base`, `cacheControl`, `keep`, `params`
+and `tail` on requests. It does not establish text-free scalar formats for
+them. Treat all six as potentially text-bearing. Any extra field or invalid
+structural value holds the unit with `unsupported_record`.
 
 ## Outputs
 

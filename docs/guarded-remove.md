@@ -55,13 +55,33 @@ names (case-folded, NFC), so a parent folder can never sweep the entries below i
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
+| `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 
-Anything else is refused. The release rule reads the zip without extracting it. `ditto`
+Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
 packs extended attributes as AppleDouble members (`._name` beside `name`); those become
 attributes on extraction, not files, so a `._name` member is ignored only when `name` is
 also in the zip. Extended attributes are not compared on either side. A release asset that
 cannot be read (for example a broken zip) refuses the entry.
+
+## `release-asset-copy`: copies of published files
+
+Give only the repository and tag in `release`. The tool looks up each local file by name
+and checks its bytes without downloading or opening the remote asset. The release may
+have other assets you didn't copy. Any extra hidden file in the folder, including Finder's
+`.DS_Store`, causes the tool to refuse the entire entry.
+
+For example, this folder holds `VoiceBar.zip`.
+
+```json
+[{
+  "path": "/Users/<you>/Gits/voicelayer/.build.noindex/voicebar-release/2.4.18",
+  "kind": "release-asset-copy",
+  "reason": "The published release keeps the same VoiceBar.zip",
+  "authority": "<who authorized removing this copy and where>",
+  "release": {"repo": "EtanHey/voicelayer", "tag": "v2.4.18"}
+}]
+```
 
 ## `unreleased-bundle`: five checks
 
@@ -181,7 +201,7 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-The deny lists apply to `build-output` and `cache` entries in full; a `node_modules` tree with
+The deny lists apply in full to `build-output`, `cache` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
@@ -257,7 +277,7 @@ directories cannot, since every directory is opened and checked through a descri
 the only by-name directory removal left, and it holds nothing. A process already inside the
 checked tree can also make the run stop partway, leaving the rest of the checked tree in
 place. Run it after producers have stopped (quit the app first). Network access to GitHub (`gh`, logged in) is
-needed for the release kind. `unreleased-bundle` needs macOS (`osascript` and `libproc`);
+needed for `app-bundle-with-release` and `release-asset-copy`. `unreleased-bundle` needs macOS (`osascript` and `libproc`);
 elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and

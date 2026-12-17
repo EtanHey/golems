@@ -1065,6 +1065,23 @@ class Domain(unittest.TestCase):
         self.assertEqual(report["totals"], counts)
         self.assertEqual(report["units"][0]["adjudicate_reasons"], counts)
 
+    def test_reason_classes_script_launchers(self):
+        names = ("python python3 node ruby perl fish dash ksh osascript deno bun gtimeout "
+                 "script su screen tmux ash csh tcsh mksh").split()
+        for name in names + ["unlisted"]:
+            self.reason_rows(name, f'{name} -c "a b"', "demo build")
+        label = "unknown_shell_wrapper"
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, {label: len(names) + 1})
+        report = json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes"))
+        classified = {u["unit_id"]: u for u in report["units"]}
+        for name in names + ["unlisted"]:
+            with self.subTest(name=name):
+                key = self.claude_key(name)
+                self.assertEqual(units[key]["uncertainty"], ["adjudicate"])
+                kind = name if name in names else "other"
+                self.assertEqual(classified[key], units[key] | {"adjudicate_reasons": {label: {kind: 1}}})
+
     def test_reason_classes_private_wrapper(self):
         name = "".join(("gh", "p", "_", "aB3" * 12))
         self.reason_rows("private", [name, "-lc", "run task"])
