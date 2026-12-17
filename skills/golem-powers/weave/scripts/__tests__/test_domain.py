@@ -1324,7 +1324,11 @@ class Domain(unittest.TestCase):
             ("joined", "watch de$(echo mo) build", ["adjudicate"]),
             ("two words", 'watch "$(echo demo)" "$(echo build)"', ["adjudicate"]),
             ("quoted alone", 'watch "$(echo demo build)"', []),
-            ("joined alone", "watch de$(echo mo build)", []),
+            ("joined alone", "watch de$(echo mo build)", ["adjudicate"]),
+            ("joined suffix", "watch $(echo demo bu)ild", ["adjudicate"]),
+            ("joined prefix", "watch pre$(echo demo) build", ["adjudicate"]),
+            ("quoted joined", 'watch "x$(echo demo)" build', ["adjudicate"]),
+            ("quoted joined alone", 'watch "x$(echo demo build)"', []),
             ("wrong neighbor", 'watch "$(echo demo)" other', []),
             ("commit message", f'git commit -m "{message}"', ["commit"]),
         ]
