@@ -136,12 +136,20 @@ classes only for failures in `validate_api_request`. Each entry in
 combine a character class with a length bucket. Unlisted non-string
 values have a null shape. A failed `shape` reports `shape_rule` with one of
 `not_object`, `depth`, `size`, `key_name`, `leaf_type`, `leaf_text` or
-`list_length`. Only a `leaf_text` failure adds `shape_leaf` entries. The walk checks every leaf string
-in the whole shape and adds none if a depth, list-length or size bound stops it. Entries include
-`char:<name>` for each disallowed class present (printable ASCII names, `control` or `non_ascii`),
-`len:65-128`, `len:129-1024` or `len:1025+` for leaves over 64 characters, and exactly one of
-`leaves:1`, `leaves:2-15`, `leaves:16-128` or `leaves:129+` for the number of failing leaves.
-They print no value, path, key name or position. Counts total by `shape|shape_leaf|<token>`.
+`list_length`. Only a `leaf_text` failure adds `shape_leaf` entries. The diagnostic walk
+checks strings up to 32 container levels, 65,536 items per list and 4 MiB of compact JSON.
+These limits do not affect admission. Entries include `char:<name>` for each disallowed class
+seen (printable ASCII names, `control` or `non_ascii`) and `len:65-128`, `len:129-1024` or
+`len:1025+` for leaves over 64 characters. A complete walk counts failing strings with
+`leaves:1`, `leaves:2-15`, `leaves:16-128` or `leaves:129+`. A partial walk keeps the classes
+seen so far and replaces the count with the first stop reason, `walk:depth`, `walk:list_length`
+or `walk:size`.
+
+Each walk reports one compact JSON byte range charged through the stop or completion
+(`bytes:0-65536`, `bytes:65537-262144`, `bytes:262145-1048576`, `bytes:1048577-4194304` or
+`bytes:4194305+` for a size stop) and one deepest container level, counting the root as 1
+(`depth:1-8`, `depth:9-16`, `depth:17-32` or `depth:33+` for a depth stop).
+These entries print no value, path, key name or position. Counts total by `shape|shape_leaf|<token>`.
 Nested names and values stay private. Pass the flag again with `--counts` for totals
 by `key|kind|shape`. Both diagnostic flags can be used together.
 

@@ -1,7 +1,7 @@
 """Screen one reviewed Claude census unit locally. No discovery, redaction or delivery.
 python3 -I -B claude_producer.py [--name-unlisted-types] [--name-api-fields] PIN.json EXPECTED_PIN_SHA256 NEW_PRIVATE_DIRECTORY
 --name-api-fields prints key names and closed classes only, including shape_leaf.
-shape_leaf reports char: classes, len: ranges and leaves: counts. See claude_producer.md.
+shape_leaf reports char:, len:, bytes:, depth: and either leaves: counts or walk: stops. See claude_producer.md.
 """
 from collections import Counter
 from contextlib import closing
@@ -620,36 +620,54 @@ LEAF_LENGTHS = {"len:65-128", "len:129-1024", "len:1025+"}
 LEAF_COUNTS = {"leaves:1", "leaves:2-15", "leaves:16-128", "leaves:129+"}
 
 
+# Diagnostic only. Admission keeps valid_shape's independent limits.
+LEAF_MAX_DEPTH = 32
+LEAF_MAX_LIST = 65536
+LEAF_MAX_BYTES = 4 * 1024 * 1024
+LEAF_BYTES = ("bytes:0-65536", "bytes:65537-262144", "bytes:262145-1048576",
+              "bytes:1048577-4194304", "bytes:4194305+")
+LEAF_DEPTHS = ("depth:1-8", "depth:9-16", "depth:17-32", "depth:33+")
+
+
 def shape_leaf_classes(shape):
-    """Collect all failing strings or discard the diagnostic on any traversal limit."""
+    """Classify failing strings up to the first diagnostic limit."""
     tokens = set()
-    failures = 0
-    remaining = 65536
+    failures = deepest = used = 0
 
     def visit(value, depth):
-        nonlocal remaining, failures
+        nonlocal used, failures, deepest
         if isinstance(value, (dict, list)):
-            if depth > 8 or (isinstance(value, list) and len(value) > 4096):
-                return False
+            deepest = max(deepest, depth)
+            if depth > LEAF_MAX_DEPTH:
+                return "walk:depth"
+            if isinstance(value, list) and len(value) > LEAF_MAX_LIST:
+                return "walk:list_length"
             # Compact JSON delimiters and commas. Charge keys and scalars as we go.
-            remaining -= 2 + max(0, len(value) - 1)
-            if remaining < 0:
-                return False
+            used += 2 + max(0, len(value) - 1)
+            if used > LEAF_MAX_BYTES:
+                return "walk:size"
             if isinstance(value, dict):
                 for key, child in value.items():
-                    if len(key) > remaining:
-                        return False
-                    remaining -= len(json.dumps(key)) + 1
-                    if remaining < 0 or not visit(child, depth + 1):
-                        return False
-                return True
-            return all(visit(child, depth + 1) for child in value)
+                    if len(key) > LEAF_MAX_BYTES - used:
+                        return "walk:size"
+                    used += len(json.dumps(key)) + 1
+                    if used > LEAF_MAX_BYTES:
+                        return "walk:size"
+                    stop = visit(child, depth + 1)
+                    if stop:
+                        return stop
+            else:
+                for child in value:
+                    stop = visit(child, depth + 1)
+                    if stop:
+                        return stop
+            return None
 
-        if isinstance(value, str) and len(value) > remaining:
-            return False
-        remaining -= len(json.dumps(value))
-        if remaining < 0:
-            return False
+        if isinstance(value, str) and len(value) > LEAF_MAX_BYTES - used:
+            return "walk:size"
+        used += len(json.dumps(value))
+        if used > LEAF_MAX_BYTES:
+            return "walk:size"
         if isinstance(value, str) and not SHAPE_TEXT.fullmatch(value):
             failures += 1
             if len(value) > 64:
@@ -662,18 +680,28 @@ def shape_leaf_classes(shape):
                     tokens.add("char:control")
                 elif char in LEAF_CHARS:
                     tokens.add("char:" + LEAF_CHARS[char])
-        return True
+        return None
 
-    if not visit(shape, 1) or not failures:
+    stop = visit(shape, 1)
+    if stop:
+        tokens.add(stop)
+    elif failures:
+        tokens.add("leaves:1" if failures == 1 else "leaves:2-15" if failures < 16 else
+                   "leaves:16-128" if failures <= 128 else "leaves:129+")
+    else:
         return set()
-    tokens.add("leaves:1" if failures == 1 else "leaves:2-15" if failures < 16 else
-               "leaves:16-128" if failures <= 128 else "leaves:129+")
+    tokens.add(LEAF_BYTES[4] if stop == "walk:size" else
+               LEAF_BYTES[0] if used <= 65536 else LEAF_BYTES[1] if used <= 262144 else
+               LEAF_BYTES[2] if used <= 1048576 else LEAF_BYTES[3])
+    tokens.add(LEAF_DEPTHS[0] if deepest <= 8 else LEAF_DEPTHS[1] if deepest <= 16 else
+               LEAF_DEPTHS[2] if deepest <= LEAF_MAX_DEPTH else LEAF_DEPTHS[3])
     return tokens
 
 
 FIELD_SHAPES = {
     "shape_leaf": ({"char:" + name for name in LEAF_CHARS.values()}
-                   | {"char:control", "char:non_ascii"} | LEAF_LENGTHS | LEAF_COUNTS),
+                   | {"char:control", "char:non_ascii"} | LEAF_LENGTHS | LEAF_COUNTS
+                   | set(LEAF_BYTES) | set(LEAF_DEPTHS) | {"walk:depth", "walk:list_length", "walk:size"}),
     "shape_rule": {"not_object", "depth", "size", "key_name", "leaf_type", "leaf_text", "list_length"},
     "not_string": set(JSON_SHAPES.values()),
     "pattern_mismatch": STRING_SHAPES,

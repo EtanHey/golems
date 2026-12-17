@@ -444,7 +444,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     leaf = shape["n"]
                     token = cause[leaf[0] if isinstance(leaf, list) else leaf]
                     expected[:0] = [dict(key="shape", kind="shape_leaf", shape=t)
-                                    for t in sorted([token, "leaves:1"])]
+                                    for t in sorted([token, "leaves:1", "bytes:0-65536", "depth:1-8"])]
                 self.assertEqual(report["api_fields"], expected)
                 counts = self.count_holds([report], "--name-api-fields")
                 self.assertEqual(counts["api_fields"],
@@ -468,17 +468,54 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                 self.assertEqual(hashlib.sha256(self.stdout).hexdigest(),
                                  "de53ba76fdeef7e351a80d1194734442bd8f5d72e2845c540383b048a7c92726")
                 named = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
-                expected = [dict(key="shape", kind="shape_leaf", shape=t) for t in sorted(tokens)]
+                expected = [dict(key="shape", kind="shape_leaf", shape=t) for t in sorted(tokens + ["bytes:0-65536", "depth:1-8"])]
                 expected.append(dict(key="shape", kind="shape_rule", shape="leaf_text"))
                 self.assertEqual(named.pop("api_fields"), expected)
                 self.assertEqual(named, plain)
 
     def test_shape_leaf_bounds(self):
         producer = load_producer()
-        for tail in ([[[[[[[]]]]]]], [0]*4097, "x"*65536, "\t"*32768):
-            row = dated("api-request-shape", shape={"n": ["|", tail]})
-            self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
-                             [dict(key="shape", kind="shape_rule", shape="leaf_text")])
+        marker = "SyntheticMarker"
+
+        def nested(depth):
+            tail = 0
+            for _ in range(depth - 2):  # root object and outer list already count
+                tail = [tail]
+            return tail
+
+        for case, tail, expected in [
+            ("100 KiB", "x"*102400, {"len:1025+", "leaves:2-15", "bytes:65537-262144", "depth:1-8"}),
+            ("5 MiB", "x"*(5 << 20), {"walk:size", "bytes:4194305+", "depth:1-8"}),
+            ("escaped", "\t"*32768, {"char:control", "len:1025+", "leaves:2-15",
+                                     "bytes:65537-262144", "depth:1-8"}),
+            ("depth 12", nested(12), {"leaves:1", "bytes:0-65536", "depth:9-16"}),
+            ("depth 40", nested(40), {"walk:depth", "bytes:0-65536", "depth:33+"}),
+            ("long list", [0]*70000, {"walk:list_length", "bytes:0-65536", "depth:1-8"}),
+        ]:
+            with self.subTest(case=case):
+                row = dated("api-request-shape", shape={marker: [marker + " ", tail]})
+                report = producer.add_api_fields(dict(held="unsupported_record", at="validate_api_request:527",
+                                                      record_type=row["type"]), row)
+                counts = list(producer.api_field_counts(report))
+                self.assertNotIn(marker, json.dumps([report, counts]))
+                self.assertCountEqual(counts, ["shape|shape_rule|leaf_text"] +
+                                      ["shape|shape_leaf|" + t for t in expected | {"char:space"}])
+
+    def test_shape_leaf_exact_limits(self):
+        producer = load_producer()
+        for size, bucket in [(65536, "0-65536"), (65537, "65537-262144"),
+                             (262144, "65537-262144"), (262145, "262145-1048576"),
+                             (1048576, "262145-1048576"), (1048577, "1048577-4194304"),
+                             (4194304, "1048577-4194304")]:
+            with self.subTest(size=size):
+                shape = {"x": " "*(size - 8)}
+                self.assertEqual(producer.shape_leaf_classes(shape),
+                                 {"char:space", "len:1025+", "leaves:1", "bytes:" + bucket, "depth:1-8"})
+        tail = [" "]*65536
+        for _ in range(30):
+            tail = [tail]
+        self.assertEqual(producer.shape_leaf_classes({"x": tail}),
+                         {"char:space", "leaves:129+", "bytes:262145-1048576", "depth:17-32"})
 
     def test_shape_leaf_counts_closed(self):
         producer = load_producer()
