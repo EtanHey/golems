@@ -1097,8 +1097,30 @@ class Domain(unittest.TestCase):
                 self.assertEqual(list(parser.shell_operations(command, prefixes, causes=causes)), expected)
                 self.assertEqual(causes, {})
 
+    def test_non_script_c(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        prefixes = {"build": ["demo", "build"], "commit": ["git", "commit"]}
+        tools = {"grep", "egrep", "fgrep", "rg", "jq", "yq"}
+        self.assertTrue(tools <= parser.WRAPPER_COUNT_CLASSES)
+        cases = [(f'{name} -c "a b" file', [], {}) for name in sorted(tools)]
+        cases.extend([
+            ('/usr/bin/grep -c "a b" file', [], {}),
+            ('grep -c "git commit" f', ["adjudicate"], {"embedded_command_prefix": None}),
+            ('grep -c "$(echo a b)" f', [], {}),
+        ])
+        cases.extend((f'{name} -c "a b"', ["adjudicate"], {"unknown_shell_wrapper": name})
+                     for name in ("python3", "node", "perl", "sed", "git"))
+        for command, expected, reasons in cases:
+            with self.subTest(command=command):
+                causes = {}
+                self.assertEqual(list(parser.shell_operations(command, prefixes, causes=causes)), expected)
+                self.assertEqual(causes, reasons)
+                self.assertEqual(list(parser.shell_operations(command, prefixes)), expected)
+
     def test_reason_classes_count_classes(self):
-        names = ("jq yq grep egrep fgrep rg ag wc head tail cut awk gawk sed sort uniq tr "
+        names = ("ag wc head tail cut awk gawk sed sort uniq tr "
                  "psql mysql sqlite3 redis-cli duckdb "
                  "git gh npm yarn pip pip3 make cargo go swift xcrun codex claude gemini "
                  "python3.9 python3.10 python3.11 python3.12 python3.13 python3.14 "
