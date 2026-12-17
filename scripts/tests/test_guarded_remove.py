@@ -758,6 +758,24 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_staged_refused(rows, "unit 'weave' refused: the unit overlaps the stage",
                                    ['ELIGIBLE', 'ELIGIBLE', 'REFUSED', 'REFUSED'])
 
+    def test_staged_conflict_pass_is_linear_in_rows(self):
+        # W46 has thousands of rows per receipt folder. Rows sharing a receipt share its proofs, so the
+        # manifest-conflict pass must compare each target once per distinct proof path, not per row:
+        # 24 rows cost under 12 identity climbs each (quadratic: 24 x 23 x folders).
+        self.STAGED_FILES = {f'unit{i % 2}/f{i:02d}.txt': f'body {i}'.encode() for i in range(24)}
+        rows = self.staged_fixture(units=('unit0', 'unit1'))
+        self.packed['entries'] = [e for e in self.packed['entries'] if e['kind'] == 'f']
+        self.write_staged_proof()
+        real, calls = self.module.inside_by_identity, []
+
+        def counted(*args):
+            calls.append(args)
+            return real(*args)
+
+        result = self.run_tool(rows, patches=[mock.patch.object(self.module, 'inside_by_identity', counted)])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'] * 24, result.stdout + result.stderr)
+        self.assertLess(len(calls), 12 * 24, len(calls))
+
     def test_staged_stage_is_proof_for_other_rows(self):
         # A build-output row that would sweep the stage of a staged row refuses, and so does that row.
         output = self.home / 'proj' / 'dist'

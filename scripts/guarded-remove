@@ -1794,24 +1794,44 @@ def manifest_conflicts(entries, targets, results):
         info = present(folder)
         return info is not None and stat.S_ISDIR(info.st_mode) and inside_by_identity(target, info)
 
+    # Rows that share a receipt folder share its proofs, so each target is compared once per distinct
+    # proof path (memo), not once per row: the pass stays linear in rows for a many-member receipt.
+    proof_paths = list(dict.fromkeys(path for _, _, path in proofs))
+    folder_paths = list(dict.fromkeys(path for _, _, path in folders))
     for index, info in idents.items():
         if info is None:
             continue
         is_dir = stat.S_ISDIR(info.st_mode)
+        memo = {}
+
+        def compared(test, mine, path):
+            key = mine, path
+            if key not in memo:
+                try:
+                    memo[key] = bool(test(info, path))
+                except (Refused, OSError):
+                    memo[key] = None  # cannot be compared: counts as a hit
+            return memo[key]
+
+        def file_inside(_, folder):
+            return inside_folder(targets[index], folder)
+
+        keys = ([(contains, 'contains', p) for p in proof_paths + folder_paths] if is_dir else
+                [(same, 'is', p) for p in proof_paths] + [(file_inside, 'is inside', p) for p in folder_paths])
+        if all(compared(*key) is False for key in keys):
+            continue  # nothing this target touches is a proof of any row
         pairs = [(owner, role, path, contains, 'contains', 'is inside') if is_dir else
                  (owner, role, path, same, 'is', 'is') for owner, role, path in proofs]
         if is_dir:
             pairs += [(owner, role, folder, contains, 'contains', 'is inside')
                       for owner, role, folder in folders]
         else:
-            pairs += [(owner, role, folder, lambda _, f: inside_folder(targets[index], f),
-                       'is inside', 'contains') for owner, role, folder in folders]
+            pairs += [(owner, role, folder, file_inside, 'is inside', 'contains') for owner, role, folder in folders]
         for owner, role, path, test, mine, theirs in pairs:
             if owner == index or frozenset((index, owner)) in paired:
                 continue  # one reason per pair of rows is enough to refuse both
-            try:
-                hit = test(info, path)
-            except (Refused, OSError):
+            hit = compared(test, mine, path)
+            if hit is None:
                 hit, mine, theirs = True, 'cannot be compared with', 'cannot be compared with'
             if hit:
                 paired.add(frozenset((index, owner)))
