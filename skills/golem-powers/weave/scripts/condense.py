@@ -46,7 +46,8 @@ count under both. ambiguous_path also counts each affected tracked interval
 once across copies. Graph causes count once per affected unit.
 Add --reason-classes to split unsupported_shell_syntax and unknown_shell_wrapper
 into class counts in each unit and in totals. The first class per label on a
-line wins. Other labels keep their integer counts.
+line wins. WRAPPER_NAMES in condense.py lists the wrapper classes. Unlisted
+names count as other. Other labels keep their integer counts.
 Shell labels: bash_c_escaped_substitution, piped_shell_stdin, xargs_prefix_stdin,
 unknown_shell_wrapper, embedded_command_prefix, invalid_shell_input,
 unsupported_command, unsupported_shell_syntax, wrapper_depth.
@@ -1041,7 +1042,19 @@ SHELL_OPERATORS = {"<<": "heredoc", "$(": "command_substitution", "<(": "process
 WRAPPER_NAMES = {"timeout", "nohup", "env", "sudo", "xargs", "nice", "time", "caffeinate",
                  "uv", "npx", "bunx", "pnpm", "poetry", "pipx", "docker", "ssh", "bash", "sh", "zsh",
                  "python", "python3", "node", "ruby", "perl", "fish", "dash", "ksh", "osascript",
-                 "deno", "bun", "gtimeout", "script", "su", "screen", "tmux", "ash", "csh", "tcsh", "mksh"}
+                 "deno", "bun", "gtimeout", "script", "su", "screen", "tmux", "ash", "csh", "tcsh", "mksh",
+                 # Count classes for the hold only. Membership does not imply a launcher.
+                 "jq", "yq", "grep", "egrep", "fgrep", "rg", "ag", "wc", "head", "tail", "cut",
+                 "awk", "gawk", "sed", "sort", "uniq", "tr",
+                 "psql", "mysql", "sqlite3", "redis-cli", "duckdb",
+                 "git", "gh", "npm", "yarn", "pip", "pip3", "make", "cargo", "go", "swift", "xcrun",
+                 "codex", "claude", "gemini",
+                 "python3.9", "python3.10", "python3.11", "python3.12", "python3.13", "python3.14",
+                 "tar",   # -c creates an archive from paths that may contain spaces.
+                 "gzip",  # -c writes compressed file contents to stdout.
+                 "bzip2", # -c streams compressed output for named files.
+                 "xz",    # -c sends output to stdout for a given path.
+                 }
 REASON_CLASSES = {
     "unsupported_shell_syntax": {*SHELL_OPERATORS.values(), "quoted_substitution", "shlex_error"},
     "unknown_shell_wrapper": WRAPPER_NAMES | {"other"},

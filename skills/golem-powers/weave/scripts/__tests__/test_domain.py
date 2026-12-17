@@ -1068,6 +1068,17 @@ class Domain(unittest.TestCase):
     def test_reason_classes_script_launchers(self):
         names = ("python python3 node ruby perl fish dash ksh osascript deno bun gtimeout "
                  "script su screen tmux ash csh tcsh mksh").split()
+        self.check_wrapper_classes(names)
+
+    def test_reason_classes_count_classes(self):
+        names = ("jq yq grep egrep fgrep rg ag wc head tail cut awk gawk sed sort uniq tr "
+                 "psql mysql sqlite3 redis-cli duckdb "
+                 "git gh npm yarn pip pip3 make cargo go swift xcrun codex claude gemini "
+                 "python3.9 python3.10 python3.11 python3.12 python3.13 python3.14 "
+                 "tar gzip bzip2 xz").split()
+        self.check_wrapper_classes(names)
+
+    def check_wrapper_classes(self, names):
         for name in names + ["unlisted"]:
             self.reason_rows(name, f'{name} -c "a b"', "demo build")
         label = "unknown_shell_wrapper"
