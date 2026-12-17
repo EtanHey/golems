@@ -8,6 +8,7 @@ import textwrap
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'ratchet' / 'test-subprocess-env.py'
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def load():
@@ -21,15 +22,17 @@ def load():
 SCANNER = load()
 
 
+def scan(files):
+    """Sorted (rel, line) sites for {rel path: source}, scanned together as one checkout."""
+    trees = {rel: ast.parse(textwrap.dedent(text)) for rel, text in files.items()}
+    return sorted((rel, line) for rel, line, _ in SCANNER.scan_trees(trees))
+
+
 def sites(source, fixtures_source=''):
-    fixtures = {}
-    for text in (fixtures_source, source):
-        for node in ast.parse(textwrap.dedent(text)).body:
-            if isinstance(node, ast.FunctionDef):
-                fixtures[node.name] = node
-    tree = ast.parse(textwrap.dedent(source))
-    fixtures.update({n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)})
-    return sorted(line for line, _ in SCANNER.Module(tree, fixtures).sites())
+    files = {'tests/test_a.py': source}
+    if fixtures_source:
+        files['tests/conftest.py'] = fixtures_source
+    return [line for rel, line in scan(files) if rel == 'tests/test_a.py']
 
 
 @pytest.mark.parametrize('call', [
@@ -108,8 +111,11 @@ def test_names_attributes_helpers_and_fixtures_are_followed():
             subprocess.run(["x"], env=clean_env)
     ''', fixtures_source='''
         import os
+        import pytest
+        @pytest.fixture
         def conftest_env(tmp_path):
             yield {**os.environ, "HOME": str(tmp_path)}
+        @pytest.fixture
         def clean_env(tmp_path):
             return {"HOME": str(tmp_path)}
     ''')
@@ -118,3 +124,195 @@ def test_names_attributes_helpers_and_fixtures_are_followed():
 
 def test_kwargs_without_env_is_counted_as_inheriting():
     assert sites('import subprocess\ndef test_a(**kw):\n    subprocess.run(["x"], **kw)\n') == [3]
+
+
+# ---- B2: a comprehension that filters the parent environment still hands on the rest.
+FILTERED = 'import os, subprocess\nKEEP = ("PATH", "HOME")\ndef test_a():\n    subprocess.run(["x"], env={})\n'
+
+
+@pytest.mark.parametrize('expr', [
+    '{k: v for k, v in os.environ.items() if k != "GOLEMS_GLOBAL_SOURCE_DIR"}',
+    '{k: v for k, v in os.environ.items() if k not in ("A", "B")}',
+    'dict((k, v) for k, v in os.environ.items() if not k.startswith("GIT_"))',
+    '{k: os.environ[k] for k in os.environ if k != "A"}',
+    '{k: v for k, v in os.environ.items() if k in KEEP or k.startswith("LC_")}',
+])
+def test_filtered_parent_copies_are_counted(expr):
+    assert sites(FILTERED.format(expr)) == [4]
+
+
+@pytest.mark.parametrize('expr', [
+    '{k: v for k, v in os.environ.items() if k in ("PATH", "HOME")}',
+    '{k: v for k, v in os.environ.items() if k in KEEP}',
+    '{k: v for k, v in os.environ.items() if k == "PATH" or k == "HOME"}',
+    '{k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}',
+])
+def test_positive_allow_lists_are_not_counted(expr):
+    assert sites(FILTERED.format(expr)) == []
+
+
+def test_a_filtered_copy_reused_through_a_name_is_counted():
+    assert sites('''
+        import os, subprocess
+        def test_a():
+            env = {k: v for k, v in os.environ.items() if k != "X"}
+            subprocess.run(["x"], env=env)
+            subprocess.run(["x"], env={**env, "X": "1"})
+    ''') == [5, 6]
+
+
+# ---- B3: a helper parameter that defaults to None reaches env= and inherits.
+HELPER = 'import subprocess\ndef run_cli(args, env=None):\n    return subprocess.run(args, env=env)\n' \
+         'def test_a():\n    {}\n'
+
+
+@pytest.mark.parametrize('calls, expected', [
+    ('run_cli(["x"])', [3]),
+    ('run_cli(["x"], env=None)', [3]),
+    ('run_cli(["x"], None)', [3]),
+    ('run_cli(["x"], env={"PATH": "/bin"}); run_cli(["y"])', [3]),
+    ('pass', [3]),  # no caller in the file: the None default is what reaches the child
+    ('run_cli(["x"], env={"PATH": "/bin"})', []),
+    ('run_cli(["x"], {"PATH": "/bin"})', []),
+])
+def test_none_default_counts_when_a_caller_omits_it_or_passes_none(calls, expected):
+    assert sites(HELPER.format(calls)) == expected
+
+
+def test_method_default_omitted_by_its_callers_is_counted():
+    # The shape of scripts/tests/test_workspace_lease.py: a fixture-local class whose run()
+    # defaults env to None and whose other methods call self.run(...) without it.
+    assert sites('''
+        import subprocess, sys
+        def lease(tmp_path):
+            class Lease:
+                def run(self, *args, ok=True, env=None):
+                    return subprocess.run([sys.executable, *args], env=env)
+                def reserve(self):
+                    return self.run("reserve")
+            return Lease()
+    ''') == [6]
+
+
+def test_explicit_minimal_method_callers_are_not_counted():
+    assert sites('''
+        import subprocess, sys
+        class Lease:
+            def run(self, *args, env=None):
+                return subprocess.run([sys.executable, *args], env=env)
+            def reserve(self):
+                return self.run("reserve", env={"PATH": "/bin"})
+    ''') == []
+
+
+def test_none_passed_through_an_outer_helper_is_counted():
+    assert sites('''
+        import subprocess
+        def run_cli(args, env):
+            return subprocess.run(args, env=env)
+        def outer(env=None):
+            return run_cli(["x"], env)
+        def test_a():
+            outer()
+    ''') == [4]
+
+
+# ---- B4: a fixture resolves by pytest's rule and is read in its defining module.
+PARENT_FIXTURE = '''import os
+import pytest
+@pytest.fixture
+def child_env():
+    return dict(os.environ)
+'''
+CLEAN_FIXTURE = '''import pytest
+@pytest.fixture
+def child_env():
+    return {"PATH": "/bin"}
+'''
+USES_FIXTURE = 'import subprocess\ndef test_a(child_env):\n    subprocess.run(["x"], env=child_env)\n'
+
+
+def test_conftest_fixture_is_read_with_its_own_imports():
+    # The test module imports only subprocess; the fixture's os.environ comes from conftest's import.
+    assert scan({'suite/conftest.py': PARENT_FIXTURE, 'suite/test_a.py': USES_FIXTURE}) == \
+        [('suite/test_a.py', 3)]
+
+
+def test_same_named_fixtures_in_sibling_suites_resolve_to_their_own_conftest():
+    assert scan({
+        'a/conftest.py': CLEAN_FIXTURE, 'a/test_a.py': USES_FIXTURE,
+        'b/conftest.py': PARENT_FIXTURE, 'b/test_b.py': USES_FIXTURE,
+    }) == [('b/test_b.py', 3)]
+
+
+def test_nearest_fixture_wins_over_outer_conftests():
+    assert scan({
+        'conftest.py': PARENT_FIXTURE,
+        'deep/conftest.py': CLEAN_FIXTURE, 'deep/inner/test_a.py': USES_FIXTURE,
+        'own/test_b.py': CLEAN_FIXTURE + USES_FIXTURE,  # the module's own fixture wins
+        'other/test_c.py': USES_FIXTURE,
+    }) == [('other/test_c.py', 3)]
+
+
+# ---- B1: the probe counts as run only when the synthetic child really ran.
+def probe_row(monkeypatch, capsys, probe=None, options=None):
+    """Runs the real row (static scan stubbed out) against this checkout; returns (exit, out, err)."""
+    monkeypatch.setattr(SCANNER, 'scan', lambda root: [])
+    if probe is not None:
+        monkeypatch.setattr(SCANNER, 'PROBE', probe)
+    if options is not None:
+        monkeypatch.setattr(SCANNER, 'PROBE_OPTIONS', options)
+    try:
+        code = SCANNER.main(['--root', str(ROOT)])
+    except SystemExit as exit_:
+        code = exit_.code
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+@pytest.mark.parametrize('old, new', [
+    # The reviewer's mutation: the test fails before it calls the helper.
+    ("    marker = os.environ['RATCHET_ENV_MARKER']\n", ''),
+    # The child exits, but not as expected, so it never shows its completion token.
+    ('raise SystemExit(3)', 'raise SystemExit(4)'),
+])
+def test_a_probe_that_did_not_run_its_child_exits_2_with_no_number(monkeypatch, capsys, tmp_path, old, new):
+    text = SCANNER.PROBE.read_text()
+    assert old in text
+    broken = tmp_path / 'probe_env_marker.py'
+    broken.write_text(text.replace(old, new))
+    code, out, err = probe_row(monkeypatch, capsys, probe=broken, options=([],))
+    assert (code, out) == (2, '')
+    assert 'did not run as designed' in err
+
+
+def test_a_usage_error_other_than_the_conftest_refusal_exits_2(monkeypatch, capsys):
+    code, out, err = probe_row(monkeypatch, capsys, options=([], ['--no-such-pytest-option']))
+    assert (code, out) == (2, '')
+    assert 'without the conftest refusal' in err
+
+
+def test_the_real_probe_runs_and_the_forbidden_options_are_refused(monkeypatch, capsys):
+    code, out, err = probe_row(monkeypatch, capsys)
+    assert (code, out) == (0, '0\n')
+    assert err.count(', refused') == len(SCANNER.PROBE_OPTIONS) - 1
+    assert 'probe (repo defaults): exit 1, marker hidden' in err
+
+
+# ---- B5: the probe's child gets synthetic values and a constant PATH, nothing from the parent.
+def test_the_instrument_environment_reads_nothing_from_the_parent(monkeypatch):
+    monkeypatch.setenv('PATH', '/parent-only-path')
+    assert SCANNER.scrubbed_env()['PATH'] == SCANNER.CONSTANT_PATH == '/usr/bin:/bin'
+
+
+def test_the_probe_child_env_holds_only_synthetic_values():
+    test = next(n for n in ast.parse(SCANNER.PROBE.read_text()).body
+                if isinstance(n, ast.FunctionDef) and n.name.startswith('test_'))
+    env = next(n.value for n in ast.walk(test) if isinstance(n, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id == 'env' for t in n.targets))
+    values = {ast.literal_eval(k): ast.unparse(v) for k, v in zip(env.keys, env.values)}
+    assert values == {
+        'PATH': "'/usr/bin:/bin'",
+        'RATCHET_SYNTHETIC_TOKEN': 'marker',
+        'RATCHET_COMPLETION_TOKEN': "os.environ['RATCHET_PROBE_TOKEN']",
+    }

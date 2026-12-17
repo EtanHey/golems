@@ -450,7 +450,7 @@
       "kind": "real",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 427,
+      "ceiling": 495,
       "bug_sha": "1f4af5a347268b0d0e7c233083dbef96a244524b",
       "fix_sha": "948c5f1f68209f96c41e517a196c358b0bcac481",
       "command": "python3 -B scripts/ratchet/test-subprocess-env.py",
