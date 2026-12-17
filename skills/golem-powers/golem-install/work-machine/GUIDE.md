@@ -26,6 +26,7 @@ Standing cost estimates the description loaded with the skill. On-use cost estim
 | [heredoc-guard hook](hooks/heredoc-guard.mjs) | Blocks substitutions in unquoted shell heredocs. | Node 20+ and Bash-style heredocs. | 0 / 25 (skipped on Cursor) | Skip it on a PowerShell-only setup. Use a literal here-string when porting Bash examples. |
 | [Company reader](company-reader/PROMPT.md) | Summarizes approved PR, review, and CI practices in a local report. | An approved agent and either local Git history or existing access via GitHub CLI (`gh`), GitLab CLI (`glab`), or Azure DevOps CLI. | — | Select the approved repositories and read path. Adapt the [report template](company-reader/REPORT-TEMPLATE.md) to the team's workflow. |
 | [Windows programs](windows-programs.md) | Lists Windows apps and how to install them. | Windows, PowerShell, and WinGet for listed package commands. | — | Use the approved app catalog and skip programs already installed. |
+| [Narrated page](narrated-page.md) (opt-in) | Builds a local page with spoken clips, visuals, and tap-to-answer cards, plus the checks it must pass. | A browser, an on-device speech engine, and small local scripts. | — | Use the machine's own voices. Keep the page and the listener's answers on the work machine. |
 
 ## Ask how the company works
 
