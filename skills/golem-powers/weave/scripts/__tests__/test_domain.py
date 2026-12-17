@@ -1068,6 +1068,44 @@ class Domain(unittest.TestCase):
     def test_reason_classes_script_launchers(self):
         names = ("python python3 node ruby perl fish dash ksh osascript deno bun gtimeout "
                  "script su screen tmux ash csh tcsh mksh").split()
+        self.check_wrapper_classes(names)
+
+    def test_count_classes_keep_launcher_set(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        launchers = ("timeout nohup env sudo xargs nice time caffeinate uv npx bunx pnpm poetry pipx "
+                     "docker ssh bash sh zsh python python3 node ruby perl fish dash ksh osascript "
+                     "deno bun gtimeout script su screen tmux ash csh tcsh mksh").split()
+        self.assertEqual(parser.WRAPPER_NAMES, set(launchers))
+        self.assertTrue(parser.WRAPPER_NAMES.isdisjoint(parser.WRAPPER_COUNT_CLASSES))
+
+    def test_count_classes_keep_shell_operations(self):
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        prefixes = {"build": ["demo", "build"], "commit": ["git", "commit"]}
+        cases = [
+            ("git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"", ["commit"]),
+            ("grep x <<EOF\ny\nEOF", []),
+            ("jq . <<EOF\ny\nEOF", []),
+            ("git -c a=b status", []),
+        ]
+        for command, expected in cases:
+            with self.subTest(command=command):
+                causes = {}
+                self.assertEqual(list(parser.shell_operations(command, prefixes, causes=causes)), expected)
+                self.assertEqual(causes, {})
+
+    def test_reason_classes_count_classes(self):
+        names = ("jq yq grep egrep fgrep rg ag wc head tail cut awk gawk sed sort uniq tr "
+                 "psql mysql sqlite3 redis-cli duckdb "
+                 "git gh npm yarn pip pip3 make cargo go swift xcrun codex claude gemini "
+                 "python3.9 python3.10 python3.11 python3.12 python3.13 python3.14 "
+                 "tar gzip bzip2 xz").split()
+        self.check_wrapper_classes(names)
+
+    def check_wrapper_classes(self, names):
         for name in names + ["unlisted"]:
             self.reason_rows(name, f'{name} -c "a b"', "demo build")
         label = "unknown_shell_wrapper"
