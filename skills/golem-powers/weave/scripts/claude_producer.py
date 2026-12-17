@@ -41,7 +41,7 @@ QUEUE_OPERATIONS = frozenset({"enqueue", "dequeue", "remove", "popAll"})
 
 # Only these dated records are candidates. The selector has the final say.
 SKIP_TYPES = frozenset({
-    "queue-operation", "api-request-shape",
+    "queue-operation", "api-request-shape", "api-request",
     "attachment",
     "progress",
     "summary",
@@ -298,8 +298,8 @@ def project(unit, copy, old, cwd, counts):
             pending = False
             need(row.get("cwd", cwd) == cwd, "other_cwd")
             if isinstance(typ, str) and typ in SKIP_TYPES:
-                if typ == "queue-operation":
-                    validate_queue(row)
+                if typ in SKIP_VALIDATORS:
+                    SKIP_VALIDATORS[typ](row)
                 if not list(condense.events(row, "claude", state)):
                     counts["skipped"][typ] += 1
                     counts["skipped_queue"] = counts["skipped"]["queue-operation"]
@@ -506,9 +506,37 @@ def main():
     return 0
 
 
-# Keep the expandable vocabulary below the hold sites so their line numbers stay stable.
+# Keep new validators and vocabulary below the existing diagnostic sites.
+API_ENVELOPE = frozenset({
+    "type", "timestamp", "sessionId", "session_id", "parentSessionId", "parent_session_id",
+    "agentId", "isSidechain", "is_subagent", "cwd",
+})
+API_HASH = re.compile(r"[0-9a-f]{16,128}|sha256:[0-9a-f]{64}")
+API_FIELDS = {
+    "api-request-shape": {"shapeHash": API_HASH},
+    "api-request": {"shapeHash": API_HASH, "requestDigest": API_HASH,
+                    "querySource": re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")},
+}
+
+
+def validate_api_request(row):
+    # The Claude selector ignores both bodies, including any embedded messages.
+    fields = API_FIELDS[row["type"]]
+    for key in row.keys() - API_ENVELOPE:
+        value = row[key]
+        need(key in fields and isinstance(value, str) and fields[key].fullmatch(value),
+             "unsupported_record")
+
+
+SKIP_VALIDATORS = {
+    "queue-operation": validate_queue,
+    "api-request-shape": validate_api_request,
+    "api-request": validate_api_request,
+}
+
+
 DIAGNOSTIC_ONLY_TYPES = frozenset({
-    "agent-color", "agent-name", "agent-setting", "ai-title", "api-request",
+    "agent-color", "agent-name", "agent-setting", "ai-title",
     "attribution-snapshot", "bridge-session", "content-replacement",
     "create", "data-flow-records", "derived-from", "file-history-delta", "fork-context-ref",
     "frame-link", "marble-origami-commit", "marble-origami-snapshot", "permission-mode",

@@ -33,12 +33,13 @@ import time
 import unicodedata
 import zipfile
 
-KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'unreleased-bundle')
+KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'unreleased-bundle')
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
 UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'authority_line'}
-KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'unreleased-bundle': UNRELEASED_KEYS}
+KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
+             'unreleased-bundle': UNRELEASED_KEYS}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
 # Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
@@ -203,6 +204,15 @@ def validate_entry(entry, home):
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
+    if kind == 'release-asset-copy':
+        release = entry.get('release')
+        if not isinstance(release, dict) or set(release) != {'repo', 'tag'} or not all(
+                isinstance(value, str) and value.strip() for value in release.values()):
+            raise Refused('release-asset-copy: release must contain only repo and tag as non-empty strings')
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+', release['repo']):
+            raise Refused('release-asset-copy: repo must be owner/name')
+        if release['tag'].startswith('-') or any(ch.isspace() or ch == '\0' for ch in release['tag']):
+            raise Refused('release-asset-copy: expected a literal release tag')
     if kind == 'app-bundle-with-release':
         if not target.name.endswith('.app'):
             raise Refused('app-bundle-with-release path must end in .app')
@@ -423,10 +433,11 @@ def identity_row(rel, info):
     return [rel, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode]
 
 
-def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset()):
+def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
-    and deny_skip drops single name patterns."""
+    and deny_skip drops single name patterns. Asset copies keep the full deny lists and are
+    hashed in the same walk that records their identity."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
@@ -447,7 +458,9 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                                deny_skip)
             if label:
                 raise Refused(f'contains {label} ({rel})')
-        else:
+        if asset_release is not None and not stat.S_ISREG(mode):
+            raise Refused(f'release-asset-copy: {rel} is not a regular file')
+        if release_tree is not None or asset_release is not None:
             observed[rel] = describe(fd, name, info)
         identity.append(identity_row(rel, info))
         key = (info.st_dev, info.st_ino)
@@ -458,6 +471,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             size += info.st_blocks * 512
     if release_tree is not None:
         compare_trees(observed, release_tree)
+    if asset_release is not None:
+        check_asset_copies(observed, asset_release)
     return size, sha256_bytes(canonical_json(identity))
 
 
@@ -516,6 +531,43 @@ def unused(target):
 
 # ---------------------------------------------------------------- release verification
 
+def release_view(repo, tag):
+    view = gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName,isDraft,assets'])
+    try:
+        data = json.loads(view)
+    except ValueError:
+        raise Refused('gh release view returned unreadable JSON') from None
+    if not isinstance(data, dict) or data.get('tagName') != tag or data.get('isDraft'):
+        raise Refused(f'{repo} {tag} is not a published release')
+    return data
+
+
+def asset_digest(data, repo, tag, asset):
+    matches = [a for a in data.get('assets') or [] if isinstance(a, dict) and a.get('name') == asset]
+    if len(matches) != 1:
+        raise Refused(f'{repo} {tag} has no single asset named {asset}')
+    digest = str(matches[0].get('digest') or '')
+    if not digest.startswith('sha256:') or len(digest) != 71:
+        raise Refused(f'{repo} {tag} {asset} has no sha256 digest to verify against')
+    return digest
+
+
+def check_asset_copies(observed, release):
+    if not observed:
+        raise Refused('release-asset-copy: directory is empty')
+    repo, tag = release['repo'], release['tag']
+    try:
+        data = release_view(repo, tag)
+        # Copies rely solely on the metadata, so require an explicit published status.
+        if data.get('isDraft') is not False:
+            raise Refused(f'{repo} {tag} is not a published release')
+        for name, (_, sha256, _) in observed.items():
+            if 'sha256:' + sha256 != asset_digest(data, repo, tag, name):
+                raise Refused(f'{name} sha256 does not match {repo} {tag} asset digest')
+    except Refused as error:
+        raise Refused(f'release-asset-copy: {error}') from None
+
+
 class ReleaseCache:
     def __init__(self, work_root):
         self.work_root = work_root
@@ -537,19 +589,7 @@ class ReleaseCache:
 
     def fetch(self, release):
         repo, tag, asset = release['repo'], release['tag'], release['asset']
-        view = gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName,isDraft,assets'])
-        try:
-            data = json.loads(view)
-        except ValueError:
-            raise Refused('gh release view returned unreadable JSON') from None
-        if not isinstance(data, dict) or data.get('tagName') != tag or data.get('isDraft'):
-            raise Refused(f'{repo} {tag} is not a published release')
-        matches = [a for a in data.get('assets') or [] if isinstance(a, dict) and a.get('name') == asset]
-        if len(matches) != 1:
-            raise Refused(f'{repo} {tag} has no single asset named {asset}')
-        digest = str(matches[0].get('digest') or '')
-        if not digest.startswith('sha256:') or len(digest) != 71:
-            raise Refused(f'{repo} {tag} {asset} has no sha256 digest to verify against')
+        digest = asset_digest(release_view(repo, tag), repo, tag, asset)
         self.work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='release-', dir=self.work_root) as scratch:
             gh(['release', 'download', tag, '--repo', repo, '--pattern', asset, '--dir', scratch])
@@ -956,8 +996,9 @@ def evaluate(entries, home, releases):
                     unreleased_late_checks(checks, bound, entry, target, result)
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
-                result['bytes'], result['tree_sha256'] = inspect_tree(bound, home, release_tree, deny_labels,
-                                                                      deny_skip)
+                asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
+                result['bytes'], result['tree_sha256'] = inspect_tree(
+                    bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release)
                 result['root'] = bound.root_id()
             unused(target)
             result.update(verdict='ELIGIBLE', why='all checks passed')
