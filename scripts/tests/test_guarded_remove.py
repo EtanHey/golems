@@ -907,6 +907,86 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
         self.assertIn('archive is inside another manifest target', result.stdout)
 
+    # ------------------------------------------------------------ mixed kinds: one row's target vs another's proof
+    def member_bytes(self, data):
+        """Make the verified-archive member hold data, with receipts that agree."""
+        self.original.write_bytes(data)
+        size, digest = len(data), hashlib.sha256(data).hexdigest()
+        for rows in (self.proof['MANIFEST']['files'], self.proof['receipt'][0]['members'],
+                     self.proof['recovery']['members']):
+            rows[0].update(bytes=size, sha256=digest)
+        self.proof['MANIFEST']['total_bytes'] = self.proof['recovery']['bytes'] = size
+        self.proof['pack']['source_bytes'] = size
+        self.write_archive_proof()
+
+    def assert_conflict(self, manifest, keep):
+        preview = self.run_tool(manifest)
+        self.assertEqual(self.verdicts(preview), ['REFUSED', 'REFUSED'], preview.stdout + preview.stderr)
+        self.assertEqual(preview.stdout.count('manifest conflict'), 2, preview.stdout)
+        applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(applied.stdout.count('SKIPPED'), 2, applied.stdout + applied.stderr)
+        for path in keep:
+            self.assertTrue(path.exists(), path)
+
+    def proof_as_member(self, proof):
+        checkout = self.retired(edits=True)
+        member = self.archive_fixture()
+        self.member_bytes(getattr(self, proof).read_bytes())
+        getattr(self, proof).unlink()
+        key = 'bundles' if proof == 'bundle' else 'patches'
+        checkout[key] = [str(self.original)]
+        return checkout, member
+
+    def member_is_proof(self, proof, member_first):
+        checkout, member = self.proof_as_member(proof)
+        self.assert_conflict([member, checkout] if member_first else [checkout, member],
+                             [self.original, self.tracked])
+
+    def test_mixed_member_is_bundle_checkout_first(self):
+        self.member_is_proof('bundle', member_first=False)
+
+    def test_mixed_member_is_bundle_member_first(self):
+        self.member_is_proof('bundle', member_first=True)
+
+    def test_mixed_member_is_patch_checkout_first(self):
+        self.member_is_proof('patch', member_first=False)
+
+    def test_mixed_member_is_patch_member_first(self):
+        self.member_is_proof('patch', member_first=True)
+
+    def receipts_in_checkout(self, member_first):
+        checkout = self.retired()
+        member = self.archive_fixture()
+        folder = self.repo / 'dist' / self.folder.name
+        folder.parent.mkdir()
+        self.folder.rename(folder)
+        member['receipt_dir'] = str(folder)
+        self.assert_conflict([member, checkout] if member_first else [checkout, member],
+                             [folder / 'verify.json', self.original, self.tracked])
+
+    def test_mixed_receipts_inside_checkout_checkout_first(self):
+        self.receipts_in_checkout(member_first=False)
+
+    def test_mixed_receipts_inside_checkout_member_first(self):
+        self.receipts_in_checkout(member_first=True)
+
+    def disjoint(self, member_first):
+        checkout = self.retired(edits=True)
+        member = self.archive_fixture()
+        result = self.apply_with([member, checkout] if member_first else [checkout, member])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('REMOVED'), 2, result.stdout)
+        self.assertFalse(self.repo.exists())
+        self.assertFalse(self.original.exists())
+        for proof in (self.bundle, self.patch, self.folder / 'pack.json'):
+            self.assertTrue(proof.exists(), proof)
+
+    def test_mixed_disjoint_checkout_first(self):
+        self.disjoint(member_first=False)
+
+    def test_mixed_disjoint_member_first(self):
+        self.disjoint(member_first=True)
+
     def test_retired_archive_symlink(self):
         entry = self.retired()
         link = self.base / 'link'

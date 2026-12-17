@@ -48,6 +48,12 @@ from the stored name (case or Unicode normalisation) is refused. An entry that i
 duplicate of, or nests inside, another entry is refused, compared the way APFS compares
 names (case-folded, NFC), so a parent folder can never sweep the entries below it.
 
+A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's bundles and
+patches, and a `verified-archive` row's six receipt files and its `receipt_dir`. When one row's
+target is another row's proof file (the same device and inode), contains one or that row's
+`receipt_dir`, or is a file inside another row's `receipt_dir`, both rows are refused, in preview
+and again in apply, and each refusal names the other row.
+
 ## Kinds (closed list)
 
 | Kind | Eligible when |
