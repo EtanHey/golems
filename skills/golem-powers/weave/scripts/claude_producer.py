@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import closing
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -48,7 +49,6 @@ SKIP_TYPES = frozenset({
     "file-history-snapshot",
     "system",
 })
-
 
 # Diagnostic vocabulary only. Membership never admits a record or block.
 BASE_RECORD_TYPES = frozenset({
@@ -512,8 +512,9 @@ API_ENVELOPE = frozenset({
     "agentId", "isSidechain", "is_subagent", "cwd",
 })
 API_HASH = re.compile(r"[0-9a-f]{16,128}|sha256:[0-9a-f]{64}")
+API_VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}(?:[-+][0-9A-Za-z.]{1,24})?")
 API_FIELDS = {
-    "api-request-shape": {"shapeHash": API_HASH},
+    "api-request-shape": {"shapeHash": API_HASH, "version": API_VERSION, "shape": None},
     "api-request": {"shapeHash": API_HASH, "requestDigest": API_HASH,
                     "querySource": re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")},
 }
@@ -523,9 +524,46 @@ def validate_api_request(row):
     # The Claude selector ignores both bodies, including any embedded messages.
     fields = API_FIELDS[row["type"]]
     for key in row.keys() - API_ENVELOPE:
-        value = row[key]
-        need(key in fields and isinstance(value, str) and fields[key].fullmatch(value),
-             "unsupported_record")
+        need(api_field_failure(fields, key, row[key]) is None, "unsupported_record")
+
+
+SHAPE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,63}")
+SHAPE_TEXT = re.compile(r"[A-Za-z0-9_.:/+-]{0,64}")
+
+
+def valid_shape(shape):
+    """Return the first closed failure class without exposing a path or value."""
+    if not isinstance(shape, dict):
+        return "not_object"
+
+    def visit(value, depth):
+        if value is None or isinstance(value, (int, bool)):
+            return None
+        if isinstance(value, str):
+            return None if SHAPE_TEXT.fullmatch(value) else "leaf_text"
+        if isinstance(value, float):
+            return None if math.isfinite(value) else "leaf_type"
+        if not isinstance(value, (dict, list)):
+            return "leaf_type"
+        if depth > 8:
+            return "depth"
+        if isinstance(value, dict):
+            if any(not isinstance(k, str) or not SHAPE_KEY.fullmatch(k) for k in value):
+                return "key_name"
+        elif len(value) > 4096:
+            return "list_length"
+        for child in value.values() if isinstance(value, dict) else value:
+            failure = visit(child, depth + 1)
+            if failure:
+                return failure
+        return None
+
+    failure = visit(shape, 1)
+    if failure:
+        return failure
+    # All strings are ASCII. Check nesting before asking the encoder to recurse.
+    size = len(json.dumps(shape, sort_keys=True, separators=(",", ":")))
+    return "size" if size > 65536 else None
 
 
 SKIP_VALIDATORS = {
@@ -572,6 +610,7 @@ STRING_CLASSES = {
 STRING_SHAPES = {f"{name}/{bucket}" for name in (*STRING_CLASSES, "other")
                  for bucket in ("0", "1-15", "16-128", "129+")}
 FIELD_SHAPES = {
+    "shape_rule": {"not_object", "depth", "size", "key_name", "leaf_type", "leaf_text", "list_length"},
     "not_string": set(JSON_SHAPES.values()),
     "pattern_mismatch": STRING_SHAPES,
     "unlisted_key": STRING_SHAPES | {None},
@@ -585,20 +624,27 @@ def string_shape(value):
     return f"{name}/{bucket}"
 
 
+def api_field_failure(fields, key, value):
+    if key not in fields:
+        return "unlisted_key", string_shape(value) if isinstance(value, str) else None
+    if key == "shape":
+        failure = valid_shape(value)
+        return ("shape_rule", failure) if failure else None
+    if not isinstance(value, str):
+        return "not_string", JSON_SHAPES[type(value)]
+    if not fields[key].fullmatch(value):
+        return "pattern_mismatch", string_shape(value)
+    return None
+
+
 def add_api_fields(labels, row):
     fields = API_FIELDS[row["type"]]
     failures = []
     for key in row.keys() - API_ENVELOPE:
-        value = row[key]
-        if key not in fields:
-            kind = "unlisted_key"
-            shape = string_shape(value) if isinstance(value, str) else None
-        elif not isinstance(value, str):
-            kind, shape = "not_string", JSON_SHAPES[type(value)]
-        elif not fields[key].fullmatch(value):
-            kind, shape = "pattern_mismatch", string_shape(value)
-        else:
+        failure = api_field_failure(fields, key, row[key])
+        if failure is None:
             continue
+        kind, shape = failure
         label = key if key in fields or API_KEY.fullmatch(key) else "other"
         failures.append(dict(key=label, kind=kind, shape=shape))
     labels["api_fields"] = sorted(failures, key=lambda f: (f["key"], f["kind"], f["shape"] or ""))
@@ -617,6 +663,8 @@ def api_field_counts(report):
         need(isinstance(key, str) and API_KEY.fullmatch(key) and isinstance(kind, str)
              and kind in FIELD_SHAPES and (shape is None or isinstance(shape, str))
              and shape in FIELD_SHAPES[kind], "scope")
+        if kind == "shape_rule":
+            need(report["record_type"] == "api-request-shape" and key == "shape", "scope")
         yield f"{key}|{kind}|{shape or 'null'}"
 
 
