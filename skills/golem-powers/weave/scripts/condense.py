@@ -32,7 +32,11 @@ selection pending independent reconciliation. v1 cannot certify an outside
 exception or detect omitted export rows. reconciliation_required always applies
 even to a complete local selection. Compare against an independent denominator.
 Shell prefixes match simple commands including env/assignments and sh, bash
-or zsh -c/-lc. Unexplained wrappers are flagged for adjudication. Undated
+or zsh -c/-lc. Analyze bare and double-quoted $(...) recursively. Hold a
+computed executable or wrapper argument with its substitution class. A quoted
+heredoc delimiter protects literal data. With an unquoted delimiter, analyze
+substitutions too. Shells reading stdin run the body as a script. Other known
+interpreters, ssh and unexplained wrappers hold for adjudication. Undated
 evidence and incomplete live tails are reported per unit. A valid inventory
 can be incomplete. Inspect coverage and exclusions before claiming coverage.
 Keep all outputs private. Discovery needs the adjacent coverage.json receipt.
@@ -47,7 +51,8 @@ once across copies. Graph causes count once per affected unit.
 Add --reason-classes to split unsupported_shell_syntax and unknown_shell_wrapper
 into class counts in each unit and in totals. The first class per label on a
 line wins. Other labels keep their integer counts.
-Shell labels: bash_c_escaped_substitution, piped_shell_stdin, xargs_prefix_stdin,
+Shell labels: bash_c_escaped_substitution, heredoc_interpreter_stdin,
+piped_shell_stdin, xargs_prefix_stdin,
 unknown_shell_wrapper, embedded_command_prefix, invalid_shell_input,
 unsupported_command, unsupported_shell_syntax, wrapper_depth.
 Record labels: ambiguous_path, open_tail, undated_cwd, undated_tool_call,
@@ -1052,31 +1057,153 @@ class UnsupportedShellSyntax(ValueError):
     """Only a fixed parser class, never the rejected text."""
 
 
-def simple_commands(command):
-    """Yield (argv, receives_pipe) at unquoted operators. Arrays are already tokenized."""
+SHELL_TOKEN = re.compile(
+    r"""\\.|'[^']*'|"|(?<![^\s;|&(])#[^\n]*|&&|(?<![<>])&(?!>)|\|\||[;|\n]|<<|[$<>]\(|[\x60'()]|\bcase\b""", re.S)
+DOUBLE_TOKEN = re.compile(r'\\.|"|\$\(|`', re.S)
+BODY_TOKEN = re.compile(r'\\[\\$`\n]|\$\(|`')
+DELIMITER = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\\\n]+)"|([\w./-]+))(?=[ \t\n;&|<>])""")
+STDIN_INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "ssh", "osascript", "deno", "bun"}
+COMMAND_RUNNERS = {"exec", "command", "builtin", "eval", "source", "."}
+OPAQUE_STDIN_WRAPPERS = WRAPPER_NAMES - {"bash", "sh", "zsh", "ssh", "xargs"}
+# NUL cannot occur in a shell word. Keep the class through shlex and word concatenation.
+SUBSTITUTION_WORD = "\0{}\0"
+SUBSTITUTION_MARKER = re.compile(r"\0(command_substitution|quoted_substitution)\0")
+
+
+def read_heredoc(text, start):
+    """Return the header span, the lines to skip and the receiving command's input."""
+    delimiter = DELIMITER.match(text, start)
+    if not delimiter:
+        raise UnsupportedShellSyntax("heredoc")
+    tabs, single, double, bare = delimiter.groups()
+    word = single or double or bare
+    newline = text.find("\n", delimiter.end())
+    if newline < 0:
+        raise UnsupportedShellSyntax("heredoc")
+    pos = newline + 1
+    while pos < len(text):
+        end = text.find("\n", pos)
+        if end < 0:
+            end = len(text)
+        line = text[pos:end]
+        if (line.lstrip("\t") if tabs else line) == word:
+            body = text[newline + 1:pos]
+            if tabs:
+                body = re.sub(r"^\t+", "", body, flags=re.M)
+            return delimiter.end(), newline, end + 1, (body, bare is not None)
+        # A continued line can swallow or form the delimiter.
+        if bare and line.endswith("\\"):
+            raise UnsupportedShellSyntax("heredoc")
+        pos = end + 1
+    raise UnsupportedShellSyntax("heredoc")
+
+
+def substitution_end(text, start, depth, kind="command_substitution"):
+    if text.startswith("$((", start):
+        raise UnsupportedShellSyntax("command_substitution")
+    if depth >= 5:
+        raise ValueError("wrapper depth")
+    for op, _, end, _ in shell_tokens(text, start + 2, depth + 1, kind):
+        if op == ")":
+            return end
+    raise UnsupportedShellSyntax(kind)
+
+
+def shell_tokens(text, pos, depth, closing=None):
+    """Scan one quote scope. A nested substitution has its own quotes and comments."""
+    quoted = False
+    pending = None
+    while match := (DOUBLE_TOKEN if quoted else SHELL_TOKEN).search(text, pos):
+        start, pos = match.span()
+        op = match.group()
+        if pending and pos > pending[0] and start != pending[0]:
+            raise UnsupportedShellSyntax("heredoc")
+        if op == '"':
+            quoted = not quoted
+        elif op == "$(":
+            kind = "quoted_substitution" if quoted else "command_substitution"
+            pos = substitution_end(text, start, depth, kind)
+            yield op, start, pos, (text[start + 2:pos - 1], kind)
+        elif op == "<<":
+            if pending:
+                raise UnsupportedShellSyntax("heredoc")
+            pos, newline, after, body = read_heredoc(text, start)
+            pending = newline, after
+            yield op, start, pos, body
+        elif op in SHELL_OPERATORS:
+            if quoted:
+                raise UnsupportedShellSyntax("quoted_substitution")
+            raise UnsupportedShellSyntax(SHELL_OPERATORS[op])
+        elif op in ("case", "(", ")"):
+            if closing:
+                if op != ")" or pending:
+                    raise UnsupportedShellSyntax(closing)
+                yield op, start, pos, None
+                return
+        elif op in ("&&", "&", "||", ";", "|", "\n") or op.startswith("#"):
+            if op == "\n" and pending:
+                pos = pending[1]
+                pending = None
+            yield op, start, pos, None
+    if closing:
+        raise UnsupportedShellSyntax(closing)
+    if quoted:
+        raise UnsupportedShellSyntax("unterminated_quote")
+    if pending:
+        raise UnsupportedShellSyntax("heredoc")
+
+
+def expand_heredoc(body, depth, scripts):
+    """Quotes are ordinary data here. Only the outer shell's expansions run."""
+    parts = []
+    pos = 0
+    while match := BODY_TOKEN.search(body, pos):
+        parts.append(body[pos:match.start()])
+        if match.group() == "`":
+            raise UnsupportedShellSyntax("backtick")
+        if match.group() == "$(":
+            pos = substitution_end(body, match.start(), depth)
+            scripts.append(body[match.end():pos - 1])
+            parts.append(SUBSTITUTION_WORD.format("command_substitution"))
+        else:
+            parts.append(match.group()[1:])
+            pos = match.end()
+    return "".join(parts) + body[pos:]
+
+
+def simple_commands(command, depth):
+    """Yield argv, pipe flag, substitutions and optional stdin for each command."""
     if isinstance(command, list) and all(isinstance(arg, str) for arg in command):
-        yield command, False
+        yield command, False, [], None
         return
     if not isinstance(command, str):
         raise ValueError("unsupported command")
-    # Keep quoted/escaped operators inside arguments, including nested shell scripts.
     start, piped = 0, False
-    tokens = (r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*"""
-              r"""|&&|(?<![<>])&(?!>)|\|\||[;|\n]|<<|[$<>]\(|[\x60'"]""")
-    for token in re.finditer(tokens, command, re.S):
-        op = token.group()
-        # Double quotes still allow substitution. Ignore escaped dollars and backticks.
-        if op.startswith('"') and re.search(r"\$\(|`", re.sub(r"\\.", " ", op)):
-            raise UnsupportedShellSyntax("quoted_substitution")
-        if op in SHELL_OPERATORS:
-            raise UnsupportedShellSyntax(SHELL_OPERATORS[op])
-        if op in ("&&", "&", "||", ";", "|", "\n") or op.startswith("#"):
-            argv = shlex.split(command[start:token.start()])
-            if argv:
-                yield argv, piped
+    parts, scripts, stdin = [], [], None
+    for op, left, right, data in shell_tokens(command, 0, depth):
+        parts.append(command[start:left])
+        start = right
+        if op == "$(":
+            script, kind = data
+            scripts.append(script)
+            parts.append(SUBSTITUTION_WORD.format(kind))
+        elif op == "<<":
+            # Remove only the heredoc redirection, including an explicit stdin fd.
+            fd = re.search(r"(?<!\S)(\d+)$", parts[-1])
+            if fd:
+                if fd[1] != "0":
+                    raise UnsupportedShellSyntax("heredoc")
+                parts[-1] = parts[-1][:fd.start()]
+            body, expand = data
+            stdin = expand_heredoc(body, depth, scripts) if expand else body
+            parts.append(" ")
+        else:
+            argv = shlex.split("".join(parts))
+            if argv or scripts or stdin is not None:
+                yield argv, piped, scripts, stdin
                 piped = op == "|"
-            start = token.end()
-    yield shlex.split(command[start:]), piped
+            parts, scripts, stdin = [], [], None
+    yield shlex.split("".join(parts) + command[start:]), piped, scripts, stdin
 
 
 def shell_operations(command, prefixes, depth=0, *, causes=None):
@@ -1087,7 +1214,9 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
 
     if depth > 5:
         raise ValueError("wrapper depth")
-    for argv, piped in simple_commands(command):
+    for argv, piped, scripts, stdin in simple_commands(command, depth):
+        for inner in scripts:
+            yield from shell_operations(inner, prefixes, depth + 1, causes=causes)
         i = 0
         while i < len(argv) and (argv[i] in ("env", "/usr/bin/env") or re.match(r"^[A-Za-z_]\w*=", argv[i])):
             i += 1
@@ -1095,6 +1224,23 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
         if not argv:
             continue
         executable = os.path.basename(argv[0])
+        if stdin is not None and re.match(r"^\d*[<>]|^&>", argv[0]):
+            # A redirect alone is data. More words can hide the stdin consumer.
+            if len(argv) == 1 or (len(argv) == 2 and re.fullmatch(r"(?:\d*|&)>>?", argv[0])):
+                continue
+            raise UnsupportedShellSyntax("heredoc")
+        # A runner can consume the heredoc even via a substituted argument.
+        if stdin is not None and executable in COMMAND_RUNNERS:
+            raise UnsupportedShellSyntax("heredoc")
+        words = argv if executable in WRAPPER_NAMES or executable in COMMAND_RUNNERS else argv[:1]
+        for word in words:
+            if marker := SUBSTITUTION_MARKER.search(word):
+                raise UnsupportedShellSyntax(marker[1])
+        if stdin is not None and executable in STDIN_INTERPRETERS:
+            yield adjudicate("heredoc_interpreter_stdin")
+            continue
+        if stdin is not None and executable in OPAQUE_STDIN_WRAPPERS:
+            raise UnsupportedShellSyntax("heredoc")
         if executable in ("bash", "sh", "zsh"):
             if len(argv) >= 3 and argv[1] in ("-c", "-lc"):
                 script = argv[2]
@@ -1104,6 +1250,12 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
                     yield adjudicate("bash_c_escaped_substitution")
                 else:
                     yield from shell_operations(script, prefixes, depth + 1, causes=causes)
+                continue
+            if stdin is not None:
+                if any(re.match(r"^-[a-zA-Z]*c", arg) for arg in argv[1:]):
+                    # Unrecognized option grouping or redirect before -c.
+                    raise UnsupportedShellSyntax("heredoc")
+                yield from shell_operations(stdin, prefixes, depth + 1, causes=causes)
                 continue
             if piped and (len(argv) == 1 or argv[1].startswith("-")):
                 yield adjudicate("piped_shell_stdin")
@@ -1122,12 +1274,18 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
                 break
         else:
             # An opaque launcher can carry a whole command in one quoted argument.
-            words = re.split(r"[\s;&|]+", " ".join(argv))
+            # Markers contain no separators. Keep adjacent text on the same word.
+            words = [word for arg in argv for word in re.findall(r"[^\s;&|]+", arg)]
+            # We search anywhere, so a bare substitution (zero or more words)
+            # can supply a whole prefix by itself. Other markers cover one word.
+            bare = SUBSTITUTION_WORD.format("command_substitution") in words
+            words = [None if SUBSTITUTION_MARKER.search(word) else word for word in words]
             unknown_shell = len(argv) >= 3 and argv[1] in ("-c", "-lc") and " " in argv[2]
             if unknown_shell and causes is not None:
                 causes.setdefault("unknown_shell_wrapper", executable if executable in WRAPPER_NAMES else "other")
-            if (not unknown_shell or causes is not None) and any(
-                    words[j:j+len(p)] == p for p in prefixes.values() for j in range(len(words))):
+            if (not unknown_shell or causes is not None) and prefixes and (bare or any(
+                    all(words[j+i] in (None, part) for i, part in enumerate(p))
+                    for p in prefixes.values() for j in range(len(words) - len(p) + 1))):
                 yield adjudicate("embedded_command_prefix")
             elif unknown_shell:
                 yield "adjudicate"
@@ -1511,7 +1669,7 @@ def check_source(path, device, inode, size, mtime_ns, allow_growth):
 GRAPH_CAUSES = {"missing_parent_id", "conflicting_parents", "missing_parent",
                 "cyclic_ancestry", "ancestor_adjudicate"}
 RECORD_CAUSES = {"ambiguous_path", "open_tail", "undated_cwd", "undated_tool_call", "undated_identity"}
-SHELL_CAUSES = {"bash_c_escaped_substitution", "piped_shell_stdin", "xargs_prefix_stdin",
+SHELL_CAUSES = {"bash_c_escaped_substitution", "heredoc_interpreter_stdin", "piped_shell_stdin", "xargs_prefix_stdin",
                 "unknown_shell_wrapper", "embedded_command_prefix", "invalid_shell_input",
                 "unsupported_command", "unsupported_shell_syntax", "wrapper_depth"}
 
