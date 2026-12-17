@@ -57,6 +57,10 @@ class GuardedRemoveTests(unittest.TestCase):
         # LaunchServices answer for unreleased-bundle: no app registered for the bundle id.
         self.stub('osascript', 'echo none')
         self.module = load_module()
+        # Direct module calls below spawn tools too: the whole test runs on the scrubbed environment.
+        scrubbed = mock.patch.dict(os.environ, self.child_env(stubs=False), clear=True)
+        scrubbed.start()
+        self.addCleanup(scrubbed.stop)
         # A fake process list and fake /Applications: tests never read the real ones.
         self.processes = [(1, '/sbin/launchd')]
         self.system_apps = self.base / 'SystemApplications'
@@ -73,17 +77,26 @@ class GuardedRemoveTests(unittest.TestCase):
         path.write_text('#!/bin/sh\n' + body + '\n')
         path.chmod(0o755)
 
+    def child_env(self, home=None, stubs=True, **extra):
+        """The minimal environment every subprocess and in-process run here gets: an allow-list
+        pointed at the fixture home, never os.environ or a copy of it (CONTRIBUTING.md § Tests).
+        stubs=False leaves the stub bin off PATH, for fixture setup that needs the real tools."""
+        path = os.environ.get('PATH', '/usr/bin:/bin')
+        env = {'PATH': str(self.bin) + os.pathsep + path if stubs else path,
+               'HOME': str(home or self.home), 'LANG': 'C.UTF-8', 'TMPDIR': str(self.base)}
+        env.update(extra)
+        return env
+
     def run_tool(self, manifest, *args, env_home=None, patches=(), extra_env=None):
         """Run main() in-process with the passwd home patched to the fixture home. $HOME is the
-        fixture home unless env_home says otherwise; patches are extra mock contexts."""
+        fixture home unless env_home says otherwise; patches are extra mock contexts. os.environ is
+        replaced (clear=True), so the tool's own subprocesses see only the fixture environment."""
         path = self.base / 'manifest.json'
         path.write_text(json.dumps(manifest))
-        env = {'HOME': str(env_home or self.home), 'PATH': str(self.bin) + os.pathsep + os.environ.get('PATH', ''),
-               'T3CODE_THREAD_ID': 'thread:fixture'}
-        env.update(extra_env or {})
+        env = self.child_env(env_home, T3CODE_THREAD_ID='thread:fixture', **(extra_env or {}))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(os.environ, env))
+            stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
             stack.enter_context(mock.patch.object(self.module, 'passwd_home', lambda: str(self.home), create=True))
             for patch in patches:
                 stack.enter_context(patch)
@@ -1185,7 +1198,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         _, entry = self.asset_copy(draft=True)
         self.assert_refused(entry, 'owner/app v1.2.3 is not a published release')
         # The asset-specific check would mask a regression in the shared lookup.
-        with mock.patch.dict(os.environ, {'PATH': str(self.bin) + os.pathsep + os.environ['PATH']}):
+        with mock.patch.dict(os.environ, self.child_env(), clear=True):
             with self.assertRaisesRegex(self.module.Refused, 'is not a published release'):
                 self.module.release_view('owner/app', 'v1.2.3')
 
@@ -1450,8 +1463,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         target = self.build_output()
         path = self.base / 'manifest.json'
         path.write_text(json.dumps([self.entry(target)]))
-        env = {'HOME': str(self.home), 'PATH': str(self.bin) + os.pathsep + os.environ.get('PATH', '')}
-        result = subprocess.run([sys.executable, str(SCRIPT), '--manifest', str(path)], env=env,
+        result = subprocess.run([sys.executable, str(SCRIPT), '--manifest', str(path)], env=self.child_env(),
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('passwd home', result.stderr)
@@ -1460,7 +1472,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
     def test_receipt_dir_inside_a_repo_is_refused(self):
         target = self.build_output()
-        subprocess.run(['git', 'init', '-q', str(self.home)], check=True)
+        subprocess.run(['git', 'init', '-q', str(self.home)], check=True, env=self.child_env(stubs=False))
         result = self.run_tool([self.entry(target)])
         self.assertEqual(result.returncode, 2)
         self.assertIn('inside a Git work tree', result.stderr)
@@ -1468,7 +1480,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
     def test_receipt_dir_needs_git_to_say_not_a_repo(self):
         target = self.build_output()
-        subprocess.run(['git', 'init', '-q', str(self.home)], check=True)
+        subprocess.run(['git', 'init', '-q', str(self.home)], check=True, env=self.child_env(stubs=False))
         self.stub('git', 'echo "fatal: fixture git error" >&2; exit 128')
         result = self.run_tool([self.entry(target)])
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -1484,7 +1496,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 shutil.rmtree(self.home)
                 self.home.mkdir()
                 target = self.build_output()
-                subprocess.run(['git', 'init', '-q', '--bare', str(self.home / where)], check=True)
+                subprocess.run(['git', 'init', '-q', '--bare', str(self.home / where)], check=True,
+                               env=self.child_env(stubs=False))
                 result = self.run_tool([self.entry(target)])
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn('bare repository', result.stderr)
@@ -1495,7 +1508,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         # The receipt directory exists, so discovery starts there; the ceiling would stop it
         # before it reaches the repository at the home.
         target = self.build_output()
-        subprocess.run(['git', 'init', '-q', str(self.home)], check=True)
+        subprocess.run(['git', 'init', '-q', str(self.home)], check=True, env=self.child_env(stubs=False))
         (self.home / '.golems/guarded-remove').mkdir(parents=True)
         result = self.run_tool([self.entry(target)], extra_env={'GIT_CEILING_DIRECTORIES': str(self.home)})
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -2150,11 +2163,12 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         app = self.candidate()
         sleeper = app / 'Contents/MacOS/Fixture'
         sleeper.write_bytes(Path('/bin/sleep').read_bytes())
-        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True)
+        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True,
+                       env=self.child_env(stubs=False))
         children = []
 
         def start():
-            children.append(subprocess.Popen([str(sleeper), '30']))
+            children.append(subprocess.Popen([str(sleeper), '30'], env=self.child_env(stubs=False)))
         real = self.module._process_executables_from_kernel
         try:
             applied = self.apply_with([self.candidate_entry(app)], patches=[
@@ -2380,9 +2394,10 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         # A plain byte copy (copy2 would carry the restricted flag), re-signed ad hoc: the kernel
         # kills a platform binary that runs from outside its sealed location.
         sleeper.write_bytes(Path('/bin/sleep').read_bytes())
-        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True)
+        subprocess.run(['codesign', '-s', '-', '-f', str(sleeper)], check=True, capture_output=True,
+                       env=self.child_env(stubs=False))
         real = self.module._process_executables_from_kernel
-        child = subprocess.Popen([str(sleeper), '30'])
+        child = subprocess.Popen([str(sleeper), '30'], env=self.child_env(stubs=False))
         try:
             listed = dict(real())
             self.assertEqual(os.path.realpath(listed[child.pid]), str(sleeper))

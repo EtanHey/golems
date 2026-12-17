@@ -455,6 +455,18 @@
       "fix_sha": "1ab1e8443789e46a53392305ba5732439643f126",
       "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_weave_loop.py WeaveLoop.test_p0a_identity_and_content_selection",
       "timeout_s": 30
+    },
+    {
+      "id": "test-subprocess-parent-env",
+      "metric": "Python test call sites that hand a subprocess the parent environment (ast) plus real pytest runs whose traceback shows a synthetic env marker",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "max",
+      "ceiling": 495,
+      "bug_sha": "1f4af5a347268b0d0e7c233083dbef96a244524b",
+      "fix_sha": "948c5f1f68209f96c41e517a196c358b0bcac481",
+      "command": "python3 -B scripts/ratchet/test-subprocess-env.py",
+      "timeout_s": 300
     }
   ]
 }

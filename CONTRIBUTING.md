@@ -59,6 +59,7 @@ bun install
 - Run `bun run test` before pushing. It is the package suite (`bun test ./packages`) that CI runs.
 - CI runs the package suite, the Python skill suites, the script suites, and the blocking bats suites on every PR.
 - Package tests live in `packages/<package>/src/__tests__/`: `src/foo.ts` is tested by `src/__tests__/foo.test.ts`.
+- Python tests never show or hand on the parent environment. (1) The root `pytest.ini` sets `--tb=short`, and the root `conftest.py` refuses `--showlocals`/`-l`, `--full-trace` and `--tb=long|auto|native`: those styles print each frame's arguments or locals, so a helper's `env` argument would land in the log. CI, the pre-push suites and a plain local `pytest` anywhere in the repo all pick up this config. (2) A test or fixture that starts a subprocess passes a minimal environment built from an allow-list (`PATH`, `HOME` pointed at the test's scratch home, `LANG`, `TMPDIR`, plus the variables the test sets), never `os.environ`, a copy of it, or no `env=` at all. The ratchet row `test-subprocess-parent-env` (`scripts/ratchet/test-subprocess-env.py`) counts the sites that still do, plus any pytest run whose traceback shows a synthetic marker; it only goes down. Incident: second instance after w25r2/suite.log; 17 Dec 2026, a child's pytest traceback on golems #1631; the thread is never read by any reader lane.
 
 ### Code Style
 
