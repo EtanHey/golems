@@ -1441,16 +1441,19 @@ def check_retired(bound, entry, work_root):
 # ---------------------------------------------------------------- evaluation
 
 def manifest_proofs(entries, targets):
-    """The proof files and receipt folders that validated rows rely on, as (owner row, path).
-    A new kind lists its proof files here; every other row's target is then checked against them."""
+    """The proof files and receipt folders that validated rows rely on: proofs as (owner row, role, path),
+    folders as (owner row, path). A new kind lists its proof files here; every other row's target is
+    then checked against them."""
     proofs, folders = [], []
     for index in targets:
         entry = entries[index]
         if entry['kind'] == 'retired-checkout':
-            proofs += [(index, path) for path in entry['bundles'] + entry['patches']]
+            proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
         elif entry['kind'] == 'verified-archive':
             folders.append((index, entry['receipt_dir']))
-            proofs += [(index, os.path.join(entry['receipt_dir'], name)) for name in RECEIPT_FILES]
+            proofs += [(index, 'receipt', os.path.join(entry['receipt_dir'], name)) for name in RECEIPT_FILES]
+        elif entry['kind'] == 'unreleased-bundle':
+            proofs.append((index, 'authority file', entry['authority_file']))
     return proofs, folders
 
 
@@ -1463,40 +1466,81 @@ def present(path):
         return None
 
 
-def check_cross_proofs(index, bound, proofs, folders, results):
-    """Refuse this row and the other row when this row's bound target is another row's proof file,
-    contains one (or that row's receipt_dir), or is a file inside another row's receipt_dir.
-    Judged by (st_dev, st_ino) against the bound target, never by spelling."""
-    is_dir = stat.S_ISDIR(bound.info.st_mode)
+def bind_identity(target):
+    """lstat of target reached from / without symlinks and with its stored spelling (open_parent), or
+    None when it cannot be reached. A row whose target cannot be reached here refuses later: its own
+    check_path walks the same way and must find this same (st_dev, st_ino)."""
+    try:
+        fd = open_parent(target)
+    except (Refused, OSError):
+        return None
+    try:
+        return os.stat(target.name, dir_fd=fd, follow_symlinks=False)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
-    def same_file(path):
-        info = present(path)
-        return info is not None and (info.st_dev, info.st_ino) == (bound.info.st_dev, bound.info.st_ino)
 
-    def contains(path):
+def manifest_conflicts(entries, targets, results):
+    """One pass over the whole manifest before any eligibility check. Bind every validated target,
+    including rows already refused for another reason, and compare it by (st_dev, st_ino) with every
+    other row's proofs: a target that is a proof file, a directory target that is or contains a proof
+    file or a receipt_dir, or a file target inside a receipt_dir. Every pair is collected first; then
+    every row in any pair is refused, naming the other row. Returns the bound identities, which the
+    eligibility pass requires its own binding to match."""
+    proofs, folders = manifest_proofs(entries, targets)
+    idents = {index: bind_identity(Path(path)) for index, path in targets.items()}
+    notes, paired = {}, set()
+
+    def same(info, path):
+        other = present(path)
+        return other is not None and (other.st_dev, other.st_ino) == (info.st_dev, info.st_ino)
+
+    def contains(info, path):
         real = os.path.realpath(path)
-        return present(os.path.dirname(real)) is not None and inside_by_identity(real, bound.info)
+        return same(info, real) or (present(os.path.dirname(real)) is not None and inside_by_identity(real, info))
 
-    def inside_folder(folder):
+    def inside_folder(target, folder):
         info = present(folder)
-        return info is not None and stat.S_ISDIR(info.st_mode) and inside_by_identity(str(bound.target), info)
+        return info is not None and stat.S_ISDIR(info.st_mode) and inside_by_identity(target, info)
 
-    checks = [(owner, path, contains if is_dir else same_file,
-               'contains the proof file' if is_dir else 'is the proof file')
-              for owner, path in proofs if owner != index]
-    if not is_dir:
-        checks += [(owner, folder, inside_folder, 'is inside the receipt_dir')
-                   for owner, folder in folders if owner != index]
-    for owner, path, test, what in checks:
-        try:
-            hit = test(path)
-        except (Refused, OSError):
-            hit, what = True, 'cannot be compared with the proof path'
-        if hit:
-            if results[owner].get('verdict') != 'REFUSED':
-                results[owner].update(verdict='REFUSED', why=f'manifest conflict: row {index} target {what} {path} '
-                                                             'of this row')
-            raise Refused(f'manifest conflict: this target {what} {path} of row {owner}')
+    for index, info in idents.items():
+        if info is None:
+            continue
+        is_dir = stat.S_ISDIR(info.st_mode)
+        pairs = [(owner, role, path, contains, 'contains', 'is inside') if is_dir else
+                 (owner, role, path, same, 'is', 'is') for owner, role, path in proofs]
+        if is_dir:
+            pairs += [(owner, 'receipt_dir', folder, contains, 'contains', 'is inside')
+                      for owner, folder in folders]
+        else:
+            pairs += [(owner, 'receipt_dir', folder, lambda _, f: inside_folder(targets[index], f),
+                       'is inside', 'contains') for owner, folder in folders]
+        for owner, role, path, test, mine, theirs in pairs:
+            if owner == index or frozenset((index, owner)) in paired:
+                continue  # one reason per pair of rows is enough to refuse both
+            try:
+                hit = test(info, path)
+            except (Refused, OSError):
+                hit, mine, theirs = True, 'cannot be compared with', 'cannot be compared with'
+            if hit:
+                paired.add(frozenset((index, owner)))
+                notes.setdefault(index, []).append(f'this target {mine} the {role} {path} of row {owner}')
+                notes.setdefault(owner, []).append(f'{role} {theirs} another manifest target (row {index}): {path}')
+    for index, parts in notes.items():
+        why = 'manifest conflict: ' + '; '.join(parts)
+        if results[index].get('verdict') == 'REFUSED':
+            why = results[index]['why'] + '; ' + why
+        results[index].update(verdict='REFUSED', why=why)
+    return idents
+
+
+def require_bound_as_checked(bound, idents, index):
+    """The eligibility binding must be the target the manifest-conflict pass compared."""
+    want = idents.get(index)
+    if want is None or (want.st_dev, want.st_ino) != (bound.info.st_dev, bound.info.st_ino):
+        raise Refused('path changed after the manifest conflict check')
 
 
 def evaluate(entries, home, releases):
@@ -1515,9 +1559,7 @@ def evaluate(entries, home, releases):
         for index, target in targets.items():
             if target == path:
                 results[index].update(verdict='REFUSED', why=why)
-    archives = [(i, p) for i in targets if entries[i]['kind'] == 'retired-checkout'
-                for p in entries[i]['bundles'] + entries[i]['patches']]
-    proofs, folders = manifest_proofs(entries, targets)
+    idents = manifest_conflicts(entries, targets, results)
     for index, path in targets.items():
         result = results[index]
         if result.get('verdict'):
@@ -1526,7 +1568,7 @@ def evaluate(entries, home, releases):
         try:
             if entry['kind'] == 'verified-archive':
                 with check_path(target, home, archive_file=True) as bound:
-                    check_cross_proofs(index, bound, proofs, folders, results)
+                    require_bound_as_checked(bound, idents, index)
                     result['bytes'], result['tree_sha256'] = inspect_archive(bound, entry, archive_cache)
                     result['root'] = bound.root_id()
                 result.update(verdict='ELIGIBLE', why='all checks passed')
@@ -1537,12 +1579,7 @@ def evaluate(entries, home, releases):
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
             retired = entry['kind'] == 'retired-checkout'
             with check_path(target, home, retired=retired) as bound:
-                for owner, archive in archives:
-                    if owner != index and inside_by_identity(archive, bound.info):
-                        why = 'retired-checkout: archive is inside another manifest target'
-                        results[owner].update(verdict='REFUSED', why=why)
-                        raise Refused(why)
-                check_cross_proofs(index, bound, proofs, folders, results)
+                require_bound_as_checked(bound, idents, index)
                 release_tree, deny_labels, deny_skip = None, None, frozenset()
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)

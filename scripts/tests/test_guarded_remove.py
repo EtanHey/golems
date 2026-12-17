@@ -920,11 +920,14 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.write_archive_proof()
 
     def assert_conflict(self, manifest, keep):
+        """Every row refuses with one manifest-conflict reason in preview, apply skips every row,
+        and every path in keep survives."""
+        rows = len(manifest)
         preview = self.run_tool(manifest)
-        self.assertEqual(self.verdicts(preview), ['REFUSED', 'REFUSED'], preview.stdout + preview.stderr)
-        self.assertEqual(preview.stdout.count('manifest conflict'), 2, preview.stdout)
+        self.assertEqual(self.verdicts(preview), ['REFUSED'] * rows, preview.stdout + preview.stderr)
+        self.assertEqual(preview.stdout.count('manifest conflict'), rows, preview.stdout)
         applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview))
-        self.assertEqual(applied.stdout.count('SKIPPED'), 2, applied.stdout + applied.stderr)
+        self.assertEqual(applied.stdout.count('SKIPPED'), rows, applied.stdout + applied.stderr)
         for path in keep:
             self.assertTrue(path.exists(), path)
 
@@ -986,6 +989,79 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
     def test_mixed_disjoint_member_first(self):
         self.disjoint(member_first=True)
+
+    # Round-2 cases: the authority record is a proof; every pair is found; identity beats link count.
+    def authority_under_build_output(self, bundle_first):
+        bundle = self.candidate_entry(self.candidate())
+        output = self.build_output('proj/dist')
+        record = output / 'RULINGS.md'
+        Path(bundle['authority_file']).rename(record)
+        bundle['authority_file'] = str(record)
+        other = self.entry(output)
+        self.assert_conflict([bundle, other] if bundle_first else [other, bundle], [record, output])
+
+    def test_mixed_authority_under_build_output_bundle_first(self):
+        self.authority_under_build_output(bundle_first=True)
+
+    def test_mixed_authority_under_build_output_output_first(self):
+        self.authority_under_build_output(bundle_first=False)
+
+    def authority_is_member(self, bundle_first):
+        bundle = self.candidate_entry(self.candidate())
+        member = self.archive_fixture()
+        record = Path(bundle['authority_file'])
+        self.member_bytes(record.read_bytes())
+        record.unlink()
+        bundle['authority_file'] = str(self.original)
+        self.assert_conflict([bundle, member] if bundle_first else [member, bundle],
+                             [self.original, Path(bundle['path'])])
+
+    def test_mixed_authority_is_member_bundle_first(self):
+        self.authority_is_member(bundle_first=True)
+
+    def test_mixed_authority_is_member_member_first(self):
+        self.authority_is_member(bundle_first=False)
+
+    def shared_receipts_under_build_output(self, output_first):
+        page = self.archive_fixture()
+        other = self.original.with_name('other.txt')
+        other.write_bytes(b'page')
+        for record, key in ((self.proof['MANIFEST'], 'files'), (self.proof['receipt'][0], 'members'),
+                            (self.proof['recovery'], 'members')):
+            row = record[key][0]
+            record[key].append(dict(row, path=row['path'].replace('page.txt', 'other.txt')))
+        self.proof['receipt'][0]['files'] = 2
+        self.proof['recovery'].update(files=2, bytes=8)
+        self.proof['MANIFEST']['total_bytes'] = self.proof['pack']['source_bytes'] = 8
+        self.write_archive_proof()
+        output = self.build_output('proj/dist')
+        folder = output / self.folder.name
+        self.folder.rename(folder)
+        page['receipt_dir'] = str(folder)
+        rows = [self.entry(output), page, dict(page, path=str(other))]
+        self.assert_conflict(rows if output_first else rows[::-1],
+                             [self.original, other, folder / 'verify.json', output])
+
+    def test_mixed_shared_receipts_under_build_output_output_first(self):
+        self.shared_receipts_under_build_output(output_first=True)
+
+    def test_mixed_shared_receipts_under_build_output_output_last(self):
+        self.shared_receipts_under_build_output(output_first=False)
+
+    def bundle_hard_linked_to_member(self, member_first):
+        checkout, member = self.proof_as_member('bundle')
+        link = self.home / 'bundles' / 'linked.bundle'
+        link.parent.mkdir()
+        os.link(self.original, link)
+        checkout['bundles'] = [str(link)]
+        self.assert_conflict([member, checkout] if member_first else [checkout, member],
+                             [self.original, link, self.tracked])
+
+    def test_mixed_bundle_hard_linked_checkout_first(self):
+        self.bundle_hard_linked_to_member(member_first=False)
+
+    def test_mixed_bundle_hard_linked_member_first(self):
+        self.bundle_hard_linked_to_member(member_first=True)
 
     def test_retired_archive_symlink(self):
         entry = self.retired()

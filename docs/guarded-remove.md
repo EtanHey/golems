@@ -49,10 +49,13 @@ duplicate of, or nests inside, another entry is refused, compared the way APFS c
 names (case-folded, NFC), so a parent folder can never sweep the entries below it.
 
 A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's bundles and
-patches, and a `verified-archive` row's six receipt files and its `receipt_dir`. When one row's
-target is another row's proof file (the same device and inode), contains one or that row's
-`receipt_dir`, or is a file inside another row's `receipt_dir`, both rows are refused, in preview
-and again in apply, and each refusal names the other row.
+patches, a `verified-archive` row's six receipt files and its `receipt_dir`, and an
+`unreleased-bundle` row's `authority_file`. Before any row's own checks, one pass over the whole
+manifest compares every target with every other row's proofs: a target that is another row's
+proof file (the same device and inode, so a hard link counts), contains one or that row's
+`receipt_dir`, or is a file inside another row's `receipt_dir` is a conflict. Every row in every
+conflict is refused, in preview and again in apply, and each refusal names the other row. A row
+refused for another reason still refuses the rows it conflicts with.
 
 ## Kinds (closed list)
 
