@@ -672,7 +672,7 @@ def read_archive_records(folder):
                               + (' (possible scanner HOLD)' if name == 'held.tsv' else '')) from None
     finally:
         os.close(directory)
-    return records, sha256_bytes(canonical_json(pins))
+    return records, sha256_bytes(canonical_json(pins)), pins
 
 
 def archive_members(rows, label):
@@ -689,7 +689,7 @@ def archive_members(rows, label):
 
 
 def archive_index(folder, repo):
-    records, pin = read_archive_records(folder)
+    records, pin, pins = read_archive_records(folder)
     verify, recovery = records['verify.json'], records['recovery.json']
     manifest, pack = records['MANIFEST.json'], records['pack.json']
     scans = records['receipt.json']
@@ -710,13 +710,24 @@ def archive_index(folder, repo):
     # The verify step records the archive, but leaves local_path null. The pack step
     # records the source. Require both links, including the scanner's absolute root.
     source, archive = Path(manifest['source']), Path(verify['archive'])
-    archive_require(source.is_relative_to(repo / 'docs.local') and '..' not in source.parts
-                    and str(source) == manifest['source'] == pack['local_path'] == scan['root']
-                    and source.name == manifest['unit'] and folder.name == repo.name,
-                    'receipt unit does not match the repository source')
+    # A staged receipt (MANIFEST.json carries stage and units) packed a copy of the source, so the
+    # pack and the scanner name the stage, not the source. Detected by its fields, never by path.
+    staged = 'stage' in manifest and 'units' in manifest
+    if staged:
+        packed = staged_root(manifest, pack, scan, source)
+        archive_require(source.is_relative_to(repo / 'docs.local') and '..' not in source.parts
+                        and str(source) == manifest['source']
+                        and source.name == manifest['unit'] and folder.name == repo.name,
+                        'receipt unit does not match the repository source')
+    else:
+        packed = source
+        archive_require(source.is_relative_to(repo / 'docs.local') and '..' not in source.parts
+                        and str(source) == manifest['source'] == pack['local_path'] == scan['root']
+                        and source.name == manifest['unit'] and folder.name == repo.name,
+                        'receipt unit does not match the repository source')
     download = Path(recovery['download'])
     archive_require(archive.is_absolute() and str(archive) == pack['archive'] == verify['archive'] == manifest['local']
-                    and verify['local_path'] in (None, str(source))
+                    and verify['local_path'] in (None, str(packed))
                     and Path(manifest['archive']).name == archive.name == download.name
                     and download.is_absolute() and '..' not in archive.parts and '..' not in download.parts
                     and archive != download, 'archive path mismatch')
@@ -737,14 +748,265 @@ def archive_index(folder, repo):
                     and all(type(n) is int and n == total for n in
                             (manifest['total_bytes'], recovery['bytes'], pack['source_bytes'])),
                     'member count or byte total mismatch')
-    return source, members, pin
+    units = None
+    if staged:
+        units = StagedUnits(folder, manifest, pack, recovery, pins, source, packed, archive, download, members)
+    return source, members, pin, units
+
+
+# ---------------------------------------------------------------- staged receipts (verified-archive)
+# A staged receipt archived a copy of the source (the stage), split into units. The chain, each link
+# required: original == staged copy (size and sha256, per member, a whole unit at a time); the stage
+# == the pack manifest (bound by pack.json manifest_sha256); the pack == the Drive download (the
+# verify/recovery checks shared with the direct shape). Any break refuses every target in the unit.
+
+def staged_require(ok, message):
+    archive_require(ok, 'staged receipt: ' + message)
+
+
+def clean_absolute(text):
+    return (isinstance(text, str) and os.path.isabs(text) and os.path.normpath(text) == text
+            and '..' not in Path(text).parts and not any(c in text for c in '\0\n\r'))
+
+
+def staged_root(manifest, pack, scan, source):
+    """The stage path: absolute, clean, named like the source, and the root the pack and scanner read."""
+    stage = manifest['stage']
+    staged_require(clean_absolute(stage) and Path(stage).name == source.name and Path(stage) != source
+                   and not source.is_relative_to(stage), 'stage is not a clean absolute copy path of the source')
+    staged_require(pack['local_path'] == stage, 'pack.json local_path is not the stage')
+    staged_require(scan['root'] == stage, 'receipt.json root is not the stage')
+    return Path(stage)
+
+
+def read_bound_file(path):
+    """A proof file's bytes, reached from / without symlinks; regular, at most MAX_RECEIPT_BYTES."""
+    target = Path(path)
+    fd = open_parent(target)
+    try:
+        handle = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+    finally:
+        os.close(fd)
+    with os.fdopen(handle, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise ValueError('not a regular file')
+        data = stream.read(MAX_RECEIPT_BYTES + 1)
+    if len(data) > MAX_RECEIPT_BYTES:
+        raise ValueError('too large')
+    return data
+
+
+def open_root(path):
+    """A directory fd reached from / without symlinks."""
+    fd = open_parent(path)
+    try:
+        return open_dir(path.name, fd, path)
+    finally:
+        os.close(fd)
+
+
+def overlaps(first, second):
+    """Equal or nested either way, compared as APFS compares names."""
+    a, b = fold(str(first)), fold(str(second))
+    return a == b or a.startswith(b.rstrip('/') + '/') or b.startswith(a.rstrip('/') + '/')
+
+
+def overlaps_by_identity(first, second):
+    """Equal or nested either way, judged by (st_dev, st_ino), so another spelling of either path
+    cannot hide the overlap. An error counts as an overlap (fail closed)."""
+    try:
+        one, two = present(first), present(second)
+        if one is None or two is None:
+            return False
+        if (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino):
+            return True
+        return ((stat.S_ISDIR(one.st_mode) and inside_by_identity(str(second), one))
+                or (stat.S_ISDIR(two.st_mode) and inside_by_identity(str(first), two)))
+    except (Refused, OSError):
+        return True
+
+
+class StagedUnits:
+    """The staged-shape index of one receipt folder: every link that holds for the receipt as a whole,
+    checked once, and each unit's verdict, computed the first time a target in it is checked."""
+
+    def __init__(self, folder, manifest, pack, recovery, pins, source, stage, archive, download, members):
+        self.source, self.stage, self.members, self.verdicts = source, stage, members, {}
+        self.bind_pack_manifest(manifest, pack, pins, archive, members)
+        listing = pack['listing']
+        staged_require(all(clean_absolute(p) for p in (listing, recovery['download'], str(archive))),
+                       'pack listing, archive or download path is not clean and absolute')
+        # Never eligible, and a unit that overlaps any of them refuses whole.
+        self.hazards = [('stage', stage), ('receipt folder', folder), ('verify folder', download.parent),
+                        ('verify download', download), ('archive', archive), ('pack listing', Path(listing))]
+        if self.pack_manifest is not None:
+            self.hazards.append(('pack manifest', self.pack_manifest))
+        self.unit_of = self.partition(manifest['units'], members)
+        self.by_unit = {}
+        for rel, unit in self.unit_of.items():
+            self.by_unit.setdefault(unit, []).append(rel)
+
+    def bind_pack_manifest(self, manifest, pack, pins, archive, members):
+        """Bind MANIFEST.json to the pack through pack.json manifest_sha256. That is the sha256 of the
+        manifest the pack step wrote (BrainLayer drive_archive pack(): pack.json manifest), which lists
+        every packed entry with its sha256; when it is MANIFEST.json itself, its bytes are enough."""
+        expected = pack['manifest_sha256']
+        staged_require(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected),
+                       'pack.json has no manifest_sha256')
+        self.pack_manifest = None
+        if pins['MANIFEST.json'] == expected:
+            return
+        path = pack['manifest']
+        staged_require(clean_absolute(path), 'pack.json manifest is not a clean absolute path')
+        try:
+            data = read_bound_file(path)
+        except (OSError, ValueError, Refused):
+            raise Refused('verified-archive: staged receipt: the pack manifest is missing or unreadable') from None
+        staged_require(sha256_bytes(data) == expected, 'the pack manifest differs from pack.json manifest_sha256')
+        try:
+            packed = json.loads(data.decode('utf-8'), object_pairs_hook=unique_object, parse_constant=invalid_constant)
+        except (ValueError, RecursionError):
+            raise Refused('verified-archive: staged receipt: the pack manifest is not valid JSON') from None
+        staged_require(isinstance(packed, dict) and packed['local_path'] == manifest['stage']
+                       and packed['archive'] == str(archive) and packed['archive_sha256'] == pack['sha256']
+                       and packed['held'] == pack['held'], 'the pack manifest names another pack')
+        files = {}
+        for row in packed['entries']:
+            staged_require(row['kind'] in ('d', 'f'), 'the pack manifest lists a link or special entry')
+            if row['kind'] == 'f':
+                staged_require(row['rel'] not in files, 'the pack manifest lists a file twice')
+                files[row['rel']] = row['size'], row['sha256']
+        staged_require(files == members, 'MANIFEST.json disagrees with the pack manifest')
+        try:
+            fd = open_root(self.stage)
+            info = os.fstat(fd)
+            os.close(fd)
+        except (OSError, Refused):
+            raise Refused('verified-archive: staged receipt: cannot open the stage without symlinks') from None
+        staged_require(packed['root'] == {'dev': info.st_dev, 'ino': info.st_ino},
+                       'the stage is not the directory the pack read')
+        self.pack_manifest = Path(path)
+
+    @staticmethod
+    def partition(units, members):
+        staged_require(isinstance(units, list) and units, 'MANIFEST.json units is not a non-empty list')
+        seen = set()
+        for unit in units:
+            staged_require(isinstance(unit, str) and unit and not unit.startswith('/')
+                           and not set(unit.split('/')) & {'', '.', '..'}
+                           and not any(c in unit for c in '\0\n\r'), 'a unit is not a clean relative path')
+            staged_require(fold(unit) not in seen, 'duplicate unit')
+            seen.add(fold(unit))
+        names, unit_of = set(units), {}
+        for path in members:
+            parts = path.split('/')
+            owners = [p for p in ('/'.join(parts[:n]) for n in range(1, len(parts) + 1)) if p in names]
+            staged_require(owners, 'a file lies outside every unit')
+            staged_require(len(owners) == 1, 'a file lies in two units')
+            unit_of[path] = owners[0]
+        return unit_of
+
+    def check_target(self, bound):
+        """The target is none of the proof paths and lies inside none of them, by name and by identity."""
+        for role, path in self.hazards:
+            if overlaps(bound.target, path):
+                archive_require(False, f'target is or lies inside the {role}')
+            info = present(path)
+            if info is None:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                try:
+                    inside = inside_by_identity(str(bound.target), info)
+                except Refused:
+                    inside = True
+                archive_require(not inside, f'target is or lies inside the {role}')
+            else:
+                archive_require((info.st_dev, info.st_ino) != (bound.info.st_dev, bound.info.st_ino),
+                                f'target is the {role}')
+
+    def check_unit(self, unit):
+        """Every member of the unit, original and staged copy, against MANIFEST.json. Once per unit."""
+        if unit not in self.verdicts:
+            # The verdict is stored only once the check ends; any other error propagates and is
+            # never cached as a pass.
+            try:
+                self.verify_unit(unit)
+                verdict = None
+            except Refused as error:
+                verdict = str(error)
+            except OSError as error:
+                verdict = f'cannot read a member ({type(error).__name__})'
+            self.verdicts[unit] = verdict
+        if self.verdicts[unit] is not None:
+            raise Refused(f'verified-archive: staged receipt: unit {unit!r} refused: {self.verdicts[unit]}')
+
+    def verify_unit(self, unit):
+        place = self.source / unit
+        for role, path in self.hazards:
+            if overlaps(place, path) or overlaps_by_identity(place, path):
+                raise Refused(f'the unit overlaps the {role}')
+        roots = []
+        try:
+            for root in (self.source, self.stage):
+                roots.append(open_root(root))
+            for rel in self.by_unit[unit]:
+                size, digest = self.members[rel]
+                original = member_proof(roots[0], rel, 'original')
+                copy = member_proof(roots[1], rel, 'staged copy')
+                if original[:2] == copy[:2]:
+                    raise Refused('a member\'s staged copy is the original itself')
+                if original[2:] != (size, digest):
+                    raise Refused('a member\'s original no longer matches MANIFEST.json')
+                if copy[2:] != (size, digest):
+                    raise Refused('a member\'s staged copy differs from MANIFEST.json')
+        except Refused:
+            raise
+        except OSError:
+            raise Refused('a member\'s original or staged copy cannot be opened without symlinks') from None
+        finally:
+            for fd in roots:
+                os.close(fd)
+
+
+def member_proof(root_fd, rel, role):
+    """(st_dev, st_ino, size, sha256) of the regular file at rel under root_fd, reached without symlinks."""
+    parts = rel.split('/')
+    fd = root_fd
+    try:
+        for part in parts[:-1]:
+            try:
+                child = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                raise Refused(f'a member\'s {role} is missing') from None
+            if fd != root_fd:
+                os.close(fd)
+            fd = child
+        try:
+            handle = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+        except FileNotFoundError:
+            raise Refused(f'a member\'s {role} is missing') from None
+        except OSError:
+            raise Refused(f'a member\'s {role} is not a regular file') from None
+    finally:
+        if fd != root_fd:
+            os.close(fd)
+    with os.fdopen(handle, 'rb') as stream:
+        before = os.fstat(handle)
+        if not stat.S_ISREG(before.st_mode):
+            raise Refused(f'a member\'s {role} is not a regular file')
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if file_identity(os.fstat(handle)) != file_identity(before):
+            raise Refused(f'a member\'s {role} changed while it was read')
+    return before.st_dev, before.st_ino, before.st_size, digest
 
 
 def file_identity(info):
     return [info.st_dev, *identity_row('.', info)[1:], info.st_ctime_ns, info.st_nlink]
 
 
-def inspect_archive(bound, entry, cache):
+def inspect_archive(bound, entry, cache, *, whole_units=True):
+    """whole_units=False only at removal time: the apply run already checked every unit, before any
+    removal, in its own evaluate pass, and a removed sibling must not refuse the rest of its unit."""
     repo = archive_repo(bound.target)
     folder = Path(entry['receipt_dir'])
     key = folder, repo
@@ -755,10 +1017,14 @@ def inspect_archive(bound, entry, cache):
             raise Refused(f'verified-archive: missing receipt key {error.args[0]}') from None
         except (TypeError, ValueError, IndexError):
             raise Refused('verified-archive: malformed receipt fields') from None
-    source, members, pin = cache[key]
+    source, members, pin, units = cache[key]
+    if units is not None:
+        units.check_target(bound)
     archive_require(bound.target.is_relative_to(source), 'file is outside the archived unit')
     relative = bound.target.relative_to(source).as_posix()
     archive_require(relative in members, 'file absent from recovery members')
+    if units is not None and whole_units:
+        units.check_unit(units.unit_of[relative])
     size, expected = members[relative]
     archive_require(bound.info.st_size == size, 'size now differs from the recovery receipt')
     with os.fdopen(os.dup(bound.root_fd), 'rb') as stream:
@@ -1444,17 +1710,40 @@ def manifest_proofs(entries, targets):
     """The proof files and receipt folders that validated rows rely on: proofs as (owner row, role, path),
     folders as (owner row, path). A new kind lists its proof files here; every other row's target is
     then checked against them."""
-    proofs, folders = [], []
+    proofs, folders, staged = [], [], {}
     for index in targets:
         entry = entries[index]
         if entry['kind'] == 'retired-checkout':
             proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
         elif entry['kind'] == 'verified-archive':
-            folders.append((index, entry['receipt_dir']))
-            proofs += [(index, 'receipt', os.path.join(entry['receipt_dir'], name)) for name in RECEIPT_FILES]
+            folder = entry['receipt_dir']
+            folders.append((index, 'receipt_dir', folder))
+            proofs += [(index, 'receipt', os.path.join(folder, name)) for name in RECEIPT_FILES]
+            if folder not in staged:
+                staged[folder] = staged_proof_paths(folder)
+            for role, path, is_folder in staged[folder]:
+                (folders if is_folder else proofs).append((index, role, path))
         elif entry['kind'] == 'unreleased-bundle':
             proofs.append((index, 'authority file', entry['authority_file']))
     return proofs, folders
+
+
+def staged_proof_paths(folder):
+    """A staged receipt's other proof paths as (role, path, is_folder), read best effort: when the
+    receipts cannot be read, the row refuses itself and names no extra proofs."""
+    try:
+        records = read_archive_records(Path(folder))[0]
+        manifest, pack, recovery = records['MANIFEST.json'], records['pack.json'], records['recovery.json']
+        if not (isinstance(manifest, dict) and 'stage' in manifest and 'units' in manifest):
+            return []
+        download = recovery['download']
+        paths = [('stage', manifest['stage'], True), ('verify download', download, False),
+                 ('verify folder', os.path.dirname(download) if isinstance(download, str) else None, True),
+                 ('archive', pack['archive'], False), ('pack listing', pack['listing'], False),
+                 ('pack manifest', pack['manifest'], False)]
+    except (Refused, KeyError, TypeError, ValueError):
+        return []
+    return [(role, path, is_folder) for role, path, is_folder in paths if clean_absolute(path)]
 
 
 def present(path):
@@ -1512,11 +1801,11 @@ def manifest_conflicts(entries, targets, results):
         pairs = [(owner, role, path, contains, 'contains', 'is inside') if is_dir else
                  (owner, role, path, same, 'is', 'is') for owner, role, path in proofs]
         if is_dir:
-            pairs += [(owner, 'receipt_dir', folder, contains, 'contains', 'is inside')
-                      for owner, folder in folders]
+            pairs += [(owner, role, folder, contains, 'contains', 'is inside')
+                      for owner, role, folder in folders]
         else:
-            pairs += [(owner, 'receipt_dir', folder, lambda _, f: inside_folder(targets[index], f),
-                       'is inside', 'contains') for owner, folder in folders]
+            pairs += [(owner, role, folder, lambda _, f: inside_folder(targets[index], f),
+                       'is inside', 'contains') for owner, role, folder in folders]
         for owner, role, path, test, mine, theirs in pairs:
             if owner == index or frozenset((index, owner)) in paired:
                 continue  # one reason per pair of rows is enough to refuse both
@@ -1691,7 +1980,7 @@ def remove_entry(entry, home, plan, work_root):
         check_lsof(['--', str(target)])
         with check_path(target, home, archive_file=True) as bound:
             archive_require(bound.root_id() == plan['root'], 'file replaced since preview')
-            _, digest = inspect_archive(bound, entry, {})
+            _, digest = inspect_archive(bound, entry, {}, whole_units=False)
             archive_require(digest == plan['tree_sha256'], 'file or receipts changed since preview')
             confirm_root(bound)
             now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)

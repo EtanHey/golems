@@ -484,6 +484,289 @@ class GuardedRemoveTests(unittest.TestCase):
         self.write_archive_proof()
         self.assert_refused(entry, 'repository source')
 
+    # ------------------------------------------------------------ staged receipts (verified-archive)
+    # The W46 layout: the source is a whole <repo>/docs.local, packed from a copy (the stage) split
+    # into units. Every name below is synthetic.
+    STAGED_FILES = {'notes/a.txt': b'alpha', 'notes/b.txt': b'bravo', 'weave/deep/x/c.txt': b'charlie',
+                    'weave/deep/x/d.txt': b'delta'}
+
+    def staged_fixture(self, *, w46=None, units=('notes', 'weave/deep/x'), stage=None):
+        """w46: the proof tree (stage, receipts, verify copies, archives); default outside the repo.
+        Pass a path under <repo>/docs.local for the orchestrator case. stage overrides the stage path."""
+        repo = self.home / 'sample'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
+        (repo / '.gitignore').write_text('/docs.local/\n')
+        source = repo / 'docs.local'
+        w46 = w46 or self.home / 'w46'
+        stage = stage or w46 / 'stage' / 'sample' / 'docs.local'
+        folder = w46 / 'receipts' / 'sample'
+        archive = w46 / 'archives' / 'sample-docs.local.tar.zst'
+        download = w46 / 'verify' / 'sample' / archive.name
+        listing = archive.with_name(archive.name + '.listing.txt')
+        packed_manifest = w46 / 'state' / 'manifests' / 'pack-manifest.json'
+        for root in (source, stage):
+            for rel, data in self.STAGED_FILES.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+        for path in (archive, download, listing, packed_manifest):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'pack')
+        folder.mkdir(parents=True)
+        files = [dict(path=rel, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                 for rel, data in self.STAGED_FILES.items()]
+        total = sum(row['bytes'] for row in files)
+        pack = dict(archive=str(archive), bytes=100, sha256='a' * 64, status='ok')
+        self.proof = {
+            'verify': dict(pack, step='verify', local_path=None, drive_id='object', removed_at=None,
+                           uploaded_at='2026-01-01', verified_at='2026-01-02'),
+            'pack': dict(pack, step='pack', local_path=str(stage), held={}, source_bytes=total, md5='b' * 32,
+                         entries=len(files), listing=str(listing), manifest=str(packed_manifest),
+                         tree_fingerprint='c' * 64),
+            'recovery': dict(status='VERIFIED', drive_id='object', archive_bytes=100, sha256='a' * 64,
+                             download=str(download), files=len(files), bytes=total,
+                             members=[dict(row, path='docs.local/' + row['path']) for row in files]),
+            'MANIFEST': dict(source=str(source), unit='docs.local', stage=str(stage), units=list(units),
+                             files=files, total_bytes=total, archive='folder/' + archive.name, local=str(archive),
+                             partition_sha256='d' * 64, producer='fixture', restore='fixture', owner='fixture',
+                             host='fixture'),
+            'receipt': [dict(root=str(stage), status='CLEAR', heldMembers=0, held=[], reasons={},
+                             files=len(files), members=files)],
+        }
+        root = stage.stat()
+        entries = [dict(rel=rel, kind='d') for rel in ('notes', 'weave', 'weave/deep', 'weave/deep/x')]
+        entries += [dict(rel=row['path'], kind='f', size=row['bytes'], sha256=row['sha256']) for row in files]
+        self.packed = dict(version=1, local_path=str(stage), archive=str(archive), archive_sha256='a' * 64,
+                           root=dict(dev=root.st_dev, ino=root.st_ino), entries=entries, excluded=[],
+                           skipped_special=[], held={})
+        self.folder, self.source, self.stage, self.w46 = folder, source, stage, w46
+        self.archive, self.download, self.packed_manifest = archive, download, packed_manifest
+        self.write_staged_proof()
+        return [self.entry(source / rel, 'verified-archive', receipt_dir=str(folder)) for rel in self.STAGED_FILES]
+
+    def write_staged_proof(self, held=''):
+        """The pack manifest, then pack.json carrying its sha256, then the receipt folder."""
+        data = json.dumps(self.packed, sort_keys=True).encode()
+        self.packed_manifest.write_bytes(data)
+        self.proof['pack']['manifest_sha256'] = hashlib.sha256(data).hexdigest()
+        self.write_archive_proof(held)
+        for name in ('upload.json', 'scan-cache.json'):
+            (self.folder / name).write_text('{}')
+        (self.folder / 'upload-manifest.tsv').write_text('path|bytes|sha256\n')
+
+    def staged_verdicts(self, rows):
+        result = self.run_tool(rows)
+        return self.verdicts(result), result
+
+    def assert_staged_refused(self, rows, needle, verdicts=None):
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, verdicts or ['REFUSED'] * len(rows), result.stdout + result.stderr)
+        self.assertIn(needle, result.stdout)
+        return result
+
+    def test_staged_clean_every_member_eligible(self):
+        # Master refuses this shape: 'receipt unit does not match the repository source'.
+        rows = self.staged_fixture()
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 4, result.stdout + result.stderr)
+        self.assertNotIn('receipt unit does not match', result.stdout)
+
+    def test_staged_orchestrator_case_clean(self):
+        # The proof tree lies inside the source docs.local; no unit overlaps it.
+        rows = self.staged_fixture(w46=self.home / 'sample' / 'docs.local' / 'w46')
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 4, result.stdout + result.stderr)
+
+    def test_staged_apply_removes_a_whole_unit(self):
+        # Removing one member must not refuse its siblings at removal time.
+        rows = self.staged_fixture()
+        result = self.apply_with(rows)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('REMOVED'), 4, result.stdout)
+        for rel in self.STAGED_FILES:
+            self.assertFalse((self.source / rel).exists(), rel)
+            self.assertTrue((self.stage / rel).exists(), rel)
+        for path in (self.archive, self.download, self.packed_manifest, self.folder / 'MANIFEST.json'):
+            self.assertTrue(path.exists(), path)
+
+    def test_staged_pack_local_path_not_stage(self):
+        rows = self.staged_fixture()
+        self.proof['pack']['local_path'] = str(self.source)
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'pack.json local_path is not the stage')
+
+    def test_staged_scan_root_not_stage(self):
+        rows = self.staged_fixture()
+        self.proof['receipt'][0]['root'] = str(self.source)
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'receipt.json root is not the stage')
+
+    def test_staged_stage_named_unlike_source(self):
+        rows = self.staged_fixture(stage=self.home / 'w46' / 'stage' / 'sample' / 'copy')
+        self.assert_staged_refused(rows, 'stage is not a clean absolute copy path')
+
+    def test_staged_file_outside_every_unit(self):
+        rows = self.staged_fixture(units=('notes',))
+        self.assert_staged_refused(rows, 'a file lies outside every unit')
+
+    def test_staged_file_in_two_units(self):
+        rows = self.staged_fixture(units=('notes', 'weave', 'weave/deep/x'))
+        self.assert_staged_refused(rows, 'a file lies in two units')
+
+    def test_staged_duplicate_units(self):
+        rows = self.staged_fixture(units=('notes', 'weave/deep/x', 'notes'))
+        self.assert_staged_refused(rows, 'duplicate unit')
+
+    def test_staged_unit_with_parent_step(self):
+        rows = self.staged_fixture(units=('notes', 'weave/../weave/deep/x'))
+        self.assert_staged_refused(rows, 'a unit is not a clean relative path')
+
+    def test_staged_missing_staged_copy(self):
+        rows = self.staged_fixture()
+        (self.stage / 'notes/b.txt').unlink()
+        result = self.assert_staged_refused(rows, "unit 'notes' refused: a member's staged copy is missing",
+                                            ['REFUSED', 'REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+        # The reason names the unit, never the private file.
+        reasons = [line.split('\t')[4] for line in result.stdout.splitlines()[1:] if line.count('\t') >= 4]
+        self.assertFalse([why for why in reasons if 'b.txt' in why], reasons)
+
+    def test_staged_copy_differs(self):
+        rows = self.staged_fixture()
+        (self.stage / 'notes/b.txt').write_bytes(b'BRAVO')
+        self.assert_staged_refused(rows, "unit 'notes' refused: a member's staged copy differs from MANIFEST.json",
+                                   ['REFUSED', 'REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+
+    def test_staged_copy_is_a_symlink(self):
+        rows = self.staged_fixture()
+        copy = self.stage / 'notes/b.txt'
+        copy.unlink()
+        copy.symlink_to(self.source / 'notes/b.txt')
+        self.assert_staged_refused(rows, "a member's staged copy is not a regular file",
+                                   ['REFUSED', 'REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+
+    def test_staged_copy_is_the_original(self):
+        rows = self.staged_fixture()
+        copy = self.stage / 'notes/b.txt'
+        copy.unlink()
+        os.link(self.source / 'notes/b.txt', copy)
+        # Row b refuses on its own link count; row a refuses because its unit does.
+        result = self.assert_staged_refused(rows[:1], "a member's staged copy is the original itself")
+        self.assertIn("unit 'notes'", result.stdout)
+
+    def test_staged_original_changed_refuses_whole_unit(self):
+        rows = self.staged_fixture()
+        (self.source / 'notes/b.txt').write_bytes(b'BRAVO')
+        result = self.assert_staged_refused(rows, "unit 'notes' refused: a member's original no longer matches",
+                                            ['REFUSED', 'REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+        # The unchanged sibling refuses for its unit, not for its own bytes.
+        first = [line for line in result.stdout.splitlines() if line.endswith('a.txt') or 'notes/a.txt' in line][0]
+        self.assertIn("unit 'notes' refused", first)
+
+    def test_staged_manifest_edited_after_packing(self):
+        rows = self.staged_fixture()
+        data = b'BRAVO'
+        for root in (self.source, self.stage):
+            (root / 'notes/b.txt').write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        for record in (self.proof['MANIFEST']['files'], self.proof['receipt'][0]['members'],
+                       self.proof['recovery']['members']):
+            record[1]['sha256'] = digest
+        # The pack manifest still holds what was packed; only the receipt folder was edited.
+        data = self.packed_manifest.read_bytes()
+        self.write_archive_proof()
+        self.assertEqual(self.packed_manifest.read_bytes(), data)
+        self.assert_staged_refused(rows, 'MANIFEST.json disagrees with the pack manifest')
+
+    def test_staged_pack_manifest_edited(self):
+        rows = self.staged_fixture()
+        self.packed_manifest.write_bytes(self.packed_manifest.read_bytes() + b' ')
+        self.assert_staged_refused(rows, 'the pack manifest differs from pack.json manifest_sha256')
+
+    def test_staged_pack_manifest_missing(self):
+        rows = self.staged_fixture()
+        self.packed_manifest.unlink()
+        self.assert_staged_refused(rows, 'the pack manifest is missing or unreadable')
+
+    def test_staged_pack_manifest_other_pack(self):
+        rows = self.staged_fixture()
+        self.packed['archive_sha256'] = 'e' * 64
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the pack manifest names another pack')
+
+    def test_staged_stage_replaced_since_pack(self):
+        rows = self.staged_fixture()
+        self.packed['root']['ino'] += 1
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the stage is not the directory the pack read')
+
+    def test_staged_manifest_bound_by_its_own_bytes(self):
+        # When pack.json manifest_sha256 is MANIFEST.json's own sha256, the bytes bind it directly.
+        rows = self.staged_fixture()
+        self.packed_manifest.unlink()
+        self.write_archive_proof()
+        self.proof['pack']['manifest'] = str(self.folder / 'MANIFEST.json')
+        self.proof['pack']['manifest_sha256'] = hashlib.sha256(
+            (self.folder / 'MANIFEST.json').read_bytes()).hexdigest()
+        self.write_archive_proof()
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 4, result.stdout + result.stderr)
+
+    def test_staged_recovery_members_disagree(self):
+        rows = self.staged_fixture()
+        self.proof['recovery']['members'][0]['path'] = 'docs.local/notes/other.txt'
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'MANIFEST.json disagrees with recovery members')
+
+    def test_staged_two_scanner_results(self):
+        rows = self.staged_fixture()
+        self.proof['receipt'] *= 2
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'expected one scanner result in receipt.json')
+
+    def inside_source(self):
+        return self.staged_fixture(w46=self.home / 'sample' / 'docs.local' / 'w46')
+
+    def test_staged_target_inside_stage(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.stage / 'notes/a.txt', 'verified-archive',
+                                               receipt_dir=str(self.folder))], 'target is or lies inside the stage')
+
+    def test_staged_target_inside_receipt_folder(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.folder / 'upload.json', 'verified-archive',
+                                               receipt_dir=str(self.folder))], 'cannot remove a receipt')
+
+    def test_staged_target_is_verify_copy(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.download, 'verified-archive', receipt_dir=str(self.folder))],
+                                   'target is or lies inside the verify folder')
+
+    def test_staged_target_is_archive(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.archive, 'verified-archive', receipt_dir=str(self.folder))],
+                                   'target is or lies inside the archive')
+
+    def test_staged_target_is_pack_manifest(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.packed_manifest, 'verified-archive',
+                                               receipt_dir=str(self.folder))],
+                                   'target is or lies inside the pack manifest')
+
+    def test_staged_unit_contains_proof_tree(self):
+        # Orchestrator case: the proof tree sits under weave/, and a unit 'weave' would sweep it.
+        rows = self.staged_fixture(w46=self.home / 'sample' / 'docs.local' / 'weave' / 'w46',
+                                   units=('notes', 'weave'))
+        self.assert_staged_refused(rows, "unit 'weave' refused: the unit overlaps the stage",
+                                   ['ELIGIBLE', 'ELIGIBLE', 'REFUSED', 'REFUSED'])
+
+    def test_staged_stage_is_proof_for_other_rows(self):
+        # A build-output row that would sweep the stage of a staged row refuses, and so does that row.
+        output = self.home / 'proj' / 'dist'
+        rows = self.staged_fixture(stage=output / 'stage' / 'sample' / 'docs.local')
+        build = self.entry(output)
+        self.assert_conflict([build, rows[0]], [output, self.stage / 'notes/a.txt'])
+        preview = self.run_tool([build, rows[0]])
+        self.assertIn('contains the stage', preview.stdout)
+
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
         app = self.home / parent / name
