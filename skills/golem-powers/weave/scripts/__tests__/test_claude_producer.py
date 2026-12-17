@@ -129,6 +129,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.returncode, 2 if reason else 0, result.stdout)
         report = json.loads(result.stdout)
+        self.stdout = result.stdout
         self.report = report
         self.assertEqual(report["deliveries"], 0)
         if reason:
@@ -401,6 +402,57 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             dated("api-request", shapeHash="b"*128, requestDigest="sha256:" + "c"*64,
                   querySource="synthetic_source")], ["synthetic_source"])
         self.assertEqual(self.count_holds([self.report]), {"histogram": {}})
+
+    def test_api_fields_default_bytes(self):
+        # SHA-256 of complete synthetic stdout at 1f4af5a3, including the newline.
+        for typ, expected in [
+            ("api-request", "5c086ade872b4778e137ccc6f94f6338af323e0c142f36e2609750ff006bd732"),
+            ("api-request-shape", "de53ba76fdeef7e351a80d1194734442bd8f5d72e2845c540383b048a7c92726"),
+        ]:
+            row = dated(typ, shapeHash=False)
+            plain = self.invoke(ASK, row, reason="unsupported_record")
+            self.assertEqual(hashlib.sha256(self.stdout).hexdigest(), expected)
+            named = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+            self.assertEqual(named.pop("api_fields"), [dict(key="shapeHash", kind="not_string", shape="bool")])
+            self.assertEqual(named, plain)
+
+    def test_api_fields_shapes(self):
+        strings = [("af01", "hex/1-15"), ("sha256:" + "B"*64, "sha256_prefixed/16-128"),
+                   ("Z_"*65, "base64url/129+"), ("Z9"*8, "alnum/16-128"),
+                   ("private marker", "other/1-15"), ("", "other/0")]
+        for typ in ("api-request", "api-request-shape"):
+            for value, shape in strings + [(1, "int"), (1.5, "float"), (True, "bool"),
+                                           (None, "null"), ([], "list"), ({}, "dict")]:
+                row = dated(typ, shapeHash=value, **{"bad-key": {}, "unknown_2": value})
+                report = self.invoke(ASK, row, reason="unsupported_record",
+                                     flags=[NAME_UNLISTED, "--name-api-fields"])
+                string = isinstance(value, str)
+                fields = [dict(key="other", kind="unlisted_key", shape=None),
+                          dict(key="shapeHash", kind="pattern_mismatch" if string else "not_string", shape=shape),
+                          dict(key="unknown_2", kind="unlisted_key", shape=shape if string else None)]
+                self.assertEqual(report["api_fields"], fields)
+                counts = self.count_holds([report, report], "--name-api-fields")
+                self.assertEqual(counts["api_fields"], {
+                    f"{f['key']}|{f['kind']}|{f['shape'] or 'null'}": 2 for f in fields})
+                if string and value:
+                    self.assertNotIn(value, json.dumps([report, counts]))
+
+    def test_api_fields_refuse_labels(self):
+        producer = load_producer()
+        for change in [dict(key="bad-key"), dict(kind="unknown"), dict(shape="hex/16"),
+                       dict(shape="int"), dict(shape=None)]:
+            field = dict(key="shapeHash", kind="pattern_mismatch", shape="hex/1-15")
+            field.update(change)
+            row = dict(admitted=False, held="unsupported_record", at="validate_api_request:527",
+                       record_type="api-request", api_fields=[field])
+            with self.assertRaises(producer.Hold):
+                producer.batch_counts([json.dumps(row)], name_api_fields=True)
+
+    def test_api_fields_admission(self):
+        self.invoke(ASK, dated("api-request", shapeHash="b"*16), ANSWER, flags=["--name-api-fields"])
+        self.assertNotIn("api_fields", self.report)
+        self.assertEqual(self.count_holds([self.report], "--name-api-fields"),
+                         {"histogram": {}, "api_fields": {}})
 
     def test_api_request_closed_fields(self):
         marker = "private row body"
