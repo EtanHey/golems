@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove exact, enumerated directories under the passwd home from a manifest. Preview first; fail closed.
+"""Remove enumerated directories or verified archive members under the passwd home. Preview first.
 
 Usage:
   guarded-remove --manifest FILE                  # preview: verdict per entry + preview id
@@ -33,13 +33,14 @@ import time
 import unicodedata
 import zipfile
 
-KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'unreleased-bundle')
+KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'unreleased-bundle',
+         'verified-archive')
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
 UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'authority_line'}
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
-             'unreleased-bundle': UNRELEASED_KEYS}
+             'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'}}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
 # Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
@@ -204,6 +205,15 @@ def validate_entry(entry, home):
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
+    if kind == 'verified-archive':
+        folder = entry['receipt_dir']
+        if (not Path(folder).is_relative_to(home) or str(Path(folder)) != folder or
+                '..' in Path(folder).parts or any(c in folder for c in '\0\n\r\t$') or set(folder) & GLOB_CHARS):
+            raise Refused('verified-archive: receipt_dir must be a literal absolute path under the home')
+        if target.is_relative_to(folder):
+            raise Refused('verified-archive: cannot remove a receipt')
+        if 'docs.local' not in rel.parts[1:-1]:
+            raise Refused('verified-archive: expected a file inside a repository docs.local')
     if kind == 'release-asset-copy':
         release = entry.get('release')
         if not isinstance(release, dict) or set(release) != {'repo', 'tag'} or not all(
@@ -310,7 +320,7 @@ def check_overlaps(paths):
 # ---------------------------------------------------------------- filesystem checks (fd-bound)
 
 class Bound:
-    """Open directory fds for the target's parent and the target itself, reached from / one
+    """Open fds for the target's parent and the target itself, reached from / one
     component at a time with O_NOFOLLOW. Every later check and the removal go through them."""
 
     def __init__(self, target, parent_fd, root_fd, info):
@@ -358,7 +368,7 @@ def open_dir(name, dir_fd, where):
         raise error
 
 
-def open_parent(target):
+def open_parent(target, *, mount_root=None):
     """Open target's parent from / with O_NOFOLLOW, checking each component's spelling."""
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     current = Path('/')
@@ -367,8 +377,13 @@ def open_parent(target):
             current = current / part
             check_spelling(fd, part, current)
             child = open_dir(part, fd, current)
-            os.close(fd)
-            fd = child
+            previous, fd = fd, child
+            try:
+                if (mount_root is not None and current != mount_root and current.is_relative_to(mount_root)
+                        and os.fstat(fd).st_dev != os.fstat(previous).st_dev):
+                    raise Refused('path crosses a mount point')
+            finally:
+                os.close(previous)
         check_spelling(fd, target.name, target)
         return fd
     except BaseException:
@@ -376,17 +391,23 @@ def open_parent(target):
         raise
 
 
-def check_path(target, home):
-    """Refuse symlinks anywhere on the path, alias spellings, non-directories, repos and mount
-    points. Returns a Bound holding the parent and target fds; the caller closes it."""
-    parent_fd = open_parent(target)
+def check_path(target, home, *, archive_file=False):
+    """Bind one directory or archive member. Refuse links, aliases, repos and mount points.
+    The caller closes the parent and target fds."""
+    parent_fd = open_parent(target, mount_root=home if archive_file else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        if not stat.S_ISDIR(info.st_mode):
-            raise Refused('path is not a directory')
-        root_fd = open_dir(target.name, parent_fd, target)
+        if archive_file:
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused('verified-archive: expected one regular file')
+            root_fd = os.open(target.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              dir_fd=parent_fd)
+        else:
+            if not stat.S_ISDIR(info.st_mode):
+                raise Refused('path is not a directory')
+            root_fd = open_dir(target.name, parent_fd, target)
     except BaseException:
         os.close(parent_fd)
         raise
@@ -396,12 +417,16 @@ def check_path(target, home):
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
-        try:
-            os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
-            raise Refused('path is a Git repository root')
-        except FileNotFoundError:
-            pass
-        label = deny_class(target.name, target.relative_to(home).parts[:-1])
+        if archive_file:
+            if bound.info.st_nlink != 1:
+                raise Refused('verified-archive: link count must be one')
+        else:
+            try:
+                os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
+                raise Refused('path is a Git repository root')
+            except FileNotFoundError:
+                pass
+        label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, archive_file)
         if label:
             raise Refused(f'path name matches the {label} deny list')
     except BaseException:
@@ -519,14 +544,210 @@ def compare_trees(observed, release):
 
 
 def unused(target):
+    check_lsof(['+D', str(target)])
+
+
+class Busy(Refused):
+    pass
+
+
+def check_lsof(args):
     try:
-        result = subprocess.run(['lsof', '-nP', '+D', str(target)], capture_output=True, timeout=300)
+        result = subprocess.run(['lsof', '-nP', *args], capture_output=True, timeout=300)
     except (OSError, subprocess.SubprocessError) as error:
         raise Refused(f'cannot run lsof to prove the path unused ({type(error).__name__})') from None
+    if args[0] == '--' and (result.stderr or result.returncode not in (0, 1)):
+        raise Refused('lsof error: cannot prove the path unused')
     if result.returncode == 0 or result.stdout:
-        raise Refused('busy: a process has a file open under the path')
+        raise Busy('busy: a process has a file open under the path')
     if result.returncode != 1 or result.stderr:
         raise Refused('lsof error: cannot prove the path unused')
+
+
+def check_archive_busy(batch):
+    """One lsof scan for a clean batch. Split busy batches to identify the open files."""
+    try:
+        check_lsof(['--', *(row['path'] for row in batch)])
+    except Refused as error:
+        if len(batch) > 1 and isinstance(error, Busy):
+            mid = len(batch) // 2
+            check_archive_busy(batch[:mid])
+            check_archive_busy(batch[mid:])
+        else:
+            for row in batch:
+                row.update(verdict='REFUSED', why=str(error))
+
+
+# ---------------------------------------------------------------- verified archive members
+
+def archive_require(ok, message):
+    if not ok:
+        raise Refused('verified-archive: ' + message)
+
+
+def archive_repo(target):
+    """Ask Git from the actual parent so a nested checkout cannot borrow an outer ignore rule."""
+    def git(folder, *args, data=None):
+        try:
+            result = subprocess.run(['git', '-C', str(folder), *args], input=data, capture_output=True,
+                                    timeout=30, env=git_env())
+        except (OSError, subprocess.SubprocessError):
+            raise Refused('verified-archive: cannot run git') from None
+        return result.stdout if result.returncode == 0 and not result.stderr else None
+
+    top = git(target.parent, 'rev-parse', '--show-toplevel')
+    archive_require(top, 'cannot establish the Git repository root')
+    repo = Path(os.fsdecode(top.removesuffix(b'\n')))
+    archive_require(target.is_relative_to(repo / 'docs.local'), 'outside the repository docs.local')
+    paths = b'docs.local/\0' + os.fsencode(target.relative_to(repo)) + b'\0'
+    archive_require(git(repo, 'check-ignore', '--stdin', '-z', data=paths) == paths,
+                    'docs.local or file is not ignored by the repository')
+    return repo
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate key')
+    return obj
+
+
+def invalid_constant(value):
+    raise ValueError('invalid JSON constant')
+
+
+MAX_RECEIPT_BYTES = 16 * 1024 * 1024
+
+
+def read_archive_records(folder):
+    """Read the proof as regular files through one directory fd. Never echo private values."""
+    try:
+        fd = open_parent(folder)
+        try:
+            directory = open_dir(folder.name, fd, folder)
+        finally:
+            os.close(fd)
+    except (Refused, OSError):
+        raise Refused('verified-archive: cannot open receipt_dir without symlinks') from None
+    records, pins = {}, {}
+    try:
+        for name in ('verify.json', 'recovery.json', 'MANIFEST.json', 'receipt.json', 'held.tsv', 'pack.json'):
+            try:
+                check_spelling(directory, name, name)
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+                with os.fdopen(fd, 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise ValueError
+                    data = stream.read(MAX_RECEIPT_BYTES + 1)
+                if len(data) > MAX_RECEIPT_BYTES:
+                    raise ValueError
+                pins[name] = sha256_bytes(data)
+                text = data.decode('utf-8')
+                if name == 'held.tsv':
+                    if text.splitlines() != ['path\treasons']:
+                        raise ValueError
+                else:
+                    records[name] = json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+            except (OSError, ValueError, Refused, RecursionError):
+                raise Refused(f'verified-archive: missing, unreadable or invalid {name}'
+                              + (' (possible scanner HOLD)' if name == 'held.tsv' else '')) from None
+    finally:
+        os.close(directory)
+    return records, sha256_bytes(canonical_json(pins))
+
+
+def archive_members(rows, label):
+    archive_require(isinstance(rows, list) and rows, f'invalid {label}')
+    members = {}
+    for row in rows:
+        path, size, digest = row['path'], row['bytes'], row['sha256']
+        archive_require(isinstance(path, str) and not set(path.split('/')) & {'', '.', '..'}
+                        and type(size) is int and size >= 0 and isinstance(digest, str)
+                        and re.fullmatch('[0-9a-f]{64}', digest), f'invalid member in {label}')
+        archive_require(path not in members, f'duplicate member in {label}')
+        members[path] = size, digest
+    return members
+
+
+def archive_index(folder, repo):
+    records, pin = read_archive_records(folder)
+    verify, recovery = records['verify.json'], records['recovery.json']
+    manifest, pack = records['MANIFEST.json'], records['pack.json']
+    scans = records['receipt.json']
+    archive_require(isinstance(scans, list) and len(scans) == 1, 'expected one scanner result in receipt.json')
+    scan = scans[0]
+    archive_require(verify['step'] == 'verify' and verify['status'] == 'ok'
+                    and verify['removed_at'] is None and all(isinstance(verify[k], str) and verify[k].strip()
+                    for k in ('verified_at', 'uploaded_at')), 'verify.json status is not verified')
+    archive_require(recovery['status'] == 'VERIFIED', 'recovery.json status is not VERIFIED')
+    archive_require(isinstance(verify['drive_id'], str) and verify['drive_id'].strip()
+                    and verify['drive_id'] == recovery['drive_id'], 'drive_id mismatch')
+    archive_require(pack['step'] == 'pack' and pack['status'] == 'ok', 'pack.json status is not ok')
+    archive_require(re.fullmatch('[0-9a-f]{64}', verify['sha256'])
+                    and verify['sha256'] == recovery['sha256'] == pack['sha256'], 'pack sha256 mismatch')
+    sizes = (verify['bytes'], recovery['archive_bytes'], pack['bytes'])
+    archive_require(all(type(n) is int and n > 0 for n in sizes) and len(set(sizes)) == 1, 'pack size mismatch')
+
+    # The verify step records the archive, but leaves local_path null. The pack step
+    # records the source. Require both links, including the scanner's absolute root.
+    source, archive = Path(manifest['source']), Path(verify['archive'])
+    archive_require(source.is_relative_to(repo / 'docs.local') and '..' not in source.parts
+                    and str(source) == manifest['source'] == pack['local_path'] == scan['root']
+                    and source.name == manifest['unit'] and folder.name == repo.name,
+                    'receipt unit does not match the repository source')
+    download = Path(recovery['download'])
+    archive_require(archive.is_absolute() and str(archive) == pack['archive'] == verify['archive'] == manifest['local']
+                    and verify['local_path'] in (None, str(source))
+                    and Path(manifest['archive']).name == archive.name == download.name
+                    and download.is_absolute() and '..' not in archive.parts and '..' not in download.parts
+                    and archive != download, 'archive path mismatch')
+    archive_require(scan['status'] == 'CLEAR' and type(scan['heldMembers']) is int and scan['heldMembers'] == 0
+                    and scan['held'] == [] and scan['reasons'] == {} and pack['held'] == {}, 'scanner HOLD')
+
+    members = archive_members(manifest['files'], 'MANIFEST.json')
+    for copy in (archive, download):
+        if copy.is_relative_to(source):
+            archive_require(copy.relative_to(source).as_posix() not in members, 'pack copies are not eligible')
+    restored = archive_members(recovery['members'], 'recovery members')
+    archive_require({source.name + '/' + p: value for p, value in members.items()} == restored,
+                    'MANIFEST.json disagrees with recovery members')
+    archive_require(archive_members(scan['members'], 'receipt.json') == members,
+                    'scanner members disagree with MANIFEST.json')
+    total = sum(size for size, _ in members.values())
+    archive_require(all(type(n) is int and n == len(members) for n in (scan['files'], recovery['files']))
+                    and all(type(n) is int and n == total for n in
+                            (manifest['total_bytes'], recovery['bytes'], pack['source_bytes'])),
+                    'member count or byte total mismatch')
+    return source, members, pin
+
+
+def file_identity(info):
+    return [info.st_dev, *identity_row('.', info)[1:], info.st_ctime_ns, info.st_nlink]
+
+
+def inspect_archive(bound, entry, cache):
+    repo = archive_repo(bound.target)
+    folder = Path(entry['receipt_dir'])
+    key = folder, repo
+    if key not in cache:
+        try:
+            cache[key] = archive_index(folder, repo)
+        except KeyError as error:
+            raise Refused(f'verified-archive: missing receipt key {error.args[0]}') from None
+        except (TypeError, ValueError, IndexError):
+            raise Refused('verified-archive: malformed receipt fields') from None
+    source, members, pin = cache[key]
+    archive_require(bound.target.is_relative_to(source), 'file is outside the archived unit')
+    relative = bound.target.relative_to(source).as_posix()
+    archive_require(relative in members, 'file absent from recovery members')
+    size, expected = members[relative]
+    archive_require(bound.info.st_size == size, 'size now differs from the recovery receipt')
+    with os.fdopen(os.dup(bound.root_fd), 'rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    archive_require(digest == expected, 'sha256 now differs from the recovery receipt')
+    identity = file_identity(bound.info)
+    archive_require(file_identity(os.fstat(bound.root_fd)) == identity, 'file changed while checking it')
+    return bound.info.st_blocks * 512, sha256_bytes(canonical_json([identity, digest, pin]))
 
 
 # ---------------------------------------------------------------- release verification
@@ -965,6 +1186,7 @@ def unreleased_late_checks(checks, bound, entry, target, result):
 def evaluate(entries, home, releases):
     """Return one result dict per manifest entry. Never deletes."""
     results, targets = [], {}
+    archives, files = {}, []
     for index, entry in enumerate(entries):
         result = {'index': index, 'path': entry.get('path') if isinstance(entry, dict) else None,
                   'kind': entry.get('kind') if isinstance(entry, dict) else None, 'bytes': None}
@@ -983,6 +1205,13 @@ def evaluate(entries, home, releases):
             continue
         entry, target = entries[index], Path(path)
         try:
+            if entry['kind'] == 'verified-archive':
+                with check_path(target, home, archive_file=True) as bound:
+                    result['bytes'], result['tree_sha256'] = inspect_archive(bound, entry, archives)
+                    result['root'] = bound.root_id()
+                result.update(verdict='ELIGIBLE', why='all checks passed')
+                files.append(result)
+                continue
             checks = None
             if entry['kind'] == 'unreleased-bundle':
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
@@ -1008,6 +1237,8 @@ def evaluate(entries, home, releases):
             result.update(verdict='REFUSED', why=f'filesystem error: {type(error).__name__}: {error.strerror}')
         except Exception as error:
             result.update(verdict='REFUSED', why=f'unexpected error: {type(error).__name__}: {error}')
+    for start in range(0, len(files), 128):
+        check_archive_busy(files[start:start + 128])
     return results
 
 
@@ -1087,6 +1318,18 @@ def remove_entry(entry, home, plan):
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
     the store) first, then the tree identity walk, then the owner record and the process list as
     the last reads before the removal, so neither can change unseen behind a slow check."""
+    if entry['kind'] == 'verified-archive':
+        target = validate_entry(entry, home)
+        check_lsof(['--', str(target)])
+        with check_path(target, home, archive_file=True) as bound:
+            archive_require(bound.root_id() == plan['root'], 'file replaced since preview')
+            _, digest = inspect_archive(bound, entry, {})
+            archive_require(digest == plan['tree_sha256'], 'file or receipts changed since preview')
+            confirm_root(bound)
+            now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+            archive_require(file_identity(now) == file_identity(bound.info), 'file changed before unlink')
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
     unused(Path(entry['path']))
     target = validate_entry(entry, home)
     unreleased = entry['kind'] == 'unreleased-bundle'
