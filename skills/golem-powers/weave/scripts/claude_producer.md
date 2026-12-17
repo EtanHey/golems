@@ -121,6 +121,14 @@ python3 -I -B claude_producer.py --name-unlisted-types PIN.json EXPECTED_PIN_SHA
 python3 -I -B claude_producer.py --counts --name-unlisted-types < reports.jsonl > counts.json
 ```
 
+`--name-api-fields` is also off by default. It prints key names and closed
+classes only for failures in `validate_api_request`. Each entry in
+`api_fields` has a key (or `other` for names outside
+`[A-Za-z][A-Za-z0-9_]{0,39}`), failure kind and shape. String shapes
+combine a character class with a length bucket. Unlisted non-string
+values have a null shape. Pass the flag again with `--counts` for totals
+by `key|kind|shape`. Both diagnostic flags can be used together.
+
 Collect one stdout JSON line per invocation from the same installation.
 To generate the batch counts, run
 

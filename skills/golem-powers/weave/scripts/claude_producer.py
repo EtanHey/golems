@@ -1,7 +1,7 @@
 """Screen one reviewed Claude census unit locally. No discovery, redaction or delivery.
 
-python3 -I -B claude_producer.py [--name-unlisted-types] PIN.json EXPECTED_PIN_SHA256 NEW_PRIVATE_DIRECTORY
-See claude_producer.md for the private input contract.
+python3 -I -B claude_producer.py [--name-unlisted-types] [--name-api-fields] PIN.json EXPECTED_PIN_SHA256 NEW_PRIVATE_DIRECTORY
+--name-api-fields prints key names and closed classes only. See claude_producer.md.
 """
 from collections import Counter
 from contextlib import closing
@@ -67,7 +67,7 @@ def category(obj, allowed):
     return value if isinstance(value, str) and value in allowed else "other"
 
 
-def diagnostic(exc, *, name_unlisted_types=False):
+def diagnostic(exc, *, name_unlisted_types=False, name_api_fields=False):
     # Keep only this module's frames. Skip need itself to identify its caller.
     at = "main:0"
     row = block = None
@@ -82,17 +82,16 @@ def diagnostic(exc, *, name_unlisted_types=False):
                 block = frame.f_locals.get("block")
         tb = tb.tb_next
     row = row if isinstance(row, dict) else {}
-    message = row.get("message")
-    return dict(at=at, record_type=record_label(row.get("type"), name_unlisted_types),
+    labels = dict(at=at, record_type=record_label(row.get("type"), name_unlisted_types),
                 block_type=category(block, BLOCK_TYPES),
                 record_shape=dict(has_timestamp="timestamp" in row, has_message="message" in row,
                                   has_content_key="content" in row or
-                                  isinstance(message, dict) and "content" in message))
+                                  isinstance(row.get("message"), dict) and "content" in row["message"]))
+    return add_api_fields(labels, row) if name_api_fields and at.startswith("validate_api_request:") else labels
 
 
-def batch_counts(lines, *, name_unlisted_types=False):
-    """Reduce JSONL stdout from this installation without copying unit fields."""
-    histogram = {}
+def batch_counts(lines, *, name_unlisted_types=False, name_api_fields=False):
+    histogram, fields = {}, Counter()
     reasons = set("""
         digest scope adjudicate uncertainty identity coverage prior_identity outside_child parent
         refused_span media unsupported_record unsupported_block blob cutoff other_cwd empty
@@ -107,12 +106,13 @@ def batch_counts(lines, *, name_unlisted_types=False):
         report = json.loads(line)
         if report["admitted"] is True:
             continue
-        reason = report.get("held", report.get("deferred"))
-        at = report["at"]
+        reason, at = report.get("held", report.get("deferred")), report["at"]
         need(reason in reasons and at in sites, "scope")
         bucket = histogram.setdefault(reason, {}).setdefault(at, Counter())
         bucket[record_label(report["record_type"], name_unlisted_types)] += 1
-    return dict(histogram=histogram)
+        if name_api_fields:
+            fields.update(api_field_counts(report))
+    return dict(histogram=histogram, api_fields=fields) if name_api_fields else dict(histogram=histogram)
 
 
 class Hold(Exception):
@@ -475,11 +475,11 @@ def check_workspace(dest):
 def main():
     os.umask(0o077)
     counts = initial_counts()
-    args, name_unlisted_types = parse_options(sys.argv[1:])
+    args, options = parse_options(sys.argv[1:])
     try:
         need(sys.flags.isolated and sys.dont_write_bytecode, "isolation")
         if args == ["--counts"]:
-            print(json.dumps(batch_counts(sys.stdin, name_unlisted_types=name_unlisted_types)))
+            print(json.dumps(batch_counts(sys.stdin, **options)))
             return 0
         pin, expected, dest = args
         dest = Path(dest).absolute()
@@ -499,7 +499,7 @@ def main():
         # No input paths, diagnostics, scanner stdout or source digests on a hold.
         reason = str(exc) if isinstance(exc, Hold) else "invalid_or_changed"
         key = "deferred" if reason == "size" else "held"
-        labels = diagnostic(exc, name_unlisted_types=name_unlisted_types)
+        labels = diagnostic(exc, **options)
         print(json.dumps({key: reason, "admitted": False, "deliveries": 0, **counts, **labels}))
         return 2
     print(json.dumps(report))
@@ -561,12 +561,77 @@ def initial_counts():
                 skipped={typ: 0 for typ in sorted(SKIP_TYPES)}, skipped_queue=0)
 
 
+API_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
+JSON_SHAPES = {int: "int", float: "float", bool: "bool", type(None): "null", list: "list", dict: "dict"}
+STRING_CLASSES = {
+    "hex": re.compile(r"[0-9a-fA-F]+"),
+    "sha256_prefixed": re.compile(r"sha256:[0-9a-fA-F]{64}"),
+    "alnum": re.compile(r"[A-Za-z0-9]+"),
+    "base64url": re.compile(r"[A-Za-z0-9_-]+"),
+}
+STRING_SHAPES = {f"{name}/{bucket}" for name in (*STRING_CLASSES, "other")
+                 for bucket in ("0", "1-15", "16-128", "129+")}
+FIELD_SHAPES = {
+    "not_string": set(JSON_SHAPES.values()),
+    "pattern_mismatch": STRING_SHAPES,
+    "unlisted_key": STRING_SHAPES | {None},
+}
+
+
+def string_shape(value):
+    name = next((name for name, pattern in STRING_CLASSES.items() if pattern.fullmatch(value)), "other")
+    size = len(value)
+    bucket = "0" if not size else "1-15" if size < 16 else "16-128" if size <= 128 else "129+"
+    return f"{name}/{bucket}"
+
+
+def add_api_fields(labels, row):
+    fields = API_FIELDS[row["type"]]
+    failures = []
+    for key in row.keys() - API_ENVELOPE:
+        value = row[key]
+        if key not in fields:
+            kind = "unlisted_key"
+            shape = string_shape(value) if isinstance(value, str) else None
+        elif not isinstance(value, str):
+            kind, shape = "not_string", JSON_SHAPES[type(value)]
+        elif not fields[key].fullmatch(value):
+            kind, shape = "pattern_mismatch", string_shape(value)
+        else:
+            continue
+        label = key if key in fields or API_KEY.fullmatch(key) else "other"
+        failures.append(dict(key=label, kind=kind, shape=shape))
+    labels["api_fields"] = sorted(failures, key=lambda f: (f["key"], f["kind"], f["shape"] or ""))
+    return labels
+
+
+def api_field_counts(report):
+    if "api_fields" not in report:
+        return
+    fields = report["api_fields"]
+    need(report["at"].startswith("validate_api_request:") and report["record_type"] in API_FIELDS
+         and report.get("held") == "unsupported_record" and isinstance(fields, list), "scope")
+    for field in fields:
+        need(isinstance(field, dict) and field.keys() == {"key", "kind", "shape"}, "scope")
+        key, kind, shape = field["key"], field["kind"], field["shape"]
+        need(isinstance(key, str) and API_KEY.fullmatch(key) and isinstance(kind, str)
+             and kind in FIELD_SHAPES and (shape is None or isinstance(shape, str))
+             and shape in FIELD_SHAPES[kind], "scope")
+        yield f"{key}|{kind}|{shape or 'null'}"
+
+
 def parse_options(args):
-    # The original three positional arguments may themselves be named like flags.
-    flag = "--name-unlisted-types"
-    if len(args) in (2, 4) and args.count(flag) == 1:
-        return [arg for arg in args if arg != flag], True
-    return args, False
+    # Preserve three positional paths even when their names look like flags.
+    types, fields = "--name-unlisted-types", "--name-api-fields"
+    if len(args) in (2, 4):
+        for flag, option in ((types, "name_unlisted_types"), (fields, "name_api_fields")):
+            if args.count(flag) == 1:
+                return [arg for arg in args if arg != flag], {option: True}
+    if len(args) in (3, 5) and args.count(types) == args.count(fields) == 1:
+        rest = [arg for arg in args if arg not in (types, fields)]
+        if len(rest) == 3 or rest == ["--counts"]:
+            return rest, dict(name_unlisted_types=True, name_api_fields=True)
+    return args, {}
 
 
 if __name__ == "__main__":
