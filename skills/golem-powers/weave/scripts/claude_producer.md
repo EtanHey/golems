@@ -73,15 +73,31 @@ Only `api-request-shape` allows optional `version` and `shape`. The version
 has one to three numeric parts and an optional suffix. It must fully match
 `[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}(?:[-+][0-9A-Za-z.]{1,24})?`.
 Because the selector skips the body, the producer checks the entire shape
-as structure so free text cannot ride along in a nested field.
+so free text cannot ride along in a nested field unseen. The skip writes
+nothing from the record, so the check is not what keeps the text private.
+It does two jobs: an unknown format fails closed, and text the reader would
+lose by the skip must already be in the unit's view.
 
-- The root is an object. Objects and lists nest at most eight levels including
-  the root. Each list has at most 4,096 items.
-- Keys fully match `[A-Za-z_][A-Za-z0-9_.:-]{0,63}`. Leaves are integers,
-  finite floats, booleans, null or strings matching `[A-Za-z0-9_.:/+-]{0,64}` in full.
-- Sorted, compact JSON for the shape must fit in 65,536 bytes.
+- The root is an object. Keys fully match `[A-Za-z_][A-Za-z0-9_.:-]{0,63}`.
+  Leaves are integers, finite floats, booleans, null or strings.
+- The walk stops and holds at the first object or list nested deeper than 32
+  levels including the root, the first list over 65,536 items, or once the
+  compact JSON charged so far (ASCII escapes, as `json.dumps` writes it)
+  passes 4,194,304 bytes.
+- A string matching `[A-Za-z0-9_.:/+-]{0,64}` in full is structure. Any other
+  string is free text. The producer keeps the distinct free-text strings in
+  memory until the unit ends and never writes, hashes or reports them.
 
 Any extra field or invalid value holds the unit with `unsupported_record`.
+
+After the last record, every free-text string must appear, as a substring,
+in text a projected record carries: an event body (user text, assistant text
+or a tool result), thinking that the projection counts and omits by policy,
+or any string inside a tool call's arguments, which the view shows
+JSON-encoded. Text from skipped rows does not count. A record later in the
+unit can cover a shape that came before it. Any string not found holds the
+whole unit with `uncovered_text` at the `covered` site, with record type
+`api-request-shape`.
 
 ## Outputs
 
@@ -135,21 +151,15 @@ classes only for failures in `validate_api_request`. Each entry in
 `[A-Za-z][A-Za-z0-9_]{0,39}`), failure kind and shape. String shapes
 combine a character class with a length bucket. Unlisted non-string
 values have a null shape. A failed `shape` reports `shape_rule` with one of
-`not_object`, `depth`, `size`, `key_name`, `leaf_type`, `leaf_text` or
-`list_length`. Only a `leaf_text` failure adds `shape_leaf` entries. The diagnostic walk
-checks strings up to 32 container levels, 65,536 items per list and 4 MiB of compact JSON.
-These limits do not affect admission. Entries include `char:<name>` for each disallowed class
-seen (printable ASCII names, `control` or `non_ascii`) and `len:65-128`, `len:129-1024` or
-`len:1025+` for leaves over 64 characters. A complete walk counts failing strings with
-`leaves:1`, `leaves:2-15`, `leaves:16-128` or `leaves:129+`. A partial walk keeps the classes
-seen so far and replaces the count with the first stop reason, `walk:depth`, `walk:list_length`
-or `walk:size`.
+`not_object`, `key_name`, `leaf_type`, `depth`, `list_length` or `size`.
 
-Each walk reports one compact JSON byte range charged through the stop or completion
-(`bytes:0-65536`, `bytes:65537-262144`, `bytes:262145-1048576`, `bytes:1048577-4194304` or
-`bytes:4194305+` for a size stop) and one deepest container level, counting the root as 1
-(`depth:1-8`, `depth:9-16`, `depth:17-32` or `depth:33+` for a depth stop).
-These entries print no value, path, key name or position. Counts total by `shape|shape_leaf|<token>`.
+An `uncovered_text` hold reports `shape_rule` `uncovered_text` and `shape_leaf`
+entries for the distinct uncovered strings across the unit: `char:<name>` for each
+disallowed class seen (printable ASCII names, `control` or `non_ascii`), `len:65-128`,
+`len:129-1024` or `len:1025+` for strings over 64 characters, and one count,
+`leaves:1`, `leaves:2-15`, `leaves:16-128` or `leaves:129+`. `--counts` accepts
+`shape_leaf` and `uncovered_text` only from that site. These entries print no value,
+path, key name or position. Counts total by `shape|shape_leaf|<token>`.
 Nested names and values stay private. Pass the flag again with `--counts` for totals
 by `key|kind|shape`. Both diagnostic flags can be used together.
 
