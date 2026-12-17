@@ -523,12 +523,21 @@ def load_config(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inventory', action='store_true')
+    parser.add_argument('--installed-release', action='store_true',
+                        help='print the version from HOME/.golems/release.json and nothing else')
     parser.add_argument('--config', default=os.environ.get('RATCHET_SKILL_CONFIG', str(Path.home() / '.golems/ratchet/installed-skills.json')))
     parser.add_argument('--check-config', action='store_true')
     parser.add_argument('--requirements')
     parser.add_argument('--left'); parser.add_argument('--right')
     args = parser.parse_args()
     try:
+        # Same reader the parity row uses (installed_release). Missing is a distinct failure from unreadable.
+        if args.installed_release:
+            release = installed_release(Path.home())
+            if release is None:
+                raise ValueError('release.json missing')
+            print(release['version'])
+            return 0
         if args.inventory:
             dirs = globals().get('INVENTORY_CLAUDE_CONFIG_DIRS', DEFAULT_CLAUDE_CONFIG_DIRS)
             print(json.dumps(inventory(dirs), sort_keys=True)); return 0

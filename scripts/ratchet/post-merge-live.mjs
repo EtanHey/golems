@@ -43,6 +43,26 @@ function releaseCheck({ tag, version }, deadline) {
   const missing = [`golems-${version}.tar.gz`, 'SHA256SUMS', 'MANIFEST.json'].filter(name => !uploaded.has(name));
   return missing.length ? `assets not uploaded: ${missing.join(', ')}` : null;
 }
+function shellQuote(value) {
+  return /^[A-Za-z0-9@%+=:,./_-]+$/.test(value) ? value : `'${String(value).replaceAll("'", `'\\''`)}'`;
+}
+function replayCommand(options) {
+  const parts = ['scripts/ratchet/post-merge-live.sh'];
+  for (const flag of ['--merged-pr', '--batch', '--lease-pr', '--lease-repo', '--release-wait-min', '--no-sync-m1', '--close-short']) {
+    if (options[flag]) parts.push(flag, shellQuote(options[flag]));
+  }
+  return parts.join(' ');
+}
+// The parity row's local version is installed_release(Path.home())['version'] (HOME/.golems/release.json).
+// Missing (no file) and unreadable are different failures; both stop the receipt.
+function readM4InstalledVersion() {
+  const r = spawnSync('python3', ['-B', root + 'scripts/ratchet/installed-skills.py', '--installed-release'],
+    { encoding: 'utf8', cwd: root });
+  const stderr = (r.stderr ?? '').trim();
+  const version = (r.stdout ?? '').trim();
+  if (r.status !== 0 || !version || version.includes('\n')) return { ok: false, missing: /release\.json missing/.test(stderr) };
+  return { ok: true, version };
+}
 function waitForRelease(target, minutes) {
   const deadline = Date.now() + minutes * 60_000;
   let last;
@@ -67,8 +87,9 @@ try {
   }
   // AIDEV-NOTE: never auto-pick a lease. A borrowed branch that moves mid-receipt denies the token (#1007,
   // FV3 TLA+ LiveReceiptIsolated). Fail closed before any side effect; see docs/architecture/post-merge-live-lease.md.
-  // Order: arguments -> lease lookup and validation (read-only gh/git) -> hook install/status -> live rows. The hook
-  // install changes the machine, so it runs only after a valid lease exists.
+  // Order: arguments -> lease lookup and validation (read-only gh/git) -> hook install/status ->
+  // M1 authorization unless skipped -> M4 release check and wait only for authorized sync -> live rows.
+  // The hook install changes the machine, so it runs only after a valid lease exists.
   if (!options['--lease-pr']) throw new Error('--lease-pr is required: pass an open PR you own and will not push during the receipt '
     + '(usage: post-merge-live.sh --merged-pr N --lease-pr <your PR> [--lease-repo <its clean worktree>]; '
     + 'see docs/architecture/post-merge-live-lease.md)');
@@ -197,8 +218,7 @@ try {
   // Attribution by the sticky's own identity, never by clock (Codex r1 #1368): a retry that dies before posting must not claim it.
   let before; try { before = findSticky() ?? null; } catch { before = undefined; }
   // AIDEV-NOTE: the M1 side belongs to sync-m1.py (Etan #32 standing authorization, verify, back up, install, marker);
-  // this script only asks for it. Order: lease -> hook install (moves hooks-live to master) -> authorization ->
-  // bounded release wait -> live-rows.sh --sync-m1. Never create or fake the authorization file.
+  // this script only asks for it. Never create or fake the authorization file.
   const syncArgs = [];
   if (options['--no-sync-m1']) {
     console.log(`post-merge-live: M1 sync skipped (--no-sync-m1): ${options['--no-sync-m1']}`);
@@ -206,7 +226,19 @@ try {
   } else {
     const auth = spawnSync('python3', ['-B', root + 'scripts/ratchet/sync-m1.py', '--check-authorization'], { encoding: 'utf8', cwd: root });
     if (auth.status === 0) {
-      waitForRelease(liveTarget(), releaseWaitMin);
+      // Only sync moves the M1 to the target. Read-only parity compares the two existing installs.
+      // Check the M4 against the same hooks-live snapshot we wait for before requesting the sync.
+      const releaseTarget = liveTarget();
+      const installed = readM4InstalledVersion();
+      const rerun = replayCommand(options);
+      if (!installed.ok) {
+        const why = installed.missing ? 'missing' : 'unreadable';
+        throw new Error(`M4 release.json is ${why}. Install ${releaseTarget.version} on the M4, then rerun: ${rerun}`);
+      }
+      if (installed.version !== releaseTarget.version) {
+        throw new Error(`M4 release.json is ${installed.version}, receipt target is ${releaseTarget.version}. Install ${releaseTarget.version} on the M4, then rerun: ${rerun}`);
+      }
+      waitForRelease(releaseTarget, releaseWaitMin);
       syncArgs.push('--sync-m1');
     } else {
       console.log('M1 sync not authorized (Etan #32): parity may fail after a skill-touching merge'
