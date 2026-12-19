@@ -63,7 +63,7 @@ refused for another reason still refuses the rows it conflicts with.
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
-| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
+| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -300,7 +300,7 @@ refusals below still apply.
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
     `*.ckpt`, `*.h5`, `*.tflite`; `*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights`
-    directory or over 100 MiB
+    directory or over 100 MiB. Two narrow exceptions below: path files, and package files.
   - backup: `*backup*`, `*.bak`, `Backups.backupdb`, `*.backupbundle`, `*.sparsebundle`,
     `.com.apple.timemachine*`, `*.inProgress`, `.timemachine`
   - session history: `*.jsonl` under a `sessions` or `projects` directory
@@ -310,7 +310,96 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+Two exceptions take a regular file out of deny classes. A file that meets neither keeps every
+check.
+
+- **A Python site path file is not a model.** `*.pth` is PyTorch's weights suffix and also the
+  suffix of the path files Python's `site` reads (`_editable_impl_<pkg>.pth` from an editable
+  install, `_virtualenv.pth`, `distutils-precedence.pth`). Every cache or venv with an editable
+  install has one. A `*.pth` counts as a path file only when all of these hold:
+  - it is at most 64 KiB (real path files are 18–151 bytes; the bound fits hundreds of path lines
+    and leaves no room for weights stored as text);
+  - it decodes as UTF-8 and holds no NUL byte;
+  - it does not start with a zip signature (`PK\x03\x04`, the container `torch.save` writes) or a
+    pickle protocol byte (`\x80`, older `torch.save`);
+  - every non-blank line is a comment (`#`), an `import ` line (which `site` runs), or a printable
+    path (no control characters).
+
+  This applies wherever the model list does (`build-output`, `cache`, `retired-checkout`,
+  `release-asset-copy`). The file's name is still checked against every other deny pattern, so
+  `token.pth` is refused as a secret.
+- **A package file is exempt from the name deny classes, in kind `cache` on a uv cache only.**
+  The uv paths are `.cache/uv`, `Library/Caches/uv` and their `archive-v0` folders. Under
+  `archive-v0/<id>/` each entry is one unpacked wheel or one environment. A file there is a
+  **package file** when a `*.dist-info/RECORD` in the same entry lists it with a `sha256=` hash
+  (urlsafe base64) and a size that both match the file. The RECORD can sit at the entry's top (a
+  wheel) or in `lib/python3.*/site-packages/` (an environment). Each row's path is resolved
+  against that dist-info's parent folder, so an environment's `../../../bin/<script>` row names
+  `<id>/bin/<script>`. Every RECORD, folder and file is read without following links.
+  - A package file is exempt from the model, backup and secret name patterns, so
+    `credentials.py`, `token.py`, `brainlayer/launchd/backup-daily.sh`, certifi's `cacert.pem`, a
+    `test.key` and a test `.onnx` no longer refuse the cache.
+  - **Never exempt, even when a RECORD proves them.** These names stay refused as files and as
+    folders, and a named, `models` or `sessions` folder holding one is not proven either:
+    - the whole database class (`*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`,
+      `*.realm`, `*.duckdb`, `*.lmdb`);
+    - these secret names and shapes: `.env`, `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`,
+      `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.kdbx`, `*.keychain*`, `*.p12`, `*.pfx`.
+
+    Why: these are where live state and credentials sit, under names a package has no reason to
+    ship, so the hardening costs nothing on a real cache (0 such names in the owner's two uv
+    caches). Broad patterns such as `*token*`, `*secret*`, `*credential*`, `*password*`, `*.pem`,
+    `*.key` and `id_*` match hundreds of ordinary package files (`tokenizers/`, `cacert.pem`,
+    `id_<n>` dataset folders), so they stay exempt when proven.
+  - The large-binary rule still applies: a package `*.bin` over 100 MiB refuses. Every structural
+    check (links, mounts, special files, Git metadata, open files) applies as before.
+  - The folder rules (`*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights` folder,
+    `*.jsonl` under a `sessions`/`projects` folder) lift only when every file under that folder is
+    a package file. One unproven file or symlink in the folder keeps the rule for all of them.
+  - Two more kinds of file count as proven, alongside a RECORD row's file:
+    - **The RECORD itself**, when it parsed and lists its own path exactly once with no hash (the
+      usual `<name>.dist-info/RECORD,,` row). It must be the same file (inode, size, mtime) that
+      was read as proof.
+    - **Bytecode for a package file.** A regular file at `<dir>/__pycache__/<stem>.<tag>.pyc`
+      (also `.opt-1.pyc` and `.opt-2.pyc`) that no RECORD row lists counts when all of these hold:
+      - `<dir>/<stem>.py` is a package file;
+      - the file starts with a 16-byte pyc header: a 4-byte magic ending in `\r\n`, then the
+        flags word;
+      - with flags 0 (timestamp-based), the header's source-size field equals the `.py` file's
+        size;
+      - with flags 1 or 3 (hash-based), the header's 8-byte source hash equals CPython's keyed
+        hash of the `.py` bytes, keyed by the pyc's own magic (`_imp.source_hash`, which gives
+        the same answer on Pythons 3.12 to 3.14 for 3.11 to 3.14 bytecode). Without `_imp.source_hash`,
+        a hash-based pyc stays unproven.
+
+      Anything else under `__pycache__` (another name, a bad magic, other flags, a size or
+      hash that differs, a `.py` that is missing or unproven) stays unproven, and so does a pyc
+      outside `__pycache__`.
+  - A folder under `archive-v0/<id>/` whose own name hits a deny pattern (`tokenizers/`,
+    `secrets_engines/`, `tokenizers-0.23.3.dist-info/`) is exempt from every name class when every
+    file under it, at any depth, is proven. One unproven file or symlink anywhere under it
+    refuses it (`contains secret (<id>/tokenizers): its folder holds a file no RECORD proves`).
+    An empty folder holds no bytes and passes. The entry folder `<id>` itself, and every
+    folder outside an entry, is still checked by name.
+  - A file is not a package file when no RECORD row lists it, or when its hash or size differs.
+    It is not one either when its path is listed twice in one RECORD, or when two RECORDs give it
+    different hashes or sizes, or when it sits outside an `archive-v0/<id>/` entry. A RECORD that
+    cannot be read or parsed proves nothing, and so does a RECORD with a row that leaves the entry
+    (an absolute path, or `..` past the entry's top).
+
+  Why this is safe: every exempt file is hash-proven to match a row in a RECORD that came with a
+  package wheel, or is that RECORD, or is bytecode whose header is bound to such a file; uv
+  fetches the package from its index again when it is next needed, and Python rewrites the
+  bytecode. A pyc's body after its header is not hashed: the proof is that the file has a pyc's
+  name, place and header for a proven source, not that its body is that source's bytecode. A RECORD
+  is a consistency proof against accidents, not against someone who forges it: it is not signed, so
+  a RECORD written to match the files clears them. An accident cannot produce matching size and
+  sha256 rows, and anyone able to forge one can delete the files directly; the never-exempt names
+  above are the defence in depth for that case. It also does not show that the index still serves
+  that version. A file the owner put there by hand has no RECORD row, so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
+  checkout never get this exception.
+
+The deny lists apply in full, apart from the two exceptions above, to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
@@ -391,4 +480,7 @@ needed for `app-bundle-with-release` and `release-asset-copy`. `unreleased-bundl
 elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and
-cannot prove a bundle's files were not edited after the build.
+cannot prove a bundle's files were not edited after the build. The path-file and package-file exceptions read
+file contents at preview and again in apply's checks; the removal itself compares the tree by
+inode, size and mtime, so a rewrite that keeps the size and restores the mtime in between is not
+seen.
