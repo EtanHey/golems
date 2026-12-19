@@ -2410,6 +2410,206 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         with mock.patch.object(self.module, 'process_executables', real):
             self.module.check_no_process(app)
 
+    # ------------------------------------------------------------ SwiftPM build folders in .build.noindex
+    def noindex_repo(self, repository='voicelayer'):
+        """A checkout that ignores .build.noindex, as VoiceLayer's .gitignore does."""
+        repo = self.home / 'Gits' / repository
+        if not repo.exists():
+            repo.mkdir(parents=True)
+            subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
+            (repo / '.gitignore').write_text('.build.noindex/\n')
+        return repo
+
+    def swiftpm_folder(self, name='swift', backend='native', repository='voicelayer'):
+        """A SwiftPM build folder with the names real builds write, including the index-store records and
+        build database that trip the secret, backup and database name lists."""
+        folder = self.noindex_repo(repository) / '.build.noindex' / name
+        files = {'.lock': '1234', 'workspace-state.json': json.dumps({'object': {'artifacts': [], 'dependencies': []},
+                                                                      'version': 7}),
+                 'CACHEDIR.TAG': 'Signature: 8a477f597d28d172789f06886806bc55\n'}
+        if backend == 'native':
+            store = 'arm64-apple-macosx/debug/index/store/v5'
+            files.update({'debug.yaml': 'client: {}', 'build.db': 'db', 'index-build/build.db': 'db',
+                          'arm64-apple-macosx/debug/VoiceBar': 'binary'})
+            products = 'arm64-apple-macosx/debug'
+        else:
+            store = 'out/v5'
+            files.update({'manifest.pif': 'pif', '.buildSystem_debug': 'swiftbuild',
+                          'out/Intermediates.noindex/XCBuildData/build.db': 'db',
+                          'out/Products/Debug/VoiceBar': 'binary'})
+            products = 'out/Products/Debug'
+        files.update({f'{store}/records/QL/NSTokenFieldCell.h-3IASAZZYKFOQL': 'record',
+                      f'{store}/records/2S/NSURLCredential.h-2XEZB5AUDYJ6K2S': 'record',
+                      f'{store}/records/YJ/BackupCore.h-2IYLPQ1WJEJ4HYJ': 'record',
+                      f'{store}/units/CKServerChangeToken.o-3HK8W1KW3F3W6': 'unit'})
+        for rel, text in files.items():
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).write_text(text)
+        os.symlink(products, folder / 'debug')
+        return folder
+
+    def noindex_evidence(self, name='rel2412-swipes'):
+        folder = self.noindex_repo() / '.build.noindex' / name
+        folder.mkdir(parents=True)
+        (folder / 'swipes.raw.mov').write_bytes(b'video')
+        (folder / 'shot.png').write_bytes(b'png')
+        return folder
+
+    def test_noindex_swiftpm_build_folder_is_eligible_and_removed_alone(self):
+        for backend in ('native', 'swiftbuild'):
+            with self.subTest(backend=backend):
+                folder = self.swiftpm_folder(f'swift-{backend}', backend)
+                evidence = self.noindex_evidence(f'evidence-{backend}')
+                applied = self.apply_with([self.entry(folder)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(folder.exists())
+                self.assertTrue((evidence / 'swipes.raw.mov').exists(), 'evidence beside it must stay')
+                self.assertTrue(folder.parent.is_dir(), 'the parent must stay')
+
+    def test_noindex_mixed_parent_refuses_naming_evidence_and_models(self):
+        self.swiftpm_folder('voicebar-release')
+        self.noindex_evidence('rel2412-swipes')
+        parent = self.noindex_repo() / '.build.noindex'
+        (parent / 'stills1').mkdir()
+        (parent / 'models').mkdir()
+        (parent / 'models' / 'ggml-base.bin').write_bytes(b'weights')
+        (parent / 'silero.mlmodelc').mkdir()
+        (parent / '558b.log').write_text('log')
+        result = self.assert_refused(self.entry(parent), 'mixed build parent and never goes as one row')
+        for needle in ('5 entries not proven SwiftPM build output', 'rel2412-swipes', 'stills1', '558b.log',
+                       '2 model files: models/ggml-base.bin, silero.mlmodelc',
+                       'its own build-output row: voicebar-release'):
+            self.assertIn(needle, result.stdout)
+        self.assertTrue((parent / 'voicebar-release').exists())
+
+    def test_noindex_pure_parent_still_refuses_as_one_row(self):
+        self.swiftpm_folder('swift')
+        parent = self.noindex_repo() / '.build.noindex'
+        result = self.assert_refused(self.entry(parent), 'its own build-output row: swift')
+        self.assertNotIn('not proven', result.stdout)
+
+    def test_noindex_folder_refusals(self):
+        def evidence_only():
+            return self.noindex_evidence('e1-evidence')
+
+        def evidence_inside():
+            folder = self.swiftpm_folder('vl2417-w1')
+            (folder / 'install-m4.log').write_text('qa log')
+            (folder / 'VoiceBar-candidate.app').mkdir()
+            return folder
+
+        def tracked():
+            folder = self.swiftpm_folder('rc24xx')
+            subprocess.run(['git', '-C', str(folder.parents[1]), 'add', '-f', '.build.noindex/rc24xx/debug.yaml'],
+                           check=True, env=self.module.git_env())
+            return folder
+
+        def symlinked():
+            real = self.swiftpm_folder('real-build', repository='elsewhere')
+            link = self.noindex_repo() / '.build.noindex' / 'h-r5-link'
+            link.parent.mkdir(exist_ok=True)
+            os.symlink(real, link)
+            return link
+
+        def not_ignored():
+            folder = self.swiftpm_folder('swift', repository='unignored')
+            (folder.parents[1] / '.gitignore').write_text('')
+            return folder
+
+        def not_checkout_top():
+            folder = self.home / 'Gits' / 'voicelayer' / 'flow-bar' / '.build.noindex' / 'swift'
+            self.noindex_repo()
+            folder.parent.mkdir(parents=True)
+            shutil.copytree(self.swiftpm_folder('donor', repository='donor'), folder, symlinks=True)
+            return folder
+
+        def model_inside():
+            folder = self.swiftpm_folder('rel2414-stage-a')
+            (folder / 'arm64-apple-macosx/debug/silero_vad.onnx').write_bytes(b'model')
+            return folder
+
+        def secret_inside():
+            folder = self.swiftpm_folder('s1')
+            (folder / 'arm64-apple-macosx/debug/.env').write_text('KEY=1')
+            return folder
+
+        def unshaped_record():
+            folder = self.swiftpm_folder('s2')
+            (folder / 'arm64-apple-macosx/debug/index/store/v5/records/QL/token.txt').write_text('x')
+            return folder
+
+        def wrong_bucket():
+            folder = self.swiftpm_folder('s3')
+            (folder / 'arm64-apple-macosx/debug/index/store/v5/records/QL/Secret.h-3IASAZZYKFOAB').write_text('x')
+            return folder
+
+        def database_elsewhere():
+            folder = self.swiftpm_folder('s4')
+            (folder / 'arm64-apple-macosx/debug/build.db').write_text('db')
+            return folder
+
+        def no_state():
+            folder = self.swiftpm_folder('s5')
+            (folder / 'workspace-state.json').unlink()
+            return folder
+
+        def bad_state():
+            folder = self.swiftpm_folder('s6')
+            (folder / 'workspace-state.json').write_text('[]')
+            return folder
+
+        def no_plan():
+            folder = self.swiftpm_folder('s7')
+            (folder / 'debug').unlink()
+            (folder / 'debug.yaml').unlink()
+            shutil.rmtree(folder / 'arm64-apple-macosx')
+            return folder
+
+        def state_without_object():
+            folder = self.swiftpm_folder('s9')
+            (folder / 'workspace-state.json').write_text(json.dumps({'object': [], 'version': 7}))
+            return folder
+
+        def odd_link():
+            folder = self.swiftpm_folder('s8')
+            os.symlink('/', folder / 'artifacts')
+            return folder
+
+        cases = [
+            ('evidence-only folder', evidence_only, 'holds 2 entries SwiftPM does not write: shot.png, swipes.raw.mov'),
+            ('evidence inside a build folder', evidence_inside,
+             'holds 2 entries SwiftPM does not write: VoiceBar-candidate.app, install-m4.log'),
+            ('a tracked file', tracked, 'Git tracks files in this folder'),
+            ('a symlinked folder', symlinked, 'symlink'),
+            ('not ignored', not_ignored, 'holds files Git does not ignore'),
+            ('not at the checkout top', not_checkout_top, 'is not at the top of a Git checkout'),
+            ('a model file', model_inside, 'contains model (arm64-apple-macosx/debug/silero_vad.onnx)'),
+            ('a secret file', secret_inside, 'contains secret (arm64-apple-macosx/debug/.env)'),
+            ('a file in the records folder without the record shape', unshaped_record, 'contains secret'),
+            ('a record outside its hash bucket', wrong_bucket, 'contains secret'),
+            ('a build database where SwiftPM does not write one', database_elsewhere,
+             'contains database (arm64-apple-macosx/debug/build.db)'),
+            ('no workspace state', no_state, 'has no workspace-state.json file'),
+            ('workspace state that is not SwiftPM', bad_state, 'is not SwiftPM workspace state'),
+            ('workspace state whose object is not an object', state_without_object, 'is not SwiftPM workspace state'),
+            ('no build plan', no_plan, 'has no build plan'),
+            ('a symlink SwiftPM does not write', odd_link, 'holds a symlink SwiftPM does not write: artifacts'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(make()), needle)
+
+    def test_noindex_nested_folder_keeps_the_name_rule(self):
+        folder = self.swiftpm_folder('m4-push')
+        nested = folder.parent / 'm4-push-dir' / 'pr1'
+        nested.mkdir(parents=True)
+        self.assert_refused(self.entry(nested), 'not a folder directly inside .build.noindex')
+
+    def test_noindex_name_stays_off_the_shared_trim_list(self):
+        # trim-builds and worktree-archive read this list; worktree-archive's strict close would drop a listed
+        # .build.noindex whole, evidence included. The remover keeps its own rule (docs/guarded-remove.md).
+        self.assertNotIn('.build.noindex', self.module.BUILD_OUTPUT_NAMES)
+
 
 GH_STUB = r'''
 release="@RELEASE@"
