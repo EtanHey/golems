@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import socket
 import stat
@@ -28,8 +29,8 @@ STORE = 'VoiceBar-rollback.noindex'
 AUTH_LINE = '- row 7: remove the Fixture 1.3.0 candidate build (01234567, tag v1.3.0) from the rollback store'
 
 
-def load_module():
-    loader = importlib.machinery.SourceFileLoader('guarded_remove', str(SCRIPT))
+def load_module(script=SCRIPT):
+    loader = importlib.machinery.SourceFileLoader('guarded_remove', str(script))
     spec = importlib.util.spec_from_loader('guarded_remove', loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
@@ -1793,6 +1794,84 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
         self.assertEqual(self.receipts()[-1]['verdict'], 'REFUSED')
         self.assertTrue(target.exists())
+
+    def rewrite_preview(self, preview_id, **fields):
+        """Change fields of a stored preview and store it again under its new id."""
+        previews = self.home / '.golems/guarded-remove/previews'
+        record = json.loads((previews / f'{preview_id}.json').read_text())
+        record.update(fields)
+        canonical = json.dumps(record, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+        new_id = hashlib.sha256(canonical).hexdigest()[:32]
+        (previews / f'{new_id}.json').write_text(json.dumps(record))
+        return new_id
+
+    def test_preview_binds_the_script_sha256(self):
+        target = self.build_output()
+        preview_id = self.preview_id(self.run_tool([self.entry(target)]))
+        record = json.loads((self.home / f'.golems/guarded-remove/previews/{preview_id}.json').read_text())
+        self.assertEqual(record['script_sha256'], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+
+    def test_preview_from_a_different_script_is_refused(self):
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        preview_id = self.preview_id(self.run_tool(manifest))
+        for other in ('0' * 64, None):
+            with self.subTest(script_sha256=other):
+                applied = self.run_tool(manifest, '--apply', '--preview',
+                                        self.rewrite_preview(preview_id, script_sha256=other))
+                self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+                self.assertIn('preview was made by a different guarded-remove', applied.stderr)
+                self.assertTrue(target.exists())
+
+    def release_tree(self, name, tail=b''):
+        """scripts/ as a release ships it: the tracked files shipped-paths.json selects, nothing
+        else. tail is appended to guarded-remove, to stand for a release with other script bytes."""
+        policy = json.loads((SCRIPT.parent / 'release/shipped-paths.json').read_text())
+        excluded = re.compile(policy['excluded_files'])
+        tracked = subprocess.run(['git', '-C', str(SCRIPT.parents[1]), 'ls-files', '-z', 'scripts/'], check=True,
+                                 capture_output=True, text=True, env=self.child_env(stubs=False)).stdout
+        tree = self.base / 'golems/releases' / name
+        for rel in filter(None, tracked.split('\0')):
+            selected = rel in policy['support'] or any(rel.startswith(root) for root in policy['roots'])
+            if selected and not set(rel.split('/')) & set(policy['excluded_parts']) and not excluded.search(rel):
+                (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(SCRIPT.parents[1] / rel, tree / rel)
+        self.assertTrue((tree / 'scripts/guarded-remove').is_file(), 'the release does not ship scripts/guarded-remove')
+        with open(tree / 'scripts/guarded-remove', 'ab') as handle:
+            handle.write(tail)
+        return tree
+
+    def use_release(self, tree):
+        """Point golems/current at tree and load the remover the way the installed path runs it."""
+        current = self.base / 'golems/current'
+        if current.is_symlink():
+            current.unlink()
+        current.symlink_to(tree.relative_to(current.parent))
+        self.module = load_module(current / 'scripts/guarded-remove')
+
+    def test_runs_from_the_release_tree_and_a_current_flip_needs_a_new_preview(self):
+        first = self.release_tree('r1')
+        self.use_release(first)
+        # Both lists it reads next to itself ship: the build-output names and the retired checkouts.
+        self.assert_refused(self.entry(self.home / 'Gits/unlisted', 'retired-checkout', bundles=['/b'], patches=[]),
+                            'retired-checkout: path is not on scripts/lib/retired-checkouts.txt')
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        preview = self.run_tool(manifest)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        preview_id = self.preview_id(preview)
+        # Its state sits in the home, outside every release, so a flip of current keeps it.
+        self.assertTrue((self.home / f'.golems/guarded-remove/previews/{preview_id}.json').is_file())
+        self.assertEqual([p for p in first.rglob('*') if p.name in ('previews', 'receipts.jsonl')], [])
+        self.use_release(self.release_tree('r2', tail=b'\n# r2\n'))
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertIn('preview was made by a different guarded-remove', applied.stderr)
+        self.assertTrue(target.exists())
+        self.use_release(self.release_tree('r3'))  # same bytes as r1: the preview still applies
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(target.exists())
 
     def test_unexpected_exception_is_logged_and_exits_2(self):
         target = self.build_output()

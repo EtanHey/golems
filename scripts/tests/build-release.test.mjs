@@ -1,15 +1,15 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildRelease, createManifest, shipped } from '../release/build-release.mjs';
 import { closureViolations, scriptReferences } from './release-closure.mjs';
 
-test('installed commands named by skills are shipped', () => {
+test('installed commands named by skills and docs are shipped', () => {
   const repo = new URL('../../', import.meta.url);
-  const docs = execFileSync('git', ['ls-files', 'skills/golem-powers/**/*.md'],
+  const docs = execFileSync('git', ['ls-files', '*.md'],
     { cwd: repo, encoding: 'utf8' }).trim().split('\n').filter(Boolean);
   const missing = [];
   for (const doc of docs) {
@@ -19,6 +19,14 @@ test('installed commands named by skills are shipped', () => {
     }
   }
   expect(missing).toEqual([]);
+});
+
+test('guarded-remove ships with every repository file it reads at run time', () => {
+  const repo = new URL('../../', import.meta.url);
+  const source = readFileSync(new URL('scripts/guarded-remove', repo), 'utf8');
+  const reads = scriptReferences('scripts/guarded-remove', source).filter(file => existsSync(new URL(file, repo))).sort();
+  expect(reads).toEqual(['scripts/lib/retired-checkouts.txt', 'scripts/lib/trim-build-output-names.txt']);
+  expect(['scripts/guarded-remove', ...reads].filter(file => !shipped(file))).toEqual([]);
 });
 
 test('every shipped script includes its repository dependencies in the release', () => {
