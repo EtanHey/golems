@@ -1334,6 +1334,212 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             (target / name).write_bytes(b'SQLite format 3\0')
         self.assert_refused(self.entry(target, 'cache'), 'contains database')
 
+    # A v11 store whose links/ files are all pnpm copies of files/ entries. The names hit every name
+    # deny class and both folder rules; the hashes prove each one is published package content.
+    PACKAGE = 'links/@/agent-device/0.21.36/' + 'ab' * 32 + '/node_modules/agent-device'
+    STORE_FILES = {
+        'dist/ios/RunnerListenerToken.swift': b'final class RunnerListenerToken {}\n',
+        'lib/credentials.js': b'module.exports = {};\n',
+        'lib/index.js': b'module.exports = require("./credentials");\n',
+        'scripts/backup-daily.sh': b'#!/bin/sh\necho daily\n',
+        'assets/silero.onnx': b'onnx-bytes',
+        'models/weights.bin': b'\x00weights',
+        'sessions/run.jsonl': b'{"step": 1}\n',
+        'node_modules/tokenizers/index.js': b'export const tokenize = 1;\n',
+        'node_modules/tokenizers/lib/state.db': b'SQLite format 3\0fixture',
+    }
+
+    def store_v11(self, root=None, files=None, index=True, tokens=True):
+        """Write files (rel -> bytes) under links/PACKAGE and each one's pnpm copy under files/; an
+        -exec content entry; an empty tokens/ folder; the index; projects/ symlinks to a project
+        outside the store. Returns (v11, project)."""
+        v11 = root or self.home / 'Library/pnpm/store/v11'
+        files = dict(self.STORE_FILES if files is None else files)
+        files['bin/cli'] = b'#!/usr/bin/env node\n'
+        for rel, data in files.items():
+            digest = hashlib.sha512(data).hexdigest()
+            content = v11 / 'files' / digest[:2] / (digest[2:] + ('-exec' if rel == 'bin/cli' else ''))
+            content.parent.mkdir(parents=True, exist_ok=True)
+            content.write_bytes(data)
+            copy = v11 / self.PACKAGE / rel
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(data)
+        (v11 / self.PACKAGE / 'bin/cli').chmod(0o755)
+        if tokens:
+            (v11 / self.PACKAGE / 'node_modules/tokens').mkdir(parents=True)
+        if index:
+            (v11 / 'index.db').write_bytes(b'SQLite format 3\0')
+        project = self.base / 'outside-project'
+        project.mkdir(exist_ok=True)
+        (project / 'package.json').write_text('{}')
+        (v11 / 'projects').mkdir()
+        for name in ('0a1b2c3d', '4e5f6a7b'):
+            (v11 / 'projects' / name).symlink_to(project)
+        return v11, project
+
+    def content_path(self, v11, data):
+        digest = hashlib.sha512(data).hexdigest()
+        return v11 / 'files' / digest[:2] / digest[2:]
+
+    def test_pnpm_store_v11_proven_package_files_are_eligible_and_removed(self):
+        v11, project = self.store_v11()
+        result = self.run_tool([self.entry(v11, 'cache')])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+        # The projects/ symlinks were unlinked, never followed: the project they point at survives.
+        self.assertEqual((project / 'package.json').read_text(), '{}')
+
+    def test_pnpm_store_v11_unproven_files_keep_every_check(self):
+        package = 'Library/pnpm/store/v11/' + self.PACKAGE
+        cred = b'module.exports = {};\n'
+
+        def rename_content(new_name):
+            def prepare(v11):
+                source = self.content_path(v11, cred)
+                target = source.parent / new_name(source.name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.rename(target)
+            return prepare
+
+        def symlink_content(v11):
+            source = self.content_path(v11, cred)
+            source.rename(v11 / 'moved')
+            source.symlink_to(v11 / 'moved')
+
+        def write(rel, data=b'x'):
+            def prepare(v11):
+                (v11 / rel).parent.mkdir(parents=True, exist_ok=True)
+                (v11 / rel).write_bytes(data)
+            return prepare
+
+        cases = [
+            ('files/ name is not the content hash', rename_content(lambda n: ('0' if n[0] != '0' else '1') + n[1:]),
+             'contains secret'),
+            ('files/ name one character short', rename_content(lambda n: n[:-1]), 'contains secret'),
+            ('files/ entry in a subfolder', rename_content(lambda n: 'sub/' + n), 'contains secret'),
+            ('files/ entry is a symlink', symlink_content, 'contains secret'),
+            ('links/ copy has no files/ entry', lambda v11: self.content_path(v11, cred).unlink(), 'contains secret'),
+            ('unlisted .env in links/', write(self.PACKAGE + '/.env'), 'contains secret'),
+            ('models/ with an unproven .safetensors', write(self.PACKAGE + '/models/extra.safetensors'),
+             'contains model'),
+            ('models/ with an unproven plain file', write(self.PACKAGE + '/models/README'),
+             f'contains model ({self.PACKAGE}/models/weights.bin)'),
+            ('sessions/ with an unproven plain file', write(self.PACKAGE + '/sessions/notes.txt'),
+             f'contains session history ({self.PACKAGE}/sessions/run.jsonl)'),
+            ('tokenizers/ with one unproven file', write(self.PACKAGE + '/node_modules/tokenizers/lib/extra.js'),
+             'contains secret'),
+            ('a file in the empty tokens/ folder', write(self.PACKAGE + '/node_modules/tokens/index.js'),
+             f'contains secret ({self.PACKAGE}/node_modules/tokens)'),
+            ('regular file in projects/', write('projects/notes.txt'), 'pnpm store projects folder'),
+            ('folder in projects/', lambda v11: (v11 / 'projects/sub').mkdir(), 'pnpm store projects folder'),
+        ]
+        for label, prepare, needle in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                v11, _ = self.store_v11()
+                prepare(v11)
+                self.assert_refused(self.entry(v11, 'cache'), needle)
+                self.assertTrue((self.home / package / 'lib/credentials.js').exists())
+
+    def test_pnpm_store_v11_projects_holds_only_symlinks(self):
+        # Benign names everywhere, so only the projects/ rule can refuse.
+        files = {'lib/index.js': b'module.exports = 1;\n'}
+        cases = [
+            ('only symlinks', lambda v11: None, None),
+            ('a regular file', lambda v11: (v11 / 'projects/notes.txt').write_text('mine'), 'projects/notes.txt'),
+            ('a folder', lambda v11: (v11 / 'projects/sub').mkdir(), 'projects/sub'),
+            ('a symlink folder entry', lambda v11: (v11 / 'projects/sub').mkdir() or
+             (v11 / 'projects/sub/link').symlink_to(self.base / 'outside-project'), 'projects/sub'),
+        ]
+        for label, prepare, where in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+                v11, _ = self.store_v11(files=files, tokens=False)
+                prepare(v11)
+                if where is None:
+                    result = self.run_tool([self.entry(v11, 'cache')])
+                    self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+                else:
+                    self.assert_refused(self.entry(v11, 'cache'),
+                                        f'contains more than symlinks in the pnpm store projects folder ({where})')
+
+    def test_pnpm_store_v11_links_copy_must_match_content_size(self):
+        # sha512 cannot collide in a fixture, so a weak stand-in digest (the first byte) lets a links/
+        # file of another size share a files/ entry's digest. The size must still refuse it.
+        def weak(dir_fd, name, info):
+            fd = os.open(name, os.O_RDONLY, dir_fd=dir_fd)
+            try:
+                return hashlib.sha512(os.read(fd, 1)).hexdigest()
+            finally:
+                os.close(fd)
+
+        v11 = self.home / 'Library/pnpm/store/v11'
+        digest = hashlib.sha512(b'c').hexdigest()
+        (v11 / 'files' / digest[:2]).mkdir(parents=True)
+        (v11 / 'files' / digest[:2] / digest[2:]).write_bytes(b'content')
+        (v11 / 'links/pkg').mkdir(parents=True)
+        (v11 / 'links/pkg/same-size-credentials.js').write_bytes(b'c123456')
+        patch = mock.patch.object(self.module, 'store_digest', weak)
+        result = self.run_tool([self.entry(v11, 'cache')], patches=[patch])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        (v11 / 'links/pkg/other-size-credentials.js').write_bytes(b'c12')
+        result = self.run_tool([self.entry(v11, 'cache')], patches=[patch])
+        self.assertIn('contains secret (links/pkg/other-size-credentials.js)', result.stdout)
+
+    def test_pnpm_store_v11_large_binary_rule_still_applies_to_store_files(self):
+        v11, _ = self.store_v11(files={'native/addon.bin': b'0123456789abcdef'})
+        with mock.patch.object(self.module, 'LARGE_BIN', 8):
+            self.assert_refused(self.entry(v11, 'cache'), f'contains model ({self.PACKAGE}/native/addon.bin)')
+
+    def test_pnpm_store_v11_apply_hashes_again_and_binds_the_proven_bytes(self):
+        # Same inode, size and mtime after the preview: the stat identity cannot tell. Apply proves the
+        # content again, and the preview's proof digest must match, so nothing is removed.
+        # credentials.js turns REFUSED; lib/index.js keeps the verdict and the stat identity, so only the
+        # proof digest in the preview record can catch it.
+        for rel in ('lib/credentials.js', 'lib/index.js'):
+            with self.subTest(rel):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                v11, _ = self.store_v11()
+                preview = self.run_tool([self.entry(v11, 'cache')])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+                path = v11 / self.PACKAGE / rel
+                before = path.stat()
+                with open(path, 'r+b') as handle:
+                    handle.write(b'X')
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+                self.assertIn('tree or verdict changed since preview', applied.stderr)
+                self.assertTrue(path.exists() and (v11 / 'index.db').exists())
+
+    def test_pnpm_store_proof_reaches_only_the_v11_entry(self):
+        def build(rel, kind):
+            root = self.home / rel
+            self.store_v11(root=root, index=False)  # outside v11, index.db would refuse first
+            return self.entry(root, kind)
+
+        onnx = self.PACKAGE + '/assets/silero.onnx'
+        cases = [
+            ('v10', lambda: build('Library/pnpm/store/v10', 'cache'), 'closed cache list'),
+            ('store root', lambda: (self.store_v11(), self.entry(self.home / 'Library/pnpm/store', 'cache'))[1],
+             'closed cache list'),
+            # The first name hit in the walk is the proven .onnx: without the proof it is a model.
+            ('another cache', lambda: build('.cache/pip', 'cache'), f'contains model ({onnx})'),
+            ('non-cache kind', lambda: build('proj/dist', 'build-output'), f'contains model ({onnx})'),
+            ('a store layout one level down in v11', lambda: (
+                self.store_v11(root=self.home / 'Library/pnpm/store/v11/nested', index=False),
+                self.entry(self.home / 'Library/pnpm/store/v11', 'cache'))[1], f'contains model (nested/{onnx})'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                for top in ('Library', '.cache', 'proj'):
+                    shutil.rmtree(self.home / top, ignore_errors=True)
+                shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+                self.assert_refused(make(), needle)
+
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()
         self.publish(app)

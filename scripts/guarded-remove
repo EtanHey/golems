@@ -73,12 +73,17 @@ CACHE_DIRS = frozenset((
     '.bun/install/cache', 'Library/Caches/Homebrew', 'Library/Caches/org.swift.swiftpm',
     'Library/Developer/Xcode/DerivedData', 'Library/pnpm/store/v11',
 ))
+# The pnpm 11 content store. Only this exact cache entry gets the content proof (pnpm_store_proof).
+PNPM_STORE = 'Library/pnpm/store/v11'
 # The database files a listed cache may hold, by cache path: the cache tool's own regenerable index.
 # Exact on-disk names, at the cache root only, regular files only; every other database name refuses.
 # pnpm 11 keeps its content index in SQLite (WAL mode) at the store root and rebuilds it on install.
 CACHE_OWN_DATABASES = {
-    'Library/pnpm/store/v11': frozenset(('index.db', 'index.db-wal', 'index.db-shm')),
+    PNPM_STORE: frozenset(('index.db', 'index.db-wal', 'index.db-shm')),
 }
+# A pnpm content file is files/<2 hex>/<126 hex>[-exec]: the bucket and the name spell its sha512.
+PNPM_BUCKET = re.compile('[0-9a-f]{2}')
+PNPM_CONTENT_NAME = re.compile('([0-9a-f]{126})(-exec)?')
 # An entry equal to or inside one of these (relative to the home) is refused whatever its kind.
 # Compared case-folded and NFC-normalised: APFS is case- and normalisation-insensitive.
 PROTECTED_ROOTS = (
@@ -99,6 +104,7 @@ DENY_PATTERNS = {
                'id_*', '*.p12', '*.pfx', '*.keychain*', '*.kdbx', '.netrc', '.npmrc', '.pypirc',
                'auth.json'),
 }
+NAME_PATTERNS = frozenset(pattern for patterns in DENY_PATTERNS.values() for pattern in patterns)
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
 LARGE_BIN = 100 * 1024 * 1024
@@ -481,19 +487,88 @@ def identity_row(rel, info):
     return [rel, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode]
 
 
+def stat_key(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode
+
+
+def store_digest(dir_fd, name, info):
+    """sha512 hex of the regular file name in dir_fd, which must still be the file info describes."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as handle:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise Refused(f'{name} changed while it was read')
+        digest = hashlib.file_digest(handle, 'sha512').hexdigest()
+        if stat_key(os.fstat(fd)) != stat_key(info):
+            raise Refused(f'{name} changed while it was read')
+    return digest
+
+
+def pnpm_store_proof(bound):
+    """Which entries in the pnpm v11 store are pnpm's own copies of package content, proven by hash.
+
+    A regular file at files/<hh>/<rest> is proven when its sha512 is <hh><rest> (minus a trailing
+    -exec). A regular file under links/ is proven when its sha512 and size are those of a proven
+    files/ entry. A folder under files/ or links/ is proven when every non-folder entry below it, at
+    any depth, is a proven file; an empty folder holds no bytes and counts as proven. Returns
+    ({rel: stat_key} for proven files and folders, a sha256 over every proven file's sha512). An entry
+    is treated as proven later only while its stat still equals the key recorded here."""
+    hashed, digests, folders, others = {}, {}, {}, []
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        parts = rel.split('/')
+        if parts[0] not in ('files', 'links') or len(parts) == 1:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            folders[rel] = stat_key(info)
+        elif stat.S_ISREG(info.st_mode):
+            key = stat_key(info)
+            if key not in digests:  # a hard-linked copy is read once
+                digests[key] = store_digest(fd, name, info)
+            hashed[rel] = key, digests[key]
+        else:
+            others.append(rel)
+
+    def named_by_hash(rel, digest):
+        parts = rel.split('/')
+        match = len(parts) == 3 and PNPM_BUCKET.fullmatch(parts[1]) and PNPM_CONTENT_NAME.fullmatch(parts[2])
+        return bool(match) and parts[1] + match.group(1) == digest
+
+    content = {(digest, key[3]) for rel, (key, digest) in hashed.items()
+               if rel.startswith('files/') and named_by_hash(rel, digest)}
+
+    def is_proven(rel, key, digest):
+        if rel.startswith('files/'):
+            return named_by_hash(rel, digest)
+        return (digest, key[3]) in content
+
+    proven = {rel: value for rel, value in hashed.items() if is_proven(rel, *value)}
+    tainted = set()
+    for rel in others + [rel for rel in hashed if rel not in proven]:
+        parts = rel.split('/')
+        tainted.update('/'.join(parts[:depth]) for depth in range(2, len(parts)))
+    keys = {rel: key for rel, (key, _) in proven.items()}
+    keys.update((rel, key) for rel, key in folders.items() if rel not in tainted)
+    digest = hashlib.sha256()
+    for rel in sorted(proven):
+        digest.update(canonical_json([rel, proven[rel][1]]) + b'\n')
+    return keys, digest.hexdigest()
+
+
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
-                 retired=False, own_databases=frozenset()):
+                 retired=False, own_databases=frozenset(), store_proof=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; own_databases names regular files directly in the
-    root that the database list lets through. Asset copies keep the full deny lists and are
-    hashed in the same walk that records their identity."""
+    root that the database list lets through. store_proof (pnpm_store_proof's keys) exempts a proven
+    entry from the name patterns and a proven folder from the folder rules; projects/ must then hold
+    only symlinks. Asset copies keep the full deny lists and are hashed in the same walk that
+    records their identity."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     seen = {}
     size = root_info.st_blocks * 512
     observed = {}
+    proven = set()
     for rel, info, fd, name in walk_fd(bound.root_fd):
         mode = info.st_mode
         parts = rel.split('/')
@@ -503,9 +578,17 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             raise Refused(f'contains a mount point: {rel}')
         if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
+        if store_proof is not None and parts[0] == 'projects' and len(parts) > 1 and not stat.S_ISLNK(mode):
+            raise Refused(f'contains more than symlinks in the pnpm store projects folder ({rel})')
         if release_tree is None:
-            label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode), deny_labels,
-                               deny_skip)
+            skip, folders = deny_skip, parts[:-1]
+            if store_proof is not None and store_proof.get(rel) == stat_key(info):
+                proven.add(rel)
+                # The large-binary rule and the folder rules for unproven folders still apply.
+                skip = deny_skip | NAME_PATTERNS
+                folders = [part for depth, part in enumerate(folders, 1) if '/'.join(parts[:depth]) not in proven]
+            label = deny_class(name, ancestors + tuple(folders), info.st_size, stat.S_ISREG(mode), deny_labels,
+                               skip)
             if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
                 label = None
             if label:
@@ -1599,12 +1682,14 @@ def evaluate(entries, home, releases):
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
-                own_databases = frozenset()
+                own_databases, store_proof = frozenset(), None
                 if entry['kind'] == 'cache':
                     own_databases = CACHE_OWN_DATABASES.get(target.relative_to(home).as_posix(), frozenset())
+                    if target.relative_to(home).as_posix() == PNPM_STORE:
+                        store_proof, result['proof_sha256'] = pnpm_store_proof(bound)
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
-                    own_databases=own_databases)
+                    own_databases=own_databases, store_proof=store_proof)
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:
@@ -1840,7 +1925,8 @@ def preview(raw, entries, home, state):
               'manifest_sha256': manifest_sha,
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
                            'root': r.get('root'), 'bytes': r['bytes'],
-                           'authority_sha256': r.get('authority_sha256')} for r in results]}
+                           'authority_sha256': r.get('authority_sha256'),
+                           'proof_sha256': r.get('proof_sha256')} for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
     receipts = Receipts(state)
     with receipts.open() as log:
@@ -1890,7 +1976,8 @@ def apply(raw, entries, home, state, preview_id):
     drift = [r['path'] for r, p in zip(results, planned)
              if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
                                                     or r.get('root') != p.get('root')
-                                                    or r.get('authority_sha256') != p.get('authority_sha256'))]
+                                                    or r.get('authority_sha256') != p.get('authority_sha256')
+                                                    or r.get('proof_sha256') != p.get('proof_sha256'))]
     receipts = Receipts(state)
     status = 0
     with receipts.open() as log:

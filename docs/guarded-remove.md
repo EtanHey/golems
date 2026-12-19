@@ -85,10 +85,49 @@ pnpm 11 keeps its content index in SQLite at `v11/index.db`, in WAL mode, so `in
 and `index.db-shm` sit beside it while pnpm runs. These three exact names, as regular files
 directly in `v11`, are the only database names the deny list lets through, and only for this
 cache path. They are pnpm's regenerable index, not the owner's data. Any other database name
-in the store refuses: a second `.db`, an `index.db-journal`, or an `index.db` in a subfolder.
-The same names in any other cache still refuse. The other deny lists apply in full: `v11/links`
-holds unpacked packages, and a package named `*token*` or a file named `*secret*` refuses the
-whole store, as it does for `node_modules` under `build-output`.
+in the store refuses: a second `.db`, an `index.db-journal`, or an unproven `index.db` in a
+subfolder. The same names in any other cache still refuse.
+
+### Store files are proven by hash, not by name
+
+`v11/links` holds unpacked packages, so their names hit the deny lists all the time
+(`RunnerListenerToken.swift`, `credentials.js`, a `tokenizers` folder, a test `.onnx`). For this
+one cache entry, the preview proves which files are pnpm's own copies of package content before
+it applies the deny lists:
+
+- A regular file at `files/<hh>/<rest>` is a **store file** when the sha512 hex of its content is
+  `<hh><rest>` (2 + 126 hex characters, with a trailing `-exec` removed first). A wrong hash, a
+  wrong name length, a file in a subfolder or anything that is not a regular file is unproven.
+- A regular file under `links/` is a store file when its sha512 **and** size equal those of a
+  proven `files/` entry. Its name and place say nothing.
+- A folder under `files/` or `links/` is proven when every file below it, at any depth, is a store
+  file. A symlink or one unproven file anywhere below it leaves it unproven. An empty folder holds
+  no bytes and counts as proven.
+
+What the proof exempts:
+
+- A store file and a proven folder are exempt from the name deny lists (database, model, backup,
+  secret).
+- The folder rules (a `.bin` under a `models`-type folder, a `.jsonl` under `sessions` or
+  `projects`) are dropped only for a folder that is proven.
+- The large-binary rule (`.bin` over 100 MiB) and every check that is not about a name (special
+  files, mount points, Git metadata, the stat identity) still apply to store files.
+- An unproven file keeps every check, so a file the owner put in the store (an `.env`, a
+  `.safetensors`) has no matching hash and still refuses it.
+
+`projects/` holds pnpm's symlinks to the projects that use the store. It may hold only symlinks:
+a regular file or folder in it refuses the store. The remover unlinks each symlink and never
+follows it, so the project it points at is untouched.
+
+Why this is safe: every exempt byte is hash-proven to be a pnpm store copy of published package
+content, and pnpm fetches it again the next time an install needs it. The proof is not on any
+other path: `v10`, the store root, another cache, another kind and a store layout nested deeper
+in `v11` keep the plain deny lists.
+
+Cost: the preview reads every file under `files/` and `links/` once (a hard-linked copy once).
+`--apply` runs the whole proof again before it removes anything. The preview record keeps a
+sha256 over every proven file's sha512, and apply refuses if its own proof differs, even when
+the stat identity of the tree is unchanged.
 
 Hard links: no directory kind refuses a file with more than one link. The remover unlinks the
 names inside the tree. A file also linked from outside the tree keeps its other name and its
@@ -331,7 +370,8 @@ The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlm
 `x.mlpackage` are all refused.
 
 The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`,
-except pnpm's own index files in [the pnpm store](#the-pnpm-store-v11-only). A `node_modules` tree with
+except pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only).
+A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
