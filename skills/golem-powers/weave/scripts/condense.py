@@ -1352,13 +1352,13 @@ PY_KNOWN_IMPORTS = ("pathlib", "shutil", "glob", "io", "tempfile", "typing", "da
                     "fnmatch", "getpass", "locale", "logging", "sysconfig", "traceback", "warnings",
                     "difflib", "html", "xml", "email", "yaml", "requests", "numpy", "pandas")
 # Hold classes for python -c, in priority order. One per line; the first wins.
-PY_CLASSES = ("py_option_unmodelled", "py_env_unmodelled", "py_shell_expansion", "py_parse_error",
-              "py_process_api", "py_dynamic_exec", *(f"py_import:{name}" for name in PY_KNOWN_IMPORTS),
-              "py_import_other", "py_import_scope", "py_file_write", "py_attr_other", "py_name_other",
-              "py_prefix_words")
+PY_CLASSES = ("py_interpreter_unmodelled", "py_option_unmodelled", "py_env_unmodelled", "py_shell_expansion",
+              "py_parse_error", "py_process_api", "py_dynamic_exec",
+              *(f"py_import:{name}" for name in PY_KNOWN_IMPORTS), "py_import_other", "py_import_scope",
+              "py_file_write", "py_piped_output", "py_attr_other", "py_name_other", "py_prefix_words")
 REASON_CLASSES["python_c_script"] = set(PY_CLASSES)
-# A redirect word left in argv by shlex, with its target if attached.
-PY_REDIRECT = re.compile(r"^(?:\d*|&)>>?\|?(.*)$")
+# A redirect word left in argv by shlex: fd, operator and the target if attached.
+PY_REDIRECT = re.compile(r"^(\d*|&)(<>|>>|>\||>&|>|<&|<)(.*)$")
 # Words of a python -c line, split also at Python punctuation, for the prefix check.
 PY_WORD = re.compile(r"[^\s;&|'\"`()\[\]{},#=+%:]+")
 # A $ the shell expands inside double quotes; unquoted, $'...' and $"..." too.
@@ -1366,13 +1366,15 @@ QUOTED_EXPANSION = re.compile(r"\$[A-Za-z_0-9{(\[@*#?$!-]")
 BARE_EXPANSION = re.compile(r"\$[A-Za-z_0-9{(\[@*#?$!'\"-]")
 
 
-def expanding_words(text):
-    """Per shlex word, whether the shell can change its text after shlex reads it.
+def shell_words(text):
+    """Per shlex word: whether the shell can change its text after shlex reads
+    it, and which redirect characters (< or >) it holds outside quotes.
 
-    That is a parameter expansion outside single quotes, an escaped $ or
-    backtick that shlex keeps but the shell strips, or a line continuation.
-    Returns None when the word split does not line up with shlex."""
-    words, flag, started, quote, i = [], False, False, None, 0
+    A change is a parameter expansion outside single quotes, an escaped $ or
+    backtick that shlex keeps but the shell strips, or a line continuation. A
+    redirect character outside quotes is a redirect even when shlex glues it to
+    a quoted word. Returns None when the word split does not line up with shlex."""
+    words, flag, redirect, started, quote, i = [], False, "", False, None, 0
     while i < len(text):
         ch = text[i]
         if quote == "'":
@@ -1389,8 +1391,8 @@ def expanding_words(text):
                 flag = True
         elif ch in " \t\r\n":
             if started:
-                words.append(flag)
-            flag, started = False, False
+                words.append((flag, redirect))
+            flag, redirect, started = False, "", False
         else:
             started = True
             if ch == "\\":
@@ -1400,14 +1402,62 @@ def expanding_words(text):
                 quote = ch
             elif BARE_EXPANSION.match(text, i) or ch == "`":
                 flag = True
+            elif ch in "<>":
+                redirect += ch
         if quote:
             started = True
         i += 1
     if quote:
         return None
     if started:
-        words.append(flag)
+        words.append((flag, redirect))
     return words
+
+
+def redirect_hold(op, target):
+    """None when a redirect can neither write a file nor change the script, else py_file_write.
+
+    Output may only go to /dev/null or an open descriptor: a file it writes
+    could be a script a later command runs. A read-write <> opens a file for
+    writing. Input from a file is data the script reads."""
+    if op == "<":
+        return None
+    if op in (">&", "<&") and re.fullmatch(r"\d+|-", target):
+        return None
+    if op != "<>" and (target == "/dev/null" or re.fullmatch(r"&(?:\d+|-)", target)):
+        return None
+    return "py_file_write"
+
+
+def python_redirects(argv, redirects):
+    """Drop the redirect words of a python line. Return (kept word indexes, hold class or None).
+
+    redirects holds each word's unquoted < and > characters. A word with one
+    that is not a whole redirect, such as a redirect glued to the closing quote
+    of the script, changes the text the shell passes on, so it holds."""
+    kept, hold, k = [], None, 0
+    while k < len(argv):
+        word, chars = argv[k], redirects[k]
+        redirect = PY_REDIRECT.match(word)
+        if not chars:
+            # A quoted word is an argument. One that reads like a file redirect still holds.
+            kept.append(k)
+            if redirect and redirect[3]:
+                hold = hold or redirect_hold(redirect[2], redirect[3])
+            k += 1
+            continue
+        if not redirect:
+            kept.append(k)
+            hold = hold or ("py_file_write" if ">" in chars else "py_shell_expansion")
+            k += 1
+            continue
+        _, op, target = redirect.groups()
+        if not target:
+            k += 1
+            target = argv[k] if k < len(argv) else ""
+        hold = hold or redirect_hold(op, target)
+        k += 1
+    return kept, hold
 
 
 def python_c_script(argv):
@@ -1442,6 +1492,20 @@ def python_import_class(module, level):
     if level == 0 and top in PY_KNOWN_IMPORTS:
         return f"py_import:{top}"
     return "py_import_other"
+
+
+def python_identifiers(node):
+    """Every identifier a node names as a plain string, beside the ones in its child nodes."""
+    names = []
+    for field in ("id", "arg", "attr", "name", "asname", "rest", "module"):
+        value = getattr(node, field, None)
+        if isinstance(value, str):
+            names.append(value)
+    for field in ("names", "kwd_attrs"):
+        value = getattr(node, field, None)
+        if isinstance(value, list):
+            names.extend(item for item in value if isinstance(item, str))
+    return names
 
 
 def python_script_class(script):
@@ -1487,7 +1551,27 @@ def python_script_class(script):
             if mode is not None and not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
                                          and set(mode.value) <= set("rbt")):
                 found.add("py_file_write")
+
+    def attribute(name):
+        # A name the script reads as an attribute of some value.
+        if name.startswith("_"):
+            found.add("py_dynamic_exec")
+        elif name not in PY_ATTRS:
+            found.add("py_attr_other")
+
     for node in ast.walk(tree):
+        # Dunder names reach the import system and the builtins module, also
+        # when bound as a plain string: import as, def, class, an argument, a
+        # match capture or **rest, global or a call keyword.
+        if any(name.startswith("__") for name in python_identifiers(node)):
+            found.add("py_dynamic_exec")
+        if isinstance(node, ast.MatchClass):
+            # A class pattern reads each keyword as an attribute of the subject,
+            # and positional ones through the class's __match_args__ names.
+            cls = node.cls
+            attribute(cls.id if isinstance(cls, ast.Name) else cls.attr if isinstance(cls, ast.Attribute) else "_")
+            for name in node.kwd_attrs:
+                attribute(name)
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             if node not in tree.body:
                 found.add("py_import_scope")
@@ -1503,10 +1587,7 @@ def python_script_class(script):
                     elif alias.name not in PY_ATTRS:
                         found.add("py_attr_other")
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("_"):
-                found.add("py_dynamic_exec")
-            elif node.attr not in PY_ATTRS:
-                found.add("py_attr_other")
+            attribute(node.attr)
         elif isinstance(node, ast.Name):
             name = node.id
             # Dunder globals reach the import system and the builtins module.
@@ -1523,23 +1604,28 @@ def python_script_class(script):
     return min(found, key=PY_CLASSES.index) if found else ""
 
 
-def python_c_verdict(argv, assigned, expands, expanded):
+def python_c_verdict(argv, assigned, expands, redirects, expanded):
     """None leaves the command to the wrapper rules. "" clears it. Else a PY_CLASSES hold."""
-    # A relative path can name any local program.
-    if not PYTHON_NAME.match(os.path.basename(argv[0])) or ("/" in argv[0] and not argv[0].startswith("/")):
+    if not PYTHON_NAME.match(os.path.basename(argv[0])):
         return None
     if any(SUBSTITUTION_MARKER.search(arg) for arg in argv):
         return None
+    # Redirects can sit anywhere on the line, before -c too.
+    kept, redirected = python_redirects(argv, redirects)
+    argv, expands = [argv[k] for k in kept], [expands[k] for k in kept]
     found = python_c_script(argv)
-    if found is None or isinstance(found, str):
+    if found is None:
+        return None
+    # A relative path can name any local program. A bare python can be Python 2,
+    # where input() runs the text it reads; the decider reads Python 3 only.
+    if os.path.basename(argv[0]) == "python" or ("/" in argv[0] and not argv[0].startswith("/")):
+        return "py_interpreter_unmodelled"
+    if isinstance(found, str):
         return found
     index, script = found
     # Output sent to a file could become a script that a later command runs.
-    for k, word in enumerate(argv):
-        if redirect := PY_REDIRECT.match(word):
-            target = redirect[1] or (argv[k + 1] if k + 1 < len(argv) else "")
-            if target != "/dev/null" and not re.fullmatch(r"&\d+", target):
-                return "py_file_write"
+    if redirected:
+        return redirected
     if any(name not in PY_SAFE_ENV for name in assigned):
         return "py_env_unmodelled"
     # An outer shell already expanded this text, so any $ may have changed it.
@@ -1554,19 +1640,34 @@ def shell_operations(command, prefixes, depth=0, *, causes=None, expanded=False)
             causes.setdefault(label)
         return "adjudicate"
 
+    def hold_python(name, verdict):
+        if causes is not None:
+            causes.setdefault("unknown_shell_wrapper", name if name in WRAPPER_NAMES | WRAPPER_COUNT_CLASSES else "other")
+            causes.setdefault("python_c_script", verdict)
+        return "adjudicate"
+
     if depth > 5:
         raise ValueError("wrapper depth")
+    # A cleared python line whose output the next command reads through a pipe.
+    cleared_python = None
     for argv, piped, scripts, stdin, text, stdin_expanded in simple_commands(command, depth):
+        if cleared_python and piped:
+            # The next command could run that output as code, as python3 or sh
+            # reading stdin does, so the line holds as it did before the decider.
+            yield hold_python(cleared_python, "py_piped_output")
+        cleared_python = None
         for inner in scripts:
             yield from shell_operations(inner, prefixes, depth + 1, causes=causes, expanded=expanded)
-        expands = expanding_words(text) if text is not None else [False] * len(argv)
-        if expands is None or len(expands) != len(argv):
-            expands = [True] * len(argv)
+        words = shell_words(text) if text is not None else [(False, "")] * len(argv)
+        if words is None or len(words) != len(argv):
+            # Unaligned: assume every word expands, which holds any python line.
+            words = [(True, "")] * len(argv)
+        expands, redirects = [flag for flag, _ in words], [chars for _, chars in words]
         i = 0
         while i < len(argv) and (argv[i] in ("env", "/usr/bin/env") or re.match(r"^[A-Za-z_]\w*=", argv[i])):
             i += 1
         assigned = [word.split("=", 1)[0] for word in argv[:i] if "=" in word]
-        argv, expands = argv[i:], expands[i:]
+        argv, expands, redirects = argv[i:], expands[i:], redirects[i:]
         if not argv:
             continue
         executable = os.path.basename(argv[0])
@@ -1634,19 +1735,17 @@ def shell_operations(command, prefixes, depth=0, *, causes=None, expanded=False)
                 for p in prefixes.values() for j in range(len(words) - len(p) + 1)))
             # python -c (also behind env or a bare uv run): clear it only on a static proof.
             offset = 2 if executable == "uv" and argv[1:2] == ["run"] and len(argv) > 2 else 0
-            verdict = python_c_verdict(argv[offset:], assigned, expands[offset:], expanded)
+            verdict = python_c_verdict(argv[offset:], assigned, expands[offset:], redirects[offset:], expanded)
             if verdict is not None:
                 # Prefix words inside the script's strings or comments still hold.
                 script_words = [word for arg in argv for word in PY_WORD.findall(arg)]
                 prefix_hit = prefix_hit or any(script_words[j:j + len(p)] == p for p in prefixes.values()
                                                for j in range(len(script_words) - len(p) + 1))
+                name = os.path.basename(argv[offset])
                 if verdict == "" and not prefix_hit:
+                    cleared_python = name
                     continue
-                if causes is not None:
-                    name = os.path.basename(argv[offset])
-                    causes.setdefault("unknown_shell_wrapper",
-                                      name if name in WRAPPER_NAMES | WRAPPER_COUNT_CLASSES else "other")
-                    causes.setdefault("python_c_script", verdict or "py_prefix_words")
+                hold_python(name, verdict or "py_prefix_words")
                 yield adjudicate("embedded_command_prefix") if prefix_hit else "adjudicate"
                 continue
             unknown_shell = (executable not in NON_SCRIPT_C and len(argv) >= 3

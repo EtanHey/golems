@@ -1133,7 +1133,6 @@ class Domain(unittest.TestCase):
         ("counter", """python3 -c 'import collections, sys; print(collections.Counter(sys.stdin.read().split()).most_common(3))'"""),
         ("read_file", """python3 -c 'import json; print(json.load(open("data.json", encoding="utf-8"))["k"])'"""),
         ("multiline", "python3 -c 'import sys\nfor line in sys.stdin:\n    print(line.strip().upper())'"),
-        ("python", """python -c 'print(1 + 1)'"""),
         ("python3_13", """python3.13 -c 'print(1 + 1)'"""),
         ("absolute", """/usr/local/bin/python3 -c 'print(1 + 1)'"""),
         ("env", """env PYTHONIOENCODING=utf-8 python3 -c 'print(1 + 1)'"""),
@@ -1145,6 +1144,8 @@ class Domain(unittest.TestCase):
         ("after_u", """python3 -u -c 'print(2 ** 10)'"""),
         ("uv_run", """uv run python3 -c 'print(2 ** 10)'"""),
         ("discard_output", """python3 -c 'print(2 ** 10)' >/dev/null 2>&1"""),
+        ("redirect_before_c", """python3 2>/dev/null </dev/null -c 'print(2 ** 10)'"""),
+        ("stdout_to_stderr", """python3 -c 'print(2 ** 10)' 1>&2"""),
     ]
     PY_HELD = [
         ("subprocess_list", """python3 -c 'import subprocess; subprocess.run(["demo", "build"])'""", "py_process_api"),
@@ -1180,7 +1181,7 @@ class Domain(unittest.TestCase):
         ("open_alias", """python3 -c 'f = open; f("t.sh", "w").write("x y")'""", "py_file_write"),
         ("open_mode_arg", """python3 -c 'import sys; open("t.sh", sys.argv[1]).write("x y")' w""", "py_file_write"),
         ("syntax_error", """python3 -c 'print(1 + )'""", "py_parse_error"),
-        ("python2_print", """python -c 'print "x y"'""", "py_parse_error"),
+        ("python2_print", """python -c 'print "x y"'""", "py_interpreter_unmodelled"),
         ("unsafe_env", """PYTHONPATH=lib python3 -c 'import json; print(1 + 1)'""", "py_env_unmodelled"),
         ("inspect_env", """PYTHONINSPECT=1 python3 -c 'print(1 + 1)'""", "py_env_unmodelled"),
         ("shell_expansion", '''python3 -c "print('$HOME x')"''', "py_shell_expansion"),
@@ -1201,8 +1202,35 @@ class Domain(unittest.TestCase):
         ("uv_run_process", """uv run python3 -c 'import os; os.system("x y")'""", "py_process_api"),
         # A tab is not a space, so the wrapper rule never saw a script here.
         ("tab_process", "python3 -c 'import\tos;os.system(\"x\")'", "py_process_api"),
+        # W63, from the pre-review of 9298ced4. Each case cleared or stayed unheld there.
+        # A class pattern reads attributes by keyword name, and nothing checked those names.
+        ("match_kwd_dunder", "python3 -c 'match 1:\n case int(__class__=k): print(k, \"x y\")'", "py_dynamic_exec"),
+        ("match_kwd_unlisted", "python3 -c 'K = int\nmatch 1:\n case K(zzz_unlisted=u): print(u)'", "py_attr_other"),
+        ("match_kwd_underscore", "python3 -c 'match 1:\n case int(_x=k): print(k)'", "py_dynamic_exec"),
+        ("match_class_unlisted", "python3 -c 'match 1:\n case int(k): print(k)'", "py_attr_other"),
+        # Dunder names bound as plain strings: a star or **rest capture, import as, an argument, a class.
+        ("match_star_dunder", "python3 -c 'match [1]:\n case [*__x]: print(1)'", "py_dynamic_exec"),
+        ("match_rest_builtins", "python3 -c 'match {}:\n case {**__builtins__}: print(1)'", "py_dynamic_exec"),
+        ("import_as_builtins", "python3 -c 'import json as __builtins__\nprint(1)'", "py_dynamic_exec"),
+        ("dunder_argument", "python3 -c 'def f(__x): return 1\nprint(f(1))'", "py_dynamic_exec"),
+        ("dunder_class", "python3 -c 'class __K: pass\nprint(1)'", "py_dynamic_exec"),
+        # Redirect shapes the old pattern missed: read-write, and glued to the closing quote.
+        ("redirect_read_write", """python3 -c 'print("x y")' 1<>t.sh""", "py_file_write"),
+        ("redirect_read_write_fd2", """python3 -c 'print("x y")' 2<>t.sh""", "py_file_write"),
+        ("redirect_glued", """python3 -c 'out=1;print("x y")'>t.sh""", "py_file_write"),
+        ("redirect_glued_append", """python3 -c 'out=1;print("x y")'>>t.sh""", "py_file_write"),
+        # A bare python can be Python 2, where input() runs the text it reads.
+        ("bare_python_input", """python -c 'x = input(); print(x, "x y")'""", "py_interpreter_unmodelled"),
+        ("bare_python", """python -c 'print(1 + 1)'""", "py_interpreter_unmodelled"),
+        # A redirect before -c, and a relative interpreter path with an option.
+        ("redirect_before_c", """python3 2>/dev/null -c 'import os; os.system("x y")'""", "py_process_api"),
+        ("stdin_before_c", """python3 </dev/null -c 'import os; os.system("x y")'""", "py_process_api"),
+        ("relative_option", """./python3 -I -c 'import os; os.system("x y")'""", "py_interpreter_unmodelled"),
+        ("venv_option", """.venv/bin/python -u -c 'import os; os.system("x y")'""", "py_interpreter_unmodelled"),
+        # Output piped into an interpreter that runs its stdin.
+        ("piped_interpreter", """python3 -c 'print("x y")' | python3""", "py_piped_output"),
     ]
-    # A relative path can name any program, so the wrapper rule keeps it.
+    # A relative path can name any program, so it never clears.
     PY_RELATIVE = ("""./python3 -c 'print(1 + 1)'""", """./python3 -I -c 'print(1 + 1)'""")
     PY_SUBSTITUTION = [
         ("python3", '''python3 -c "$(cat script.py)"''', "quoted_substitution"),
@@ -1230,9 +1258,10 @@ class Domain(unittest.TestCase):
         for label, command, _ in self.PY_HELD:
             with self.subTest(case=label):
                 self.assertEqual(self.python_operations(command)[0], ["adjudicate"])
-        held, unheld = self.PY_RELATIVE
-        self.assertEqual(self.python_operations(held), (["adjudicate"], {"unknown_shell_wrapper": "python3"}))
-        self.assertEqual(self.python_operations(unheld), ([], {}))
+        # The first used to hold through the wrapper rule and the second, with -I, cleared. Both hold now.
+        for command in self.PY_RELATIVE:
+            self.assertEqual(self.python_operations(command), (["adjudicate"], {
+                "unknown_shell_wrapper": "python3", "python_c_script": "py_interpreter_unmodelled"}))
         for label, command, kind in self.PY_SUBSTITUTION:
             with self.subTest(case=label):
                 self.assertEqual(self.python_operations(command), (["adjudicate"], {"unsupported_shell_syntax": kind}))
@@ -1242,7 +1271,8 @@ class Domain(unittest.TestCase):
             with self.subTest(case=label):
                 causes = self.python_operations(command)[1]
                 self.assertEqual(causes["python_c_script"], kind)
-                name = "python" if command.startswith("python -c") else "python3"
+                name = next(os.path.basename(word.strip("\"'")) for word in command.split()
+                            if os.path.basename(word.strip("\"'")) in ("python", "python3"))
                 self.assertEqual(causes["unknown_shell_wrapper"], name)
                 if kind == "py_prefix_words" or label == "subprocess_list":
                     self.assertIn("embedded_command_prefix", causes)
@@ -1306,6 +1336,9 @@ class Domain(unittest.TestCase):
         for _ in range(4):
             following = []
             for value in frontier:
+                # A positional class pattern reads the attributes its class lists in __match_args__.
+                if isinstance(value, type):
+                    self.assertLessEqual(set(getattr(value, "__match_args__", ())), parser.PY_ATTRS, value)
                 for name in parser.PY_ATTRS:
                     try:
                         reached = getattr(value, name)
@@ -1341,7 +1374,9 @@ class Domain(unittest.TestCase):
                 key = self.claude_key(name)
                 self.assertEqual(units[key]["uncertainty"], ["adjudicate"])
                 kind = name if name in names else "other"
-                extra = {"python_c_script": {"py_parse_error": 1}} if name in python else {}
+                # A bare python may be Python 2, so it holds before the script is read.
+                kind_py = "py_interpreter_unmodelled" if name == "python" else "py_parse_error"
+                extra = {"python_c_script": {kind_py: 1}} if name in python else {}
                 self.assertEqual(classified[key], units[key] | {"adjudicate_reasons": {label: {kind: 1}} | extra})
 
     def test_reason_classes_private_wrapper(self):
