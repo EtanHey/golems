@@ -28,7 +28,7 @@ def message(role, content, **extra):
 ASK = message("user", "garden")
 ANSWER = message("assistant", "rain")
 TEXT_ASK = message("user", "pick a garden")
-SHAPE_LEVELS = 32
+SHAPE_LEVELS = 8
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
 NAME_UNLISTED = "--name-unlisted-types"
@@ -431,9 +431,9 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         for _ in range(SHAPE_LEVELS):
             deep = [deep]
         cases = [
-            ([text], "not_object"), ({"n": deep}, "depth"), ({"n": [text] + [0]*65536}, "list_length"),
+            ([text], "not_object"), ({"n": deep}, "depth"), ({"n": [text] + [0]*4096}, "list_length"),
             ({"items": [{"bad name": text}]}, "key_name"), ({"x"*65: text}, "key_name"),
-            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*(4 << 20)}, "size"),
+            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*65536}, "size"),
         ]
         for i, (shape, rule) in enumerate(cases):
             with self.subTest(case=i, rule=rule):
@@ -460,10 +460,10 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                 value = [value]
             return {"n": value}
 
-        room = (4 << 20) - len('{"n":""}')
+        room = 65536 - len('{"n":""}')
         for i, (shape, failure) in enumerate([
-            (nest(32), None), (nest(33), "depth"),
-            ({"n": [0]*65536}, None), ({"n": [0]*65537}, "list_length"),
+            (nest(8), None), (nest(9), "depth"),
+            ({"n": [0]*4096}, None), ({"n": [0]*4097}, "list_length"),
             ({"n": "x"*room}, None), ({"n": "x"*(room + 1)}, "size"),
             # Escapes are charged as json.dumps writes them: two bytes for a tab, six for é.
             ({"n": "\t"*(room // 2)}, None), ({"n": "\t"*(room // 2 + 1)}, "size"),
@@ -498,7 +498,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             {"role": "assistant", "content": [{"type": "thinking", "thinking": thought},
                                               {"type": "text", "text": "rain falls today"}]}]}
         deep = "a garden"
-        for _ in range(SHAPE_LEVELS - 2):  # deeper than the old eight-level limit, inside the new one
+        for _ in range(SHAPE_LEVELS - 2):  # the deepest list the eight-level limit allows here
             deep = [deep]
         rows = [dated("api-request-shape", shapeHash="a"*16, version="2.1.0", shape=shape),
                 TEXT_ASK, call, result, dated("api-request-shape", shape=dict(shape, tail=deep)), answer]
@@ -517,6 +517,45 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             for path in self.output.rglob("*"):
                 if path.is_file():
                     self.assertNotIn(value.encode(), path.read_bytes(), path)
+
+    def test_short_token_shape_limits_hold(self):
+        # Structure strings need no coverage, so the walk limits are all that bound them, as on master.
+        words = [f"w{i}" for i in range(5000)]
+        word = "w0"
+        for _ in range(SHAPE_LEVELS):
+            word = [word]
+        for shape, rule in [({"m": words}, "list_length"), ({"m": word}, "depth"),
+                            ({f"k{i}": words[:4000] for i in range(3)}, "size")]:
+            with self.subTest(rule=rule):
+                row = dated("api-request-shape", shape=shape)
+                report = self.invoke(ASK, row, ANSWER, reason="unsupported_record", flags=["--name-api-fields"])
+                self.assertEqual(report["at"], "validate_api_request:527")
+                self.assertEqual(report["api_fields"], [dict(key="shape", kind="shape_rule", shape=rule)])
+                self.assertEqual(report["skipped"]["api-request-shape"], 0)
+
+    def test_skipped_row_text_covers_nothing(self):
+        # The marker is the only uncovered string, so counting a skipped row's text as shown admits the unit.
+        marker = "private uncovered marker"
+        shape = dated("api-request-shape", shape={"messages": [{"content": "pick a garden"}], "system": marker})
+        for label, carrier in [("queue", dict(QUEUE, operation="enqueue", content=marker)),
+                               ("attachment", dated("attachment", attachment=dict(type="file", content=marker)))]:
+            with self.subTest(carrier=label):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                report = case.invoke(TEXT_ASK, carrier, shape, ANSWER, reason="uncovered_text",
+                                     flags=["--name-api-fields"])
+                self.assertEqual(report["api_fields"],
+                                 [dict(key="shape", kind="shape_leaf", shape=t) for t in ("char:space", "leaves:1")]
+                                 + [dict(key="shape", kind="shape_rule", shape="uncovered_text")])
+                self.assertEqual(report["skipped"]["api-request-shape"], 1)
+                self.assertNotIn("marker", json.dumps(report))
+        # Control: the same marker in a projected record covers the shape.
+        case = ClaudeProducer()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.invoke(TEXT_ASK, shape, message("assistant", marker))
+        self.assertEqual(case.report["skipped"]["api-request-shape"], 1)
 
     def test_uncovered_shape_holds(self):
         marker = "private uncovered marker"
