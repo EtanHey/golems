@@ -1258,6 +1258,82 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertFalse(target.exists())
 
+    def pnpm_store(self):
+        """A pnpm store with v3, v10 and a v11 shaped like pnpm 11 writes it: content files, the
+        links folder and the SQLite index (WAL mode) at the v11 root."""
+        store = self.home / 'Library/pnpm/store'
+        for version in ('v3', 'v10'):
+            (store / version / 'files/00').mkdir(parents=True)
+            (store / version / 'files/00/abc').write_text('content')
+        v11 = store / 'v11'
+        (v11 / 'files/ab').mkdir(parents=True)
+        (v11 / 'files/ab/cdef0123').write_text('content')
+        (v11 / 'links/left-pad/1.3.0/node_modules/left-pad').mkdir(parents=True)
+        (v11 / 'links/left-pad/1.3.0/node_modules/left-pad/index.js').write_text('module.exports = 1')
+        for name in ('index.db', 'index.db-wal', 'index.db-shm'):
+            (v11 / name).write_bytes(b'SQLite format 3\0')
+        return store, v11
+
+    def test_pnpm_store_v11_with_its_index_is_eligible_and_removed(self):
+        store, v11 = self.pnpm_store()
+        result = self.run_tool([self.entry(v11, 'cache')])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+        self.assertTrue((store / 'v3/files/00/abc').exists() and (store / 'v10/files/00/abc').exists())
+
+    def test_pnpm_store_neighbours_of_v11_are_not_on_the_cache_list(self):
+        store, v11 = self.pnpm_store()
+        for rel in ('Library/pnpm/store/v3', 'Library/pnpm/store/v10', 'Library/pnpm/store', 'Library/pnpm'):
+            with self.subTest(rel):
+                self.assert_refused(self.entry(self.home / rel, 'cache'), 'closed cache list')
+        self.assertTrue((v11 / 'index.db').exists() and (store / 'v3/files/00/abc').exists())
+
+    def test_pnpm_store_v11_spelling_variants_are_not_on_the_cache_list(self):
+        # The closed list compares the exact spelling, before anything is opened. On APFS these
+        # aliases open the real v11; they are still refused. The path is ASCII, so NFC and NFD agree.
+        _, v11 = self.pnpm_store()
+        for rel in ('Library/pnpm/store/V11', 'library/pnpm/store/v11', 'Library/PNPM/store/v11'):
+            with self.subTest(rel):
+                self.assert_refused(self.entry(self.home / rel, 'cache'), 'closed cache list')
+        self.assertTrue((v11 / 'index.db').exists())
+
+    def test_pnpm_store_v11_refuses_any_other_database_file(self):
+        def file(rel):
+            return lambda v11: (v11 / rel).write_bytes(b'SQLite format 3\0')
+        cases = [
+            ('second db at the root', file('other.db')),
+            ('sqlite at the root', file('state.sqlite')),
+            ('rollback journal', file('index.db-journal')),
+            ('index.db in a subfolder', file('files/ab/index.db')),
+            ('index.db in links', file('links/left-pad/1.3.0/index.db')),
+            ('index.db-wal in a subfolder', file('files/index.db-wal')),
+            ('index.db as a folder', lambda v11: (
+                (v11 / 'index.db').unlink(), (v11 / 'index.db').mkdir())),
+        ]
+        for label, prepare in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                prepare(v11)
+                self.assert_refused(self.entry(v11, 'cache'), 'contains database')
+                self.assertTrue((v11 / 'files/ab/cdef0123').exists())
+
+    def test_pnpm_store_v11_keeps_the_other_deny_lists(self):
+        _, v11 = self.pnpm_store()
+        token = v11 / 'links/js-tokens/4.0.0/node_modules/js-tokens'
+        token.mkdir(parents=True)
+        (token / 'index.js').write_text('module.exports = 1')
+        self.assert_refused(self.entry(v11, 'cache'), 'contains secret')
+
+    def test_pnpm_index_allowance_does_not_reach_other_caches(self):
+        target = self.home / '.cache/pip'
+        target.mkdir(parents=True)
+        for name in ('index.db', 'index.db-wal', 'index.db-shm'):
+            (target / name).write_bytes(b'SQLite format 3\0')
+        self.assert_refused(self.entry(target, 'cache'), 'contains database')
+
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()
         self.publish(app)

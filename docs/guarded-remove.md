@@ -63,7 +63,7 @@ refused for another reason still refuses the rows it conflicts with.
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
-| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
+| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -74,6 +74,26 @@ packs extended attributes as AppleDouble members (`._name` beside `name`); those
 attributes on extraction, not files, so a `._name` member is ignored only when `name` is
 also in the zip. Extended attributes are not compared on either side. A release asset that
 cannot be read (for example a broken zip) refuses the entry.
+
+## The pnpm store: v11 only
+
+Only `Library/pnpm/store/v11` is on the list. pnpm 11 writes it, and the next `pnpm install`
+by pnpm 11 rebuilds it. The other folders stay off: `v10` is the store that pnpm 10 uses, and
+almost every file in `v3` also has another hard link outside it. The store root would sweep both.
+
+pnpm 11 keeps its content index in SQLite at `v11/index.db`, in WAL mode, so `index.db-wal`
+and `index.db-shm` sit beside it while pnpm runs. These three exact names, as regular files
+directly in `v11`, are the only database names the deny list lets through, and only for this
+cache path. They are pnpm's regenerable index, not the owner's data. Any other database name
+in the store refuses: a second `.db`, an `index.db-journal`, or an `index.db` in a subfolder.
+The same names in any other cache still refuse. The other deny lists apply in full: `v11/links`
+holds unpacked packages, and a package named `*token*` or a file named `*secret*` refuses the
+whole store, as it does for `node_modules` under `build-output`.
+
+Hard links: no directory kind refuses a file with more than one link. The remover unlinks the
+names inside the tree. A file also linked from outside the tree keeps its other name and its
+data. The preview counts its bytes only when every one of its links is inside the tree. Only
+`verified-archive` requires a link count of one.
 
 ## `release-asset-copy`: copies of published files
 
@@ -310,7 +330,8 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`,
+except pnpm's own index files in [the pnpm store](#the-pnpm-store-v11-only). A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release

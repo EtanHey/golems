@@ -71,8 +71,14 @@ BUILD_OUTPUT_NAMES = frozenset(
 CACHE_DIRS = frozenset((
     '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.npm/_cacache',
     '.bun/install/cache', 'Library/Caches/Homebrew', 'Library/Caches/org.swift.swiftpm',
-    'Library/Developer/Xcode/DerivedData',
+    'Library/Developer/Xcode/DerivedData', 'Library/pnpm/store/v11',
 ))
+# The database files a listed cache may hold, by cache path: the cache tool's own regenerable index.
+# Exact on-disk names, at the cache root only, regular files only; every other database name refuses.
+# pnpm 11 keeps its content index in SQLite (WAL mode) at the store root and rebuilds it on install.
+CACHE_OWN_DATABASES = {
+    'Library/pnpm/store/v11': frozenset(('index.db', 'index.db-wal', 'index.db-shm')),
+}
 # An entry equal to or inside one of these (relative to the home) is refused whatever its kind.
 # Compared case-folded and NFC-normalised: APFS is case- and normalisation-insensitive.
 PROTECTED_ROOTS = (
@@ -476,10 +482,11 @@ def identity_row(rel, info):
 
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
-                 retired=False):
+                 retired=False, own_databases=frozenset()):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
-    and deny_skip drops single name patterns. Asset copies keep the full deny lists and are
+    and deny_skip drops single name patterns; own_databases names regular files directly in the
+    root that the database list lets through. Asset copies keep the full deny lists and are
     hashed in the same walk that records their identity."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
@@ -499,6 +506,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         if release_tree is None:
             label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode), deny_labels,
                                deny_skip)
+            if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
+                label = None
             if label:
                 raise Refused(f'contains {label} ({rel})')
         if asset_release is not None and not stat.S_ISREG(mode):
@@ -1590,8 +1599,12 @@ def evaluate(entries, home, releases):
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
+                own_databases = frozenset()
+                if entry['kind'] == 'cache':
+                    own_databases = CACHE_OWN_DATABASES.get(target.relative_to(home).as_posix(), frozenset())
                 result['bytes'], result['tree_sha256'] = inspect_tree(
-                    bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired)
+                    bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
+                    own_databases=own_databases)
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:
