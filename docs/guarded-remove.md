@@ -77,8 +77,10 @@ cannot be read (for example a broken zip) refuses the entry.
 
 ## The pnpm store: v11 only
 
-Only `Library/pnpm/store/v11` is on the list. pnpm 11 writes it, and the next `pnpm install`
-by pnpm 11 rebuilds it. The other folders stay off: `v10` is the store that pnpm 10 uses, and
+Only `Library/pnpm/store/v11` is on the list. pnpm 11 writes it. Removing it does not repair
+itself: each project that used it needs its own `pnpm install` afterwards, and so does each global
+install (`pnpm add -g`). The store is refused while anything still links into it; see
+[projects that use the store](#projects-that-use-the-store). The other folders stay off: `v10` is the store that pnpm 10 uses, and
 almost every file in `v3` also has another hard link outside it. The store root would sweep both.
 
 pnpm 11 keeps its content index in SQLite at `v11/index.db`, in WAL mode, so `index.db-wal`
@@ -104,10 +106,21 @@ it applies the deny lists:
   file. A symlink or one unproven file anywhere below it leaves it unproven. An empty folder holds
   no bytes and counts as proven.
 
+What the proof shows: an entry is a content-addressed copy that pnpm (or anything else) wrote into
+the store, consistent with its own name. It does not show where the bytes came from. They are not
+verified as published packages: `pnpm store add ./private.tgz` and pnpm's side-effects cache put
+local tarballs and build output there too, and the store copy may be the only one.
+
 What the proof exempts:
 
-- A store file and a proven folder are exempt from the name deny lists (database, model, backup,
-  secret).
+- A store file and a proven folder are exempt from the name deny lists (model, backup and most
+  secret names: `*token*`, `*secret*`, `*credential*`, `*.pem`, `*.key` and the rest), except
+  the names below.
+- Never exempt, even when proven: the whole database class, and these key and credential names:
+  `.env`, `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`, `id_rsa*`, `id_ed25519*`,
+  `id_ecdsa*`, `id_dsa*`, `*.kdbx`, `*.keychain*`, `*.p12`, `*.pfx`. Packages almost never ship
+  them, and a local tarball or build output that holds one may hold a real secret or the owner's
+  data. Such a file counts as unproven, and so does every folder above it, so it refuses the store.
 - The folder rules (a `.bin` under a `models`-type folder, a `.jsonl` under `sessions` or
   `projects`) are dropped only for a folder that is proven.
 - The large-binary rule (`.bin` over 100 MiB) and every check that is not about a name (special
@@ -115,12 +128,8 @@ What the proof exempts:
 - An unproven file keeps every check, so a file the owner put in the store (an `.env`, a
   `.safetensors`) has no matching hash and still refuses it.
 
-`projects/` holds pnpm's symlinks to the projects that use the store. It may hold only symlinks:
-a regular file or folder in it refuses the store. The remover unlinks each symlink and never
-follows it, so the project it points at is untouched.
-
-Why this is safe: every exempt byte is hash-proven to be a pnpm store copy of published package
-content, and pnpm fetches it again the next time an install needs it. The proof is not on any
+Why this is acceptable: every exempt byte is a content-addressed copy inside pnpm's own store, and
+the names most likely to be the owner's secrets or data are never exempt. The proof is not on any
 other path: `v10`, the store root, another cache, another kind and a store layout nested deeper
 in `v11` keep the plain deny lists.
 
@@ -133,6 +142,33 @@ Hard links: no directory kind refuses a file with more than one link. The remove
 names inside the tree. A file also linked from outside the tree keeps its other name and its
 data. The preview counts its bytes only when every one of its links is inside the tree. Only
 `verified-archive` requires a link count of one.
+
+### Projects that use the store
+
+`v11/links` is pnpm's global virtual store. A project that uses it (`virtualStoreType: global`,
+or `enableGlobalVirtualStore`) and a global install (`pnpm add -g`) have a `node_modules` made of
+symlinks into `links/`. Removing the store leaves those links dangling, and the in-use check
+(`lsof +D`) only sees open files. So before the store can be eligible, the preview looks for them:
+
+- **Registered projects.** `projects/` holds pnpm's symlinks to the projects that use the store.
+  It may hold only symlinks: a regular file or folder in it refuses the store. Each link's target
+  is resolved from the link's own folder. A target that does not exist is a stale registration
+  and is skipped.
+- **Global installs.** `~/Library/pnpm/global` and, when `$PNPM_HOME` is set, `$PNPM_HOME/global`
+  are checked too, when they exist.
+- **The walk.** Each live target is walked without following symlinks: every folder outside
+  `node_modules` (so nested workspace packages are found), except `.git`, and 5 levels inside
+  each `node_modules` (enough for `.pnpm/<pkg>/node_modules/@scope/<name>`). Every symlink met is
+  resolved; one that lands in `links/` or inside it counts, spelled any way (case, a symlinked
+  alias, or an alias such as a firmlink, which is caught by comparing folder identities).
+
+Any hit refuses the store: `in use: <n> links from <project, home shortened> into links/`,
+naming the first two projects. Reinstall those projects (or remove their `node_modules`) first.
+The walk fails closed: more than 2,000,000 entries in all, a folder more than 64 levels below its
+project, a folder it cannot read or `$PNPM_HOME` that is not an absolute path refuses, naming why.
+`--apply` runs the check again during its own preview, and once more right before the removal,
+so a project that starts linking in after the preview refuses then. The remover unlinks the
+`projects/` symlinks and never follows them, so the projects they point at are untouched.
 
 ## `release-asset-copy`: copies of published files
 
@@ -370,7 +406,8 @@ The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlm
 `x.mlpackage` are all refused.
 
 The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`,
-except pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only).
+except pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only)
+(never for a database name or the key and credential names listed there).
 A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and

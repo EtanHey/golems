@@ -111,6 +111,12 @@ DENY_PATTERNS = {
                'auth.json'),
 }
 NAME_PATTERNS = frozenset(pattern for patterns in DENY_PATTERNS.values() for pattern in patterns)
+# Names the pnpm store proof never exempts. It shows an entry is a content-addressed copy pnpm wrote, not
+# where the bytes came from (a local tarball or cached build output lands there too), so the whole database
+# class and these key and credential shapes stay unproven and keep every check, and so do the folders above them.
+NEVER_EXEMPT = DENY_PATTERNS['database'] + (
+    '.env', '.env.*', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
+    '*.kdbx', '*.keychain*', '*.p12', '*.pfx')
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
 LARGE_BIN = 100 * 1024 * 1024
@@ -541,7 +547,13 @@ def pnpm_store_proof(bound):
     content = {(digest, key[3]) for rel, (key, digest) in hashed.items()
                if rel.startswith('files/') and named_by_hash(rel, digest)}
 
+    def never_exempt(rel):
+        folded = rel.rsplit('/', 1)[-1].casefold()
+        return any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_EXEMPT)
+
     def is_proven(rel, key, digest):
+        if never_exempt(rel):
+            return False
         if rel.startswith('files/'):
             return named_by_hash(rel, digest)
         return (digest, key[3]) in content
@@ -552,7 +564,7 @@ def pnpm_store_proof(bound):
         parts = rel.split('/')
         tainted.update('/'.join(parts[:depth]) for depth in range(2, len(parts)))
     keys = {rel: key for rel, (key, _) in proven.items()}
-    keys.update((rel, key) for rel, key in folders.items() if rel not in tainted)
+    keys.update((rel, key) for rel, key in folders.items() if rel not in tainted and not never_exempt(rel))
     digest = hashlib.sha256()
     for rel in sorted(proven):
         digest.update(canonical_json([rel, proven[rel][1]]) + b'\n')

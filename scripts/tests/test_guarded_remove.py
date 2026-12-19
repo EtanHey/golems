@@ -1346,8 +1346,32 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         'models/weights.bin': b'\x00weights',
         'sessions/run.jsonl': b'{"step": 1}\n',
         'node_modules/tokenizers/index.js': b'export const tokenize = 1;\n',
-        'node_modules/tokenizers/lib/state.db': b'SQLite format 3\0fixture',
+        'node_modules/tokenizers/lib/tokenizer.js': b'export const vocab = {};\n',
+        'certs/cacert.pem': b'-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n',
+        'keys/signing.key': b'fixture key bytes\n',
     }
+
+    def test_pnpm_store_v11_proof_never_exempts_databases_or_key_files(self):
+        # The proof shows a content-addressed copy, not provenance (a local tarball lands in files/ too).
+        # A proven copy named like a database or a key file keeps every check; the folders above it are
+        # not proven. Other proven names (cacert.pem, *Token*) stay exempt: the happy path covers them.
+        cases = ['lib/.npmrc', 'lib/state.db', 'lib/index.db-wal', 'config/.env', 'config/.env.production',
+                 'config/.netrc', 'config/.pypirc', 'config/auth.json', 'ssh/id_rsa', 'ssh/id_ed25519.pub',
+                 'ssh/id_ecdsa', 'ssh/id_dsa', 'vault/team.kdbx', 'vault/login.keychain-db', 'certs/client.p12',
+                 'certs/client.pfx']
+        for rel in cases:
+            with self.subTest(rel):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+                v11, _ = self.store_v11(files=dict(self.STORE_FILES, **{rel: b'proven bytes for ' + rel.encode()}))
+                label = 'database' if rel in ('lib/state.db', 'lib/index.db-wal') else 'secret'
+                self.assert_refused(self.entry(v11, 'cache'), f'contains {label} ({self.PACKAGE}/{rel})')
+                with self.module.check_path(v11, self.home) as bound:
+                    keys, _ = self.module.pnpm_store_proof(bound)
+                folder = f'{self.PACKAGE}/{rel.rsplit("/", 1)[0]}'
+                self.assertNotIn(f'{self.PACKAGE}/{rel}', keys)
+                self.assertNotIn(folder, keys)
+                self.assertIn(f'{self.PACKAGE}/lib/index.js', keys)
 
     def store_v11(self, root=None, files=None, index=True, tokens=True):
         """Write files (rel -> bytes) under links/PACKAGE and each one's pnpm copy under files/; an
