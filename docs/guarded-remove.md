@@ -63,7 +63,7 @@ refused for another reason still refuses the rows it conflicts with.
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
-| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
+| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -300,7 +300,7 @@ refusals below still apply.
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
     `*.ckpt`, `*.h5`, `*.tflite`; `*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights`
-    directory or over 100 MiB. Two narrow exceptions, below.
+    directory or over 100 MiB. Two narrow exceptions below: path files, and package files.
   - backup: `*backup*`, `*.bak`, `Backups.backupdb`, `*.backupbundle`, `*.sparsebundle`,
     `.com.apple.timemachine*`, `*.inProgress`, `.timemachine`
   - session history: `*.jsonl` under a `sessions` or `projects` directory
@@ -310,8 +310,8 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-Two exceptions take a regular file out of the model class, and only that class. A file that
-meets neither stays a model and refuses the entry.
+Two exceptions take a regular file out of deny classes. A file that meets neither keeps every
+check.
 
 - **A Python site path file is not a model.** `*.pth` is PyTorch's weights suffix and also the
   suffix of the path files Python's `site` reads (`_editable_impl_<pkg>.pth` from an editable
@@ -328,18 +328,35 @@ meets neither stays a model and refuses the entry.
   This applies wherever the model list does (`build-output`, `cache`, `retired-checkout`,
   `release-asset-copy`). The file's name is still checked against every other deny pattern, so
   `token.pth` is refused as a secret.
-- **A file a published package shipped is not the owner's model, in kind `cache` only.** On a uv
-  cache (`.cache/uv`, `Library/Caches/uv`), a model-pattern file under `archive-v0/<id>/` (one
-  unpacked wheel) is allowed when that entry has exactly one `*.dist-info/RECORD`, read without
-  following links, whose single row for the file's exact relative path gives a `sha256=` hash
-  (urlsafe base64) and a size that both match the file. A missing RECORD or row, two dist-info
-  folders, a row listed twice, a hash or size mismatch, or a file outside an `archive-v0/<id>/`
-  entry keeps the refusal. The other deny classes still apply to the file. Why: the file came
-  from a public package (deepchecks ships an MNIST `mnist_model.pth`) and uv downloads it again on
-  demand, while a model the owner put there by hand has no RECORD row. Any other kind, a pip
-  cache, a venv (`build-output` `.venv`) and a checkout never get this exception.
+- **A package file is exempt from the name deny classes, in kind `cache` on a uv cache only.**
+  The uv paths are `.cache/uv`, `Library/Caches/uv` and their `archive-v0` folders. Under
+  `archive-v0/<id>/` each entry is one unpacked wheel or one environment. A file there is a
+  **package file** when a `*.dist-info/RECORD` in the same entry lists it with a `sha256=` hash
+  (urlsafe base64) and a size that both match the file. The RECORD can sit at the entry's top (a
+  wheel) or in `lib/python3.*/site-packages/` (an environment). Each row's path is resolved
+  against that dist-info's parent folder, so an environment's `../../../bin/<script>` row names
+  `<id>/bin/<script>`. Every RECORD, folder and file is read without following links.
+  - A package file is exempt from the model, backup, secret and database name patterns, so
+    `credentials.py`, `token.py`, `brainlayer/launchd/backup-daily.sh` and a test `.onnx` no
+    longer refuse the cache.
+  - The large-binary rule still applies: a package `*.bin` over 100 MiB refuses. Every structural
+    check (links, mounts, special files, Git metadata, open files) applies as before.
+  - The folder rules (`*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights` folder,
+    `*.jsonl` under a `sessions`/`projects` folder) lift only when every file under that folder is
+    a package file. One unproven file or symlink in the folder keeps the rule for all of them.
+  - A folder's own name is still checked against every pattern.
+  - A file is not a package file when no RECORD row lists it, or when its hash or size differs.
+    It is not one either when its path is listed twice in one RECORD, or when two RECORDs give it
+    different hashes or sizes, or when it sits outside an `archive-v0/<id>/` entry. A RECORD that
+    cannot be read or parsed proves nothing, and so does a RECORD with a row that leaves the entry
+    (an absolute path, or `..` past the entry's top).
 
-The deny lists apply in full, apart from the two model exceptions above, to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+  Why this is safe: every exempt byte is hash-proven to match a RECORD that came with a published
+  wheel, and uv downloads it again on demand. A file the owner put there by hand has no RECORD
+  row, so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
+  checkout never get this exception.
+
+The deny lists apply in full, apart from the two exceptions above, to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
@@ -420,7 +437,7 @@ needed for `app-bundle-with-release` and `release-asset-copy`. `unreleased-bundl
 elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and
-cannot prove a bundle's files were not edited after the build. The two model exceptions read
+cannot prove a bundle's files were not edited after the build. The path-file and package-file exceptions read
 file contents at preview and again in apply's checks; the removal itself compares the tree by
 inode, size and mtime, so a rewrite that keeps the size and restores the mtime in between is not
 seen.

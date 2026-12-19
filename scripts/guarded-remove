@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import posixpath
 import pwd
 import re
 import socket
@@ -71,9 +72,9 @@ BUILD_OUTPUT_NAMES = frozenset(
     (Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt').read_text().split())
 # Closed list of cache directories, relative to the home. Exact paths only.
 CACHE_DIRS = frozenset((
-    '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.npm/_cacache',
-    '.bun/install/cache', 'Library/Caches/Homebrew', 'Library/Caches/org.swift.swiftpm',
-    'Library/Developer/Xcode/DerivedData',
+    '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
+    'Library/Caches/uv/archive-v0', '.npm/_cacache', '.bun/install/cache', 'Library/Caches/Homebrew',
+    'Library/Caches/org.swift.swiftpm', 'Library/Developer/Xcode/DerivedData',
 ))
 # An entry equal to or inside one of these (relative to the home) is refused whatever its kind.
 # Compared case-folded and NFC-normalised: APFS is case- and normalisation-insensitive.
@@ -97,15 +98,18 @@ DENY_PATTERNS = {
 }
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
-DENY_LABELS = (*DENY_PATTERNS, 'session history')
 # A Python site path file (*.pth that site.py reads) is not a model. Real ones are 18-151 bytes; the
 # bound leaves room for hundreds of path lines and none for weights hidden as text.
 MAX_PATH_FILE_BYTES = 64 * 1024
 MODEL_HEADERS = (b'PK\x03\x04', b'\x80')  # torch.save's zip container; a pickle protocol 2+ header
-# kind cache only: an unpacked wheel in uv's cache, <cache>/archive-v0/<id>/, whose single
-# *.dist-info/RECORD lists a model-pattern file with its sha256 and size, shipped that file.
-UV_CACHES = frozenset(('.cache/uv', 'Library/Caches/uv'))
+# kind cache only: a package file is one that a *.dist-info/RECORD in the same uv archive entry
+# (<uv>/archive-v0/<id>/: an unpacked wheel or an environment) lists with its sha256 and size.
+# Value: how many leading parts of a path below the cache name its entry.
+UV_CACHES = {'.cache/uv': 2, 'Library/Caches/uv': 2, '.cache/uv/archive-v0': 1, 'Library/Caches/uv/archive-v0': 1}
 UV_ARCHIVE = 'archive-v0'
+# Where an entry's RECORDs sit, relative to the entry: its top (a wheel) or an environment's
+# site-packages. A RECORD row is a path relative to its dist-info's parent.
+DIST_INFO_PARENTS = ((), ('lib', 'python3.*', 'site-packages'))
 MAX_RECORD_BYTES = 16 * 1024 * 1024
 LARGE_BIN = 100 * 1024 * 1024
 MAX_ZIP_BYTES = 4 * 1024 ** 3
@@ -158,14 +162,14 @@ def home_dir():
     return Path(home)
 
 
-def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=frozenset()):
+def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=frozenset(), names=True):
     """The first deny class the name falls in, among labels (None = every class), ignoring the
-    name patterns in skip."""
+    name patterns in skip. names=False checks only the size and folder rules after the patterns."""
     def on(label):
         return labels is None or label in labels
     folded = name.casefold()
     for label, patterns in DENY_PATTERNS.items():
-        if on(label) and any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns if pattern not in skip):
+        if names and on(label) and any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns if pattern not in skip):
             return label
     lowered = {part.casefold() for part in ancestors}
     if on('model') and is_file and folded.endswith('.bin') and (lowered & MODEL_DIRS or (size or 0) > LARGE_BIN):
@@ -205,23 +209,106 @@ def is_site_path_file(dir_fd, name, info):
     return True
 
 
+def open_matches(dir_fd, pattern, prefix=()):
+    """Yield (parts, fd) for each directory below dir_fd whose path matches pattern, one fnmatch
+    pattern per part, opened without following links. Each fd opened here is closed after its yield."""
+    if not pattern:
+        yield prefix, dir_fd
+        return
+    for name in sorted(os.listdir(dir_fd)):
+        if not fnmatch.fnmatchcase(name, pattern[0]):
+            continue
+        try:
+            fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        except OSError:
+            continue
+        try:
+            yield from open_matches(fd, pattern[1:], prefix + (name,))
+        finally:
+            os.close(fd)
+
+
+def record_rows(data, parent):
+    """{path relative to the entry: (size, sha256 bytes), or None for a path listed twice} from one
+    RECORD whose dist-info sits in parent. None when it is unreadable or a row leaves the entry
+    (absolute, or a .. past the entry's top): such a RECORD proves nothing."""
+    try:
+        lines = data.decode('utf-8').splitlines()
+        rows, seen = {}, set()
+        for row in csv.reader(lines):
+            if not row or not row[0]:
+                continue
+            if row[0].startswith('/'):
+                return None
+            path = posixpath.normpath(posixpath.join(*parent, row[0]))
+            if path == '..' or path.startswith('../'):
+                return None
+            if path in seen:
+                rows[path] = None  # listed twice: no row counts
+                continue
+            seen.add(path)
+            if len(row) != 3 or not row[1].startswith('sha256=') or not re.fullmatch('[0-9]+', row[2]):
+                continue
+            encoded = row[1][7:]
+            if not re.fullmatch('[A-Za-z0-9_-]{43}', encoded):
+                continue
+            rows[path] = int(row[2]), base64.urlsafe_b64decode(encoded + '=')
+    except (UnicodeDecodeError, csv.Error, ValueError):
+        return None
+    return rows
+
+
 class PackageRecords:
-    """For kind cache on a uv cache: the RECORD rows of each unpacked wheel under archive-v0/<id>/,
-    read through the bound root fd without following links. Any doubt means no row (stays refused)."""
+    """For kind cache on a uv cache: which walked files are package files, from the RECORDs of
+    each archive-v0/<id>/ entry, read through the bound root fd without following links. Any doubt
+    means not a package file, and then every check applies."""
 
-    def __init__(self, root_fd):
-        self.root_fd, self.records = root_fd, {}
+    def __init__(self, root_fd, depth):
+        self.root_fd, self.depth, self.claims = root_fd, depth, {}
+        self.unproven = set()  # folders (relative to the cache) holding anything not a package file
+        self.pending = []  # (rel, label, folders): a package file refused only by a folder rule
 
-    def lists(self, rel, dir_fd, name, info):
-        """rel (relative to the cache root) is a file its package's RECORD lists with this sha256 and size."""
+    def entry_of(self, parts):
+        if len(parts) <= self.depth or (self.depth == 2 and parts[0] != UV_ARCHIVE):
+            return None
+        return tuple(parts[:self.depth])
+
+    def judge(self, rel, name, ancestors, info, dir_fd, label, deny_labels, deny_skip):
+        """The deny label once package proof applies. A package file is exempt from the name
+        classes; the large-binary rule still holds, and a model or session folder rule only lifts
+        when every file under that folder is a package file (settled in finish)."""
         parts = rel.split('/')
-        if len(parts) < 3 or parts[0] != UV_ARCHIVE:
+        folders = {kind: ['/'.join(parts[:i + 1]) for i, part in enumerate(parts[:-1]) if part.casefold() in dirs]
+                   for kind, dirs in (('model', MODEL_DIRS), ('session history', SESSION_DIRS))}
+        is_dir = stat.S_ISDIR(info.st_mode)
+        needs = label is not None or (not is_dir and any(folders.values()))
+        proven = needs and stat.S_ISREG(info.st_mode) and self.proves(parts, dir_fd, name, info)
+        if not is_dir and not proven:
+            self.unproven.update(*folders.values())
+        if label is None or not proven:
+            return label
+        label = deny_class(name, ancestors, info.st_size, True, deny_labels, deny_skip, names=False)
+        if label is None:
+            return None
+        if (label == 'model' and info.st_size > LARGE_BIN) or not folders[label]:
+            return label  # the large-binary rule, or a folder above the cache
+        self.pending.append((rel, label, folders[label]))
+        return None
+
+    def finish(self):
+        for rel, label, folders in self.pending:
+            if self.unproven.intersection(folders):
+                raise Refused(f'contains {label} ({rel}): its folder holds a file no RECORD proves')
+
+    def proves(self, parts, dir_fd, name, info):
+        """A RECORD in the file's entry lists it with this size and sha256, and no row disagrees."""
+        entry = self.entry_of(parts)
+        if entry is None:
             return False
-        if parts[1] not in self.records:
-            self.records[parts[1]] = self.read(parts[1])
-        rows = self.records[parts[1]]
-        want = rows and rows.get('/'.join(parts[2:]))
-        if not want or info.st_size != want[0]:
+        if entry not in self.claims:
+            self.claims[entry] = self.read(entry)
+        want = self.claims[entry].get('/'.join(parts[len(entry):]))
+        if want is None or info.st_size != want[0]:
             return False
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
         with os.fdopen(fd, 'rb') as handle:
@@ -231,63 +318,59 @@ class PackageRecords:
             return hashlib.file_digest(handle, 'sha256').digest() == want[1]
 
     def read(self, entry):
-        """{path: (size, sha256 bytes)} from the entry's one *.dist-info/RECORD, or None."""
-        fds = []
+        """{path relative to the entry: (size, sha256 bytes)} over every readable RECORD in the
+        entry (DIST_INFO_PARENTS); a path two rows disagree on maps to None."""
+        claims, fds = {}, []
         try:
-            for name in (UV_ARCHIVE, entry):
-                fds.append(os.open(name, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
-            infos = [n for n in os.listdir(fds[-1]) if n.endswith('.dist-info')]
-            if len(infos) != 1:
-                return None
-            fds.append(os.open(infos[0], DIR_FLAGS, dir_fd=fds[-1]))
-            info = os.stat('RECORD', dir_fd=fds[-1], follow_symlinks=False)
-            data = read_regular(fds[-1], 'RECORD', info, MAX_RECORD_BYTES)
-            if len(data) > MAX_RECORD_BYTES:
-                return None
-            lines = data.decode('utf-8').splitlines()
-        except (OSError, UnicodeDecodeError, Refused):
-            return None
+            for part in entry:
+                fds.append(os.open(part, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
+            for pattern in DIST_INFO_PARENTS:
+                for parent, parent_fd in open_matches(fds[-1], pattern):
+                    for info_dir in sorted(n for n in os.listdir(parent_fd) if n.endswith('.dist-info')):
+                        rows = record_rows(self.record(parent_fd, info_dir), parent)
+                        for path, row in (rows or {}).items():
+                            claims[path] = row if claims.get(path, row) == row else None
+        except OSError:
+            return {}
         finally:
             for fd in fds:
                 os.close(fd)
-        rows, seen = {}, set()
+        return claims
+
+    @staticmethod
+    def record(parent_fd, info_dir):
+        """The bytes of info_dir/RECORD, a regular file reached without links, or b''."""
         try:
-            for row in csv.reader(lines):
-                if not row:
-                    continue
-                path = row[0]
-                if path in seen:
-                    rows.pop(path, None)  # listed twice: neither row counts
-                    continue
-                seen.add(path)
-                if len(row) != 3 or not row[1].startswith('sha256=') or not re.fullmatch('[0-9]+', row[2]):
-                    continue
-                encoded = row[1][7:]
-                if not re.fullmatch('[A-Za-z0-9_-]{43}', encoded):
-                    continue
-                rows[path] = int(row[2]), base64.urlsafe_b64decode(encoded + '=')
-        except (csv.Error, ValueError):
-            return None
-        return rows
+            fd = os.open(info_dir, DIR_FLAGS, dir_fd=parent_fd)
+        except OSError:
+            return b''
+        try:
+            info = os.stat('RECORD', dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                return b''
+            data = read_regular(fd, 'RECORD', info, MAX_RECORD_BYTES)
+            return b'' if len(data) > MAX_RECORD_BYTES else data
+        except (OSError, Refused):
+            return b''
+        finally:
+            os.close(fd)
 
 
 def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
-    """deny_class for one walked entry, with two narrow exemptions from the model class only.
-    place = (dir_fd, rel, packages): packages is a PackageRecords for kind cache, else None."""
+    """deny_class for one walked entry, with two narrow exemptions: a Python path file is not a
+    model, and in kind cache on a uv cache a package file is judged by PackageRecords.
+    place = (dir_fd, rel, packages): packages is a PackageRecords, else None."""
     is_file = stat.S_ISREG(info.st_mode)
     label = deny_class(name, ancestors, info.st_size, is_file, deny_labels, deny_skip)
-    if label != 'model' or not is_file or place is None:
+    if place is None:
         return label
     dir_fd, rel, packages = place
-    if fnmatch.fnmatchcase(name.casefold(), '*.pth') and is_site_path_file(dir_fd, name, info):
+    if (label == 'model' and is_file and fnmatch.fnmatchcase(name.casefold(), '*.pth')
+            and is_site_path_file(dir_fd, name, info)):
         label = deny_class(name, ancestors, info.st_size, is_file, deny_labels, deny_skip | {'*.pth'})
-        if label != 'model':
-            return label
-    if packages is not None and packages.lists(rel, dir_fd, name, info):
-        others = {other for other in DENY_LABELS
-                  if other != 'model' and (deny_labels is None or other in deny_labels)}
-        return deny_class(name, ancestors, info.st_size, is_file, others, deny_skip)
-    return 'model'
+    if packages is None:
+        return label
+    return packages.judge(rel, name, ancestors, info, dir_fd, label, deny_labels, deny_skip)
 
 
 # ---------------------------------------------------------------- manifest shape
@@ -608,10 +691,11 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns. Asset copies keep the full deny lists and are
     hashed in the same walk that records their identity. cache (kind cache) lets a uv cache's
-    package RECORD rows clear the files they list of the model class."""
+    package RECORD rows clear the files they prove of the name deny classes."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
-    packages = PackageRecords(bound.root_fd) if cache and '/'.join(ancestors) in UV_CACHES else None
+    depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
+    packages = PackageRecords(bound.root_fd, depth) if depth else None
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     seen = {}
     size = root_info.st_blocks * 512
@@ -638,6 +722,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         key = (info.st_dev, info.st_ino)
         previous = seen.get(key, (info, 0))
         seen[key] = (info, previous[1] + 1)
+    if packages is not None:
+        packages.finish()
     for info, links in seen.values():
         if stat.S_ISDIR(info.st_mode) or info.st_nlink <= links:
             size += info.st_blocks * 512
