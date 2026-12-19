@@ -1111,13 +1111,246 @@ class Domain(unittest.TestCase):
             ('grep -c "$(echo a b)" f', [], {}),
         ])
         cases.extend((f'{name} -c "a b"', ["adjudicate"], {"unknown_shell_wrapper": name})
-                     for name in ("python3", "node", "perl", "sed", "git"))
+                     for name in ("node", "perl", "sed", "git"))
+        # "a b" is not Python, so the python -c rule holds it as a parse error.
+        cases.append(('python3 -c "a b"', ["adjudicate"],
+                      {"unknown_shell_wrapper": "python3", "python_c_script": "py_parse_error"}))
         for command, expected, reasons in cases:
             with self.subTest(command=command):
                 causes = {}
                 self.assertEqual(list(parser.shell_operations(command, prefixes, causes=causes)), expected)
                 self.assertEqual(causes, reasons)
                 self.assertEqual(list(parser.shell_operations(command, prefixes)), expected)
+
+    # W59 python -c. Synthetic scripts only; the selector parses them and nothing runs them.
+    PY_PREFIXES = {"build": ["demo", "build"], "publish": ["demo", "publish"]}
+    PY_CLEARED = [
+        ("json_stdin", """python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True))'"""),
+        ("arithmetic", """python3 -c 'print(sum(i * i for i in range(10)) / 3)'"""),
+        ("argv", """python3 -c 'import sys; print(len(sys.argv), sys.argv[1:])' one two"""),
+        ("re_stdin", """python3 -c 'import re, sys; [print(m.group(1)) for m in re.finditer(r"id=(\\w+)$", sys.stdin.read(), re.M)]'"""),
+        ("re_double_quoted", '''python3 -c "import re, sys; print(re.sub(r'\\s+$', '', sys.stdin.read()))"'''),
+        ("counter", """python3 -c 'import collections, sys; print(collections.Counter(sys.stdin.read().split()).most_common(3))'"""),
+        ("read_file", """python3 -c 'import json; print(json.load(open("data.json", encoding="utf-8"))["k"])'"""),
+        ("multiline", "python3 -c 'import sys\nfor line in sys.stdin:\n    print(line.strip().upper())'"),
+        ("python3_13", """python3.13 -c 'print(1 + 1)'"""),
+        ("absolute", """/usr/local/bin/python3 -c 'print(1 + 1)'"""),
+        ("env", """env PYTHONIOENCODING=utf-8 python3 -c 'print(1 + 1)'"""),
+        ("argv_array", ["python3", "-c", "import sys; print(sys.argv)"]),
+        ("bash_c", '''bash -lc "python3 -c 'print(1 + 1)'"'''),
+        ("dash_I", """python3 -I -c 'print(2 ** 10)'"""),
+        ("dash_B", """python3 -B -c 'print(2 ** 10)'"""),
+        ("grouped_Bc", """python3 -Bc 'print(2 ** 10)'"""),
+        ("after_u", """python3 -u -c 'print(2 ** 10)'"""),
+        ("uv_run", """uv run python3 -c 'print(2 ** 10)'"""),
+        ("discard_output", """python3 -c 'print(2 ** 10)' >/dev/null 2>&1"""),
+        ("redirect_before_c", """python3 2>/dev/null </dev/null -c 'print(2 ** 10)'"""),
+        ("stdout_to_stderr", """python3 -c 'print(2 ** 10)' 1>&2"""),
+    ]
+    PY_HELD = [
+        ("subprocess_list", """python3 -c 'import subprocess; subprocess.run(["demo", "build"])'""", "py_process_api"),
+        ("concat", """python3 -c 'import subprocess; subprocess.run(["de" + "mo", "bu" + "ild"])'""", "py_process_api"),
+        ("join", """python3 -c 'import subprocess; subprocess.run(" ".join(["de", "mo"]).split())'""", "py_process_api"),
+        ("percent", """python3 -c 'import os; os.system("%so %s" % ("dem", "bu"))'""", "py_process_api"),
+        ("fstring", """python3 -c 'import os; x = "mo"; os.system(f"de{x} bu")'""", "py_process_api"),
+        ("chr", """python3 -c 'import os; os.system("".join(map(chr, [100, 101, 109, 111])))'""", "py_process_api"),
+        ("os_system", """python3 -c 'import os; os.system("x y")'""", "py_process_api"),
+        ("os_popen", """python3 -c 'import os; os.popen("x y").read()'""", "py_process_api"),
+        ("os_exec", """python3 -c 'import os; os.execvp("x", ["x", "y"])'""", "py_process_api"),
+        ("os_spawn", """python3 -c 'import os; os.spawnlp(os.P_WAIT, "x", "x", "y")'""", "py_process_api"),
+        ("pty_spawn", """python3 -c 'import pty; pty.spawn(["x", "y"])'""", "py_process_api"),
+        ("dunder_import", """python3 -c '__import__("os").system("x y")'""", "py_dynamic_exec"),
+        ("importlib", """python3 -c 'import importlib; importlib.import_module("o" + "s").system("x y")'""", "py_dynamic_exec"),
+        ("getattr_builtins", """python3 -c 'getattr(__builtins__, "ex" + "ec")("print(1)")'""", "py_dynamic_exec"),
+        ("exec_literal", """python3 -c 'exec("print(1)")'""", "py_dynamic_exec"),
+        ("eval_computed", """python3 -c 'eval("1" + " + 1")'""", "py_dynamic_exec"),
+        ("compile_literal", """python3 -c 'print(compile("x = 1", "f", "exec"))'""", "py_dynamic_exec"),
+        ("import_alias", """python3 -c 'import os as o; o.system("x y")'""", "py_process_api"),
+        ("star_import", """python3 -c 'from subprocess import *; run(["x", "y"])'""", "py_process_api"),
+        ("from_alias", """python3 -c 'from os import system as s; s("x y")'""", "py_process_api"),
+        ("runpy", """python3 -c 'import runpy; runpy.run_path("x.py")'""", "py_dynamic_exec"),
+        ("ctypes", """python3 -c 'import ctypes; ctypes.CDLL(None).system(b"x y")'""", "py_process_api"),
+        ("multiprocessing", """python3 -c 'import multiprocessing; multiprocessing.Process(target=print).start()'""", "py_process_api"),
+        ("unlisted_module", """python3 -c 'import pathlib; print(pathlib.Path("x y").name)'""", "py_import:pathlib"),
+        ("unknown_module", """python3 -c 'import zz_unlisted_mod; print(1 + 1)'""", "py_import_other"),
+        ("import_in_function", "python3 -c 'def f():\n    import json\n    return json.dumps(1)\nprint(f())'", "py_import_scope"),
+        ("import_in_try", "python3 -c 'try:\n    import json\nexcept ImportError:\n    json = None\nprint(json)'", "py_import_scope"),
+        ("write_then_run", """python3 -c 'open("t.sh", "w").write("x y")' && sh t.sh""", "py_file_write"),
+        ("redirect_then_run", """python3 -c 'print("x y")' > t.sh && sh t.sh""", "py_file_write"),
+        ("stderr_to_file", """python3 -c 'print("x y")' 2>t.sh""", "py_file_write"),
+        ("open_alias", """python3 -c 'f = open; f("t.sh", "w").write("x y")'""", "py_file_write"),
+        ("open_mode_arg", """python3 -c 'import sys; open("t.sh", sys.argv[1]).write("x y")' w""", "py_file_write"),
+        ("syntax_error", """python3 -c 'print(1 + )'""", "py_parse_error"),
+        ("python2_print", """python -c 'print "x y"'""", "py_interpreter_unmodelled"),
+        ("unsafe_env", """PYTHONPATH=lib python3 -c 'import json; print(1 + 1)'""", "py_env_unmodelled"),
+        ("inspect_env", """PYTHONINSPECT=1 python3 -c 'print(1 + 1)'""", "py_env_unmodelled"),
+        ("shell_expansion", '''python3 -c "print('$HOME x')"''', "py_shell_expansion"),
+        ("outer_expansion", '''bash -c "python3 -c 'print(\\"$X y\\")'"''', "py_shell_expansion"),
+        ("subclasses", """python3 -c 'print(().__class__.__bases__[0].__subclasses__())'""", "py_dynamic_exec"),
+        ("sys_modules", """python3 -c 'import sys; sys.modules["os"].system("x y")'""", "py_attr_other"),
+        ("type_call", """python3 -c 'import sys; print(type(sys.stdin))'""", "py_name_other"),
+        ("breakpoint", """python3 -c 'breakpoint(); print(1 + 1)'""", "py_dynamic_exec"),
+        ("prefix_comment", """python3 -c 'print(1 + 1)  # demo build'""", "py_prefix_words"),
+        ("prefix_string", """python3 -c 'print("then demo build")'""", "py_prefix_words"),
+        # Forms the wrapper rule never held: the option comes first, uv runs it, or no space.
+        ("unmodelled_X", """python3 -X dev -c 'print(1 + 1)'""", "py_option_unmodelled"),
+        ("unmodelled_i", """python3 -i -c 'print(1 + 1)'""", "py_option_unmodelled"),
+        ("unmodelled_W", """python3 -W error -c 'print(1 + 1)'""", "py_option_unmodelled"),
+        ("dash_I_process", """python3 -I -c 'import subprocess; subprocess.run(["x", "y"])'""", "py_process_api"),
+        ("grouped_process", """python3 -Bc 'import os; os.system("x y")'""", "py_process_api"),
+        ("after_u_process", """python3 -u -c 'import os; os.system("x y")'""", "py_process_api"),
+        ("uv_run_process", """uv run python3 -c 'import os; os.system("x y")'""", "py_process_api"),
+        # A tab is not a space, so the wrapper rule never saw a script here.
+        ("tab_process", "python3 -c 'import\tos;os.system(\"x\")'", "py_process_api"),
+        # W63, from the pre-review of 9298ced4. Each case cleared or stayed unheld there.
+        # A class pattern reads attributes by keyword name, and nothing checked those names.
+        ("match_kwd_dunder", "python3 -c 'match 1:\n case int(__class__=k): print(k, \"x y\")'", "py_dynamic_exec"),
+        ("match_kwd_unlisted", "python3 -c 'K = int\nmatch 1:\n case K(zzz_unlisted=u): print(u)'", "py_attr_other"),
+        ("match_kwd_underscore", "python3 -c 'match 1:\n case int(_x=k): print(k)'", "py_dynamic_exec"),
+        ("match_class_unlisted", "python3 -c 'match 1:\n case int(k): print(k)'", "py_attr_other"),
+        # Dunder names bound as plain strings: a star or **rest capture, import as, an argument, a class.
+        ("match_star_dunder", "python3 -c 'match [1]:\n case [*__x]: print(1)'", "py_dynamic_exec"),
+        ("match_rest_builtins", "python3 -c 'match {}:\n case {**__builtins__}: print(1)'", "py_dynamic_exec"),
+        ("import_as_builtins", "python3 -c 'import json as __builtins__\nprint(1)'", "py_dynamic_exec"),
+        ("dunder_argument", "python3 -c 'def f(__x): return 1\nprint(f(1))'", "py_dynamic_exec"),
+        ("dunder_class", "python3 -c 'class __K: pass\nprint(1)'", "py_dynamic_exec"),
+        # Redirect shapes the old pattern missed: read-write, and glued to the closing quote.
+        ("redirect_read_write", """python3 -c 'print("x y")' 1<>t.sh""", "py_file_write"),
+        ("redirect_read_write_fd2", """python3 -c 'print("x y")' 2<>t.sh""", "py_file_write"),
+        # shlex glues >out onto the script, which then parses as a comparison with the bound name out.
+        ("redirect_glued", """python3 -c 'out=1;print("x y")'>out""", "py_file_write"),
+        ("redirect_glued_append", """python3 -c 'out=1;print("x y")'>>out""", "py_file_write"),
+        # A bare python can be Python 2, where input() runs the text it reads.
+        ("bare_python_input", """python -c 'x = input(); print(x, "x y")'""", "py_interpreter_unmodelled"),
+        ("bare_python", """python -c 'print(1 + 1)'""", "py_interpreter_unmodelled"),
+        # A redirect before -c, and a relative interpreter path with an option.
+        ("redirect_before_c", """python3 2>/dev/null -c 'import os; os.system("x y")'""", "py_process_api"),
+        ("stdin_before_c", """python3 </dev/null -c 'import os; os.system("x y")'""", "py_process_api"),
+        ("relative_option", """./python3 -I -c 'import os; os.system("x y")'""", "py_interpreter_unmodelled"),
+        ("venv_option", """.venv/bin/python -u -c 'import os; os.system("x y")'""", "py_interpreter_unmodelled"),
+        # Output piped into an interpreter that runs its stdin.
+        ("piped_interpreter", """python3 -c 'print("x y")' | python3""", "py_piped_output"),
+    ]
+    # A relative path can name any program, so it never clears.
+    PY_RELATIVE = ("""./python3 -c 'print(1 + 1)'""", """./python3 -I -c 'print(1 + 1)'""")
+    PY_SUBSTITUTION = [
+        ("python3", '''python3 -c "$(cat script.py)"''', "quoted_substitution"),
+        ("bare", """python3 -c $(cat script.py)""", "command_substitution"),
+        ("python3_13", '''python3.13 -c "$(cat script.py)"''', "quoted_substitution"),
+    ]
+
+    def python_operations(self, command):
+        """Mirror DomainRules.operations: a parser refusal holds with its class."""
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        causes = {}
+        try:
+            return list(parser.shell_operations(command, self.PY_PREFIXES, causes=causes)), causes
+        except parser.UnsupportedShellSyntax as exc:
+            return ["adjudicate"], {"unsupported_shell_syntax": exc.args[0]}
+
+    def test_python_c_cleared(self):
+        for label, command in self.PY_CLEARED:
+            with self.subTest(case=label):
+                self.assertEqual(self.python_operations(command), ([], {}))
+
+    def test_python_c_held(self):
+        for label, command, _ in self.PY_HELD:
+            with self.subTest(case=label):
+                self.assertEqual(self.python_operations(command)[0], ["adjudicate"])
+        # The first used to hold through the wrapper rule and the second, with -I, cleared. Both hold now.
+        for command in self.PY_RELATIVE:
+            self.assertEqual(self.python_operations(command), (["adjudicate"], {
+                "unknown_shell_wrapper": "python3", "python_c_script": "py_interpreter_unmodelled"}))
+        for label, command, kind in self.PY_SUBSTITUTION:
+            with self.subTest(case=label):
+                self.assertEqual(self.python_operations(command), (["adjudicate"], {"unsupported_shell_syntax": kind}))
+
+    def test_python_c_held_classes(self):
+        for label, command, kind in self.PY_HELD:
+            with self.subTest(case=label):
+                causes = self.python_operations(command)[1]
+                self.assertEqual(causes["python_c_script"], kind)
+                name = next(os.path.basename(word.strip("\"'")) for word in command.split()
+                            if os.path.basename(word.strip("\"'")) in ("python", "python3"))
+                self.assertEqual(causes["unknown_shell_wrapper"], name)
+                if kind == "py_prefix_words" or label == "subprocess_list":
+                    self.assertIn("embedded_command_prefix", causes)
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        tokens = {kind for _, _, kind in self.PY_HELD}
+        self.assertEqual(tokens, {k for k in parser.PY_CLASSES if not k.startswith("py_import:")} | {"py_import:pathlib"})
+        self.assertEqual(parser.REASON_CLASSES["python_c_script"], set(parser.PY_CLASSES))
+
+    def test_python_c_diagnostics_no_leak(self):
+        mark = "PRIVATE_MARK"
+        self.reason_rows("cleared", f"""python3 -c 'print("{mark}")'""",
+                         # An invalid escape makes the parser warn; the warning would carry text.
+                         f"""python3 -c 'print("\\d {mark}")'""", ["python3", "-c", f"print('{mark} x')"])
+        held = {"py_process_api": f"""python3 -c 'import os; os.system("{mark} x")'""",
+                "py_dynamic_exec": f"""python3 -c 'exec("{mark} x")'""",
+                "py_import:pathlib": f"""python3 -c 'import pathlib; print("{mark} x")'""",
+                "py_import_other": f"""python3 -c 'import {mark}_mod; print(1 + 1)'""",
+                "py_parse_error": f"""python3 -c 'print({mark} x'""",
+                "py_prefix_words": f"""python3 -c 'print("{mark} demo build")'"""}
+        for i, command in enumerate(held.values()):
+            self.reason_rows(f"held-{i}", command)
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, {"unknown_shell_wrapper": 6, "python_c_script": 6, "embedded_command_prefix": 1})
+        cleared = units[self.claude_key("cleared")]
+        self.assertEqual((cleared["uncertainty"], cleared["adjudicate_reasons"]), ([], {}))
+        raw = self.reason_output("--adjudicate-reasons", "--reason-classes")
+        self.assertNotIn(mark.encode(), raw)
+        report = json.loads(raw)
+        self.assertEqual(report["totals"], {"unknown_shell_wrapper": {"python3": 6}, "embedded_command_prefix": 1,
+                                            "python_c_script": dict.fromkeys(held, 1)})
+        for i, kind in enumerate(held):
+            unit = {u["unit_id"]: u for u in report["units"]}[self.claude_key(f"held-{i}")]
+            self.assertEqual(unit["uncertainty"], ["adjudicate"])
+            self.assertEqual(unit["adjudicate_reasons"]["python_c_script"], {kind: 1})
+
+    def test_python_c_allowlist_reaches_no_module(self):
+        import builtins
+        import io
+        import types
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        self.assertFalse([name for name in parser.PY_ATTRS if name.startswith("_")])
+        self.assertFalse(set(parser.PY_MODULES) & (parser.PY_PROCESS_MODULES | parser.PY_DYNAMIC_MODULES))
+        self.assertFalse(parser.PY_DYNAMIC & parser.PY_BUILTINS)
+        danger = [os.system, os.popen, os.execv, os.execvp, os.spawnv, os.posix_spawn, os.fork, os.open,
+                  subprocess.Popen, subprocess.run, builtins.exec, builtins.eval, builtins.compile,
+                  builtins.__import__, builtins.open, builtins.getattr, importlib.import_module, io.open, io.FileIO]
+        modules = [importlib.import_module(name) for name in parser.PY_MODULES]
+        json_mod, re_mod, collections_mod, datetime_mod, csv_mod = (importlib.import_module(name) for name in
+                                                                    ("json", "re", "collections", "datetime", "csv"))
+        values = [re_mod.compile("x"), re_mod.match("x", "x"), datetime_mod.datetime(2026, 1, 1),
+                  datetime_mod.timedelta(1), collections_mod.Counter(), collections_mod.deque(),
+                  collections_mod.ChainMap(), csv_mod.writer(io.StringIO()), json_mod.JSONDecoder(), sys.stdin,
+                  sys.stdout, io.StringIO(), ValueError("x"), (i for i in ()), 1, 1.5, "s", b"b", [], {}, set()]
+        roots = modules + values + [getattr(builtins, name) for name in parser.PY_BUILTINS if hasattr(builtins, name)]
+        seen = {id(root) for root in roots}
+        frontier = roots
+        for _ in range(4):
+            following = []
+            for value in frontier:
+                # A positional class pattern reads the attributes its class lists in __match_args__.
+                if isinstance(value, type):
+                    self.assertLessEqual(set(getattr(value, "__match_args__", ())), parser.PY_ATTRS, value)
+                for name in parser.PY_ATTRS:
+                    try:
+                        reached = getattr(value, name)
+                    except Exception:
+                        continue
+                    self.assertNotIsInstance(reached, types.ModuleType, name)
+                    self.assertFalse(any(reached is item for item in danger), name)
+                    if id(reached) not in seen:
+                        seen.add(id(reached))
+                        following.append(reached)
+            frontier = following
 
     def test_reason_classes_count_classes(self):
         names = ("ag wc head tail cut awk gawk sed sort uniq tr "
@@ -1131,8 +1364,10 @@ class Domain(unittest.TestCase):
         for name in names + ["unlisted"]:
             self.reason_rows(name, f'{name} -c "a b"', "demo build")
         label = "unknown_shell_wrapper"
+        # "a b" is not Python: python -c lines also count their parse error.
+        python = [name for name in names if name.startswith("python")]
         units, totals = self.diagnostics()
-        self.assertEqual(totals, {label: len(names) + 1})
+        self.assertEqual(totals, {label: len(names) + 1} | ({"python_c_script": len(python)} if python else {}))
         report = json.loads(self.reason_output("--adjudicate-reasons", "--reason-classes"))
         classified = {u["unit_id"]: u for u in report["units"]}
         for name in names + ["unlisted"]:
@@ -1140,7 +1375,10 @@ class Domain(unittest.TestCase):
                 key = self.claude_key(name)
                 self.assertEqual(units[key]["uncertainty"], ["adjudicate"])
                 kind = name if name in names else "other"
-                self.assertEqual(classified[key], units[key] | {"adjudicate_reasons": {label: {kind: 1}}})
+                # A bare python may be Python 2, so it holds before the script is read.
+                kind_py = "py_interpreter_unmodelled" if name == "python" else "py_parse_error"
+                extra = {"python_c_script": {kind_py: 1}} if name in python else {}
+                self.assertEqual(classified[key], units[key] | {"adjudicate_reasons": {label: {kind: 1}} | extra})
 
     def test_reason_classes_private_wrapper(self):
         name = "".join(("gh", "p", "_", "aB3" * 12))
