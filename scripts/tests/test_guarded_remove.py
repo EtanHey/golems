@@ -1502,6 +1502,13 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             self.wheel(cache / entry, {cred: cred_data})
             self.wheel(cache / entry, {cred: cred_data}, {cred: (b'\0' * 32, len(cred_data))}, info='other-1.0.dist-info')
 
+        def newline_row(cache):
+            # The row names 'google/oauth2/cred<newline>entials.py', not the credentials.py on disk.
+            record = self.wheel(cache / entry, {'pkg/__init__.py': b''})
+            self.put(cache / entry / cred, cred_data)
+            row = self.record_line('"google/oauth2/cred\nentials.py"', cred_data)
+            record.write_bytes(record.read_bytes() + row.encode())
+
         def symlink_in_models(cache):
             self.wheel(cache / entry, models)
             os.symlink('vocab.bin', cache / entry / 'pkg/models/alias')
@@ -1536,6 +1543,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             ('a RECORD row with .. past the entry', uv, append('../../outside.py,sha256=,1\n'), 'contains secret'),
             ('an absolute RECORD row', uv, append('/etc/hosts,,\n'), 'contains secret'),
             ('a row listed twice', uv, append(self.record_line(cred, cred_data)), 'contains secret'),
+            ('a quoted row whose path holds a newline names another file', uv, newline_row, 'contains secret'),
             ('two RECORDs disagree', uv, disagree, 'contains secret'),
             # The proof applies to uv caches in kind cache only.
             ('a pip cache', pip, lambda cache: self.wheel(cache / entry, {cred: cred_data}), 'contains secret'),

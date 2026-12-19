@@ -351,9 +351,11 @@ check.
     cannot be read or parsed proves nothing, and so does a RECORD with a row that leaves the entry
     (an absolute path, or `..` past the entry's top).
 
-  Why this is safe: every exempt byte is hash-proven to match a RECORD that came with a published
-  wheel, and uv downloads it again on demand. A file the owner put there by hand has no RECORD
-  row, so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
+  Why this is safe: every exempt byte is hash-proven to match a row in a RECORD that came with a
+  package wheel, and uv fetches the package from its index again when it is next needed. A RECORD
+  is a consistency proof, not a signature: it shows the bytes are what the package listed, not
+  that the index still serves that version. A file the owner put there by hand has no RECORD row,
+  so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
   checkout never get this exception.
 
 The deny lists apply in full, apart from the two exceptions above, to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with

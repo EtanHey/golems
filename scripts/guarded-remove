@@ -20,6 +20,7 @@ import fcntl
 import fnmatch
 import getpass
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -233,9 +234,9 @@ def record_rows(data, parent):
     RECORD whose dist-info sits in parent. None when it is unreadable or a row leaves the entry
     (absolute, or a .. past the entry's top): such a RECORD proves nothing."""
     try:
-        lines = data.decode('utf-8').splitlines()
+        text = io.StringIO(data.decode('utf-8'), newline='')  # a quoted path keeps its newlines
         rows, seen = {}, set()
-        for row in csv.reader(lines):
+        for row in csv.reader(text):
             if not row or not row[0]:
                 continue
             if row[0].startswith('/'):
