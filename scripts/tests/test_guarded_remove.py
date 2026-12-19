@@ -1567,6 +1567,166 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
             self.assertIn('contains model (archive-v0/w1/pkg/models/vocab.bin)\n', result.stdout + '\n')
 
+    # ------------------------------------------------------------ package folders and bytecode in a uv archive entry
+    TOKEN_PY = b'TOKEN = 1\n'
+
+    @staticmethod
+    def pyc(source, flags=0, magic=None, size=None, source_hash=None, body=b'\xe3code'):
+        """A pyc header (PEP 552) for source: timestamp-based (flags 0) with size, or hash-based."""
+        magic = importlib.util.MAGIC_NUMBER if magic is None else magic
+        if flags & 1:
+            tail = importlib.util.source_hash(source) if source_hash is None else source_hash
+        else:
+            tail = (1_700_000_000).to_bytes(4, 'little') + (len(source) if size is None else size).to_bytes(4, 'little')
+        return magic + flags.to_bytes(4, 'little') + tail + body
+
+    def tokenizer_wheel(self, entry, extra=None, rows=None):
+        """The shapes the owner's M1 archive holds: a tokenizers/ package, its dist-info, a
+        secrets_engines/ folder, token.py with its bytecode and an empty tokens/ folder."""
+        files = {
+            'tokenizers/__init__.py': b'from .tokenizers import *\n',
+            'tokenizers/tokenizers.abi3.so': b'\xcf\xfa\xed\xfe native',
+            'tokenizers/pre_tokenizers/__init__.py': b'',
+            'tokenizers-0.23.3.dist-info/METADATA': b'Name: tokenizers\n',
+            'tokenizers-0.23.3.dist-info/WHEEL': b'Wheel-Version: 1.0\n',
+            'hvac/api/secrets_engines/__init__.py': b'',
+            'hvac/api/secrets_engines/kv_v2.py': b'class KvV2: pass\n',
+            'pkg/token.py': self.TOKEN_PY,
+            'pkg/__init__.py': b'',
+        }
+        files.update(extra or {})
+        record = self.wheel(entry, files, rows, info='tokenizers-0.23.3.dist-info')
+        (entry / 'pkg/tokens').mkdir()
+        return record
+
+    def test_package_folders_and_bytecode_in_uv_archive_are_eligible(self):
+        # Fail-first: at 06d8ed78 a folder's own name is checked against every pattern, so tokenizers/,
+        # secrets_engines/, tokenizers-0.23.3.dist-info/ and an empty tokens/ refuse the cache, and an
+        # unlisted __pycache__/token.cpython-314.pyc refuses as a secret.
+        token_pyc = 'pkg/__pycache__/token.cpython-314.pyc'
+        foreign = b'\x99\x0e\r\n'  # a later Python's magic: a timestamp pyc binds by the source size alone
+        cases = [
+            ('tokenizers/ package folder', {}, 'tokenizers'),
+            ('secrets_engines/ folder', {}, 'hvac/api/secrets_engines'),
+            ('tokenizers-0.23.3.dist-info/ folder', {}, 'tokenizers-0.23.3.dist-info'),
+            ('empty tokens/ folder', {}, 'pkg/tokens'),
+            ('timestamp pyc', {token_pyc: self.pyc(self.TOKEN_PY)}, token_pyc),
+            ('pyc of a later Python', {'pkg/__pycache__/token.cpython-315.pyc': self.pyc(self.TOKEN_PY, magic=foreign)},
+             'token.cpython-315.pyc'),
+            ('optimised pyc', {'pkg/__pycache__/token.cpython-314.opt-1.pyc': self.pyc(self.TOKEN_PY)}, 'opt-1'),
+            ('checked hash pyc', {token_pyc: self.pyc(self.TOKEN_PY, flags=3)}, token_pyc),
+            ('unchecked hash pyc', {token_pyc: self.pyc(self.TOKEN_PY, flags=1)}, token_pyc),
+            ('pyc inside a named folder', {'tokenizers/__pycache__/__init__.cpython-314.pyc':
+                                           self.pyc(b'from .tokenizers import *\n')}, 'tokenizers'),
+        ]
+        for label, pycs, _ in cases:
+            for rel, prefix in (('.cache/uv/archive-v0', 'w1'), ('.cache/uv', 'archive-v0/w1'),
+                                ('Library/Caches/uv', 'archive-v0/env/lib/python3.14/site-packages')):
+                with self.subTest(label, cache=rel, entry=prefix):
+                    cache = self.fresh(rel)
+                    self.tokenizer_wheel(cache / prefix)
+                    for path, data in pycs.items():
+                        self.put(cache / prefix / path, data)
+                    result = self.run_tool([self.entry(cache, 'cache')])
+                    self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_package_folder_and_bytecode_refusals(self):
+        entry = 'archive-v0/w1'
+        token_pyc = 'pkg/__pycache__/token.cpython-314.pyc'
+        good = self.pyc(self.TOKEN_PY)
+        folder = 'its folder holds a file no RECORD proves'
+
+        def layout(extra=None, rows=None, after=None):
+            def prepare(cache):
+                record = self.tokenizer_wheel(cache / entry, rows=rows)
+                for rel, data in (extra or {}).items():
+                    self.put(cache / entry / rel, data)
+                if after:
+                    after(cache / entry, record)
+            return prepare
+
+        def drop_own_row(root, record):
+            record.write_bytes(record.read_bytes().replace(b'tokenizers-0.23.3.dist-info/RECORD,,\n', b''))
+
+        cases = [
+            # A folder named by a deny pattern keeps every check when anything under it is unproven.
+            ('tokenizers/ with one unlisted file', layout({'tokenizers/notes.txt': b'owner notes'}),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+            ('tokenizers/ with an unlisted file deep down', layout({'tokenizers/a/b/c/notes.txt': b'owner notes'}),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+            ('tokenizers/ with a symlink', layout(after=lambda root, _: os.symlink('__init__.py', root / 'tokenizers/alias')),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+            ('tokenizers/ with a file whose hash differs', layout(rows={'tokenizers/__init__.py': (b'\0' * 32, 26)}),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+            ('dist-info with a file its RECORD does not list', layout({'tokenizers-0.23.3.dist-info/INSTALLER': b'uv\n'}),
+             f'contains secret (archive-v0/w1/tokenizers-0.23.3.dist-info): {folder}'),
+            ('a RECORD that does not list itself', layout(after=drop_own_row),
+             f'contains secret (archive-v0/w1/tokenizers-0.23.3.dist-info): {folder}'),
+            ('the same folder name at the entry top', lambda cache: self.wheel(cache / 'archive-v0/tokens', {'a.py': b''}),
+             'contains secret (archive-v0/tokens)'),
+            # Bytecode binds only to a proven .py beside its __pycache__, through a real header.
+            ('pyc whose .py is missing', layout({'pkg/__pycache__/tokenize.cpython-314.pyc': good}),
+             'contains secret (archive-v0/w1/pkg/__pycache__/tokenize.cpython-314.pyc)'),
+            ('pyc whose .py is unproven', layout({token_pyc: good}, rows={'pkg/token.py': None}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc whose .py hash differs', layout({token_pyc: good}, rows={'pkg/token.py': (b'\0' * 32, 10)}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc with a bad magic', layout({token_pyc: self.pyc(self.TOKEN_PY, magic=b'\x2b\x0e\n\n')}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc whose source size differs', layout({token_pyc: self.pyc(self.TOKEN_PY, size=11)}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('hash pyc whose hash differs', layout({token_pyc: self.pyc(self.TOKEN_PY, flags=3, source_hash=b'\0' * 8)}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc with unknown flags', layout({token_pyc: self.pyc(self.TOKEN_PY, flags=2)}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc shorter than its header', layout({token_pyc: good[:15]}), f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc outside __pycache__', layout({'pkg/token.cpython-314.pyc': good}),
+             'contains secret (archive-v0/w1/pkg/token.cpython-314.pyc)'),
+            ('pyc in a folder named like __pycache__', layout({'pkg/__pycache__x/token.cpython-314.pyc': good}),
+             'contains secret (archive-v0/w1/pkg/__pycache__x/token.cpython-314.pyc)'),
+            ('a token.cpython-314.pyc that is not a pyc', layout({token_pyc: b'TOKEN=hunter2 not bytecode\n'}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('a pyc named for no module', layout({'pkg/__pycache__/token.pyc': good}),
+             'contains secret (archive-v0/w1/pkg/__pycache__/token.pyc)'),
+            ('pyc under an unproven named folder', layout({'tokenizers/__pycache__/x.cpython-314.pyc': good}),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+        ]
+        for label, prepare, needle in cases:
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                prepare(cache)
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                self.assertTrue(cache.exists())
+        # The same layout, proven in a uv cache, stays refused anywhere else.
+        for rel, kind in (('.cache/pip', 'cache'), ('Library/Caches/pip', 'cache'), ('proj/.venv', 'build-output'),
+                          ('proj/dist', 'build-output')):
+            with self.subTest(rel):
+                target = self.fresh(rel)
+                self.tokenizer_wheel(target / entry)
+                self.put(target / entry / token_pyc, good)
+                self.assert_refused(self.entry(target, kind), 'contains secret')
+                self.assertTrue(target.exists())
+        with self.subTest('kind cache alone, even on a uv cache path'):
+            cache = self.fresh('.cache/uv')
+            layout({token_pyc: good})(cache)
+            with self.module.check_path(cache, self.home) as bound:
+                with self.assertRaisesRegex(self.module.Refused, 'contains secret'):
+                    self.module.inspect_tree(bound, self.home, None)
+                self.module.inspect_tree(bound, self.home, None, cache=True)
+        with self.subTest('without a source hash, a hash pyc stays unproven'):
+            cache = self.fresh('.cache/uv')
+            layout({token_pyc: self.pyc(self.TOKEN_PY, flags=3)})(cache)
+            result = self.run_tool([self.entry(cache, 'cache')],
+                                   patches=(mock.patch.object(self.module, 'pyc_source_hash', None),))
+            self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+            self.assertIn(f'contains secret (archive-v0/w1/{token_pyc})', result.stdout)
+        with self.subTest('a proven package .bin over the size bound under a named folder stays a model'):
+            cache = self.fresh('.cache/uv')
+            self.tokenizer_wheel(cache / entry, {'tokenizers/vocab.bin': b'\x00\x01vocab'})
+            result = self.run_tool([self.entry(cache, 'cache')], patches=(mock.patch.object(self.module, 'LARGE_BIN', 4),))
+            self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+            self.assertIn('contains model (archive-v0/w1/tokenizers/vocab.bin)', result.stdout)
+
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()
         self.publish(app)

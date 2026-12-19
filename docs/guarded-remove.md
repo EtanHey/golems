@@ -344,15 +344,42 @@ check.
   - The folder rules (`*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights` folder,
     `*.jsonl` under a `sessions`/`projects` folder) lift only when every file under that folder is
     a package file. One unproven file or symlink in the folder keeps the rule for all of them.
-  - A folder's own name is still checked against every pattern.
+  - Two more kinds of file count as proven, alongside a RECORD row's file:
+    - **The RECORD itself**, when it parsed and lists its own path exactly once with no hash (the
+      usual `<name>.dist-info/RECORD,,` row). It must be the same file (inode, size, mtime) that
+      was read as proof.
+    - **Bytecode for a package file.** A regular file at `<dir>/__pycache__/<stem>.<tag>.pyc`
+      (also `.opt-1.pyc` and `.opt-2.pyc`) that no RECORD row lists counts when all of these hold:
+      - `<dir>/<stem>.py` is a package file;
+      - the file starts with a 16-byte pyc header: a 4-byte magic ending in `\r\n`, then the
+        flags word;
+      - with flags 0 (timestamp-based), the header's source-size field equals the `.py` file's
+        size;
+      - with flags 1 or 3 (hash-based), the header's 8-byte source hash equals CPython's keyed
+        hash of the `.py` bytes, keyed by the pyc's own magic (`_imp.source_hash`, which gives
+        the same answer on Pythons 3.12 to 3.14 for 3.11 to 3.14 bytecode). Without `_imp.source_hash`,
+        a hash-based pyc stays unproven.
+
+      Anything else under `__pycache__` (another name, a bad magic, other flags, a size or
+      hash that differs, a `.py` that is missing or unproven) stays unproven, and so does a pyc
+      outside `__pycache__`.
+  - A folder under `archive-v0/<id>/` whose own name hits a deny pattern (`tokenizers/`,
+    `secrets_engines/`, `tokenizers-0.23.3.dist-info/`) is exempt from every name class when every
+    file under it, at any depth, is proven. One unproven file or symlink anywhere under it
+    refuses it (`contains secret (<id>/tokenizers): its folder holds a file no RECORD proves`).
+    An empty folder holds no bytes and passes. The entry folder `<id>` itself, and every
+    folder outside an entry, is still checked by name.
   - A file is not a package file when no RECORD row lists it, or when its hash or size differs.
     It is not one either when its path is listed twice in one RECORD, or when two RECORDs give it
     different hashes or sizes, or when it sits outside an `archive-v0/<id>/` entry. A RECORD that
     cannot be read or parsed proves nothing, and so does a RECORD with a row that leaves the entry
     (an absolute path, or `..` past the entry's top).
 
-  Why this is safe: every exempt byte is hash-proven to match a row in a RECORD that came with a
-  package wheel, and uv fetches the package from its index again when it is next needed. A RECORD
+  Why this is safe: every exempt file is hash-proven to match a row in a RECORD that came with a
+  package wheel, or is that RECORD, or is bytecode whose header is bound to such a file; uv
+  fetches the package from its index again when it is next needed, and Python rewrites the
+  bytecode. A pyc's body after its header is not hashed: the proof is that the file has a pyc's
+  name, place and header for a proven source, not that its body is that source's bytecode. A RECORD
   is a consistency proof, not a signature: it shows the bytes are what the package listed, not
   that the index still serves that version. A file the owner put there by hand has no RECORD row,
   so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
