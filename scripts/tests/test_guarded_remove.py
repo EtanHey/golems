@@ -1438,7 +1438,6 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         'brainlayer/launchd/backup-daily.sh': b'#!/bin/sh\nexec brainlayer backup\n',
         'brainlayer/launchd/com.example.backup.plist': b'<plist version="1.0"/>\n',
         'onnxruntime/test/model.onnx': b'onnx test model',
-        'pkg/fixtures/sample.sqlite3': b'SQLite format 3\x00',
         'pkg/models/__init__.py': b'',
         'pkg/models/vocab.bin': b'\x00\x01vocab',
         'pkg/sessions/__init__.py': b'',
@@ -1521,8 +1520,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                                                  {'brainlayer/launchd/backup-daily.sh': None}), 'contains backup'),
             ('model.onnx, no row', uv, only('onnxruntime/test/model.onnx', {'onnxruntime/test/model.onnx': None}),
              'contains model'),
-            ('sample.sqlite3, no row', uv, only('pkg/fixtures/sample.sqlite3', {'pkg/fixtures/sample.sqlite3': None}),
-             'contains database'),
+            ('sample.sqlite3, no row', uv,
+             extra({'pkg/__init__.py': b''}, {'pkg/fixtures/sample.sqlite3': b'SQLite format 3\x00'}), 'contains database'),
             ('sessions/*.jsonl, no row', uv, only('pkg/sessions/example.jsonl', {'pkg/sessions/example.jsonl': None}),
              'contains session history'),
             ('credentials.py, wrong hash', uv, only(cred, {cred: (b'\0' * 32, len(cred_data))}), 'contains secret'),
@@ -1726,6 +1725,69 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             result = self.run_tool([self.entry(cache, 'cache')], patches=(mock.patch.object(self.module, 'LARGE_BIN', 4),))
             self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
             self.assertIn('contains model (archive-v0/w1/tokenizers/vocab.bin)', result.stdout)
+
+    # ------------------------------------------------------------ names no RECORD proof exempts
+    # A RECORD is a consistency proof against accidents, not a signature: these stay refused even when
+    # a RECORD written to match their bytes lists them.
+    NEVER_EXEMPT_NAMES = (
+        ('.env', 'secret'), ('.env.local', 'secret'), ('.netrc', 'secret'), ('.npmrc', 'secret'),
+        ('.pypirc', 'secret'), ('auth.json', 'secret'), ('id_rsa', 'secret'), ('id_rsa.pub', 'secret'),
+        ('ID_RSA', 'secret'), ('id_ed25519', 'secret'), ('id_ecdsa', 'secret'), ('id_dsa', 'secret'),
+        ('vault.kdbx', 'secret'), ('login.keychain-db', 'secret'), ('cert.p12', 'secret'), ('cert.pfx', 'secret'),
+        ('state.sqlite3', 'database'), ('app.db', 'database'), ('app.db-wal', 'database'), ('store-shm', 'database'),
+        ('store-journal', 'database'), ('default.realm', 'database'), ('warehouse.duckdb', 'database'),
+        ('data.lmdb', 'database'),
+    )
+
+    def test_proven_never_exempt_names_are_refused(self):
+        # Fail-first: at 14bbcb59 a RECORD whose rows match the bytes clears any name, so the pre-review
+        # probe's entry holding id_rsa, .env and state.sqlite3 was ELIGIBLE.
+        entry = 'archive-v0/w1'
+        with self.subTest('the pre-review probe: id_rsa, .env and state.sqlite3 with matching rows'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/__init__.py': b'', 'id_rsa': b'fixture key\n', '.env': b'KEY=fixture\n',
+                                       'state.sqlite3': b'SQLite format 3\x00'})
+            result = self.assert_refused(self.entry(cache, 'cache'), 'contains ')
+            self.assertRegex(result.stdout, r'contains (secret|database) \(archive-v0/w1/(id_rsa|\.env|state\.sqlite3)\)')
+        for name, label in self.NEVER_EXEMPT_NAMES:
+            for rel, prefix in (('.cache/uv', entry), ('Library/Caches/uv/archive-v0', 'env/lib/python3.14/site-packages')):
+                with self.subTest(name, cache=rel):
+                    cache = self.fresh(rel)
+                    self.wheel(cache / prefix, {'pkg/__init__.py': b'', f'pkg/conf/{name}': b'fixture\n'})
+                    self.assert_refused(self.entry(cache, 'cache'), f'contains {label} ({prefix}/pkg/conf/{name})\n')
+                    self.assertTrue(cache.exists())
+        with self.subTest('a proven tokenizers/ folder holding one proven .npmrc'):
+            cache = self.fresh('.cache/uv')
+            self.tokenizer_wheel(cache / entry, {'tokenizers/.npmrc': b'registry=fixture\n'})
+            self.assert_refused(self.entry(cache, 'cache'), 'contains secret (archive-v0/w1/tokenizers/.npmrc)\n')
+        with self.subTest('a proven models/ folder holding one proven state.sqlite3'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/models/vocab.bin': b'\x00\x01vocab', 'pkg/models/state.sqlite3': b'SQLite'})
+            self.assert_refused(self.entry(cache, 'cache'), 'contains database (archive-v0/w1/pkg/models/state.sqlite3)\n')
+        for folder, label in (('.env', 'secret'), ('id_ed25519.d', 'secret'), ('login.keychain', 'secret'),
+                              ('cache.db', 'database'), ('index.lmdb', 'database')):
+            with self.subTest('a folder with a never-exempt name, all its files proven', folder=folder):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b'', f'pkg/{folder}/__init__.py': b''})
+                self.assert_refused(self.entry(cache, 'cache'), f'contains {label} (archive-v0/w1/pkg/{folder})\n')
+            with self.subTest('an empty folder with a never-exempt name', folder=folder):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b''})
+                (cache / entry / 'pkg' / folder).mkdir()
+                self.assert_refused(self.entry(cache, 'cache'), f'contains {label} (archive-v0/w1/pkg/{folder})\n')
+
+    def test_proven_ordinary_secret_names_stay_exempt(self):
+        # Unchanged from round 3: names in the secret class outside NEVER_EXEMPT, the shapes the owner's
+        # caches hold (certifi's cacert.pem, a test.key, credentials.py, tokenizers/, id_<n> dataset folders).
+        files = {'certifi/cacert.pem': b'-----BEGIN CERTIFICATE-----\nfixture\n', 'pkg/tests/test.key': b'fixture\n',
+                 'google/oauth2/credentials.py': b'class Credentials:\n    pass\n',
+                 'datasets/id_7/__init__.py': b'', 'pkg/password_hasher.py': b'pass\n'}
+        for rel, prefix in (('.cache/uv', 'archive-v0/w1'), ('.cache/uv/archive-v0', 'env/lib/python3.14/site-packages')):
+            with self.subTest(cache=rel):
+                cache = self.fresh(rel)
+                self.tokenizer_wheel(cache / prefix, files)
+                result = self.run_tool([self.entry(cache, 'cache')])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
 
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()

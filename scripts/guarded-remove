@@ -102,6 +102,13 @@ DENY_PATTERNS = {
                'id_*', '*.p12', '*.pfx', '*.keychain*', '*.kdbx', '.netrc', '.npmrc', '.pypirc',
                'auth.json'),
 }
+# Names no RECORD proof exempts (PackageRecords): a RECORD is a consistency proof against accidents,
+# not a signature, so these stay refused even when a RECORD that matches their bytes lists them.
+NEVER_EXEMPT = {
+    'database': DENY_PATTERNS['database'],
+    'secret': ('.env', '.env.*', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*',
+               'id_dsa*', '*.kdbx', '*.keychain*', '*.p12', '*.pfx'),
+}
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
 # A Python site path file (*.pth that site.py reads) is not a model. Real ones are 18-151 bytes; the
@@ -185,6 +192,13 @@ def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=froz
     if on('session history') and is_file and folded.endswith('.jsonl') and lowered & SESSION_DIRS:
         return 'session history'
     return None
+
+
+def never_exempt(name):
+    """The NEVER_EXEMPT class the name falls in (case-folded), or None."""
+    folded = name.casefold()
+    return next((label for label, patterns in NEVER_EXEMPT.items()
+                 if any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns)), None)
 
 
 def read_regular(dir_fd, name, info, limit):
@@ -301,23 +315,24 @@ class PackageRecords:
         """The deny label once package proof applies. A package file is exempt from the name
         classes; the large-binary rule still holds. A folder inside an entry whose name hits a deny
         class, and a model or session folder rule, only lift when every file at any depth under
-        that folder is a package file (settled in finish)."""
+        that folder is a package file (settled in finish). A NEVER_EXEMPT name is never proven."""
         parts = rel.split('/')
         above = ['/'.join(parts[:i + 1]) for i in range(len(parts) - 1)]
         folders = {kind: [above[i] for i, part in enumerate(parts[:-1]) if part.casefold() in dirs]
                    for kind, dirs in (('model', MODEL_DIRS), ('session history', SESSION_DIRS))}
+        never = never_exempt(name) if label is not None else None
         if stat.S_ISDIR(info.st_mode):
-            if label is None or self.entry_of(parts) is None:
-                return label
+            if never or label is None or self.entry_of(parts) is None:
+                return never or label
             self.flagged.add(rel)
             self.pending.append((rel, label, [rel]))
             return None
         needs = label is not None or any(folders.values()) or not self.flagged.isdisjoint(above)
-        proven = needs and stat.S_ISREG(info.st_mode) and self.proves(parts, dir_fd, name, info)
+        proven = needs and not never and stat.S_ISREG(info.st_mode) and self.proves(parts, dir_fd, name, info)
         if needs and not proven:
             self.unproven.update(above)
         if label is None or not proven:
-            return label
+            return never or label
         label = deny_class(name, ancestors, info.st_size, True, deny_labels, deny_skip, names=False)
         if label is None:
             return None

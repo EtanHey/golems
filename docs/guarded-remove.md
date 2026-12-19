@@ -336,9 +336,21 @@ check.
   wheel) or in `lib/python3.*/site-packages/` (an environment). Each row's path is resolved
   against that dist-info's parent folder, so an environment's `../../../bin/<script>` row names
   `<id>/bin/<script>`. Every RECORD, folder and file is read without following links.
-  - A package file is exempt from the model, backup, secret and database name patterns, so
-    `credentials.py`, `token.py`, `brainlayer/launchd/backup-daily.sh` and a test `.onnx` no
-    longer refuse the cache.
+  - A package file is exempt from the model, backup and secret name patterns, so
+    `credentials.py`, `token.py`, `brainlayer/launchd/backup-daily.sh`, certifi's `cacert.pem`, a
+    `test.key` and a test `.onnx` no longer refuse the cache.
+  - **Never exempt, even when a RECORD proves them.** These names stay refused as files and as
+    folders, and a named, `models` or `sessions` folder holding one is not proven either:
+    - the whole database class (`*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`,
+      `*.realm`, `*.duckdb`, `*.lmdb`);
+    - these secret names and shapes: `.env`, `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`,
+      `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.kdbx`, `*.keychain*`, `*.p12`, `*.pfx`.
+
+    Why: these are where live state and credentials sit, under names a package has no reason to
+    ship, so the hardening costs nothing on a real cache (0 such names in the owner's two uv
+    caches). Broad patterns such as `*token*`, `*secret*`, `*credential*`, `*password*`, `*.pem`,
+    `*.key` and `id_*` match hundreds of ordinary package files (`tokenizers/`, `cacert.pem`,
+    `id_<n>` dataset folders), so they stay exempt when proven.
   - The large-binary rule still applies: a package `*.bin` over 100 MiB refuses. Every structural
     check (links, mounts, special files, Git metadata, open files) applies as before.
   - The folder rules (`*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights` folder,
@@ -380,9 +392,11 @@ check.
   fetches the package from its index again when it is next needed, and Python rewrites the
   bytecode. A pyc's body after its header is not hashed: the proof is that the file has a pyc's
   name, place and header for a proven source, not that its body is that source's bytecode. A RECORD
-  is a consistency proof, not a signature: it shows the bytes are what the package listed, not
-  that the index still serves that version. A file the owner put there by hand has no RECORD row,
-  so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
+  is a consistency proof against accidents, not against someone who forges it: it is not signed, so
+  a RECORD written to match the files clears them. An accident cannot produce matching size and
+  sha256 rows, and anyone able to forge one can delete the files directly; the never-exempt names
+  above are the defence in depth for that case. It also does not show that the index still serves
+  that version. A file the owner put there by hand has no RECORD row, so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
   checkout never get this exception.
 
 The deny lists apply in full, apart from the two exceptions above, to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
