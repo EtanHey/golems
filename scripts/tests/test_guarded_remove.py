@@ -1540,6 +1540,184 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
                 self.assert_refused(make(), needle)
 
+    # Dependents of the global virtual store: a project or a global install whose node_modules links
+    # into v11/links breaks when v11 goes, and lsof cannot see a symlink.
+    LEFT_PAD = 'links/left-pad/1.3.0/node_modules/left-pad'
+
+    def register(self, v11, project, name='0a1b2c3d'):
+        """A projects/ registration, relative to the link's folder as pnpm writes it."""
+        (v11 / 'projects').mkdir(exist_ok=True)
+        if not (v11 / 'projects' / name).is_symlink():
+            (v11 / 'projects' / name).symlink_to(os.path.relpath(project, v11 / 'projects'))
+
+    def project_linking(self, v11, modules='proj/node_modules', name='left-pad', target=None):
+        """A project whose modules/<name> links into the store's links/; registers <home>/proj."""
+        link = self.home / modules / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target or v11 / self.LEFT_PAD)
+        self.register(v11, self.home / 'proj')
+        return link
+
+    def assert_store_kept(self, v11):
+        self.assertTrue((v11 / self.LEFT_PAD / 'index.js').exists() and (v11 / 'index.db').exists())
+
+    def test_pnpm_store_v11_refuses_a_registered_project_linking_into_links(self):
+        # The pre-review falsifier: the happy-path store plus ~/proj/node_modules/left-pad -> links/.
+        real_realpath = os.path.realpath
+
+        def firmlink(path):  # realpath stops at the alias, as it does at a firmlink; the identity climb must not
+            if os.path.islink(path) and '/alias/' in os.readlink(path):
+                return os.path.normpath(os.readlink(path))
+            return real_realpath(path)
+
+        cases = [
+            ('a direct link', lambda v11: None, []),
+            ('a case-variant spelling', lambda v11: Path(str(v11).replace('/pnpm/', '/PNPM/')) / self.LEFT_PAD, []),
+            ('through a symlinked alias of the store', lambda v11: (
+                (self.home / 'alias').symlink_to(v11), self.home / 'alias' / self.LEFT_PAD)[1], []),
+            ('an alias spelling realpath cannot see', lambda v11: (
+                (self.home / 'alias').symlink_to(v11), self.home / 'alias' / self.LEFT_PAD)[1],
+             [mock.patch.object(self.module.os.path, 'realpath', firmlink)]),
+        ]
+        for label, target, patches in cases:
+            with self.subTest(label):
+                for top in ('Library', 'proj', 'alias'):
+                    path = self.home / top
+                    path.unlink() if path.is_symlink() else shutil.rmtree(path, ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                if label == 'a case-variant spelling' and not target(v11).exists():
+                    continue  # a case-sensitive fixture volume has no such alias
+                link = self.project_linking(v11, target=target(v11))
+                result = self.run_tool([self.entry(v11, 'cache')], patches=patches)
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                self.assertIn('in use: 1 link from ~/proj into links/', result.stdout)
+                self.assert_store_kept(v11)
+                self.assertTrue(link.exists())
+
+    def test_pnpm_store_v11_refuses_a_link_in_a_nested_workspace_package(self):
+        _, v11 = self.pnpm_store()
+        (self.home / 'proj/node_modules/.pnpm').mkdir(parents=True)
+        self.project_linking(v11, 'proj/packages/app/node_modules/@acme')
+        self.project_linking(v11, 'proj/packages/app/node_modules/.pnpm/node_modules')
+        self.assert_refused(self.entry(v11, 'cache'), 'in use: 2 links from ~/proj into links/')
+        self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_refuses_a_global_install_linking_into_links(self):
+        cases = [('~/Library/pnpm/global', self.home / 'Library/pnpm', None),
+                 ('$PNPM_HOME/global', self.base / 'pnpm-home', str(self.base / 'pnpm-home'))]
+        for label, pnpm_home, env in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.base / 'pnpm-home', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                link = pnpm_home / 'global/5/node_modules/left-pad'
+                link.parent.mkdir(parents=True)
+                link.symlink_to(v11 / self.LEFT_PAD)
+                result = self.run_tool([self.entry(v11, 'cache')], extra_env={'PNPM_HOME': env} if env else None)
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                where = '~/Library/pnpm/global' if env is None else str(pnpm_home / 'global')
+                self.assertIn(f'in use: 1 link from {where} into links/', result.stdout)
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_refuses_when_the_dependents_walk_reaches_its_bounds(self):
+        cases = [('entry count', 'MAX_DEPENDENT_ENTRIES', 3, 'more than 3 entries to check (at ~/proj)'),
+                 ('folder depth', 'MAX_DEPENDENT_DEPTH', 2, '~/proj/a/b/c is more than 2 folders deep')]
+        for label, name, value, needle in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.home / 'proj', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                (self.home / 'proj/a/b/c').mkdir(parents=True)
+                for index in range(4):
+                    (self.home / 'proj' / f'file{index}.js').write_text('1')
+                self.register(v11, self.home / 'proj')
+                result = self.run_tool([self.entry(v11, 'cache')],
+                                       patches=[mock.patch.object(self.module, name, value, create=True)])
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                self.assertIn('cannot prove nothing links into the store: ' + needle, result.stdout)
+
+    def test_pnpm_store_v11_refuses_an_unreadable_registered_project(self):
+        for label, rel, needle in (('the project folder', 'proj', 'cannot read ~/proj (Permission denied)'),
+                                   ('a folder inside it', 'proj/packages',
+                                    'cannot read ~/proj/packages (Permission denied)')):
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.home / 'proj', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                locked = self.home / rel
+                locked.mkdir(parents=True)
+                self.register(v11, self.home / 'proj')
+                locked.chmod(0)
+                try:
+                    self.assert_refused(self.entry(v11, 'cache'), 'cannot prove nothing links into the store: ' + needle)
+                finally:
+                    locked.chmod(0o755)
+
+    def test_pnpm_store_v11_projects_without_links_into_the_store_stay_eligible(self):
+        def local_store_project(v11):
+            # pnpm's default layout: node_modules/<name> links into the project's own node_modules/.pnpm.
+            pkg = self.home / 'proj/node_modules/.pnpm/left-pad@1.3.0/node_modules'
+            (pkg / 'left-pad').mkdir(parents=True)
+            (pkg / 'left-pad/index.js').write_text('module.exports = 1')
+            (pkg / 'dep').symlink_to('../../dep@1.0.0/node_modules/dep')
+            (self.home / 'proj/node_modules/left-pad').symlink_to('.pnpm/left-pad@1.3.0/node_modules/left-pad')
+            (self.home / 'proj/node_modules/gone').symlink_to(self.home / 'nowhere/links/x')
+            (self.home / 'proj/packages/app/node_modules').mkdir(parents=True)
+            self.register(v11, self.home / 'proj')
+
+        def stale(v11):
+            (self.home / 'proj').mkdir()
+            self.register(v11, self.home / 'proj')
+            self.register(v11, self.home / 'removed-worktree', '4e5f6a7b')
+            os.rmdir(self.home / 'proj')
+
+        cases = [('stale registrations whose targets are gone', stale),
+                 ('no projects folder', lambda v11: None),
+                 ('a project using a local node_modules/.pnpm', local_store_project)]
+        for label, prepare in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.home / 'proj', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                prepare(v11)
+                result = self.run_tool([self.entry(v11, 'cache')])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+        self.assertTrue((self.home / 'proj/node_modules/left-pad/index.js').exists())
+
+    def test_pnpm_store_v11_apply_refuses_a_project_that_links_in_after_the_preview(self):
+        # Between preview and apply, the apply's own evaluation sees it; right before the removal
+        # (after the apply's evaluation passed), the last check sees it.
+        for label, on_call in (('before apply', None), ('right before the removal', 2)):
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.home / 'proj', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                (self.home / 'proj').mkdir()
+                self.register(v11, self.home / 'proj')
+                manifest = [self.entry(v11, 'cache')]
+                preview = self.run_tool(manifest)
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+
+                def link_in():
+                    (self.home / 'proj/node_modules').mkdir()
+                    (self.home / 'proj/node_modules/left-pad').symlink_to(v11 / self.LEFT_PAD)
+                patches = []
+                if on_call is None:
+                    link_in()
+                else:
+                    patches = [self.unused_hook(on_call, link_in)]
+                applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview), patches=patches)
+                self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                if on_call is None:
+                    self.assertIn('tree or verdict changed since preview', applied.stderr)
+                else:
+                    self.assertIn('in use: 1 link from ~/proj into links/', applied.stderr)
+                self.assert_store_kept(v11)
+                self.assertTrue((self.home / 'proj/node_modules/left-pad/index.js').exists())
+
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()
         self.publish(app)
