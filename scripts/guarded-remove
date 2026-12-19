@@ -12,6 +12,8 @@ preview itself was refused.
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import ctypes
 import errno
 import fcntl
@@ -95,6 +97,16 @@ DENY_PATTERNS = {
 }
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
+DENY_LABELS = (*DENY_PATTERNS, 'session history')
+# A Python site path file (*.pth that site.py reads) is not a model. Real ones are 18-151 bytes; the
+# bound leaves room for hundreds of path lines and none for weights hidden as text.
+MAX_PATH_FILE_BYTES = 64 * 1024
+MODEL_HEADERS = (b'PK\x03\x04', b'\x80')  # torch.save's zip container; a pickle protocol 2+ header
+# kind cache only: an unpacked wheel in uv's cache, <cache>/archive-v0/<id>/, whose single
+# *.dist-info/RECORD lists a model-pattern file with its sha256 and size, shipped that file.
+UV_CACHES = frozenset(('.cache/uv', 'Library/Caches/uv'))
+UV_ARCHIVE = 'archive-v0'
+MAX_RECORD_BYTES = 16 * 1024 * 1024
 LARGE_BIN = 100 * 1024 * 1024
 MAX_ZIP_BYTES = 4 * 1024 ** 3
 PREVIEW_MAX_AGE = 24 * 3600
@@ -161,6 +173,121 @@ def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=froz
     if on('session history') and is_file and folded.endswith('.jsonl') and lowered & SESSION_DIRS:
         return 'session history'
     return None
+
+
+def read_regular(dir_fd, name, info, limit):
+    """At most limit + 1 bytes of the regular file name, opened without following links; it must
+    be the file info describes."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as handle:
+        now = os.fstat(handle.fileno())
+        if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now):
+            raise Refused(f'{name} changed while it was read')
+        return handle.read(limit + 1)
+
+
+def is_site_path_file(dir_fd, name, info):
+    """A small UTF-8 text file whose every non-blank line is a comment, an import line (site.py runs
+    those) or a printable path. Anything else, including a zip or pickle header, stays a model."""
+    if info.st_size > MAX_PATH_FILE_BYTES:
+        return False
+    try:
+        data = read_regular(dir_fd, name, info, MAX_PATH_FILE_BYTES)
+        text = data.decode('utf-8')
+    except (OSError, UnicodeDecodeError, Refused):
+        return False
+    if len(data) > MAX_PATH_FILE_BYTES or b'\0' in data or data.startswith(MODEL_HEADERS):
+        return False
+    for line in text.split('\n'):
+        line = line.removesuffix('\r')
+        if line.strip(' \t') and not (line.startswith(('#', 'import ', 'import\t')) or line.isprintable()):
+            return False
+    return True
+
+
+class PackageRecords:
+    """For kind cache on a uv cache: the RECORD rows of each unpacked wheel under archive-v0/<id>/,
+    read through the bound root fd without following links. Any doubt means no row (stays refused)."""
+
+    def __init__(self, root_fd):
+        self.root_fd, self.records = root_fd, {}
+
+    def lists(self, rel, dir_fd, name, info):
+        """rel (relative to the cache root) is a file its package's RECORD lists with this sha256 and size."""
+        parts = rel.split('/')
+        if len(parts) < 3 or parts[0] != UV_ARCHIVE:
+            return False
+        if parts[1] not in self.records:
+            self.records[parts[1]] = self.read(parts[1])
+        rows = self.records[parts[1]]
+        want = rows and rows.get('/'.join(parts[2:]))
+        if not want or info.st_size != want[0]:
+            return False
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+        with os.fdopen(fd, 'rb') as handle:
+            now = os.fstat(handle.fileno())
+            if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now) or now.st_size != want[0]:
+                return False
+            return hashlib.file_digest(handle, 'sha256').digest() == want[1]
+
+    def read(self, entry):
+        """{path: (size, sha256 bytes)} from the entry's one *.dist-info/RECORD, or None."""
+        fds = []
+        try:
+            for name in (UV_ARCHIVE, entry):
+                fds.append(os.open(name, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
+            infos = [n for n in os.listdir(fds[-1]) if n.endswith('.dist-info')]
+            if len(infos) != 1:
+                return None
+            fds.append(os.open(infos[0], DIR_FLAGS, dir_fd=fds[-1]))
+            info = os.stat('RECORD', dir_fd=fds[-1], follow_symlinks=False)
+            data = read_regular(fds[-1], 'RECORD', info, MAX_RECORD_BYTES)
+            if len(data) > MAX_RECORD_BYTES:
+                return None
+            lines = data.decode('utf-8').splitlines()
+        except (OSError, UnicodeDecodeError, Refused):
+            return None
+        finally:
+            for fd in fds:
+                os.close(fd)
+        rows, seen = {}, set()
+        try:
+            for row in csv.reader(lines):
+                if not row:
+                    continue
+                path = row[0]
+                if path in seen:
+                    rows.pop(path, None)  # listed twice: neither row counts
+                    continue
+                seen.add(path)
+                if len(row) != 3 or not row[1].startswith('sha256=') or not re.fullmatch('[0-9]+', row[2]):
+                    continue
+                encoded = row[1][7:]
+                if not re.fullmatch('[A-Za-z0-9_-]{43}', encoded):
+                    continue
+                rows[path] = int(row[2]), base64.urlsafe_b64decode(encoded + '=')
+        except (csv.Error, ValueError):
+            return None
+        return rows
+
+
+def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
+    """deny_class for one walked entry, with two narrow exemptions from the model class only.
+    place = (dir_fd, rel, packages): packages is a PackageRecords for kind cache, else None."""
+    is_file = stat.S_ISREG(info.st_mode)
+    label = deny_class(name, ancestors, info.st_size, is_file, deny_labels, deny_skip)
+    if label != 'model' or not is_file or place is None:
+        return label
+    dir_fd, rel, packages = place
+    if fnmatch.fnmatchcase(name.casefold(), '*.pth') and is_site_path_file(dir_fd, name, info):
+        label = deny_class(name, ancestors, info.st_size, is_file, deny_labels, deny_skip | {'*.pth'})
+        if label != 'model':
+            return label
+    if packages is not None and packages.lists(rel, dir_fd, name, info):
+        others = {other for other in DENY_LABELS
+                  if other != 'model' and (deny_labels is None or other in deny_labels)}
+        return deny_class(name, ancestors, info.st_size, is_file, others, deny_skip)
+    return 'model'
 
 
 # ---------------------------------------------------------------- manifest shape
@@ -476,13 +603,15 @@ def identity_row(rel, info):
 
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
-                 retired=False):
+                 retired=False, cache=False):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns. Asset copies keep the full deny lists and are
-    hashed in the same walk that records their identity."""
+    hashed in the same walk that records their identity. cache (kind cache) lets a uv cache's
+    package RECORD rows clear the files they list of the model class."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
+    packages = PackageRecords(bound.root_fd) if cache and '/'.join(ancestors) in UV_CACHES else None
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     seen = {}
     size = root_info.st_blocks * 512
@@ -497,8 +626,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
         if release_tree is None:
-            label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode), deny_labels,
-                               deny_skip)
+            label = content_deny(name, ancestors + tuple(parts[:-1]), info, deny_labels, deny_skip,
+                                 (fd, rel, packages))
             if label:
                 raise Refused(f'contains {label} ({rel})')
         if asset_release is not None and not stat.S_ISREG(mode):
@@ -1591,7 +1720,8 @@ def evaluate(entries, home, releases):
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
                 result['bytes'], result['tree_sha256'] = inspect_tree(
-                    bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired)
+                    bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
+                    cache=entry['kind'] == 'cache')
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:

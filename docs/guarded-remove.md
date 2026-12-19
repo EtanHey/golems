@@ -300,7 +300,7 @@ refusals below still apply.
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
     `*.ckpt`, `*.h5`, `*.tflite`; `*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights`
-    directory or over 100 MiB
+    directory or over 100 MiB. Two narrow exceptions, below.
   - backup: `*backup*`, `*.bak`, `Backups.backupdb`, `*.backupbundle`, `*.sparsebundle`,
     `.com.apple.timemachine*`, `*.inProgress`, `.timemachine`
   - session history: `*.jsonl` under a `sessions` or `projects` directory
@@ -310,7 +310,36 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+Two exceptions take a regular file out of the model class, and only that class. A file that
+meets neither stays a model and refuses the entry.
+
+- **A Python site path file is not a model.** `*.pth` is PyTorch's weights suffix and also the
+  suffix of the path files Python's `site` reads (`_editable_impl_<pkg>.pth` from an editable
+  install, `_virtualenv.pth`, `distutils-precedence.pth`). Every cache or venv with an editable
+  install has one. A `*.pth` counts as a path file only when all of these hold:
+  - it is at most 64 KiB (real path files are 18–151 bytes; the bound fits hundreds of path lines
+    and leaves no room for weights stored as text);
+  - it decodes as UTF-8 and holds no NUL byte;
+  - it does not start with a zip signature (`PK\x03\x04`, the container `torch.save` writes) or a
+    pickle protocol byte (`\x80`, older `torch.save`);
+  - every non-blank line is a comment (`#`), an `import ` line (which `site` runs), or a printable
+    path (no control characters).
+
+  This applies wherever the model list does (`build-output`, `cache`, `retired-checkout`,
+  `release-asset-copy`). The file's name is still checked against every other deny pattern, so
+  `token.pth` is refused as a secret.
+- **A file a published package shipped is not the owner's model, in kind `cache` only.** On a uv
+  cache (`.cache/uv`, `Library/Caches/uv`), a model-pattern file under `archive-v0/<id>/` (one
+  unpacked wheel) is allowed when that entry has exactly one `*.dist-info/RECORD`, read without
+  following links, whose single row for the file's exact relative path gives a `sha256=` hash
+  (urlsafe base64) and a size that both match the file. A missing RECORD or row, two dist-info
+  folders, a row listed twice, a hash or size mismatch, or a file outside an `archive-v0/<id>/`
+  entry keeps the refusal. The other deny classes still apply to the file. Why: the file came
+  from a public package (deepchecks ships an MNIST `mnist_model.pth`) and uv downloads it again on
+  demand, while a model the owner put there by hand has no RECORD row. Any other kind, a pip
+  cache, a venv (`build-output` `.venv`) and a checkout never get this exception.
+
+The deny lists apply in full, apart from the two model exceptions above, to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
@@ -391,4 +420,7 @@ needed for `app-bundle-with-release` and `release-asset-copy`. `unreleased-bundl
 elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and
-cannot prove a bundle's files were not edited after the build.
+cannot prove a bundle's files were not edited after the build. The two model exceptions read
+file contents at preview and again in apply's checks; the removal itself compares the tree by
+inode, size and mtime, so a rewrite that keeps the size and restores the mtime in between is not
+seen.

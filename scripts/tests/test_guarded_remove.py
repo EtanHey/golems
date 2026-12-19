@@ -1,4 +1,5 @@
 """Fixture-only tests for scripts/guarded-remove. Every path lives under a temporary home."""
+import base64
 import contextlib
 import hashlib
 import importlib.machinery
@@ -1257,6 +1258,178 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         applied = self.run_tool([self.entry(target, 'cache')], '--apply', '--preview', self.preview_id(result))
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertFalse(target.exists())
+
+    # ------------------------------------------------------------ Python path files and packaged files
+    MODEL_REL = 'deepchecks/vision/datasets/assets/mnist/mnist_model.pth'
+    DISTUTILS_PTH = (b"import os; var = 'SETUPTOOLS_USE_DISTUTILS'; enabled = os.environ.get(var, 'local') == "
+                     b"'local'; enabled and __import__('_distutils_hack').add_shim(); \n")
+
+    def fresh(self, rel):
+        root = self.home / rel
+        if root.exists():
+            shutil.rmtree(root)
+        root.mkdir(parents=True)
+        return root
+
+    def put(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    @staticmethod
+    def torch_save_bytes():
+        """The container torch.save writes (zip, with a pickle inside), without needing torch."""
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('mnist_model/data.pkl', b'\x80\x02}q\x00X\x06\x00\x00\x00weightsq\x01.')
+            archive.writestr('mnist_model/version', b'3\n')
+        return buffer.getvalue()
+
+    def wheel(self, entry, files, rows=None, info='deepchecks-0.18.1.dist-info'):
+        """An unpacked wheel at entry with a RECORD. rows overrides a file's (sha256 digest, size);
+        None leaves its row out."""
+        lines = []
+        for rel, data in files.items():
+            self.put(entry / rel, data)
+            row = (rows or {}).get(rel, (hashlib.sha256(data).digest(), len(data)))
+            if row is not None:
+                lines.append(f'{rel},sha256={base64.urlsafe_b64encode(row[0]).rstrip(b"=").decode()},{row[1]}')
+        lines.append(f'{info}/RECORD,,')
+        return self.put(entry / info / 'RECORD', ('\n'.join(lines) + '\n').encode())
+
+    def test_python_path_files_are_not_models(self):
+        # Fail-first: master refuses every *.pth as a PyTorch model, so a uv cache or a venv holding an
+        # editable install is never eligible.
+        cache = self.fresh('.cache/uv')
+        self.put(cache / 'archive-v0/e1/_editable_impl_brainlayer.pth', b'/opt/src/brainlayer/src\n')
+        self.put(cache / 'archive-v0/e2/_virtualenv.pth', b'import _virtualenv\n')
+        self.put(cache / 'archive-v0/e3/distutils-precedence.pth', self.DISTUTILS_PTH)
+        self.put(cache / 'archive-v0/e4/mixed.pth', b'# editable\r\n\r\n/opt/src/a\r\n../b\nimport\tsite\n')
+        # Exactly at the size bound is still a path file.
+        at_bound = b'/opt/src/x\n' * 5957
+        self.put(cache / 'archive-v0/e5/many.pth', at_bound + b'#' * (64 * 1024 - len(at_bound)))
+        venv = self.fresh('proj/.venv')
+        self.put(venv / 'lib/python3.12/site-packages/_editable_impl_pkg.pth', b'/opt/src/pkg/src\n')
+        applied = self.apply_with([self.entry(cache, 'cache'), self.entry(venv)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(cache.exists() or venv.exists())
+
+    def test_model_shaped_pth_files_stay_models(self):
+        oversized = b'/opt/src/x\n' * 5958
+        self.assertGreater(len(oversized), 64 * 1024)
+        cases = [
+            ('torch.save zip', self.torch_save_bytes()),
+            ('zip signature', b'PK\x03\x04/opt/src\n'),
+            ('pickle header', b'\x80\x02/opt/src\n'),
+            ('oversized text', oversized),
+            ('NUL byte', b'# note\x00\n/opt/src\n'),
+            ('control character', b'/opt/\x01src\n'),
+            ('not UTF-8', b'/opt/\xffsrc\n'),
+        ]
+        for label, data in cases:
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                path = self.put(cache / 'archive-v0/e1/weights.pth', data)
+                self.assert_refused(self.entry(cache, 'cache'), 'contains model (archive-v0/e1/weights.pth)')
+                self.assertTrue(path.exists())
+        with self.subTest('a path file keeps every other deny class'):
+            cache = self.fresh('.cache/uv')
+            self.put(cache / 'archive-v0/e1/token.pth', b'/opt/src\n')
+            self.assert_refused(self.entry(cache, 'cache'), 'contains secret (archive-v0/e1/token.pth)')
+
+    def test_packaged_model_in_uv_cache_is_eligible(self):
+        # Fail-first: a model file shipped inside a public wheel (deepchecks ships an MNIST .pth) refuses
+        # the whole uv cache on master.
+        caches = [self.fresh('.cache/uv'), self.fresh('Library/Caches/uv')]
+        for cache in caches:
+            self.wheel(cache / 'archive-v0/w1', {self.MODEL_REL: self.torch_save_bytes(),
+                                                 'deepchecks/__init__.py': b'', 'deepchecks/vad.onnx': b'onnx'})
+        applied = self.apply_with([self.entry(cache, 'cache') for cache in caches])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(any(cache.exists() for cache in caches))
+
+    def test_packaged_model_refusals(self):
+        model = self.torch_save_bytes()
+        digest = hashlib.sha256(model).digest()
+        files = {self.MODEL_REL: model, 'deepchecks/__init__.py': b''}
+
+        def wrong_hash(cache):
+            self.wheel(cache / 'archive-v0/w1', files, {self.MODEL_REL: (b'\0' * 32, len(model))})
+
+        def wrong_size(cache):
+            self.wheel(cache / 'archive-v0/w1', files, {self.MODEL_REL: (digest, len(model) + 1)})
+
+        def no_row(cache):
+            self.wheel(cache / 'archive-v0/w1', files, {self.MODEL_REL: None})
+
+        def no_dist_info(cache):
+            self.put(cache / 'archive-v0/w1' / self.MODEL_REL, model)
+
+        def two_dist_infos(cache):
+            record = self.wheel(cache / 'archive-v0/w1', files)
+            self.put(cache / 'archive-v0/w1/other-1.0.dist-info/RECORD', record.read_bytes())
+
+        def record_symlink(cache):
+            real = self.wheel(self.base / 'elsewhere', files)
+            self.put(cache / 'archive-v0/w1' / self.MODEL_REL, model)
+            (cache / 'archive-v0/w1/deepchecks-0.18.1.dist-info').mkdir()
+            os.symlink(real, cache / 'archive-v0/w1/deepchecks-0.18.1.dist-info/RECORD')
+
+        def listed_twice(cache):
+            record = self.wheel(cache / 'archive-v0/w1', files)
+            record.write_bytes(record.read_bytes() + record.read_bytes().splitlines(True)[0])
+
+        def other_bucket(cache):
+            self.wheel(cache / 'wheels-v5/w1', files)
+
+        def archive_top_level(cache):
+            self.wheel(cache / 'archive-v0', {'mnist_model.pth': model})
+
+        def unlisted(name):
+            return lambda cache: (self.wheel(cache / 'archive-v0/w1', files),
+                                  self.put(cache / 'archive-v0/w1' / name, b'GGUF weights'))
+
+        uv, pip = '.cache/uv', '.cache/pip'
+        cases = [
+            ('wrong hash', uv, wrong_hash, 'model'),
+            ('wrong size', uv, wrong_size, 'model'),
+            ('no RECORD row', uv, no_row, 'model'),
+            ('no dist-info', uv, no_dist_info, 'model'),
+            ('two dist-info folders', uv, two_dist_infos, 'model'),
+            ('RECORD is a symlink', uv, record_symlink, 'model'),
+            ('listed twice', uv, listed_twice, 'model'),
+            ('outside archive-v0', uv, other_bucket, 'model'),
+            ('not inside a package entry', uv, archive_top_level, 'model'),
+            ('unlisted safetensors', uv, unlisted('deepchecks/w.safetensors'), 'model'),
+            ('unlisted gguf', uv, unlisted('llama.gguf'), 'model'),
+            ('listed file keeps the secret class', uv,
+             lambda cache: self.wheel(cache / 'archive-v0/w1', {'pkg/token.safetensors': b'x'}), 'contains secret'),
+            ('not a uv cache', pip, lambda cache: self.wheel(cache / 'archive-v0/w1', files), 'model'),
+        ]
+        for label, rel, prepare, needle in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.base / 'elsewhere', ignore_errors=True)
+                cache = self.fresh(rel)
+                prepare(cache)
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                self.assertTrue(cache.exists())
+
+    def test_packaged_model_outside_kind_cache_is_refused(self):
+        model = self.torch_save_bytes()
+        dist = self.fresh('proj/dist')
+        self.wheel(dist / 'archive-v0/w1', {self.MODEL_REL: model})
+        venv = self.fresh('proj/.venv')
+        self.wheel(venv / 'lib/python3.12/site-packages', {self.MODEL_REL: model})
+        for target in (dist, venv):
+            with self.subTest(target.name):
+                self.assert_refused(self.entry(target), 'contains model')
+        # The RECORD rule is for kind cache alone, even on a uv cache path.
+        cache = self.fresh('.cache/uv')
+        self.wheel(cache / 'archive-v0/w1', {self.MODEL_REL: model})
+        with self.module.check_path(cache, self.home) as bound:
+            with self.assertRaisesRegex(self.module.Refused, 'contains model'):
+                self.module.inspect_tree(bound, self.home, None)
+            self.module.inspect_tree(bound, self.home, None, cache=True)
 
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()
