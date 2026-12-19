@@ -37,13 +37,15 @@ computed executable or wrapper argument with its substitution class. A quoted
 heredoc delimiter protects literal data. With an unquoted delimiter, analyze
 substitutions too. Shells reading stdin run the body as a script. Other known
 interpreters, ssh and unexplained wrappers hold for adjudication.
-python, python3 and python3.N -c (also after env, assignments or a bare
-uv run) clear only on a static ast read, never by running the script: imports
-at top level from PY_MODULES only, names from PY_BUILTINS or bound in the
-script, attributes from PY_ATTRS, open() only with a literal read mode, no
-dunder names, no shell expansion that could change the script text and no
-redirect to a file other than /dev/null. A relative interpreter path keeps the
-wrapper rule. Options outside PY_FLAGS, assignments outside PY_SAFE_ENV and prefix words
+python3 and python3.N -c (also after env, assignments or a bare uv run)
+clear only on a static ast read, never by running the script: imports at top
+level from PY_MODULES only, names from PY_BUILTINS or bound in the script,
+attributes from PY_ATTRS (class-pattern classes and keywords too), open() only
+with a literal read mode, no dunder name anywhere (bound names included), no
+shell expansion that could change the script text, no redirect anywhere on the
+line to a file other than /dev/null (read-write <> included) and no output
+piped to another command. A bare python (maybe Python 2) and a relative
+interpreter path hold. Options outside PY_FLAGS, assignments outside PY_SAFE_ENV and prefix words
 anywhere on the line, comments and strings included, keep the hold. No
 operation is ever read from inside a script. The proof trusts the interpreter
 on PATH and its startup files, as every rule here trusts its executables. Undated
@@ -64,10 +66,11 @@ line wins. WRAPPER_NAMES and WRAPPER_COUNT_CLASSES in condense.py list the
 wrapper classes. Unlisted names count as other. Other labels keep their integer counts.
 grep, egrep, fgrep, rg, jq and yq use -c for counting or formatting.
 A held python -c line counts python_c_script beside its wrapper class, with
-one PY_CLASSES class: py_option_unmodelled, py_env_unmodelled,
-py_shell_expansion, py_parse_error, py_process_api, py_dynamic_exec,
-py_import:<name> (PY_KNOWN_IMPORTS only), py_import_other, py_import_scope,
-py_file_write, py_attr_other, py_name_other or py_prefix_words.
+one PY_CLASSES class: py_interpreter_unmodelled, py_option_unmodelled,
+py_env_unmodelled, py_shell_expansion, py_parse_error, py_process_api,
+py_dynamic_exec, py_import:<name> (PY_KNOWN_IMPORTS only), py_import_other,
+py_import_scope, py_file_write, py_piped_output, py_attr_other, py_name_other
+or py_prefix_words.
 Shell labels: bash_c_escaped_substitution, heredoc_interpreter_stdin,
 piped_shell_stdin, xargs_prefix_stdin,
 unknown_shell_wrapper, embedded_command_prefix, invalid_shell_input,

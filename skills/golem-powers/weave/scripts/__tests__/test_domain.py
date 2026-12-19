@@ -1217,8 +1217,9 @@ class Domain(unittest.TestCase):
         # Redirect shapes the old pattern missed: read-write, and glued to the closing quote.
         ("redirect_read_write", """python3 -c 'print("x y")' 1<>t.sh""", "py_file_write"),
         ("redirect_read_write_fd2", """python3 -c 'print("x y")' 2<>t.sh""", "py_file_write"),
-        ("redirect_glued", """python3 -c 'out=1;print("x y")'>t.sh""", "py_file_write"),
-        ("redirect_glued_append", """python3 -c 'out=1;print("x y")'>>t.sh""", "py_file_write"),
+        # shlex glues >out onto the script, which then parses as a comparison with the bound name out.
+        ("redirect_glued", """python3 -c 'out=1;print("x y")'>out""", "py_file_write"),
+        ("redirect_glued_append", """python3 -c 'out=1;print("x y")'>>out""", "py_file_write"),
         # A bare python can be Python 2, where input() runs the text it reads.
         ("bare_python_input", """python -c 'x = input(); print(x, "x y")'""", "py_interpreter_unmodelled"),
         ("bare_python", """python -c 'print(1 + 1)'""", "py_interpreter_unmodelled"),
