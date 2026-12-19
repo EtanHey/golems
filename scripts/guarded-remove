@@ -112,11 +112,15 @@ DENY_PATTERNS = {
 }
 NAME_PATTERNS = frozenset(pattern for patterns in DENY_PATTERNS.values() for pattern in patterns)
 # Names the pnpm store proof never exempts. It shows an entry is a content-addressed copy pnpm wrote, not
-# where the bytes came from (a local tarball or cached build output lands there too), so the whole database
-# class and these key and credential shapes stay unproven and keep every check, and so do the folders above them.
-NEVER_EXEMPT = DENY_PATTERNS['database'] + (
+# where the bytes came from (a local tarball or cached build output lands there too), so these stay unproven
+# and keep every check, and so do the folders above them. Key and credential shapes apply to files and folders.
+# Database names apply only to regular files whose name ends in a database suffix, optionally followed by its
+# -wal, -shm or -journal companion; a database word mid-name (expo.modules.sqlite-58.0.18.pom) and a folder
+# named like a database follow the normal proof.
+NEVER_EXEMPT = (
     '.env', '.env.*', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
     '*.kdbx', '*.keychain*', '*.p12', '*.pfx')
+NEVER_EXEMPT_DATABASE = re.compile(r'.*\.(?:sqlite3?|db|realm|duckdb|lmdb)(?:-wal|-shm|-journal)?', re.DOTALL)
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
 LARGE_BIN = 100 * 1024 * 1024
@@ -551,8 +555,8 @@ def pnpm_store_proof(bound):
         folded = rel.rsplit('/', 1)[-1].casefold()
         return any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_EXEMPT)
 
-    def is_proven(rel, key, digest):
-        if never_exempt(rel):
+    def is_proven(rel, key, digest):  # rel is a regular file
+        if never_exempt(rel) or NEVER_EXEMPT_DATABASE.fullmatch(rel.rsplit('/', 1)[-1].casefold()):
             return False
         if rel.startswith('files/'):
             return named_by_hash(rel, digest)

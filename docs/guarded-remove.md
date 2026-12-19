@@ -86,9 +86,9 @@ almost every file in `v3` also has another hard link outside it. The store root 
 pnpm 11 keeps its content index in SQLite at `v11/index.db`, in WAL mode, so `index.db-wal`
 and `index.db-shm` sit beside it while pnpm runs. These three exact names, as regular files
 directly in `v11`, are the only database names the deny list lets through, and only for this
-cache path. They are pnpm's regenerable index, not the owner's data. Any other database name
-in the store refuses: a second `.db`, an `index.db-journal`, or an unproven `index.db` in a
-subfolder. The same names in any other cache still refuse.
+cache path. They are pnpm's regenerable index, not the owner's data. Any other database file
+in the store refuses: a second `.db`, an `index.db-journal`, or an `index.db` in a subfolder,
+proven or not. The same names in any other cache still refuse.
 
 ### Store files are proven by hash, not by name
 
@@ -116,11 +116,22 @@ What the proof exempts:
 - A store file and a proven folder are exempt from the name deny lists (model, backup and most
   secret names: `*token*`, `*secret*`, `*credential*`, `*.pem`, `*.key` and the rest), except
   the names below.
-- Never exempt, even when proven: the whole database class, and these key and credential names:
-  `.env`, `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`, `id_rsa*`, `id_ed25519*`,
-  `id_ecdsa*`, `id_dsa*`, `*.kdbx`, `*.keychain*`, `*.p12`, `*.pfx`. Packages almost never ship
-  them, and a local tarball or build output that holds one may hold a real secret or the owner's
-  data. Such a file counts as unproven, and so does every folder above it, so it refuses the store.
+- Never exempt, even when proven:
+  - a regular file whose name ends in a database suffix: `.sqlite`, `.sqlite3`, `.db`, `.realm`,
+    `.duckdb` or `.lmdb`, alone or followed by `-wal`, `-shm` or `-journal` (`state.db`,
+    `x.sqlite3`, `y.db-wal`, `Z.SQLITE`), matched case-insensitively;
+  - a file or folder with one of these key and credential names: `.env`, `.env.*`, `.netrc`,
+    `.npmrc`, `.pypirc`, `auth.json`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.kdbx`,
+    `*.keychain*`, `*.p12`, `*.pfx`.
+
+  Packages almost never ship them, and a local tarball or build output that holds one may hold a
+  real secret or the owner's data. Such an entry counts as unproven, and so does every folder above
+  it, so it refuses the store.
+- Only the ending of a file name counts. A proven file with a database word mid-name
+  (`expo.modules.sqlite-58.0.18.pom` and its `.aar`, `.module` and checksum files, from
+  `expo-sqlite`) is exempt like any other proven name. A folder named like a database
+  (`expo.modules.sqlite/`, a Java package folder in that package) follows the folder rule: proven
+  when every file below it is, and the files inside are still judged by their own names.
 - The folder rules (a `.bin` under a `models`-type folder, a `.jsonl` under `sessions` or
   `projects`) are dropped only for a folder that is proven.
 - The large-binary rule (`.bin` over 100 MiB) and every check that is not about a name (special
@@ -407,7 +418,7 @@ The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlm
 
 The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`,
 except pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only)
-(never for a database name or the key and credential names listed there).
+(never for a file ending in a database suffix or the key and credential names listed there).
 A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and

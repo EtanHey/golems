@@ -1372,11 +1372,53 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertNotIn(f'{self.PACKAGE}/{rel}', keys)
                 self.assertNotIn(folder, keys)
                 self.assertIn(f'{self.PACKAGE}/lib/index.js', keys)
-        # A folder named like one is not proven either, even when every file below it is.
+        # A folder named like a key file is not proven either, even when every file below it is.
         shutil.rmtree(self.home / 'Library', ignore_errors=True)
         shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
-        v11, _ = self.store_v11(files=dict(self.STORE_FILES, **{'cache.db/readme.txt': b'proven readme'}))
-        self.assert_refused(self.entry(v11, 'cache'), f'contains database ({self.PACKAGE}/cache.db)')
+        v11, _ = self.store_v11(files=dict(self.STORE_FILES, **{'id_rsa/readme.txt': b'proven readme'}))
+        self.assert_refused(self.entry(v11, 'cache'), f'contains secret ({self.PACKAGE}/id_rsa)')
+
+    # expo-sqlite ships a Java package folder in a local Maven repo: database words mid-name, no database files.
+    MAVEN = 'local-maven-repo/host/exp/exponent/expo.modules.sqlite'
+    EXPO_SQLITE = {
+        f'{MAVEN}/58.0.18/expo.modules.sqlite-58.0.18.pom': b'<project>expo.modules.sqlite</project>\n',
+        f'{MAVEN}/58.0.18/expo.modules.sqlite-58.0.18.module': b'{"formatVersion": "1.1"}\n',
+        f'{MAVEN}/58.0.18/expo.modules.sqlite-58.0.18.aar': b'PK\x03\x04aar-bytes',
+        f'{MAVEN}/58.0.18/expo.modules.sqlite-58.0.18.aar.sha512': b'ab' * 64 + b'\n',
+        'cache.db/readme.txt': b'a folder named like a database\n',
+    }
+
+    def test_pnpm_store_v11_proof_exempts_database_words_mid_name_and_database_named_folders(self):
+        # Only a regular file whose name ends in a database suffix is never exempt. A folder named like a
+        # database follows the folder rule, and a name with a database word mid-name is a proven name.
+        v11, _ = self.store_v11(files=dict(self.STORE_FILES, **self.EXPO_SQLITE))
+        result = self.run_tool([self.entry(v11, 'cache')])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        with self.module.check_path(v11, self.home) as bound:
+            keys, _ = self.module.pnpm_store_proof(bound)
+        for rel in [*self.EXPO_SQLITE, self.MAVEN, f'{self.MAVEN}/58.0.18', 'cache.db']:
+            self.assertIn(f'{self.PACKAGE}/{rel}', keys)
+
+    def test_pnpm_store_v11_proof_never_exempts_files_ending_in_a_database_suffix(self):
+        # (file, the entry the refusal names, its folder). The folders above the file lose their proof, so a
+        # folder named like a database then meets the plain deny list first, in walk order.
+        cases = [(rel, rel, None) for rel in ('state.db', 'x.sqlite3', 'y.db-wal', 'Z.SQLITE', 'cache.realm')] + [
+            ('lib/state.db', 'lib/state.db', 'lib'),
+            (f'{self.MAVEN}/58.0.18/x.sqlite3', self.MAVEN, f'{self.MAVEN}/58.0.18')]
+        for rel, refused, folder in cases:
+            with self.subTest(rel):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+                files = dict(self.STORE_FILES, **self.EXPO_SQLITE, **{rel: b'proven bytes for ' + rel.encode()})
+                v11, _ = self.store_v11(files=files)
+                self.assert_refused(self.entry(v11, 'cache'), f'contains database ({self.PACKAGE}/{refused})')
+                with self.module.check_path(v11, self.home) as bound:
+                    keys, _ = self.module.pnpm_store_proof(bound)
+                self.assertNotIn(f'{self.PACKAGE}/{rel}', keys)
+                self.assertNotIn(self.PACKAGE, keys)
+                if folder:
+                    self.assertNotIn(f'{self.PACKAGE}/{folder}', keys)
+                self.assertIn(f'{self.PACKAGE}/cache.db', keys)  # an untouched folder keeps its proof
 
     def store_v11(self, root=None, files=None, index=True, tokens=True):
         """Write files (rel -> bytes) under links/PACKAGE and each one's pnpm copy under files/; an
