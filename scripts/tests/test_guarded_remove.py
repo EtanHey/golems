@@ -1812,11 +1812,11 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(record['script_sha256'], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
 
     def test_preview_from_a_different_script_is_refused(self):
-        target = self.build_output()
-        manifest = [self.entry(target)]
-        preview_id = self.preview_id(self.run_tool(manifest))
-        for other in ('0' * 64, None):
+        for index, other in enumerate(('0' * 64, None)):
             with self.subTest(script_sha256=other):
+                target = self.build_output(f'proj{index}/node_modules')
+                manifest = [self.entry(target)]
+                preview_id = self.preview_id(self.run_tool(manifest))
                 applied = self.run_tool(manifest, '--apply', '--preview',
                                         self.rewrite_preview(preview_id, script_sha256=other))
                 self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
