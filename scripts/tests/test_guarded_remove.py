@@ -1372,6 +1372,11 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertNotIn(f'{self.PACKAGE}/{rel}', keys)
                 self.assertNotIn(folder, keys)
                 self.assertIn(f'{self.PACKAGE}/lib/index.js', keys)
+        # A folder named like one is not proven either, even when every file below it is.
+        shutil.rmtree(self.home / 'Library', ignore_errors=True)
+        shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+        v11, _ = self.store_v11(files=dict(self.STORE_FILES, **{'cache.db/readme.txt': b'proven readme'}))
+        self.assert_refused(self.entry(v11, 'cache'), f'contains database ({self.PACKAGE}/cache.db)')
 
     def store_v11(self, root=None, files=None, index=True, tokens=True):
         """Write files (rel -> bytes) under links/PACKAGE and each one's pnpm copy under files/; an
