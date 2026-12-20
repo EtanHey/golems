@@ -74,6 +74,7 @@ def write(path, text):
     "Read ~/.config/golems/openai-api.env for the key.",
     "Use the token in $HOME/.codex/auth.json.",
     "cp ../.mcp.json .",
+    "Read the proxy keys in ~/.cli-proxy-api/keys for the endpoint.",  # a `paths` entry, no listed name
 ])
 def test_check1_secrets_file_denies(env, line):
     denied(run(env, DELEGATE, agy(f"{MARKER}\n{line}")), "1 names a secrets file")
