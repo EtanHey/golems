@@ -14,7 +14,7 @@ function split_case_001() {
         "$PROCESS_STREAM" "$stream_dir/video.mp4"
 
     [ "$status" -eq 0 ]
-    [ "$(cat "$parallel_state/max")" = "4" ]
+    [ "$(scorer_max_concurrency "$parallel_state")" = "4" ]
     grep -F -q 'Scoring concurrency: 4' <<< "$output"
     [ "$(grep '^### ' "$stream_dir/gems.md")" = "### [00:10] Segment 1 (20s) First Finishes Last
 ### [00:40] Segment 2 (20s) Second Frees First Slot
@@ -44,7 +44,7 @@ function split_case_002() {
         "$PROCESS_STREAM" "$stream_dir/video.mp4"
 
     [ "$status" -eq 0 ]
-    [ "$(cat "$parallel_state/max")" = "1" ]
+    [ "$(scorer_max_concurrency "$parallel_state")" = "1" ]
     grep -F -q 'Scoring concurrency: 1' <<< "$output"
     [ "$(grep '^### ' "$stream_dir/gems.md" | wc -l | tr -d ' ')" = "5" ]
     grep -q '^Scored: ' "$stream_dir/gems.md"
@@ -66,7 +66,7 @@ function split_case_003() {
         "$PROCESS_STREAM" "$stream_dir/video.mp4"
 
     [ "$status" -eq 0 ]
-    calls=$(cat "$agy_calls")
+    calls=$(grep -c '^call$' "$agy_calls")
     [ "$calls" -ge 2 ]
     [ "$calls" -lt 8 ]
     [ "$(grep -c 'agy circuit breaker OPEN' <<< "$output")" = "1" ]
