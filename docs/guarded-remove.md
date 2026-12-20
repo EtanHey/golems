@@ -171,7 +171,12 @@ breaks, the remover refuses every target in that unit and names the unit, not th
    after a reboot, and the pack manifest records no volume id that stays the same. The
    risk this leaves: a different volume mounted at the stage's path whose directory
    there happens to have the same inode number. Every member's staged copy must still
-   match `MANIFEST.json` by size and SHA-256 (check 5).
+   match `MANIFEST.json` by size and SHA-256 (check 5). Each run opens the stage and
+   the source once to bind them and records each one's device and inode. Every later
+   member read opens the root again and is refused unless the new descriptor has that
+   same device and inode, then walks to the member from that descriptor. One directory
+   can therefore never prove the inode while a different one, even on the same volume,
+   supplies the bytes. Both stats come from the same run, so a reboot does not matter.
 4. **The pack matches the Drive download.** The same verify, recovery and pack checks as
    above apply. Recovery lists every file as `docs.local/<path>`.
 5. **Each unit holds together.** The first time a target in a unit is checked, the
@@ -199,9 +204,12 @@ both directions: when its target contains the stage, and when it lies inside the
 the originals. The same holds for the folder holding the verification download.
 
 The manifest-conflict pass reads each receipt file on its own. A missing or unreadable
-file or field drops only the proof paths it names; the rest stay protected. The stage
-is named by `MANIFEST.json` `stage`. When that is missing, `pack.json` `local_path`
-and the scanner's `root` name it instead. If nothing readable names the stage of a
+file or field drops only the proof paths it names; the rest stay protected. Every
+readable source of the stage path is protected, even when they disagree:
+`MANIFEST.json` `stage`, `pack.json` `local_path`, the pack manifest's `local_path`
+and the scanner's `root`. A stale `MANIFEST.json` `stage` therefore cannot hide the
+stage the pack and the scanner still name. A row equal to, inside or above any of
+those paths conflicts. If nothing readable names the stage of a
 receipt that is or may be staged, the remover cannot tell which rows would touch it,
 so it fails closed: every other row in the manifest is refused, and so are the rows
 naming that receipt. A receipt whose `MANIFEST.json` is readable and has neither

@@ -592,13 +592,17 @@ class GuardedRemoveTests(unittest.TestCase):
         rows = self.staged_fixture()
         self.proof['pack']['local_path'] = str(self.source)
         self.write_staged_proof()
-        self.assert_staged_refused(rows, 'pack.json local_path is not the stage')
+        self.assert_staged_refused(rows[:1], 'pack.json local_path is not the stage')
+        # Every readable stage path is protected, so with siblings the source (named as a stage) holds
+        # the other rows: they refuse as manifest conflicts, before their own check runs.
+        self.assertEqual(self.staged_verdicts(rows)[0], ['REFUSED'] * 4)
 
     def test_staged_scan_root_not_stage(self):
         rows = self.staged_fixture()
         self.proof['receipt'][0]['root'] = str(self.source)
         self.write_staged_proof()
-        self.assert_staged_refused(rows, 'receipt.json root is not the stage')
+        self.assert_staged_refused(rows[:1], 'receipt.json root is not the stage')
+        self.assertEqual(self.staged_verdicts(rows)[0], ['REFUSED'] * 4)
 
     def test_staged_stage_named_unlike_source(self):
         rows = self.staged_fixture(stage=self.home / 'w46' / 'stage' / 'sample' / 'copy')
@@ -862,6 +866,29 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_conflict([build, rows[0]], [output, self.stage / 'notes/a.txt'])
         self.assertIn('contains the stage', self.run_tool([build, rows[0]]).stdout)
 
+    # Codex review round 2 on #1644, finding 1: a stale MANIFEST.json stage must not hide the stage the
+    # pack and the scanner still name. Every readable stage path is protected, in both row orders.
+    def test_staged_stale_manifest_stage_keeps_real_stage_protected(self):
+        build, rows, output = self.stage_under_build_output()
+        self.proof['MANIFEST']['stage'] = str(output.parent / 'old' / 'docs.local')
+        self.write_staged_proof()
+        for manifest in ([build, rows[0]], [rows[0], build]):
+            with self.subTest(first=manifest[0]['kind']):
+                self.assert_conflict(manifest, [output, self.stage / 'notes/a.txt'])
+                self.assertIn('contains the stage', self.run_tool(manifest).stdout)
+
+    def test_staged_pack_manifest_alone_names_stage(self):
+        # Near the same hole: MANIFEST.json, pack.json and the scanner all name a stale path; only the
+        # pack manifest's local_path still names the real stage, and that alone keeps it protected.
+        build, rows, output = self.stage_under_build_output()
+        stale = str(output.parent / 'old' / 'docs.local')
+        self.proof['MANIFEST']['stage'] = self.proof['pack']['local_path'] = stale
+        self.proof['receipt'][0]['root'] = stale
+        self.write_staged_proof()
+        for manifest in ([build, rows[0]], [rows[0], build]):
+            with self.subTest(first=manifest[0]['kind']):
+                self.assert_conflict(manifest, [output, self.stage / 'notes/a.txt'])
+
     def test_staged_unknown_stage_fails_closed(self):
         # Nothing readable names the stage any more: every other row refuses, even an unrelated one.
         rows = self.staged_fixture()
@@ -919,6 +946,46 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertNotIn('missing', result.stderr)
         self.assertFalse((self.source / 'notes/a.txt').exists())
         self.assertTrue((self.source / 'notes/b.txt').exists())
+
+    # Codex review round 2 on #1644, finding 2: one directory must not prove the stage's inode while
+    # another supplies the member bytes. The recorded stage loses notes/a.txt; a byte-identical copy
+    # (another inode, same volume) is swapped in at the stage path right before the second stage open.
+    def stage_swapped_before_second_open(self, whole_units):
+        rows = self.staged_fixture()
+        entry, target = rows[0], self.source / 'notes/a.txt'
+        with self.module.check_path(target, self.home, archive_file=True) as bound:
+            planned = self.module.inspect_archive(bound, entry, {})[1]
+        copy = self.stage.with_name('docs.local.copy')
+        shutil.copytree(self.stage, copy)
+        (self.stage / 'notes/a.txt').rename(self.stage / 'notes/a.txt.away')
+        real, opens, swapped = self.module.open_root, [], []
+
+        def racing_open(path):
+            if Path(path) == self.stage:
+                opens.append(path)
+                if len(opens) == 2:
+                    self.stage.rename(self.stage.with_name('docs.local.recorded'))
+                    copy.rename(self.stage)
+                    swapped.append(True)
+            return real(path)
+
+        with mock.patch.object(self.module, 'open_root', racing_open), \
+                self.module.check_path(target, self.home, archive_file=True) as bound:
+            try:
+                got = self.module.inspect_archive(bound, entry, {}, whole_units=whole_units)[1]
+            except self.module.Refused as error:
+                got = str(error)
+        self.assertEqual(swapped, [True], opens)
+        self.assertNotEqual(got, planned)
+        self.assertIn('the stage is not the directory bound at the start of this run', got)
+
+    def test_staged_stage_swapped_before_copy_recheck(self):
+        # The removal-time read (whole_units=False, check_copy): the reviewer's falsifier.
+        self.stage_swapped_before_second_open(whole_units=False)
+
+    def test_staged_stage_swapped_before_unit_check(self):
+        # The preview-time unit read (verify_unit) walks from a descriptor checked the same way.
+        self.stage_swapped_before_second_open(whole_units=True)
 
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):

@@ -862,7 +862,14 @@ class StagedUnits:
 
     def __init__(self, folder, manifest, pack, recovery, pins, source, stage, archive, download, members, repo):
         self.source, self.stage, self.members, self.verdicts = source, stage, members, {}
+        # (st_dev, st_ino) of the stage and the source, from this run's binding open. Every later member
+        # read opens the root again and must land on this same pair (open_bound): two stats from one
+        # run, so a reboot's new st_dev never matters.
+        self.bound_ids = {}
         self.bind_pack_manifest(manifest, pack, pins, archive, members)
+        for role, path in (('stage', stage), ('source', source)):
+            if role not in self.bound_ids:
+                self.bind(role, path)
         listing = pack['listing']
         staged_require(all(clean_absolute(p) for p in (listing, recovery['download'], str(archive))),
                        'pack listing, archive or download path is not clean and absolute')
@@ -909,12 +916,7 @@ class StagedUnits:
                 staged_require(row['rel'] not in files, 'the pack manifest lists a file twice')
                 files[row['rel']] = row['size'], row['sha256']
         staged_require(files == members, 'MANIFEST.json disagrees with the pack manifest')
-        try:
-            fd = open_root(self.stage)
-            info = os.fstat(fd)
-            os.close(fd)
-        except (OSError, Refused):
-            raise Refused('verified-archive: staged receipt: cannot open the stage without symlinks') from None
+        info = self.bind('stage', self.stage)
         # The stage is the directory the pack read: the same path (local_path == stage, above) and the
         # same inode. The recorded dev is not compared: macOS numbers a volume's st_dev at mount time,
         # so it changes across a reboot, and the pack manifest records no reboot-stable volume id.
@@ -922,6 +924,33 @@ class StagedUnits:
         staged_require(isinstance(root, dict) and type(root.get('ino')) is int and root['ino'] == info.st_ino,
                        'the stage is not the directory the pack read')
         self.pack_manifest = Path(path)
+
+    def bind(self, role, path):
+        """Open the root once, without symlinks, and record its (st_dev, st_ino) for this run."""
+        try:
+            fd = open_root(path)
+            try:
+                info = os.fstat(fd)
+            finally:
+                os.close(fd)
+        except (OSError, Refused):
+            raise Refused(f'verified-archive: staged receipt: cannot open the {role} without symlinks') from None
+        self.bound_ids[role] = (info.st_dev, info.st_ino)
+        return info
+
+    def open_bound(self, role, path):
+        """A fresh fd for the root, refused unless it is the directory bound at the start of this run.
+        Every member read walks from this fd, so a directory swapped in after the binding (even on the
+        same volume) can never supply the bytes."""
+        fd = open_root(path)
+        try:
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) != self.bound_ids[role]:
+                raise Refused(f'the {role} is not the directory bound at the start of this run')
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
 
     @staticmethod
     def partition(units, members):
@@ -983,8 +1012,8 @@ class StagedUnits:
                 raise Refused(f'the unit overlaps the {role}')
         roots = []
         try:
-            for root in (self.source, self.stage):
-                roots.append(open_root(root))
+            for role, root in (('source', self.source), ('stage', self.stage)):
+                roots.append(self.open_bound(role, root))
             for rel in self.by_unit[unit]:
                 size, digest = self.members[rel]
                 original = member_proof(roots[0], rel, 'original')
@@ -1008,7 +1037,7 @@ class StagedUnits:
         size and sha256 still match MANIFEST.json. Siblings removed earlier in the apply are not read."""
         size, digest = self.members[rel]
         try:
-            root = open_root(self.stage)
+            root = self.open_bound('stage', self.stage)
             try:
                 copy = member_proof(root, rel, 'staged copy')
             finally:
@@ -1801,8 +1830,9 @@ def staged_proof_paths(folder):
     Each receipt file and field is read on its own, so a missing or unreadable one drops only the paths
     it names. A receipt that is not staged (a readable MANIFEST.json with neither stage nor units)
     names none. One that is or may be staged but names no readable stage is not established, and the
-    caller fails closed. In a valid staged receipt, pack.json local_path and the scanner root equal
-    MANIFEST.json stage, so they stand in for it when MANIFEST.json names no clean stage."""
+    caller fails closed. Every readable stage source is protected, even when they disagree:
+    MANIFEST.json stage, pack.json local_path, the pack manifest's local_path and the scanner root.
+    A stale MANIFEST.json stage must not hide the stage the pack and scanner name."""
     records = readable_records(Path(folder))
     manifest = records.get('MANIFEST.json')
     if isinstance(manifest, dict) and 'stage' not in manifest and 'units' not in manifest:
@@ -1814,10 +1844,8 @@ def staged_proof_paths(folder):
     pack, recovery, verify = (records.get(name) for name in ('pack.json', 'recovery.json', 'verify.json'))
     scans = records.get('receipt.json')
     download = field(recovery, 'download')
-    stages = [field(manifest, 'stage')]
-    if not clean_absolute(stages[0]):
-        stages = [field(pack, 'local_path')] + [field(scan, 'root') for scan in
-                                                (scans if isinstance(scans, list) else [])]
+    stages = [field(manifest, 'stage'), field(pack, 'local_path'), packed_stage(field(pack, 'manifest'))]
+    stages += [field(scan, 'root') for scan in (scans if isinstance(scans, list) else [])]
     paths = [('stage', stage, True) for stage in stages]
     paths += [('verify download', download, False),
               ('verify folder', os.path.dirname(download) if clean_absolute(download) else None, True),
@@ -1826,6 +1854,18 @@ def staged_proof_paths(folder):
               ('pack manifest', field(pack, 'manifest'), False)]
     kept = list(dict.fromkeys((role, path, is_folder) for role, path, is_folder in paths if clean_absolute(path)))
     return kept, any(role == 'stage' for role, _, _ in kept)
+
+
+def packed_stage(path):
+    """The local_path the pack manifest at path names, or None when it cannot be read and parsed."""
+    if not clean_absolute(path):
+        return None
+    try:
+        packed = json.loads(read_bound_file(path).decode('utf-8'), object_pairs_hook=unique_object,
+                            parse_constant=invalid_constant)
+    except (OSError, ValueError, Refused, RecursionError):
+        return None
+    return packed.get('local_path') if isinstance(packed, dict) else None
 
 
 def present(path):
