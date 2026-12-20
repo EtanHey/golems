@@ -85,11 +85,14 @@ CACHE_OWN_DATABASES = {
 PNPM_BUCKET = re.compile('[0-9a-f]{2}')
 PNPM_CONTENT_NAME = re.compile('([0-9a-f]{126})(-exec)?')
 # pnpm_store_dependents walks each project that uses the store (and each global install folder) for
-# symlinks into links/. Inside a node_modules it lists entries down to .pnpm/<pkg>/node_modules/@scope/<name>
-# (5 levels) and no deeper; outside one it walks every folder, refusing past these bounds.
+# symlinks that pass through the store. Inside a node_modules it lists entries down to
+# .pnpm/<pkg>/node_modules/@scope/<name> (5 levels), counted again from each nested node_modules; outside
+# one it walks every folder. Past the depth or the entry budget (registrations included) it refuses.
 NODE_MODULES_REACH = 5
 MAX_DEPENDENT_DEPTH = 64
 MAX_DEPENDENT_ENTRIES = 2_000_000
+# More symlinks than this in one resolution is a loop (macOS stops at 32): nothing resolves through it.
+MAX_SYMLINK_HOPS = 40
 # An entry equal to or inside one of these (relative to the home) is refused whatever its kind.
 # Compared case-folded and NFC-normalised: APFS is case- and normalisation-insensitive.
 PROTECTED_ROOTS = (
@@ -507,6 +510,12 @@ def stat_key(info):
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode
 
 
+def unlink_key(info):
+    """What a regular file must still be right before its unlink: any write changes the ctime, even one
+    that keeps the inode, the size and (put back with utime) the mtime."""
+    return info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode), info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def store_digest(dir_fd, name, info):
     """sha512 hex of the regular file name in dir_fd, which must still be the file info describes."""
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
@@ -526,11 +535,15 @@ def pnpm_store_proof(bound):
     -exec). A regular file under links/ is proven when its sha512 and size are those of a proven
     files/ entry. A folder under files/ or links/ is proven when every non-folder entry below it, at
     any depth, is a proven file; an empty folder holds no bytes and counts as proven. Returns
-    ({rel: stat_key} for proven files and folders, a sha256 over every proven file's sha512). An entry
-    is treated as proven later only while its stat still equals the key recorded here."""
-    hashed, digests, folders, others = {}, {}, {}, []
+    ({rel: stat_key} for proven files and folders, a sha256 over every proven file's sha512,
+    {rel: unlink_key} for every regular file in the store). An entry is treated as proven later only
+    while its stat still equals the key recorded here, and removal unlinks a file only while it still
+    equals its unlink key."""
+    hashed, digests, folders, others, unlink_keys = {}, {}, {}, [], {}
     for rel, info, fd, name in walk_fd(bound.root_fd):
         parts = rel.split('/')
+        if stat.S_ISREG(info.st_mode):
+            unlink_keys[rel] = unlink_key(info)
         if parts[0] not in ('files', 'links') or len(parts) == 1:
             continue
         if stat.S_ISDIR(info.st_mode):
@@ -564,7 +577,8 @@ def pnpm_store_proof(bound):
 
     proven = {rel: value for rel, value in hashed.items() if is_proven(rel, *value)}
     tainted = set()
-    for rel in others + [rel for rel in hashed if rel not in proven]:
+    unproven = others + [rel for rel in hashed if rel not in proven] + [rel for rel in folders if never_exempt(rel)]
+    for rel in unproven:
         parts = rel.split('/')
         tainted.update('/'.join(parts[:depth]) for depth in range(2, len(parts)))
     keys = {rel: key for rel, (key, _) in proven.items()}
@@ -572,7 +586,7 @@ def pnpm_store_proof(bound):
     digest = hashlib.sha256()
     for rel in sorted(proven):
         digest.update(canonical_json([rel, proven[rel][1]]) + b'\n')
-    return keys, digest.hexdigest()
+    return keys, digest.hexdigest(), unlink_keys
 
 
 def home_short(path, home):
@@ -581,22 +595,26 @@ def home_short(path, home):
 
 
 def pnpm_store_dependents(bound, home):
-    """Refuse while anything outside the store links into its links/ folder (pnpm's global virtual store).
+    """Refuse while anything outside the store resolves through it (links/ is pnpm's global virtual store).
 
     The roots are the live targets of the projects/ registration symlinks (resolved from the link's own
     folder; a target that does not exist is a stale registration and is skipped) and the global install
-    folders ~/Library/pnpm/global and $PNPM_HOME/global. Each root is walked without following symlinks:
-    every folder outside node_modules (except .git), and NODE_MODULES_REACH levels inside each
-    node_modules. A symlink whose resolved target is links/ or inside it is a dependent. A bound reached,
-    an unreadable folder or a registration that is not a symlink refuses: the walk cannot rule them out."""
+    folders ~/Library/pnpm/global and $PNPM_HOME/global. A root whose own resolution passes through the
+    store refuses before it is opened. Each root is walked without following symlinks: every folder
+    outside node_modules (except .git), and NODE_MODULES_REACH levels inside each node_modules, counted
+    again from each nested one. A symlink named node_modules is resolved and walked as a node_modules.
+    A symlink is a dependent when any hop of its resolution (a symlink followed on the way, or where it
+    ends) lies in the store, judged by folder identity. A bound reached (registrations count against the
+    entry budget), an unreadable folder, a projects entry that is not a real folder or a registration that
+    is not a symlink refuses: the walk cannot rule them out."""
+    store_id = (bound.info.st_dev, bound.info.st_ino)
     try:
         links = os.stat('links', dir_fd=bound.root_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(links.st_mode):
+            raise Refused('cannot prove nothing links into the store: links is not a folder')
     except FileNotFoundError:
-        return  # no links/: nothing can link into it
-    if not stat.S_ISDIR(links.st_mode):
-        raise Refused('cannot prove nothing links into the store: links is not a folder')
-    links_id, links_path = (links.st_dev, links.st_ino), fold(os.path.realpath(f'{bound.target}/links'))
-    roots, seen, inside = [], set(), {}
+        pass  # a link can still pass through any other store path, and projects is still checked
+    roots, seen, inside, hits, count = [], set(), {}, {}, [0]
 
     def unproven(why):
         return Refused(f'cannot prove nothing links into the store: {why}')
@@ -604,18 +622,78 @@ def pnpm_store_dependents(bound, home):
     def unreadable(path, error):
         return unproven(f'cannot read {home_short(path, home)} ({error.strerror})')
 
-    def add_root(path):
-        try:
+    def charge(label):
+        count[0] += 1
+        if count[0] > MAX_DEPENDENT_ENTRIES:
+            raise unproven(f'more than {MAX_DEPENDENT_ENTRIES} entries to check (at {label})')
+
+    def in_store(path):
+        """path (resolved, existing) is the store or inside it, by (st_dev, st_ino): alias spellings such as a
+        firmlink or a case variant count too."""
+        if path not in inside:
             info = os.stat(path)
+            parent = os.path.dirname(path)
+            inside[path] = (info.st_dev, info.st_ino) == store_id or (parent != path and in_store(parent))
+        return inside[path]
+
+    def resolve(folder, parts):
+        """Follow parts from folder (a path with no symlinks in it) one component at a time, as the kernel
+        does. Returns (end, through): end is where it lands (its tail may not exist; None for a loop) and
+        through is whether a symlink followed on the way sits in the store, a '..' leaves a store folder
+        (the path goes through the store and back out) or end lies in it."""
+        pending, followed, leading = list(parts), 0, True
+        while pending:
+            part = pending.pop(0)
+            if part in ('', '.'):
+                continue
+            if part == '..':
+                # A leading '..' climbs out of the starting folder itself (a registration starts in projects/).
+                if not leading and in_store(folder):
+                    return None, True  # the path walks into a store folder and back out
+                folder = os.path.dirname(folder)
+                continue
+            leading = False
+            candidate = os.path.join(folder, part)
+            try:
+                info = os.lstat(candidate)
+            except (FileNotFoundError, NotADirectoryError):
+                return os.path.normpath(os.path.join(candidate, *pending)), in_store(folder)
+            except OSError as error:
+                raise unreadable(candidate, error) from None
+            if not stat.S_ISLNK(info.st_mode):
+                folder = candidate
+                continue
+            if in_store(folder):
+                return None, True  # this hop is a symlink inside the store
+            followed += 1
+            if followed > MAX_SYMLINK_HOPS:
+                return None, False
+            try:
+                target = os.readlink(candidate)
+            except OSError as error:
+                raise unreadable(candidate, error) from None
+            if target.startswith('/'):
+                folder = '/'
+            pending[:0] = target.split('/')
+        return folder, in_store(folder)
+
+    def add_root(folder, parts, label):
+        end, through = resolve(folder, parts)
+        if through:
+            raise Refused(f'in use: {label} resolves into the store')
+        if end is None:
+            return  # a symlink loop: nothing is installed through it
+        try:
+            info = os.stat(end)
         except (FileNotFoundError, NotADirectoryError):
             return  # a stale registration, or no global installs
         except OSError as error:
-            raise unreadable(path, error) from None
+            raise unreadable(end, error) from None
         if not stat.S_ISDIR(info.st_mode):
-            raise unproven(f'{home_short(path, home)} is not a folder')
+            raise unproven(f'{label} is not a folder')
         if (info.st_dev, info.st_ino) not in seen:
             seen.add((info.st_dev, info.st_ino))
-            roots.append(path)
+            roots.append((end, info, label))
 
     try:
         projects = os.open('projects', DIR_FLAGS, dir_fd=bound.root_fd)
@@ -626,40 +704,37 @@ def pnpm_store_dependents(bound, home):
     if projects is not None:
         try:
             for name in sorted(os.listdir(projects)):
+                charge(f'projects/{name}')
                 if not stat.S_ISLNK(os.stat(name, dir_fd=projects, follow_symlinks=False).st_mode):
                     raise Refused(f'contains more than symlinks in the pnpm store projects folder (projects/{name})')
-                add_root(os.path.join(f'{bound.target}/projects', os.readlink(name, dir_fd=projects)))
+                target = os.readlink(name, dir_fd=projects)
+                add_root('/' if target.startswith('/') else f'{bound.target}/projects', target.split('/'),
+                         home_short(os.path.join(f'{bound.target}/projects', target), home))
         finally:
             os.close(projects)
     pnpm_home = os.environ.get('PNPM_HOME')
     if pnpm_home and not os.path.isabs(pnpm_home):
         raise unproven('PNPM_HOME is not an absolute path')
     for base in [str(home / 'Library/pnpm')] + ([pnpm_home] if pnpm_home else []):
-        add_root(os.path.join(base, 'global'))
+        path = os.path.join(base, 'global')
+        add_root('/', path.split('/'), home_short(path, home))
 
-    def is_links(folder):
-        """folder (a real path) is links/ or inside it, by (st_dev, st_ino): alias spellings such as a firmlink."""
-        if folder not in inside:
-            info = os.stat(folder)
-            parent = os.path.dirname(folder)
-            inside[folder] = (info.st_dev, info.st_ino) == links_id or (parent != folder and is_links(parent))
-        return inside[folder]
-
-    def into_links(path):
-        real = os.path.realpath(path)
-        if fold(real) == links_path or fold(real).startswith(links_path + '/'):
-            return True
-        probe = real
-        while True:  # the nearest folder that exists on the way to the target
-            try:
-                if stat.S_ISDIR(os.stat(probe).st_mode):
-                    break
-            except (FileNotFoundError, NotADirectoryError):
-                pass
-            probe = os.path.dirname(probe)
-        return is_links(probe)
-
-    hits, count = {}, [0]
+    def enter(info, opener, path, label, depth, modules):
+        if depth + 1 > MAX_DEPENDENT_DEPTH:
+            raise unproven(f'{home_short(path, home)} is more than {MAX_DEPENDENT_DEPTH} folders deep')
+        if (info.st_dev, info.st_ino) in seen:
+            return  # a nested registered project, or another root: walked once
+        seen.add((info.st_dev, info.st_ino))
+        try:
+            sub = opener()
+        except OSError as error:
+            raise unreadable(path, error) from None
+        try:
+            if not os.path.samestat(info, os.fstat(sub)):
+                raise unproven(f'{home_short(path, home)} changed while it was read')
+            walk(sub, path, label, depth + 1, modules)
+        finally:
+            os.close(sub)
 
     def walk(fd, path, label, depth, modules):
         try:
@@ -667,52 +742,41 @@ def pnpm_store_dependents(bound, home):
         except OSError as error:
             raise unreadable(path, error) from None
         for name in names:
-            count[0] += 1
-            if count[0] > MAX_DEPENDENT_ENTRIES:
-                raise unproven(f'more than {MAX_DEPENDENT_ENTRIES} entries to check (at {label})')
+            charge(label)
             child = f'{path}/{name}'
             try:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISLNK(info.st_mode) and into_links(child):
-                    hits[label] = hits.get(label, 0) + 1
             except OSError as error:
                 raise unreadable(child, error) from None
             if stat.S_ISLNK(info.st_mode):
+                end, through = resolve(path, [name])
+                if through:
+                    hits[label] = hits.get(label, 0) + 1
+                elif name == 'node_modules' and end is not None:
+                    try:
+                        modules_info = os.stat(end)
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue  # a dangling node_modules link: nothing is installed through it
+                    except OSError as error:
+                        raise unreadable(end, error) from None
+                    if stat.S_ISDIR(modules_info.st_mode):
+                        enter(modules_info, lambda end=end: os.open(end, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC),
+                              end, label, depth, 0)
                 continue
             if not stat.S_ISDIR(info.st_mode) or (modules is None and name == '.git'):
                 continue
-            inner = (0 if name == 'node_modules' else None) if modules is None else modules + 1
+            inner = 0 if name == 'node_modules' else None if modules is None else modules + 1
             if inner is not None and inner >= NODE_MODULES_REACH:
                 continue
-            if depth + 1 > MAX_DEPENDENT_DEPTH:
-                raise unproven(f'{home_short(child, home)} is more than {MAX_DEPENDENT_DEPTH} folders deep')
-            if (info.st_dev, info.st_ino) in seen:
-                continue  # a nested registered project, or another root: walked once
-            seen.add((info.st_dev, info.st_ino))
-            try:
-                sub = os.open(name, DIR_FLAGS, dir_fd=fd)
-            except OSError as error:
-                raise unreadable(child, error) from None
-            try:
-                if not os.path.samestat(info, os.fstat(sub)):
-                    raise unproven(f'{home_short(child, home)} changed while it was read')
-                walk(sub, child, label, depth + 1, inner)
-            finally:
-                os.close(sub)
+            enter(info, lambda name=name: os.open(name, DIR_FLAGS, dir_fd=fd), child, label, depth, inner)
 
-    for root in roots:
-        try:
-            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        except OSError as error:
-            raise unreadable(root, error) from None
-        try:
-            walk(fd, root, home_short(root, home), 0, None)
-        finally:
-            os.close(fd)
+    for root, info, label in roots:
+        seen.discard((info.st_dev, info.st_ino))  # enter() marks it again
+        enter(info, lambda root=root: os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC), root, label, -1, None)
     if hits:
         total, names = sum(hits.values()), list(hits)
         more = f' and {len(names) - 2} more' if len(names) > 2 else ''
-        raise Refused(f'in use: {total} link{"s" if total != 1 else ""} from {", ".join(names[:2])}{more} into links/')
+        raise Refused(f'in use: {total} link{"s" if total != 1 else ""} from {", ".join(names[:2])}{more} into the store')
 
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
@@ -1849,7 +1913,9 @@ def evaluate(entries, home, releases):
                     own_databases = CACHE_OWN_DATABASES.get(target.relative_to(home).as_posix(), frozenset())
                     if target.relative_to(home).as_posix() == PNPM_STORE:
                         pnpm_store_dependents(bound, home)
-                        store_proof, result['proof_sha256'] = pnpm_store_proof(bound)
+                        # Kept in memory only (never in the preview record): apply's removal unlinks a file
+                        # only while it is still exactly what this proof read.
+                        store_proof, result['proof_sha256'], result['unlink_keys'] = pnpm_store_proof(bound)
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
                     own_databases=own_databases, store_proof=store_proof)
@@ -1890,7 +1956,10 @@ def drift(rel):
 
 
 def require_checked(ids, rel, info):
-    if ids.get(rel) != entry_id(info):
+    """info must be the checked entry ids[rel]: (st_dev, st_ino, file type), plus, when ids carries one,
+    the unlink_key the content proof read (a pnpm store file), so a rewrite in place stops the run too."""
+    want = ids.get(rel)
+    if want is None or want[:3] != entry_id(info) or (len(want) > 3 and want[3] != unlink_key(info)):
         raise drift(rel)
 
 
@@ -1941,12 +2010,14 @@ def remove_bound(bound, ids):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan, work_root):
+def remove_entry(entry, home, plan, work_root, unlink_keys=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
     the store) first, then the tree identity walk, then the owner record and the process list as
-    the last reads before the removal, so neither can change unseen behind a slow check."""
+    the last reads before the removal, so neither can change unseen behind a slow check.
+    The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
+    file only while it still matches unlink_keys, the stat its content proof read during this apply."""
     if entry['kind'] == 'verified-archive':
         target = validate_entry(entry, home)
         check_lsof(['--', str(target)])
@@ -1975,6 +2046,11 @@ def remove_entry(entry, home, plan, work_root):
             raise Refused('the directory at the path is not the one previewed')
         if retired:
             check_retired(bound, entry, work_root)
+        pnpm_store = entry['kind'] == 'cache' and target.relative_to(home).as_posix() == PNPM_STORE
+        if pnpm_store:
+            if unlink_keys is None:
+                raise Refused('the pnpm store content proof did not run in this apply; nothing removed')
+            pnpm_store_dependents(bound, home)  # a project can start linking in at any moment
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
@@ -1983,8 +2059,9 @@ def remove_entry(entry, home, plan, work_root):
             failed_checks(checks)
             if recheck.get('authority_sha256') != plan.get('authority_sha256'):
                 raise Refused('the authority record changed since the preview')
-        if entry['kind'] == 'cache' and target.relative_to(home).as_posix() == PNPM_STORE:
-            pnpm_store_dependents(bound, home)  # a project can start linking in at any moment
+        if pnpm_store:  # a regular file the proof did not read gets None, which no stat matches
+            ids = {rel: ident + (unlink_keys.get(rel),) if ident[2] == stat.S_IFREG else ident
+                   for rel, ident in ids.items()}
         remove_bound(bound, ids)
 
 
@@ -2161,7 +2238,7 @@ def apply(raw, entries, home, state, preview_id):
                 status = 1
                 continue
             try:
-                remove_entry(entry, home, plan, state / 'work')
+                remove_entry(entry, home, plan, state / 'work', result.get('unlink_keys'))
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')

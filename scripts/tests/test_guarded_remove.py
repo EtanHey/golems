@@ -1335,7 +1335,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assert_refused(self.entry(target, 'cache'), 'contains database')
 
     # A v11 store whose links/ files are all pnpm copies of files/ entries. The names hit every name
-    # deny class and both folder rules; the hashes prove each one is published package content.
+    # deny class and both folder rules; the hashes prove each one is a content-addressed copy in the
+    # store, not where its bytes came from (these are arbitrary local bytes, never published).
     PACKAGE = 'links/@/agent-device/0.21.36/' + 'ab' * 32 + '/node_modules/agent-device'
     STORE_FILES = {
         'dist/ios/RunnerListenerToken.swift': b'final class RunnerListenerToken {}\n',
@@ -1367,7 +1368,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 label = 'database' if rel in ('lib/state.db', 'lib/index.db-wal') else 'secret'
                 self.assert_refused(self.entry(v11, 'cache'), f'contains {label} ({self.PACKAGE}/{rel})')
                 with self.module.check_path(v11, self.home) as bound:
-                    keys, _ = self.module.pnpm_store_proof(bound)
+                    keys = self.module.pnpm_store_proof(bound)[0]
                 folder = f'{self.PACKAGE}/{rel.rsplit("/", 1)[0]}'
                 self.assertNotIn(f'{self.PACKAGE}/{rel}', keys)
                 self.assertNotIn(folder, keys)
@@ -1395,7 +1396,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         result = self.run_tool([self.entry(v11, 'cache')])
         self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
         with self.module.check_path(v11, self.home) as bound:
-            keys, _ = self.module.pnpm_store_proof(bound)
+            keys = self.module.pnpm_store_proof(bound)[0]
         for rel in [*self.EXPO_SQLITE, self.MAVEN, f'{self.MAVEN}/58.0.18', 'cache.db']:
             self.assertIn(f'{self.PACKAGE}/{rel}', keys)
 
@@ -1413,7 +1414,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 v11, _ = self.store_v11(files=files)
                 self.assert_refused(self.entry(v11, 'cache'), f'contains database ({self.PACKAGE}/{refused})')
                 with self.module.check_path(v11, self.home) as bound:
-                    keys, _ = self.module.pnpm_store_proof(bound)
+                    keys = self.module.pnpm_store_proof(bound)[0]
                 self.assertNotIn(f'{self.PACKAGE}/{rel}', keys)
                 self.assertNotIn(self.PACKAGE, keys)
                 if folder:
@@ -1661,7 +1662,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 link = self.project_linking(v11, target=target(v11))
                 result = self.run_tool([self.entry(v11, 'cache')], patches=patches)
                 self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
-                self.assertIn('in use: 1 link from ~/proj into links/', result.stdout)
+                self.assertIn('in use: 1 link from ~/proj into the store', result.stdout)
                 self.assert_store_kept(v11)
                 self.assertTrue(link.exists())
 
@@ -1670,7 +1671,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         (self.home / 'proj/node_modules/.pnpm').mkdir(parents=True)
         self.project_linking(v11, 'proj/packages/app/node_modules/@acme')
         self.project_linking(v11, 'proj/packages/app/node_modules/.pnpm/node_modules')
-        self.assert_refused(self.entry(v11, 'cache'), 'in use: 2 links from ~/proj into links/')
+        self.assert_refused(self.entry(v11, 'cache'), 'in use: 2 links from ~/proj into the store')
         self.assert_store_kept(v11)
 
     def test_pnpm_store_v11_refuses_a_global_install_linking_into_links(self):
@@ -1687,7 +1688,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 result = self.run_tool([self.entry(v11, 'cache')], extra_env={'PNPM_HOME': env} if env else None)
                 self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
                 where = '~/Library/pnpm/global' if env is None else str(pnpm_home / 'global')
-                self.assertIn(f'in use: 1 link from {where} into links/', result.stdout)
+                self.assertIn(f'in use: 1 link from {where} into the store', result.stdout)
                 self.assert_store_kept(v11)
 
     def test_pnpm_store_v11_refuses_when_the_dependents_walk_reaches_its_bounds(self):
@@ -1785,9 +1786,270 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 if on_call is None:
                     self.assertIn('tree or verdict changed since preview', applied.stderr)
                 else:
-                    self.assertIn('in use: 1 link from ~/proj into links/', applied.stderr)
+                    self.assertIn('in use: 1 link from ~/proj into the store', applied.stderr)
                 self.assert_store_kept(v11)
                 self.assertTrue((self.home / 'proj/node_modules/left-pad/index.js').exists())
+
+    def fresh_home(self):
+        """An empty fixture home (and no $PNPM_HOME folder or outside project) for the next subtest."""
+        for child in self.home.iterdir():
+            child.unlink() if child.is_symlink() or not child.is_dir() else shutil.rmtree(child)
+        for path in (self.base / 'pnpm-home', self.base / 'outside-project'):
+            shutil.rmtree(path, ignore_errors=True)
+
+    def workspace_package(self):
+        """A real package folder outside the store: ~/workspace/left-pad/index.js."""
+        package = self.home / 'workspace/left-pad'
+        package.mkdir(parents=True)
+        (package / 'index.js').write_text('module.exports = 2')
+        return package
+
+    def test_pnpm_store_v11_refuses_a_link_whose_hops_pass_through_the_store(self):
+        # Codex round 1, finding 1: the realpath ends outside the store, but an intermediate symlink lives
+        # inside it, so removing the store breaks the chain.
+        def through_links_alias(v11):
+            (v11 / 'links/alias').symlink_to(self.workspace_package())
+            return v11 / 'links/alias'
+
+        def through_a_root_link(v11):
+            (v11 / 'alias').symlink_to(self.workspace_package())
+            return v11 / 'alias'
+
+        def middle_hop(v11):
+            (v11 / 'links/alias').symlink_to(self.workspace_package())
+            (self.home / 'hop').symlink_to(v11 / 'links/alias')
+            return self.home / 'hop'
+
+        def relative_hops(v11):
+            self.workspace_package()
+            (v11 / 'links/alias').symlink_to('../../../../../workspace/left-pad')
+            (self.home / 'hop').symlink_to('Library/pnpm/store/v11/links/alias')
+            return self.home / 'hop'
+
+        def through_and_back_out(v11):
+            self.workspace_package()
+            return v11 / 'links/../../../../../workspace/left-pad'  # real store folders, then '..' out
+
+        for label, prepare in (('a symlink in links/', through_links_alias), ('a symlink at the store root', through_a_root_link),
+                               ('a store symlink reached through an outside hop', middle_hop),
+                               ('relative links all the way', relative_hops),
+                               ('store folders, then back out with ..', through_and_back_out)):
+            with self.subTest(label):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                link = self.project_linking(v11, target=prepare(v11))
+                self.assertEqual((link / 'index.js').read_text(), 'module.exports = 2')
+                self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_scans_a_symlinked_node_modules(self):
+        # Codex round 1, finding 2: node_modules itself is a symlink to a folder outside the store.
+        cases = [('proj/node_modules', None), ('proj/node_modules', '../outside-modules'),
+                 ('proj/packages/app/node_modules', None)]
+        for modules, spelling in cases:
+            with self.subTest(f'{modules} -> {spelling or "~/outside-modules"}'):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                outside = self.home / 'outside-modules'
+                outside.mkdir()
+                (outside / 'left-pad').symlink_to(v11 / self.LEFT_PAD)
+                link = self.home / modules
+                link.parent.mkdir(parents=True)
+                link.symlink_to(spelling or outside)
+                self.register(v11, self.home / 'proj')
+                self.assertTrue((link / 'left-pad/index.js').exists())
+                self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_reach_restarts_in_each_nested_node_modules(self):
+        # Codex round 1, finding 3: a scoped link one level inside the innermost node_modules.
+        for modules in ('proj/node_modules/a/node_modules/b/node_modules/@scope',
+                        'proj/packages/app/node_modules/.pnpm/x@1/node_modules/x/node_modules/@scope'):
+            with self.subTest(modules):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                self.project_linking(v11, modules)
+                self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_refuses_a_scan_root_that_resolves_into_the_store(self):
+        # Codex round 1, finding 4: the global root (or a registered project) is itself a path into the store.
+        def global_link(v11):
+            (self.home / 'Library/pnpm/global').symlink_to(v11 / self.LEFT_PAD)
+            return '~/Library/pnpm/global resolves into the store'
+
+        def global_through_hop(v11):
+            (self.home / 'hop').symlink_to(v11 / 'links/left-pad/1.3.0')
+            (self.home / 'Library/pnpm/global').symlink_to(self.home / 'hop/node_modules/left-pad')
+            return '~/Library/pnpm/global resolves into the store'
+
+        def global_through_store_alias(v11):
+            (v11 / 'links/alias').symlink_to(self.workspace_package().parent)
+            (self.home / 'Library/pnpm/global').symlink_to(v11 / 'links/alias')
+            return '~/Library/pnpm/global resolves into the store'
+
+        def pnpm_home_global(v11):
+            (self.base / 'pnpm-home').mkdir()
+            (self.base / 'pnpm-home/global').symlink_to(v11 / self.LEFT_PAD)
+            return f'{self.base}/pnpm-home/global resolves into the store'
+
+        def registration(v11):
+            self.register(v11, v11 / self.LEFT_PAD)
+            return f'~/Library/pnpm/store/v11/{self.LEFT_PAD} resolves into the store'
+
+        for prepare in (global_link, global_through_hop, global_through_store_alias, pnpm_home_global, registration):
+            with self.subTest(prepare.__name__):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                needle = prepare(v11)
+                env = {'PNPM_HOME': str(self.base / 'pnpm-home')} if prepare is pnpm_home_global else None
+                result = self.run_tool([self.entry(v11, 'cache')], extra_env=env)
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                self.assertIn('in use: ' + needle, result.stdout)
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_apply_refuses_a_file_rewritten_after_its_proof(self):
+        # Codex round 1, finding 5: links/<pkg>/lib/credentials.js rewritten in place (same inode) after the
+        # apply's proof. During the dependents scan, longer bytes change the tree digest; the same size with
+        # its mtime put back changes only the ctime, which only the per-file check before unlink sees. After
+        # the last digest, only the per-file check is left.
+        def rewrite(path, same_size):
+            def action():
+                before = path.stat()
+                data = path.read_bytes()
+                with open(path, 'r+b') as handle:
+                    handle.write(data.replace(b'{}', b'[]') if same_size else b'module.exports = {k: "rewritten"};\n')
+                if same_size:
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return action
+
+        def on_call(name, number, action, before):
+            real, calls = getattr(self.module, name), []
+
+            def wrapped(*args, **kwargs):
+                calls.append(1)
+                if before and len(calls) == number:
+                    action()
+                result = real(*args, **kwargs)
+                if not before and len(calls) == number:
+                    action()
+                return result
+            return mock.patch.object(self.module, name, wrapped)
+
+        changed = 'is not the entry that was checked'
+        # (label, the patched step, its call number during apply, rewrite before it runs, same size, needle)
+        cases = [('during the dependents scan, longer', 'pnpm_store_dependents', 2, True, False,
+                  'tree changed right before deletion'),
+                 ('during the dependents scan, same size and mtime', 'pnpm_store_dependents', 2, True, True, changed),
+                 ('after the last digest, longer', 'tree_identity', 1, False, False, changed),
+                 ('after the last digest, same size and mtime', 'tree_identity', 1, False, True, changed)]
+        for label, name, number, before, same_size, needle in cases:
+            with self.subTest(label):
+                self.fresh_home()
+                v11, _ = self.store_v11()
+                path = v11 / self.PACKAGE / 'lib/credentials.js'
+                manifest = [self.entry(v11, 'cache')]
+                preview = self.run_tool(manifest)
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+                inode = path.stat().st_ino
+                applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview),
+                                        patches=[on_call(name, number, rewrite(path, same_size), before)])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn(needle, applied.stderr)
+                self.assertEqual(path.stat().st_ino, inode)  # rewritten in place, then kept
+                self.assertNotEqual(path.read_bytes(), self.STORE_FILES['lib/credentials.js'])
+
+    def test_pnpm_store_v11_projects_is_checked_without_links(self):
+        # Codex round 1, finding 6: no links/, and projects is not a real folder.
+        def regular_file(v11):
+            (v11 / 'projects').write_text('not a folder')
+
+        def symlink(v11):
+            (self.home / 'elsewhere').mkdir()
+            (v11 / 'projects').symlink_to(self.home / 'elsewhere')
+
+        for prepare in (regular_file, symlink):
+            with self.subTest(prepare.__name__):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                shutil.rmtree(v11 / 'links')
+                prepare(v11)
+                self.assert_refused(self.entry(v11, 'cache'), 'cannot prove nothing links into the store: projects is not a folder')
+                self.assertTrue((v11 / 'projects').exists() and (v11 / 'index.db').exists())
+
+    def test_pnpm_store_v11_registrations_count_against_the_entry_budget(self):
+        # Codex round 1, finding 7: four stale registrations and a budget of three.
+        _, v11 = self.pnpm_store()
+        for index in range(4):
+            self.register(v11, self.home / f'gone-{index}', f'{index:08x}')
+        result = self.run_tool([self.entry(v11, 'cache')],
+                               patches=[mock.patch.object(self.module, 'MAX_DEPENDENT_ENTRIES', 3, create=True)])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+        self.assertIn('cannot prove nothing links into the store: more than 3 entries to check (at projects/', result.stdout)
+
+    def test_pnpm_store_v11_never_exempt_folder_unproves_its_ancestors(self):
+        # Codex round 1, finding 8: an empty links/<pkg>/models/id_rsa/ folder.
+        v11, _ = self.store_v11()
+        (v11 / self.PACKAGE / 'models/id_rsa').mkdir()
+        self.assert_refused(self.entry(v11, 'cache'), f'contains secret ({self.PACKAGE}/models/id_rsa)')
+        with self.module.check_path(v11, self.home) as bound:
+            keys = self.module.pnpm_store_proof(bound)[0]
+        for rel in (f'{self.PACKAGE}/models/id_rsa', f'{self.PACKAGE}/models', self.PACKAGE):
+            self.assertNotIn(rel, keys)
+        self.assertIn(f'{self.PACKAGE}/models/weights.bin', keys)
+
+    def test_pnpm_store_v11_dependents_near_misses_stay_eligible(self):
+        # Shapes next to findings 1 to 4 that break nothing when the store goes.
+        def outside_hops(v11):
+            package = self.workspace_package()
+            (self.home / 'hop').symlink_to(package)
+            # A folder spelled like the store but beside it: identity, not a path prefix, decides.
+            (self.home / 'Library/pnpm/store/v11-old').mkdir()
+            (self.home / 'Library/pnpm/store/v11-old/alias').symlink_to(self.home / 'hop')
+            self.project_linking(v11, target=self.home / 'Library/pnpm/store/v11-old/alias')
+            self.project_linking(v11, name='relative', target='../../hop')
+
+        def deep_nested_install(v11):
+            pkg = self.home / 'proj/node_modules/a/node_modules/b/node_modules/@scope/pkg'
+            pkg.mkdir(parents=True)
+            (pkg / 'index.js').write_text('1')
+            (pkg.parent / 'other').symlink_to('../../../../../a')
+            self.register(v11, self.home / 'proj')
+
+        def plain_global_root(v11):
+            package = self.home / 'Library/pnpm/global/5/node_modules/left-pad'
+            package.mkdir(parents=True)
+            (package / 'index.js').write_text('1')
+
+        def global_root_linked_outside(v11):
+            outside = self.home / 'pnpm-global'
+            (outside / '5/node_modules').mkdir(parents=True)
+            (outside / '5/node_modules/left-pad').symlink_to(self.workspace_package())
+            (self.home / 'Library/pnpm/global').symlink_to(outside)
+
+        def symlinked_node_modules_outside(v11):
+            outside = self.home / 'outside-modules'
+            outside.mkdir()
+            (outside / 'left-pad').symlink_to(self.workspace_package())
+            (outside / 'gone').symlink_to(self.home / 'nowhere')
+            (self.home / 'proj').mkdir()
+            (self.home / 'proj/node_modules').symlink_to(outside)
+            (self.home / 'proj/packages/app').mkdir(parents=True)
+            (self.home / 'proj/packages/app/node_modules').symlink_to(self.home / 'nowhere')
+            self.register(v11, self.home / 'proj')
+
+        for prepare in (outside_hops, deep_nested_install, plain_global_root, global_root_linked_outside,
+                        symlinked_node_modules_outside):
+            with self.subTest(prepare.__name__):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                prepare(v11)
+                result = self.run_tool([self.entry(v11, 'cache')])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+        self.assertTrue((self.home / 'proj/node_modules/left-pad/index.js').exists())
 
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()

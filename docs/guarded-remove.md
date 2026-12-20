@@ -147,7 +147,10 @@ in `v11` keep the plain deny lists.
 Cost: the preview reads every file under `files/` and `links/` once (a hard-linked copy once).
 `--apply` runs the whole proof again before it removes anything. The preview record keeps a
 sha256 over every proven file's sha512, and apply refuses if its own proof differs, even when
-the stat identity of the tree is unchanged.
+the stat identity of the tree is unchanged. Apply's proof also keeps each regular file's stat
+(device, inode, type, size, mtime and ctime), and the removal compares it again right before each
+unlink. A file rewritten in place after the proof (any write changes the ctime, even one that
+keeps the size and puts the mtime back) stops the removal at that file.
 
 Hard links: no directory kind refuses a file with more than one link. The remover unlinks the
 names inside the tree. A file also linked from outside the tree keeps its other name and its
@@ -162,24 +165,38 @@ symlinks into `links/`. Removing the store leaves those links dangling, and the 
 (`lsof +D`) only sees open files. So before the store can be eligible, the preview looks for them:
 
 - **Registered projects.** `projects/` holds pnpm's symlinks to the projects that use the store.
-  It may hold only symlinks: a regular file or folder in it refuses the store. Each link's target
-  is resolved from the link's own folder. A target that does not exist is a stale registration
-  and is skipped.
+  When it exists it must be a real folder (not a symlink or a file), even when `links/` is
+  missing, and it may hold only symlinks: a regular file or folder in it refuses the store. Each
+  link's target is resolved from the link's own folder. A target that does not exist is a stale
+  registration and is skipped.
 - **Global installs.** `~/Library/pnpm/global` and, when `$PNPM_HOME` is set, `$PNPM_HOME/global`
   are checked too, when they exist.
-- **The walk.** Each live target is walked without following symlinks: every folder outside
+- **The roots themselves.** Before a project or global folder is opened, its own path is resolved
+  one symlink at a time. If any of those symlinks sits in the store, or the path ends in it, the
+  store refuses: `in use: <root> resolves into the store`.
+- **The walk.** Each live root is walked without following symlinks: every folder outside
   `node_modules` (so nested workspace packages are found), except `.git`, and 5 levels inside
-  each `node_modules` (enough for `.pnpm/<pkg>/node_modules/@scope/<name>`). Every symlink met is
-  resolved; one that lands in `links/` or inside it counts, spelled any way (case, a symlinked
-  alias, or an alias such as a firmlink, which is caught by comparing folder identities).
+  each `node_modules`, counted again from each nested `node_modules` (enough for
+  `.pnpm/<pkg>/node_modules/@scope/<name>`, and for a scoped link inside a nested install such as
+  `a/node_modules/b/node_modules/@scope/pkg`). A `node_modules` that is itself a symlink is
+  resolved and, unless it resolves into the store (a hit), walked as a `node_modules`.
+- **What counts.** Every symlink met is resolved the way the kernel does, one hop at a time. It
+  counts when any hop passes through the store: a symlink followed on the way sits in the store
+  (anywhere in `v11`, not only `links/`), a `..` steps back out of a store folder, or the path
+  ends in it. A link whose end is outside the
+  store but whose chain passes through `v11/links/alias` breaks when the store goes, so it counts.
+  Any spelling counts too (case, a symlinked alias, or an alias such as a firmlink), because
+  membership is judged by folder identity, not by path text. A chain of more than 40 symlinks is
+  a loop that resolves nowhere; only its hops so far are judged.
 
-Any hit refuses the store: `in use: <n> links from <project, home shortened> into links/`,
+Any hit refuses the store: `in use: <n> links from <project, home shortened> into the store`,
 naming the first two projects. Reinstall those projects (or remove their `node_modules`) first.
-The walk fails closed: more than 2,000,000 entries in all, a folder more than 64 levels below its
-project, a folder it cannot read or `$PNPM_HOME` that is not an absolute path refuses, naming why.
-`--apply` runs the check again during its own preview, and once more right before the removal,
-so a project that starts linking in after the preview refuses then. The remover unlinks the
-`projects/` symlinks and never follows them, so the projects they point at are untouched.
+The walk fails closed: more than 2,000,000 entries in all (each registration counts as one), a
+folder more than 64 levels below its project, a folder it cannot read or `$PNPM_HOME` that is not
+an absolute path refuses, naming why. `--apply` runs the check again during its own preview, and
+once more right before the removal, before its last tree identity walk, so a project that starts
+linking in after the preview refuses then. The remover unlinks the `projects/` symlinks and never
+follows them, so the projects they point at are untouched.
 
 ## `release-asset-copy`: copies of published files
 
