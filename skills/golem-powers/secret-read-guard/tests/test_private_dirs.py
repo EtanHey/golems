@@ -224,7 +224,8 @@ def test_read_grep_glob_tools(world, tool, tool_input, expected):
 
 @pytest.mark.parametrize("agent_type,expected", [
     ("brain-worker", "allow"),
-    ("golems:brain-worker", "allow"),
+    # Round 1 ruling: exactly `brain-worker`; a plugin spelling is not exempt.
+    ("golems:brain-worker", "deny"),
     ("Explore", "deny"),
     ("general-purpose", "deny"),
     ("brain-worker-2", "deny"),

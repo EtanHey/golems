@@ -224,19 +224,37 @@ worker ran `ls`, `find` and a `python3 -c` read under
   resolved the usual way (`~`, `$HOME`, globs, `cd` targets, links by real
   path, case- and normalization-insensitive) and refused when it lands in a
   session folder: `ls`, `find`, `stat`, `cat`, `head`, `tail`, `jq`, `wc`,
-  `rg`/`grep`, `cp`, redirects, a script's arguments and unknown commands.
+  `rg`/`grep`, `cp`, `dd if=`/`of=`, redirects (with or without a command:
+  `> f`, `$(< f)`), a script's arguments and unknown commands.
   Printers are judged by their file operands only, so
-  `rg '~/.claude/projects' .` (a pattern) stays allowed; `echo`/`printf` only
-  by their globs (`echo ~/.claude/projects/*` lists the folder; the literal
-  path is just text).
-- **Searches from above:** a recursive search (`rg x ~/.claude`, `grep -r`,
-  `rg --files`) and `find`/`fd` with `-exec`/`-delete` from a folder above a
-  session folder walk into it, so they are refused. A plain
-  `find ~/.claude -name '*.md'` is allowed.
-- **Inline interpreter code** (`python`, `node`, `ruby`, `perl`, `bun`,
-  `deno`, heredocs) is refused when it names a path there or joins one from
-  parts: `os.path.join(home, '.claude', 'projects')`,
-  `Path.home() / '.codex' / 'sessions'`.
+  `rg '~/.claude/projects' .` (a pattern) stays allowed; patternless modes
+  (`rg --files`, `grep -f FILE`, `jq --from-file`) take their first word as a
+  file. `echo`/`printf` are judged only by their globs
+  (`echo ~/.claude/projects/*` lists the folder; the literal path is just
+  text). A glob is judged on its pattern first (its literal root, and whether
+  its parts can match into an existing session folder), so a folder with more
+  files than the expansion cap still refuses.
+- **Walks from above:** from a folder above a session folder, these walk into
+  it and are refused: a recursive search (`rg x ~/.claude`, `grep -r`,
+  `rg --files`), `find`/`fd` with `-exec`/`-delete`, an archive (`tar`,
+  `zip -r`, `7z a`, `pax -w`), a recursive copy (`cp -r`, `rsync -a`,
+  `scp -r`, `ditto`), a move or link of the parent (`mv`, `ln`) and a
+  recursive listing (`ls -R`, `tree`, `du -a`). A copy's destination is not a
+  source: `cp -r tool.py ~/` is allowed. `ls ~/.claude` and a plain
+  `find ~/.claude -name '*.md'` are allowed.
+- **Interpreter code** (`python`, `node`, `ruby`, `perl`, `bun`, `deno`,
+  inline `-c`/`-e` code and heredocs) is refused when it names a path there,
+  joins one from parts (on one line or across lines:
+  `os.path.join(home, '.claude',\n 'projects')`,
+  `Path.home() / '.codex' / 'sessions'`), or names a string that resolves
+  there from the shell's folder (`cd ~/.claude && python3 -c
+  "os.listdir('projects')"`).
+- **A named script** (`python3 script.py`, `node x.js`, `bun run x.js`,
+  `deno run x.ts`): the guard reads the script once, read-only, at most
+  256 KB, and applies the same code check to its text. It follows no imports.
+  A script that is unreadable or over 256 KB is judged by its arguments only,
+  so a big script, or one that imports a module that reads the folders, is
+  not refused by this rule.
 - **Read, Grep and Glob tools:** Read of a file there; Grep in any output
   mode (names and counts say which sessions mention what) on or above a
   session folder; Glob whose pattern can reach inside one (`**`, or parts
@@ -245,15 +263,21 @@ worker ran `ls`, `find` and a `python3 -c` read under
 Exceptions:
 
 1. **The session's own transcript**, the exact `transcript_path` in the hook
-   payload (and its real path). The harness tells a compacted session to read
-   it. Its folder, and every other session's file, stay refused.
-2. **A `brain-worker` sub-agent** (`private_dir_agents`, plugin spellings
-   such as `golems:brain-worker` included). Claude Code 2.1.353 puts
+   payload (and its real path), in a command or in inline code. The harness
+   tells a compacted session to read it. Its folder, every other session's
+   file, and code naming both the own transcript and another file stay
+   refused; a glob that matches the own transcript lists its folder and is
+   refused too.
+2. **A `brain-worker` sub-agent** (`private_dir_agents`): the payload must
+   carry a non-empty `agent_id` (a sub-agent) and an `agent_type` of exactly
+   `brain-worker` (no plugin or case variants). Claude Code 2.1.353 puts
    `agent_type` and `agent_id` in a sub-agent's PreToolUse payload and neither
    in the main thread's (verified with a real `claude -p` session that
-   spawned a brain-worker). The exemption covers session folders only; every
-   secret rule still applies. Codex payloads carry no agent type, so Codex
-   has no exemption.
+   spawned a brain-worker). A main session started with
+   `--agent brain-worker` carries `agent_type` without `agent_id`, so it is
+   refused. The exemption covers session folders only; every secret rule
+   still applies. Codex payloads carry no agent type, so Codex has no
+   exemption.
 
 A refusal names the folder, logs `rule: "private-dir"` and points at
 BrainLayer or a brain-worker for past sessions.
@@ -366,7 +390,9 @@ Specific gaps known today:
   refused. Use a script file or the tool that owns the file.
 - Session folders: a path only known at run time (`ls "$(cat where)"`,
   xargs input) is not refused by the session-folder rule, and a path built
-  in code from variables (`os.path.join(base, sub)`) is out of reach. Inline
+  in code from variables (`os.path.join(base, sub)`) is out of reach, and so
+  is a plain `find` from above that prints names (`find ~ -name '*.jsonl'`).
+  A named script is read up to 256 KB, imports not followed. Inline
   code that merely mentions `.claude/projects` as text is refused, and so is
   any other command word naming the folder exactly (`git commit -m
   ~/.claude/projects`); a sentence around it keeps it text.

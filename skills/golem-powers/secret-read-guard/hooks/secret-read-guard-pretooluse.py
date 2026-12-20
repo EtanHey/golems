@@ -118,23 +118,10 @@ def judge_glob(tool_input, cwd, secrets):
     folder = secrets.private_dir(root)
     if folder:
         return private.format(folder=folder, what=f"Glob {full}")
-    below = secrets.private_below(root)
-    if not below:
-        return None
-    from secret_paths import canon
-    rest = [p for p in os.path.relpath(full, root).split("/") if p]
-    target = os.path.normpath(below if os.path.isabs(below) else os.path.join(
-        secrets.home, below[2:] if below.startswith("~/") else below))
-    wanted = [p for p in os.path.relpath(target, root).split("/") if p]
     # Glob lists files, so it reaches inside only with a part beyond the folder.
-    for k, part in enumerate(wanted):
-        if k >= len(rest):
-            return None
-        if "**" in rest[k]:
-            return private_search.format(path=root, folder=below)
-        if not fnmatch.fnmatchcase(canon(part), canon(rest[k])):
-            return None
-    return private_search.format(path=root, folder=below) if len(rest) > len(wanted) else None
+    # Every session folder below the root is tried (~/.codex holds two).
+    below = secrets.glob_private(full, itself=False, shell=False)
+    return private_search.format(path=root, folder=below) if below else None
 
 
 def judge_grep(tool_input, cwd, secrets, home):
@@ -344,10 +331,11 @@ def main():
         import secret_paths
         secrets = secret_paths.load(home)
         # Session folders: the payload names the one transcript this session may
-        # read, and a sub-agent's payload carries its agent_type (Claude Code
-        # 2.1.353; the main thread's payload has no agent_type).
+        # read. A sub-agent's payload carries agent_id and agent_type (Claude Code
+        # 2.1.353); a main session started with --agent carries agent_type alone,
+        # so the exemption needs both.
         secrets.allow_private(payload.get("transcript_path"))
-        secrets.private_exempt = secrets.exempt_agent(payload.get("agent_type"))
+        secrets.private_exempt = secrets.exempt_agent(payload.get("agent_type"), payload.get("agent_id"))
         stage = tool
         if tool == "Glob":
             text = json.dumps(tool_input, sort_keys=True)

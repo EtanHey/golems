@@ -46,6 +46,7 @@ class SecretList:
         # Both spellings of each folder count: as written and through links.
         self.private_dirs = []
         self.private_names = {}  # canonical folder -> the list's spelling, for messages
+        self.private_paths = {}  # canonical folder -> the path as spelled on disk
         for pattern in data.get("private_dirs", []):
             folder = os.path.normpath(self._expand(pattern))
             if not os.path.isabs(folder) or re.search(r"[*?\[]", folder):
@@ -54,18 +55,21 @@ class SecretList:
                 if canon(spelling) not in self.private_dirs:
                     self.private_dirs.append(canon(spelling))
                     self.private_names[canon(spelling)] = pattern
+                    self.private_paths[canon(spelling)] = spelling
         # Inline code that builds a folder from parts below home:
         # os.path.join(home, ".claude", "projects"), Path.home() / ".codex" / "sessions".
+        # The parts may sit on separate lines (a join split over a line break).
         joined = []
         for pattern in data.get("private_dirs", []):
             if pattern.startswith("~/"):
                 parts = [p for p in pattern[2:].split("/") if p]
                 if len(parts) >= 2:
-                    joined.append(r"(?<![\w-])" + r"[^\w\n]{1,24}".join(map(re.escape, parts)) + r"(?![\w.-])")
+                    joined.append(r"(?<![\w-])" + r"[^\w]{1,64}".join(map(re.escape, parts)) + r"(?![\w.-])")
         self.private_joined = re.compile("|".join(joined), re.I) if joined else None
         # Set by the hook from its payload: the session's own transcript, and
-        # whether the caller is an agent type the list exempts (brain-worker).
+        # whether the caller is a sub-agent type the list exempts (brain-worker).
         self.private_allow = set()
+        self.private_allow_text = []  # the transcript path as inline code may spell it
         self.private_exempt = False
 
     def allow_private(self, path: str) -> None:
@@ -74,13 +78,20 @@ class SecretList:
         if isinstance(path, str) and os.path.isabs(path):
             for spelling in (os.path.normpath(path), os.path.realpath(path)):
                 self.private_allow.add(canon(spelling))
+                if spelling not in self.private_allow_text:
+                    self.private_allow_text.append(spelling)
+                if spelling.startswith(self.home.rstrip("/") + "/"):
+                    tilde = "~" + spelling[len(self.home.rstrip("/")):]
+                    if tilde not in self.private_allow_text:
+                        self.private_allow_text.append(tilde)
 
-    def exempt_agent(self, agent_type) -> bool:
-        """`brain-worker`, or a plugin spelling of it (`golems:brain-worker`)."""
-        if not isinstance(agent_type, str) or not agent_type:
+    def exempt_agent(self, agent_type, agent_id) -> bool:
+        """A sub-agent (its payload carries an agent_id) whose agent_type is exactly
+        a listed name. A main session started with `--agent brain-worker` has
+        agent_type but no agent_id, so it is not exempt."""
+        if not isinstance(agent_id, str) or not agent_id.strip():
             return False
-        name = canon(agent_type.rsplit(":", 1)[-1])
-        return any(name == canon(a) for a in self.private_agents)
+        return isinstance(agent_type, str) and agent_type in self.private_agents
 
     def _spellings(self, path: str) -> list[str]:
         out = [canon(os.path.normpath(path))]
@@ -116,6 +127,35 @@ class SecretList:
             for folder in self.private_dirs:
                 if folder.startswith(prefix):
                     return self.private_names[folder]
+        return None
+
+    def glob_private(self, pattern: str, itself: bool, shell: bool) -> str | None:
+        """The session folder an absolute glob pattern can reach, judged on the
+        pattern alone (no expansion, so no match count can empty the check).
+
+        Its literal root lies in a session folder, or its parts can match down
+        into one; every session folder below the root is tried. `itself`: a
+        match on the folder itself counts (a shell glob hands it to ls); the
+        Glob tool lists files only. `shell`: a name starting with '.' needs a
+        pattern part starting with '.'. `**` reaches anything below.
+        """
+        if self.private_exempt or not self.private_dirs:
+            return None
+        pattern = os.path.normpath(pattern)
+        fixed = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+        root = fixed if fixed.endswith("/") or fixed == pattern else os.path.dirname(fixed)
+        root = os.path.normpath(root or "/")
+        folder = self.private_dir(root)
+        if folder:
+            return folder
+        rest = [p for p in os.path.relpath(pattern, root).split("/") if p and p != "."]
+        for spelling in self._spellings(root):
+            prefix = spelling.rstrip("/") + "/"
+            for target in self.private_dirs:
+                # A folder that is not there holds nothing to list.
+                if target.startswith(prefix) and os.path.isdir(self.private_paths[target]) and _parts_reach(
+                        target[len(prefix):].split("/"), rest, itself, shell):
+                    return self.private_names[target]
         return None
 
     def _expand(self, pattern: str) -> str:
@@ -198,6 +238,21 @@ class SecretList:
             if root not in out and root != "/":
                 out.append(root)
         return out
+
+
+def _parts_reach(wanted, rest, itself, shell):
+    """Can glob parts `rest` match the folder parts `wanted` (and below)?"""
+    for k, part in enumerate(wanted):
+        if k >= len(rest):
+            return False
+        piece = rest[k]
+        if "**" in piece:
+            return True
+        if shell and part.startswith(".") and not piece.startswith("."):
+            return False
+        if not fnmatch.fnmatchcase(part, canon(piece)):
+            return False
+    return len(rest) > len(wanted) or itself
 
 
 def _has_env_block(path: str, secret_var_re) -> bool:
