@@ -148,6 +148,12 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def script_sha256():
+    """This remover's own bytes. A preview binds them, so a checkout copy and a release copy
+    (or two releases, across a ~/.golems/current flip) never apply each other's previews."""
+    return sha256_file(Path(__file__).resolve())
+
+
 def canonical_json(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
 
@@ -2007,7 +2013,7 @@ def preview(raw, entries, home, state):
     results = evaluate(entries, home, ReleaseCache(state / 'work'))
     manifest_sha = sha256_bytes(raw)
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
-              'manifest_sha256': manifest_sha,
+              'manifest_sha256': manifest_sha, 'script_sha256': script_sha256(),
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256')} for r in results]}
@@ -2051,6 +2057,10 @@ def load_preview(state, preview_id, raw, count):
     planned = record.get('entries')
     if not isinstance(planned, list) or len(planned) != count or not all(isinstance(p, dict) for p in planned):
         raise Refused('preview record entries do not match the manifest')
+    made_by, running = record.get('script_sha256'), script_sha256()
+    if made_by != running:
+        raise Refused(f'preview was made by a different guarded-remove (script sha256 {str(made_by)[:12]}, '
+                      f'this one {running[:12]}); preview again with this one')
     return planned
 
 
