@@ -1,6 +1,6 @@
 ---
 name: secret-read-guard
-description: Refuse secret values in tool input, and reads that print secret files, helper output, keychain or env; masked reader.
+description: Refuse secret values in tool input, reads that print secret files, helper output, keychain or env, and any access to agent session folders; masked reader.
 ---
 
 # Secret read guard
@@ -15,7 +15,8 @@ file, and nothing stopped it.
 `tool_input` is scanned, recursively through object keys, values and arrays,
 for every Claude tool: Write/Edit/MultiEdit content, Bash/Monitor commands,
 Read/Grep arguments and `mcp__*` arguments included. Other tools get this
-value scan only; the path checks below stay on Bash/Monitor/Read/Grep.
+value scan only; the path checks below stay on Bash/Monitor/Read/Grep
+(plus Glob, for the session-folder rule).
 Codex's Bash policy adapter runs the same shared scanner on the command.
 
 The single format list is `_shared/secret_values.py`: AWS access key IDs
@@ -210,6 +211,53 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   (`open('.env')`) or runs the helper. Code that needs a key belongs in a
   script file; `( set -a; . x.env; set +a; python3 tool.py )` keeps working.
 
+## Session folders are off limits
+
+`~/.claude/projects`, `~/.codex/sessions` and `~/.codex/archived_sessions`
+hold every session's transcript, so they get a stricter rule than the file
+list: **any** access below them is refused, file names included. On 19 Dec a
+worker ran `ls`, `find` and a `python3 -c` read under
+`~/.claude/projects/<slug>/` and nothing refused them. The folders are data,
+`private_dirs` in `secret-files.json`.
+
+- **Bash/Monitor (Claude) and Bash (Codex):** every word of every command is
+  resolved the usual way (`~`, `$HOME`, globs, `cd` targets, links by real
+  path, case- and normalization-insensitive) and refused when it lands in a
+  session folder: `ls`, `find`, `stat`, `cat`, `head`, `tail`, `jq`, `wc`,
+  `rg`/`grep`, `cp`, redirects, a script's arguments and unknown commands.
+  Printers are judged by their file operands only, so
+  `rg '~/.claude/projects' .` (a pattern) stays allowed; `echo`/`printf` only
+  by their globs (`echo ~/.claude/projects/*` lists the folder; the literal
+  path is just text).
+- **Searches from above:** a recursive search (`rg x ~/.claude`, `grep -r`,
+  `rg --files`) and `find`/`fd` with `-exec`/`-delete` from a folder above a
+  session folder walk into it, so they are refused. A plain
+  `find ~/.claude -name '*.md'` is allowed.
+- **Inline interpreter code** (`python`, `node`, `ruby`, `perl`, `bun`,
+  `deno`, heredocs) is refused when it names a path there or joins one from
+  parts: `os.path.join(home, '.claude', 'projects')`,
+  `Path.home() / '.codex' / 'sessions'`.
+- **Read, Grep and Glob tools:** Read of a file there; Grep in any output
+  mode (names and counts say which sessions mention what) on or above a
+  session folder; Glob whose pattern can reach inside one (`**`, or parts
+  that match `projects/*/*.jsonl`).
+
+Exceptions:
+
+1. **The session's own transcript**, the exact `transcript_path` in the hook
+   payload (and its real path). The harness tells a compacted session to read
+   it. Its folder, and every other session's file, stay refused.
+2. **A `brain-worker` sub-agent** (`private_dir_agents`, plugin spellings
+   such as `golems:brain-worker` included). Claude Code 2.1.353 puts
+   `agent_type` and `agent_id` in a sub-agent's PreToolUse payload and neither
+   in the main thread's (verified with a real `claude -p` session that
+   spawned a brain-worker). The exemption covers session folders only; every
+   secret rule still applies. Codex payloads carry no agent type, so Codex
+   has no exemption.
+
+A refusal names the folder, logs `rule: "private-dir"` and points at
+BrainLayer or a brain-worker for past sessions.
+
 ## The masked reader
 
 ```bash
@@ -316,6 +364,12 @@ Specific gaps known today:
 - Editing a listed file needs a path that never prints it: Claude's Edit tool
   needs a Read first (refused), and inline code that opens the file is
   refused. Use a script file or the tool that owns the file.
+- Session folders: a path only known at run time (`ls "$(cat where)"`,
+  xargs input) is not refused by the session-folder rule, and a path built
+  in code from variables (`os.path.join(base, sub)`) is out of reach. Inline
+  code that merely mentions `.claude/projects` as text is refused, and so is
+  any other command word naming the folder exactly (`git commit -m
+  ~/.claude/projects`); a sentence around it keeps it text.
 - These limits are why the keyout lane also takes secrets out of readable
   files. This guard narrows the accident; it is not a sandbox.
 

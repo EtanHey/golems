@@ -15,6 +15,7 @@ sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != _HERE] + [_HE
 
 import fnmatch
 import json
+import re
 import stat
 import selectors
 import shutil
@@ -82,24 +83,79 @@ def judge_bash(command, cwd, secrets, home):
         return secret_shell.judge(ctx, command, [cwd])
 
 
+PRIVATE_MARK = "agent session folder"
+PRIVATE_RULE = "private-dir"
+
+
+def _private_reasons():
+    from secret_shell import REASON_PRIVATE, REASON_PRIVATE_SEARCH
+    return REASON_PRIVATE, REASON_PRIVATE_SEARCH
+
+
 def judge_read(path, cwd, secrets):
     absolute = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    folder = secrets.private_dir(absolute)
+    if folder:
+        return _private_reasons()[0].format(folder=folder, what=f"Read {absolute}")
     if secrets.is_secret(absolute, assume_exists=True):
         return f"it would print a file that holds a secret ({absolute})"
     return None
 
 
+def judge_glob(tool_input, cwd, secrets):
+    """Glob lists file names: refused inside a session folder, and from a folder
+    above one when the pattern can reach into it (`**`, or parts that match)."""
+    path = tool_input.get("path") or cwd
+    pattern = tool_input.get("pattern") or ""
+    if not isinstance(path, str) or not isinstance(pattern, str):
+        raise ValueError("Glob path and pattern must be strings")
+    base = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    full = os.path.normpath(os.path.join(base, os.path.expanduser(pattern)))
+    fixed = re.split(r"[*?\[{]", full, maxsplit=1)[0]
+    root = fixed if fixed.endswith("/") or fixed == full else os.path.dirname(fixed)
+    root = os.path.normpath(root or "/")
+    private, private_search = _private_reasons()
+    folder = secrets.private_dir(root)
+    if folder:
+        return private.format(folder=folder, what=f"Glob {full}")
+    below = secrets.private_below(root)
+    if not below:
+        return None
+    from secret_paths import canon
+    rest = [p for p in os.path.relpath(full, root).split("/") if p]
+    target = os.path.normpath(below if os.path.isabs(below) else os.path.join(
+        secrets.home, below[2:] if below.startswith("~/") else below))
+    wanted = [p for p in os.path.relpath(target, root).split("/") if p]
+    # Glob lists files, so it reaches inside only with a part beyond the folder.
+    for k, part in enumerate(wanted):
+        if k >= len(rest):
+            return None
+        if "**" in rest[k]:
+            return private_search.format(path=root, folder=below)
+        if not fnmatch.fnmatchcase(canon(part), canon(rest[k])):
+            return None
+    return private_search.format(path=root, folder=below) if len(rest) > len(wanted) else None
+
+
 def judge_grep(tool_input, cwd, secrets, home):
+    path = tool_input.get("path") or cwd
+    if not isinstance(path, str):
+        raise ValueError("Grep path must be a string")
+    absolute = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    # Any mode: even file names and counts say which sessions mention what.
+    private, private_search = _private_reasons()
+    folder = secrets.private_dir(absolute)
+    if folder:
+        return private.format(folder=folder, what=f"Grep {absolute}")
+    below = secrets.private_below(absolute)
+    if below and os.path.isdir(absolute):
+        return private_search.format(path=absolute, folder=below)
     if (tool_input.get("output_mode") or "files_with_matches") != "content":
         return None  # file names and counts only
     sys.path.append(str(Path(_HERE).parents[1] / "_shared"))
     import shell_parse
     import secret_shell
     ctx = secret_shell.Context(shell_parse, secrets, home)
-    path = tool_input.get("path") or cwd
-    if not isinstance(path, str):
-        raise ValueError("Grep path must be a string")
-    absolute = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
     if secrets.is_secret(absolute, assume_exists=True):
         return f"it would print lines of a file that holds a secret ({absolute})"
     if secret_shell._search_hits_root(ctx, absolute):
@@ -277,7 +333,7 @@ def main():
         value_reason = input_value_reason(tool_input)
         if value_reason:
             return deny(value_reason, raw, "secret-value", include_reader_hint=False)
-        if tool not in ("Bash", "Monitor", "Read", "Grep"):
+        if tool not in ("Bash", "Monitor", "Read", "Grep", "Glob"):
             print("{}")
             return 0
         cwd = payload.get("cwd") or tool_input.get("cwd") or os.getcwd()
@@ -287,7 +343,19 @@ def main():
         stage = "secret list"
         import secret_paths
         secrets = secret_paths.load(home)
+        # Session folders: the payload names the one transcript this session may
+        # read, and a sub-agent's payload carries its agent_type (Claude Code
+        # 2.1.353; the main thread's payload has no agent_type).
+        secrets.allow_private(payload.get("transcript_path"))
+        secrets.private_exempt = secrets.exempt_agent(payload.get("agent_type"))
         stage = tool
+        if tool == "Glob":
+            text = json.dumps(tool_input, sort_keys=True)
+            reason = judge_glob(tool_input, cwd, secrets)
+            if reason:
+                return deny(reason, text, PRIVATE_RULE, include_reader_hint=False)
+            print("{}")
+            return 0
         if tool in ("Bash", "Monitor"):
             text = tool_input.get("command")
             if not isinstance(text, str):
@@ -302,6 +370,8 @@ def main():
             text = json.dumps(tool_input, sort_keys=True)
             reason = judge_grep(tool_input, cwd, secrets, home)
         if reason:
+            if PRIVATE_MARK in reason:
+                return deny(reason, text, PRIVATE_RULE, include_reader_hint=False)
             return deny(reason, text)
         print("{}")
         return 0

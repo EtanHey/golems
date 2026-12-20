@@ -39,6 +39,12 @@ REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be chec
                "split it, or write long content to a file and pass it by path")
 REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
 REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
+REASON_PRIVATE = ("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
+                  "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
+                  "for past sessions, ask BrainLayer or a brain-worker sub-agent")
+REASON_PRIVATE_SEARCH = ("it searches {path}, which holds the agent session folder {folder}. Past sessions' logs "
+                         "are off limits to agents; search a narrower folder, or ask BrainLayer or a brain-worker "
+                         "sub-agent")
 REASON_ARGS = ("it would print whole process command lines, which carry any key passed as an argument ({what}). "
                "Safe forms: pgrep -x <name> or pgrep -f <pattern> (pids only), pgrep -l <name> without -f/-a "
                "(pid and name), ps -axo pid,ppid,stat,etime,comm (no args column), or the masked listing "
@@ -517,6 +523,115 @@ def _covered(ctx, path):
     return s.path_pattern_match(path) or s.name_mentioned(path) or s.json_env_name(os.path.basename(path))
 
 
+def _private_paths_reason(ctx, word, cwds, what):
+    """Refusal when a word resolves into a session folder (globs expanded)."""
+    if word is DYNAMIC or not isinstance(word, str) or not word:
+        return None
+    for path in resolve(ctx, word, cwds) or []:
+        folder = ctx.secrets.private_dir(path)
+        if folder:
+            return REASON_PRIVATE.format(folder=folder, what=what)
+    return None
+
+
+def _private_search_reason(ctx, paths):
+    for path in paths:
+        if path is None:
+            continue
+        folder = ctx.secrets.private_below(path)
+        if folder and os.path.isdir(path):
+            return REASON_PRIVATE_SEARCH.format(path=path, folder=folder)
+    return None
+
+
+_FIND_ACTIONS = frozenset(("-exec", "-execdir", "-ok", "-okdir", "-delete", "-x", "--exec", "-X", "--exec-batch"))
+
+
+def _private_reason(ctx, cmd, raw, args, redirects, cwds):
+    """Session folders are off limits: any word that names a path in one.
+
+    Printers are judged by their file operands, so `rg '~/.claude/projects' .`
+    (a pattern) stays allowed; echo/printf by their globs only (a glob lists
+    the folder, a literal path is just text). Every other command, known or
+    not, by every word. A recursive search, or find/fd running a command, from
+    a folder above one walks into it, so that is refused too.
+    """
+    s = ctx.secrets
+    if s.private_exempt or not s.private_dirs:
+        return None
+    if isinstance(raw, str) and "/" in raw:
+        reason = _private_paths_reason(ctx, raw, cwds, cmd)
+        if reason:
+            return reason
+    for op, target in redirects:
+        bare = op.lstrip("0123456789")
+        if bare in HEREDOC_OPS or bare == "<<<" or not isinstance(target, str) or target.lstrip("-").isdigit():
+            continue
+        reason = _private_paths_reason(ctx, target, cwds, f"{op} {target}")
+        if reason:
+            return reason
+    spec = PRINTERS.get(cmd)
+    if spec is not None:
+        files, _quiet, recursive = _option_parse(spec, args)
+        for word in files:
+            reason = _private_paths_reason(ctx, word, cwds, f"{cmd} {word}")
+            if reason:
+                return reason
+        if recursive:
+            roots = [p for w in files if w is not DYNAMIC for p in (resolve(ctx, w, cwds) or [])]
+            return _private_search_reason(ctx, roots if any(w is not DYNAMIC for w in files) else cwds)
+        return None
+    for word in args:
+        if word is DYNAMIC or not isinstance(word, str):
+            continue
+        if cmd in ("echo", "printf", "print") and not re.search(r"[*?\[]", word):
+            continue
+        candidates = [word]
+        if word.startswith("-") and "=" in word:
+            candidates.append(word.split("=", 1)[1])
+        if "=@" in word:
+            candidates.append(word.split("=@", 1)[1])
+        if word.startswith("@"):
+            candidates.append(word[1:])
+        if word.startswith("file://"):
+            candidates.append(word[len("file://"):])
+        for candidate in candidates:
+            reason = _private_paths_reason(ctx, candidate, cwds, f"{cmd} {word}")
+            if reason:
+                return reason
+    if cmd in ("find", "fd") and any(a in _FIND_ACTIONS for a in args if isinstance(a, str)):
+        words = []
+        for word in args:
+            if not isinstance(word, str):
+                continue
+            if word.startswith(("-", "(", "!")):
+                if cmd == "find":
+                    break  # find's start folders come before its expression
+                continue
+            words.append(word)
+        starts = [p for w in words for p in (resolve(ctx, w, cwds) or []) if os.path.isdir(p)]
+        return _private_search_reason(ctx, starts or list(cwds))
+    return None
+
+
+def _private_code_reason(ctx, text, cwds):
+    """Inline code that names a session-folder path, literally or joined from parts."""
+    s = ctx.secrets
+    if s.private_exempt or not s.private_dirs:
+        return None
+    joined = s.private_joined.search(text) if s.private_joined else None
+    if joined:
+        return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
+                                     what="inline code: " + joined.group(0))
+    for token in PATHLIKE.findall(text):
+        token = token.rstrip(".,")
+        if token and ("/" in token or token.startswith("~")):
+            reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
+            if reason:
+                return reason
+    return None
+
+
 def _search_hits_root(ctx, path):
     if not os.path.isdir(path):
         return False
@@ -744,6 +859,9 @@ def _code_exec_reason(ctx, text, cwds, depth):
 def code_mentions(ctx, text, cwds, depth=0):
     """Secret names, helpers or env dumps inside inline interpreter code."""
     s = ctx.secrets
+    private = _private_code_reason(ctx, text, cwds)
+    if private:
+        return _CodeToken(private)
     # Whole program, never per line: `k=os.environ['KEY']; print(k)` splits the
     # read from the print. Passing os.environ on (env={**os.environ}) stays fine.
     found = ENV_ANY.search(text)
@@ -1152,6 +1270,10 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         args = args + [DYNAMIC]
     is_interp = bool(INTERPRETER_RE.fullmatch(cmd))
     interpreter = _inline_code(ctx, args, redirects, cmd, cwds) if is_interp else []
+
+    reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
+    if reason:
+        return reason, cwds, interpreter
 
     for op, target in redirects:
         if op.lstrip("0123456789") in ("<", "<>", "<&") and not target.lstrip("-").isdigit():
