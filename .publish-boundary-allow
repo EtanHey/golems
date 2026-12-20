@@ -2,6 +2,12 @@
 # This test file contains authored synthetic violations used to prove the guard.
 scripts/tests/check-publish-boundary.test.sh
 
+# Authored adversarial fixture for the Antigravity brief gate: a Codex reviewer's
+# falsifier (an unpinned auto-install Vite runner line in a brief) must stay verbatim
+# so the gate is proven to deny it. It is a refused-brief test input, not an install
+# instruction.
+skills/golem-powers/antigravity-brief-gate/tests/test_antigravity_brief_gate.py
+
 # Authored adversarial fixture for the launchd secret detector.
 skills/golem-powers/cyber/scripts/launchd-secret-linter/tests/test_plist_secret_lint.py
 # Its synthetic plist fixtures (mundane placeholder values). At their old paths

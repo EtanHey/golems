@@ -38,9 +38,148 @@ class SecretList:
         self.backup_re = re.compile(data["backup_suffix_re"], re.I)
         self.helpers = list(data.get("helpers", []))
         self.secret_var_re = re.compile(data["secret_var_re"])
-        for value in (self.names, self.not_names, self.json_env_names, self.helpers):
+        self.private_agents = list(data.get("private_dir_agents", []))
+        for value in (self.names, self.not_names, self.json_env_names, self.helpers, self.private_agents):
             if not all(isinstance(v, str) and v for v in value):
                 raise ValueError("secret list entries must be non-empty strings")
+        # Session folders: no access at all below them (names included).
+        # Both spellings of each folder count: as written and through links.
+        self.private_dirs = []
+        self.private_names = {}  # canonical folder -> the list's spelling, for messages
+        self.private_paths = {}  # canonical folder -> the path as spelled on disk
+        for pattern in data.get("private_dirs", []):
+            folder = os.path.normpath(self._expand(pattern))
+            if not os.path.isabs(folder) or re.search(r"[*?\[]", folder):
+                raise ValueError("private_dirs entries must be literal absolute folders")
+            for spelling in (folder, os.path.realpath(folder)):
+                if canon(spelling) not in self.private_dirs:
+                    self.private_dirs.append(canon(spelling))
+                    self.private_names[canon(spelling)] = pattern
+                    self.private_paths[canon(spelling)] = spelling
+        # Inline code that builds a folder from parts below home:
+        # os.path.join(home, ".claude", "projects"), Path.home() / ".codex" / "sessions".
+        # The parts may sit on separate lines (a join split over a line break).
+        joined = []
+        for pattern in data.get("private_dirs", []):
+            if pattern.startswith("~/"):
+                parts = [p for p in pattern[2:].split("/") if p]
+                if len(parts) >= 2:
+                    joined.append(r"(?<![\w-])" + r"[^\w]{1,64}".join(map(re.escape, parts)) + r"(?![\w.-])")
+        self.private_joined = re.compile("|".join(joined), re.I) if joined else None
+        # Set by the hook from its payload: the session's own transcript, and
+        # whether the caller is a sub-agent type the list exempts (brain-worker).
+        self.private_allow = set()
+        self.private_allow_text = []  # the transcript path as inline code may spell it
+        self.private_exempt = False
+
+    def allow_private(self, path: str) -> None:
+        """The session's own transcript stays readable: the harness tells a
+        compacted session to read it."""
+        if isinstance(path, str) and os.path.isabs(path):
+            for spelling in (os.path.normpath(path), os.path.realpath(path)):
+                self.private_allow.add(canon(spelling))
+                if spelling not in self.private_allow_text:
+                    self.private_allow_text.append(spelling)
+                if spelling.startswith(self.home.rstrip("/") + "/"):
+                    tilde = "~" + spelling[len(self.home.rstrip("/")):]
+                    if tilde not in self.private_allow_text:
+                        self.private_allow_text.append(tilde)
+
+    def exempt_agent(self, agent_type, agent_id) -> bool:
+        """A sub-agent (its payload carries an agent_id) whose agent_type is exactly
+        a listed name. A main session started with `--agent brain-worker` has
+        agent_type but no agent_id, so it is not exempt."""
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            return False
+        return isinstance(agent_type, str) and agent_type in self.private_agents
+
+    def _spellings(self, path: str) -> list[str]:
+        out = [canon(os.path.normpath(path))]
+        try:
+            real = canon(os.path.realpath(path))
+        except (OSError, ValueError):
+            real = None
+        if real and real not in out:
+            out.append(real)
+        return out
+
+    def private_dir(self, path: str) -> str | None:
+        """The session folder that `path` is, or lies below; None when the path
+        is outside them, is the allowed transcript, or the caller is exempt."""
+        if self.private_exempt or not self.private_dirs:
+            return None
+        spellings = self._spellings(path)
+        if any(s in self.private_allow for s in spellings):
+            return None
+        for spelling in spellings:
+            for folder in self.private_dirs:
+                if spelling == folder or spelling.startswith(folder + "/"):
+                    return self.private_names[folder]
+        return None
+
+    def private_below(self, path: str) -> str | None:
+        """A session folder strictly below `path` (a recursive search from
+        `path` would walk into it)."""
+        if self.private_exempt:
+            return None
+        for spelling in self._spellings(path):
+            prefix = spelling.rstrip("/") + "/"
+            for folder in self.private_dirs:
+                if folder.startswith(prefix):
+                    return self.private_names[folder]
+        return None
+
+    def private_under(self, path: str) -> list[tuple[str, list[str]]]:
+        """Every existing session folder strictly below `path`: (the list's
+        spelling, its parts below `path` as spelled on disk). A find walks into
+        each one; a folder that is not there holds no names to list."""
+        if self.private_exempt:
+            return []
+        out = []
+        for spelling in self._spellings(path):
+            prefix = spelling.rstrip("/") + "/"
+            for folder in self.private_dirs:
+                if folder.startswith(prefix) and os.path.isdir(self.private_paths[folder]):
+                    depth = len(folder[len(prefix):].split("/"))
+                    parts = self.private_paths[folder].rstrip("/").split("/")[-depth:]
+                    if (self.private_names[folder], parts) not in out:
+                        out.append((self.private_names[folder], parts))
+        return out
+
+    def is_own_transcript(self, path: str) -> bool:
+        """Is `path`, normalized (`..` segments) or by its real path, the
+        session's own transcript?"""
+        return bool(self.private_allow) and os.path.isabs(path) and any(
+            s in self.private_allow for s in self._spellings(path))
+
+    def glob_private(self, pattern: str, itself: bool, shell: bool) -> str | None:
+        """The session folder an absolute glob pattern can reach, judged on the
+        pattern alone (no expansion, so no match count can empty the check).
+
+        Its literal root lies in a session folder, or its parts can match down
+        into one; every session folder below the root is tried. `itself`: a
+        match on the folder itself counts (a shell glob hands it to ls); the
+        Glob tool lists files only. `shell`: a name starting with '.' needs a
+        pattern part starting with '.'. `**` reaches anything below.
+        """
+        if self.private_exempt or not self.private_dirs:
+            return None
+        pattern = os.path.normpath(pattern)
+        fixed = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+        root = fixed if fixed.endswith("/") or fixed == pattern else os.path.dirname(fixed)
+        root = os.path.normpath(root or "/")
+        folder = self.private_dir(root)
+        if folder:
+            return folder
+        rest = [p for p in os.path.relpath(pattern, root).split("/") if p and p != "."]
+        for spelling in self._spellings(root):
+            prefix = spelling.rstrip("/") + "/"
+            for target in self.private_dirs:
+                # A folder that is not there holds nothing to list.
+                if target.startswith(prefix) and os.path.isdir(self.private_paths[target]) and _parts_reach(
+                        target[len(prefix):].split("/"), rest, itself, shell):
+                    return self.private_names[target]
+        return None
 
     def _expand(self, pattern: str) -> str:
         if not isinstance(pattern, str) or not pattern:
@@ -122,6 +261,21 @@ class SecretList:
             if root not in out and root != "/":
                 out.append(root)
         return out
+
+
+def _parts_reach(wanted, rest, itself, shell):
+    """Can glob parts `rest` match the folder parts `wanted` (and below)?"""
+    for k, part in enumerate(wanted):
+        if k >= len(rest):
+            return False
+        piece = rest[k]
+        if "**" in piece:
+            return True
+        if shell and part.startswith(".") and not piece.startswith("."):
+            return False
+        if not fnmatch.fnmatchcase(part, canon(piece)):
+            return False
+    return len(rest) > len(wanted) or itself
 
 
 def _has_env_block(path: str, secret_var_re) -> bool:

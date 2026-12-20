@@ -23,6 +23,8 @@ const SHADOWED = ["json", "re", "ast", "fnmatch", "hashlib", "shlex", "subproces
 const PAYLOADS = {
   "m1-window-gate": { tool_name: "Bash", tool_input: { command: "bun test" }, deny: true },
   "heredoc-guard": { tool_name: "Bash", tool_input: { command: "echo ok" } },
+  "antigravity-brief-gate": { tool_name: "mcp__t3-code__delegate_task", deny: true,
+    tool_input: { task: "npm install", target: { providerInstanceId: "antigravity" } } },
   "secret-read-guard": { tool_name: "Bash", tool_input: { command: "printenv" }, deny: true },
   "human-confirm-gate": { tool_name: "Bash", tool_input: { command: "git push -f origin main" }, deny: true },
   "block-dangerous-commands": { tool_name: "Bash", tool_input: { command: "open -a \"Google Chrome\"" }, deny: true },
@@ -38,6 +40,12 @@ const PAYLOADS = {
   "daemon-gate-precheck": { tool_name: "Bash", tool_input: { command: "ls" } },
   // No T3 thread id in this env: the hook stays silent (exit 0), planted modules or not.
   "worker-permission": { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } },
+};
+
+// Sibling skill files a hook loads by path, beyond its own source and _shared.
+const EXTRA_SOURCES = {
+  "antigravity-brief-gate": ["skills/golem-powers/secret-read-guard/hooks", "skills/golem-powers/secret-read-guard/secret-files.json",
+    "skills/golem-powers/agent-routing/references/antigravity-hard-rules.md"],
 };
 
 const entries = new Map();
@@ -73,6 +81,7 @@ function setup(id, e) {
   const source = e.source;
   const isFile = source.endsWith(".py");
   copy(isFile ? path.dirname(source) : source);
+  for (const rel of EXTRA_SOURCES[id] ?? []) copy(rel);
   copy("scripts/hooks/fail-open.py");
   // Some manifest sources copy the hooks directory, including fleet-jobs.
   // Keep its cross-directory support in the same synthetic checkout.
@@ -93,7 +102,8 @@ function setup(id, e) {
     writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ stem: "a".repeat(40) + "-20300101T010203000000", uid: process.getuid() }));
   }
   return { tree, entry, args, flags, home, closed, launcher: path.join(tree, "scripts/hooks/fail-open.py"),
-    dirs: [...new Set([...pyDirs(path.join(tree, isFile ? path.dirname(source) : source)), ...pyDirs(path.join(tree, "skills/golem-powers/_shared"))])] };
+    dirs: [...new Set([...pyDirs(path.join(tree, isFile ? path.dirname(source) : source)), ...pyDirs(path.join(tree, "skills/golem-powers/_shared")),
+      ...(EXTRA_SOURCES[id] ?? []).filter((rel) => statSync(path.join(tree, rel)).isDirectory()).flatMap((rel) => pyDirs(path.join(tree, rel)))])] };
 }
 
 function invoke(fx, payload, marker, direct = false) {
