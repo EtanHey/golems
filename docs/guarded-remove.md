@@ -86,7 +86,7 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
@@ -98,6 +98,60 @@ packs extended attributes as AppleDouble members (`._name` beside `name`); those
 attributes on extraction, not files, so a `._name` member is ignored only when `name` is
 also in the zip. Extended attributes are not compared on either side. A release asset that
 cannot be read (for example a broken zip) refuses the entry.
+
+## `build-output` inside `.build.noindex`
+
+VoiceLayer keeps `<checkout>/.build.noindex` as a mixed parent: SwiftPM build folders sit beside QA
+evidence (captures, stills, review shots), Git bundles, scripts and model files. So:
+
+- **The parent never goes as one row.** A `build-output` row for `.build.noindex` is refused, and the
+  refusal names what it holds: the entries that are not proven SwiftPM build folders (up to five,
+  with a count), the model files found anywhere inside, and the build folders that can go one row each.
+  This holds even when every entry is a build folder; list those folders instead.
+- **A folder directly inside it goes as its own `build-output` row** when it is a proven SwiftPM build folder:
+  - its top level holds only names SwiftPM writes, each as the one entry type SwiftPM gives it, or Finder's
+    `.DS_Store` file. One other name, such as a capture, a log, an `.app` or a suffixed triple
+    (`arm64-apple-macosx.app`, `arm64-apple-macosx-release.zip`), refuses it and is named, and so does a known
+    name of the wrong type (a `debug.yaml/` folder, an `out` file), with both types in the reason:
+
+    | Type | Names |
+    |---|---|
+    | file | `.lock`, `workspace-state.json`, `debug.yaml`, `release.yaml`, `plugin-tools.yaml`, `build.db`, `manifest.pif`, `.buildSystem_debug`, `.buildSystem_release`, `CACHEDIR.TAG`, `.DS_Store` |
+    | directory | `artifacts`, `checkouts`, `repositories`, `index-build`, `out`, `plugins`, `prebuilts`, `arm64-apple-macosx`, `x86_64-apple-macosx` |
+    | symlink | `debug`, `release` (SwiftPM points them at the products; they are unlinked, never followed) |
+
+  - **Triples are exact.** The native build system names its products folder
+    `Triple.platformBuildPathComponent`, which on Darwin is the triple without its OS version
+    (swift-package-manager `Sources/SPMBuildCore/Triple+Extensions.swift`). The real native builds on the M4
+    match it: `arm64-apple-macosx/` holding `debug/` and `release/`. So only `arm64-apple-macosx` and
+    `x86_64-apple-macosx` count, as directories, and a triple folder holds only `debug/` and `release/`
+    directories (plus `.DS_Store`). Any other triple, such as `x86_64-unknown-linux-gnu`, refuses the folder;
+  - `workspace-state.json` reads as SwiftPM workspace state (a JSON object with an integer `version` and an
+    `object` object);
+  - it has a build plan or build products: `debug.yaml` or `release.yaml` (the native build system), a triple
+    folder holding a `debug/` or `release/` folder, or `manifest.pif` with an `out/` folder (the Swift Build
+    backend). An empty triple folder is not products;
+  - `.build.noindex` is at the top of a Git checkout (`git rev-parse --show-toplevel` from the checkout is
+    exactly its parent), Git tracks no file in the folder, lists no unignored file in it, and ignores it.
+- **Name lists inside a proven build folder.** Every deny list stays on, with two exceptions for files whose
+  whole path is one SwiftPM writes:
+  - `build.db` at the folder top, in `index-build/`, or in `…/Intermediates.noindex/XCBuildData/` is not a
+    database for the database list;
+  - an index-store record `…/v5/records/<BB>/<source name>-<hash>` (the hash 8–16 upper-case letters and digits,
+    `<BB>` its last two characters) or unit `…/v5/units/<name>-<hash>` is exempt from the database, backup and
+    secret name lists. Those files are named after the SDK headers the compiler indexed
+    (`NSURLCredential.h-…`, `BackupCore.h-…`, `CKServerChangeToken.o-…`).
+
+  The model and session-history lists are never lifted, and every structural refusal still applies, so a
+  build folder holding `silero_vad.onnx`, a `.env` or a file in `records/` without the record shape is refused.
+  On this M4 the real `swift` build folder (1.0 GiB, 10,188 files) holds 13 index records with such names and one
+  `build.db`.
+- **A folder deeper down** (for example `.build.noindex/m4-push/pr1`) has no such rule: only the name list applies.
+
+The rule lives in the remover, not in `scripts/lib/trim-build-output-names.txt`. That file also feeds
+`trim-builds` (which protects `.build.noindex` and every `.build*` name but `.build`) and
+`scripts/lib/worktree-archive.py`, whose strict close drops a listed name whole when it sits at the checkout
+top. Listing `.build.noindex` there would drop a mixed parent, evidence included. A test keeps the name off that file.
 
 ## `release-asset-copy`: copies of published files
 
@@ -335,7 +389,7 @@ The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlm
 `x.mlpackage` are all refused.
 
 Two exceptions take a regular file out of deny classes. A file that meets neither keeps every
-check.
+check (apart from the SwiftPM names [inside `.build.noindex`](#build-output-inside-buildnoindex)).
 
 - **A Python site path file is not a model.** `*.pth` is PyTorch's weights suffix and also the
   suffix of the path files Python's `site` reads (`_editable_impl_<pkg>.pth` from an editable
@@ -459,7 +513,9 @@ check.
   that version. A file the owner put there by hand has no RECORD row, so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
   checkout never get this exception.
 
-The deny lists apply in full, apart from the two exceptions above, to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+The deny lists apply in full, apart from the two exceptions above, to `build-output` (except also the SwiftPM
+build-database and index-store names [inside `.build.noindex`](#build-output-inside-buildnoindex)), `cache`,
+`retired-checkout` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
