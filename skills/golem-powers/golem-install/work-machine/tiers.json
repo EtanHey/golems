@@ -152,6 +152,7 @@
     "fleet-wrap-gate",
     "model-pin-gate",
     "reviewer-order-gate",
+    "agent-routing-reload-gate",
     "agada-bench",
     "coach",
     "1password",
