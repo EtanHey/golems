@@ -32,7 +32,7 @@
 //   DENY      - no load in the current context.
 //   FAIL_OPEN - the gate could not decide; allowed, and the hook writes a ledger line.
 
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 export const DISPATCH_TOOL = /^mcp__t3[-_]code__(?:delegate_task|t3_thread_launch|create_threads)$/;
@@ -51,15 +51,22 @@ const LOAD_NAME = /^\/?(?:[\w.-]+:)?agent-routing$/;
 const LOAD_COMMAND =
   /^\s*(?:<command-(?:message|args)>[^<]*<\/command-(?:message|args)>\s*)*<command-name>\/?(?:[\w.-]+:)?agent-routing<\/command-name>/;
 const FAILED_RESULT = /^\s*(?:<tool_use_error>|error\b|permission\b.{0,80}\bdenied|unknown skill|the user doesn't want)/i;
-const NEEDLES = [Buffer.from("compact_boundary"), Buffer.from("agent-routing"), Buffer.from('"is_error":true')];
+const LOAD_NEEDLE = Buffer.from("agent-routing");
+// Every tool_result row is parsed, so a refusal whose text names no skill
+// ("Permission denied") still pairs with its call by tool_use_id.
+const NEEDLES = [Buffer.from("compact_boundary"), LOAD_NEEDLE, Buffer.from('"is_error":true'), Buffer.from('"type":"tool_result"')];
 // Unescaped JSON keys only match real structure, never text quoted inside a tool
 // result (where the quotes are escaped).
 const OVERSIZE_CANDIDATE = [
   [Buffer.from('"subtype":"compact_boundary"')],
-  [Buffer.from('"name":"Skill"'), Buffer.from("agent-routing")],
-  [Buffer.from('"content":"<command-'), Buffer.from("agent-routing")],
-  [Buffer.from('"text":"<command-'), Buffer.from("agent-routing")],
+  [Buffer.from('"name":"Skill"'), LOAD_NEEDLE],
 ];
+// A command envelope, after the leading whitespace LOAD_COMMAND accepts (raw
+// spaces or JSON-escaped \n \r \t \f).
+const OVERSIZE_COMMAND = /"(?:content|text)":"(?: |\\[nrtf])*<command-/;
+const oversizeCandidate = (line) =>
+  OVERSIZE_CANDIDATE.some((all) => all.every((n) => line.includes(n))) ||
+  (line.includes(LOAD_NEEDLE) && OVERSIZE_COMMAND.test(line.toString("latin1")));
 
 function codedError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -116,6 +123,7 @@ function scopeOf(agentId, ownFile) {
 // Streams `file` backwards line by line. Returns one of:
 //   { status: "loaded", compacted }            - a load in the current context;
 //   { status: "missing", compacted }           - no load since the last boundary (or ever);
+//   { status: "unscoped", compacted }          - a sub-agent scan found no row that agent wrote;
 //   { status: "ambiguous", reason, compacted } - the evidence cannot decide;
 //   { status: "capped", scannedBytes, ms }     - the byte or time cap hit first.
 // Throws on an unreadable file; the caller fails open.
@@ -127,7 +135,10 @@ export function scanTranscript(file, opts = {}) {
   const agentId = opts.agentId ?? null;
   const ownFile = opts.ownFile === true;
   const inScope = scopeOf(agentId, ownFile);
-  const agentNeedle = agentId && !ownFile ? Buffer.from(`"agentId":"${agentId}"`) : null;
+  // A sub-agent's scope is established only by a row it wrote: a top-level agentId
+  // equal to its own, in either file. An empty file, another agent's rows or a
+  // nested agentId (the parent's Agent tool result) do not establish it.
+  const agentNeedle = agentId ? Buffer.from(`"agentId":"${agentId}"`) : null;
   const started = now();
   // O_NONBLOCK: a FIFO with no writer must not hang the open; fstat refuses it next.
   const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -145,20 +156,24 @@ export function scanTranscript(file, opts = {}) {
 
     const ambiguous = (reason) => ({ status: "ambiguous", reason, compacted });
     const finish = () => {
+      if (!sawScope) return { status: "unscoped", compacted };
       if (pending) return ambiguous("an agent-routing Skill call has no result in the transcript yet");
-      if (!sawScope) return ambiguous("no line of this sub-agent was found in the transcript");
       return { status: "missing", compacted };
     };
 
     const handle = (line) => {
       if (!line.length) return null;
-      if (agentNeedle && !sawScope && line.includes(agentNeedle)) sawScope = true;
+      if (agentNeedle && !sawScope && line.length <= MAX_PARSE_LINE_BYTES && line.includes(agentNeedle)) {
+        try {
+          sawScope = JSON.parse(line.toString("utf8"))?.agentId === agentId;
+        } catch {
+          // An unreadable row establishes nothing; a candidate row is judged below.
+        }
+      }
       if (preserved?.headNeedle && line.includes(preserved.headNeedle)) preserved.passedHead = true;
       const next = () => (preserved?.passedHead ? finish() : null);
       if (line.length > MAX_PARSE_LINE_BYTES) {
-        if (OVERSIZE_CANDIDATE.some((all) => all.every((n) => line.includes(n)))) {
-          return ambiguous("a candidate row is over the 512 KiB line cap");
-        }
+        if (oversizeCandidate(line)) return ambiguous("a candidate row is over the 512 KiB line cap");
         return next();
       }
       if (!NEEDLES.some((n) => line.includes(n))) return next();
@@ -227,6 +242,15 @@ export function agentTranscriptPath(transcript, agentId) {
   return path.join(path.dirname(transcript), path.basename(transcript, ".jsonl"), "subagents", `agent-${agentId}.jsonl`);
 }
 
+function realpathOrNull(file) {
+  try {
+    return realpathSync(file);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 const unreadable = (err) => `transcript unreadable (${err?.code ?? err?.name ?? "Error"})`;
 
 export function evaluate(payload, opts = {}) {
@@ -248,17 +272,26 @@ export function evaluate(payload, opts = {}) {
     } else {
       const own = agentTranscriptPath(transcript, agentId);
       if (!own) return { verdict: "FAIL_OPEN", reason: "agent_id is not a plain identifier", scope: "agent" };
-      try {
-        scope = "agent-file";
-        result = scanTranscript(own, { ...opts, agentId, ownFile: true });
-      } catch (err) {
-        if (err?.code !== "ENOENT") throw err;
+      scope = "agent-file";
+      const real = realpathOrNull(own);
+      if (real) {
+        // A link out of the subagents folder could make the parent's own rows read as the child's.
+        if (path.dirname(real) !== realpathSync(path.dirname(own))) {
+          return { verdict: "FAIL_OPEN", reason: "ambiguous: the sub-agent transcript resolves outside the session's subagents folder", scope };
+        }
+        result = scanTranscript(real, { ...opts, agentId, ownFile: true });
+      }
+      // No own file, or one holding no row this agent wrote: its tagged rows in the parent's file.
+      if (!real || result.status === "unscoped") {
         scope = "agent-in-parent";
         result = scanTranscript(transcript, { ...opts, agentId, ownFile: false });
       }
     }
   } catch (err) {
     return { verdict: "FAIL_OPEN", reason: unreadable(err), scope };
+  }
+  if (result.status === "unscoped") {
+    return { verdict: "FAIL_OPEN", reason: "ambiguous: no line of this sub-agent was found in the transcript", scope, detail: result };
   }
   if (result.status === "capped") {
     return { verdict: "FAIL_OPEN", reason: `scan cap hit after ${result.scannedBytes} bytes in ${result.ms} ms`, scope, detail: result };

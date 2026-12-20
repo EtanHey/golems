@@ -36,9 +36,13 @@ A payload with `agent_id` comes from a sub-agent. On Claude Code 2.1.353 (checke
 payload carries the parent's `transcript_path`, and the sub-agent's own lines are in
 `<session>/subagents/agent-<agent_id>.jsonl` next to it. The gate reads that file, so a
 sub-agent clears its own refusal by loading `/agent-routing` itself; the parent's loads never
-count for it. If that file is absent, only lines tagged with its `agentId` in the
-`transcript_path` file count. If neither has a line of that agent, the gate fails open with a
-ledger reason. The main thread ignores every sidechain line.
+count for it. A file only counts as the sub-agent's once it holds a row the sub-agent wrote (a
+top-level `agentId` equal to its own); an empty file, another agent's rows, or an `agentId`
+nested in the parent's Agent tool result do not. If that file is absent or holds no such row,
+only lines tagged with its `agentId` in the `transcript_path` file count. If neither has a line
+of that agent, the gate fails open with a ledger reason. A child path whose real target is
+outside the session's `subagents` folder (a symlink out) fails open too. The main thread
+ignores every sidechain line.
 
 Deny reason, one line:
 `AGENT-ROUTING-RELOAD-GATE: Load /agent-routing first (Skill tool), then retry this dispatch. Required once per session and after every compaction.`
@@ -53,11 +57,15 @@ line to the ledger:
 - ambiguous evidence: an unreadable candidate row (a truncated boundary), a candidate row over
   the 512 KiB line cap (a boundary with a huge preserved list, a padded Skill row), or an
   agent-routing Skill call with no result yet;
-- a sub-agent whose own lines cannot be found;
+- a sub-agent whose own lines cannot be found, or whose file links outside its `subagents`
+  folder;
 - malformed or oversized (over 256 KiB) hook input, or any internal error.
 
-Only lines that contain `compact_boundary`, `agent-routing` or `"is_error":true` are parsed,
-and only under 512 KiB. Ledger reasons are fixed strings or error codes, never any part of the
+Only lines that contain `compact_boundary`, `agent-routing`, `"is_error":true` or a
+`tool_result` are parsed, and only under 512 KiB. Every tool_result is paired with its call by
+`tool_use_id`, so a refusal whose text names no skill (`Permission denied`) is still seen.
+A command envelope over the cap counts as a candidate row after the same leading whitespace
+the normal parser accepts. Ledger reasons are fixed strings or error codes, never any part of the
 hook input or transcript.
 
 Ledger: `AGENT_ROUTING_RELOAD_GATE_LEDGER`, default

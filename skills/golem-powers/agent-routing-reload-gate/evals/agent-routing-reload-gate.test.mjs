@@ -9,7 +9,7 @@
 // so every DENY case and every ledger assertion fails.
 
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, openSync, writeSync, closeSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, openSync, writeSync, closeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -341,4 +341,64 @@ test("#6 a parse error writes a fixed reason, never any part of the hook input",
   const r = runHook({ stdin: "SYNTHETIC_PRIVATE_TEXT" });
   expectFailOpen(r, /^hook input is not valid JSON$/);
   expect(JSON.stringify(r.ledgerRows)).not.toContain("SYNTHETIC");
+});
+
+// ---- Codex round 2 (#1656), one block per finding, from the reviewer's falsifiers ----
+const subagentsDir = (parent) => {
+  const dir = path.join(path.dirname(parent), path.basename(parent, ".jsonl"), "subagents");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const writeLines = (file, lines) => writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + (lines.length ? "\n" : ""));
+
+for (const content of ["Permission denied", "Unknown skill"]) {
+  test(`R2#1 a refusal flagged only by its text (${content}, no is_error) is not a load and not pending`, () => {
+    const use = skillUse("agent-routing");
+    use.message.content[0].id = "s";
+    const refused = userText([{ type: "tool_result", tool_use_id: "s", content }], { sourceToolAssistantUUID: use.uuid });
+    const r = runHook({ transcriptPath: transcript([...preamble(), boundary(), compactSummary(), use, refused, userText("try again")]) });
+    expectDeny(r);
+    expect(r.ledgerRows.map((x) => x.decision)).toEqual(["deny"]);
+  });
+}
+
+const otherAgentRows = () => [userText("task"), assistantText("on it")].map((l) => ({ ...l, isSidechain: true, agentId: "a" }));
+for (const [shape, ownRows] of [["an empty child file", () => []], ["a child file of only another agent's rows", otherAgentRows]]) {
+  test(`R2#2 ${shape} falls back to the child's tagged load in the parent`, () => {
+    const child = { isSidechain: true, agentId: "c" };
+    const parent = transcript([...preamble(), boundary(), userText("go", child), ...loaded("agent-routing", child)]);
+    writeLines(path.join(subagentsDir(parent), "agent-c.jsonl"), ownRows());
+    const r = runHook({ payload: dispatch(parent, { agent_id: "c" }) });
+    expectAllow(r);
+    expect(r.ledgerRows).toEqual([]);
+  });
+}
+
+test("R2#2 when neither source holds a row the child wrote, allow and log; a nested agentId is not the child's row", () => {
+  const parent = transcript([...preamble(), ...loaded()]);
+  writeLines(path.join(subagentsDir(parent), "agent-c.jsonl"), []);
+  expectFailOpen(runHook({ payload: dispatch(parent, { agent_id: "c" }) }), /^ambiguous: no line of this sub-agent/);
+  // A parent row naming the child only in a nested field (the Agent tool's result) is not the child's row.
+  const nested = userText([{ type: "tool_result", tool_use_id: "toolu_agent", content: "done" }], { toolUseResult: { agentId: "c", status: "completed" } });
+  expectFailOpen(runHook({ payload: dispatch(transcript([...preamble(), nested]), { agent_id: "c" }) }), /^ambiguous: no line of this sub-agent/);
+});
+
+test("R2#3 a child path whose real target is outside the session's subagents folder is ambiguous", () => {
+  // The reviewer's falsifier: agent-link.jsonl -> the parent's own file, which holds only the parent's load.
+  const parent = transcript([...preamble(), ...loaded()]);
+  symlinkSync(parent, path.join(subagentsDir(parent), "agent-link.jsonl"));
+  expectFailOpen(runHook({ payload: dispatch(parent, { agent_id: "link" }) }), /^ambiguous: the sub-agent transcript resolves outside/);
+  // Still ambiguous when the target also holds rows tagged with that agent.
+  const tagged = transcript([...preamble(), ...loaded(), userText("go", { isSidechain: true, agentId: "link" })]);
+  symlinkSync(tagged, path.join(subagentsDir(tagged), "agent-link.jsonl"));
+  expectFailOpen(runHook({ payload: dispatch(tagged, { agent_id: "link" }) }), /^ambiguous: the sub-agent transcript resolves outside/);
+});
+
+test("R2#4 an oversized command with leading whitespace is an over-cap candidate, not silently dropped", () => {
+  const cmd = "  <command-name>/agent-routing</command-name>";
+  expectAllow(runHook({ transcriptPath: transcript([...preamble(), boundary(), userText(cmd)]) }));
+  const big = runHook({ transcriptPath: transcript([...preamble(), boundary(), userText(cmd + "p".repeat(600 * 1024))]) });
+  expectFailOpen(big, /^ambiguous: a candidate row is over the 512 KiB line cap/);
+  const bigNewline = runHook({ transcriptPath: transcript([...preamble(), boundary(), userText(`\n${cmd}${"p".repeat(600 * 1024)}`)]) });
+  expectFailOpen(bigNewline, /^ambiguous: a candidate row is over the 512 KiB line cap/);
 });
