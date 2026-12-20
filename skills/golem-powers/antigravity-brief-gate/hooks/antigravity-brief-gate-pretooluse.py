@@ -24,13 +24,18 @@ from hashlib import sha256
 SKILLS_DIR = os.path.dirname(os.path.dirname(_HERE))
 HARD_RULES = os.path.join(SKILLS_DIR, "agent-routing", "references", "antigravity-hard-rules.md")
 SECRET_PATHS = os.path.join(SKILLS_DIR, "secret-read-guard", "hooks", "secret_paths.py")
-# The whole hook input, sized to the largest batch the T3 schema allows: 20
-# create_threads entries x 120,000 characters, each at most six JSON characters
-# (`\u0001`), plus 1 MiB for the other fields. A dispatch with no Antigravity
-# child is never refused for its size: past this bound the rest is scanned for
-# the word "antigravity" and allowed when it is absent.
-MAX_INPUT_CHARS = 20 * 120_000 * 6 + 1024 * 1024
+# Hook input is always parsed up to this bound, about twice the largest batch the
+# T3 schema allows (20 create_threads entries x 120,000 characters, each at most
+# six JSON characters). Provider identity comes only from the parsed JSON. Input
+# past the bound, or input that does not parse, is allowed only when no JSON
+# spelling of "antigravity" (any letter as itself in any case, or as a `\uXXXX`
+# escape) appears anywhere in it: then no string in it can name an Antigravity
+# child. Otherwise it is refused (fail closed).
+MAX_INPUT_CHARS = 32 * 1024 * 1024
 SCAN_CHUNK = 1024 * 1024
+ENCODED_ANTIGRAVITY = re.compile("".join(
+    f"(?:{c}|\\\\u00(?:{ord(c):02x}|{ord(c.upper()):02x}))" for c in "antigravity"), re.IGNORECASE)
+ENCODED_MAX = len("antigravity") * len("\\u0061")
 MAX_BRIEFS = 5
 MAX_BRIEF_BYTES = 256 * 1024
 
@@ -42,12 +47,16 @@ ANTIGRAVITY = re.compile(r"^antigravity(?:[-_].*)?$", re.IGNORECASE)
 # such as "a Vite app" does not trip a check. `next` and `vite` are also plain
 # words ("the next build"), so they count only in command position: at a line,
 # list-item or code-span start, after a shell operator, after a package runner,
-# or right after an instruction verb ("Run next build", "Start vite").
-COMMAND_START = (r"(?:^[ \t]*(?:[$>][ \t]+)?(?:(?:\d+[.)]|[-*+])[ \t]+)?|[`;|&]\s*"
-                 r"|\b(?:npx|bunx|pnpm\s+exec|pnpm\s+dlx|pnpm|yarn)\s+"
-                 r"|\b(?i:run|start|launch|execute|exec|invoke|then|try)\s+`?)")
+# or right after an instruction verb ("Run next build", "Then run: next build",
+# "Start vite"). Markdown emphasis or a code span may wrap the command
+# ("Run **next build**"). A package runner may take flags first ("npx --no-install vite").
+RUNNER = r"\b(?:npx|bunx|pnpm\s+exec|pnpm\s+dlx|pnpm|yarn)\s+(?:-[\w=.@/-]*\s+)*"
+COMMAND_START = (r"(?:(?:^[ \t]*(?:[$>][ \t]+)?(?:(?:\d+[.)]|[-*+])[ \t]+)?|[`;|&]\s*|" + RUNNER +
+                 r"|\b(?i:run|start|launch|execute|exec|invoke|then|try)(?:[ \t]*:)?\s+)[`*_]{0,3})")
 # After a bare `vite`: the end of the command, a flag, or a positional root path.
-VITE_ARGS = r"(?=[.!]?[ \t]*$|\s*[`;|&]|\s*-|\s+(?:\.{1,2}/|/|~/|[\w.-]+/))"
+# `vite-node` is another executable, so a flag needs whitespace before it.
+VITE_ARGS = r"(?=[.!]?[*_`]*[ \t]*$|[*_]*\s*[`;|&]|\s+-|\s+(?:\.{1,2}/|/|~/|[\w.-]+/))"
+VITE = r"vite(?![\w-])"
 INSTALL = [re.compile(p) for p in (
     r"\bnpm\s+(?:ci|install|i)\b",
     r"\b(?:pnpm|bun|yarn)\s+(?:install|add|i)\b",
@@ -59,6 +68,7 @@ BUILD = [re.compile(p, re.MULTILINE) for p in (
     r"\b(?:npm|pnpm|bun|yarn)\s+run\s+build\b",
     r"\b(?:pnpm|bun|yarn)\s+build\b",
     COMMAND_START + r"next\s+build\b",
+    COMMAND_START + r"vite\s+build\b",
     r"\bswift\s+build\b",
     r"\bxcodebuild\b",
     r"\bcargo\s+build\b",
@@ -67,17 +77,23 @@ DEV_SERVER = [re.compile(p, re.MULTILINE) for p in (
     r"\b(?:npm|pnpm|bun|yarn)\s+run\s+dev\b",
     r"\b(?:pnpm|bun|yarn)\s+dev\b",
     COMMAND_START + r"next\s+dev\b",
-    r"\b(?:npx|bunx|pnpm\s+exec|pnpm\s+dlx|pnpm|yarn)\s+vite\b",
+    RUNNER + VITE,
     r"\bvite\s+(?:dev|serve|preview)\b",
     # `vite` run on its own, in command position.
-    COMMAND_START + r"vite" + VITE_ARGS,
+    COMMAND_START + VITE + VITE_ARGS,
 )]
 
 TOKEN = re.compile(r"[^\s`'\"<>()\[\],;|&=]+")
-# A quoted or code-span path may hold spaces ("/abs/Design Notes.md"): the whole
-# span is one candidate word, besides the space-split tokens inside it.
-QUOTED = re.compile(r"\"([^\"\n]+)\"|'([^'\n]+)'|`([^`\n]+)`")
-READ_AND_FOLLOW = re.compile(r"\bread\s+and\s+follow\s+([^\n]+)", re.IGNORECASE)
+# A quoted or code-span path is one candidate word whatever it holds: spaces,
+# parentheses, punctuation ("/abs/Design(v2).md"), and inside double or single
+# quotes a backslash-escaped quote ("Design \"Red\" Notes.md"), which does not
+# end the span. An opening quote right after a backslash is itself escaped.
+QUOTED = re.compile(r"(?<!\\)\"((?:[^\"\\\n]|\\.)+)\"|(?<!\\)'((?:[^'\\\n]|\\.)+)'|`([^`\n]+)`")
+QUOTED_AT = re.compile(r"\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'|`([^`\n]*)`")
+UNESCAPE = re.compile(r"\\([\"'\\])")
+# Zero-width after `follow`, so a second `Read and follow` on the same line is found too.
+READ_AND_FOLLOW = re.compile(r"\bread\s+and\s+follow\s+", re.IGNORECASE)
+PATH_AT = re.compile(r"[^\s<>]+")
 REPORT_TARGET = re.compile(r"\breport\s+to\s+[`'\"*_]*$", re.IGNORECASE)
 TRAILING = ".,:;!?"
 EMPHASIS = "*"  # Markdown `*` never ends a real path; `_` is stripped only as a matched pair
@@ -158,6 +174,15 @@ def clean(word):
     return word
 
 
+def span_text(match):
+    """The text of a QUOTED/QUOTED_AT match, with escaped quotes unescaped
+    (a code span keeps its backslashes, as Markdown does)."""
+    double, single, code = match.groups()
+    if code is not None:
+        return code
+    return UNESCAPE.sub(r"\1", double if double is not None else single)
+
+
 def words(text):
     """(start, word) pairs of path-like words: each space-split token, as written
     and with its emphasis cleaned, plus each quoted or code-span text whole."""
@@ -167,22 +192,49 @@ def words(text):
             if word:
                 yield match.start(), word
     for match in QUOTED.finditer(text):
-        word = clean(next(group for group in match.groups() if group is not None))
-        if word and any(c.isspace() for c in word):
-            yield match.start(), word  # a span with no space is already a token above
+        word = clean(span_text(match))
+        if word:
+            yield match.start(), word
 
 
-def first_path(rest):
-    """The path at the start of `rest`: a quoted span whole, else up to the next space."""
-    rest = rest.lstrip(" \t" + EMPHASIS)
-    if len(rest) > 1 and rest[0] == "_" and rest[1] in "\"'`":
-        rest = rest[1:]
-    if rest[:1] in ("\"", "'", "`"):
-        end = rest.find(rest[0], 1)
-        if end > 1:
-            return clean(rest[1:end])
-    match = re.match(r"[^\s<>]+", rest)
+def path_at(text, pos):
+    """The path starting at `text[pos]`: a quoted span whole, else up to the next space."""
+    end = len(text)
+    while pos < end and text[pos] in " \t" + EMPHASIS:
+        pos += 1
+    if pos + 1 < end and text[pos] == "_" and text[pos + 1] in "\"'`":
+        pos += 1
+    if text[pos:pos + 1] in ("\"", "'", "`"):
+        match = QUOTED_AT.match(text, pos)
+        if match and span_text(match):
+            return clean(span_text(match))
+    match = PATH_AT.match(text, pos)
     return clean(match.group(0)) if match else ""
+
+
+def target_ids(target):
+    """Provider ids of a `target`, as T3 resolves it (OrchestratorMcpService
+    resolveTarget): `providerInstanceId` names the instance, and a `driverKind`
+    given beside it must match that instance's driver, so either one naming
+    Antigravity means an Antigravity child. T3 also accepts the whole target as
+    JSON text (OrchestratorMcpDelegateTaskInput), so a string is parsed."""
+    if isinstance(target, str):
+        target = json.loads(target)
+        if not isinstance(target, dict):
+            raise ValueError("target text must hold an object")
+    if not isinstance(target, dict):
+        return []
+    return [target.get("providerInstanceId"), target.get("driverKind")]
+
+
+def selection_ids(selection):
+    """The provider id of a `modelSelection`, with T3's precedence (ModelSelection
+    decode): `instanceId` when the key is present, else a string legacy `provider`."""
+    if not isinstance(selection, dict):
+        return []
+    if "instanceId" in selection:
+        return [selection["instanceId"]]
+    return [selection.get("provider")]
 
 
 def dispatches(tool, tool_input):
@@ -196,14 +248,11 @@ def dispatches(tool, tool_input):
         for thread in threads:
             if not isinstance(thread, dict):
                 raise ValueError("each thread must be an object")
-            target = thread.get("target") if isinstance(thread.get("target"), dict) else {}
-            yield [target.get("providerInstanceId"), target.get("driverKind")], thread.get("prompt")
+            yield target_ids(thread.get("target")), thread.get("prompt")
     elif tool == "t3_thread_launch":
-        selection = tool_input.get("modelSelection") if isinstance(tool_input.get("modelSelection"), dict) else {}
-        yield [selection.get("instanceId")], tool_input.get("message")
+        yield selection_ids(tool_input.get("modelSelection")), tool_input.get("message")
     else:
-        target = tool_input.get("target") if isinstance(tool_input.get("target"), dict) else {}
-        yield [target.get("providerInstanceId"), target.get("driverKind")], tool_input.get("task")
+        yield target_ids(tool_input.get("target")), tool_input.get("task")
 
 
 def is_antigravity(ids):
@@ -214,9 +263,17 @@ def named_briefs(text, cwd, home):
     """Brief paths the dispatch text names: `Read and follow <path>` (must be
     readable) and any absolute `.md` path that exists. A `Report to <path>`
     target is where the child writes, not a brief, so it is not read."""
-    required, optional = [], []
-    for match in READ_AND_FOLLOW.finditer(text):
-        word = first_path(match.group(1))
+    seen, out = set(), []
+
+    def add(path):
+        key = os.path.realpath(path)
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+            if len(out) > MAX_BRIEFS:  # stop before more lookups: the cap refuses anyway
+                raise Refusal(f"the dispatch names more than {MAX_BRIEFS} brief files; the cap is {MAX_BRIEFS}")
+
+    for word in dict.fromkeys(path_at(text, match.end()) for match in READ_AND_FOLLOW.finditer(text)):
         if not word:
             continue  # `Read and follow <path to this file>` is a placeholder, not a path
         path = expand(word, home)
@@ -224,19 +281,17 @@ def named_briefs(text, cwd, home):
             if not cwd:
                 raise Refusal(f"named brief {word!r} is relative and the dispatch has no cwd")
             path = os.path.join(cwd, path)
-        required.append(path)
+        add(path)
+    checked = set()
     for start, word in words(text):
+        path = expand(word, home)
+        if not (path.endswith(".md") and os.path.isabs(path)) or path in checked:
+            continue
         if REPORT_TARGET.search(text[max(0, start - 40):start]):
             continue
-        path = expand(word, home)
-        if path.endswith(".md") and os.path.isabs(path) and os.path.isfile(path):
-            optional.append(path)
-    seen, out = set(), []
-    for path in required + optional:
-        key = os.path.realpath(path)
-        if key not in seen:
-            seen.add(key)
-            out.append(path)
+        checked.add(path)
+        if os.path.isfile(path):
+            add(path)
     return out
 
 
@@ -305,16 +360,17 @@ def judge(text, cwd, home, secrets, marker):
     return failed
 
 
-def names_antigravity(head, stream):
-    """Whether the word "antigravity" (any case) appears in `head` or the rest of
-    `stream`, read in chunks so an oversized input is never held whole."""
-    needle, tail = "antigravity", ""
-    chunk = head
+def may_name_antigravity(head, stream):
+    """Whether any JSON spelling of "antigravity" (see ENCODED_ANTIGRAVITY) appears
+    in `head` or the rest of `stream`, read in chunks so input past the bound is
+    never held whole. False proves no string in the input decodes to name an
+    Antigravity provider, whether or not the input parses."""
+    tail, chunk = "", head
     while chunk:
-        window = (tail + chunk).lower()
-        if needle in window:
+        window = tail + chunk
+        if ENCODED_ANTIGRAVITY.search(window):
             return True
-        tail = window[-(len(needle) - 1):]
+        tail = window[-(ENCODED_MAX - 1):]
         chunk = stream.read(SCAN_CHUNK)
     return False
 
@@ -323,16 +379,19 @@ def main():
     text = ""
     try:
         raw = sys.stdin.read(MAX_INPUT_CHARS + 1)
+        problem = None
         if len(raw) > MAX_INPUT_CHARS:
-            # Past any schema-valid batch. Only a child whose provider id holds the
-            # word can be an Antigravity child (the harness writes ASCII ids
-            # unescaped), so with no such word this gate has nothing to check.
-            if not names_antigravity(raw, sys.stdin):
+            problem = f"the hook input passes {MAX_INPUT_CHARS // (1024 * 1024)} MiB"
+        else:
+            try:
+                payload = json.loads(raw)
+            except (ValueError, RecursionError):
+                problem = "the hook input could not be parsed"
+        if problem:
+            if not may_name_antigravity(raw, sys.stdin):
                 print("{}")
                 return 0
-            raise Refusal(f"the hook input passes {MAX_INPUT_CHARS // (1024 * 1024)} MB "
-                          "and names antigravity")
-        payload = json.loads(raw)
+            raise Refusal(f"{problem} and may name antigravity")
         if not isinstance(payload, dict) or not isinstance(payload.get("tool_name"), str):
             raise ValueError("invalid tool payload")
         match = DISPATCH.match(payload["tool_name"])

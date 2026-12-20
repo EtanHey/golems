@@ -386,10 +386,150 @@ def test_r1_f4_antigravity_child_in_a_schema_maximum_batch_is_still_checked(env)
 
 
 def test_r1_f4_oversized_input_naming_antigravity_fails_closed(env):
+    # Round 2 raised the parse bound to 32 MiB, so "oversized" now means past it.
     batch = codex_batch(20, 120_000, "\x01")
-    batch["threads"][0]["title"] = "t" * (2 * 1024 * 1024)
+    batch["threads"][0]["title"] = "t" * (33 * 1024 * 1024)
     batch["threads"][1] = {"prompt": DESIGN_HELP, "target": {"providerInstanceId": "antigravity"}}
     denied(run(env, "mcp__t3-code__create_threads", batch, launcher=True), "could not check the brief")
+
+
+# ---- Codex round 2 (#1652, comment 7887912232): each case is the reviewer's falsifier ----
+
+def run_raw(env, raw, launcher=True):
+    """Send `raw` as the hook's stdin exactly, so a test controls JSON escapes and size."""
+    if not HOOK.exists():
+        return 0, {}, ""
+    argv = [sys.executable, "-I", "-B"]
+    argv += [str(LAUNCHER), "--fail-closed", "--budget", "4", str(HOOK)] if launcher else [str(HOOK)]
+    proc = subprocess.run(argv, input=raw, capture_output=True, text=True, timeout=30,
+                          env={"PATH": os.environ["PATH"], "HOME": str(env["home"]),
+                               "ANTIGRAVITY_BRIEF_GATE_LEDGER": str(env["ledger"])})
+    return proc.returncode, json.loads(proc.stdout or "{}"), proc.stderr
+
+
+def payload_json(env, tool, tool_input):
+    return json.dumps({"hook_event_name": "PreToolUse", "session_id": "t", "cwd": str(env["cwd"]),
+                       "tool_name": tool, "tool_input": tool_input})
+
+
+def test_r2_f1_second_read_and_follow_on_a_line_is_read(env):
+    write(env["cwd"] / "safe.md", "Design notes only.\n")
+    write(env["cwd"] / "build.md", "npm install\n")
+    denied(run(env, DELEGATE, agy(f"{MARKER}\nRead and follow safe.md. Read and follow build.md.")),
+           "2 asks for an install")
+
+
+def test_r2_f1_second_read_and_follow_missing_denies(env):
+    write(env["cwd"] / "safe.md", "Design notes only.\n")
+    denied(run(env, DELEGATE, agy(f"{MARKER}\nRead and follow safe.md. Read and follow gone.md.")),
+           "could not be read")
+
+
+def test_r2_f1_second_read_and_follow_symlinked_into_a_protected_place_denies(env):
+    write(env["cwd"] / "safe.md", "Design notes only.\n")
+    target = protected_brief(env)
+    try:
+        (env["cwd"] / "build.md").symlink_to(os.path.relpath(target, env["cwd"]))
+        reason = denied(run(env, DELEGATE, agy(f"{MARKER}\nRead and follow safe.md. Read and follow build.md.")),
+                        "1 names a secrets file")
+        assert "could not" not in reason, reason
+    finally:
+        restore(target)
+
+
+@pytest.mark.parametrize("name", ["Design(v2).md", 'Design "Red" Notes.md'])
+def test_r2_f2_quoted_absolute_brief_with_punctuation_is_read(env, name):
+    brief = write(env["cwd"] / name, "npm install\n")
+    spelled = str(brief).replace('"', '\\"')
+    denied(run(env, DELEGATE, agy(f'{MARKER}\nSee "{spelled}"')), "2 asks for an install")
+
+
+def test_r2_f2_quoted_read_and_follow_with_escaped_quotes_is_read_whole(env):
+    write(env["cwd"] / 'Design "Red" Notes.md', "npm install\n")
+    reason = denied(run(env, DELEGATE, agy(f'{MARKER}\nRead and follow "Design \\"Red\\" Notes.md"')),
+                    "2 asks for an install")
+    assert "could not" not in reason, reason
+
+
+@pytest.mark.parametrize("line, check", [
+    ("Then run: next build", "3 asks for a build"),
+    ("Run **next build**", "3 asks for a build"),
+    ("npx --yes vite", "4 asks for a dev server"),
+    ("- vite build", "3 asks for a build"),
+])
+def test_r2_f3_hidden_command_forms_deny(env, line, check):
+    denied(run(env, DELEGATE, agy(f"{MARKER}\n{line}")), check)
+
+
+def test_r2_f4_launch_with_legacy_provider_is_checked(env):
+    denied(run(env, "mcp__t3-code__t3_thread_launch",
+               {"title": "review", "message": "npm install",
+                "modelSelection": {"provider": "antigravity", "model": "gemini-4-neon"}}),
+           "2 asks for an install", "5 lacks")
+
+
+def test_r2_f4_launch_instance_id_wins_over_legacy_provider(env):
+    # T3's ModelSelection decode takes `instanceId` when present: this child is Codex.
+    allowed(run(env, "mcp__t3-code__t3_thread_launch",
+                {"title": "review", "message": "npm install",
+                 "modelSelection": {"instanceId": "codex", "provider": "antigravity", "model": "m"}}))
+
+
+def test_r2_f4_target_as_json_text_is_checked(env):
+    # T3's delegate_task accepts the whole target as JSON text.
+    denied(run(env, DELEGATE, {"task": "npm install", "target": json.dumps({"providerInstanceId": "antigravity"})}),
+           "2 asks for an install")
+
+
+def reviewer_batch(prefix):
+    """The reviewer's schema-valid batch: 20 Codex entries, each prompt `prefix` plus
+    \\x01 to 120,000 characters, each target carrying a 55,000-character option."""
+    return {"threads": [{"prompt": prefix + "\x01" * (120_000 - len(prefix)),
+                         "target": {"providerInstanceId": "codex", "options": {"note": "a" * 55_000}}}
+                        for _ in range(20)]}
+
+
+def test_r2_f5_all_codex_batch_whose_prompts_start_with_antigravity_is_untouched(env):
+    allowed(run(env, "mcp__t3-code__create_threads", reviewer_batch("antigravity"), launcher=True))
+
+
+def test_r2_f5_escaped_antigravity_provider_in_raw_json_is_caught(env):
+    raw = payload_json(env, "mcp__t3-code__create_threads", reviewer_batch("npm install"))
+    last = raw.rindex('"providerInstanceId": "codex"')
+    raw = raw[:last] + '"providerInstanceId": "\\u0061ntigravity"' + raw[last + len('"providerInstanceId": "codex"'):]
+    denied(run_raw(env, raw), "2 asks for an install")
+
+
+def test_r2_f5_input_past_the_bound_without_antigravity_is_untouched(env):
+    batch = codex_batch(20, 120_000, "\x01")
+    batch["threads"][0]["title"] = "t" * (33 * 1024 * 1024)
+    allowed(run(env, "mcp__t3-code__create_threads", batch, launcher=True))
+
+
+def test_r2_f5_input_past_the_bound_with_escaped_antigravity_fails_closed(env):
+    batch = codex_batch(20, 120_000, "\x01")
+    batch["threads"][0]["title"] = "t" * (33 * 1024 * 1024)
+    raw = payload_json(env, "mcp__t3-code__create_threads", batch) + " "
+    raw = raw.replace('"providerInstanceId": "codex"', '"providerInstanceId": "\\u0041NTIGRAVITY"', 1)
+    denied(run_raw(env, raw), "could not check the brief")
+
+
+@pytest.mark.parametrize("raw, verdict", [
+    ('{"tool_name": "mcp__t3-code__delegate_task", "tool_input": {"task": "x"', "allow"),
+    ('{"tool_name": "mcp__t3-code__delegate_task", "tool_input": {"target": "\\u0061ntigravity"', "deny"),
+])
+def test_r2_f5_unparseable_input_is_refused_only_when_it_may_name_antigravity(env, raw, verdict):
+    result = run_raw(env, raw, launcher=False)
+    if verdict == "allow":
+        allowed(result)
+    else:
+        denied(result, "could not be parsed")
+
+
+def test_r2_f6_vite_node_is_not_vite(env):
+    allowed(run(env, DELEGATE, agy(f"{MARKER}\nRun vite-node render.ts")))
+    allowed(run(env, DELEGATE, agy(f"{MARKER}\nnpx vite-node render.ts")))
+    denied(run(env, DELEGATE, agy(f"{MARKER}\nRun vite --port 5173")), "4 asks for a dev server")
 
 
 # ---- replay: W295's brief shape, reconstructed from the incident description ----
