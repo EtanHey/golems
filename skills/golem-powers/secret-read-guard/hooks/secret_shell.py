@@ -218,6 +218,81 @@ _QW_EXEC = re.compile(r"\b(\w+)\s*\(?\s*qw\s*([{(\[<]|[^\w\s{(\[<])")
 # a non-literal element of an inline-code argv list).
 RUNTIME_WORD = "__secret_guard_run_time_word__"
 PATHLIKE = re.compile(r"[^\s'\"`()<>;|&,=:{}\[\]]+")
+# Block-comment delimiters in JavaScript/TypeScript code (JSDoc `/** text */`).
+# As a path each reads as a glob under `/` or the shell's folder. Only these
+# four, only where a JS lexer finds a real block comment, and only for a JS
+# runner: Ruby `%q{**/}` / `%w[ */ ]` and Perl `qw( */ )` hand the same
+# characters to a real glob, and so does a JS string (`" */ ".trim()`).
+COMMENT_MARKS = frozenset(("/*", "/**", "/**/", "*/"))
+JS_RUNNERS = re.compile(r"node|nodejs|bun|deno")
+_JS_VALUE_END = frozenset(")]}_$")  # with letters and digits: a `/` after these divides
+
+
+def _js_block_comments(text):
+    """(openers, closers): offsets of each block comment's `/*` and `*/` in JS
+    code text, or None when the lexer can't tell (an unterminated string,
+    template, regex or comment), so nothing is skipped. States: code, `//`
+    comment, block comment, '...', "...", `...` (multiline; `${...}` stays
+    inside), and a regex literal with its [...] classes and escapes. Quotes
+    inside a comment start nothing."""
+    def line_end(start):
+        end = text.find("\n", start)
+        return n if end < 0 else end
+
+    openers, closers = set(), set()
+    i, n, prev = 0, len(text), ""
+    if text.startswith("#!"):  # a hashbang line
+        i = line_end(0)
+    while i < n:
+        c, two = text[i], text[i:i + 2]
+        if c.isspace():
+            i += 1
+        elif two == "//":
+            i = line_end(i)
+        elif two == "/*":
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return None
+            openers.add(i)
+            closers.add(end)
+            i = end + 2
+        elif c in "'\"`":
+            j = i + 1
+            while j < n and text[j] != c:
+                if c != "`" and text[j] == "\n":
+                    return None
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                return None
+            prev, i = c, j + 1
+        elif c == "/" and not (prev.isalnum() or prev in _JS_VALUE_END):
+            j, in_class = i + 1, False  # a regex literal
+            while j < n and (in_class or text[j] != "/"):
+                if text[j] == "\n":
+                    return None
+                if text[j] == "\\":
+                    j += 1
+                elif text[j] in "[]":
+                    in_class = text[j] == "["
+                j += 1
+            if j >= n:
+                return None
+            prev, i = "/", j + 1
+        else:
+            prev, i = c, i + 1
+    return openers, closers
+
+
+def _comment_delimiter(comments, start, token):
+    """Is `token`, found at `start`, a block comment's own opener or closer?"""
+    if comments is None or token not in COMMENT_MARKS:
+        return False
+    openers, closers = comments
+    if token == "*/":
+        return start in closers
+    return start in openers and (token != "/**/" or start + 2 in closers)
+
+
 REDIRECT_RE = re.compile(r"^\d*(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)$")
 HEREDOC_OPS = frozenset(("<<", "<<-"))
 
@@ -971,13 +1046,17 @@ def _private_code_reason(ctx, text, cwds):
     s = ctx.secrets
     if s.private_exempt or not s.private_dirs:
         return None
+    js = bool(JS_RUNNERS.fullmatch(getattr(text, "lang", "")))
     text = _without_own_transcript(ctx, str(text))
     joined = s.private_joined.search(text) if s.private_joined else None
     if joined:
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
                                      what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
-    for token in PATHLIKE.findall(text):
-        token = token.rstrip(".,")
+    comments = _js_block_comments(text) if js else None
+    for match in PATHLIKE.finditer(text):
+        token = match.group(0).rstrip(".,")
+        if _comment_delimiter(comments, match.start(), token):
+            continue  # JSDoc `/** text */`; the comment's text and string literals are still judged
         if token and ("/" in token or token.startswith("~")):
             reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
             if reason:
