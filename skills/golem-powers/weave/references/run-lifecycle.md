@@ -257,7 +257,8 @@ multiple heredocs on a line and missing delimiters still hold under
 `unsupported_shell_syntax`.
 
 `python3` and `python3.N` with `-c` (also after `env`, assignments or a bare
-`uv run`) leave the hold only when a static `ast` read proves the script
+`uv run`, but never inside `bash -c`, a heredoc read by a shell or a command
+substitution) leave the hold only when a static `ast` read proves the script
 launches nothing. The selector parses the script and never runs it. Every
 import is at top level and from the closed `PY_MODULES` list in `condense.py`,
 which gives a reason for each module. Every name is a listed builtin or bound
@@ -268,8 +269,13 @@ strings (`import … as`, arguments, `def`, `class`, `match` captures and
 `**rest`). Options other than `-B -E -I -P -S -s -u -q`, environment
 assignments outside `PY_SAFE_ENV`, any `$` expansion the shell could apply to
 the script text, a redirect anywhere on the line to any file but `/dev/null`
-(read-write `<>` and a redirect glued to the closing quote included) and output
-piped to another command keep the hold. A bare `python`, which may be Python 2,
+(read-write `<>`, a redirect glued to the closing quote, a second operator in a
+redirect's target and a quoted target included; only an unquoted `>&N` or `<&N`
+names a descriptor) and output piped to another command keep the hold. A
+`python -c` line inside a nested shell holds as `py_nested_shell`: the outer
+command can add a pipe, a redirect, an assignment or an expansion the inner line
+never sees. A configured prefix argument such as `--target=build` is matched
+whole inside the script. A bare `python`, which may be Python 2,
 and a relative interpreter path such as `./python3` hold as
 `py_interpreter_unmodelled`. Prefix words anywhere on the
 line, including a comment or string in the script, still hold as
@@ -282,7 +288,7 @@ A held Python line also counts `python_c_script` with one class: the first of
 `py_interpreter_unmodelled`, `py_option_unmodelled`, `py_env_unmodelled`,
 `py_shell_expansion`, `py_parse_error`, `py_process_api`, `py_dynamic_exec`,
 `py_import:<name>` (fixed list), `py_import_other`, `py_import_scope`,
-`py_file_write`, `py_piped_output`, `py_attr_other`, `py_name_other` and
+`py_file_write`, `py_piped_output`, `py_nested_shell`, `py_attr_other`, `py_name_other` and
 `py_prefix_words`. No script text, identifier, literal or
 hash reaches any output.
 

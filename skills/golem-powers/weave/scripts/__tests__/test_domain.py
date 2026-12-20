@@ -1137,7 +1137,6 @@ class Domain(unittest.TestCase):
         ("absolute", """/usr/local/bin/python3 -c 'print(1 + 1)'"""),
         ("env", """env PYTHONIOENCODING=utf-8 python3 -c 'print(1 + 1)'"""),
         ("argv_array", ["python3", "-c", "import sys; print(sys.argv)"]),
-        ("bash_c", '''bash -lc "python3 -c 'print(1 + 1)'"'''),
         ("dash_I", """python3 -I -c 'print(2 ** 10)'"""),
         ("dash_B", """python3 -B -c 'print(2 ** 10)'"""),
         ("grouped_Bc", """python3 -Bc 'print(2 ** 10)'"""),
@@ -1146,6 +1145,9 @@ class Domain(unittest.TestCase):
         ("discard_output", """python3 -c 'print(2 ** 10)' >/dev/null 2>&1"""),
         ("redirect_before_c", """python3 2>/dev/null </dev/null -c 'print(2 ** 10)'"""),
         ("stdout_to_stderr", """python3 -c 'print(2 ** 10)' 1>&2"""),
+        # W67 controls: input from a file, and a duplication with a space before the descriptor.
+        ("stdin_file", """python3 -c 'import sys; print(len(sys.stdin.read()))' < data.txt"""),
+        ("dup_spaced", """python3 -c 'print(2 ** 10)' 2>& 1"""),
     ]
     PY_HELD = [
         ("subprocess_list", """python3 -c 'import subprocess; subprocess.run(["demo", "build"])'""", "py_process_api"),
@@ -1230,6 +1232,22 @@ class Domain(unittest.TestCase):
         ("venv_option", """.venv/bin/python -u -c 'import os; os.system("x y")'""", "py_interpreter_unmodelled"),
         # Output piped into an interpreter that runs its stdin.
         ("piped_interpreter", """python3 -c 'print("x y")' | python3""", "py_piped_output"),
+        # W67, from Codex review r1 of 9ccc8025. Each case cleared there.
+        # r1 #1: an input redirect took the rest of its word, or the next word, whole as its target.
+        ("redirect_after_stdin", """python3 -c 'print(1 + 1)' </dev/null>out""", "py_file_write"),
+        ("redirect_after_stdin_spaced", """python3 -c 'print(1 + 1)' < /dev/null>out""", "py_file_write"),
+        # r1 #2: a quoted file named like a descriptor is a file, not a duplication.
+        ("redirect_quoted_fd", """python3 -c 'print(1 + 1)' > '&1'""", "py_file_write"),
+        ("redirect_quoted_amp", """python3 -c 'print(1 + 1)' >'&'1""", "py_file_write"),
+        ("redirect_quoted_dup_target", """python3 -c 'print(1 + 1)' >&'1'""", "py_file_write"),
+        # r1 #3-5: a nested shell can add a pipe, a redirect, an assignment or an outer expansion
+        # that the inner python line never sees, so python -c behind any nested shell holds.
+        ("bash_c", '''bash -lc "python3 -c 'print(1 + 1)'"''', "py_nested_shell"),
+        ("nested_piped", '''bash -c "python3 -c 'print(input()) # copy'" | python3''', "py_nested_shell"),
+        ("nested_redirect", '''bash -c "python3 -c 'print(input()) # copy'" >out''', "py_nested_shell"),
+        ("nested_env", '''PYTHONPATH=lib bash -c "python3 -c 'import json; print(1 + 1)'"''', "py_nested_shell"),
+        ("nested_outer_expansion", '''EXTRA='>out'; bash -c "python3 -c 'print(1 + 1)' $EXTRA"''', "py_nested_shell"),
+        ("nested_heredoc", "bash <<'E'\npython3 -c 'print(1 + 1)'\nE", "py_nested_shell"),
     ]
     # A relative path can name any program, so it never clears.
     PY_RELATIVE = ("""./python3 -c 'print(1 + 1)'""", """./python3 -I -c 'print(1 + 1)'""")
@@ -1283,6 +1301,61 @@ class Domain(unittest.TestCase):
         tokens = {kind for _, _, kind in self.PY_HELD}
         self.assertEqual(tokens, {k for k in parser.PY_CLASSES if not k.startswith("py_import:")} | {"py_import:pathlib"})
         self.assertEqual(parser.REASON_CLASSES["python_c_script"], set(parser.PY_CLASSES))
+
+    def test_python_c_substitution_holds(self):
+        # W67, r1 #3: a command substitution is a nested shell too; its output feeds the outer command.
+        for command in ('''echo "$(python3 -c 'print(1 + 1)')"''', """X=$(python3 -c 'print(1 + 1)')"""):
+            with self.subTest(command=command):
+                self.assertEqual(self.python_operations(command), (["adjudicate"], {
+                    "unknown_shell_wrapper": "python3", "python_c_script": "py_nested_shell"}))
+
+    def test_python_c_prefix_keeps_argument_boundaries(self):
+        # W67, r1 #6: a configured argument with punctuation, written whole inside the script, still
+        # holds as embedded_command_prefix. Parts split across Python syntax still hold too.
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        prefixes = {"build": ["demo", "--target=build"], "tag": ["demo", "tag:v1,v2"]}
+        held = ("""python3 -c 'print("demo --target=build")'""",
+                """python3 -c 'print(["demo", "--target=build"])'""",
+                """python3 -c 'print(1 + 1)  # demo tag:v1,v2'""",
+                """python3 -c 'print(1 + 1)' demo --target=build""")
+        for command in held:
+            with self.subTest(command=command):
+                causes = {}
+                self.assertEqual(list(parser.shell_operations(command, prefixes, causes=causes)), ["adjudicate"])
+                self.assertIn("embedded_command_prefix", causes)
+                self.assertEqual(causes["python_c_script"], "py_prefix_words")
+        # Controls: a different value, or the words as part of longer words, do not match.
+        for command in ("""python3 -c 'print("demo --target=builds")'""",
+                        """python3 -c 'print("xdemo --target=build")'"""):
+            with self.subTest(command=command):
+                self.assertEqual(list(parser.shell_operations(command, prefixes)), [])
+
+    def test_python_c_runtime_without_match_classes(self):
+        # W67, r1 #7: Python 3.9's ast has no Match* classes. Selection must not raise there.
+        import ast
+        import sys
+        import types
+        old = ast
+        fake = types.ModuleType("ast")
+        fake.__dict__.update({k: v for k, v in vars(old).items() if not k.startswith("Match")})
+        sys.modules["ast"] = fake
+        try:
+            spec = importlib.util.spec_from_file_location("condense_no_match", SCRIPTS / "condense.py")
+            parser = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(parser)
+        finally:
+            sys.modules["ast"] = old
+        self.assertFalse(hasattr(parser.ast, "MatchAs"))
+        self.assertEqual(list(parser.shell_operations("python3 -c 'print(1 + 1)'", self.PY_PREFIXES)), [])
+        for label, command, kind in self.PY_HELD:
+            if label.startswith("match_"):
+                with self.subTest(case=label):
+                    causes = {}
+                    self.assertEqual(list(parser.shell_operations(command, self.PY_PREFIXES, causes=causes)),
+                                     ["adjudicate"])
+                    self.assertEqual(causes["python_c_script"], kind)
 
     def test_python_c_diagnostics_no_leak(self):
         mark = "PRIVATE_MARK"
