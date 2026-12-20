@@ -1,6 +1,6 @@
 ---
 name: agent-routing-reload-gate
-description: "PreToolUse guard: T3 dispatches denied until /agent-routing is loaded, once per session and after every compaction. Triggers: agent-routing reload, dispatch after compaction."
+description: "Denies T3 dispatches until /agent-routing loads each session. Triggers: agent-routing reload, dispatch after compaction."
 disable-model-invocation: true
 ---
 
