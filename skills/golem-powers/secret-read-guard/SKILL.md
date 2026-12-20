@@ -1,6 +1,6 @@
 ---
 name: secret-read-guard
-description: Refuse secret values in tool input, reads that print secret files, helper output, keychain or env, and any access to agent session folders; masked reader.
+description: Refuse secret values in tool input, and reads that print secret files, helper output, keychain or env; masked reader.
 ---
 
 # Secret read guard
