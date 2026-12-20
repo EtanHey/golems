@@ -27,6 +27,8 @@ def message(role, content, **extra):
 
 ASK = message("user", "garden")
 ANSWER = message("assistant", "rain")
+TEXT_ASK = message("user", "pick a garden")
+SHAPE_LEVELS = 8
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
 NAME_UNLISTED = "--name-unlisted-types"
@@ -423,109 +425,281 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             producer.validate_api_request(dated("api-request-shape", shape=shape))
 
     def test_structural_shape_rules(self):
+        # Each shape also carries free text the unit shows, so only the named rule can hold it.
+        text = TEXT_ASK["message"]["content"]
+        deep = text
+        for _ in range(SHAPE_LEVELS):
+            deep = [deep]
         cases = [
-            ([], "not_object"), ({"n": [[[[[[[[]]]]]]]]}, "depth"),
-            ({"abcde": ["x"*64]*978}, "size"), ({"items": [0]*4097}, "list_length"),
-            ({"items": [{"bad name": 1}]}, "key_name"), ({"x"*65: 0}, "key_name"),
-            ({"n": float("inf")}, "leaf_type"),
-            ({"n": ["hidden words"]}, "leaf_text"), ({"n": 'hidden"quote'}, "leaf_text"),
-            ({"n": "x"*65}, "leaf_text"),
+            ([text], "not_object"), ({"n": deep}, "depth"), ({"n": [text] + [0]*4096}, "list_length"),
+            ({"items": [{"bad name": text}]}, "key_name"), ({"x"*65: text}, "key_name"),
+            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*65536}, "size"),
         ]
         for i, (shape, rule) in enumerate(cases):
             with self.subTest(case=i, rule=rule):
                 row = dated("api-request-shape", shape=shape, version="1.0-beta")
                 # The source reader rejects literal Infinity. A JSON exponent can still overflow binary64.
-                report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"],
+                report = self.invoke(TEXT_ASK, row, ANSWER, reason="unsupported_record", flags=["--name-api-fields"],
                                      encode_row=lambda r: json.dumps(r).replace("Infinity", "1e999"))
+                self.assertEqual(report["at"], "validate_api_request:527")
                 expected = [dict(key="shape", kind="shape_rule", shape=rule)]
-                if rule == "leaf_text":
-                    cause = {"hidden words": "char:space", 'hidden"quote': "char:dquote",
-                             "x"*65: "len:65-128"}
-                    leaf = shape["n"]
-                    token = cause[leaf[0] if isinstance(leaf, list) else leaf]
-                    expected[:0] = [dict(key="shape", kind="shape_leaf", shape=t)
-                                    for t in sorted([token, "leaves:1", "bytes:0-65536", "depth:1-8"])]
                 self.assertEqual(report["api_fields"], expected)
+                self.assertEqual(report["skipped"]["api-request-shape"], 0)
                 counts = self.count_holds([report], "--name-api-fields")
                 self.assertEqual(counts["api_fields"],
                                  {f"shape|{f['kind']}|{f['shape']}": 1 for f in expected})
                 output = json.dumps([report, counts])
-                self.assertFalse(any(s in output for s in ("hidden", "bad name", "x"*64, "1.0-beta")))
+                self.assertFalse(any(s in output for s in ("garden", "bad name", "x"*64, "1.0-beta")))
 
-    def test_shape_leaf_classes(self):
+    def test_shape_walk_exact_limits(self):
+        producer = load_producer()
+
+        def nest(levels):
+            value = 0
+            for _ in range(levels - 1):  # the root object is level 1
+                value = [value]
+            return {"n": value}
+
+        room = 65536 - len('{"n":""}')
+        for i, (shape, failure) in enumerate([
+            (nest(8), None), (nest(9), "depth"),
+            ({"n": [0]*4096}, None), ({"n": [0]*4097}, "list_length"),
+            ({"n": "x"*room}, None), ({"n": "x"*(room + 1)}, "size"),
+            # Escapes are charged as json.dumps writes them: two bytes for a tab, six for é.
+            ({"n": "\t"*(room // 2)}, None), ({"n": "\t"*(room // 2 + 1)}, "size"),
+            ({"n": "é"*(room // 6)}, None), ({"n": "é"*(room // 6 + 1)}, "size"),
+        ]):
+            with self.subTest(case=i):
+                self.assertEqual(producer.valid_shape(shape), failure)
+                row = dated("api-request-shape", shape=shape)
+                if failure:
+                    with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                        producer.validate_api_request(row)
+                else:
+                    producer.validate_api_request(row)
+        texts = set()
+        shape = {"a": ["x y", "ok", {"b": "x y", "c": 1.5, "d": None}, "é", True]}
+        self.assertIsNone(producer.valid_shape(shape, texts))
+        self.assertEqual(texts, {"x y", "é"})
+        self.assertEqual(producer.validate_api_request(dated("api-request-shape", shape=shape)), {"x y", "é"})
+
+    def test_covered_shape_admitted(self):
+        marker = "SyntheticNode_7"
+        command = {"command": "ls -la\n", "flags": ["sun", "é ü"]}
+        call = message("assistant", [dict(type="tool_use", id="a", name="shell", input=command)])
+        result = message("user", [dict(type="tool_result", tool_use_id="a", content="sun shine " * 3)])
+        thought = "deep private thought"
+        answer = message("assistant", [dict(type="thinking", thinking=thought, signature="s"),
+                                       dict(type="text", text="rain falls today")])
+        shape = {"system": marker, "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "pick a garden"}]},
+            {"role": "assistant", "content": [{"type": "tool_use", "input": command}]},
+            {"role": "user", "content": "sun shine"},  # part of the tool result
+            # Thinking text never covers (test_coverage_admission_table), so the shape leaves it out.
+            {"role": "assistant", "content": [{"type": "text", "text": "rain falls today"}]}]}
+        deep = "a garden"
+        for _ in range(SHAPE_LEVELS - 2):  # the deepest list the eight-level limit allows here
+            deep = [deep]
+        rows = [dated("api-request-shape", shapeHash="a"*16, version="2.1.0", shape=shape),
+                TEXT_ASK, call, result, dated("api-request-shape", shape=dict(shape, tail=deep)), answer]
+        events = self.invoke(*rows)
+        baseline = ClaudeProducer()
+        baseline.setUp()
+        self.addCleanup(baseline.doCleanups)
+        plain = baseline.invoke(TEXT_ASK, call, result, answer)
+        lines = {1: 2, 2: 3, 3: 4, 4: 6}
+        self.assertEqual(events, [dict(e, native_line=lines[e["native_line"]]) for e in plain])
+        for key in ("events", "body_bytes", "excluded_reasoning"):
+            self.assertEqual(self.report[key], baseline.report[key])
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 2)
+        for value in (marker, thought):
+            self.assertNotIn(value, json.dumps(self.report))
+            for path in self.output.rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(value.encode(), path.read_bytes(), path)
+
+    def test_short_token_shape_limits_hold(self):
+        # Structure strings need no coverage, so the walk limits are all that bound them, as on master.
+        words = [f"w{i}" for i in range(5000)]
+        word = "w0"
+        for _ in range(SHAPE_LEVELS):
+            word = [word]
+        for shape, rule in [({"m": words}, "list_length"), ({"m": word}, "depth"),
+                            ({f"k{i}": words[:4000] for i in range(3)}, "size")]:
+            with self.subTest(rule=rule):
+                row = dated("api-request-shape", shape=shape)
+                report = self.invoke(ASK, row, ANSWER, reason="unsupported_record", flags=["--name-api-fields"])
+                self.assertEqual(report["at"], "validate_api_request:527")
+                self.assertEqual(report["api_fields"], [dict(key="shape", kind="shape_rule", shape=rule)])
+                self.assertEqual(report["skipped"]["api-request-shape"], 0)
+
+    def test_skipped_row_text_covers_nothing(self):
+        # The marker is the only uncovered string, so counting a skipped row's text as shown admits the unit.
+        marker = "private uncovered marker"
+        shape = dated("api-request-shape", shape={"messages": [{"content": "pick a garden"}], "system": marker})
+        for label, carrier in [("queue", dict(QUEUE, operation="enqueue", content=marker)),
+                               ("attachment", dated("attachment", attachment=dict(type="file", content=marker)))]:
+            with self.subTest(carrier=label):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                report = case.invoke(TEXT_ASK, carrier, shape, ANSWER, reason="uncovered_text",
+                                     flags=["--name-api-fields"])
+                self.assertEqual(report["api_fields"],
+                                 [dict(key="shape", kind="shape_leaf", shape=t) for t in ("char:space", "leaves:1")]
+                                 + [dict(key="shape", kind="shape_rule", shape="uncovered_text")])
+                self.assertEqual(report["skipped"]["api-request-shape"], 1)
+                self.assertNotIn("marker", json.dumps(report))
+        # Control: the same marker in a projected record covers the shape.
+        case = ClaudeProducer()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.invoke(TEXT_ASK, shape, message("assistant", marker))
+        self.assertEqual(case.report["skipped"]["api-request-shape"], 1)
+
+    def test_thinking_sibling_text_covers_nothing(self):
+        # The selector prefers a thinking block's text over its thinking, and the projection drops the block.
+        marker = "hidden marker"
+        shape = dated("api-request-shape", shape={"t": marker})
+        for label, block in [("text", dict(type="thinking", thinking="other", text=marker)),
+                             ("empty_refusal", dict(type="thinking", thinking=marker, refusal=""))]:
+            with self.subTest(sibling=label):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                report = case.invoke(ASK, shape, message("assistant", [block, dict(type="text", text="rain")]),
+                                     reason="unsupported_block")
+                self.assertRegex(report["at"], r"^validate_blocks:\d+$")
+                self.assertEqual(report["block_type"], "thinking")
+                self.assertNotIn("marker", case.stdout.decode())
+        # Controls (without the sibling, and the marker in thinking alone): test_coverage_admission_table.
+
+    def test_coverage_admission_table(self):
+        # Coverage comes only from text a reader is shown. The projection excludes thinking.
+        marker = "hidden marker"
+        shape = dated("api-request-shape", shape={"t": marker})
+        for label, blocks, reason in [
+                ("visible", [dict(type="thinking", thinking="other"), dict(type="text", text=f"a {marker} here")],
+                 None),
+                ("thinking_only", [dict(type="thinking", thinking=f"a {marker} here"), dict(type="text", text="rain")],
+                 "uncovered_text"),
+                ("absent", [dict(type="thinking", thinking="other"), dict(type="text", text="rain")],
+                 "uncovered_text")]:
+            with self.subTest(case=label):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                case.invoke(ASK, shape, message("assistant", blocks), reason=reason)
+                self.assertEqual(case.report["skipped"]["api-request-shape"], 1)
+                self.assertEqual(case.report["excluded_reasoning"], 1)
+                if reason:
+                    self.assertRegex(case.report["at"], r"^covered:\d+$")
+                    self.assertNotIn("marker", case.stdout.decode())
+                    self.assertEqual(list(case.output.parent.iterdir()), [])
+
+    def test_uncovered_text_site_pair_counts(self):
+        # Only the coverage check holds with uncovered_text, and it holds with nothing else.
+        producer = load_producer()
+        genuine = self.invoke(ASK, dated("api-request-shape", shape={"n": ["a b"]}), reason="uncovered_text")
+        self.assertEqual(self.count_holds([genuine]),
+                         {"histogram": {"uncovered_text": {genuine["at"]: {"api-request-shape": 1}}}})
+        self.assertEqual(self.count_holds([genuine], "--name-api-fields")["api_fields"], {})
+        impossible = dict(admitted=False, held="uncovered_text", at="validate_api_request:527",
+                          record_type="api-request-shape")
+        for bad in (impossible, dict(genuine, held="unsupported_record")):
+            for flags in ((), ("--name-api-fields",)):
+                with self.subTest(at=bad["at"], held=bad["held"], flags=flags):
+                    with self.assertRaises(producer.Hold):
+                        producer.batch_counts([json.dumps(bad)], name_api_fields=bool(flags))
+                    result = subprocess.run([sys.executable, "-I", "-B", CLI, "--counts", *flags],
+                                            input=json.dumps(bad) + "\n", capture_output=True, text=True,
+                                            timeout=10, env={"PATH": "/usr/bin:/bin"})
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(result.returncode, 2, result.stdout)
+                    self.assertEqual(json.loads(result.stdout)["held"], "scope")
+
+    def test_uncovered_shape_holds(self):
+        marker = "private uncovered marker"
+        # Text that only a skipped row carries covers nothing.
+        rows = [TEXT_ASK, dict(QUEUE, operation="enqueue", content=marker),
+                dated("attachment", attachment=dict(type="file", content=marker)),
+                dated("api-request-shape", shape={"messages": [{"content": "pick a garden"}], "system": marker,
+                                                  "note": "garden\tpath", "more": "pick a garden!"}),
+                ANSWER]
+        plain = self.invoke(*rows, reason="uncovered_text")
+        self.assertRegex(plain["at"], r"^covered:[1-9]\d*$")
+        self.assertEqual(plain["record_type"], "api-request-shape")
+        self.assertEqual(plain["skipped"]["api-request-shape"], 1)
+        self.assertEqual(plain["events"], 2)
+        named = self.invoke(*rows, reason="uncovered_text", flags=["--name-api-fields"])
+        tokens = ["char:control", "char:exclam", "char:space", "leaves:2-15"]
+        self.assertEqual(named.pop("api_fields"),
+                         [dict(key="shape", kind="shape_leaf", shape=t) for t in tokens]
+                         + [dict(key="shape", kind="shape_rule", shape="uncovered_text")])
+        self.assertEqual(named, plain)
+        counts = self.count_holds([plain, plain], "--name-api-fields")
+        self.assertEqual(counts["histogram"], {"uncovered_text": {plain["at"]: {"api-request-shape": 2}}})
+        self.assertEqual(counts["api_fields"], {})
+        named = self.invoke(*rows, reason="uncovered_text", flags=["--name-api-fields"])
+        counts = self.count_holds([named], "--name-api-fields")
+        self.assertEqual(counts["api_fields"], {f"shape|shape_leaf|{t}": 1 for t in tokens}
+                         | {"shape|shape_rule|uncovered_text": 1})
+        output = json.dumps([plain, named, counts]) + self.stdout.decode()
+        for value in ("private", "marker", "garden", "path"):
+            self.assertNotIn(value, output)
+        self.assertEqual(list(self.output.parent.iterdir()), [])
+
+    def test_covered_shape_envelope(self):
+        shape = {"t": "pick a garden"}
+        for fields, reason in [(dict(sessionId="other"), "identity"), (dict(agentId="a"), "identity"),
+                               (dict(cwd="/elsewhere"), "other_cwd"), (dict(timestamp=END), "cutoff"),
+                               (dict(shapeHash="sha256:bad"), "unsupported_record"),
+                               (dict(system="pick a garden"), "unsupported_record")]:
+            with self.subTest(fields=fields):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                row = dict(dated("api-request-shape", shape=shape), **fields)
+                report = case.invoke(TEXT_ASK, row, ANSWER, reason=reason)
+                self.assertEqual(report["skipped"]["api-request-shape"], 0)
+                self.assertEqual(report["record_type"], "api-request-shape")
+
+    def test_uncovered_leaf_classes(self):
         for items, tokens in [
             (["a b", {"x": "|"}], ["char:space", "char:pipe", "leaves:2-15"]),
             (["a |", "ok"], ["char:space", "char:pipe", "leaves:1"]),
             (["a"*70], ["len:65-128", "leaves:1"]),
             (["é", "\t", "\x7f"], ["char:non_ascii", "char:control", "leaves:2-15"]),
-            (["x"*129]*16, ["len:129-1024", "leaves:16-128"]),
-            (["x"*1025] + ["|"]*128, ["char:pipe", "len:1025+", "leaves:129+"]),
+            ([f"{i:02d}" + "x"*129 for i in range(16)], ["len:129-1024", "leaves:16-128"]),
+            (["x"*1025] + ["|"*(i + 1) for i in range(128)],
+             ["char:pipe", "len:1025+", "len:65-128", "leaves:129+"]),
         ]:
             with self.subTest(tokens=tokens):
                 row = dated("api-request-shape", shape={"n": items})
-                plain = self.invoke(ASK, row, reason="unsupported_record")
-                # Complete default stdout on db80781f, including the newline.
-                self.assertEqual(hashlib.sha256(self.stdout).hexdigest(),
-                                 "de53ba76fdeef7e351a80d1194734442bd8f5d72e2845c540383b048a7c92726")
-                named = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
-                expected = [dict(key="shape", kind="shape_leaf", shape=t) for t in sorted(tokens + ["bytes:0-65536", "depth:1-8"])]
-                expected.append(dict(key="shape", kind="shape_rule", shape="leaf_text"))
+                plain = self.invoke(ASK, row, reason="uncovered_text")
+                named = self.invoke(ASK, row, reason="uncovered_text", flags=["--name-api-fields"])
+                expected = [dict(key="shape", kind="shape_leaf", shape=t) for t in sorted(tokens)]
+                expected.append(dict(key="shape", kind="shape_rule", shape="uncovered_text"))
                 self.assertEqual(named.pop("api_fields"), expected)
                 self.assertEqual(named, plain)
 
-    def test_shape_leaf_bounds(self):
-        producer = load_producer()
-        marker = "SyntheticMarker"
-
-        def nested(depth):
-            tail = 0
-            for _ in range(depth - 2):  # root object and outer list already count
-                tail = [tail]
-            return tail
-
-        for case, tail, expected in [
-            ("100 KiB", "x"*102400, {"len:1025+", "leaves:2-15", "bytes:65537-262144", "depth:1-8"}),
-            ("5 MiB", "x"*(5 << 20), {"walk:size", "bytes:4194305+", "depth:1-8"}),
-            ("escaped", "\t"*32768, {"char:control", "len:1025+", "leaves:2-15",
-                                     "bytes:65537-262144", "depth:1-8"}),
-            ("depth 12", nested(12), {"leaves:1", "bytes:0-65536", "depth:9-16"}),
-            ("depth 40", nested(40), {"walk:depth", "bytes:0-65536", "depth:33+"}),
-            ("long list", [0]*70000, {"walk:list_length", "bytes:0-65536", "depth:1-8"}),
-        ]:
-            with self.subTest(case=case):
-                row = dated("api-request-shape", shape={marker: [marker + " ", tail]})
-                report = producer.add_api_fields(dict(held="unsupported_record", at="validate_api_request:527",
-                                                      record_type=row["type"]), row)
-                counts = list(producer.api_field_counts(report))
-                self.assertNotIn(marker, json.dumps([report, counts]))
-                self.assertCountEqual(counts, ["shape|shape_rule|leaf_text"] +
-                                      ["shape|shape_leaf|" + t for t in expected | {"char:space"}])
-
-    def test_shape_leaf_exact_limits(self):
-        producer = load_producer()
-        for size, bucket in [(65536, "0-65536"), (65537, "65537-262144"),
-                             (262144, "65537-262144"), (262145, "262145-1048576"),
-                             (1048576, "262145-1048576"), (1048577, "1048577-4194304"),
-                             (4194304, "1048577-4194304")]:
-            with self.subTest(size=size):
-                shape = {"x": " "*(size - 8)}
-                self.assertEqual(producer.shape_leaf_classes(shape),
-                                 {"char:space", "len:1025+", "leaves:1", "bytes:" + bucket, "depth:1-8"})
-        tail = [" "]*65536
-        for _ in range(30):
-            tail = [tail]
-        self.assertEqual(producer.shape_leaf_classes({"x": tail}),
-                         {"char:space", "leaves:129+", "bytes:262145-1048576", "depth:17-32"})
-
     def test_shape_leaf_counts_closed(self):
         producer = load_producer()
-        field = dict(key="shape", kind="shape_leaf", shape="char:space")
-        row = dict(held="unsupported_record", at="validate_api_request:527",
-                   record_type="api-request-shape", api_fields=[field])
-        self.assertEqual(list(producer.api_field_counts(row)), ["shape|shape_leaf|char:space"])
-        for bad in (dict(row, record_type="api-request"), dict(row, api_fields=[dict(field, key="version")]),
-                    dict(row, api_fields=[dict(field, shape="char:unknown")])):
-            with self.assertRaises(producer.Hold):
+        leaf = dict(key="shape", kind="shape_leaf", shape="char:space")
+        rule = dict(key="shape", kind="shape_rule", shape="uncovered_text")
+        row = dict(held="uncovered_text", at="covered:1", record_type="api-request-shape", api_fields=[leaf, rule])
+        self.assertEqual(list(producer.api_field_counts(row)),
+                         ["shape|shape_leaf|char:space", "shape|shape_rule|uncovered_text"])
+        site = dict(held="unsupported_record", at="validate_api_request:527")
+        for bad in (dict(row, record_type="api-request"), dict(row, api_fields=[dict(leaf, key="version")]),
+                    dict(row, api_fields=[dict(leaf, shape="char:unknown")]), dict(row, held="unsupported_record"),
+                    dict(row, at="validate_api_request:527"), dict(row, **site), dict(row, **site, api_fields=[rule]),
+                    dict(row, api_fields=[dict(rule, shape="depth")]),
+                    dict(row, api_fields=[dict(key="shapeHash", kind="pattern_mismatch", shape="hex/1-15")]),
+                    *(dict(row, api_fields=[dict(leaf, shape=old)])
+                      for old in ("bytes:0-65536", "depth:1-8", "walk:size")),
+                    dict(row, **site, api_fields=[dict(rule, shape="leaf_text")])):
+            with self.subTest(bad=bad), self.assertRaises(producer.Hold):
                 list(producer.api_field_counts(bad))
 
     def test_structural_shape_nan(self):

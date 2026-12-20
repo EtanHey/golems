@@ -5,14 +5,38 @@ to the Trash or deleting it from an interpreter one-liner is a workaround. When 
 goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
 directories and individually verified archived files under your home after checks, and logs every verdict.
 
-```sh
-scripts/guarded-remove --manifest rollback.json                    # preview, prints an id
-scripts/guarded-remove --manifest rollback.json --apply --preview <id>
-```
+## Which copy to run
+
+One route, the same on both Macs:
+
+1. If `~/.golems/current/scripts/guarded-remove` exists, run that one: the reviewed,
+   released copy the golems installer put there.
+
+   ```sh
+   ~/.golems/current/scripts/guarded-remove --manifest rollback.json                   # preview, prints an id
+   ~/.golems/current/scripts/guarded-remove --manifest rollback.json --apply --preview <id>
+   ```
+
+2. Until an installed release carries it, run the golems root checkout's copy, with that
+   checkout clean (`git status --porcelain` prints nothing) and its `HEAD` equal to
+   `origin/master` after a fetch, using Homebrew's Python:
+
+   ```sh
+   /opt/homebrew/bin/python3 <golems root>/scripts/guarded-remove --manifest rollback.json
+   ```
+
+Never run a worktree's or a feature branch's copy. Preview and apply with the same copy: a
+preview records the sha256 of the remover that made it, and apply refuses a preview made by
+other remover bytes (see [Preview, then apply](#preview-then-apply)).
 
 It needs Python 3.11 or newer (the removal goes through directory file descriptors) and
 refuses to run on anything older. The shebang is `/usr/bin/env python3`, which is Homebrew's
 3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
+
+The release ships the two lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`
+and `scripts/lib/retired-checkouts.txt` (`scripts/release/shipped-paths.json`). It finds them
+through its resolved path, so `~/.golems/current/scripts/guarded-remove` reads them from the
+release directory `current` points at.
 
 Exit 0: every entry ELIGIBLE (preview) or REMOVED (apply). Exit 1: at least one entry
 refused, skipped (apply: refused at preview) or failed. Exit 2: the manifest, the preview or
@@ -62,7 +86,7 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
@@ -74,6 +98,60 @@ packs extended attributes as AppleDouble members (`._name` beside `name`); those
 attributes on extraction, not files, so a `._name` member is ignored only when `name` is
 also in the zip. Extended attributes are not compared on either side. A release asset that
 cannot be read (for example a broken zip) refuses the entry.
+
+## `build-output` inside `.build.noindex`
+
+VoiceLayer keeps `<checkout>/.build.noindex` as a mixed parent: SwiftPM build folders sit beside QA
+evidence (captures, stills, review shots), Git bundles, scripts and model files. So:
+
+- **The parent never goes as one row.** A `build-output` row for `.build.noindex` is refused, and the
+  refusal names what it holds: the entries that are not proven SwiftPM build folders (up to five,
+  with a count), the model files found anywhere inside, and the build folders that can go one row each.
+  This holds even when every entry is a build folder; list those folders instead.
+- **A folder directly inside it goes as its own `build-output` row** when it is a proven SwiftPM build folder:
+  - its top level holds only names SwiftPM writes, each as the one entry type SwiftPM gives it, or Finder's
+    `.DS_Store` file. One other name, such as a capture, a log, an `.app` or a suffixed triple
+    (`arm64-apple-macosx.app`, `arm64-apple-macosx-release.zip`), refuses it and is named, and so does a known
+    name of the wrong type (a `debug.yaml/` folder, an `out` file), with both types in the reason:
+
+    | Type | Names |
+    |---|---|
+    | file | `.lock`, `workspace-state.json`, `debug.yaml`, `release.yaml`, `plugin-tools.yaml`, `build.db`, `manifest.pif`, `.buildSystem_debug`, `.buildSystem_release`, `CACHEDIR.TAG`, `.DS_Store` |
+    | directory | `artifacts`, `checkouts`, `repositories`, `index-build`, `out`, `plugins`, `prebuilts`, `arm64-apple-macosx`, `x86_64-apple-macosx` |
+    | symlink | `debug`, `release` (SwiftPM points them at the products; they are unlinked, never followed) |
+
+  - **Triples are exact.** The native build system names its products folder
+    `Triple.platformBuildPathComponent`, which on Darwin is the triple without its OS version
+    (swift-package-manager `Sources/SPMBuildCore/Triple+Extensions.swift`). The real native builds on the M4
+    match it: `arm64-apple-macosx/` holding `debug/` and `release/`. So only `arm64-apple-macosx` and
+    `x86_64-apple-macosx` count, as directories, and a triple folder holds only `debug/` and `release/`
+    directories (plus `.DS_Store`). Any other triple, such as `x86_64-unknown-linux-gnu`, refuses the folder;
+  - `workspace-state.json` reads as SwiftPM workspace state (a JSON object with an integer `version` and an
+    `object` object);
+  - it has a build plan or build products: `debug.yaml` or `release.yaml` (the native build system), a triple
+    folder holding a `debug/` or `release/` folder, or `manifest.pif` with an `out/` folder (the Swift Build
+    backend). An empty triple folder is not products;
+  - `.build.noindex` is at the top of a Git checkout (`git rev-parse --show-toplevel` from the checkout is
+    exactly its parent), Git tracks no file in the folder, lists no unignored file in it, and ignores it.
+- **Name lists inside a proven build folder.** Every deny list stays on, with two exceptions for files whose
+  whole path is one SwiftPM writes:
+  - `build.db` at the folder top, in `index-build/`, or in `…/Intermediates.noindex/XCBuildData/` is not a
+    database for the database list;
+  - an index-store record `…/v5/records/<BB>/<source name>-<hash>` (the hash 8–16 upper-case letters and digits,
+    `<BB>` its last two characters) or unit `…/v5/units/<name>-<hash>` is exempt from the database, backup and
+    secret name lists. Those files are named after the SDK headers the compiler indexed
+    (`NSURLCredential.h-…`, `BackupCore.h-…`, `CKServerChangeToken.o-…`).
+
+  The model and session-history lists are never lifted, and every structural refusal still applies, so a
+  build folder holding `silero_vad.onnx`, a `.env` or a file in `records/` without the record shape is refused.
+  On this M4 the real `swift` build folder (1.0 GiB, 10,188 files) holds 13 index records with such names and one
+  `build.db`.
+- **A folder deeper down** (for example `.build.noindex/m4-push/pr1`) has no such rule: only the name list applies.
+
+The rule lives in the remover, not in `scripts/lib/trim-build-output-names.txt`. That file also feeds
+`trim-builds` (which protects `.build.noindex` and every `.build*` name but `.build`) and
+`scripts/lib/worktree-archive.py`, whose strict close drops a listed name whole when it sits at the checkout
+top. Listing `.build.noindex` there would drop a mixed parent, evidence included. A test keeps the name off that file.
 
 ## `release-asset-copy`: copies of published files
 
@@ -310,7 +388,8 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+The deny lists apply in full to `build-output` (except the SwiftPM build-database and index-store names
+[inside `.build.noindex`](#build-output-inside-buildnoindex)), `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
@@ -321,12 +400,20 @@ missing or changed file refuses the bundle. The structural refusals above still 
 
 Preview evaluates every entry and prints `verdict, bytes, kind, path, why`. It writes
 `~/.golems/guarded-remove/previews/<id>.json`, binding the sha256 of the exact manifest bytes,
-the host, and for each eligible entry the root directory's device and inode plus a digest of
-its tree identity (the root's device, and every entry's inode, mtime, size and mode). The id
-is a hash of that record. A preview from an earlier version of the tool is refused.
+the host, the sha256 of the remover script's own bytes (`script_sha256`), and for each
+eligible entry the root directory's device and inode plus a digest of its tree identity (the
+root's device, and every entry's inode, mtime, size and mode). The id is a hash of that
+record. A preview from an earlier version of the tool is refused.
+
+The previews and receipts live in the home, not in a release, so a `~/.golems/current` flip
+leaves them in place. A preview made by one copy of the remover applies only with a copy
+whose bytes are the same: after `current` flips to a release whose remover differs, or when
+switching between the checkout copy and the release copy, apply refuses with
+`preview was made by a different guarded-remove`; preview again with the copy you will apply
+with. A preview with no `script_sha256` (made before this check existed) is refused the same way.
 
 `--apply --preview <id>` refuses unless the preview exists on this host, is under 24 hours old,
-and the manifest bytes are unchanged. It then reruns every check (including the release
+the manifest bytes are unchanged and the remover's bytes match the preview's. It then reruns every check (including the release
 download and comparison). If any entry that was eligible at preview is no longer eligible, or
 its root or tree identity moved, nothing is removed. Entries refused at preview are skipped
 (and the run exits 1).

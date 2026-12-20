@@ -30,6 +30,9 @@ The archive preserves these repo-relative paths:
   dependencies, taken from the commit's root package metadata
 - `scripts/release/install.sh` and `release-gate.json`: bootstrap/update and
   the wizard's artifact classification
+- `scripts/guarded-remove` with the two lists it reads next to itself,
+  `scripts/lib/trim-build-output-names.txt` and `scripts/lib/retired-checkouts.txt`,
+  so agents run `~/.golems/current/scripts/guarded-remove` (`docs/guarded-remove.md`)
 
 Tests, evals, fixtures, docs.local, private directories, environment/secret files,
 keys, caches and node_modules are excluded. Public code such as

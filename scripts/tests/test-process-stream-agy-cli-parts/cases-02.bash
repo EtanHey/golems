@@ -144,16 +144,9 @@ function split_case_031() {
 
     cat > "$FAKE_BIN/agy" <<'SH'
 #!/bin/bash
-lock="${AGY_COUNT_FILE}.lock"
-while ! mkdir "$lock" 2>/dev/null; do
-    sleep 0.01
-done
-count=0
-[ -f "$AGY_COUNT_FILE" ] && count="$(cat "$AGY_COUNT_FILE")"
-count=$((count + 1))
-printf '%s\n' "$count" > "$AGY_COUNT_FILE"
-rmdir "$lock"
-if [ "$count" -eq 1 ]; then
+# The first caller wins the create with the shell's own O_EXCL open (noclobber);
+# a coreutils mkdir lock is not exclusive under uutils mkdir.
+if ( set -C; : > "$AGY_FIRST_CALL_FILE" ) 2>/dev/null; then
     printf '{"score":9,"type":"hype","title":"First Candidate Scores","summary":"The first candidate scores before the second candidate fails."}\n'
     exit 0
 fi
@@ -173,7 +166,7 @@ SH
         PATH="$FAKE_BIN:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         HOME="$TMPDIR_/home" \
         AGY_ARGS_FILE="$AGY_ARGS_FILE" \
-        AGY_COUNT_FILE="$TMPDIR_/agy-count.txt" \
+        AGY_FIRST_CALL_FILE="$TMPDIR_/agy-first-call" \
         STREAM_WHATSAPP_NOTIFY=0 \
         "$PROCESS_STREAM" "$stream_dir/video.mp4"
 
