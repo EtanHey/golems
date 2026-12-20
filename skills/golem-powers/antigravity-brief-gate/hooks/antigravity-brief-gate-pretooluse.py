@@ -24,7 +24,13 @@ from hashlib import sha256
 SKILLS_DIR = os.path.dirname(os.path.dirname(_HERE))
 HARD_RULES = os.path.join(SKILLS_DIR, "agent-routing", "references", "antigravity-hard-rules.md")
 SECRET_PATHS = os.path.join(SKILLS_DIR, "secret-read-guard", "hooks", "secret_paths.py")
-MAX_INPUT_BYTES = 1024 * 1024
+# The whole hook input, sized to the largest batch the T3 schema allows: 20
+# create_threads entries x 120,000 characters, each at most six JSON characters
+# (`\u0001`), plus 1 MiB for the other fields. A dispatch with no Antigravity
+# child is never refused for its size: past this bound the rest is scanned for
+# the word "antigravity" and allowed when it is absent.
+MAX_INPUT_CHARS = 20 * 120_000 * 6 + 1024 * 1024
+SCAN_CHUNK = 1024 * 1024
 MAX_BRIEFS = 5
 MAX_BRIEF_BYTES = 256 * 1024
 
@@ -34,9 +40,14 @@ ANTIGRAVITY = re.compile(r"^antigravity(?:[-_].*)?$", re.IGNORECASE)
 
 # Commands are matched case-sensitively, as a shell would run them, so prose
 # such as "a Vite app" does not trip a check. `next` and `vite` are also plain
-# words ("the next build"), so they count only in command position: at a line or
-# code-span start, after a shell operator, or after a package runner.
-COMMAND_START = r"(?:^\s*(?:\$\s+)?|[`;|&]\s*|\b(?:npx|bunx|pnpm\s+exec|pnpm\s+dlx|pnpm|yarn)\s+)"
+# words ("the next build"), so they count only in command position: at a line,
+# list-item or code-span start, after a shell operator, after a package runner,
+# or right after an instruction verb ("Run next build", "Start vite").
+COMMAND_START = (r"(?:^[ \t]*(?:[$>][ \t]+)?(?:(?:\d+[.)]|[-*+])[ \t]+)?|[`;|&]\s*"
+                 r"|\b(?:npx|bunx|pnpm\s+exec|pnpm\s+dlx|pnpm|yarn)\s+"
+                 r"|\b(?i:run|start|launch|execute|exec|invoke|then|try)\s+`?)")
+# After a bare `vite`: the end of the command, a flag, or a positional root path.
+VITE_ARGS = r"(?=[.!]?[ \t]*$|\s*[`;|&]|\s*-|\s+(?:\.{1,2}/|/|~/|[\w.-]+/))"
 INSTALL = [re.compile(p) for p in (
     r"\bnpm\s+(?:ci|install|i)\b",
     r"\b(?:pnpm|bun|yarn)\s+(?:install|add|i)\b",
@@ -58,14 +69,18 @@ DEV_SERVER = [re.compile(p, re.MULTILINE) for p in (
     COMMAND_START + r"next\s+dev\b",
     r"\b(?:npx|bunx|pnpm\s+exec|pnpm\s+dlx|pnpm|yarn)\s+vite\b",
     r"\bvite\s+(?:dev|serve|preview)\b",
-    # `vite` run on its own: at a line or code-span start, or after a shell operator.
-    r"(?:^\s*(?:\$\s+)?|[`;|&]\s*)vite(?=\s*(?:$|[`;|&]|-))",
+    # `vite` run on its own, in command position.
+    COMMAND_START + r"vite" + VITE_ARGS,
 )]
 
 TOKEN = re.compile(r"[^\s`'\"<>()\[\],;|&=]+")
-READ_AND_FOLLOW = re.compile(r"\bread\s+and\s+follow\s+[`'\"]?([^\s`'\"<>]+)", re.IGNORECASE)
-REPORT_TARGET = re.compile(r"\breport\s+to\s+[`'\"]?$", re.IGNORECASE)
+# A quoted or code-span path may hold spaces ("/abs/Design Notes.md"): the whole
+# span is one candidate word, besides the space-split tokens inside it.
+QUOTED = re.compile(r"\"([^\"\n]+)\"|'([^'\n]+)'|`([^`\n]+)`")
+READ_AND_FOLLOW = re.compile(r"\bread\s+and\s+follow\s+([^\n]+)", re.IGNORECASE)
+REPORT_TARGET = re.compile(r"\breport\s+to\s+[`'\"*_]*$", re.IGNORECASE)
 TRAILING = ".,:;!?"
+EMPHASIS = "*"  # Markdown `*` never ends a real path; `_` is stripped only as a matched pair
 
 CHECKS = {
     1: "names a secrets file",
@@ -131,12 +146,43 @@ def expand(word, home):
     return word
 
 
+def clean(word):
+    """Drop trailing punctuation, quotes and Markdown emphasis around a word:
+    `**/abs/brief.md**.` -> `/abs/brief.md`, `_.env.local_` -> `.env.local`."""
+    previous = None
+    while word != previous:
+        previous = word
+        word = word.strip(" \t" + EMPHASIS + "\"'`").rstrip(TRAILING)
+        if len(word) > 2 and word[0] == "_" == word[-1]:
+            word = word[1:-1]
+    return word
+
+
 def words(text):
-    """(start, word) pairs of path-like words, trailing punctuation dropped."""
+    """(start, word) pairs of path-like words: each space-split token, as written
+    and with its emphasis cleaned, plus each quoted or code-span text whole."""
     for match in TOKEN.finditer(text):
-        word = match.group(0).rstrip(TRAILING)
-        if word:
-            yield match.start(), word
+        raw = match.group(0).rstrip(TRAILING)
+        for word in dict.fromkeys((raw, clean(raw))):
+            if word:
+                yield match.start(), word
+    for match in QUOTED.finditer(text):
+        word = clean(next(group for group in match.groups() if group is not None))
+        if word and any(c.isspace() for c in word):
+            yield match.start(), word  # a span with no space is already a token above
+
+
+def first_path(rest):
+    """The path at the start of `rest`: a quoted span whole, else up to the next space."""
+    rest = rest.lstrip(" \t" + EMPHASIS)
+    if len(rest) > 1 and rest[0] == "_" and rest[1] in "\"'`":
+        rest = rest[1:]
+    if rest[:1] in ("\"", "'", "`"):
+        end = rest.find(rest[0], 1)
+        if end > 1:
+            return clean(rest[1:end])
+    match = re.match(r"[^\s<>]+", rest)
+    return clean(match.group(0)) if match else ""
 
 
 def dispatches(tool, tool_input):
@@ -170,10 +216,13 @@ def named_briefs(text, cwd, home):
     target is where the child writes, not a brief, so it is not read."""
     required, optional = [], []
     for match in READ_AND_FOLLOW.finditer(text):
-        path = expand(match.group(1).rstrip(TRAILING), home)
+        word = first_path(match.group(1))
+        if not word:
+            continue  # `Read and follow <path to this file>` is a placeholder, not a path
+        path = expand(word, home)
         if not os.path.isabs(path):
             if not cwd:
-                raise Refusal(f"named brief {match.group(1)!r} is relative and the dispatch has no cwd")
+                raise Refusal(f"named brief {word!r} is relative and the dispatch has no cwd")
             path = os.path.join(cwd, path)
         required.append(path)
     for start, word in words(text):
@@ -192,12 +241,16 @@ def named_briefs(text, cwd, home):
 
 
 def read_briefs(paths, secrets):
+    """(brief texts, check-1 hit or None). A brief whose spelling or resolved
+    path (a symlink, a relative path) is a secrets file is never opened: it
+    fails check 1 on that resolved match, named by its basename only."""
     if len(paths) > MAX_BRIEFS:
         raise Refusal(f"the dispatch names {len(paths)} brief files; the cap is {MAX_BRIEFS}")
-    texts, total = [], 0
+    texts, total, protected = [], 0, None
     for path in paths:
         if secrets.is_secret(path):
-            continue  # never open a secrets file; check 1 already names it
+            protected = protected or f"{os.path.basename(path)} resolves to a secrets file"
+            continue
         try:
             if not os.path.isfile(path):
                 raise OSError("not a file")
@@ -210,12 +263,16 @@ def read_briefs(paths, secrets):
         except OSError:
             raise Refusal(f"named brief {os.path.basename(path)!r} could not be read") from None
         texts.append(data.decode("utf-8", errors="replace"))
-    return texts
+    return texts, protected
 
 
 def secret_hit(text, secrets, home):
     """The first secrets-file word, as its basename so no home path is echoed."""
+    seen = set()  # a word's verdict never changes; prose repeats most words
     for _, word in words(text):
+        if word in seen:
+            continue
+        seen.add(word)
         path = expand(word, home)
         if (os.path.isabs(path) and secrets.path_pattern_match(os.path.normpath(path))) \
                 or secrets.name_mentioned(word):
@@ -235,8 +292,9 @@ def judge(text, cwd, home, secrets, marker):
     """{check number: evidence} for one Antigravity child; empty means allow."""
     if not isinstance(text, str):
         text = ""
-    sources = [text] + read_briefs(named_briefs(text, cwd, home), secrets)
-    failed = {}
+    briefs, protected = read_briefs(named_briefs(text, cwd, home), secrets)
+    sources = [text] + briefs
+    failed = {1: protected} if protected else {}
     for source in sources:
         for number, hit in ((1, secret_hit(source, secrets, home)), (2, first_hit(INSTALL, source)),
                             (3, first_hit(BUILD, source)), (4, first_hit(DEV_SERVER, source))):
@@ -247,12 +305,33 @@ def judge(text, cwd, home, secrets, marker):
     return failed
 
 
+def names_antigravity(head, stream):
+    """Whether the word "antigravity" (any case) appears in `head` or the rest of
+    `stream`, read in chunks so an oversized input is never held whole."""
+    needle, tail = "antigravity", ""
+    chunk = head
+    while chunk:
+        window = (tail + chunk).lower()
+        if needle in window:
+            return True
+        tail = window[-(len(needle) - 1):]
+        chunk = stream.read(SCAN_CHUNK)
+    return False
+
+
 def main():
     text = ""
     try:
-        raw = sys.stdin.read(MAX_INPUT_BYTES + 1)
-        if len(raw) > MAX_INPUT_BYTES:
-            raise Refusal("the hook input passes 1 MB")
+        raw = sys.stdin.read(MAX_INPUT_CHARS + 1)
+        if len(raw) > MAX_INPUT_CHARS:
+            # Past any schema-valid batch. Only a child whose provider id holds the
+            # word can be an Antigravity child (the harness writes ASCII ids
+            # unescaped), so with no such word this gate has nothing to check.
+            if not names_antigravity(raw, sys.stdin):
+                print("{}")
+                return 0
+            raise Refusal(f"the hook input passes {MAX_INPUT_CHARS // (1024 * 1024)} MB "
+                          "and names antigravity")
         payload = json.loads(raw)
         if not isinstance(payload, dict) or not isinstance(payload.get("tool_name"), str):
             raise ValueError("invalid tool payload")

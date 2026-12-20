@@ -37,7 +37,8 @@ def run(env, tool, tool_input, launcher=False, cwd=None):
     if not HOOK.exists():
         return 0, {}, ""  # no hook registered: the dispatch runs ungated
     argv = [sys.executable, "-I", "-B"]
-    argv += [str(LAUNCHER), "--fail-closed", str(HOOK)] if launcher else [str(HOOK)]
+    # The installer registers the watchdog at the manifest timeout (5 s) minus 1 s.
+    argv += [str(LAUNCHER), "--fail-closed", "--budget", "4", str(HOOK)] if launcher else [str(HOOK)]
     proc = subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True, timeout=20,
                           env={"PATH": os.environ["PATH"], "HOME": str(env["home"]),
                                "ANTIGRAVITY_BRIEF_GATE_LEDGER": str(env["ledger"])})
@@ -270,6 +271,125 @@ def test_report_target_is_not_read_as_a_brief(env):
 
 def test_nonexistent_bare_md_path_is_ignored(env):
     allowed(run(env, DELEGATE, agy(f"{DESIGN_HELP}\nSee also /nowhere/plan.md.")))
+
+
+# ---- Codex round 1 (#1652): each case is the reviewer's falsifier ----
+
+def protected_brief(env):
+    """A brief under ~/.cli-proxy-api (a `paths` entry), unreadable so a gate that opens it fails differently."""
+    target = write(env["home"] / ".cli-proxy-api" / "brief.md", f"{MARKER}\nDesign notes.\n")
+    target.chmod(0)
+    return target
+
+
+def restore(path):
+    path.chmod(0o600)
+
+
+def test_r1_f1_symlinked_brief_into_a_protected_place_denies(env):
+    target = protected_brief(env)
+    try:
+        (env["cwd"] / "design.md").symlink_to(target)
+        reason = denied(run(env, DELEGATE, agy(f"{MARKER}\nRead and follow design.md")), "1 names a secrets file")
+        assert "could not" not in reason, reason  # refused on the resolved match, never opened
+    finally:
+        restore(target)
+
+
+def test_r1_f1_relative_brief_into_a_protected_place_denies(env):
+    target = protected_brief(env)
+    try:
+        reason = denied(run(env, DELEGATE, agy(f"{MARKER}\nRead and follow home/.cli-proxy-api/brief.md")),
+                        "1 names a secrets file")
+        assert "could not" not in reason, reason
+    finally:
+        restore(target)
+
+
+def test_r1_f1_bare_md_path_symlinked_into_a_protected_place_denies(env):
+    target = protected_brief(env)
+    try:
+        (env["cwd"] / "notes.md").symlink_to(target)
+        reason = denied(run(env, DELEGATE, agy(f"{MARKER}\nContext: {env['cwd']}/notes.md.")), "1 names a secrets file")
+        assert "could not" not in reason and str(env["home"]) not in reason, reason
+    finally:
+        restore(target)
+
+
+@pytest.mark.parametrize("line", ["Copy **.env.local** from root", "Copy *.env.local* from root",
+                                  "Copy _.env.local_ from root", "Copy __.env.local__ from root"])
+def test_r1_f2_emphasised_secret_name_denies(env, line):
+    denied(run(env, DELEGATE, agy(f"{MARKER}\n{line}")), "1 names a secrets file")
+
+
+def test_r1_f2_emphasised_absolute_brief_is_read(env):
+    brief = write(env["cwd"] / "brief.md", "npm install\n")
+    denied(run(env, DELEGATE, agy(f"{MARKER}\nFollow the instructions in **{brief}**.")), "2 asks for an install")
+
+
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+def test_r1_f2_quoted_absolute_brief_with_a_space_is_read(env, quote):
+    brief = write(env["cwd"] / "Design Notes.md", "npm install\n")
+    denied(run(env, DELEGATE, agy(f"{MARKER}\nSee {quote}{brief}{quote}")), "2 asks for an install")
+
+
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+def test_r1_f2_quoted_read_and_follow_with_a_space_is_read_whole(env, quote):
+    brief = write(env["cwd"] / "Design Notes.md", f"{MARKER}\nDesign notes only.\n")
+    allowed(run(env, DELEGATE, agy(f"Read and follow {quote}{brief}{quote}")))
+    write(brief, f"{MARKER}\nThen npm install.\n")
+    denied(run(env, DELEGATE, agy(f"Read and follow {quote}{brief}{quote}")), "2 asks for an install")
+
+
+@pytest.mark.parametrize("line, check", [
+    ("Run next build from the app folder.", "3 asks for a build"),
+    ("1. next dev --port 3000", "4 asks for a dev server"),
+    ("Start vite --host localhost", "4 asks for a dev server"),
+    ("vite ./web", "4 asks for a dev server"),
+    ("- next build", "3 asks for a build"),
+    ("2) Then run next dev.", "4 asks for a dev server"),
+    ("Run vite.", "4 asks for a dev server"),
+])
+def test_r1_f3_ordinary_command_forms_deny(env, line, check):
+    denied(run(env, DELEGATE, agy(f"{MARKER}\n{line}")), check)
+
+
+@pytest.mark.parametrize("line", ["Keep the next build simple.", "the next build", "Run the next build review.",
+                                  "Use vite for the bundle.", "1. The next dev cycle starts Monday."])
+def test_r1_f3_prose_still_passes(env, line):
+    allowed(run(env, DELEGATE, agy(f"{MARKER}\n{line}")))
+
+
+def codex_batch(n, chars, fill="a"):
+    return {"threads": [{"prompt": fill * chars, "target": {"providerInstanceId": "codex"}} for _ in range(n)]}
+
+
+def test_r1_f4_large_all_codex_batch_is_untouched(env):
+    allowed(run(env, "mcp__t3-code__create_threads", codex_batch(10, 110_000)))
+
+
+@pytest.mark.parametrize("fill", ["a", "\n", "\x01"])  # \x01 is six JSON characters each (\u0001)
+def test_r1_f4_schema_maximum_all_codex_batch_is_untouched(env, fill):
+    allowed(run(env, "mcp__t3-code__create_threads", codex_batch(20, 120_000, fill), launcher=True))
+
+
+def test_r1_f4_oversized_input_with_no_antigravity_child_is_untouched(env):
+    batch = codex_batch(20, 120_000, "\x01")
+    batch["threads"][0]["title"] = "t" * (2 * 1024 * 1024)
+    allowed(run(env, "mcp__t3-code__create_threads", batch, launcher=True))
+
+
+def test_r1_f4_antigravity_child_in_a_schema_maximum_batch_is_still_checked(env):
+    batch = codex_batch(20, 120_000)
+    batch["threads"][7] = {"prompt": f"{MARKER}\nnpm install", "target": {"providerInstanceId": "antigravity"}}
+    denied(run(env, "mcp__t3-code__create_threads", batch, launcher=True), "2 asks for an install")
+
+
+def test_r1_f4_oversized_input_naming_antigravity_fails_closed(env):
+    batch = codex_batch(20, 120_000, "\x01")
+    batch["threads"][0]["title"] = "t" * (2 * 1024 * 1024)
+    batch["threads"][1] = {"prompt": DESIGN_HELP, "target": {"providerInstanceId": "antigravity"}}
+    denied(run(env, "mcp__t3-code__create_threads", batch, launcher=True), "could not check the brief")
 
 
 # ---- replay: W295's brief shape, reconstructed from the incident description ----
