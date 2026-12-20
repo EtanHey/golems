@@ -39,6 +39,12 @@ REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be chec
                "split it, or write long content to a file and pass it by path")
 REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
 REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
+REASON_PRIVATE = ("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
+                  "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
+                  "for past sessions, ask BrainLayer or a brain-worker sub-agent")
+REASON_PRIVATE_SEARCH = ("it searches {path}, which holds the agent session folder {folder}. Past sessions' logs "
+                         "are off limits to agents; search a narrower folder, or ask BrainLayer or a brain-worker "
+                         "sub-agent")
 REASON_ARGS = ("it would print whole process command lines, which carry any key passed as an argument ({what}). "
                "Safe forms: pgrep -x <name> or pgrep -f <pattern> (pids only), pgrep -l <name> without -f/-a "
                "(pid and name), ps -axo pid,ppid,stat,etime,comm (no args column), or the masked listing "
@@ -84,25 +90,32 @@ RG_VALUES = ("-A", "-B", "-C", "-M", "-d", "-g", "-j", "-m", "-r", "-t", "-T", "
 
 
 def _spec(values=(), quiet=(), program=False, prog_opts=(), file_opts=(), recursive=(), always_recursive=False,
-          values2=(), files2=()):
+          values2=(), files2=(), prog_files=(), no_program=()):
+    """`prog_files`: file options that supply the program (grep -f, jq --from-file),
+    so the first free word is a file, not a pattern. `no_program`: modes that
+    take no pattern at all (rg --files), where every free word is a file."""
     return {"values": frozenset(values), "quiet": frozenset(quiet), "program": program,
             "prog_opts": frozenset(prog_opts), "file_opts": frozenset(file_opts),
             "recursive": frozenset(recursive), "always_recursive": always_recursive,
-            "values2": frozenset(values2), "files2": frozenset(files2)}
+            "values2": frozenset(values2), "files2": frozenset(files2),
+            "prog_files": frozenset(prog_files), "no_program": frozenset(no_program)}
 
 
 _GREP = _spec(GREP_VALUES, GREP_QUIET, True, ("-e", "--regexp"), ("-f", "--file", "--exclude-from"),
-              ("-r", "-R", "--recursive", "--dereference-recursive"))
+              ("-r", "-R", "--recursive", "--dereference-recursive"), prog_files=("-f", "--file"))
 _RG = _spec(RG_VALUES, GREP_QUIET + ("--count-matches", "--files", "--type-list"), True,
-            ("-e", "--regexp"), ("-f", "--file", "--ignore-file"), always_recursive=True)
+            ("-e", "--regexp"), ("-f", "--file", "--ignore-file"), always_recursive=True,
+            prog_files=("-f", "--file"), no_program=("--files", "--type-list"))
 _AG = _spec(("-A", "-B", "-C", "-G", "-m", "--depth", "--file-search-regex", "--ignore"),
             ("-c", "--count", "-l", "-L", "--files-with-matches", "--files-without-matches", "-g"), True,
             always_recursive=True)
 # No quiet form: `sed -i '' 'w /dev/stdout' f` prints from an in-place edit.
-_SED = _spec(("-l",), (), True, ("-e", "--expression"), ("-f", "--file"))
-_AWK = _spec(("-F", "-v", "--assign", "--field-separator"), (), True, (), ("-f", "--file"))
+_SED = _spec(("-l",), (), True, ("-e", "--expression"), ("-f", "--file"), prog_files=("-f", "--file"))
+_AWK = _spec(("-F", "-v", "--assign", "--field-separator"), (), True, (), ("-f", "--file"),
+             prog_files=("-f", "--file"))
 _JQ = _spec(("--indent", "-L"), (), True, (), ("-f", "--from-file"),
-            values2=("--arg", "--argjson"), files2=("--slurpfile", "--rawfile"))
+            values2=("--arg", "--argjson"), files2=("--slurpfile", "--rawfile"),
+            prog_files=("-f", "--from-file"))
 
 PRINTERS = {
     **{name: _spec() for name in """cat gcat tac nl rev more less most pg bat batcat zcat gzcat bzcat xzcat
@@ -279,8 +292,9 @@ def _expand_vars(ctx, word, cwds, depth=0):
     return out
 
 
-def resolve(ctx, word, cwds):
-    """Absolute paths a word names, or None when they only exist at run time."""
+def _word_patterns(ctx, word, cwds):
+    """[(absolute path, has glob)] a word names before pathname expansion, or
+    None when it only exists at run time."""
     if word is DYNAMIC:
         return None
     if not isinstance(word, str) or not word:
@@ -304,26 +318,48 @@ def resolve(ctx, word, cwds):
         for base in bases:
             if base is None:
                 return None
-            path = os.path.normpath(os.path.join(base, item))
-            if re.search(r"[*?\[]", item):
-                matches = glob.glob(path)
-                if len(matches) > 256:
-                    return None
-                out.extend(matches or [path])
-            else:
-                out.append(path)
+            out.append((os.path.normpath(os.path.join(base, item)), bool(re.search(r"[*?\[]", item))))
     return out
 
 
-def _option_parse(spec, words):
-    """Split a printer's argv into (files, quiet, recursive)."""
+def resolve(ctx, word, cwds):
+    """Absolute paths a word names, or None when they only exist at run time."""
+    patterns = _word_patterns(ctx, word, cwds)
+    if patterns is None:
+        return None
+    out = []
+    for path, globbed in patterns:
+        if globbed:
+            matches = glob.glob(path)
+            if len(matches) > 256:
+                return None
+            out.extend(matches or [path])
+        else:
+            out.append(path)
+    return out
+
+
+def _option_parse(spec, words, targets=None):
+    """Split a printer's argv into (files, quiet, recursive).
+
+    `targets`, when given, collects the free words only: what a search walks.
+    A file an option names (a pattern file, `-f PATTERNS`) is read, not walked.
+    """
     files, quiet, recursive, program_given = [], False, spec["always_recursive"], False
+    targets = [] if targets is None else targets
     takes_value = spec["values"] | spec["prog_opts"] | spec["file_opts"]
+    # rg --files, rg --type-list: no pattern, so the first free word is a file.
+    for word in words:
+        if word == "--" or not isinstance(word, str):
+            break
+        if word.partition("=")[0] in spec["no_program"]:
+            program_given = True
     i, options = 0, True
     while i < len(words):
         word = words[i]
         if word is DYNAMIC:
             files.append(word)
+            targets.append(word)
         elif options and word == "--":
             options = False
         elif options and isinstance(word, str) and word.startswith("--"):
@@ -343,7 +379,7 @@ def _option_parse(spec, words):
                     value = words[i] if i < len(words) else ""
                 if name in spec["file_opts"]:
                     files.append(value)
-                if name in spec["prog_opts"]:
+                if name in spec["prog_opts"] or name in spec["prog_files"]:
                     program_given = True
         elif options and isinstance(word, str) and re.fullmatch(r"[-+]\d+", word):
             pass  # head -3, tail +5: a count, not a file
@@ -363,7 +399,7 @@ def _option_parse(spec, words):
                         value = words[i] if i < len(words) else ""
                     if flag in spec["file_opts"]:
                         files.append(value)
-                    if flag in spec["prog_opts"]:
+                    if flag in spec["prog_opts"] or flag in spec["prog_files"]:
                         program_given = True
                     break
         elif spec["program"] and not program_given:
@@ -372,6 +408,7 @@ def _option_parse(spec, words):
                 quiet = True
         else:
             files.append(word)
+            targets.append(word)
         i += 1
     return files, quiet, recursive
 
@@ -515,6 +552,569 @@ def _first_protected_path(ctx, paths, assume_exists=False):
 def _covered(ctx, path):
     s = ctx.secrets
     return s.path_pattern_match(path) or s.name_mentioned(path) or s.json_env_name(os.path.basename(path))
+
+
+def _private_paths_reason(ctx, word, cwds, what):
+    """Refusal when a word resolves into a session folder.
+
+    A glob is judged on its pattern first (its literal root, and whether its
+    parts can match into a folder), so a folder with more matches than the
+    expansion cap still refuses; then on its matches (a link that leads there).
+    """
+    if word is DYNAMIC or not isinstance(word, str) or not word:
+        return None
+    for pattern, globbed in _word_patterns(ctx, word, cwds) or []:
+        folder = ctx.secrets.glob_private(pattern, itself=True, shell=True) if globbed else None
+        if folder:
+            return REASON_PRIVATE.format(folder=folder, what=what)
+    for path in resolve(ctx, word, cwds) or []:
+        folder = ctx.secrets.private_dir(path)
+        if folder:
+            return REASON_PRIVATE.format(folder=folder, what=what)
+    return None
+
+
+def _private_redirect_reason(ctx, redirects, cwds):
+    """A redirect target in a session folder: read, write or truncate alike."""
+    for op, target in redirects:
+        bare = op.lstrip("0123456789")
+        if bare in HEREDOC_OPS or bare == "<<<" or not isinstance(target, str) or target.lstrip("-").isdigit():
+            continue
+        reason = _private_paths_reason(ctx, target, cwds, f"{op} {target}")
+        if reason:
+            return reason
+    return None
+
+
+def _private_search_reason(ctx, paths):
+    for path in paths:
+        if path is None:
+            continue
+        folder = ctx.secrets.private_below(path)
+        if folder and os.path.isdir(path):
+            return REASON_PRIVATE_SEARCH.format(path=path, folder=folder)
+    return None
+
+
+_FIND_ACTIONS = frozenset(("-exec", "-execdir", "-ok", "-okdir", "-delete", "-x", "--exec", "-X", "--exec-batch"))
+
+
+def _argv(words, values):
+    """(flags seen, [(option, value)], free words) of argv; `values` take a value."""
+    flags, opts, free, i, options = set(), [], [], 0, True
+    while i < len(words):
+        word = words[i]
+        if not isinstance(word, str):
+            i += 1
+            continue
+        if options and word == "--":
+            options = False
+        elif options and word.startswith("--"):
+            name, eq, value = word.partition("=")
+            flags.add(name)
+            if name in values:
+                if not eq:
+                    i += 1
+                    value = words[i] if i < len(words) and isinstance(words[i], str) else ""
+                opts.append((name, value))
+        elif options and word.startswith("-") and len(word) > 1:
+            for j, char in enumerate(word[1:], 1):
+                flag = "-" + char
+                flags.add(flag)
+                if flag in values:
+                    value = word[j + 1:]
+                    if not value:
+                        i += 1
+                        value = words[i] if i < len(words) and isinstance(words[i], str) else ""
+                    opts.append((flag, value))
+                    break
+        else:
+            free.append(word)
+        i += 1
+    return flags, opts, free
+
+
+# Commands that walk a whole folder tree when handed a folder: archives,
+# recursive copies, moves and links of a parent, recursive listings. From a
+# folder above a session folder they take it along. Values: options that take
+# a value; when: flags that make it walk (None: always); dest: the last free
+# word is the destination, not a source (unless -t names the target).
+_WALK_TARGET = frozenset(("-t", "--target-directory"))
+_WALKERS = {
+    "tar": {"values": ("-f", "-C", "-b", "-T", "-X", "-I", "-L", "-N", "--file", "--directory", "--files-from",
+                       "--exclude-from", "--exclude", "--use-compress-program", "--blocking-factor", "--format",
+                       "--newer", "--owner", "--group", "--mode", "--transform", "--strip-components",
+                       "--options", "--include")},
+    "zip": {"values": ("-b", "-n", "-t", "-x", "-i", "-P", "-O", "-Z", "--out", "--temp-path", "--password",
+                       "--suffixes"), "when": ("-r", "-R", "--recurse-paths")},
+    "rsync": {"values": ("-e", "-f", "-T", "-B", "-M", "-@", "--rsh", "--filter", "--exclude", "--include",
+                         "--exclude-from", "--include-from", "--files-from", "--temp-dir", "--backup-dir",
+                         "--chmod", "--log-file", "--block-size", "--rsync-path", "--remote-option",
+                         "--compare-dest", "--copy-dest", "--link-dest", "--partial-dir", "--timeout", "--port",
+                         "--password-file", "--out-format", "--max-size", "--min-size", "--bwlimit", "--suffix",
+                         "--chown", "--usermap", "--groupmap"),
+              "when": ("-r", "-a", "--recursive", "--archive"), "dest": True},
+    "cp": {"values": ("-t", "-S", "--target-directory", "--suffix"),
+           "when": ("-r", "-R", "-a", "--recursive", "--archive"), "dest": True},
+    "scp": {"values": ("-i", "-F", "-o", "-P", "-c", "-l", "-S", "-J", "-D", "-X"), "when": ("-r",), "dest": True},
+    "ditto": {"values": ("--arch", "--bom"), "dest": True},
+    "mv": {"values": ("-t", "-S", "--target-directory", "--suffix"), "dest": True},
+    "ln": {"values": ("-t", "-S", "--target-directory", "--suffix"), "dest": True},
+    "pax": {"values": ("-f", "-s", "-x", "-b", "-o", "-p", "-G", "-U", "-T"), "when": ("-w",)},
+    "ls": {"values": ("-I", "-T", "-w", "-D", "--ignore", "--tabsize", "--width", "--hide", "--color",
+                      "--time-style", "--format", "--sort", "--time", "--block-size", "--quoting-style",
+                      "--indicator-style"), "when": ("-R", "--recursive")},
+    "tree": {"values": ("-L", "-P", "-I", "-o", "-H", "-T", "--charset", "--filelimit", "--timefmt", "--sort",
+                        "--gitfile", "--infofile")},
+    "du": {"values": ("-d", "-B", "-t", "-X", "-I", "--max-depth", "--block-size", "--threshold", "--exclude",
+                      "--exclude-from", "--time-style"), "when": ("-a", "--all")},
+}
+for _alias, _name in (("gtar", "tar"), ("bsdtar", "tar"), ("gcp", "cp"), ("gmv", "mv"), ("gln", "ln"),
+                      ("gls", "ls"), ("gdu", "du")):
+    _WALKERS[_alias] = _WALKERS[_name]
+REASON_PRIVATE_WALK = ("it walks {path} ({cmd}), which holds the agent session folder {folder}. Past sessions' "
+                       "logs are off limits to agents; name a narrower folder, or ask BrainLayer or a brain-worker "
+                       "sub-agent")
+
+
+def _private_walk_reason(ctx, cmd, args, cwds):
+    """An archive, recursive copy, move, link or recursive listing of a folder
+    above a session folder. `ls ~/.claude` lists one level and stays allowed."""
+    words = [a for a in args if isinstance(a, str)]
+    bases = list(cwds)
+    if cmd in ("7z", "7za", "7zz"):
+        free = [w for w in words if not w.startswith("-")]
+        sources = free[2:] if free[:1] in (["a"], ["u"]) else []
+    elif cmd in _WALKERS:
+        rule = _WALKERS[cmd]
+        if _WALKERS[cmd] is _WALKERS["tar"] and words and re.fullmatch(r"[A-Za-z]+", words[0]):
+            words = ["-" + words[0]] + words[1:]  # old-style bundle: tar czf out.tgz dir
+        flags, opts, free = _argv(words, frozenset(rule["values"]))
+        if rule is _WALKERS["tar"]:
+            if flags & {"-x", "-t", "--extract", "--get", "--list"}:
+                return None  # extracts or lists an archive; walks no folder
+            for name, value in opts:
+                if name in ("-C", "--directory"):
+                    bases += [p for p in (resolve(ctx, value, cwds) or []) if os.path.isdir(p)]
+        if rule.get("when") is not None and not flags & set(rule["when"]):
+            return None
+        if rule is _WALKERS["zip"]:
+            free = free[1:]  # the archive
+        target = any(name in _WALK_TARGET for name, _ in opts)
+        sources = free[:-1] if rule.get("dest") and not target and len(free) > 1 else free
+        if not sources and rule is not _WALKERS["tar"] and not rule.get("dest"):
+            sources = ["."]  # tree, ls -R, du -a: the current folder
+    else:
+        return None
+    for word in sources:
+        for path in resolve(ctx, word, bases) or []:
+            # A source that is a session folder or lies in one (`tar -C ~/.claude
+            # -cf x projects`: the word alone names no path there), or holds one.
+            folder = ctx.secrets.private_dir(path)
+            if folder:
+                return REASON_PRIVATE.format(folder=folder, what=f"{cmd} {word}")
+            folder = ctx.secrets.private_below(path)
+            if folder and os.path.isdir(path):
+                return REASON_PRIVATE_WALK.format(path=path, cmd=cmd, folder=folder)
+    return None
+
+
+def _private_reason(ctx, cmd, raw, args, redirects, cwds):
+    """Session folders are off limits: any word that names a path in one.
+
+    Printers are judged by their file operands, so `rg '~/.claude/projects' .`
+    (a pattern) stays allowed; echo/printf by their globs only (a glob lists
+    the folder, a literal path is just text). Every other command, known or
+    not, by every word. A recursive search, or find/fd running a command, from
+    a folder above one walks into it, so that is refused too.
+    """
+    s = ctx.secrets
+    if s.private_exempt or not s.private_dirs:
+        return None
+    if isinstance(raw, str) and "/" in raw:
+        reason = _private_paths_reason(ctx, raw, cwds, cmd)
+        if reason:
+            return reason
+    reason = _private_redirect_reason(ctx, redirects, cwds)
+    if reason:
+        return reason
+    spec = PRINTERS.get(cmd)
+    if spec is not None:
+        targets = []
+        files, _quiet, recursive = _option_parse(spec, args, targets)
+        for word in files:
+            reason = _private_paths_reason(ctx, word, cwds, f"{cmd} {word}")
+            if reason:
+                return reason
+        if recursive:
+            # A pattern file (`-f PATTERNS`) is no search root: with no target
+            # given, the search walks the current folder.
+            roots = [p for w in targets if w is not DYNAMIC for p in (resolve(ctx, w, cwds) or [])]
+            return _private_search_reason(ctx, roots if any(w is not DYNAMIC for w in targets) else cwds)
+        return None
+    for word in args:
+        if word is DYNAMIC or not isinstance(word, str):
+            continue
+        if cmd in ("echo", "printf", "print") and not re.search(r"[*?\[]", word):
+            continue
+        candidates = [word]
+        if word.startswith("-") and "=" in word:
+            candidates.append(word.split("=", 1)[1])
+        if "=@" in word:
+            candidates.append(word.split("=@", 1)[1])
+        if word.startswith("@"):
+            candidates.append(word[1:])
+        if word.startswith("file://"):
+            candidates.append(word[len("file://"):])
+        if cmd == "dd" and word.startswith(("if=", "of=")):
+            candidates.append(word[3:])
+        for candidate in candidates:
+            reason = _private_paths_reason(ctx, candidate, cwds, f"{cmd} {word}")
+            if reason:
+                return reason
+    reason = _private_walk_reason(ctx, cmd, args, cwds)
+    if reason:
+        return reason
+    if cmd in ("find", "gfind"):
+        return _private_find_reason(ctx, cmd, args, cwds)
+    if cmd in ("fd", "fdfind"):
+        return _private_fd_reason(ctx, cmd, args, cwds)
+    return None
+
+
+REASON_PRIVATE_FIND = ("it lists names under {path} ({cmd}), which holds the agent session folder {folder}. Past "
+                       "sessions' file names are off limits to agents; start in a narrower folder, keep -maxdepth "
+                       "above it, or prune it first (-path '*/{name}' -prune -o ...)")
+_FD_VALUES = frozenset(("-e", "--extension", "-E", "--exclude", "-t", "--type", "-d", "--max-depth", "--maxdepth",
+                        "--min-depth", "--exact-depth", "-S", "--size", "--changed-within", "--changed-before",
+                        "--change-newer-than", "--change-older-than", "-o", "--owner", "--max-results", "-j",
+                        "--threads", "--base-directory", "--search-path", "--path-separator", "--format", "-c",
+                        "--color", "--ignore-file", "--max-buffer-time", "--batch-size", "--and", "--hyperlink"))
+
+
+def _private_fd_reason(ctx, cmd, args, cwds):
+    """fd lists names like find: a start folder holding a session folder is
+    refused unless --max-depth keeps it above every such folder. Its excludes
+    and hidden-file default are not modelled, so they never allow."""
+    words = [a for a in args if isinstance(a, str)]
+    cut = next((k for k, w in enumerate(words) if w in _FIND_ACTIONS), len(words))
+    _flags, opts, free = _argv(words[:cut], _FD_VALUES)
+    roots = free[1:] + [v for name, v in opts if name in ("--search-path", "--base-directory")]
+    depths = [int(v) for name, v in opts if name in ("-d", "--max-depth", "--maxdepth", "--exact-depth")
+              and re.fullmatch(r"\d+", v)]
+    maxdepth = max(depths) if depths else None
+    starts = [p for w in roots for p in (resolve(ctx, w, cwds) or [])] if roots else [c for c in cwds if c]
+    for path in starts:
+        if not os.path.isdir(path):
+            continue
+        for folder, parts in ctx.secrets.private_under(path):
+            if maxdepth is None or maxdepth > len(parts):
+                return REASON_PRIVATE_FIND.format(path=path, cmd=cmd, folder=folder, name=parts[-1])
+    return None
+
+
+# find's options before its start folders, and the global options and tests in
+# its expression that take a value.
+_FIND_LEAD = frozenset(("-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"))
+_FIND_LEAD_VALUES = frozenset(("-D", "-f"))
+_FIND_GLOBALS = frozenset(("-follow", "-xdev", "-mount", "-noleaf", "-daystart", "-ignore_readdir_race",
+                           "-noignore_readdir_race", "-nowarn", "-warn"))
+_FIND_GLOBAL_VALUES = frozenset(("-maxdepth", "-mindepth", "-regextype"))
+_FIND_NAME_TESTS = frozenset(("-name", "-iname"))
+_FIND_PATH_TESTS = frozenset(("-path", "-ipath", "-wholename", "-iwholename"))
+
+
+def _find_printed_roots(ctx, word, cwds):
+    """The start folder as find prints it (the shell expands `~` and known
+    variables; find does not absolutize), or None when that is unknown."""
+    if word.startswith("~"):
+        if word != "~" and not word.startswith("~/"):
+            return None
+        word = ctx.home + word[1:]
+    if re.search(r"[*?\[{`]", word):
+        return None
+    words = _expand_vars(ctx, word, cwds)
+    return words if words and len(words) == 1 else None
+
+
+def _find_prunes(expr):
+    """The (test, pattern) pairs the expression prunes before anything else
+    runs: `-path P -prune -o ...`, `\\( -name A -o -name B \\) -prune -o ...`,
+    each such clause in front, joined by -o. Anything else in front of a prune
+    (another test, `!`, an `-a` group) could skip it, so it does not count."""
+    i, pruned = 0, []
+    while i < len(expr) and (expr[i] in _FIND_GLOBALS or expr[i] in _FIND_GLOBAL_VALUES):
+        i += 2 if expr[i] in _FIND_GLOBAL_VALUES else 1
+    while i < len(expr):
+        tests = []
+        if expr[i] == "(":
+            j = i + 1
+            while j + 1 < len(expr) and (expr[j] in _FIND_NAME_TESTS or expr[j] in _FIND_PATH_TESTS):
+                tests.append((expr[j], expr[j + 1]))
+                j += 2
+                if j < len(expr) and expr[j] in ("-o", "-or"):
+                    j += 1
+                elif j < len(expr) and expr[j] == ")":
+                    break
+                else:
+                    return pruned
+            if not tests or j >= len(expr) or expr[j] != ")":
+                return pruned
+            j += 1
+        elif expr[i] in _FIND_NAME_TESTS or expr[i] in _FIND_PATH_TESTS:
+            if i + 1 >= len(expr):
+                return pruned
+            tests, j = [(expr[i], expr[i + 1])], i + 2
+        else:
+            return pruned
+        if j >= len(expr) or expr[j] != "-prune":
+            return pruned
+        pruned.extend(tests)
+        i = j + 1
+        if i < len(expr) and expr[i] in ("-o", "-or"):
+            i += 1
+        else:
+            return pruned
+    return pruned
+
+
+def _find_pruned(tests, printed, parts):
+    """Does a prune stop find before it enters the folder `parts` below a start
+    folder printed as `printed`? A test may match the folder or any folder
+    between. Names match as spelled on disk (find compares strings; the disk's
+    case-insensitivity does not apply), and a -path pattern must match every
+    way find may print the path (`root/x`, and `root//x` for a trailing /)."""
+    if any("~" in pattern or "$" in pattern or "`" in pattern for _, pattern in tests):
+        return False  # quoting is unknown, so find may get the pattern unexpanded
+    bases = {printed.rstrip("/") or "/"}
+    if printed.endswith("/") and printed != "/":
+        bases.add(printed + "/")
+    for k in range(1, len(parts) + 1):
+        below = "/".join(parts[:k])
+        for test, pattern in tests:
+            fold = test.startswith("-i")
+            if test in _FIND_NAME_TESTS:
+                name, pat = (parts[k - 1].lower(), pattern.lower()) if fold else (parts[k - 1], pattern)
+                if fnmatch.fnmatchcase(name, pat):
+                    return True
+            else:
+                spellings = [(b if b.endswith("/") else b + "/") + below for b in bases]
+                if fold:
+                    spellings, pattern = [s.lower() for s in spellings], pattern.lower()
+                if all(fnmatch.fnmatchcase(s, pattern) for s in spellings):
+                    return True
+    return False
+
+
+def _private_find_reason(ctx, cmd, args, cwds):
+    """find prints names, and row (d) covers names: a find whose start folder
+    holds a session folder is refused, unless -maxdepth keeps it above every
+    such folder (it may print a folder's own name, as `ls ~/.claude` does) or
+    the expression prunes each one before anything else runs."""
+    words = [a for a in args if isinstance(a, str)]
+    i, roots = 0, []
+    while i < len(words) and (words[i] in _FIND_LEAD or words[i] in _FIND_LEAD_VALUES):
+        if words[i] == "-f" and i + 1 < len(words):
+            roots.append(words[i + 1])  # BSD find -f names a start folder
+        i += 2 if words[i] in _FIND_LEAD_VALUES else 1
+    while i < len(words) and not words[i].startswith(("-", "(", "!")):
+        roots.append(words[i])
+        i += 1
+    expr = words[i:]
+    depth_first = "-depth" in expr or "-d" in words[:i] or "-delete" in expr
+    maxdepth = None
+    for k, word in enumerate(expr[:-1]):
+        if word == "-maxdepth" and re.fullmatch(r"\d+", expr[k + 1]):
+            maxdepth = max(maxdepth or 0, int(expr[k + 1]))
+    prunes = [] if depth_first else _find_prunes(expr)
+    starts = [(w, p) for w in roots for p in (resolve(ctx, w, cwds) or [])] if roots else [
+        (".", c) for c in cwds if c is not None]
+    for word, path in starts:
+        if not os.path.isdir(path):
+            continue
+        printed = _find_printed_roots(ctx, word, cwds)
+        for folder, parts in ctx.secrets.private_under(path):
+            if maxdepth is not None and maxdepth <= len(parts):
+                continue
+            if prunes and printed and len(printed) == 1 and _find_pruned(prunes, printed[0], parts):
+                continue
+            return REASON_PRIVATE_FIND.format(path=path, cmd=cmd, folder=folder, name=parts[-1])
+    return None
+
+
+_PATH_EDGE = "\\s'\"`()=,;\\[\\]{}"
+
+
+def _without_own_transcript(ctx, text):
+    """Code text with each spelling of the session's own transcript cut out:
+    the exact path, and any absolute or `~/` path that normalizes to it (a `..`
+    segment, a link), as Read and cat resolve it. Only a whole path counts:
+    `OWN/../OTHER` or `OWN.bak` is left in."""
+    s = ctx.secrets
+    for spelling in s.private_allow_text:
+        text = re.sub(f"(?<![^{_PATH_EDGE}])" + re.escape(spelling) + f"(?![^{_PATH_EDGE}])", "", text)
+
+    def own(match):
+        token = match.group(0)
+        path = ctx.home + token[1:] if token.startswith("~/") else token
+        return "" if s.is_own_transcript(path) else token
+
+    if s.private_allow:
+        text = re.sub(f"[^{_PATH_EDGE}]+", own, text)
+    return text
+
+
+def _private_code_reason(ctx, text, cwds):
+    """Code that names a session-folder path: literally, joined from parts (on
+    one line or several), or as a relative name after a cd (`cd ~/.claude &&
+    python3 -c "os.listdir('projects')"`). The exact own transcript is allowed."""
+    s = ctx.secrets
+    if s.private_exempt or not s.private_dirs:
+        return None
+    text = _without_own_transcript(ctx, str(text))
+    joined = s.private_joined.search(text) if s.private_joined else None
+    if joined:
+        return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
+                                     what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
+    for token in PATHLIKE.findall(text):
+        token = token.rstrip(".,")
+        if token and ("/" in token or token.startswith("~")):
+            reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
+            if reason:
+                return reason
+    # String literals resolve against the shell's folder, as the code would.
+    for kind, value, _ in _code_tokens(text):
+        if kind == "str" and value.strip() and len(value) < 4096 and "\n" not in value and RUNTIME_WORD not in value:
+            reason = _private_paths_reason(ctx, value, cwds, "inline code: " + value)
+            if reason:
+                return reason
+    return None
+
+
+SCRIPT_CAP = 256 * 1024
+SCRIPT_INTERPRETERS = re.compile(r"(python(\d+(\.\d+)?)?|node|nodejs|bun|deno|ruby|perl)$")
+
+
+# What each interpreter's options look like, to find its entry point before
+# any script argument: short letters that take a value (attached or the next
+# word), letters whose value can only be attached, letters that start inline
+# code, and long options that take a value or start inline code. An option the
+# table misses can only make a value look like the script (read, never
+# trusted) or hide the script (judged by its arguments, as before).
+_ENTRY_RULES = {
+    "python": {"values": "WX", "attached": "", "code": "c", "module": "m",
+               "long_values": ("--check-hash-based-pycs",), "long_code": ()},
+    "node": {"values": "rC", "attached": "", "code": "ep", "module": "",
+             "long_values": ("--require", "--import", "--loader", "--experimental-loader", "--input-type",
+                             "--env-file", "--conditions", "--title", "--inspect-port", "--redirect-warnings",
+                             "--icu-data-dir", "--openssl-config", "--disable-warning", "--watch-path",
+                             "--test-reporter", "--test-reporter-destination"),
+             "long_code": ("--eval", "--print")},
+    "bun": {"values": "r", "attached": "", "code": "ep", "module": "",
+            "long_values": ("--preload", "--cwd", "--env-file", "--config", "--define", "--loader",
+                            "--tsconfig-override", "--conditions", "--port"),
+            "long_code": ("--eval", "--print")},
+    "deno": {"values": "cL", "attached": "", "code": "", "module": "",
+             "long_values": ("--config", "--import-map", "--lock", "--cert", "--location", "--seed", "--log-level"),
+             "long_code": ()},
+    "ruby": {"values": "ICrEF", "attached": "xTW0iK", "code": "e", "module": "",
+             "long_values": ("--encoding",), "long_code": ()},
+    "perl": {"values": "IMm", "attached": "0lixdDCVF", "code": "eE", "module": "",
+             "long_values": (), "long_code": ()},
+}
+
+
+def _entry_family(cmd):
+    if re.fullmatch(r"python(\d+(\.\d+)?)?|pypy3?", cmd):
+        return "python"
+    return {"nodejs": "node"}.get(cmd, cmd) if cmd in ("node", "nodejs", "bun", "deno", "ruby", "perl") else None
+
+
+def _entry_point(cmd, args):
+    """(kind, word) of what an interpreter runs, found before its script's own
+    arguments: ("code", text), ("module", name), ("stdin", None),
+    ("script", word), or (None, None) when it can't tell. `python3 -E x.py`,
+    `python3 x.py -p demo`: -E is a flag and -p a script argument, not code."""
+    family = _entry_family(cmd)
+    rule = _ENTRY_RULES.get(family)
+    if rule is None:
+        return None, None
+    words = list(args)
+    if family in ("bun", "deno") and words[:1] == ["run"]:
+        words = words[1:]
+    if family == "deno" and words[:1] == ["eval"]:
+        return "code", words[1] if len(words) > 1 and isinstance(words[1], str) else None
+    i = 0
+    while i < len(words):
+        word = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) and isinstance(words[i + 1], str) else None
+        if not isinstance(word, str):
+            return None, None
+        if word == "-":
+            return "stdin", None
+        if word == "--":
+            return ("script", nxt) if nxt is not None else (None, None)
+        if word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if name in rule["long_code"]:
+                return "code", value if eq else nxt
+            if name in rule["long_values"] and not eq:
+                i += 1
+            i += 1
+            continue
+        if word.startswith("-") and len(word) > 1:
+            for j, char in enumerate(word[1:], 1):
+                rest = word[j + 1:]
+                if char in rule["code"] or char in rule["module"]:
+                    kind = "code" if char in rule["code"] else "module"
+                    return kind, rest or nxt
+                if char in rule["values"]:
+                    if not rest:
+                        i += 1
+                    break
+                if char in rule["attached"]:
+                    break
+            i += 1
+            continue
+        return "script", word
+    return None, None
+
+
+def _module_files(name):
+    """A local module file `python -m name` would run: name.py or name/__main__.py."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*", name):
+        return []
+    base = name.replace(".", "/")
+    return [base + ".py", base + "/__main__.py"]
+
+
+def _named_script_texts(ctx, cmd, args, cwds):
+    """The text of the script an interpreter runs by name (`python3 script.py`,
+    `python3 -E script.py`, `python3 -m script` for a local module file,
+    `bun run x.js`, `deno run --allow-read x.ts`): read once, read-only, at most
+    SCRIPT_CAP bytes, imports not followed. Unreadable or over the cap: none,
+    so only the arguments are judged."""
+    if not SCRIPT_INTERPRETERS.fullmatch(cmd):
+        return []
+    kind, word = _entry_point(cmd, args)
+    if kind == "script":
+        candidates = [word] if word else []
+    elif kind == "module":
+        candidates = _module_files(word)
+    else:
+        return []
+    texts = []
+    for path in [p for w in candidates for p in (resolve(ctx, w, cwds) or [])]:
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) > SCRIPT_CAP:
+                continue
+            with open(path, "rb") as stream:
+                data = stream.read(SCRIPT_CAP + 1)
+        except OSError:
+            continue
+        if len(data) <= SCRIPT_CAP:
+            texts.append(_inline(data.decode("utf-8", errors="replace"), cmd))
+    return texts
 
 
 def _search_hits_root(ctx, path):
@@ -744,6 +1344,9 @@ def _code_exec_reason(ctx, text, cwds, depth):
 def code_mentions(ctx, text, cwds, depth=0):
     """Secret names, helpers or env dumps inside inline interpreter code."""
     s = ctx.secrets
+    private = _private_code_reason(ctx, text, cwds)
+    if private:
+        return _CodeToken(private)
     # Whole program, never per line: `k=os.environ['KEY']; print(k)` splits the
     # read from the print. Passing os.environ on (env={**os.environ}) stays fine.
     found = ENV_ANY.search(text)
@@ -800,7 +1403,11 @@ def _inline_mode(cmd, args):
     `-c CODE`, clustered `-Ic`/`-sc`, attached `-cCODE`/`-e'CODE'`, `--eval=CODE`,
     perl `-ne`/`-E`, php `-r`, node `-p`, `-` (stdin), `deno eval`, `bun -e`.
     Over-detecting only means the argv text is scanned too; it never allows more.
+    Python's options are few and known, so its entry point decides: `-E` is a
+    flag and `python3 x.py -p demo` passes `-p` to the script, not code.
     """
+    if _entry_family(cmd) == "python":
+        return _entry_point(cmd, args)[0] in ("code", "stdin")
     for word in args:
         if not isinstance(word, str):
             continue
@@ -1112,7 +1719,11 @@ def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
     if not words:
         # Commandless input: `$(< file)` substitutes the file's content, and
         # zsh runs a bare `< file` through its pager. Output-only redirects
-        # (`> file`) read nothing and stay allowed.
+        # (`> file`) read nothing and stay allowed, except in a session folder,
+        # where a write or truncation is off limits too.
+        reason = _private_redirect_reason(ctx, redirects, cwds)
+        if reason:
+            return reason, cwds, False
         for op, target in redirects:
             if op.lstrip("0123456789") in ("<", "<>") and not target.lstrip("-").isdigit():
                 paths = resolve(ctx, target, cwds)
@@ -1152,6 +1763,15 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         args = args + [DYNAMIC]
     is_interp = bool(INTERPRETER_RE.fullmatch(cmd))
     interpreter = _inline_code(ctx, args, redirects, cmd, cwds) if is_interp else []
+
+    reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
+    if reason:
+        return reason, cwds, interpreter
+    if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
+        for script in _named_script_texts(ctx, cmd, args, cwds):
+            reason = _private_code_reason(ctx, script, cwds)
+            if reason:
+                return reason, cwds, interpreter
 
     for op, target in redirects:
         if op.lstrip("0123456789") in ("<", "<>", "<&") and not target.lstrip("-").isdigit():
@@ -1263,18 +1883,6 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
             if hit:
                 return REASON_FILE.format(path=hit), cwds, interpreter
     return None, cwds, interpreter
-
-
-def _script_word(args):
-    for word in args:
-        if not isinstance(word, str):
-            return None
-        if word in ("-c", "-m", "-"):
-            return None
-        if word.startswith("-"):
-            continue
-        return word
-    return None
 
 
 def _is_masked_reader(ctx, word, cwds):
