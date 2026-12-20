@@ -1,6 +1,6 @@
 ---
 name: antigravity-brief-gate
-description: "PreToolUse guard: Antigravity dispatches naming secrets, installs, builds or dev servers, or missing the hard rules, are denied. Triggers: antigravity brief, gemini dispatch."
+description: "Antigravity brief guard: denies secrets, installs, builds, dev servers, missing hard rules. Triggers: gemini dispatch."
 disable-model-invocation: true
 ---
 
