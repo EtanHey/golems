@@ -1872,6 +1872,24 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
                 self.assert_store_kept(v11)
 
+    def test_pnpm_store_v11_rewalks_a_folder_reached_again_with_more_reach(self):
+        # Codex round 2, finding 1: D = proj/node_modules/a/b/c/d is 4 levels into node_modules, so its @scope
+        # folder is past the reach; <parent>/app/node_modules -> D (absolute) starts the count again at D.
+        # 'packages' sorts after node_modules (D is first reached deep), 'apps' before it: both refuse.
+        for parent in ('packages', 'apps'):
+            with self.subTest(parent):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                deep = self.home / 'proj/node_modules/a/b/c/d'
+                link = self.project_linking(v11, 'proj/node_modules/a/b/c/d/@scope')
+                alias = self.home / 'proj' / parent / 'app/node_modules'
+                alias.parent.mkdir(parents=True)
+                alias.symlink_to(deep)
+                self.assertTrue((alias / '@scope/left-pad/index.js').exists())
+                self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
+                self.assert_store_kept(v11)
+                self.assertTrue(link.exists())
+
     def test_pnpm_store_v11_refuses_a_scan_root_that_resolves_into_the_store(self):
         # Codex round 1, finding 4: the global root (or a registered project) is itself a path into the store.
         def global_link(v11):
@@ -1958,6 +1976,68 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertIn(needle, applied.stderr)
                 self.assertEqual(path.stat().st_ino, inode)  # rewritten in place, then kept
                 self.assertNotEqual(path.read_bytes(), self.STORE_FILES['lib/credentials.js'])
+
+    def hard_linked_store(self):
+        """store_v11 with links/<pkg>/lib/credentials.js a hard link to its files/<hh>/<rest> entry."""
+        v11, _ = self.store_v11()
+        alias = v11 / self.PACKAGE / 'lib/credentials.js'
+        content = self.content_path(v11, self.STORE_FILES['lib/credentials.js'])
+        alias.unlink()
+        os.link(content, alias)
+        self.assertEqual(alias.stat().st_nlink, 2)
+        return v11, content, alias
+
+    def test_pnpm_store_v11_hard_links_inside_the_store_are_removed_whole(self):
+        # Codex round 2, finding 2: unlinking files/<hh>/<rest> changes the ctime and link count of its hard
+        # link under links/, which must not stop the run halfway: the second name goes too, and the whole store.
+        v11, content, alias = self.hard_linked_store()
+        applied = self.apply_with([self.entry(v11, 'cache')])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+
+    def test_pnpm_store_v11_hard_link_changed_after_its_twin_is_unlinked_refuses(self):
+        # After files/<hh>/<rest> is unlinked, its hard link under links/ is held to the proof's bytes and to a
+        # link count lower by exactly one: a same-size rewrite with the mtime put back, or a new hard link
+        # elsewhere, stops the run before that name is unlinked.
+        def rewrite_same_size(alias):
+            before = alias.stat()
+            with open(alias, 'r+b') as handle:
+                handle.write(b'M')
+            os.utime(alias, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        def new_hard_link(alias):
+            os.link(alias, self.base / 'outside-link')
+
+        real_unlink = os.unlink
+        for action in (rewrite_same_size, new_hard_link):
+            with self.subTest(action.__name__):
+                self.fresh_home()
+                with contextlib.suppress(FileNotFoundError):
+                    (self.base / 'outside-link').unlink()
+                v11, content, alias = self.hard_linked_store()
+                inode = alias.stat().st_ino
+
+                def unlink(name, *args, action=action, content=content, alias=alias, **kwargs):
+                    real_unlink(name, *args, **kwargs)
+                    if name == content.name and kwargs.get('dir_fd') is not None:
+                        action(alias)
+                applied = self.apply_with([self.entry(v11, 'cache')],
+                                          patches=[mock.patch.object(self.module.os, 'unlink', unlink)])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn(f'{self.PACKAGE}/lib/credentials.js is not the entry that was checked', applied.stderr)
+                self.assertFalse(content.exists())
+                self.assertEqual(alias.stat().st_ino, inode)  # kept, not unlinked
+
+    def test_pnpm_store_v11_hard_link_the_proof_did_not_hash_refuses_before_any_unlink(self):
+        # Root files are not hashed, so a hard-linked pair there cannot be held to its bytes: refuse up front.
+        v11, _ = self.store_v11()
+        os.link(v11 / 'index.db', v11 / 'index.db-wal')
+        applied = self.apply_with([self.entry(v11, 'cache')])
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertIn('index.db shares its inode with another name in the store', applied.stderr)
+        self.assertIn('nothing removed', applied.stderr)
+        self.assertTrue((v11 / 'index.db-wal').exists() and (v11 / self.PACKAGE / 'lib/index.js').exists())
+        self.assertTrue(self.content_path(v11, self.STORE_FILES['lib/index.js']).exists())
 
     def test_pnpm_store_v11_projects_is_checked_without_links(self):
         # Codex round 1, finding 6: no links/, and projects is not a real folder.
@@ -2547,8 +2627,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         (target / 'sub/a.js').write_text('previewed')
         real = self.module.remove_contents
 
-        def contents_then_swap(fd, prefix, ids):
-            real(fd, prefix, ids)
+        def contents_then_swap(fd, prefix, ids, *rest):
+            real(fd, prefix, ids, *rest)
             if prefix == 'sub/':
                 (target / 'sub').rename(self.base / 'emptied-sub')
                 (target / 'sub').mkdir()

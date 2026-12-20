@@ -79,8 +79,10 @@ cannot be read (for example a broken zip) refuses the entry.
 
 Only `Library/pnpm/store/v11` is on the list. pnpm 11 writes it. Removing it does not repair
 itself: each project that used it needs its own `pnpm install` afterwards, and so does each global
-install (`pnpm add -g`). The store is refused while anything still links into it; see
-[projects that use the store](#projects-that-use-the-store). The other folders stay off: `v10` is the store that pnpm 10 uses, and
+install (`pnpm add -g`). The store is refused while a link the walk can reach still points into
+it: registered projects and the global install folders, including symlinked `node_modules`
+folders and the package links inside them; see [projects that use the store](#projects-that-use-the-store) for what the
+walk does not reach. The other folders stay off: `v10` is the store that pnpm 10 uses, and
 almost every file in `v3` also has another hard link outside it. The store root would sweep both.
 
 pnpm 11 keeps its content index in SQLite at `v11/index.db`, in WAL mode, so `index.db-wal`
@@ -148,14 +150,24 @@ Cost: the preview reads every file under `files/` and `links/` once (a hard-link
 `--apply` runs the whole proof again before it removes anything. The preview record keeps a
 sha256 over every proven file's sha512, and apply refuses if its own proof differs, even when
 the stat identity of the tree is unchanged. Apply's proof also keeps each regular file's stat
-(device, inode, type, size, mtime and ctime), and the removal compares it again right before each
-unlink. A file rewritten in place after the proof (any write changes the ctime, even one that
-keeps the size and puts the mtime back) stops the removal at that file.
+(device, inode, type, size, mtime, ctime and link count) and, for files under `files/` and
+`links/`, the sha512 it read. The removal compares the stat again right before each unlink. A
+file rewritten in place after the proof (any write changes the ctime, even one that keeps the
+size and puts the mtime back) stops the removal at that file.
 
-Hard links: no directory kind refuses a file with more than one link. The remover unlinks the
-names inside the tree. A file also linked from outside the tree keeps its other name and its
-data. The preview counts its bytes only when every one of its links is inside the tree. Only
-`verified-archive` requires a link count of one.
+Hard links inside the store: unlinking one name of a file changes the ctime and lowers the link
+count of its other names. So before the first unlink, the removal groups the planned files by
+inode. A name whose inode this run already unlinked under another name passes when its device,
+inode, type, size and mtime are unchanged, its link count is lower by exactly the number of names
+already removed, and its bytes, read again, have the sha512 the proof read. Anything else (a
+same-size rewrite with the mtime put back, a new hard link) stops the removal before that name.
+A hard-linked group with a name the proof did not hash (outside `files/` and `links/`, such as
+`index.db`) refuses before the first unlink, with nothing removed.
+
+Hard links in general: no directory kind refuses a file with more than one link. The remover
+unlinks the names inside the tree. A file also linked from outside the tree keeps its other name
+and its data. The preview counts its bytes only when every one of its links is inside the tree.
+Only `verified-archive` requires a link count of one.
 
 ### Projects that use the store
 
@@ -179,7 +191,15 @@ symlinks into `links/`. Removing the store leaves those links dangling, and the 
   each `node_modules`, counted again from each nested `node_modules` (enough for
   `.pnpm/<pkg>/node_modules/@scope/<name>`, and for a scoped link inside a nested install such as
   `a/node_modules/b/node_modules/@scope/pkg`). A `node_modules` that is itself a symlink is
-  resolved and, unless it resolves into the store (a hit), walked as a `node_modules`.
+  resolved and, unless it resolves into the store (a hit), walked as a `node_modules`. A folder
+  reached again (by such a symlink, or as a nested root) is walked again whenever the new visit
+  goes further down than every earlier one, so a folder first listed deep inside one install is
+  listed in full when a symlinked `node_modules` points straight at it.
+- **What the walk does not reach.** Any other symlinked folder, such as a symlinked workspace
+  package folder, is checked as a link (a hit if it resolves into the store) but not walked into.
+  An install reachable only through it, outside every registered project and global folder (for
+  example `proj/packages/app -> ~/external-app` with `~/external-app/node_modules` linking into
+  the store), is not scanned unless that folder is registered itself.
 - **What counts.** Every symlink met is resolved the way the kernel does, one hop at a time. It
   counts when any hop passes through the store: a symlink followed on the way sits in the store
   (anywhere in `v11`, not only `links/`), a `..` steps back out of a store folder, or the path

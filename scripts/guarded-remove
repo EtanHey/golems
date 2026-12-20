@@ -512,8 +512,10 @@ def stat_key(info):
 
 def unlink_key(info):
     """What a regular file must still be right before its unlink: any write changes the ctime, even one
-    that keeps the inode, the size and (put back with utime) the mtime."""
-    return info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode), info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    that keeps the inode, the size and (put back with utime) the mtime. A new or removed hard link changes
+    the link count (and the ctime)."""
+    return (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode), info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            info.st_nlink)
 
 
 def store_digest(dir_fd, name, info):
@@ -536,14 +538,16 @@ def pnpm_store_proof(bound):
     files/ entry. A folder under files/ or links/ is proven when every non-folder entry below it, at
     any depth, is a proven file; an empty folder holds no bytes and counts as proven. Returns
     ({rel: stat_key} for proven files and folders, a sha256 over every proven file's sha512,
-    {rel: unlink_key} for every regular file in the store). An entry is treated as proven later only
-    while its stat still equals the key recorded here, and removal unlinks a file only while it still
-    equals its unlink key."""
+    {rel: (unlink_key, sha512 this walk read or None)} for every regular file in the store; files outside
+    files/ and links/ are not hashed). An entry is treated as proven later only while its stat still
+    equals the key recorded here, and removal unlinks a file only while it still equals its unlink key
+    (remove_contents: a hard link to a file already unlinked in the run is held to the sha512 instead of
+    the ctime)."""
     hashed, digests, folders, others, unlink_keys = {}, {}, {}, [], {}
     for rel, info, fd, name in walk_fd(bound.root_fd):
         parts = rel.split('/')
         if stat.S_ISREG(info.st_mode):
-            unlink_keys[rel] = unlink_key(info)
+            unlink_keys[rel] = unlink_key(info), None
         if parts[0] not in ('files', 'links') or len(parts) == 1:
             continue
         if stat.S_ISDIR(info.st_mode):
@@ -553,6 +557,7 @@ def pnpm_store_proof(bound):
             if key not in digests:  # a hard-linked copy is read once
                 digests[key] = store_digest(fd, name, info)
             hashed[rel] = key, digests[key]
+            unlink_keys[rel] = unlink_key(info), digests[key]
         else:
             others.append(rel)
 
@@ -604,9 +609,11 @@ def pnpm_store_dependents(bound, home):
     outside node_modules (except .git), and NODE_MODULES_REACH levels inside each node_modules, counted
     again from each nested one. A symlink named node_modules is resolved and walked as a node_modules.
     A symlink is a dependent when any hop of its resolution (a symlink followed on the way, or where it
-    ends) lies in the store, judged by folder identity. A bound reached (registrations count against the
-    entry budget), an unreadable folder, a projects entry that is not a real folder or a registration that
-    is not a symlink refuses: the walk cannot rule them out."""
+    ends) lies in the store, judged by folder identity. A folder reached again (through a symlinked
+    node_modules, or as a nested root) is walked again whenever the new visit lists more than every earlier
+    one did, charging the same entry budget. A bound reached (registrations count against the entry budget),
+    an unreadable folder, a projects entry that is not a real folder or a registration that is not a symlink
+    refuses: the walk cannot rule them out."""
     store_id = (bound.info.st_dev, bound.info.st_ino)
     try:
         links = os.stat('links', dir_fd=bound.root_fd, follow_symlinks=False)
@@ -614,7 +621,7 @@ def pnpm_store_dependents(bound, home):
             raise Refused('cannot prove nothing links into the store: links is not a folder')
     except FileNotFoundError:
         pass  # a link can still pass through any other store path, and projects is still checked
-    roots, seen, inside, hits, count = [], set(), {}, {}, [0]
+    roots, root_ids, visits, inside, hits, count = [], set(), {}, {}, {}, [0]
 
     def unproven(why):
         return Refused(f'cannot prove nothing links into the store: {why}')
@@ -691,8 +698,8 @@ def pnpm_store_dependents(bound, home):
             raise unreadable(end, error) from None
         if not stat.S_ISDIR(info.st_mode):
             raise unproven(f'{label} is not a folder')
-        if (info.st_dev, info.st_ino) not in seen:
-            seen.add((info.st_dev, info.st_ino))
+        if (info.st_dev, info.st_ino) not in root_ids:
+            root_ids.add((info.st_dev, info.st_ino))
             roots.append((end, info, label))
 
     try:
@@ -719,12 +726,28 @@ def pnpm_store_dependents(bound, home):
         path = os.path.join(base, 'global')
         add_root('/', path.split('/'), home_short(path, home))
 
+    def covered(folder, modules):
+        """True when an earlier visit to this folder (by identity) already listed everything this visit would;
+        otherwise records this visit. modules is None outside node_modules (every level below, .git skipped)
+        or the node_modules level the visit starts at (fewer levels left the higher it is, .git listed), so a
+        visit outside node_modules and one inside never cover each other. Each folder is walked at most
+        NODE_MODULES_REACH + 1 times."""
+        outside, level = visits.get(folder, (False, None))
+        if modules is None:
+            if outside:
+                return True
+            visits[folder] = (True, level)
+        else:
+            if level is not None and level <= modules:
+                return True
+            visits[folder] = (outside, modules)
+        return False
+
     def enter(info, opener, path, label, depth, modules):
         if depth + 1 > MAX_DEPENDENT_DEPTH:
             raise unproven(f'{home_short(path, home)} is more than {MAX_DEPENDENT_DEPTH} folders deep')
-        if (info.st_dev, info.st_ino) in seen:
-            return  # a nested registered project, or another root: walked once
-        seen.add((info.st_dev, info.st_ino))
+        if covered((info.st_dev, info.st_ino), modules):
+            return  # a nested registered project, another root or an alias: already listed this far down
         try:
             sub = opener()
         except OSError as error:
@@ -771,7 +794,6 @@ def pnpm_store_dependents(bound, home):
             enter(info, lambda name=name: os.open(name, DIR_FLAGS, dir_fd=fd), child, label, depth, inner)
 
     for root, info, label in roots:
-        seen.discard((info.st_dev, info.st_ino))  # enter() marks it again
         enter(info, lambda root=root: os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC), root, label, -1, None)
     if hits:
         total, names = sum(hits.values()), list(hits)
@@ -1955,15 +1977,42 @@ def drift(rel):
                    'stopped, nothing more removed')
 
 
-def require_checked(ids, rel, info):
+def require_checked(ids, rel, info, fd=None, name=None, unlinked=None):
     """info must be the checked entry ids[rel]: (st_dev, st_ino, file type), plus, when ids carries one,
-    the unlink_key the content proof read (a pnpm store file), so a rewrite in place stops the run too."""
+    the (unlink_key, sha512) the content proof read (a pnpm store file), so a rewrite in place stops the
+    run too.
+
+    unlinked counts, per (st_dev, st_ino) planned under more than one name, the names this run already
+    unlinked. Each of those unlinks changed the remaining names' ctime and lowered their link count, so a
+    remaining name passes only when device, inode, type, size and mtime are unchanged, the link count is
+    lower by exactly that number, and its bytes, read again through fd, hash to the sha512 the proof read;
+    then its stat must not have moved while it was read. A file the proof did not hash refuses."""
     want = ids.get(rel)
-    if want is None or want[:3] != entry_id(info) or (len(want) > 3 and want[3] != unlink_key(info)):
+    if want is None or want[:3] != entry_id(info):
+        raise drift(rel)
+    if len(want) == 3:
+        return
+    if want[3] is None:
+        raise drift(rel)
+    key, digest = want[3]
+    now = unlink_key(info)
+    gone = unlinked.get(want[:2], 0) if unlinked else 0
+    if not gone:
+        if now != key:
+            raise drift(rel)
+        return
+    if now[:5] != key[:5] or now[6] != key[6] - gone or digest is None:
+        raise drift(rel)
+    try:
+        fresh = store_digest(fd, name, info)
+        after = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except (Refused, OSError):
+        raise drift(rel) from None
+    if fresh != digest or unlink_key(after) != now:
         raise drift(rel)
 
 
-def remove_contents(fd, prefix, ids):
+def remove_contents(fd, prefix, ids, unlinked=None):
     """Empty the open directory fd, accepting only entries in ids (the checked tree).
 
     Each entry is stat'ed through fd and must be the checked entry at that relative path, or the
@@ -1971,12 +2020,15 @@ def remove_contents(fd, prefix, ids):
     directory, the walk recurses on that fd, and the emptied directory is rmdir'ed by name only
     after the name is confirmed once more to be it. Files and symlinks are unlinked through fd
     right after their stat: POSIX has no unlink-by-handle, so that gap is the one window left.
+    unlinked (remove_bound) counts the names unlinked so far per hard-linked inode (require_checked).
     """
     for name in sorted(os.listdir(fd)):
         rel = prefix + name
-        require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False))
+        require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False), fd, name, unlinked)
         if ids[rel][2] != stat.S_IFDIR:
             os.unlink(name, dir_fd=fd)
+            if unlinked and ids[rel][:2] in unlinked:
+                unlinked[ids[rel][:2]] += 1
             continue
         try:
             child = os.open(name, DIR_FLAGS, dir_fd=fd)
@@ -1984,7 +2036,7 @@ def remove_contents(fd, prefix, ids):
             raise drift(rel) from None
         try:
             require_checked(ids, rel, os.fstat(child))
-            remove_contents(child, rel + '/', ids)
+            remove_contents(child, rel + '/', ids, unlinked)
             now = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not os.path.samestat(now, os.fstat(child)):
                 raise drift(rel)
@@ -2000,9 +2052,23 @@ def remove_bound(bound, ids):
     swapped in at the path nor a child swapped in below it is opened or emptied. The final rmdir is
     by name inside the bound parent and runs only while that name is still the bound root; rmdir
     cannot remove a non-empty directory, so a late swap loses nothing.
+    Before the first unlink, the planned pnpm store files (ids entries carrying an unlink key) are
+    grouped by inode; only an inode planned under two or more names gets a count of names unlinked, and
+    such a group refuses here when any of its names has no sha512 from the proof to be held to.
     """
+    names, unhashed = {}, {}
+    for rel, ident in ids.items():
+        if len(ident) > 3:
+            names[ident[:2]] = names.get(ident[:2], 0) + 1
+            if ident[3] is None or ident[3][1] is None:
+                unhashed.setdefault(ident[:2], rel)
+    unlinked = {inode: 0 for inode, count in names.items() if count > 1}
+    for inode, rel in unhashed.items():
+        if inode in unlinked:
+            raise Refused(f'{rel} shares its inode with another name in the store and the content proof did not '
+                          'hash it; nothing removed')
     confirm_root(bound)
-    remove_contents(bound.root_fd, '', ids)
+    remove_contents(bound.root_fd, '', ids, unlinked)
     now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
     if not os.path.samestat(now, os.fstat(bound.root_fd)):
         raise Refused('the path was replaced during removal; the checked tree was emptied, '
