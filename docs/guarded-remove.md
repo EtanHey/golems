@@ -355,6 +355,99 @@ before removal. It rechecks the name and identity through the held parent descri
 and unlinks only that file. Empty directories stay in place. Local packs and verification
 downloads are outside this kind.
 
+### Staged receipts (a packed copy, split into units)
+
+Some receipts did not pack the source itself. They copied it to a stage first, packed
+the stage, and split the files into units. The remover treats a receipt as staged when
+`MANIFEST.json` has both `stage` and `units`. It decides this from those fields alone,
+never from folder names. A receipt without them is checked exactly as described above.
+
+A staged receipt looks like this (synthetic names):
+
+- `source` is the repository's whole `docs.local`, for example
+  `/Users/<you>/Gits/sample/docs.local`, and `unit` is `docs.local`.
+- `stage` is the copy that was packed, for example
+  `/Users/<you>/w46/stage/sample/docs.local`.
+- `units` lists folders under `docs.local`, such as `notes` or `weave/deep/x`.
+- `files` lists each file once by its path under both `source` and `stage`.
+
+Each staged file is eligible only when every link in this chain holds. If any link
+breaks, the remover refuses every target in that unit and names the unit, not the file:
+
+1. **The receipt describes the stage.** The stage is an absolute, clean path with the
+   same last name as the source, and it is not the source. The pack's `local_path` and
+   the scanner's `root` must both equal `stage`. The source must still lie inside the
+   repository's `docs.local`, and the receipt folder must have the repository's name.
+2. **The units split the files cleanly.** Every unit is a clean relative path. No unit
+   appears twice, compared as APFS compares names. Every file lies under exactly one unit.
+3. **`MANIFEST.json` matches what was packed.** `pack.json` `manifest_sha256` binds it. If
+   that is the SHA-256 of `MANIFEST.json` itself, those bytes are enough. Otherwise it is
+   the SHA-256 of the manifest that the pack step wrote. BrainLayer's `drive_archive`
+   pack step writes that file at `pack.json` `manifest`. The remover reads that file
+   without following symlinks and checks its hash. It must name the stage, this archive,
+   the pack's SHA-256 and the pack's holds. Its files must equal `MANIFEST.json` exactly,
+   by path, size and SHA-256, and it must list no symlinks. The stage must still be the
+   directory it recorded: the same path and the same inode. The recorded device number
+   is not compared, because macOS assigns `st_dev` when a volume mounts, so it changes
+   after a reboot, and the pack manifest records no volume id that stays the same. The
+   risk this leaves: a different volume mounted at the stage's path whose directory
+   there happens to have the same inode number. Every member's staged copy must still
+   match `MANIFEST.json` by size and SHA-256 (check 5). Each run opens the stage and
+   the source once to bind them and records each one's device and inode. Every later
+   member read opens the root again and is refused unless the new descriptor has that
+   same device and inode, then walks to the member from that descriptor. One directory
+   can therefore never prove the inode while a different one, even on the same volume,
+   supplies the bytes. Both stats come from the same run, so a reboot does not matter.
+   The bound source must also be the directory that holds the bound target: the remover
+   climbs `..` from the target's own parent descriptor and must land on the source's
+   device and inode. A copy swapped in at the source path cannot vouch for the unit.
+4. **The pack matches the Drive download.** The same verify, recovery and pack checks as
+   above apply. Recovery lists every file as `docs.local/<path>`.
+5. **Each unit holds together.** The first time a target in a unit is checked, the
+   remover checks every member of that unit. Each original and each staged copy must
+   exist and be a regular file reached without symlinks. Each must have the size and
+   SHA-256 recorded in `MANIFEST.json`. A staged copy must not be the original itself
+   through a hard link. One changed or missing file refuses the whole unit, including
+   its unchanged files. The verdict is cached for each receipt folder and unit, so a
+   large unit is hashed once in each run.
+6. **Each target is checked again.** The target keeps the size, SHA-256 and identity
+   checks above.
+
+Some paths are never eligible: the stage, the receipt folder, the folder holding the
+verification download, the download itself, the archive, its listing, the pack
+manifest, and the repository's `docs.local/collab/`, which holds active collab files
+that no receipt may authorize removing. A target equal to one of them or inside one is
+refused. This is checked by path and by identity. A unit that contains any of them or
+lies inside one refuses as a whole. This matters when the proof tree lives inside the
+repository's own `docs.local`.
+
+All of these except `docs.local/collab/` also join the manifest-conflict proofs, so a
+row of any kind that would remove them is refused. A row conflicts with the stage in
+both directions: when its target contains the stage, and when it lies inside the stage
+(a subtree such as `stage/dist`), because the stage's files are the copies that prove
+the originals. The same holds for the folder holding the verification download.
+
+The manifest-conflict pass reads each receipt file on its own. A missing or unreadable
+file or field drops only the proof paths it names; the rest stay protected. Every
+readable source of the stage path is protected, even when they disagree:
+`MANIFEST.json` `stage`, `pack.json` `local_path`, the pack manifest's `local_path`
+and the scanner's `root`. A stale `MANIFEST.json` `stage` therefore cannot hide the
+stage the pack and the scanner still name. A row equal to, inside or above any of
+those paths conflicts. If nothing readable names the stage of a
+receipt that is or may be staged, the remover cannot tell which rows would touch it,
+so it fails closed: every other row in the manifest is refused, and so are the rows
+naming that receipt. A receipt whose `MANIFEST.json` is readable and has neither
+`stage` nor `units` is the direct shape and names no staged proofs.
+
+Apply checks every unit again in its own preview pass, before it removes anything.
+The removal of each file then repeats that file's checks, and as its last read before
+the unlink it checks that file's own staged copy again: the copy must still exist, be
+a regular file that is not the original, and have the size and SHA-256 recorded in
+`MANIFEST.json`. It does not read the other files of the unit, so removing a file
+cannot make the rest of its unit fail. An apply that stops partway leaves its unit
+incomplete. Every later preview of that unit is refused. Restore the missing files
+from the archive or repack that unit.
+
 ## `retired-checkout`
 
 The list takes one exact home-relative path per line. `#` starts a comment. Only
