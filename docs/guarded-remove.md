@@ -5,14 +5,38 @@ to the Trash or deleting it from an interpreter one-liner is a workaround. When 
 goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
 directories and individually verified archived files under your home after checks, and logs every verdict.
 
-```sh
-scripts/guarded-remove --manifest rollback.json                    # preview, prints an id
-scripts/guarded-remove --manifest rollback.json --apply --preview <id>
-```
+## Which copy to run
+
+One route, the same on both Macs:
+
+1. If `~/.golems/current/scripts/guarded-remove` exists, run that one: the reviewed,
+   released copy the golems installer put there.
+
+   ```sh
+   ~/.golems/current/scripts/guarded-remove --manifest rollback.json                   # preview, prints an id
+   ~/.golems/current/scripts/guarded-remove --manifest rollback.json --apply --preview <id>
+   ```
+
+2. Until an installed release carries it, run the golems root checkout's copy, with that
+   checkout clean (`git status --porcelain` prints nothing) and its `HEAD` equal to
+   `origin/master` after a fetch, using Homebrew's Python:
+
+   ```sh
+   /opt/homebrew/bin/python3 <golems root>/scripts/guarded-remove --manifest rollback.json
+   ```
+
+Never run a worktree's or a feature branch's copy. Preview and apply with the same copy: a
+preview records the sha256 of the remover that made it, and apply refuses a preview made by
+other remover bytes (see [Preview, then apply](#preview-then-apply)).
 
 It needs Python 3.11 or newer (the removal goes through directory file descriptors) and
 refuses to run on anything older. The shebang is `/usr/bin/env python3`, which is Homebrew's
 3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
+
+The release ships the two lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`
+and `scripts/lib/retired-checkouts.txt` (`scripts/release/shipped-paths.json`). It finds them
+through its resolved path, so `~/.golems/current/scripts/guarded-remove` reads them from the
+release directory `current` points at.
 
 Exit 0: every entry ELIGIBLE (preview) or REMOVED (apply). Exit 1: at least one entry
 refused, skipped (apply: refused at preview) or failed. Exit 2: the manifest, the preview or
@@ -446,12 +470,20 @@ missing or changed file refuses the bundle. The structural refusals above still 
 
 Preview evaluates every entry and prints `verdict, bytes, kind, path, why`. It writes
 `~/.golems/guarded-remove/previews/<id>.json`, binding the sha256 of the exact manifest bytes,
-the host, and for each eligible entry the root directory's device and inode plus a digest of
-its tree identity (the root's device, and every entry's inode, mtime, size and mode). The id
-is a hash of that record. A preview from an earlier version of the tool is refused.
+the host, the sha256 of the remover script's own bytes (`script_sha256`), and for each
+eligible entry the root directory's device and inode plus a digest of its tree identity (the
+root's device, and every entry's inode, mtime, size and mode). The id is a hash of that
+record. A preview from an earlier version of the tool is refused.
+
+The previews and receipts live in the home, not in a release, so a `~/.golems/current` flip
+leaves them in place. A preview made by one copy of the remover applies only with a copy
+whose bytes are the same: after `current` flips to a release whose remover differs, or when
+switching between the checkout copy and the release copy, apply refuses with
+`preview was made by a different guarded-remove`; preview again with the copy you will apply
+with. A preview with no `script_sha256` (made before this check existed) is refused the same way.
 
 `--apply --preview <id>` refuses unless the preview exists on this host, is under 24 hours old,
-and the manifest bytes are unchanged. It then reruns every check (including the release
+the manifest bytes are unchanged and the remover's bytes match the preview's. It then reruns every check (including the release
 download and comparison). If any entry that was eligible at preview is no longer eligible, or
 its root or tree identity moved, nothing is removed. Entries refused at preview are skipped
 (and the run exits 1).

@@ -8,6 +8,21 @@ load 'test-process-stream-agy-cli-parts/cases-02.bash'
     split_case_001
 }
 
+@test "four-scorer check still holds when mkdir lets two scorers into one lock" {
+    # CI flake: Ubuntu 26.04's uutils mkdir let two fake scorers share a mkdir
+    # lock and lose a counter increment. This double forces that every run.
+    install_nonexclusive_mkdir_with_read_gate
+    split_case_001
+}
+
+@test "process-stream scorer fakes use no mkdir lock" {
+    run grep -n '! mkdir' \
+        "$BATS_TEST_DIRNAME/test-process-stream-agy-cli-parts/setup.bash" \
+        "$BATS_TEST_DIRNAME/test-process-stream-agy-cli-parts/cases-01.bash" \
+        "$BATS_TEST_DIRNAME/test-process-stream-agy-cli-parts/cases-02.bash"
+    [ "$status" -eq 1 ]
+}
+
 @test "process-stream STALKER_SCORE_PARALLEL=1 keeps the serial fallback" {
     split_case_002
 }
