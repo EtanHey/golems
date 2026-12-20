@@ -671,8 +671,8 @@ class Uncovered(Hold):
 def shown_events(events, shown):
     """Yield each event after recording the text a projected record carries.
 
-    Bodies count, including thinking the projection omits by policy; validate_blocks holds a thinking block
-    with text or refusal, so that body is the validated thinking. Tool calls count every argument string.
+    Only text a reader is shown counts: thinking, which the projection excludes, never covers.
+    A tool call counts every string inside its arguments, which the view shows JSON-encoded.
     """
     for event in events:
         kind, _, body, details, _ = event
@@ -686,7 +686,7 @@ def shown_events(events, shown):
                     stack.extend(value.values())
                 elif isinstance(value, list):
                     stack.extend(value)
-        elif isinstance(body, str):
+        elif isinstance(body, str) and not (kind == "agent" and details.get("type") == "thinking"):
             shown.add(body)
         yield event
 

@@ -495,8 +495,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             {"role": "user", "content": [{"type": "text", "text": "pick a garden"}]},
             {"role": "assistant", "content": [{"type": "tool_use", "input": command}]},
             {"role": "user", "content": "sun shine"},  # part of the tool result
-            {"role": "assistant", "content": [{"type": "thinking", "thinking": thought},
-                                              {"type": "text", "text": "rain falls today"}]}]}
+            # Thinking text never covers (test_coverage_admission_table), so the shape leaves it out.
+            {"role": "assistant", "content": [{"type": "text", "text": "rain falls today"}]}]}
         deep = "a garden"
         for _ in range(SHAPE_LEVELS - 2):  # the deepest list the eight-level limit allows here
             deep = [deep]
@@ -572,22 +572,30 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                 self.assertRegex(report["at"], r"^validate_blocks:\d+$")
                 self.assertEqual(report["block_type"], "thinking")
                 self.assertNotIn("marker", case.stdout.decode())
-        # Controls: without the sibling the marker is uncovered; inside thinking alone it is covered.
-        case = ClaudeProducer()
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        case.invoke(ASK, shape, message("assistant", [dict(type="thinking", thinking="other"),
-                                                      dict(type="text", text="rain")]), reason="uncovered_text")
-        case = ClaudeProducer()
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        case.invoke(ASK, shape, message("assistant", [dict(type="thinking", thinking=marker),
-                                                      dict(type="text", text="rain")]))
-        self.assertEqual(case.report["skipped"]["api-request-shape"], 1)
-        self.assertEqual(case.report["excluded_reasoning"], 1)
-        for path in case.output.rglob("*"):
-            if path.is_file():
-                self.assertNotIn(marker.encode(), path.read_bytes(), path)
+        # Controls (without the sibling, and the marker in thinking alone): test_coverage_admission_table.
+
+    def test_coverage_admission_table(self):
+        # Coverage comes only from text a reader is shown. The projection excludes thinking.
+        marker = "hidden marker"
+        shape = dated("api-request-shape", shape={"t": marker})
+        for label, blocks, reason in [
+                ("visible", [dict(type="thinking", thinking="other"), dict(type="text", text=f"a {marker} here")],
+                 None),
+                ("thinking_only", [dict(type="thinking", thinking=f"a {marker} here"), dict(type="text", text="rain")],
+                 "uncovered_text"),
+                ("absent", [dict(type="thinking", thinking="other"), dict(type="text", text="rain")],
+                 "uncovered_text")]:
+            with self.subTest(case=label):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                case.invoke(ASK, shape, message("assistant", blocks), reason=reason)
+                self.assertEqual(case.report["skipped"]["api-request-shape"], 1)
+                self.assertEqual(case.report["excluded_reasoning"], 1)
+                if reason:
+                    self.assertRegex(case.report["at"], r"^covered:\d+$")
+                    self.assertNotIn("marker", case.stdout.decode())
+                    self.assertEqual(list(case.output.parent.iterdir()), [])
 
     def test_uncovered_text_site_pair_counts(self):
         # Only the coverage check holds with uncovered_text, and it holds with nothing else.
