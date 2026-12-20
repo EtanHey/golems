@@ -41,6 +41,9 @@ export function backstop(): void {}
 
 /* plain block comment */
 const empty = 1; /**/
+const half = empty / 2; // don't divide by zero
+const version = /^v\\d+\\.\\d+[/*]?$/; /* a regex, then a comment */
+const label = `half ${half} of ${empty}`;
 
 const [shell, script, ...rest] = process.argv.slice(2);
 spawnSync(shell, [script, ...rest], { stdio: "inherit" });
@@ -97,6 +100,15 @@ def test_a_comment_closer_is_no_glob_from_a_folder_above(installer, codex):
     # folder holds a session folder.
     proc = bash(installer, "bun {home}/../repo/src/update-gate-installer.ts bash install.sh", codex=codex,
                 cwd=installer["home"] / ".claude")
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@HOSTS
+@pytest.mark.parametrize("line", ["let x = 1;/** glued to code, still a comment */",
+                                  "/**\n * a JSDoc block\n */"])
+def test_a_lexed_block_comments_are_allowed(installer, line, codex):
+    (installer["repo"] / "src/update-gate-installer.ts").write_text(INSTALLER + line + "\n")
+    proc = bash(installer, "bun src/update-gate-installer.ts bash install.sh", codex=codex)
     assert verdict(proc) == "allow", proc.stdout + proc.stderr
 
 
@@ -191,6 +203,39 @@ def test_js_glob_strings_stay_refused(installer, line, codex):
     assert "agent session folder" in why(proc)
 
 
+# Round 2: a marker inside a JS string, template or regex is no comment. Only a
+# block comment's own `/*` and `*/`, as a JS lexer finds them, are skipped.
+JS_STRING_MARKERS = [
+    "globSync(\" */ \".trim());",
+    "globSync(' /** '.trim());",
+    "globSync(`\n */\n`.trim());",
+    "globSync(String.raw` */ `.trim());",
+    "const re = /[ /* ]/;\nglobSync(\" */ \".trim());",
+    # The same desync where the text still lexes cleanly after the false
+    # comment (the trailing quote pairs with the string's own closing quote).
+    "const re = /[ /* ]/;\nglobSync(\" */ \".trim()); // \"",
+    "// /** a line comment\nglobSync(\" */ \".trim());",
+    "// /* a line comment\nglobSync(\" */ \".trim());",
+    "const s = \"\\\" /* \";\nglobSync(\" */ \".trim());",
+    # The same with an opener-looking marker in an earlier string of the same
+    # kind, so a lexer that ignores strings would pair the two as a comment.
+    "const a = \" /* \";\nglobSync(\" */ \".trim());",
+    "globSync(' /** '.trim());\n/* a trailing comment */",
+    "const t = `\n /*\n`;\nglobSync(`\n */\n`.trim());",
+    "const r = String.raw` /* `;\nglobSync(String.raw` */ `.trim());",
+]
+
+
+@HOSTS
+@pytest.mark.parametrize("line", JS_STRING_MARKERS)
+def test_js_markers_inside_strings_stay_refused(installer, line, codex):
+    (installer["repo"] / "src/update-gate-installer.ts").write_text(INSTALLER + line + "\n")
+    proc = bash(installer, "bun {home}/../repo/src/update-gate-installer.ts bash install.sh", codex=codex,
+                cwd=installer["home"] / ".codex")
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+    assert "agent session folder" in why(proc)
+
+
 # 3. Code that names the folder in a string, inline or in a named script that
 #    also holds JSDoc comments.
 CODE_REACHES = [
@@ -273,8 +318,20 @@ def test_residual_quoted_comment_text_stays_refused(world, command, where, codex
 
 
 @HOSTS
-@pytest.mark.parametrize("line", ["/******** banner", "x = 1;/** glued */", "/** starred closer **/"])
+@pytest.mark.parametrize("line", ["/******** banner", "/** starred closer **/"])
 def test_residual_banner_and_glued_openers_stay_refused(installer, line, codex):
+    (installer["repo"] / "src/update-gate-installer.ts").write_text(INSTALLER + line + "\n")
+    proc = bash(installer, "bun src/update-gate-installer.ts bash install.sh", codex=codex)
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+    assert "agent session folder" in why(proc)
+
+
+# Fail closed: when the lexer ends inside a string, template, regex or comment,
+# nothing in that text is skipped, so the installer's own JSDoc refuses again.
+@HOSTS
+@pytest.mark.parametrize("line", ["const s = \"unterminated", "const t = `unterminated",
+                                  "const r = /unterminated", "/* unterminated"])
+def test_unlexable_js_skips_nothing(installer, line, codex):
     (installer["repo"] / "src/update-gate-installer.ts").write_text(INSTALLER + line + "\n")
     proc = bash(installer, "bun src/update-gate-installer.ts bash install.sh", codex=codex)
     assert verdict(proc) == "deny", proc.stdout + proc.stderr
