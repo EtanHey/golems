@@ -241,9 +241,8 @@ below remains supported. Full adapter and bounded-memory rules: `condense.py`'s
 docstring; terminal output contains counts only.
 
 For a domain census, `--adjudicate-reasons` reports counts without shell text.
-Add `--reason-classes` to split `unsupported_shell_syntax`,
-`unknown_shell_wrapper` and `python_c_script` by the first class seen for each
-label on a line.
+Add `--reason-classes` to split `unsupported_shell_syntax` and
+`unknown_shell_wrapper` by the first class seen for each label on a line.
 The selector checks commands inside bare or double-quoted `$(...)` and
 expansions in unquoted heredocs. A substitution in the executable name or
 a wrapper argument holds as `command_substitution` or `quoted_substitution`.
@@ -256,41 +255,12 @@ script even with a quoted delimiter. Heredocs for `python`, `python3`, `node`,
 multiple heredocs on a line and missing delimiters still hold under
 `unsupported_shell_syntax`.
 
-`python3` and `python3.N` with `-c` (also after `env`, assignments or a bare
-`uv run`, but never inside `bash -c`, a heredoc read by a shell or a command
-substitution) leave the hold only when a static `ast` read proves the script
-launches nothing. The selector parses the script and never runs it. Every
-import is at top level and from the closed `PY_MODULES` list in `condense.py`,
-which gives a reason for each module. Every name is a listed builtin or bound
-in the script, and every attribute is in `PY_ATTRS`, which includes the class
-and keyword names of a `match` class pattern. `open()` takes only a literal read
-mode, and no dunder name appears anywhere, including names bound as plain
-strings (`import … as`, arguments, `def`, `class`, `match` captures and
-`**rest`). Options other than `-B -E -I -P -S -s -u -q`, environment
-assignments outside `PY_SAFE_ENV`, any `$` expansion the shell could apply to
-the script text, a redirect anywhere on the line to any file but `/dev/null`
-(read-write `<>`, a redirect glued to the closing quote, a second operator in a
-redirect's target and a quoted target included; only an unquoted `>&N` or `<&N`
-names a descriptor) and output piped to another command keep the hold. A
-`python -c` line inside a nested shell holds as `py_nested_shell`: the outer
-command can add a pipe, a redirect, an assignment or an expansion the inner line
-never sees. A configured prefix argument such as `--target=build` is matched
-whole inside the script. A bare `python`, which may be Python 2,
-and a relative interpreter path such as `./python3` hold as
-`py_interpreter_unmodelled`. Prefix words anywhere on the
-line, including a comment or string in the script, still hold as
-`embedded_command_prefix`. A substitution in the script still holds with its
-substitution class. The selector never yields an operation from inside a script.
-The proof trusts the interpreter on `PATH`, its startup files and modules in the
-working directory, as the other rules trust their executables.
-
-A held Python line also counts `python_c_script` with one class: the first of
-`py_interpreter_unmodelled`, `py_option_unmodelled`, `py_env_unmodelled`,
-`py_shell_expansion`, `py_parse_error`, `py_process_api`, `py_dynamic_exec`,
-`py_import:<name>` (fixed list), `py_import_other`, `py_import_scope`,
-`py_file_write`, `py_piped_output`, `py_nested_shell`, `py_attr_other`, `py_name_other` and
-`py_prefix_words`. No script text, identifier, literal or
-hash reaches any output.
+Every `python`, `python3` or `python3.N` launch with `-c` holds as
+`unknown_shell_wrapper`, whatever its script: at any path, with options or
+redirects before `-c`, with the script attached (`-c'…'`), after `env` or
+assignments and behind `uv run`. The selector never reads inside the script.
+Not covered yet: a redirect before the command name, a line continuation
+inside `-c` and `+=` assignments.
 
 ```bash
 # WD = the SCRATCH run dir. digests/ + findings/ + mine-context/ are BULKY and
