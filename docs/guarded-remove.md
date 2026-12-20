@@ -85,16 +85,28 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   with a count), the model files found anywhere inside, and the build folders that can go one row each.
   This holds even when every entry is a build folder; list those folders instead.
 - **A folder directly inside it goes as its own `build-output` row** when it is a proven SwiftPM build folder:
-  - its top level holds only names SwiftPM writes (`.lock`, `workspace-state.json`, `artifacts`, `checkouts`,
-    `repositories`, `debug`, `release`, `debug.yaml`, `release.yaml`, `plugin-tools.yaml`, `build.db`,
-    `index-build`, `manifest.pif`, `out`, `.buildSystem_debug`, `.buildSystem_release`, `CACHEDIR.TAG`,
-    `plugins`, `prebuilts`, an `<arch>-<vendor>-<os>` folder such as `arm64-apple-macosx`) or Finder's
-    `.DS_Store`. One other name, such as a capture, a log or an `.app`, refuses it and is named;
-  - only `debug` and `release` may be symlinks there (SwiftPM points them at the products; they are unlinked, never followed);
-  - `workspace-state.json` is a regular file that reads as SwiftPM workspace state (a JSON object with an
-    integer `version` and an `object` object);
-  - it has a build plan or build products: `debug.yaml` or `release.yaml` (the native build system), an
-    `<arch>-<vendor>-<os>` folder, or `manifest.pif` with an `out/` folder (the Swift Build backend);
+  - its top level holds only names SwiftPM writes, each as the one entry type SwiftPM gives it, or Finder's
+    `.DS_Store` file. One other name, such as a capture, a log, an `.app` or a suffixed triple
+    (`arm64-apple-macosx.app`, `arm64-apple-macosx-release.zip`), refuses it and is named, and so does a known
+    name of the wrong type (a `debug.yaml/` folder, an `out` file), with both types in the reason:
+
+    | Type | Names |
+    |---|---|
+    | file | `.lock`, `workspace-state.json`, `debug.yaml`, `release.yaml`, `plugin-tools.yaml`, `build.db`, `manifest.pif`, `.buildSystem_debug`, `.buildSystem_release`, `CACHEDIR.TAG`, `.DS_Store` |
+    | directory | `artifacts`, `checkouts`, `repositories`, `index-build`, `out`, `plugins`, `prebuilts`, `arm64-apple-macosx`, `x86_64-apple-macosx` |
+    | symlink | `debug`, `release` (SwiftPM points them at the products; they are unlinked, never followed) |
+
+  - **Triples are exact.** The native build system names its products folder
+    `Triple.platformBuildPathComponent`, which on Darwin is the triple without its OS version
+    (swift-package-manager `Sources/SPMBuildCore/Triple+Extensions.swift`). The real native builds on the M4
+    match it: `arm64-apple-macosx/` holding `debug/` and `release/`. So only `arm64-apple-macosx` and
+    `x86_64-apple-macosx` count, as directories, and a triple folder holds only `debug/` and `release/`
+    directories (plus `.DS_Store`). Any other triple, such as `x86_64-unknown-linux-gnu`, refuses the folder;
+  - `workspace-state.json` reads as SwiftPM workspace state (a JSON object with an integer `version` and an
+    `object` object);
+  - it has a build plan or build products: `debug.yaml` or `release.yaml` (the native build system), a triple
+    folder holding a `debug/` or `release/` folder, or `manifest.pif` with an `out/` folder (the Swift Build
+    backend). An empty triple folder is not products;
   - `.build.noindex` is at the top of a Git checkout (`git rev-parse --show-toplevel` from the checkout is
     exactly its parent), Git tracks no file in the folder, lists no unignored file in it, and ignores it.
 - **Name lists inside a proven build folder.** Every deny list stays on, with two exceptions for files whose

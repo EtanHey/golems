@@ -2593,11 +2593,109 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             ('workspace state that is not SwiftPM', bad_state, 'is not SwiftPM workspace state'),
             ('workspace state whose object is not an object', state_without_object, 'is not SwiftPM workspace state'),
             ('no build plan', no_plan, 'has no build plan'),
-            ('a symlink SwiftPM does not write', odd_link, 'holds a symlink SwiftPM does not write: artifacts'),
+            ('a symlink SwiftPM does not write', odd_link,
+             'of a type SwiftPM does not write there: artifacts (a symlink, SwiftPM writes a directory)'),
         ]
         for label, make, needle in cases:
             with self.subTest(label):
                 self.assert_refused(self.entry(make()), needle)
+
+    def test_noindex_triple_names_are_exact_swiftpm_spellings(self):
+        # Codex round 1, finding 1: a suffixed triple (.app, -release.zip) counted as SwiftPM output.
+        def app_triple_alone():
+            folder = self.noindex_repo() / '.build.noindex' / 'w1-shots'
+            (folder / 'arm64-apple-macosx.app').mkdir(parents=True)
+            (folder / 'arm64-apple-macosx.app' / 'shot.png').write_bytes(b'png')
+            (folder / 'workspace-state.json').write_text(json.dumps({'version': 7, 'object': {}}))
+            return folder
+
+        def zip_beside_valid():
+            folder = self.swiftpm_folder('t2')
+            (folder / 'arm64-apple-macosx-release.zip').write_bytes(b'zip')
+            return folder
+
+        def triple_as_file():
+            folder = self.swiftpm_folder('t3', 'swiftbuild')
+            (folder / 'arm64-apple-macosx').write_bytes(b'not a folder')
+            return folder
+
+        def linux_triple():
+            folder = self.swiftpm_folder('t4')
+            (folder / 'x86_64-unknown-linux-gnu' / 'debug').mkdir(parents=True)
+            return folder
+
+        def evidence_in_triple():
+            folder = self.swiftpm_folder('t5')
+            (folder / 'arm64-apple-macosx' / 'shot.png').write_bytes(b'png')
+            return folder
+
+        def empty_triple_is_no_products():
+            folder = self.noindex_repo() / '.build.noindex' / 't6'
+            (folder / 'arm64-apple-macosx').mkdir(parents=True)
+            (folder / 'workspace-state.json').write_text(json.dumps({'version': 7, 'object': {}}))
+            return folder
+
+        cases = [
+            ('.app triple and no plan', app_triple_alone,
+             'holds 1 entry SwiftPM does not write: arm64-apple-macosx.app'),
+            ('-release.zip beside a valid build', zip_beside_valid,
+             'holds 1 entry SwiftPM does not write: arm64-apple-macosx-release.zip'),
+            ('a triple-named regular file', triple_as_file,
+             'arm64-apple-macosx (a file, SwiftPM writes a directory)'),
+            ('a triple not on the Mac list', linux_triple, 'SwiftPM does not write: x86_64-unknown-linux-gnu'),
+            ('a file in the triple folder', evidence_in_triple,
+             'SwiftPM does not write: arm64-apple-macosx/shot.png'),
+            ('a triple folder without a configuration folder', empty_triple_is_no_products, 'has no build plan'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(make()), needle)
+
+    def test_noindex_fixed_names_need_their_entry_type(self):
+        # Codex round 1, finding 2: a folder named for a SwiftPM file carried arbitrary files through the layout.
+        def yaml_folder():
+            folder = self.swiftpm_folder('y1', 'swiftbuild')
+            (folder / 'debug.yaml').mkdir()
+            (folder / 'debug.yaml' / 'shot.png').write_bytes(b'png')
+            return folder
+
+        def config_folder_at_top():
+            folder = self.swiftpm_folder('y2', 'swiftbuild')
+            (folder / 'release').mkdir()
+            (folder / 'release' / 'capture.mov').write_bytes(b'video')
+            return folder
+
+        def out_as_file():
+            folder = self.swiftpm_folder('y3')
+            (folder / 'out').write_text('not a folder')
+            return folder
+
+        def config_link_in_triple():
+            folder = self.swiftpm_folder('y4')
+            os.symlink('/', folder / 'arm64-apple-macosx' / 'release')
+            return folder
+
+        cases = [
+            ('debug.yaml as a folder', yaml_folder, 'debug.yaml (a directory, SwiftPM writes a file)'),
+            ('release as a folder at the top', config_folder_at_top, 'release (a directory, SwiftPM writes a symlink)'),
+            ('out as a file', out_as_file, 'out (a file, SwiftPM writes a directory)'),
+            ('a configuration symlink inside the triple', config_link_in_triple,
+             'arm64-apple-macosx/release (a symlink, SwiftPM writes a directory)'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(make()), needle)
+
+    def test_noindex_real_shaped_triple_with_debug_passes(self):
+        # Near miss: products alone (no debug.yaml), in the triple and configuration names SwiftPM really writes.
+        folder = self.noindex_repo() / '.build.noindex' / 'products-only'
+        (folder / 'arm64-apple-macosx' / 'debug').mkdir(parents=True)
+        (folder / 'arm64-apple-macosx' / 'debug' / 'VoiceBar').write_bytes(b'binary')
+        (folder / 'arm64-apple-macosx' / '.DS_Store').write_bytes(b'finder')
+        (folder / 'workspace-state.json').write_text(json.dumps({'version': 7, 'object': {}}))
+        os.symlink('arm64-apple-macosx/debug', folder / 'debug')
+        result = self.run_tool([self.entry(folder)])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
 
     def test_noindex_nested_folder_keeps_the_name_rule(self):
         folder = self.swiftpm_folder('m4-push')

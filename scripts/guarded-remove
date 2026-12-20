@@ -71,15 +71,24 @@ BUILD_OUTPUT_NAMES = frozenset(
 # goes as one row; a folder directly inside it goes as build-output when it is a proven SwiftPM build folder. The
 # name stays off trim-build-output-names.txt: worktree-archive's strict close would drop a listed name whole.
 NOINDEX = '.build.noindex'
+# The native build system's products folder is Triple.platformBuildPathComponent, on Darwin the triple without its
+# OS version (swift-package-manager Sources/SPMBuildCore/Triple+Extensions.swift), as in the real native builds on
+# the M4: arm64-apple-macosx/{debug,release}. Closed list, the two Mac architectures, exact names only.
+SWIFTPM_TRIPLES = frozenset(('arm64-apple-macosx', 'x86_64-apple-macosx'))
+SWIFTPM_CONFIGS = frozenset(('debug', 'release'))
 # Everything SwiftPM writes at the top of a build folder (the native and the Swift Build backends), plus Finder's
-# .DS_Store. Any other name refuses the folder.
-SWIFTPM_TOP = frozenset((
-    '.lock', 'workspace-state.json', 'artifacts', 'checkouts', 'repositories', 'debug', 'release', 'debug.yaml',
-    'release.yaml', 'plugin-tools.yaml', 'build.db', 'index-build', 'manifest.pif', 'out', '.buildSystem_debug',
-    '.buildSystem_release', 'CACHEDIR.TAG', 'plugins', 'prebuilts', '.DS_Store',
-))
-SWIFTPM_LINKS = frozenset(('debug', 'release'))
-SWIFTPM_TRIPLE = re.compile(r'(?:arm64|arm64e|aarch64|x86_64|i[3-6]86|wasm32)-(?:apple|unknown|pc)-[A-Za-z0-9_.-]+')
+# .DS_Store, each with the one entry type SwiftPM gives it. Any other name or type refuses the folder.
+_FILE, _DIR, _LINK = stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK
+SWIFTPM_TOP = {
+    **dict.fromkeys(('.lock', 'workspace-state.json', 'debug.yaml', 'release.yaml', 'plugin-tools.yaml', 'build.db',
+                     'manifest.pif', '.buildSystem_debug', '.buildSystem_release', 'CACHEDIR.TAG', '.DS_Store'), _FILE),
+    **dict.fromkeys(('artifacts', 'checkouts', 'repositories', 'index-build', 'out', 'plugins', 'prebuilts',
+                     *SWIFTPM_TRIPLES), _DIR),
+    **dict.fromkeys(SWIFTPM_CONFIGS, _LINK),
+}
+# Inside a triple folder: only the configuration folders (and Finder's .DS_Store).
+SWIFTPM_IN_TRIPLE = {**dict.fromkeys(SWIFTPM_CONFIGS, _DIR), '.DS_Store': _FILE}
+ENTRY_TYPES = {_FILE: 'a file', _DIR: 'a directory', _LINK: 'a symlink'}
 # An index-store record or unit file: <source file name>-<hash>, records bucketed by the hash's last two characters.
 INDEX_FILE = re.compile(r'.+-([0-9A-Z]{8,16})')
 # The name classes compiler output trips (SDK header names such as NSURLCredential.h in index records, and the
@@ -633,23 +642,49 @@ def count_of(count, one, many):
     return f'{count} {one if count == 1 else many}'
 
 
-def swiftpm_layout(fd):
-    """Why the open folder is not a SwiftPM build folder, or None when its top level is one: only names SwiftPM
-    writes, a workspace-state.json that reads as SwiftPM workspace state, and a build plan or build products."""
-    kinds = {name: stat.S_IFMT(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
-             for name in sorted(os.listdir(fd))}
-    unknown = [name for name in kinds if name not in SWIFTPM_TOP and not SWIFTPM_TRIPLE.fullmatch(name)]
+def entry_kinds(fd):
+    return {name: stat.S_IFMT(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+            for name in sorted(os.listdir(fd))}
+
+
+def layout_misfits(kinds, expected, prefix=''):
+    """Why the entries are not the names and types SwiftPM writes there, or None."""
+    unknown = [prefix + name for name in kinds if name not in expected]
     if unknown:
         return f'holds {count_of(len(unknown), "entry", "entries")} SwiftPM does not write: {listing(unknown)}'
-    links = [name for name, kind in kinds.items() if kind == stat.S_IFLNK and name not in SWIFTPM_LINKS]
-    if links:
-        return f'holds a symlink SwiftPM does not write: {listing(links)}'
-    if kinds.get('workspace-state.json') != stat.S_IFREG:
+    wrong = [f'{prefix}{name} ({ENTRY_TYPES.get(kind, "another type")}, SwiftPM writes {ENTRY_TYPES[expected[name]]})'
+             for name, kind in kinds.items() if kind != expected[name]]
+    if wrong:
+        return (f'holds {count_of(len(wrong), "entry", "entries")} of a type SwiftPM does not write there: '
+                f'{listing(wrong)}')
+    return None
+
+
+def swiftpm_layout(fd):
+    """Why the open folder is not a SwiftPM build folder, or None when its top level is one: only names SwiftPM
+    writes, each with its entry type, a workspace-state.json that reads as SwiftPM workspace state, and a build plan
+    or build products (a triple folder holding a configuration folder)."""
+    kinds = entry_kinds(fd)
+    why = layout_misfits(kinds, SWIFTPM_TOP)
+    if why:
+        return why
+    products = False
+    for triple in (name for name in kinds if name in SWIFTPM_TRIPLES):
+        triple_fd = os.open(triple, DIR_FLAGS, dir_fd=fd)
+        try:
+            inner = entry_kinds(triple_fd)
+        finally:
+            os.close(triple_fd)
+        why = layout_misfits(inner, SWIFTPM_IN_TRIPLE, f'{triple}/')
+        if why:
+            return why
+        products = products or any(name in SWIFTPM_CONFIGS for name in inner)
+    if 'workspace-state.json' not in kinds:
         return 'has no workspace-state.json file'
-    if not (any(kinds.get(name) == stat.S_IFREG for name in ('debug.yaml', 'release.yaml'))
-            or any(kind == stat.S_IFDIR and SWIFTPM_TRIPLE.fullmatch(name) for name, kind in kinds.items())
-            or (kinds.get('manifest.pif') == stat.S_IFREG and kinds.get('out') == stat.S_IFDIR)):
-        return 'has no build plan (debug.yaml, release.yaml), <arch>-apple-macosx folder, or manifest.pif with out/'
+    if not ('debug.yaml' in kinds or 'release.yaml' in kinds or products
+            or ('manifest.pif' in kinds and 'out' in kinds)):
+        return ('has no build plan (debug.yaml, release.yaml), arm64-apple-macosx/debug-style products folder, '
+                'or manifest.pif with out/')
     try:
         state_fd = os.open('workspace-state.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                            dir_fd=fd)
