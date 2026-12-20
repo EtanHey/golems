@@ -102,6 +102,42 @@ def _verified_branch_cleanup(command, cwd=None):
     return False
 
 
+_PUSH_VALUE_OPTIONS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
+
+
+def _push_names_branch(command):
+    """Does this `git push ...` name a refspec? Only picks the refusal text."""
+    import shlex
+    try:
+        # Splits out ; & | < > ( ) and drops a # comment, so the count stops at
+        # the first shell operator, redirection or comment.
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)[2:]
+    except ValueError:
+        return False
+    positional, remote, i = [], False, 0
+    while i < len(words):
+        word = words[i]
+        if not word:  # an empty quoted argument ("") would crash word[0]
+            i += 1
+            continue
+        if not word.strip(lexer.punctuation_chars):
+            if word[0] in "<>" and positional and positional[-1].isdigit():
+                positional.pop()  # the 2 of 2>&1 is a file descriptor
+            break
+        if word in _PUSH_VALUE_OPTIONS:
+            remote |= word == "--repo"
+            i += 2
+            continue
+        if word.startswith("--repo="):
+            remote = True
+        elif not word.startswith("-"):
+            positional.append(word)
+        i += 1
+    return len(positional) >= (1 if remote else 2)
+
+
 def check_bash(command, cwd=None):
     """Check Bash commands for blocked patterns."""
     stripped = command.strip()
@@ -109,6 +145,15 @@ def check_bash(command, cwd=None):
     # 1. git push — block on main/master only (feature branches are autonomous)
     if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd):
         if _verified_branch_cleanup(command, cwd): return
+        if not _push_names_branch(stripped):
+            # No refspec: git picks the target, which can be the default branch.
+            block(
+                "Name the branch: git push origin <your-feature-branch>. "
+                "This checkout is on main/master or a detached HEAD, which this guard "
+                "treats as main/master. To keep the commits here, run "
+                "git switch -c <new-feature-branch> (a new branch at this commit). "
+                "Otherwise ask your lead."
+            )
         block(
             "git push blocked on main/master — need explicit permission or AUTONOMOUS=1. "
             "Feature branches are allowed automatically."
