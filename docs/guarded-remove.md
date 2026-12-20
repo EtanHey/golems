@@ -180,15 +180,33 @@ breaks, the remover refuses every target in that unit and names the unit, not th
    checks above.
 
 Some paths are never eligible: the stage, the receipt folder, the folder holding the
-verification download, the download itself, the archive, its listing and the pack
-manifest. A target equal to one of them or inside one is refused. This is checked by
-path and by identity. A unit that contains any of them or lies inside one refuses as
-a whole. This matters when the proof tree lives inside the repository's own
-`docs.local`. These paths also join the manifest-conflict proofs, so a row of any
-kind that would remove them is refused.
+verification download, the download itself, the archive, its listing, the pack
+manifest, and the repository's `docs.local/collab/`, which holds active collab files
+that no receipt may authorize removing. A target equal to one of them or inside one is
+refused. This is checked by path and by identity. A unit that contains any of them or
+lies inside one refuses as a whole. This matters when the proof tree lives inside the
+repository's own `docs.local`.
+
+All of these except `docs.local/collab/` also join the manifest-conflict proofs, so a
+row of any kind that would remove them is refused. A row conflicts with the stage in
+both directions: when its target contains the stage, and when it lies inside the stage
+(a subtree such as `stage/dist`), because the stage's files are the copies that prove
+the originals. The same holds for the folder holding the verification download.
+
+The manifest-conflict pass reads each receipt file on its own. A missing or unreadable
+file or field drops only the proof paths it names; the rest stay protected. The stage
+is named by `MANIFEST.json` `stage`. When that is missing, `pack.json` `local_path`
+and the scanner's `root` name it instead. If nothing readable names the stage of a
+receipt that is or may be staged, the remover cannot tell which rows would touch it,
+so it fails closed: every other row in the manifest is refused, and so are the rows
+naming that receipt. A receipt whose `MANIFEST.json` is readable and has neither
+`stage` nor `units` is the direct shape and names no staged proofs.
 
 Apply checks every unit again in its own preview pass, before it removes anything.
-The removal of each file then repeats only that file's checks, so removing a file
+The removal of each file then repeats that file's checks, and as its last read before
+the unlink it checks that file's own staged copy again: the copy must still exist, be
+a regular file that is not the original, and have the size and SHA-256 recorded in
+`MANIFEST.json`. It does not read the other files of the unit, so removing a file
 cannot make the rest of its unit fail. An apply that stops partway leaves its unit
 incomplete. Every later preview of that unit is refused. Restore the missing files
 from the archive or repack that unit.

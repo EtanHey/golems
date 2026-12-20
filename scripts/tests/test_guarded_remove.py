@@ -785,6 +785,106 @@ class GuardedRemoveTests(unittest.TestCase):
         preview = self.run_tool([build, rows[0]])
         self.assertIn('contains the stage', preview.stdout)
 
+    # Codex review round 1 on #1644, finding 1: a row inside the stage removes staged copies too.
+    def test_staged_row_inside_stage_conflicts(self):
+        # Unit dist holds dist/a.txt. A build-output row for stage/dist would remove the very copy that
+        # authorizes removing source/dist/a.txt, so both rows refuse, in either order.
+        self.STAGED_FILES = {'dist/a.txt': b'alpha'}
+        rows = self.staged_fixture(units=('dist',))
+        build = self.entry(self.stage / 'dist')
+        for manifest in ([build, rows[0]], [rows[0], build]):
+            with self.subTest(first=manifest[0]['kind']):
+                self.assert_conflict(manifest, [self.stage / 'dist/a.txt', self.source / 'dist/a.txt'])
+                preview = self.run_tool(manifest)
+                self.assertIn('is inside the stage', preview.stdout)
+                self.assertIn('stage contains another manifest target', preview.stdout)
+
+    def test_staged_row_beside_stage_stays_eligible(self):
+        # Near miss: a build-output folder next to the stage, neither over nor under it.
+        rows = self.staged_fixture()
+        beside = self.stage.parent / 'dist'
+        beside.mkdir()
+        (beside / 'pkg.js').write_text('rebuild me')
+        got, result = self.staged_verdicts([self.entry(beside)] + rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 5, result.stdout + result.stderr)
+
+    # Finding 2: a missing receipt part keeps every stage path it can still read protected.
+    def stage_under_build_output(self):
+        output = self.home / 'proj' / 'dist'
+        rows = self.staged_fixture(stage=output / 'stage' / 'sample' / 'docs.local')
+        return self.entry(output), rows, output
+
+    def test_staged_missing_verify_keeps_stage_protected(self):
+        build, rows, output = self.stage_under_build_output()
+        (self.folder / 'verify.json').unlink()
+        self.assert_conflict([build, rows[0]], [output, self.stage / 'notes/a.txt'])
+        self.assertIn('contains the stage', self.run_tool([build, rows[0]]).stdout)
+
+    def test_staged_missing_manifest_keeps_stage_protected(self):
+        # MANIFEST.json gone: pack.json local_path and the scanner root still name the stage.
+        build, rows, output = self.stage_under_build_output()
+        (self.folder / 'MANIFEST.json').unlink()
+        self.assert_conflict([build, rows[0]], [output, self.stage / 'notes/a.txt'])
+        self.assertIn('contains the stage', self.run_tool([build, rows[0]]).stdout)
+
+    def test_staged_unknown_stage_fails_closed(self):
+        # Nothing readable names the stage any more: every other row refuses, even an unrelated one.
+        rows = self.staged_fixture()
+        for name in ('MANIFEST.json', 'pack.json', 'receipt.json'):
+            (self.folder / name).unlink()
+        build = self.entry(self.build_output())
+        self.assert_conflict([build, rows[0]], [Path(build['path']), self.stage / 'notes/a.txt'])
+        self.assertIn('cannot be established', self.run_tool([build, rows[0]]).stdout)
+
+    def test_staged_missing_verify_unrelated_row_stays_eligible(self):
+        # Near miss: the stage is still known, so a row that does not touch it is not refused.
+        rows = self.staged_fixture()
+        (self.folder / 'verify.json').unlink()
+        got, result = self.staged_verdicts([self.entry(self.build_output()), rows[0]])
+        self.assertEqual(got, ['ELIGIBLE', 'REFUSED'], result.stdout + result.stderr)
+        self.assertNotIn('manifest conflict', result.stdout)
+
+    # Finding 3: no receipt authorizes removing an active collab file.
+    def test_staged_collab_member_refused(self):
+        self.STAGED_FILES = {'collab/inbox.md': b'inbox', 'collaborate/x.txt': b'x-ray', 'notes/a.txt': b'alpha'}
+        rows = self.staged_fixture(units=('collab', 'collaborate', 'notes'))
+        result = self.assert_staged_refused(rows, 'docs.local/collab', ['REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+        self.assertIn('active collab folder', result.stdout)
+        self.assertTrue((self.source / 'collab/inbox.md').exists())
+
+    # Finding 4: the target's own staged copy is checked again right before its original is unlinked.
+    def rewrite_before_removal(self, on_call, rel, data=b'ALPHA'):
+        """Patch remove_entry: before its on_call-th call (after apply's own evaluation), overwrite the
+        staged copy of rel with same-length bytes."""
+        real, calls = self.module.remove_entry, []
+
+        def wrapped(*args):
+            calls.append(args)
+            if len(calls) == on_call:
+                (self.stage / rel).write_bytes(data)
+            return real(*args)
+        return mock.patch.object(self.module, 'remove_entry', wrapped)
+
+    def test_staged_copy_rewritten_before_unlink_refuses(self):
+        rows = self.staged_fixture()
+        result = self.apply_with(rows[:1], patches=[self.rewrite_before_removal(1, 'notes/a.txt')])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("staged copy differs from MANIFEST.json", result.stderr)
+        self.assertNotIn('REMOVED', result.stdout)
+        self.assertTrue((self.source / 'notes/a.txt').exists())
+
+    def test_staged_copy_recheck_skips_removed_siblings(self):
+        # a.txt is removed first; b.txt's own staged copy then changes. b refuses on its own copy, and
+        # a's absence (a removed sibling) is not what refuses it.
+        rows = self.staged_fixture()
+        result = self.apply_with(rows[:2], patches=[self.rewrite_before_removal(2, 'notes/b.txt', b'BRAVO')])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('REMOVED'), 1, result.stdout)
+        self.assertIn("staged copy differs from MANIFEST.json", result.stderr)
+        self.assertNotIn('missing', result.stderr)
+        self.assertFalse((self.source / 'notes/a.txt').exists())
+        self.assertTrue((self.source / 'notes/b.txt').exists())
+
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
         app = self.home / parent / name
