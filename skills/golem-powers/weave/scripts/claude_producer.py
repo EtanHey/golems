@@ -1,7 +1,7 @@
 """Screen one reviewed Claude census unit locally. No discovery, redaction or delivery.
 python3 -I -B claude_producer.py [--name-unlisted-types] [--name-api-fields] PIN.json EXPECTED_PIN_SHA256 NEW_PRIVATE_DIRECTORY
 --name-api-fields prints key names and closed classes only, including shape_leaf.
-shape_leaf reports char:, len:, bytes:, depth: and either leaves: counts or walk: stops. See claude_producer.md.
+shape_leaf reports char:, len: and leaves: classes for shape text no projected record covers. See claude_producer.md.
 """
 from collections import Counter
 from contextlib import closing
@@ -87,7 +87,7 @@ def diagnostic(exc, *, name_unlisted_types=False, name_api_fields=False):
                 record_shape=dict(has_timestamp="timestamp" in row, has_message="message" in row,
                                   has_content_key="content" in row or
                                   isinstance(row.get("message"), dict) and "content" in row["message"]))
-    return add_api_fields(labels, row) if name_api_fields and at.startswith("validate_api_request:") else labels
+    return api_labels(labels, row, exc, name_api_fields)
 
 
 def batch_counts(lines, *, name_unlisted_types=False, name_api_fields=False):
@@ -97,7 +97,7 @@ def batch_counts(lines, *, name_unlisted_types=False, name_api_fields=False):
         refused_span media unsupported_record unsupported_block blob cutoff other_cwd empty
         unsupported_event size duplicate orphan tool_identity open_call native_links script
         workspace index_freshness index scanner scanner_binding roundtrip gate_drift isolation
-        invalid_or_changed aiza inputs audience widened
+        invalid_or_changed aiza inputs audience widened uncovered_text
     """.split()) | set(privacy_gate.clean_reports(1))
     sites = {f"{fn.__name__}:{line}" for fn in tuple(globals().values())
              if getattr(fn, "__globals__", None) is globals()
@@ -107,7 +107,7 @@ def batch_counts(lines, *, name_unlisted_types=False, name_api_fields=False):
         if report["admitted"] is True:
             continue
         reason, at = report.get("held", report.get("deferred")), report["at"]
-        need(reason in reasons and at in sites, "scope")
+        need(reason in reasons and at in sites and (reason == "uncovered_text") == at.startswith("covered:"), "scope")
         bucket = histogram.setdefault(reason, {}).setdefault(at, Counter())
         bucket[record_label(report["record_type"], name_unlisted_types)] += 1
         if name_api_fields:
@@ -255,7 +255,7 @@ def validate_blocks(row, n, links):
                     intact(part)
             links.append((n, "result", block["tool_use_id"]))
         elif kind == "thinking" and typ == "assistant":
-            need(label(block.get("thinking")), "unsupported_block")
+            need(label(block.get("thinking")) and not block.keys() & {"text", "refusal"}, "unsupported_block")
         else:
             need(kind == "text" and label(block.get("text")), "unsupported_block")
 
@@ -267,7 +267,7 @@ def project(unit, copy, old, cwd, counts):
     parent = old.get("parent_session_id")
     need(not path_parent or native and path_parent.stem == parent, "parent")
     pending = False
-    agents, links, projected = set(), [], []
+    agents, links, projected, texts, shown = set(), [], [], set(), set()
     turn = 0
     state = condense.DiskState(":memory:")
     with closing(state.db):
@@ -299,7 +299,7 @@ def project(unit, copy, old, cwd, counts):
             need(row.get("cwd", cwd) == cwd, "other_cwd")
             if isinstance(typ, str) and typ in SKIP_TYPES:
                 if typ in SKIP_VALIDATORS:
-                    SKIP_VALIDATORS[typ](row)
+                    texts.update(SKIP_VALIDATORS[typ](row) or ())
                 if not list(condense.events(row, "claude", state)):
                     counts["skipped"][typ] += 1
                     counts["skipped_queue"] = counts["skipped"]["queue-operation"]
@@ -309,7 +309,7 @@ def project(unit, copy, old, cwd, counts):
             need(events, "empty")
             if not turn or any(kind == "owner" for kind, *_ in events):
                 turn += 1
-            for kind, tool, body, details, ident in events:
+            for kind, tool, body, details, ident in shown_events(events, shown):
                 if kind == "agent" and details.get("type") == "thinking":
                     counts["excluded_reasoning"] += 1
                     continue
@@ -329,7 +329,7 @@ def project(unit, copy, old, cwd, counts):
     need(len(agents) == int(native)
          and condense.native_key("claude", sid, next(iter(agents), None)) == unit["unit_id"], "identity")
     need(projected, "empty")
-    return projected, links
+    return covered(texts, shown, projected), links
 
 
 def source_for(stream, rows, links):
@@ -521,49 +521,69 @@ API_FIELDS = {
 
 
 def validate_api_request(row):
-    # The Claude selector ignores both bodies, including any embedded messages.
-    fields = API_FIELDS[row["type"]]
+    fields, texts = API_FIELDS[row["type"]], set()
+    # The selector ignores both bodies. Return shape free text for the unit's coverage check.
     for key in row.keys() - API_ENVELOPE:
-        need(api_field_failure(fields, key, row[key]) is None, "unsupported_record")
+        need(api_field_failure(fields, key, row[key], texts) is None, "unsupported_record")
+    return texts
 
 
 SHAPE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,63}")
 SHAPE_TEXT = re.compile(r"[A-Za-z0-9_.:/+-]{0,64}")
+# Master's limits; structure text needs no coverage. Bytes: compact JSON, ASCII escapes.
+SHAPE_MAX_DEPTH = 8
+SHAPE_MAX_LIST = 4096
+SHAPE_MAX_BYTES = 65536
 
 
-def valid_shape(shape):
-    """Return the first closed failure class without exposing a path or value."""
+def valid_shape(shape, texts=None):
+    """Return the first closed failure class without exposing a path or value.
+
+    Strings outside SHAPE_TEXT are free text. They go into texts, in memory only, so the unit
+    can prove a projected record shows them. Nothing here writes, hashes or reports them.
+    """
     if not isinstance(shape, dict):
         return "not_object"
+    texts = set() if texts is None else texts
+    used = 0
 
     def visit(value, depth):
-        if value is None or isinstance(value, (int, bool)):
+        nonlocal used
+        if isinstance(value, (dict, list)):
+            if depth > SHAPE_MAX_DEPTH:
+                return "depth"
+            if isinstance(value, dict):
+                if any(not isinstance(k, str) or not SHAPE_KEY.fullmatch(k) for k in value):
+                    return "key_name"
+            elif len(value) > SHAPE_MAX_LIST:
+                return "list_length"
+            # Delimiters and commas now; keys and scalars as the walk reaches them.
+            used += 2 + max(0, len(value) - 1)
+            if used > SHAPE_MAX_BYTES:
+                return "size"
+            for key, child in value.items() if isinstance(value, dict) else enumerate(value):
+                if isinstance(value, dict):
+                    used += len(json.dumps(key)) + 1
+                    if used > SHAPE_MAX_BYTES:
+                        return "size"
+                failure = visit(child, depth + 1)
+                if failure:
+                    return failure
             return None
-        if isinstance(value, str):
-            return None if SHAPE_TEXT.fullmatch(value) else "leaf_text"
-        if isinstance(value, float):
-            return None if math.isfinite(value) else "leaf_type"
-        if not isinstance(value, (dict, list)):
+        if isinstance(value, float) and not math.isfinite(value):
             return "leaf_type"
-        if depth > 8:
-            return "depth"
-        if isinstance(value, dict):
-            if any(not isinstance(k, str) or not SHAPE_KEY.fullmatch(k) for k in value):
-                return "key_name"
-        elif len(value) > 4096:
-            return "list_length"
-        for child in value.values() if isinstance(value, dict) else value:
-            failure = visit(child, depth + 1)
-            if failure:
-                return failure
+        if value is not None and not isinstance(value, (int, float, str)):
+            return "leaf_type"
+        if isinstance(value, str) and len(value) > SHAPE_MAX_BYTES - used:
+            return "size"
+        used += len(json.dumps(value))
+        if used > SHAPE_MAX_BYTES:
+            return "size"
+        if isinstance(value, str) and not SHAPE_TEXT.fullmatch(value):
+            texts.add(value)
         return None
 
-    failure = visit(shape, 1)
-    if failure:
-        return failure
-    # All strings are ASCII. Check nesting before asking the encoder to recurse.
-    size = len(json.dumps(shape, sort_keys=True, separators=(",", ":")))
-    return "size" if size > 65536 else None
+    return visit(shape, 1)
 
 
 SKIP_VALIDATORS = {
@@ -620,89 +640,72 @@ LEAF_LENGTHS = {"len:65-128", "len:129-1024", "len:1025+"}
 LEAF_COUNTS = {"leaves:1", "leaves:2-15", "leaves:16-128", "leaves:129+"}
 
 
-# Diagnostic only. Admission keeps valid_shape's independent limits.
-LEAF_MAX_DEPTH = 32
-LEAF_MAX_LIST = 65536
-LEAF_MAX_BYTES = 4 * 1024 * 1024
-LEAF_BYTES = ("bytes:0-65536", "bytes:65537-262144", "bytes:262145-1048576",
-              "bytes:1048577-4194304", "bytes:4194305+")
-LEAF_DEPTHS = ("depth:1-8", "depth:9-16", "depth:17-32", "depth:33+")
-
-
-def shape_leaf_classes(shape):
-    """Classify failing strings up to the first diagnostic limit."""
+def leaf_classes(values):
+    """Name the disallowed character classes, long lengths and count of free-text strings."""
     tokens = set()
-    failures = deepest = used = 0
-
-    def visit(value, depth):
-        nonlocal used, failures, deepest
-        if isinstance(value, (dict, list)):
-            deepest = max(deepest, depth)
-            if depth > LEAF_MAX_DEPTH:
-                return "walk:depth"
-            if isinstance(value, list) and len(value) > LEAF_MAX_LIST:
-                return "walk:list_length"
-            # Compact JSON delimiters and commas. Charge keys and scalars as we go.
-            used += 2 + max(0, len(value) - 1)
-            if used > LEAF_MAX_BYTES:
-                return "walk:size"
-            if isinstance(value, dict):
-                for key, child in value.items():
-                    if len(key) > LEAF_MAX_BYTES - used:
-                        return "walk:size"
-                    used += len(json.dumps(key)) + 1
-                    if used > LEAF_MAX_BYTES:
-                        return "walk:size"
-                    stop = visit(child, depth + 1)
-                    if stop:
-                        return stop
-            else:
-                for child in value:
-                    stop = visit(child, depth + 1)
-                    if stop:
-                        return stop
-            return None
-
-        if isinstance(value, str) and len(value) > LEAF_MAX_BYTES - used:
-            return "walk:size"
-        used += len(json.dumps(value))
-        if used > LEAF_MAX_BYTES:
-            return "walk:size"
-        if isinstance(value, str) and not SHAPE_TEXT.fullmatch(value):
-            failures += 1
-            if len(value) > 64:
-                tokens.add("len:65-128" if len(value) <= 128 else
-                           "len:129-1024" if len(value) <= 1024 else "len:1025+")
-            for char in value:
-                if ord(char) > 127:
-                    tokens.add("char:non_ascii")
-                elif ord(char) < 32 or ord(char) == 127:
-                    tokens.add("char:control")
-                elif char in LEAF_CHARS:
-                    tokens.add("char:" + LEAF_CHARS[char])
-        return None
-
-    stop = visit(shape, 1)
-    if stop:
-        tokens.add(stop)
-    elif failures:
-        tokens.add("leaves:1" if failures == 1 else "leaves:2-15" if failures < 16 else
-                   "leaves:16-128" if failures <= 128 else "leaves:129+")
-    else:
-        return set()
-    tokens.add(LEAF_BYTES[4] if stop == "walk:size" else
-               LEAF_BYTES[0] if used <= 65536 else LEAF_BYTES[1] if used <= 262144 else
-               LEAF_BYTES[2] if used <= 1048576 else LEAF_BYTES[3])
-    tokens.add(LEAF_DEPTHS[0] if deepest <= 8 else LEAF_DEPTHS[1] if deepest <= 16 else
-               LEAF_DEPTHS[2] if deepest <= LEAF_MAX_DEPTH else LEAF_DEPTHS[3])
+    for value in values:
+        if len(value) > 64:
+            tokens.add("len:65-128" if len(value) <= 128 else
+                       "len:129-1024" if len(value) <= 1024 else "len:1025+")
+        for char in value:
+            if ord(char) > 127:
+                tokens.add("char:non_ascii")
+            elif ord(char) < 32 or ord(char) == 127:
+                tokens.add("char:control")
+            elif char in LEAF_CHARS:
+                tokens.add("char:" + LEAF_CHARS[char])
+    n = len(values)
+    tokens.add("leaves:1" if n == 1 else "leaves:2-15" if n < 16 else
+               "leaves:16-128" if n <= 128 else "leaves:129+")
     return tokens
+
+
+class Uncovered(Hold):
+    """Carry closed class tokens for uncovered shape text. The text stays in covered()."""
+
+    def __init__(self, tokens):
+        super().__init__("uncovered_text")
+        self.tokens = tokens
+
+
+def shown_events(events, shown):
+    """Yield each event after recording the text a projected record carries.
+
+    Only text a reader is shown counts: thinking, which the projection excludes, never covers.
+    A tool call counts every string inside its arguments, which the view shows JSON-encoded.
+    """
+    for event in events:
+        kind, _, body, details, _ = event
+        if kind == "tool_call":
+            stack = [details.get("input")]
+            while stack:
+                value = stack.pop()
+                if isinstance(value, str):
+                    shown.add(value)
+                elif isinstance(value, dict):
+                    stack.extend(value.values())
+                elif isinstance(value, list):
+                    stack.extend(value)
+        elif isinstance(body, str) and not (kind == "agent" and details.get("type") == "thinking"):
+            shown.add(body)
+        yield event
+
+
+def covered(texts, shown, projected):
+    """Return the projection only if every skipped shape string appears in a projected record."""
+    # Leaves without a NUL cannot match across the separator, so one scan settles them.
+    joined = "\0".join(shown)
+    missing = [t for t in texts if t not in shown and
+               not (t in joined if "\0" not in t else any(t in s for s in shown))]
+    if missing:
+        raise Uncovered(leaf_classes(missing))
+    return projected
 
 
 FIELD_SHAPES = {
     "shape_leaf": ({"char:" + name for name in LEAF_CHARS.values()}
-                   | {"char:control", "char:non_ascii"} | LEAF_LENGTHS | LEAF_COUNTS
-                   | set(LEAF_BYTES) | set(LEAF_DEPTHS) | {"walk:depth", "walk:list_length", "walk:size"}),
-    "shape_rule": {"not_object", "depth", "size", "key_name", "leaf_type", "leaf_text", "list_length"},
+                   | {"char:control", "char:non_ascii"} | LEAF_LENGTHS | LEAF_COUNTS),
+    "shape_rule": {"not_object", "depth", "size", "key_name", "leaf_type", "list_length", "uncovered_text"},
     "not_string": set(JSON_SHAPES.values()),
     "pattern_mismatch": STRING_SHAPES,
     "unlisted_key": STRING_SHAPES | {None},
@@ -716,11 +719,11 @@ def string_shape(value):
     return f"{name}/{bucket}"
 
 
-def api_field_failure(fields, key, value):
+def api_field_failure(fields, key, value, texts=None):
     if key not in fields:
         return "unlisted_key", string_shape(value) if isinstance(value, str) else None
     if key == "shape":
-        failure = valid_shape(value)
+        failure = valid_shape(value, texts)
         return ("shape_rule", failure) if failure else None
     if not isinstance(value, str):
         return "not_string", JSON_SHAPES[type(value)]
@@ -739,10 +742,21 @@ def add_api_fields(labels, row):
         kind, shape = failure
         label = key if key in fields or API_KEY.fullmatch(key) else "other"
         failures.append(dict(key=label, kind=kind, shape=shape))
-        if failure == ("shape_rule", "leaf_text"):
-            failures.extend(dict(key="shape", kind="shape_leaf", shape=token)
-                            for token in shape_leaf_classes(row[key]))
     labels["api_fields"] = sorted(failures, key=lambda f: (f["key"], f["kind"], f["shape"] or ""))
+    return labels
+
+
+def api_labels(labels, row, exc, name_api_fields):
+    if isinstance(exc, Uncovered):
+        # Raised after the last row. Only shape records contribute uncovered text.
+        labels["record_type"] = "api-request-shape"
+        if name_api_fields:
+            fields = [dict(key="shape", kind="shape_rule", shape="uncovered_text")]
+            fields.extend(dict(key="shape", kind="shape_leaf", shape=token) for token in exc.tokens)
+            labels["api_fields"] = sorted(fields, key=lambda f: (f["key"], f["kind"], f["shape"]))
+        return labels
+    if name_api_fields and labels["at"].startswith("validate_api_request:"):
+        return add_api_fields(labels, row)
     return labels
 
 
@@ -750,8 +764,10 @@ def api_field_counts(report):
     if "api_fields" not in report:
         return
     fields = report["api_fields"]
-    need(report["at"].startswith("validate_api_request:") and report["record_type"] in API_FIELDS
-         and report.get("held") == "unsupported_record" and isinstance(fields, list), "scope")
+    site = report["at"].partition(":")[0]
+    need((site, report.get("held")) in (("validate_api_request", "unsupported_record"),
+                                         ("covered", "uncovered_text"))
+         and report["record_type"] in API_FIELDS and isinstance(fields, list), "scope")
     for field in fields:
         need(isinstance(field, dict) and field.keys() == {"key", "kind", "shape"}, "scope")
         key, kind, shape = field["key"], field["kind"], field["shape"]
@@ -760,6 +776,9 @@ def api_field_counts(report):
              and shape in FIELD_SHAPES[kind], "scope")
         if kind in ("shape_rule", "shape_leaf"):
             need(report["record_type"] == "api-request-shape" and key == "shape", "scope")
+        # Leaf classes and the uncovered rule come only from the coverage check, and it adds nothing else.
+        from_coverage = kind == "shape_leaf" or (kind, shape) == ("shape_rule", "uncovered_text")
+        need(from_coverage == (site == "covered"), "scope")
         yield f"{key}|{kind}|{shape or 'null'}"
 
 
