@@ -107,7 +107,7 @@ def batch_counts(lines, *, name_unlisted_types=False, name_api_fields=False):
         if report["admitted"] is True:
             continue
         reason, at = report.get("held", report.get("deferred")), report["at"]
-        need(reason in reasons and at in sites, "scope")
+        need(reason in reasons and at in sites and (reason == "uncovered_text") == at.startswith("covered:"), "scope")
         bucket = histogram.setdefault(reason, {}).setdefault(at, Counter())
         bucket[record_label(report["record_type"], name_unlisted_types)] += 1
         if name_api_fields:
@@ -255,7 +255,7 @@ def validate_blocks(row, n, links):
                     intact(part)
             links.append((n, "result", block["tool_use_id"]))
         elif kind == "thinking" and typ == "assistant":
-            need(label(block.get("thinking")), "unsupported_block")
+            need(label(block.get("thinking")) and not block.keys() & {"text", "refusal"}, "unsupported_block")
         else:
             need(kind == "text" and label(block.get("text")), "unsupported_block")
 
@@ -671,8 +671,8 @@ class Uncovered(Hold):
 def shown_events(events, shown):
     """Yield each event after recording the text a projected record carries.
 
-    Bodies count, including thinking the projection counts and omits by policy. A tool call
-    counts every string inside its arguments, which the view shows JSON-encoded.
+    Bodies count, including thinking the projection omits by policy; validate_blocks holds a thinking block
+    with text or refusal, so that body is the validated thinking. Tool calls count every argument string.
     """
     for event in events:
         kind, _, body, details, _ = event

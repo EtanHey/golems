@@ -557,6 +557,59 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         case.invoke(TEXT_ASK, shape, message("assistant", marker))
         self.assertEqual(case.report["skipped"]["api-request-shape"], 1)
 
+    def test_thinking_sibling_text_covers_nothing(self):
+        # The selector prefers a thinking block's text over its thinking, and the projection drops the block.
+        marker = "hidden marker"
+        shape = dated("api-request-shape", shape={"t": marker})
+        for label, block in [("text", dict(type="thinking", thinking="other", text=marker)),
+                             ("empty_refusal", dict(type="thinking", thinking=marker, refusal=""))]:
+            with self.subTest(sibling=label):
+                case = ClaudeProducer()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                report = case.invoke(ASK, shape, message("assistant", [block, dict(type="text", text="rain")]),
+                                     reason="unsupported_block")
+                self.assertRegex(report["at"], r"^validate_blocks:\d+$")
+                self.assertEqual(report["block_type"], "thinking")
+                self.assertNotIn("marker", case.stdout.decode())
+        # Controls: without the sibling the marker is uncovered; inside thinking alone it is covered.
+        case = ClaudeProducer()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.invoke(ASK, shape, message("assistant", [dict(type="thinking", thinking="other"),
+                                                      dict(type="text", text="rain")]), reason="uncovered_text")
+        case = ClaudeProducer()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.invoke(ASK, shape, message("assistant", [dict(type="thinking", thinking=marker),
+                                                      dict(type="text", text="rain")]))
+        self.assertEqual(case.report["skipped"]["api-request-shape"], 1)
+        self.assertEqual(case.report["excluded_reasoning"], 1)
+        for path in case.output.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(marker.encode(), path.read_bytes(), path)
+
+    def test_uncovered_text_site_pair_counts(self):
+        # Only the coverage check holds with uncovered_text, and it holds with nothing else.
+        producer = load_producer()
+        genuine = self.invoke(ASK, dated("api-request-shape", shape={"n": ["a b"]}), reason="uncovered_text")
+        self.assertEqual(self.count_holds([genuine]),
+                         {"histogram": {"uncovered_text": {genuine["at"]: {"api-request-shape": 1}}}})
+        self.assertEqual(self.count_holds([genuine], "--name-api-fields")["api_fields"], {})
+        impossible = dict(admitted=False, held="uncovered_text", at="validate_api_request:527",
+                          record_type="api-request-shape")
+        for bad in (impossible, dict(genuine, held="unsupported_record")):
+            for flags in ((), ("--name-api-fields",)):
+                with self.subTest(at=bad["at"], held=bad["held"], flags=flags):
+                    with self.assertRaises(producer.Hold):
+                        producer.batch_counts([json.dumps(bad)], name_api_fields=bool(flags))
+                    result = subprocess.run([sys.executable, "-I", "-B", CLI, "--counts", *flags],
+                                            input=json.dumps(bad) + "\n", capture_output=True, text=True,
+                                            timeout=10, env={"PATH": "/usr/bin:/bin"})
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(result.returncode, 2, result.stdout)
+                    self.assertEqual(json.loads(result.stdout)["held"], "scope")
+
     def test_uncovered_shape_holds(self):
         marker = "private uncovered marker"
         # Text that only a skipped row carries covers nothing.
