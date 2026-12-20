@@ -103,19 +103,26 @@ def _verified_branch_cleanup(command, cwd=None):
 
 
 _PUSH_VALUE_OPTIONS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
-_SHELL_OPERATORS = {"&&", "||", ";", "|", "&"}
 
 
 def _push_names_branch(command):
     """Does this `git push ...` name a refspec? Only picks the refusal text."""
     import shlex
     try:
-        words = shlex.split(command)[2:]
+        # Splits out ; & | < > ( ) and drops a # comment, so the count stops at
+        # the first shell operator, redirection or comment.
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)[2:]
     except ValueError:
         return False
-    positional, remote, i = 0, False, 0
-    while i < len(words) and words[i] not in _SHELL_OPERATORS:
+    positional, remote, i = [], False, 0
+    while i < len(words):
         word = words[i]
+        if not word.strip(lexer.punctuation_chars):
+            if word[0] in "<>" and positional and positional[-1].isdigit():
+                positional.pop()  # the 2 of 2>&1 is a file descriptor
+            break
         if word in _PUSH_VALUE_OPTIONS:
             remote |= word == "--repo"
             i += 2
@@ -123,9 +130,9 @@ def _push_names_branch(command):
         if word.startswith("--repo="):
             remote = True
         elif not word.startswith("-"):
-            positional += 1
+            positional.append(word)
         i += 1
-    return positional >= (1 if remote else 2)
+    return len(positional) >= (1 if remote else 2)
 
 
 def check_bash(command, cwd=None):
@@ -140,8 +147,10 @@ def check_bash(command, cwd=None):
             block(
                 "Name the branch: git push origin <your-feature-branch>. "
                 "This checkout is on main/master or a detached HEAD, which this guard "
-                "treats as main/master, so run git switch <your-feature-branch> first. "
-                "Otherwise ask your lead."
+                "treats as main/master. To keep the commits here, run "
+                "git switch -c <new-feature-branch> (a new branch at this commit); "
+                "switch to an existing branch only after git rev-parse <branch> "
+                "prints the same commit as git rev-parse HEAD. Otherwise ask your lead."
             )
         block(
             "git push blocked on main/master — need explicit permission or AUTONOMOUS=1. "

@@ -8,6 +8,7 @@ Chrome/Brave browser law, and the Kilo directory block.
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -55,21 +56,49 @@ def test_feature_branch_push_is_allowed(tmp_path):
     repo = _repo(tmp_path, "feature")
     assert _run(repo, "Bash", {"command": "git push origin feature"}).returncode == 0
     assert _run(repo, "Bash", {"command": "git push -u origin feature"}).returncode == 0
+    # The refusal-text parser never changes a decision: these stay allowed.
+    for command in ("git push", "git push origin 2>&1", "git push origin; echo pushed",
+                    "git push origin feature # don't retry"):
+        assert _run(repo, "Bash", {"command": command}).returncode == 0, command
 
 
 NAME_THE_BRANCH = "Name the branch: git push origin <your-feature-branch>."
 
 
-def _detached(tmp_path):
-    repo = _repo(tmp_path, "feature")
+def _git(repo, *args):
     # Allow-list only: never hand the parent environment to the child.
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path),
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(repo.parent),
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, env=env, check=True)
-    subprocess.run(["git", "switch", "-q", "--detach"], cwd=repo, env=env, check=True)
+    return subprocess.run(["git", *args], cwd=repo, env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _detached(tmp_path):
+    repo = _repo(tmp_path, "feature")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "x")
+    _git(repo, "switch", "-q", "--detach")
     return repo
+
+
+def test_detached_advice_never_drops_the_detached_commit(tmp_path):
+    # Round 1 #1: `feature` at A, detach, commit B. The old advice,
+    # `git switch <your-feature-branch>`, put HEAD back on A and a push left B behind.
+    repo = _detached(tmp_path)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "B")
+    b = _git(repo, "rev-parse", "HEAD")
+    result = _run(repo, "Bash", {"command": "git push"})
+    assert result.returncode == 2, result.stdout
+    reason = json.loads(result.stdout)["reason"]
+    advised = re.findall(r"git switch (?:-c )?<[a-z-]+>", reason)
+    assert advised, reason
+    names = {"<your-feature-branch>": "feature", "<new-feature-branch>": "rescue"}
+    for command in advised:
+        _git(repo, "switch", "-q", "--detach", b)
+        _git(repo, *[names.get(w, "feature") if w.startswith("<") else w
+                     for w in command.split()[1:]])
+        assert _git(repo, "rev-parse", "HEAD") == b, (command, reason)
 
 
 def test_push_with_no_branch_named_says_name_the_branch(tmp_path):
@@ -80,18 +109,22 @@ def test_push_with_no_branch_named_says_name_the_branch(tmp_path):
     for repo in (detached, main):
         for command in ("git push", "git push origin", "git push -u origin",
                         "git push --set-upstream origin", "git push -o ci.skip origin",
-                        "git push origin && echo pushed"):
+                        "git push origin && echo pushed", "git push origin 2>&1",
+                        "git push origin; echo pushed", "git push origin >/dev/null",
+                        "git push origin | cat", "git push origin # retry later"):
             result = _run(repo, "Bash", {"command": command})
             assert result.returncode == 2, (repo.name, command, result.stdout)
             reason = json.loads(result.stdout)["reason"]
             assert reason.startswith(NAME_THE_BRANCH + " "), (command, reason)
-            assert "git switch <your-feature-branch>" in reason, (command, reason)
+            assert "git switch -c <new-feature-branch>" in reason, (command, reason)
             assert "AUTONOMOUS" not in reason, (command, reason)
 
 
 def test_push_naming_a_branch_keeps_its_main_message(tmp_path):
     main = _repo(tmp_path, "main")
-    for command in ("git push origin main", "git push -u origin main", "git push --repo=origin main"):
+    for command in ("git push origin main", "git push -u origin main", "git push --repo=origin main",
+                    "git push origin main 2>&1", "git push origin main; echo pushed",
+                    "git push origin main # don't retry"):
         result = _run(main, "Bash", {"command": command})
         assert result.returncode == 2, (command, result.stdout)
         reason = json.loads(result.stdout)["reason"]
