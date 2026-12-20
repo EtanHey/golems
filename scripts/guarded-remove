@@ -915,7 +915,11 @@ class StagedUnits:
             os.close(fd)
         except (OSError, Refused):
             raise Refused('verified-archive: staged receipt: cannot open the stage without symlinks') from None
-        staged_require(packed['root'] == {'dev': info.st_dev, 'ino': info.st_ino},
+        # The stage is the directory the pack read: the same path (local_path == stage, above) and the
+        # same inode. The recorded dev is not compared: macOS numbers a volume's st_dev at mount time,
+        # so it changes across a reboot, and the pack manifest records no reboot-stable volume id.
+        root = packed['root']
+        staged_require(isinstance(root, dict) and type(root.get('ino')) is int and root['ino'] == info.st_ino,
                        'the stage is not the directory the pack read')
         self.pack_manifest = Path(path)
 

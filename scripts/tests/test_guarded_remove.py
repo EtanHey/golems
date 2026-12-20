@@ -698,6 +698,41 @@ class GuardedRemoveTests(unittest.TestCase):
         self.write_staged_proof()
         self.assert_staged_refused(rows, 'the stage is not the directory the pack read')
 
+    def test_staged_stage_after_reboot_dev_changed(self):
+        # macOS renumbers st_dev at mount time: after a reboot the same stage (same path, same inode)
+        # reports another device. The M1 case: the pack recorded dev=16777232, the stage now has 16777230.
+        rows = self.staged_fixture()
+        self.packed['root']['dev'] += 2
+        self.write_staged_proof()
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 4, result.stdout + result.stderr)
+        self.assertNotIn('the stage is not the directory the pack read', result.stdout)
+
+    def test_staged_stage_swapped_at_same_path(self):
+        # A new directory with the same bytes at the stage's path is another inode: still refused,
+        # whatever device the pack recorded.
+        rows = self.staged_fixture()
+        moved = self.stage.with_name('docs.local.old')
+        self.stage.rename(moved)
+        shutil.copytree(moved, self.stage)
+        self.assertNotEqual(self.stage.stat().st_ino, self.packed['root']['ino'])
+        self.packed['root']['dev'] = self.stage.stat().st_dev
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the stage is not the directory the pack read')
+
+    def test_staged_stage_inode_not_an_integer(self):
+        rows = self.staged_fixture()
+        self.packed['root']['ino'] = str(self.packed['root']['ino'])
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the stage is not the directory the pack read')
+
+    def test_staged_pack_manifest_names_another_stage(self):
+        # The path binding carries the stage identity together with the inode.
+        rows = self.staged_fixture()
+        self.packed['local_path'] = str(self.stage.with_name('other'))
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the pack manifest names another pack')
+
     def test_staged_manifest_bound_by_its_own_bytes(self):
         # When pack.json manifest_sha256 is MANIFEST.json's own sha256, the bytes bind it directly.
         rows = self.staged_fixture()

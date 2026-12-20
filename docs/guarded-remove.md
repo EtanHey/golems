@@ -166,7 +166,12 @@ breaks, the remover refuses every target in that unit and names the unit, not th
    without following symlinks and checks its hash. It must name the stage, this archive,
    the pack's SHA-256 and the pack's holds. Its files must equal `MANIFEST.json` exactly,
    by path, size and SHA-256, and it must list no symlinks. The stage must still be the
-   directory it recorded, by device and inode.
+   directory it recorded: the same path and the same inode. The recorded device number
+   is not compared, because macOS assigns `st_dev` when a volume mounts, so it changes
+   after a reboot, and the pack manifest records no volume id that stays the same. The
+   risk this leaves: a different volume mounted at the stage's path whose directory
+   there happens to have the same inode number. Every member's staged copy must still
+   match `MANIFEST.json` by size and SHA-256 (check 5).
 4. **The pack matches the Drive download.** The same verify, recovery and pack checks as
    above apply. Recovery lists every file as `docs.local/<path>`.
 5. **Each unit holds together.** The first time a target in a unit is checked, the
