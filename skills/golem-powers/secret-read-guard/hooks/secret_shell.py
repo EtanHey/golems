@@ -218,6 +218,10 @@ _QW_EXEC = re.compile(r"\b(\w+)\s*\(?\s*qw\s*([{(\[<]|[^\w\s{(\[<])")
 # a non-literal element of an inline-code argv list).
 RUNTIME_WORD = "__secret_guard_run_time_word__"
 PATHLIKE = re.compile(r"[^\s'\"`()<>;|&,=:{}\[\]]+")
+# A bare code token that only opens or closes a block comment (JSDoc `/**`,
+# `/*`, `*/`, `**/`, `/**/`). As a path it reads as a glob under `/` or the
+# shell's folder; in code text it is never one.
+COMMENT_MARK = re.compile(r"/\*+/?|\*+/")
 REDIRECT_RE = re.compile(r"^\d*(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)$")
 HEREDOC_OPS = frozenset(("<<", "<<-"))
 
@@ -978,6 +982,8 @@ def _private_code_reason(ctx, text, cwds):
                                      what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
     for token in PATHLIKE.findall(text):
         token = token.rstrip(".,")
+        if COMMENT_MARK.fullmatch(token):
+            continue  # /**, /*, */, **/: a comment opens or closes; string literals are judged below
         if token and ("/" in token or token.startswith("~")):
             reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
             if reason:

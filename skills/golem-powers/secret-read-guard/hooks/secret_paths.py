@@ -264,12 +264,18 @@ class SecretList:
 
 
 def _parts_reach(wanted, rest, itself, shell):
-    """Can glob parts `rest` match the folder parts `wanted` (and below)?"""
+    """Can glob parts `rest` match the folder parts `wanted` (and below)?
+
+    `**` reaches anything below. For a shell (and the Python, Ruby and Node
+    globs inline code calls) only a whole part of stars does: inside a longer
+    part (`** Read-only fence. *`, `.cl**`) it is one `*`. The Glob tool
+    (shell False) keeps the wider reading.
+    """
     for k, part in enumerate(wanted):
         if k >= len(rest):
             return False
         piece = rest[k]
-        if "**" in piece:
+        if re.fullmatch(r"\*{2,}", piece) if shell else "**" in piece:
             return True
         if shell and part.startswith(".") and not piece.startswith("."):
             return False
