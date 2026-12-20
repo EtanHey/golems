@@ -5,14 +5,38 @@ to the Trash or deleting it from an interpreter one-liner is a workaround. When 
 goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
 directories and individually verified archived files under your home after checks, and logs every verdict.
 
-```sh
-scripts/guarded-remove --manifest rollback.json                    # preview, prints an id
-scripts/guarded-remove --manifest rollback.json --apply --preview <id>
-```
+## Which copy to run
+
+One route, the same on both Macs:
+
+1. If `~/.golems/current/scripts/guarded-remove` exists, run that one: the reviewed,
+   released copy the golems installer put there.
+
+   ```sh
+   ~/.golems/current/scripts/guarded-remove --manifest rollback.json                   # preview, prints an id
+   ~/.golems/current/scripts/guarded-remove --manifest rollback.json --apply --preview <id>
+   ```
+
+2. Until an installed release carries it, run the golems root checkout's copy, with that
+   checkout clean (`git status --porcelain` prints nothing) and its `HEAD` equal to
+   `origin/master` after a fetch, using Homebrew's Python:
+
+   ```sh
+   /opt/homebrew/bin/python3 <golems root>/scripts/guarded-remove --manifest rollback.json
+   ```
+
+Never run a worktree's or a feature branch's copy. Preview and apply with the same copy: a
+preview records the sha256 of the remover that made it, and apply refuses a preview made by
+other remover bytes (see [Preview, then apply](#preview-then-apply)).
 
 It needs Python 3.11 or newer (the removal goes through directory file descriptors) and
 refuses to run on anything older. The shebang is `/usr/bin/env python3`, which is Homebrew's
 3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
+
+The release ships the two lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`
+and `scripts/lib/retired-checkouts.txt` (`scripts/release/shipped-paths.json`). It finds them
+through its resolved path, so `~/.golems/current/scripts/guarded-remove` reads them from the
+release directory `current` points at.
 
 Exit 0: every entry ELIGIBLE (preview) or REMOVED (apply). Exit 1: at least one entry
 refused, skipped (apply: refused at preview) or failed. Exit 2: the manifest, the preview or
@@ -62,8 +86,8 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. |
-| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
+| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -74,6 +98,60 @@ packs extended attributes as AppleDouble members (`._name` beside `name`); those
 attributes on extraction, not files, so a `._name` member is ignored only when `name` is
 also in the zip. Extended attributes are not compared on either side. A release asset that
 cannot be read (for example a broken zip) refuses the entry.
+
+## `build-output` inside `.build.noindex`
+
+VoiceLayer keeps `<checkout>/.build.noindex` as a mixed parent: SwiftPM build folders sit beside QA
+evidence (captures, stills, review shots), Git bundles, scripts and model files. So:
+
+- **The parent never goes as one row.** A `build-output` row for `.build.noindex` is refused, and the
+  refusal names what it holds: the entries that are not proven SwiftPM build folders (up to five,
+  with a count), the model files found anywhere inside, and the build folders that can go one row each.
+  This holds even when every entry is a build folder; list those folders instead.
+- **A folder directly inside it goes as its own `build-output` row** when it is a proven SwiftPM build folder:
+  - its top level holds only names SwiftPM writes, each as the one entry type SwiftPM gives it, or Finder's
+    `.DS_Store` file. One other name, such as a capture, a log, an `.app` or a suffixed triple
+    (`arm64-apple-macosx.app`, `arm64-apple-macosx-release.zip`), refuses it and is named, and so does a known
+    name of the wrong type (a `debug.yaml/` folder, an `out` file), with both types in the reason:
+
+    | Type | Names |
+    |---|---|
+    | file | `.lock`, `workspace-state.json`, `debug.yaml`, `release.yaml`, `plugin-tools.yaml`, `build.db`, `manifest.pif`, `.buildSystem_debug`, `.buildSystem_release`, `CACHEDIR.TAG`, `.DS_Store` |
+    | directory | `artifacts`, `checkouts`, `repositories`, `index-build`, `out`, `plugins`, `prebuilts`, `arm64-apple-macosx`, `x86_64-apple-macosx` |
+    | symlink | `debug`, `release` (SwiftPM points them at the products; they are unlinked, never followed) |
+
+  - **Triples are exact.** The native build system names its products folder
+    `Triple.platformBuildPathComponent`, which on Darwin is the triple without its OS version
+    (swift-package-manager `Sources/SPMBuildCore/Triple+Extensions.swift`). The real native builds on the M4
+    match it: `arm64-apple-macosx/` holding `debug/` and `release/`. So only `arm64-apple-macosx` and
+    `x86_64-apple-macosx` count, as directories, and a triple folder holds only `debug/` and `release/`
+    directories (plus `.DS_Store`). Any other triple, such as `x86_64-unknown-linux-gnu`, refuses the folder;
+  - `workspace-state.json` reads as SwiftPM workspace state (a JSON object with an integer `version` and an
+    `object` object);
+  - it has a build plan or build products: `debug.yaml` or `release.yaml` (the native build system), a triple
+    folder holding a `debug/` or `release/` folder, or `manifest.pif` with an `out/` folder (the Swift Build
+    backend). An empty triple folder is not products;
+  - `.build.noindex` is at the top of a Git checkout (`git rev-parse --show-toplevel` from the checkout is
+    exactly its parent), Git tracks no file in the folder, lists no unignored file in it, and ignores it.
+- **Name lists inside a proven build folder.** Every deny list stays on, with two exceptions for files whose
+  whole path is one SwiftPM writes:
+  - `build.db` at the folder top, in `index-build/`, or in `…/Intermediates.noindex/XCBuildData/` is not a
+    database for the database list;
+  - an index-store record `…/v5/records/<BB>/<source name>-<hash>` (the hash 8–16 upper-case letters and digits,
+    `<BB>` its last two characters) or unit `…/v5/units/<name>-<hash>` is exempt from the database, backup and
+    secret name lists. Those files are named after the SDK headers the compiler indexed
+    (`NSURLCredential.h-…`, `BackupCore.h-…`, `CKServerChangeToken.o-…`).
+
+  The model and session-history lists are never lifted, and every structural refusal still applies, so a
+  build folder holding `silero_vad.onnx`, a `.env` or a file in `records/` without the record shape is refused.
+  On this M4 the real `swift` build folder (1.0 GiB, 10,188 files) holds 13 index records with such names and one
+  `build.db`.
+- **A folder deeper down** (for example `.build.noindex/m4-push/pr1`) has no such rule: only the name list applies.
+
+The rule lives in the remover, not in `scripts/lib/trim-build-output-names.txt`. That file also feeds
+`trim-builds` (which protects `.build.noindex` and every `.build*` name but `.build`) and
+`scripts/lib/worktree-archive.py`, whose strict close drops a listed name whole when it sits at the checkout
+top. Listing `.build.noindex` there would drop a mixed parent, evidence included. A test keeps the name off that file.
 
 ## `release-asset-copy`: copies of published files
 
@@ -393,7 +471,7 @@ refusals below still apply.
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
     `*.ckpt`, `*.h5`, `*.tflite`; `*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights`
-    directory or over 100 MiB
+    directory or over 100 MiB. Two narrow exceptions below: path files, and package files.
   - backup: `*backup*`, `*.bak`, `Backups.backupdb`, `*.backupbundle`, `*.sparsebundle`,
     `.com.apple.timemachine*`, `*.inProgress`, `.timemachine`
   - session history: `*.jsonl` under a `sessions` or `projects` directory
@@ -403,7 +481,134 @@ refusals below still apply.
 The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlmodelc` and
 `x.mlpackage` are all refused.
 
-The deny lists apply in full to `build-output`, `cache`, `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+Two exceptions take a regular file out of deny classes. A file that meets neither keeps every
+check (apart from the SwiftPM names [inside `.build.noindex`](#build-output-inside-buildnoindex)).
+
+- **A Python site path file is not a model.** `*.pth` is PyTorch's weights suffix and also the
+  suffix of the path files Python's `site` reads (`_editable_impl_<pkg>.pth` from an editable
+  install, `_virtualenv.pth`, `distutils-precedence.pth`). Every cache or venv with an editable
+  install has one. A `*.pth` counts as a path file only when all of these hold:
+  - it is at most 64 KiB (real path files are 18–151 bytes; the bound fits hundreds of path lines
+    and leaves no room for weights stored as text);
+  - it decodes as UTF-8 and holds no NUL byte;
+  - it does not start with a zip signature (`PK\x03\x04`, the container `torch.save` writes) or a
+    pickle protocol byte (`\x80`, the legacy `torch.save` format at pickle protocol 2 or later);
+  - it does not hold the legacy `torch.save` magic number `119547037146038801333356` anywhere. At
+    pickle protocols 0 and 1 the legacy format writes it as printable text first
+    (`L119547037146038801333356L`), so a loadable checkpoint can pass the line test below. Nothing
+    is unpickled to check this;
+  - every non-blank line is a comment (`#`), an `import ` line (which `site` runs), or a printable
+    path (no control characters).
+
+  This applies wherever the model list does (`build-output`, `cache`, `retired-checkout`,
+  `release-asset-copy`). The file's name is still checked against every other deny pattern, so
+  `token.pth` is refused as a secret.
+- **A package file is exempt from the name deny classes, in kind `cache` on a uv cache only.**
+  The uv paths are `.cache/uv`, `Library/Caches/uv` and their `archive-v0` folders. Under
+  `archive-v0/<id>/` each entry is one unpacked wheel or one environment. A file there is a
+  **package file** when a `*.dist-info/RECORD` in the same entry lists it with a `sha256=` hash
+  (urlsafe base64) and a size that both match the file. The RECORD can sit at the entry's top (a
+  wheel) or in `lib/python3.*/site-packages/` (an environment). Each row's path is resolved
+  against that dist-info's parent folder, so an environment's `../../../bin/<script>` row names
+  `<id>/bin/<script>`. Every RECORD, folder and file is read without following links.
+  - A package file is exempt from the model, backup and secret name patterns, so
+    `credentials.py`, `token.py`, `brainlayer/launchd/backup-daily.sh`, certifi's `cacert.pem`, a
+    `test.key` and a test `.onnx` no longer refuse the cache.
+  - **Never exempt, even when a RECORD proves them.** These stay refused, and a named, `models` or
+    `sessions` folder holding one is not proven either:
+    - a regular file whose name ends in a database suffix: `.sqlite`, `.sqlite3`, `.db`, `.realm`,
+      `.duckdb` or `.lmdb`, alone or followed by `-wal`, `-shm` or `-journal` (`state.db`,
+      `x.sqlite3`, `y.db-wal`, `Z.SQLITE`), matched case-insensitively;
+    - a file or folder with one of these key and credential names, matched case-insensitively:
+      `.env*` (so `.env`, `.envrc`, `.env-prod`, `.env.local` and `.ENV`), `.netrc`, `.npmrc`,
+      `.pypirc`, `auth.json`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.kdbx`,
+      `*.keychain*`, `*.p12`, `*.pfx`.
+
+    Why: these are where live state and credentials sit, under names a package has no reason to
+    ship, so the hardening costs nothing on a real cache (0 such names in the owner's two uv
+    caches). Broad patterns such as `*token*`, `*secret*`, `*credential*`, `*password*`, `*.pem`,
+    `*.key` and `id_*` match hundreds of ordinary package files (`tokenizers/`, `cacert.pem`,
+    `id_<n>` dataset folders), so they stay exempt when proven.
+  - Only the ending of a file name counts for the database rule. A proven file with a database word
+    mid-name (`expo.modules.sqlite-58.0.18.pom`), or a proven `store-shm` or `store-journal` with no
+    database suffix before it, is exempt like any other proven name. A folder named like a database
+    (`cache.db/`, `expo.modules.sqlite/`) follows the folder rule below: proven when every file
+    below it is, and the files inside are still judged by their own names.
+  - The large-binary rule still applies: a package `*.bin` over 100 MiB refuses. Every structural
+    check (links, mounts, special files, Git metadata, open files) applies as before.
+  - The folder rules (`*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights` folder,
+    `*.jsonl` under a `sessions`/`projects` folder) lift only when every file under that folder is
+    a package file. One unproven file or symlink in the folder keeps the rule for all of them.
+  - Two more kinds of file count as proven, alongside a RECORD row's file:
+    - **The RECORD itself**, when it parsed and its own row is exactly `<name>.dist-info/RECORD,,`
+      (three fields, empty hash and empty size), listed once, with no other RECORD stating anything
+      else for that path. A self-row with any hash or size, or with two or four fields, is not a
+      self-row and leaves the RECORD unproven. It must be the same file (inode, size, mtime) that
+      was read as proof.
+    - **Bytecode for a package file.** A regular file at `<dir>/__pycache__/<stem>.<tag>.pyc`
+      (also `.opt-1.pyc` and `.opt-2.pyc`) that no RECORD lists at all counts when all of these hold:
+      - `<dir>/<stem>.py` is a package file;
+      - the file starts with a 16-byte pyc header: a 4-byte magic ending in `\r\n`, then the
+        flags word;
+      - with flags 0 (timestamp-based), the header's source-size field equals the `.py` file's
+        size;
+      - with flags 1 or 3 (hash-based), the header's 8-byte source hash equals CPython's keyed
+        hash of the `.py` bytes, keyed by the pyc's own magic (`_imp.source_hash`, which gives
+        the same answer on Pythons 3.12 to 3.14 for 3.11 to 3.14 bytecode). Without `_imp.source_hash`,
+        a hash-based pyc stays unproven.
+
+      Anything else under `__pycache__` (another name, a bad magic, other flags, a size or
+      hash that differs, a `.py` that is missing or unproven) stays unproven, and so does a pyc
+      outside `__pycache__`.
+  - A folder under `archive-v0/<id>/` whose own name hits a deny pattern (`tokenizers/`,
+    `secrets_engines/`, `tokenizers-0.23.3.dist-info/`) is exempt from every name class when every
+    file under it, at any depth, is proven. One unproven file or symlink anywhere under it
+    refuses it (`contains secret (<id>/tokenizers): its folder holds a file no RECORD proves`).
+    An empty folder holds no bytes and passes. The entry folder `<id>` itself, and every
+    folder outside an entry, is still checked by name.
+  - Listed is not proven. A path that a RECORD lists is judged by its rows alone: when a row has no
+    usable `sha256=` hash (`,,`, `,,999`, a malformed hash), or a size that does not match the file,
+    the file is listed and unproven. It is refused where a deny rule applies, and it never takes the
+    bytecode rule above, which is only for files no RECORD lists.
+  - A file is not a package file when no RECORD row lists it, or when its hash or size differs.
+    It is not one either when its path is listed twice in one RECORD, or when two rows for it (in
+    any RECORDs of the entry) state anything different: every stated hash and size is compared,
+    including rows with no usable hash, so `credentials.py,,900` in one RECORD refuses a
+    `credentials.py` another RECORD proves at 5 bytes. Nor is it one when it sits outside an
+    `archive-v0/<id>/` entry.
+  - **A RECORD that fails to parse leaves its whole entry unproven.** Its unread rows might have
+    contradicted the others (a different size, or listing a `.pyc` that would then look unlisted).
+    So no file in that `archive-v0/<id>/` entry is proven, whether by a row, a self-row or the
+    bytecode rule, and every protected name in it refuses. Other entries are unaffected. A RECORD
+    fails when it:
+    - is not a regular file reached without links, cannot be read, or is over 16 MiB (a
+      `*.dist-info` with no RECORD at all lists nothing and is not a failure);
+    - is not UTF-8, or holds a byte-order mark anywhere (pip and uv never write one; it is not
+      stripped);
+    - has any strict CSV error anywhere (an unterminated quoted field at the end, text after a
+      closing quote);
+    - has a row whose raw path field is invalid. The field is checked before it is joined, so no
+      folder spelling (`RECORD/`, `RECORD/.`, `RECORD/x/..`) can become a file's path. Invalid means
+      absolute, ending in `/`, an empty or `.` component, a backslash, a NUL, or a `..` anywhere
+      except a leading run. A leading run climbs from the dist-info's parent through real folders
+      (an environment's `../../../bin/<script>`), and it must stay inside the entry. A correctly
+      quoted `"tokens.dist-info/RECORD","",""` is still the self-row.
+
+  Why this is safe: every exempt file is hash-proven to match a row in a RECORD that came with a
+  package wheel, or is that RECORD, or is bytecode whose header is bound to such a file; uv
+  fetches the package from its index again when it is next needed, and Python rewrites the
+  bytecode. A pyc's body after its header is not hashed: the proof is that the file has a pyc's
+  name, place and header for a proven source, not that its body is that source's bytecode. A RECORD
+  is a consistency proof against accidents, not against someone who forges it: it is not signed, so
+  a RECORD written to match the files clears them. An accident cannot produce matching size and
+  sha256 rows, and anyone able to forge one can delete the files directly; the never-exempt names
+  above are the defence in depth for that case. It also does not show that the index still serves
+  that version. A file the owner put there by hand has no RECORD row, so it keeps every check. Any other kind, a pip cache, a venv (`build-output` `.venv`) and a
+  checkout never get this exception.
+
+The deny lists apply in full, apart from the two exceptions above, to `build-output` (except also the SwiftPM
+build-database and index-store names [inside `.build.noindex`](#build-output-inside-buildnoindex)), `cache`,
+`retired-checkout` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
@@ -414,12 +619,20 @@ missing or changed file refuses the bundle. The structural refusals above still 
 
 Preview evaluates every entry and prints `verdict, bytes, kind, path, why`. It writes
 `~/.golems/guarded-remove/previews/<id>.json`, binding the sha256 of the exact manifest bytes,
-the host, and for each eligible entry the root directory's device and inode plus a digest of
-its tree identity (the root's device, and every entry's inode, mtime, size and mode). The id
-is a hash of that record. A preview from an earlier version of the tool is refused.
+the host, the sha256 of the remover script's own bytes (`script_sha256`), and for each
+eligible entry the root directory's device and inode plus a digest of its tree identity (the
+root's device, and every entry's inode, mtime, size and mode). The id is a hash of that
+record. A preview from an earlier version of the tool is refused.
+
+The previews and receipts live in the home, not in a release, so a `~/.golems/current` flip
+leaves them in place. A preview made by one copy of the remover applies only with a copy
+whose bytes are the same: after `current` flips to a release whose remover differs, or when
+switching between the checkout copy and the release copy, apply refuses with
+`preview was made by a different guarded-remove`; preview again with the copy you will apply
+with. A preview with no `script_sha256` (made before this check existed) is refused the same way.
 
 `--apply --preview <id>` refuses unless the preview exists on this host, is under 24 hours old,
-and the manifest bytes are unchanged. It then reruns every check (including the release
+the manifest bytes are unchanged and the remover's bytes match the preview's. It then reruns every check (including the release
 download and comparison). If any entry that was eligible at preview is no longer eligible, or
 its root or tree identity moved, nothing is removed. Entries refused at preview are skipped
 (and the run exits 1).
@@ -484,4 +697,7 @@ needed for `app-bundle-with-release` and `release-asset-copy`. `unreleased-bundl
 elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and
-cannot prove a bundle's files were not edited after the build.
+cannot prove a bundle's files were not edited after the build. The path-file and package-file exceptions read
+file contents at preview and again in apply's checks; the removal itself compares the tree by
+inode, size and mtime, so a rewrite that keeps the size and restores the mtime in between is not
+seen.

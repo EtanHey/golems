@@ -1119,6 +1119,280 @@ class Domain(unittest.TestCase):
                 self.assertEqual(causes, reasons)
                 self.assertEqual(list(parser.shell_operations(command, prefixes)), expected)
 
+    # W59/W70 python -c. Synthetic scripts only; the selector parses them and nothing runs them.
+    # Every python -c launch holds as unknown_shell_wrapper, as master holds python3 -c "a b".
+    PY_PREFIXES = {"build": ["demo", "build"], "publish": ["demo", "publish"]}
+    # W70: these cleared at 7a6920e5 under the static decider, which is gone. Each holds now.
+    PY_NOW_HELD = [
+        ("json_stdin", """python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True))'"""),
+        ("arithmetic", """python3 -c 'print(sum(i * i for i in range(10)) / 3)'"""),
+        ("argv", """python3 -c 'import sys; print(len(sys.argv), sys.argv[1:])' one two"""),
+        ("re_stdin", """python3 -c 'import re, sys; [print(m.group(1)) for m in re.finditer(r"id=(\\w+)$", sys.stdin.read(), re.M)]'"""),
+        ("re_double_quoted", '''python3 -c "import re, sys; print(re.sub(r'\\s+$', '', sys.stdin.read()))"'''),
+        ("counter", """python3 -c 'import collections, sys; print(collections.Counter(sys.stdin.read().split()).most_common(3))'"""),
+        ("read_file", """python3 -c 'import json; print(json.load(open("data.json", encoding="utf-8"))["k"])'"""),
+        ("multiline", "python3 -c 'import sys\nfor line in sys.stdin:\n    print(line.strip().upper())'"),
+        ("python3_13", """python3.13 -c 'print(1 + 1)'"""),
+        ("absolute", """/usr/local/bin/python3 -c 'print(1 + 1)'"""),
+        ("env", """env PYTHONIOENCODING=utf-8 python3 -c 'print(1 + 1)'"""),
+        ("argv_array", ["python3", "-c", "import sys; print(sys.argv)"]),
+        ("dash_I", """python3 -I -c 'print(2 ** 10)'"""),
+        ("dash_B", """python3 -B -c 'print(2 ** 10)'"""),
+        ("grouped_Bc", """python3 -Bc 'print(2 ** 10)'"""),
+        ("after_u", """python3 -u -c 'print(2 ** 10)'"""),
+        ("uv_run", """uv run python3 -c 'print(2 ** 10)'"""),
+        ("discard_output", """python3 -c 'print(2 ** 10)' >/dev/null 2>&1"""),
+        ("redirect_before_c", """python3 2>/dev/null </dev/null -c 'print(2 ** 10)'"""),
+        ("stdout_to_stderr", """python3 -c 'print(2 ** 10)' 1>&2"""),
+        # W67 controls: input from a file, and a duplication with a space before the descriptor.
+        ("stdin_file", """python3 -c 'import sys; print(len(sys.stdin.read()))' < data.txt"""),
+        ("dup_spaced", """python3 -c 'print(2 ** 10)' 2>& 1"""),
+    ]
+    PY_HELD = [
+        ("subprocess_list", """python3 -c 'import subprocess; subprocess.run(["demo", "build"])'"""),
+        ("concat", """python3 -c 'import subprocess; subprocess.run(["de" + "mo", "bu" + "ild"])'"""),
+        ("join", """python3 -c 'import subprocess; subprocess.run(" ".join(["de", "mo"]).split())'"""),
+        ("percent", """python3 -c 'import os; os.system("%so %s" % ("dem", "bu"))'"""),
+        ("fstring", """python3 -c 'import os; x = "mo"; os.system(f"de{x} bu")'"""),
+        ("chr", """python3 -c 'import os; os.system("".join(map(chr, [100, 101, 109, 111])))'"""),
+        ("os_system", """python3 -c 'import os; os.system("x y")'"""),
+        ("os_popen", """python3 -c 'import os; os.popen("x y").read()'"""),
+        ("os_exec", """python3 -c 'import os; os.execvp("x", ["x", "y"])'"""),
+        ("os_spawn", """python3 -c 'import os; os.spawnlp(os.P_WAIT, "x", "x", "y")'"""),
+        ("pty_spawn", """python3 -c 'import pty; pty.spawn(["x", "y"])'"""),
+        ("dunder_import", """python3 -c '__import__("os").system("x y")'"""),
+        ("importlib", """python3 -c 'import importlib; importlib.import_module("o" + "s").system("x y")'"""),
+        ("getattr_builtins", """python3 -c 'getattr(__builtins__, "ex" + "ec")("print(1)")'"""),
+        ("exec_literal", """python3 -c 'exec("print(1)")'"""),
+        ("eval_computed", """python3 -c 'eval("1" + " + 1")'"""),
+        ("compile_literal", """python3 -c 'print(compile("x = 1", "f", "exec"))'"""),
+        ("import_alias", """python3 -c 'import os as o; o.system("x y")'"""),
+        ("star_import", """python3 -c 'from subprocess import *; run(["x", "y"])'"""),
+        ("from_alias", """python3 -c 'from os import system as s; s("x y")'"""),
+        ("runpy", """python3 -c 'import runpy; runpy.run_path("x.py")'"""),
+        ("ctypes", """python3 -c 'import ctypes; ctypes.CDLL(None).system(b"x y")'"""),
+        ("multiprocessing", """python3 -c 'import multiprocessing; multiprocessing.Process(target=print).start()'"""),
+        ("unlisted_module", """python3 -c 'import pathlib; print(pathlib.Path("x y").name)'"""),
+        ("unknown_module", """python3 -c 'import zz_unlisted_mod; print(1 + 1)'"""),
+        ("import_in_function", "python3 -c 'def f():\n    import json\n    return json.dumps(1)\nprint(f())'"),
+        ("import_in_try", "python3 -c 'try:\n    import json\nexcept ImportError:\n    json = None\nprint(json)'"),
+        ("write_then_run", """python3 -c 'open("t.sh", "w").write("x y")' && sh t.sh"""),
+        ("redirect_then_run", """python3 -c 'print("x y")' > t.sh && sh t.sh"""),
+        ("stderr_to_file", """python3 -c 'print("x y")' 2>t.sh"""),
+        ("open_alias", """python3 -c 'f = open; f("t.sh", "w").write("x y")'"""),
+        ("open_mode_arg", """python3 -c 'import sys; open("t.sh", sys.argv[1]).write("x y")' w"""),
+        ("syntax_error", """python3 -c 'print(1 + )'"""),
+        ("python2_print", """python -c 'print "x y"'"""),
+        ("unsafe_env", """PYTHONPATH=lib python3 -c 'import json; print(1 + 1)'"""),
+        ("inspect_env", """PYTHONINSPECT=1 python3 -c 'print(1 + 1)'"""),
+        ("shell_expansion", '''python3 -c "print('$HOME x')"'''),
+        ("outer_expansion", '''bash -c "python3 -c 'print(\\"$X y\\")'"'''),
+        ("subclasses", """python3 -c 'print(().__class__.__bases__[0].__subclasses__())'"""),
+        ("sys_modules", """python3 -c 'import sys; sys.modules["os"].system("x y")'"""),
+        ("type_call", """python3 -c 'import sys; print(type(sys.stdin))'"""),
+        ("breakpoint", """python3 -c 'breakpoint(); print(1 + 1)'"""),
+        ("prefix_comment", """python3 -c 'print(1 + 1)  # demo build'"""),
+        ("prefix_string", """python3 -c 'print("then demo build")'"""),
+        # Forms the wrapper rule never held: the option comes first, uv runs it, or no space.
+        ("unmodelled_X", """python3 -X dev -c 'print(1 + 1)'"""),
+        ("unmodelled_i", """python3 -i -c 'print(1 + 1)'"""),
+        ("unmodelled_W", """python3 -W error -c 'print(1 + 1)'"""),
+        ("dash_I_process", """python3 -I -c 'import subprocess; subprocess.run(["x", "y"])'"""),
+        ("grouped_process", """python3 -Bc 'import os; os.system("x y")'"""),
+        ("after_u_process", """python3 -u -c 'import os; os.system("x y")'"""),
+        ("uv_run_process", """uv run python3 -c 'import os; os.system("x y")'"""),
+        # A tab is not a space, so the wrapper rule never saw a script here.
+        ("tab_process", "python3 -c 'import\tos;os.system(\"x\")'"),
+        # W63, from the pre-review of 9298ced4. Each case cleared or stayed unheld there.
+        # A class pattern reads attributes by keyword name, and nothing checked those names.
+        ("match_kwd_dunder", "python3 -c 'match 1:\n case int(__class__=k): print(k, \"x y\")'"),
+        ("match_kwd_unlisted", "python3 -c 'K = int\nmatch 1:\n case K(zzz_unlisted=u): print(u)'"),
+        ("match_kwd_underscore", "python3 -c 'match 1:\n case int(_x=k): print(k)'"),
+        ("match_class_unlisted", "python3 -c 'match 1:\n case int(k): print(k)'"),
+        # Dunder names bound as plain strings: a star or **rest capture, import as, an argument, a class.
+        ("match_star_dunder", "python3 -c 'match [1]:\n case [*__x]: print(1)'"),
+        ("match_rest_builtins", "python3 -c 'match {}:\n case {**__builtins__}: print(1)'"),
+        ("import_as_builtins", "python3 -c 'import json as __builtins__\nprint(1)'"),
+        ("dunder_argument", "python3 -c 'def f(__x): return 1\nprint(f(1))'"),
+        ("dunder_class", "python3 -c 'class __K: pass\nprint(1)'"),
+        # Redirect shapes the old pattern missed: read-write, and glued to the closing quote.
+        ("redirect_read_write", """python3 -c 'print("x y")' 1<>t.sh"""),
+        ("redirect_read_write_fd2", """python3 -c 'print("x y")' 2<>t.sh"""),
+        # shlex glues >out onto the script, which then parses as a comparison with the bound name out.
+        ("redirect_glued", """python3 -c 'out=1;print("x y")'>out"""),
+        ("redirect_glued_append", """python3 -c 'out=1;print("x y")'>>out"""),
+        # A bare python can be Python 2, where input() runs the text it reads.
+        ("bare_python_input", """python -c 'x = input(); print(x, "x y")'"""),
+        ("bare_python", """python -c 'print(1 + 1)'"""),
+        # A redirect before -c, and a relative interpreter path with an option.
+        ("redirect_before_c", """python3 2>/dev/null -c 'import os; os.system("x y")'"""),
+        ("stdin_before_c", """python3 </dev/null -c 'import os; os.system("x y")'"""),
+        ("relative_option", """./python3 -I -c 'import os; os.system("x y")'"""),
+        ("venv_option", """.venv/bin/python -u -c 'import os; os.system("x y")'"""),
+        # Output piped into an interpreter that runs its stdin.
+        ("piped_interpreter", """python3 -c 'print("x y")' | python3"""),
+        # W67, from Codex review r1 of 9ccc8025. Each case cleared there.
+        # r1 #1: an input redirect took the rest of its word, or the next word, whole as its target.
+        ("redirect_after_stdin", """python3 -c 'print(1 + 1)' </dev/null>out"""),
+        ("redirect_after_stdin_spaced", """python3 -c 'print(1 + 1)' < /dev/null>out"""),
+        # r1 #2: a quoted file named like a descriptor is a file, not a duplication.
+        ("redirect_quoted_fd", """python3 -c 'print(1 + 1)' > '&1'"""),
+        ("redirect_quoted_amp", """python3 -c 'print(1 + 1)' >'&'1"""),
+        ("redirect_quoted_dup_target", """python3 -c 'print(1 + 1)' >&'1'"""),
+        # r1 #3-5: a nested shell can add a pipe, a redirect, an assignment or an outer expansion
+        # that the inner python line never sees, so python -c behind any nested shell holds.
+        ("bash_c", '''bash -lc "python3 -c 'print(1 + 1)'"'''),
+        ("nested_piped", '''bash -c "python3 -c 'print(input()) # copy'" | python3'''),
+        ("nested_redirect", '''bash -c "python3 -c 'print(input()) # copy'" >out'''),
+        ("nested_env", '''PYTHONPATH=lib bash -c "python3 -c 'import json; print(1 + 1)'"'''),
+        ("nested_outer_expansion", '''EXTRA='>out'; bash -c "python3 -c 'print(1 + 1)' $EXTRA"'''),
+        ("nested_heredoc", "bash <<'E'\npython3 -c 'print(1 + 1)'\nE"),
+    ]
+    PY_RELATIVE = ("""./python3 -c 'print(1 + 1)'""", """./python3 -I -c 'print(1 + 1)'""")
+    PY_SUBSTITUTION = [
+        ("python3", '''python3 -c "$(cat script.py)"''', "quoted_substitution"),
+        ("bare", """python3 -c $(cat script.py)""", "command_substitution"),
+        ("python3_13", '''python3.13 -c "$(cat script.py)"''', "quoted_substitution"),
+    ]
+    # W70: every falsifier from the review rounds of #1645, as (source, command[, prefixes]). Each
+    # cleared at some head of the static decider; each must hold here. Parsed only, never run.
+    PY_FALSIFIERS = [
+        # Codex r1 (9ccc8025), BLOCKING #1-6, and the plan-council lift round.
+        ("codex-r1-1", """python3 -c 'print(1 + 1)' </dev/null>out"""),
+        ("codex-r1-1b", """python3 -c 'print(1 + 1)' < /dev/null>out"""),
+        ("codex-r1-2", """python3 -c 'print(1 + 1)' > '&1'"""),
+        ("codex-r1-3", '''bash -c "python3 -c 'print(input()) # copy'" | python3'''),
+        ("codex-r1-3b", '''bash -c "python3 -c 'print(input()) # copy'" >out'''),
+        ("codex-r1-4", '''PYTHONPATH=lib bash -c "python3 -c 'import json; print(1 + 1)'"'''),
+        ("codex-r1-5", '''EXTRA='>out'; bash -c "python3 -c 'print(1 + 1)' $EXTRA"'''),
+        ("codex-r1-6", """python3 -c 'print("demo --target=build")'""", {"build": ["demo", "--target=build"]}),
+        ("council-lift", """X=$(python3 -c 'print(1 + 1)')"""),
+        # Codex r2 (7a6920e5), BLOCKING #1-9.
+        ("codex-r2-1", """LANG=C>out python3 -c 'print(1 + 1)'"""),
+        ("codex-r2-1b", """env LANG=C>out python3 -c 'print(1 + 1)'"""),
+        ("codex-r2-2", """OPTS='C PYTHONPATH=lib'; env LANG=$OPTS python3 -c 'import json; print(1 + 1)'"""),
+        ("codex-r2-3", """python3 -c 'print(1 + 1)' x\\ #foo >out"""),
+        ("codex-r2-3b", "python3 -c 'print(1 + 1)' x\\\n#foo >out"),
+        ("codex-r2-4", """{ :; python3 -c 'print(input()) # copy'; } | python3"""),
+        ("codex-r2-4b", "(\npython3 -c 'print(1 + 1)'\n) >out"),
+        ("codex-r2-5", """exec >out; python3 -c 'print(1 + 1)'"""),
+        ("codex-r2-5b", """export PYTHONPATH=lib; python3 -c 'import json; print(1 + 1)'"""),
+        ("codex-r2-6", """python3 -c '1 '*' 1'"""),
+        ("codex-r2-7", "python3 -c 'print(1 + 1)' >&\uff11"),
+        ("codex-r2-7b", "python3 -c 'print(1 + 1)' >&1\rlog"),
+        ("codex-r2-8", "'python3\n' -c 'print(1 + 1)'"),
+        ("codex-r2-8b", "python3.\uff11\uff12 -c 'print(1 + 1)'"),
+        ("codex-r2-9", """python3 -c 'print("demo --target=build>out")'""", {"build": ["demo", "--target=build"]}),
+        # Claude r2 (7a6920e5), BLOCKING #1-4, and NON-BLOCKING #5-6 (now held too).
+        ("claude-r2-1", "python3 -c 'print(1 + 1)'\r'import os; os.system(\"de\" + \"mo bu\" + \"ild\")'"),
+        ("claude-r2-2", """python3 -c x={1,"'''"}';exec("print( 2)");y=0#'"'''}\""""),
+        ("claude-r2-2b", """python3 -c 'print(2 '*' 3)'"""),
+        ("claude-r2-3", """{ :; python3 -c 'print("x y")'; } > t.sh && sh t.sh"""),
+        ("claude-r2-3b", """( :; python3 -c 'print("x y")'; ) > t.sh && sh t.sh"""),
+        ("claude-r2-3c", """{ :; python3 -c 'print("import os")'; } | python3"""),
+        ("claude-r2-3d", """for i in 1; do :; python3 -c 'print("x y")'; done > t.sh; sh t.sh"""),
+        ("claude-r2-3e", """exec > t.sh; python3 -c 'print("x y")'; sh t.sh"""),
+        ("claude-r2-4", """export PYTHONINSPECT=1; printf '%s' "$CODE" | python3 -c 'print(1 + 1)'"""),
+        ("claude-r2-4b", """export PYTHONPATH=lib; python3 -c 'import json; print(1 + 1)'"""),
+        ("claude-r2-4c", """PATH=./bin:$PATH; python3 -c 'print(1 + 1)'"""),
+        ("claude-r2-4d", """python3() { eval "$2"; }; python3 -c '"$(printf de)mo" "bu""ild"'"""),
+        ("claude-r2-nb5", """/private/var/tmp/x/python3 -c 'print(1 + 1)'"""),
+        ("claude-r2-nb6", """uv run python3 -c 'print(2 ** 10)'"""),
+        ("uv-run-options", """uv run --with rich python3 -c 'print(2 ** 10)'"""),
+        ("uv-run-python-option", """uv run --python python3.12 python -c 'print(2 ** 10)'"""),
+    ]
+
+    def python_operations(self, command, prefixes=None):
+        """Mirror DomainRules.operations: a parser refusal holds with its class."""
+        spec = importlib.util.spec_from_file_location("condense", SCRIPTS / "condense.py")
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        causes = {}
+        try:
+            return list(parser.shell_operations(command, prefixes or self.PY_PREFIXES, causes=causes)), causes
+        except parser.UnsupportedShellSyntax as exc:
+            return ["adjudicate"], {"unsupported_shell_syntax": exc.args[0]}
+
+    def test_python_c_formerly_cleared_holds(self):
+        # W70: the static decider cleared these at 7a6920e5. With it removed, each holds with
+        # master's reason for python3 -c "a b": unknown_shell_wrapper and the launcher's class.
+        for label, command in self.PY_NOW_HELD:
+            with self.subTest(case=label):
+                name = {"python3_13": "python3.13", "uv_run": "uv"}.get(label, "python3")
+                self.assertEqual(self.python_operations(command), (["adjudicate"], {"unknown_shell_wrapper": name}))
+
+    def test_python_c_held(self):
+        for label, command in self.PY_HELD:
+            with self.subTest(case=label):
+                operations, causes = self.python_operations(command)
+                self.assertEqual(operations, ["adjudicate"])
+                self.assertIn("unknown_shell_wrapper", causes)
+                self.assertNotIn("python_c_script", causes)
+        for command in self.PY_RELATIVE:
+            self.assertEqual(self.python_operations(command), (["adjudicate"], {"unknown_shell_wrapper": "python3"}))
+        for label, command, kind in self.PY_SUBSTITUTION:
+            with self.subTest(case=label):
+                self.assertEqual(self.python_operations(command), (["adjudicate"], {"unsupported_shell_syntax": kind}))
+
+    def test_python_c_review_falsifiers_hold(self):
+        # W70: every falsifier from Codex r1, Claude and Codex r2 and the council lift round holds.
+        self.assertEqual(len(self.PY_FALSIFIERS), 40)
+        for label, command, *prefixes in self.PY_FALSIFIERS:
+            with self.subTest(case=label):
+                operations, causes = self.python_operations(command, *prefixes)
+                self.assertIn("adjudicate", operations)
+                self.assertTrue(causes)
+
+    # Not a -c launch: a script path, a module run, stdin and a later -c given to the script.
+    PY_NOT_C = ("""python3 script.py -c x""", """python3 -m pytest -c pytest.ini""", """python3 - -c x""",
+                """python3 -B -m json.tool -c""", """uv run pytest -c x""", """python3.13 tool.py""")
+    PY_CAPTURE = ('''echo "$(python3 -c 'print(1 + 1)')"''', """X=$(python3 -c 'print(1 + 1)')""")
+    PY_PREFIX_ARGS = {"build": ["demo", "--target=build"], "tag": ["demo", "tag:v1,v2"]}
+    PY_PREFIX_CASES = ("""python3 -c 'print("demo --target=build")'""",
+                       """python3 -c 'print(["demo", "--target=build"])'""",
+                       """python3 -c 'print(1 + 1)  # demo tag:v1,v2'""",
+                       """python3 -c 'print("demo --target=builds")'""",
+                       """python3 -c 'print("xdemo --target=build")'""",
+                       """python3 -c 'print(1 + 1)' demo --target=build""")
+
+    def test_python_c_without_c_keeps_master(self):
+        # These keep master's result: neither master nor this rule holds them.
+        for command in self.PY_NOT_C:
+            with self.subTest(command=command):
+                self.assertEqual(self.python_operations(command), ([], {}))
+
+    def test_python_c_substitution_holds(self):
+        # W67, r1 #3: a command substitution is a nested shell too; its output feeds the outer command.
+        for command in self.PY_CAPTURE:
+            with self.subTest(command=command):
+                self.assertEqual(self.python_operations(command), (["adjudicate"], {"unknown_shell_wrapper": "python3"}))
+
+    def test_python_c_prefix_keeps_argument_boundaries(self):
+        # W67, r1 #6: a configured argument with punctuation inside the script holds. W70: the
+        # two controls cleared under the decider and hold now, as every python -c line does.
+        for command in self.PY_PREFIX_CASES:
+            with self.subTest(command=command):
+                self.assertEqual(self.python_operations(command, self.PY_PREFIX_ARGS)[0], ["adjudicate"])
+        # The whole prefix as separate words still counts as embedded_command_prefix.
+        self.assertEqual(self.python_operations(self.PY_PREFIX_CASES[-1], self.PY_PREFIX_ARGS),
+                         (["adjudicate"], {"unknown_shell_wrapper": "python3", "embedded_command_prefix": None}))
+
+    def test_python_c_diagnostics_no_leak(self):
+        mark = "PRIVATE_MARK"
+        commands = (f"""python3 -c 'print("{mark}")'""", f"""python3 -c 'print("\\d {mark}")'""",
+                    ["python3", "-c", f"print('{mark} x')"], f"""python3 -c 'import os; os.system("{mark} x")'""",
+                    f"""python3 -I -c 'exec("{mark}")'""", f"""python3 -c 'print("{mark} demo build")'""")
+        for i, command in enumerate(commands):
+            self.reason_rows(f"held-{i}", command)
+        units, totals = self.diagnostics()
+        self.assertEqual(totals, {"unknown_shell_wrapper": 6})
+        raw = self.reason_output("--adjudicate-reasons", "--reason-classes")
+        self.assertNotIn(mark.encode(), raw)
+        report = json.loads(raw)
+        self.assertEqual(report["totals"], {"unknown_shell_wrapper": {"python3": 6}})
+        for i in range(len(commands)):
+            self.assertEqual(units[self.claude_key(f"held-{i}")]["uncertainty"], ["adjudicate"])
+
     def test_reason_classes_count_classes(self):
         names = ("ag wc head tail cut awk gawk sed sort uniq tr "
                  "psql mysql sqlite3 redis-cli duckdb "
