@@ -1945,6 +1945,123 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         result = self.run_tool([self.entry(cache, 'cache')])
         self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
 
+    # ------------------------------------------------------------ Codex review round 2 on #1648
+    def test_a_record_that_fails_to_parse_leaves_its_entry_unproven(self):
+        # Fail-first (round 2, finding 1): at 44615b9d a RECORD with a parse error was dropped whole, so
+        # its negative evidence went with it. B's size of 900 no longer contradicted A and C, and B's
+        # listed .pyc,,16 looked unlisted and took the bytecode header fallback.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        pyc = 'pkg/__pycache__/token.cpython-313.pyc'
+        header = self.pyc(self.TOKEN_PY, body=b'')
+        self.assertEqual((len(data), len(header)), (5, 16))
+        tail = '"unfinished\n'
+
+        def agreeing(cache, files):
+            for info in ('a-1.0.dist-info', 'c-1.0.dist-info'):
+                self.wheel(cache / 'archive-v0/w1', files, info=info)
+
+        with self.subTest('B states size 900, then an unterminated quote at EOF'):
+            cache = self.fresh('.cache/uv')
+            agreeing(cache, {cred: data})
+            self.put(cache / 'archive-v0/w1/b-1.0.dist-info/RECORD',
+                     (self.record_line(cred, data).replace(',5\n', ',900\n') + tail).encode())
+            self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+        with self.subTest('B lists the .pyc as ,,16, then an unterminated quote at EOF'):
+            cache = self.fresh('.cache/uv')
+            agreeing(cache, {'pkg/__init__.py': b'', 'pkg/token.py': self.TOKEN_PY})
+            self.put(cache / 'archive-v0/w1' / pyc, header)
+            self.put(cache / 'archive-v0/w1/b-1.0.dist-info/RECORD', f'{pyc},,16\n{tail}'.encode())
+            self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{pyc})\n')
+        with self.subTest('B is a symlink to a RECORD stating size 900'):
+            cache = self.fresh('.cache/uv')
+            agreeing(cache, {cred: data})
+            real = self.put(self.base / 'elsewhere/RECORD', self.record_line(cred, data).replace(',5\n', ',900\n').encode())
+            (cache / 'archive-v0/w1/b-1.0.dist-info').mkdir()
+            os.symlink(real, cache / 'archive-v0/w1/b-1.0.dist-info/RECORD')
+            self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+
+    def test_a_record_with_a_byte_order_mark_leaves_its_entry_unproven(self):
+        # Fail-first (round 2, finding 2): at 44615b9d the BOM stayed glued to the first path, so that row
+        # named no file. A listed .pyc looked unlisted and an absolute row looked relative.
+        bom = b'\xef\xbb\xbf'
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        pyc = 'pkg/__pycache__/token.cpython-313.pyc'
+        header = self.pyc(self.TOKEN_PY, body=b'')
+        bytecode = {'pkg/token.py': self.TOKEN_PY, pyc: header}
+        cases = {
+            'BOM, then a listed .pyc,,16 and a matching token.py row':
+                (bom + f'{pyc},,16\n'.encode() + self.record_line('pkg/token.py', self.TOKEN_PY).encode(), bytecode, pyc),
+            'BOM before /outside,,, then a matching credentials.py row':
+                (bom + b'/outside,,\n' + self.record_line(cred, data).encode(), {cred: data}, cred),
+            'a BOM inside a later row':
+                (self.record_line(cred, data).encode() + bom + b'pkg/other.py,,\n', {cred: data}, cred),
+        }
+        for label, (record, files, refused) in cases.items():
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                for rel, content in files.items():
+                    self.put(cache / 'archive-v0/w1' / rel, content)
+                self.put(cache / 'archive-v0/w1/a-1.0.dist-info/RECORD', record)
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{refused})\n')
+                self.assertTrue(cache.exists())
+
+    def test_a_record_path_field_is_checked_before_it_is_joined(self):
+        # Fail-first (round 2, finding 3): at 44615b9d normpath turned a folder spelling into the RECORD's
+        # own path, so a lone tokens.dist-info/RECORD/,, became its exact self-row and the folder passed.
+        folder = 'contains secret (archive-v0/wheel/tokens.dist-info): its folder holds a file no RECORD proves'
+        for row in ('tokens.dist-info/RECORD/,,', 'tokens.dist-info/RECORD/.,,', 'tokens.dist-info/x/../RECORD,,',
+                    'tokens.dist-info//RECORD,,', './tokens.dist-info/RECORD,,'):
+            with self.subTest('a self-row spelled as a folder', row=row):
+                cache = self.fresh('.cache/uv')
+                self.put(cache / 'archive-v0/wheel/tokens.dist-info/RECORD', (row + '\n').encode())
+                self.assert_refused(self.entry(cache, 'cache'), folder)
+        # Any invalid path field fails the whole RECORD, so a valid row beside it proves nothing.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        for row in ('pkg\\other.py,,', 'pkg/\0other.py,,', 'pkg/other.py/,,', 'pkg/./other.py,,', 'pkg/x/../other.py,,',
+                    ',,', '/etc/hosts,,', '../outside.py,,'):
+            with self.subTest('an invalid row beside a matching credentials.py row', row=row):
+                cache = self.fresh('.cache/uv')
+                record = self.wheel(cache / 'archive-v0/w1', {cred: data})
+                record.write_bytes(record.read_bytes() + (row + '\n').encode())
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+
+    def test_round2_near_misses_stay_eligible(self):
+        # Each round-2 fix must not catch its honest neighbour.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        with self.subTest('a correctly quoted self-row'):
+            cache = self.fresh('.cache/uv')
+            self.put(cache / 'archive-v0/wheel/tokens.dist-info/RECORD', b'"tokens.dist-info/RECORD","",""\n')
+            result = self.run_tool([self.entry(cache, 'cache')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        with self.subTest('three RECORDs that agree'):
+            cache = self.fresh('.cache/uv')
+            for info in ('a-1.0.dist-info', 'b-1.0.dist-info', 'c-1.0.dist-info'):
+                self.wheel(cache / 'archive-v0/w1', {cred: data}, info=info)
+            result = self.run_tool([self.entry(cache, 'cache')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        with self.subTest("an environment's leading ../../../bin row, with a non-ASCII path beside it"):
+            cache = self.fresh('.cache/uv')
+            env = cache / 'archive-v0/env/lib/python3.13/site-packages'
+            record = self.wheel(env, {cred: data, 'pkg/café.py': b'pass\n'})
+            script = b'#!/bin/sh\nexec token-tool "$@"\n'
+            self.put(cache / 'archive-v0/env/bin/token-tool', script)
+            record.write_bytes(record.read_bytes() + self.record_line('../../../bin/token-tool', script).encode())
+            result = self.run_tool([self.entry(cache, 'cache')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        for label, protected in (('holds no protected name', 'pkg/plain.py'), ('holds a protected name', cred)):
+            with self.subTest('a clean entry beside an entry whose RECORD is broken', broken_entry=label):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / 'archive-v0/w1', {cred: data})
+                record = self.wheel(cache / 'archive-v0/w2', {protected: data})
+                record.write_bytes(record.read_bytes() + b'"unfinished\n')
+                result = self.run_tool([self.entry(cache, 'cache')])
+                if protected == cred:
+                    # The walk reaches w1 first, so a refusal naming w2 shows w1's proof still held.
+                    self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                    self.assertIn(f'contains secret (archive-v0/w2/{cred})\n', result.stdout)
+                else:
+                    self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()
         self.publish(app)

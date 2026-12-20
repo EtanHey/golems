@@ -258,21 +258,37 @@ def open_matches(dir_fd, pattern, prefix=()):
             os.close(fd)
 
 
+def record_path(field, parent):
+    """The path relative to the entry that a RECORD row's raw path field names, from a dist-info
+    sitting in parent; None when the field is invalid: absolute, ending in /, with an empty or .
+    component, a backslash or a NUL, or a .. anywhere except a leading run that climbs from parent
+    and stays inside the entry (an environment's ../../../bin/<script>). It is checked before it is
+    joined, so no spelling of a folder (RECORD/, RECORD/., RECORD/x/..) collapses into a file's path."""
+    parts = field.split('/')
+    climb = next((i for i, part in enumerate(parts) if part != '..'), len(parts))
+    rest = parts[climb:]
+    if not rest or climb > len(parent) or '\\' in field or '\0' in field or {'', '.', '..'} & set(rest):
+        return None
+    return '/'.join(tuple(parent[:len(parent) - climb]) + tuple(rest))
+
+
 def record_rows(data, parent):
     """{path relative to the entry: the row's fields after the path, as stated (any hash and size,
     usable or not), or None for a path listed twice} from one RECORD whose dist-info sits in parent.
-    None when it is unreadable, fails strict CSV parsing anywhere, or a row leaves the entry (absolute,
-    or a .. past the entry's top): such a RECORD proves nothing, not even its earlier rows."""
+    None when it is not UTF-8, holds a byte-order mark anywhere (pip and uv never write one, and it
+    is not stripped), fails strict CSV parsing anywhere, or has a row whose path field is invalid
+    (record_path). Such a RECORD is incomplete evidence: PackageRecords.read then proves nothing in
+    its entry, since its unread rows may have contradicted the others."""
     try:
-        text = io.StringIO(data.decode('utf-8'), newline='')  # a quoted path keeps its newlines
+        text = data.decode('utf-8')
+        if '\ufeff' in text:
+            return None
         rows = {}
-        for row in csv.reader(text, strict=True):
-            if not row or not row[0]:
+        for row in csv.reader(io.StringIO(text, newline=''), strict=True):  # a quoted path keeps its newlines
+            if not row:
                 continue
-            if row[0].startswith('/'):
-                return None
-            path = posixpath.normpath(posixpath.join(*parent, row[0]))
-            if path == '..' or path.startswith('../'):
+            path = record_path(row[0], parent)
+            if path is None:
                 return None
             rows[path] = None if path in rows else tuple(row[1:])  # listed twice: no row counts
     except (UnicodeDecodeError, csv.Error, ValueError):
@@ -422,9 +438,11 @@ class PackageRecords:
 
     def read(self, entry):
         """({path relative to the entry: its rows' stated (hash, size) over every RECORD in the entry
-        that parsed (DIST_INFO_PARENTS), or None when two rows state anything different, usable or
-        not}; {path of each RECORD read as proof whose own row, the only row any RECORD has for it,
-        is exactly <dist-info>/RECORD,,: its lstat when read})."""
+        (DIST_INFO_PARENTS), or None when two rows state anything different, usable or not}; {path of
+        each RECORD read as proof whose own row, the only row any RECORD has for it, is exactly
+        <dist-info>/RECORD,,: its lstat when read}). ({}, {}) when the entry's evidence is incomplete:
+        any RECORD in it that cannot be read (record) or fails record_rows. Then no file in the entry
+        is proven, by a row, a self-row or the bytecode rule."""
         stated, candidates, fds = {}, {}, []
         try:
             for part in entry:
@@ -433,7 +451,9 @@ class PackageRecords:
                 for parent, parent_fd in open_matches(fds[-1], pattern):
                     for info_dir in sorted(n for n in os.listdir(parent_fd) if n.endswith('.dist-info')):
                         data, record_info = self.record(parent_fd, info_dir)
-                        rows = record_rows(data, parent) or {}
+                        rows = None if data is None else record_rows(data, parent)
+                        if rows is None:
+                            return {}, {}
                         own = posixpath.join(*parent, info_dir, 'RECORD')
                         if record_info is not None and own in rows:
                             candidates[own] = record_info
@@ -448,20 +468,25 @@ class PackageRecords:
 
     @staticmethod
     def record(parent_fd, info_dir):
-        """(the bytes of info_dir/RECORD, a regular file reached without links, and its lstat),
-        or (b'', None)."""
+        """(the bytes of info_dir/RECORD, a regular file reached without links, and its lstat);
+        (b'', None) when the folder info_dir holds no RECORD, which lists nothing; (None, None) when
+        info_dir is not a folder reached without links, or its RECORD is not a readable regular file
+        within MAX_RECORD_BYTES: a RECORD whose rows cannot be read."""
         try:
             fd = os.open(info_dir, DIR_FLAGS, dir_fd=parent_fd)
         except OSError:
-            return b'', None
+            return None, None
         try:
-            info = os.stat('RECORD', dir_fd=fd, follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode):
+            try:
+                info = os.stat('RECORD', dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
                 return b'', None
+            if not stat.S_ISREG(info.st_mode):
+                return None, None
             data = read_regular(fd, 'RECORD', info, MAX_RECORD_BYTES)
-            return (b'', None) if len(data) > MAX_RECORD_BYTES else (data, info)
+            return (None, None) if len(data) > MAX_RECORD_BYTES else (data, info)
         except (OSError, Refused):
-            return b'', None
+            return None, None
         finally:
             os.close(fd)
 

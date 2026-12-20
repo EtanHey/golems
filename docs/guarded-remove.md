@@ -404,10 +404,24 @@ check.
     any RECORDs of the entry) state anything different: every stated hash and size is compared,
     including rows with no usable hash, so `credentials.py,,900` in one RECORD refuses a
     `credentials.py` another RECORD proves at 5 bytes. Nor is it one when it sits outside an
-    `archive-v0/<id>/` entry. A RECORD is parsed as strict CSV. One that cannot be read, or has any
-    parse error anywhere (an unterminated quoted field at the end, text after a closing quote),
-    proves nothing, not even its rows before the error, and so does a RECORD with a row that
-    leaves the entry (an absolute path, or `..` past the entry's top).
+    `archive-v0/<id>/` entry.
+  - **A RECORD that fails to parse leaves its whole entry unproven.** Its unread rows might have
+    contradicted the others (a different size, or listing a `.pyc` that would then look unlisted).
+    So no file in that `archive-v0/<id>/` entry is proven, whether by a row, a self-row or the
+    bytecode rule, and every protected name in it refuses. Other entries are unaffected. A RECORD
+    fails when it:
+    - is not a regular file reached without links, cannot be read, or is over 16 MiB (a
+      `*.dist-info` with no RECORD at all lists nothing and is not a failure);
+    - is not UTF-8, or holds a byte-order mark anywhere (pip and uv never write one; it is not
+      stripped);
+    - has any strict CSV error anywhere (an unterminated quoted field at the end, text after a
+      closing quote);
+    - has a row whose raw path field is invalid. The field is checked before it is joined, so no
+      folder spelling (`RECORD/`, `RECORD/.`, `RECORD/x/..`) can become a file's path. Invalid means
+      absolute, ending in `/`, an empty or `.` component, a backslash, a NUL, or a `..` anywhere
+      except a leading run. A leading run climbs from the dist-info's parent through real folders
+      (an environment's `../../../bin/<script>`), and it must stay inside the entry. A correctly
+      quoted `"tokens.dist-info/RECORD","",""` is still the self-row.
 
   Why this is safe: every exempt file is hash-proven to match a row in a RECORD that came with a
   package wheel, or is that RECORD, or is bytecode whose header is bound to such a file; uv
