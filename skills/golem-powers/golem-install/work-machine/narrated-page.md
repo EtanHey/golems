@@ -36,5 +36,5 @@ Run every check on the finished page. Use only tools you already have: a browser
 7. **New page, new name.** A new or rebuilt page gets a new name. Never change a page the listener is partway through.
    *How to check:* confirm the new page's file name or address differs from every earlier page, and the earlier files are unchanged.
 8. **Answers stay private.** Listener answers, notes and recordings stay local.
-   *How to check:* search your own output and every file you wrote outside the page's local answer store. None of the listener's answers may appear there.
+   *How to check:* first, read the page's code for every network call (`fetch`, `XMLHttpRequest`, `WebSocket`, `sendBeacon`, form posts, remote scripts, fonts or images). The answer flow must make none. Then open the page with the browser's network log recording, answer every decision, type a note, record a voice note and reload. The log must show no request leaving the machine, only local files. Last, search your own output and every file you wrote outside the page's local answer store. None of the listener's answers may appear there.
 9. **Report each result.** Done means you ran checks 1 to 8 on the finished page. Report each check by number with its result and what you looked at.
