@@ -49,6 +49,8 @@
     "scripts/worktree-close",
     "scripts/settle-worktree",
     "scripts/trim-builds",
+    "scripts/guarded-remove",
+    "scripts/lib/retired-checkouts.txt",
     "scripts/workspace/retire.py",
     "scripts/workspace/generation.py",
     "scripts/workspace/regenerable-paths.txt",

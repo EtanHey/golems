@@ -12,16 +12,20 @@ preview itself was refused.
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import ctypes
 import errno
 import fcntl
 import fnmatch
 import getpass
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import plistlib
+import posixpath
 import pwd
 import re
 import socket
@@ -32,6 +36,11 @@ import tempfile
 import time
 import unicodedata
 import zipfile
+
+try:  # CPython's keyed source hash for hash-based pycs; without it those pycs stay unproven
+    from _imp import source_hash as pyc_source_hash
+except ImportError:
+    pyc_source_hash = None
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive')
@@ -67,11 +76,38 @@ LAUNCH_SERVICES_JXA = ('ObjC.import("AppKit"); function run(argv) { var u = '
                        'return u.isNil() ? "none" : "path:" + u.path.js; }')
 BUILD_OUTPUT_NAMES = frozenset(
     (Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt').read_text().split())
+# <checkout>/.build.noindex is a mixed build parent: SwiftPM build folders beside QA evidence and models. It never
+# goes as one row; a folder directly inside it goes as build-output when it is a proven SwiftPM build folder. The
+# name stays off trim-build-output-names.txt: worktree-archive's strict close would drop a listed name whole.
+NOINDEX = '.build.noindex'
+# The native build system's products folder is Triple.platformBuildPathComponent, on Darwin the triple without its
+# OS version (swift-package-manager Sources/SPMBuildCore/Triple+Extensions.swift), as in the real native builds on
+# the M4: arm64-apple-macosx/{debug,release}. Closed list, the two Mac architectures, exact names only.
+SWIFTPM_TRIPLES = frozenset(('arm64-apple-macosx', 'x86_64-apple-macosx'))
+SWIFTPM_CONFIGS = frozenset(('debug', 'release'))
+# Everything SwiftPM writes at the top of a build folder (the native and the Swift Build backends), plus Finder's
+# .DS_Store, each with the one entry type SwiftPM gives it. Any other name or type refuses the folder.
+_FILE, _DIR, _LINK = stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK
+SWIFTPM_TOP = {
+    **dict.fromkeys(('.lock', 'workspace-state.json', 'debug.yaml', 'release.yaml', 'plugin-tools.yaml', 'build.db',
+                     'manifest.pif', '.buildSystem_debug', '.buildSystem_release', 'CACHEDIR.TAG', '.DS_Store'), _FILE),
+    **dict.fromkeys(('artifacts', 'checkouts', 'repositories', 'index-build', 'out', 'plugins', 'prebuilts',
+                     *SWIFTPM_TRIPLES), _DIR),
+    **dict.fromkeys(SWIFTPM_CONFIGS, _LINK),
+}
+# Inside a triple folder: only the configuration folders (and Finder's .DS_Store).
+SWIFTPM_IN_TRIPLE = {**dict.fromkeys(SWIFTPM_CONFIGS, _DIR), '.DS_Store': _FILE}
+ENTRY_TYPES = {_FILE: 'a file', _DIR: 'a directory', _LINK: 'a symlink'}
+# An index-store record or unit file: <source file name>-<hash>, records bucketed by the hash's last two characters.
+INDEX_FILE = re.compile(r'.+-([0-9A-Z]{8,16})')
+# The name classes compiler output trips (SDK header names such as NSURLCredential.h in index records, and the
+# build database). Model and session-history classes are never lifted.
+SWIFTPM_LIFT = frozenset(('database', 'backup', 'secret'))
 # Closed list of cache directories, relative to the home. Exact paths only.
 CACHE_DIRS = frozenset((
-    '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.npm/_cacache',
-    '.bun/install/cache', 'Library/Caches/Homebrew', 'Library/Caches/org.swift.swiftpm',
-    'Library/Developer/Xcode/DerivedData', 'Library/pnpm/store/v11',
+    '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
+    'Library/Caches/uv/archive-v0', '.npm/_cacache', '.bun/install/cache', 'Library/Caches/Homebrew',
+    'Library/Caches/org.swift.swiftpm', 'Library/Developer/Xcode/DerivedData', 'Library/pnpm/store/v11',
 ))
 # The pnpm 11 content store. Only this exact cache entry gets the content proof (pnpm_store_proof).
 PNPM_STORE = 'Library/pnpm/store/v11'
@@ -114,18 +150,38 @@ DENY_PATTERNS = {
                'auth.json'),
 }
 NAME_PATTERNS = frozenset(pattern for patterns in DENY_PATTERNS.values() for pattern in patterns)
-# Names the pnpm store proof never exempts. It shows an entry is a content-addressed copy pnpm wrote, not
-# where the bytes came from (a local tarball or cached build output lands there too), so these stay unproven
-# and keep every check, and so do the folders above them. Key and credential shapes apply to files and folders.
-# Database names apply only to regular files whose name ends in a database suffix, optionally followed by its
-# -wal, -shm or -journal companion; a database word mid-name (expo.modules.sqlite-58.0.18.pom) and a folder
-# named like a database follow the normal proof.
-NEVER_EXEMPT = (
-    '.env', '.env.*', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
-    '*.kdbx', '*.keychain*', '*.p12', '*.pfx')
+DENY_CLASSES = frozenset(DENY_PATTERNS) | {'session history'}
+# Names no content proof exempts: neither a uv RECORD row (PackageRecords) nor the pnpm store proof
+# (pnpm_store_proof). A RECORD is a consistency proof against accidents, not a signature, and the pnpm
+# proof shows an entry is a content-addressed copy pnpm wrote, not where the bytes came from (a local
+# tarball or cached build output lands there too). So these stay refused, and in the pnpm store the
+# folders above them stay unproven too. Key and credential names (case-folded fnmatch) apply to files and
+# folders. The database rule applies only to a regular file whose name ends in a database suffix,
+# optionally followed by its -wal, -shm or -journal companion; a database word mid-name
+# (expo.modules.sqlite-58.0.18.pom) and a folder named like a database follow the normal proof.
+NEVER_EXEMPT = ('.env*', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
+                '*.kdbx', '*.keychain*', '*.p12', '*.pfx')
 NEVER_EXEMPT_DATABASE = re.compile(r'.*\.(?:sqlite3?|db|realm|duckdb|lmdb)(?:-wal|-shm|-journal)?', re.DOTALL)
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
+# A Python site path file (*.pth that site.py reads) is not a model. Real ones are 18-151 bytes; the
+# bound leaves room for hundreds of path lines and none for weights hidden as text.
+MAX_PATH_FILE_BYTES = 64 * 1024
+MODEL_HEADERS = (b'PK\x03\x04', b'\x80')  # torch.save's zip container; a pickle protocol 2+ header
+# Legacy (non-zip) torch.save pickles this number first. Protocols 0 and 1 write it as printable text
+# (L119547037146038801333356L, or I...), so a text file holding its digits anywhere is a model.
+TORCH_LEGACY_MAGIC = b'%d' % 0x1950a86a20f9469cfc6c
+# kind cache only: a package file is one that a *.dist-info/RECORD in the same uv archive entry
+# (<uv>/archive-v0/<id>/: an unpacked wheel or an environment) lists with its sha256 and size.
+# Value: how many leading parts of a path below the cache name its entry.
+UV_CACHES = {'.cache/uv': 2, 'Library/Caches/uv': 2, '.cache/uv/archive-v0': 1, 'Library/Caches/uv/archive-v0': 1}
+UV_ARCHIVE = 'archive-v0'
+# Where an entry's RECORDs sit, relative to the entry: its top (a wheel) or an environment's
+# site-packages. A RECORD row is a path relative to its dist-info's parent.
+DIST_INFO_PARENTS = ((), ('lib', 'python3.*', 'site-packages'))
+MAX_RECORD_BYTES = 16 * 1024 * 1024
+# Bytecode for a package file: <dir>/__pycache__/<stem>.<tag>[.opt-1|.opt-2].pyc beside <dir>/<stem>.py.
+PYC_NAME = re.compile(r'([^.]+)\.[^.]+(?:\.opt-[12])?\.pyc')
 LARGE_BIN = 100 * 1024 * 1024
 MAX_ZIP_BYTES = 4 * 1024 ** 3
 PREVIEW_MAX_AGE = 24 * 3600
@@ -149,6 +205,12 @@ def sha256_file(path):
         for chunk in iter(lambda: handle.read(1 << 20), b''):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def script_sha256():
+    """This remover's own bytes. A preview binds them, so a checkout copy and a release copy
+    (or two releases, across a ~/.golems/current flip) never apply each other's previews."""
+    return sha256_file(Path(__file__).resolve())
 
 
 def canonical_json(value):
@@ -177,14 +239,14 @@ def home_dir():
     return Path(home)
 
 
-def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=frozenset()):
+def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=frozenset(), names=True):
     """The first deny class the name falls in, among labels (None = every class), ignoring the
-    name patterns in skip."""
+    name patterns in skip. names=False checks only the size and folder rules after the patterns."""
     def on(label):
         return labels is None or label in labels
     folded = name.casefold()
     for label, patterns in DENY_PATTERNS.items():
-        if on(label) and any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns if pattern not in skip):
+        if names and on(label) and any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns if pattern not in skip):
             return label
     lowered = {part.casefold() for part in ancestors}
     if on('model') and is_file and folded.endswith('.bin') and (lowered & MODEL_DIRS or (size or 0) > LARGE_BIN):
@@ -192,6 +254,316 @@ def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=froz
     if on('session history') and is_file and folded.endswith('.jsonl') and lowered & SESSION_DIRS:
         return 'session history'
     return None
+
+
+def never_exempt(name, is_file):
+    """'secret' for a NEVER_EXEMPT name (case-folded), 'database' for a regular file whose name ends in
+    a database suffix (NEVER_EXEMPT_DATABASE), else None."""
+    folded = name.casefold()
+    if any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_EXEMPT):
+        return 'secret'
+    return 'database' if is_file and NEVER_EXEMPT_DATABASE.fullmatch(folded) else None
+
+
+def read_regular(dir_fd, name, info, limit):
+    """At most limit + 1 bytes of the regular file name, opened without following links; it must
+    be the file info describes."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as handle:
+        now = os.fstat(handle.fileno())
+        if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now):
+            raise Refused(f'{name} changed while it was read')
+        return handle.read(limit + 1)
+
+
+def is_site_path_file(dir_fd, name, info):
+    """A small UTF-8 text file whose every non-blank line is a comment, an import line (site.py runs
+    those) or a printable path. Anything else, including a zip or pickle header or the legacy torch
+    magic number anywhere, stays a model."""
+    if info.st_size > MAX_PATH_FILE_BYTES:
+        return False
+    try:
+        data = read_regular(dir_fd, name, info, MAX_PATH_FILE_BYTES)
+        text = data.decode('utf-8')
+    except (OSError, UnicodeDecodeError, Refused):
+        return False
+    if (len(data) > MAX_PATH_FILE_BYTES or b'\0' in data or data.startswith(MODEL_HEADERS)
+            or TORCH_LEGACY_MAGIC in data):
+        return False
+    for line in text.split('\n'):
+        line = line.removesuffix('\r')
+        if line.strip(' \t') and not (line.startswith(('#', 'import ', 'import\t')) or line.isprintable()):
+            return False
+    return True
+
+
+def open_matches(dir_fd, pattern, prefix=()):
+    """Yield (parts, fd) for each directory below dir_fd whose path matches pattern, one fnmatch
+    pattern per part, opened without following links. Each fd opened here is closed after its yield."""
+    if not pattern:
+        yield prefix, dir_fd
+        return
+    for name in sorted(os.listdir(dir_fd)):
+        if not fnmatch.fnmatchcase(name, pattern[0]):
+            continue
+        try:
+            fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        except OSError:
+            continue
+        try:
+            yield from open_matches(fd, pattern[1:], prefix + (name,))
+        finally:
+            os.close(fd)
+
+
+def record_path(field, parent):
+    """The path relative to the entry that a RECORD row's raw path field names, from a dist-info
+    sitting in parent; None when the field is invalid: absolute, ending in /, with an empty or .
+    component, a backslash or a NUL, or a .. anywhere except a leading run that climbs from parent
+    and stays inside the entry (an environment's ../../../bin/<script>). It is checked before it is
+    joined, so no spelling of a folder (RECORD/, RECORD/., RECORD/x/..) collapses into a file's path."""
+    parts = field.split('/')
+    climb = next((i for i, part in enumerate(parts) if part != '..'), len(parts))
+    rest = parts[climb:]
+    if not rest or climb > len(parent) or '\\' in field or '\0' in field or {'', '.', '..'} & set(rest):
+        return None
+    return '/'.join(tuple(parent[:len(parent) - climb]) + tuple(rest))
+
+
+def record_rows(data, parent):
+    """{path relative to the entry: the row's fields after the path, as stated (any hash and size,
+    usable or not), or None for a path listed twice} from one RECORD whose dist-info sits in parent.
+    None when it is not UTF-8, holds a byte-order mark anywhere (pip and uv never write one, and it
+    is not stripped), fails strict CSV parsing anywhere, or has a row whose path field is invalid
+    (record_path). Such a RECORD is incomplete evidence: PackageRecords.read then proves nothing in
+    its entry, since its unread rows may have contradicted the others."""
+    try:
+        text = data.decode('utf-8')
+        if '\ufeff' in text:
+            return None
+        rows = {}
+        for row in csv.reader(io.StringIO(text, newline=''), strict=True):  # a quoted path keeps its newlines
+            if not row:
+                continue
+            path = record_path(row[0], parent)
+            if path is None:
+                return None
+            rows[path] = None if path in rows else tuple(row[1:])  # listed twice: no row counts
+    except (UnicodeDecodeError, csv.Error, ValueError):
+        return None
+    return rows
+
+
+def usable_row(stated):
+    """(size, sha256 bytes) from a row's stated (hash, size) when both are well formed, else None."""
+    if stated is None or len(stated) != 2 or not stated[0].startswith('sha256=') or not re.fullmatch('[0-9]+', stated[1]):
+        return None
+    encoded = stated[0][7:]
+    if not re.fullmatch('[A-Za-z0-9_-]{43}', encoded):
+        return None
+    return int(stated[1]), base64.urlsafe_b64decode(encoded + '=')
+
+
+def pyc_header_matches(header, source, source_size):
+    """header (a pyc's first 16 bytes) is a pyc header bound to the source: timestamp-based with the
+    source's size, or hash-based with its keyed source hash. source() returns the source bytes."""
+    if len(header) != 16 or header[2:4] != b'\r\n':
+        return False
+    flags = int.from_bytes(header[4:8], 'little')
+    if flags == 0:
+        return int.from_bytes(header[12:16], 'little') == source_size & 0xFFFFFFFF
+    if flags in (1, 3) and pyc_source_hash is not None:
+        data = source()
+        return data is not None and pyc_source_hash(int.from_bytes(header[:4], 'little'), data) == header[8:16]
+    return False
+
+
+class PackageRecords:
+    """For kind cache on a uv cache: which walked files are package files, from the RECORDs of
+    each archive-v0/<id>/ entry, read through the bound root fd without following links. Any doubt
+    means not a package file, and then every check applies. A proven file is a RECORD row's file,
+    a RECORD that lists itself as exactly <dist-info>/RECORD,,, or unlisted bytecode bound to a
+    proven .py (PYC_NAME). Listed and proven differ: a listed file is judged by its rows alone."""
+
+    def __init__(self, root_fd, depth):
+        self.root_fd, self.depth, self.stated, self.records = root_fd, depth, {}, {}
+        self.unproven = set()  # folders (relative to the cache) holding anything not a package file
+        self.flagged = set()  # folders inside an entry whose own name hits a deny class
+        self.pending = []  # (rel, label, folders): refused only if one of folders holds an unproven file
+
+    def entry_of(self, parts):
+        if len(parts) <= self.depth or (self.depth == 2 and parts[0] != UV_ARCHIVE):
+            return None
+        return tuple(parts[:self.depth])
+
+    def judge(self, rel, name, ancestors, info, dir_fd, label, deny_labels, deny_skip):
+        """The deny label once package proof applies. A package file is exempt from the name
+        classes; the large-binary rule still holds. A folder inside an entry whose name hits a deny
+        class, and a model or session folder rule, only lift when every file at any depth under
+        that folder is a package file (settled in finish). A NEVER_EXEMPT name is never proven."""
+        parts = rel.split('/')
+        above = ['/'.join(parts[:i + 1]) for i in range(len(parts) - 1)]
+        folders = {kind: [above[i] for i, part in enumerate(parts[:-1]) if part.casefold() in dirs]
+                   for kind, dirs in (('model', MODEL_DIRS), ('session history', SESSION_DIRS))}
+        never = never_exempt(name, stat.S_ISREG(info.st_mode)) if label is not None else None
+        if stat.S_ISDIR(info.st_mode):
+            if never or label is None or self.entry_of(parts) is None:
+                return never or label
+            self.flagged.add(rel)
+            self.pending.append((rel, label, [rel]))
+            return None
+        needs = label is not None or any(folders.values()) or not self.flagged.isdisjoint(above)
+        proven = needs and not never and stat.S_ISREG(info.st_mode) and self.proves(parts, dir_fd, name, info)
+        if needs and not proven:
+            self.unproven.update(above)
+        if label is None or not proven:
+            return never or label
+        label = deny_class(name, ancestors, info.st_size, True, deny_labels, deny_skip, names=False)
+        if label is None:
+            return None
+        if (label == 'model' and info.st_size > LARGE_BIN) or not folders[label]:
+            return label  # the large-binary rule, or a folder above the cache
+        self.pending.append((rel, label, folders[label]))
+        return None
+
+    def finish(self):
+        for rel, label, folders in self.pending:
+            if self.unproven.intersection(folders):
+                raise Refused(f'contains {label} ({rel}): its folder holds a file no RECORD proves')
+
+    def proves(self, parts, dir_fd, name, info):
+        """The file is proven: the RECORDs in its entry list it, every row for it states the same
+        usable sha256 and size, and the file matches them; or it is a RECORD read as proof whose
+        own row is exactly <dist-info>/RECORD,,; or, listed by no RECORD, it is bytecode bound to a
+        proven source. A listed file whose rows prove nothing never falls back to the bytecode rule."""
+        entry = self.entry_of(parts)
+        if entry is None:
+            return False
+        if entry not in self.stated:
+            self.stated[entry], self.records[entry] = self.read(entry)
+        inner = '/'.join(parts[len(entry):])
+        if inner in self.stated[entry]:
+            record = self.records[entry].get(inner)
+            if record is not None:
+                return all(getattr(info, field) == getattr(record, field)
+                           for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_mode'))
+            return self.listed(usable_row(self.stated[entry][inner]), dir_fd, name, info) is not None
+        return self.proves_bytecode(entry, parts, dir_fd, name, info)
+
+    @staticmethod
+    def listed(want, dir_fd, name, info, keep=False):
+        """True (or the bytes, when keep) if the regular file name is info and has want's
+        (size, sha256); else None."""
+        if want is None or info.st_size != want[0]:
+            return None
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+        with os.fdopen(fd, 'rb') as handle:
+            now = os.fstat(handle.fileno())
+            if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now) or now.st_size != want[0]:
+                return None
+            if keep:
+                data = handle.read(want[0] + 1)
+                return data if len(data) == want[0] and hashlib.sha256(data).digest() == want[1] else None
+            return True if hashlib.file_digest(handle, 'sha256').digest() == want[1] else None
+
+    def proves_bytecode(self, entry, parts, dir_fd, name, info):
+        """parts is <dir>/__pycache__/<stem>.<tag>[.opt-N].pyc inside entry, <dir>/<stem>.py is a
+        package file, and the pyc's 16-byte header is bound to that .py (pyc_header_matches)."""
+        match = PYC_NAME.fullmatch(name)
+        if not match or len(parts) < len(entry) + 2 or parts[-2] != '__pycache__' or info.st_size < 16:
+            return False
+        source_name = match[1] + '.py'
+        want = usable_row(self.stated[entry].get('/'.join(parts[len(entry):-2] + [source_name])))
+        if want is None:
+            return False
+        fds = []
+        try:
+            for part in parts[:-2]:
+                fds.append(os.open(part, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
+            if not os.path.samestat(os.stat('__pycache__', dir_fd=fds[-1], follow_symlinks=False), os.fstat(dir_fd)):
+                return False
+            source = os.stat(source_name, dir_fd=fds[-1], follow_symlinks=False)
+            if not stat.S_ISREG(source.st_mode) or self.listed(want, fds[-1], source_name, source) is None:
+                return False
+            header = read_regular(dir_fd, name, info, 16)[:16]
+            return pyc_header_matches(header, lambda: self.listed(want, fds[-1], source_name, source, keep=True),
+                                      source.st_size)
+        except (OSError, Refused):
+            return False
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+    def read(self, entry):
+        """({path relative to the entry: its rows' stated (hash, size) over every RECORD in the entry
+        (DIST_INFO_PARENTS), or None when two rows state anything different, usable or not}; {path of
+        each RECORD read as proof whose own row, the only row any RECORD has for it, is exactly
+        <dist-info>/RECORD,,: its lstat when read}). ({}, {}) when the entry's evidence is incomplete:
+        any RECORD in it that cannot be read (record) or fails record_rows. Then no file in the entry
+        is proven, by a row, a self-row or the bytecode rule."""
+        stated, candidates, fds = {}, {}, []
+        try:
+            for part in entry:
+                fds.append(os.open(part, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
+            for pattern in DIST_INFO_PARENTS:
+                for parent, parent_fd in open_matches(fds[-1], pattern):
+                    for info_dir in sorted(n for n in os.listdir(parent_fd) if n.endswith('.dist-info')):
+                        data, record_info = self.record(parent_fd, info_dir)
+                        rows = None if data is None else record_rows(data, parent)
+                        if rows is None:
+                            return {}, {}
+                        own = posixpath.join(*parent, info_dir, 'RECORD')
+                        if record_info is not None and own in rows:
+                            candidates[own] = record_info
+                        for path, row in rows.items():
+                            stated[path] = row if stated.get(path, row) == row else None
+        except OSError:
+            return {}, {}
+        finally:
+            for fd in fds:
+                os.close(fd)
+        return stated, {own: info for own, info in candidates.items() if stated.get(own) == ('', '')}
+
+    @staticmethod
+    def record(parent_fd, info_dir):
+        """(the bytes of info_dir/RECORD, a regular file reached without links, and its lstat);
+        (b'', None) when the folder info_dir holds no RECORD, which lists nothing; (None, None) when
+        info_dir is not a folder reached without links, or its RECORD is not a readable regular file
+        within MAX_RECORD_BYTES: a RECORD whose rows cannot be read."""
+        try:
+            fd = os.open(info_dir, DIR_FLAGS, dir_fd=parent_fd)
+        except OSError:
+            return None, None
+        try:
+            try:
+                info = os.stat('RECORD', dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return b'', None
+            if not stat.S_ISREG(info.st_mode):
+                return None, None
+            data = read_regular(fd, 'RECORD', info, MAX_RECORD_BYTES)
+            return (None, None) if len(data) > MAX_RECORD_BYTES else (data, info)
+        except (OSError, Refused):
+            return None, None
+        finally:
+            os.close(fd)
+
+
+def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
+    """deny_class for one walked entry, with two narrow exemptions: a Python path file is not a
+    model, and in kind cache on a uv cache a package file is judged by PackageRecords.
+    place = (dir_fd, rel, packages): packages is a PackageRecords, else None."""
+    is_file = stat.S_ISREG(info.st_mode)
+    label = deny_class(name, ancestors, info.st_size, is_file, deny_labels, deny_skip)
+    if place is None:
+        return label
+    dir_fd, rel, packages = place
+    if (label == 'model' and is_file and fnmatch.fnmatchcase(name.casefold(), '*.pth')
+            and is_site_path_file(dir_fd, name, info)):
+        label = deny_class(name, ancestors, info.st_size, is_file, deny_labels, deny_skip | {'*.pth'})
+    if packages is None:
+        return label
+    return packages.judge(rel, name, ancestors, info, dir_fd, label, deny_labels, deny_skip)
 
 
 # ---------------------------------------------------------------- manifest shape
@@ -243,8 +615,10 @@ def validate_entry(entry, home):
                     not isinstance(p, str) or not os.path.isabs(p) or os.path.normpath(p) != p
                     or set(p) & (GLOB_CHARS | set('\0\n\r\t$')) for p in files):
                 raise Refused(f'retired-checkout: expected absolute {key} paths and at least one bundle')
-    if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES:
-        raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt')
+    if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES and NOINDEX not in (target.name,
+                                                                                            target.parent.name):
+        raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt, and the path is not a '
+                      f'folder directly inside {NOINDEX}')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
     if kind == 'verified-archive':
@@ -802,16 +1176,20 @@ def pnpm_store_dependents(bound, home):
 
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
-                 retired=False, own_databases=frozenset(), store_proof=None):
+                 retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
-    and deny_skip drops single name patterns; own_databases names regular files directly in the
-    root that the database list lets through. store_proof (pnpm_store_proof's keys) exempts a proven
-    entry from the name patterns and a proven folder from the folder rules; projects/ must then hold
-    only symlinks. Asset copies keep the full deny lists and are hashed in the same walk that
-    records their identity."""
+    and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
+    dropped for one entry; own_databases names regular files directly in the root that the
+    database list lets through. store_proof (pnpm_store_proof's keys) exempts a proven entry from
+    the name patterns and a proven folder from the folder rules; projects/ must then hold only
+    symlinks. cache (kind cache) lets a uv cache's package RECORD rows clear the files they prove
+    of the name deny classes. Asset copies keep the full deny lists and are hashed in the same
+    walk that records their identity."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
+    depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
+    packages = PackageRecords(bound.root_fd, depth) if depth else None
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     seen = {}
     size = root_info.st_blocks * 512
@@ -834,9 +1212,12 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                 proven.add(rel)
                 # The large-binary rule and the folder rules for unproven folders still apply.
                 skip = deny_skip | NAME_PATTERNS
-                folders = [part for depth, part in enumerate(folders, 1) if '/'.join(parts[:depth]) not in proven]
-            label = deny_class(name, ancestors + tuple(folders), info.st_size, stat.S_ISREG(mode), deny_labels,
-                               skip)
+                folders = [part for level, part in enumerate(folders, 1) if '/'.join(parts[:level]) not in proven]
+            labels = deny_labels
+            lifted = lift(parts, mode) if lift else frozenset()
+            if lifted:
+                labels = (DENY_CLASSES if labels is None else labels) - lifted
+            label = content_deny(name, ancestors + tuple(folders), info, labels, skip, (fd, rel, packages))
             if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
                 label = None
             if label:
@@ -849,6 +1230,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         key = (info.st_dev, info.st_ino)
         previous = seen.get(key, (info, 0))
         seen[key] = (info, previous[1] + 1)
+    if packages is not None:
+        packages.finish()
     for info, links in seen.values():
         if stat.S_ISDIR(info.st_mode) or info.st_nlink <= links:
             size += info.st_blocks * 512
@@ -934,6 +1317,145 @@ def check_archive_busy(batch):
         else:
             for row in batch:
                 row.update(verdict='REFUSED', why=str(error))
+
+
+# ---------------------------------------------------------------- SwiftPM build folders in .build.noindex
+
+def listing(names, cap=5):
+    shown = ', '.join(names[:cap])
+    return shown + (f' (+{len(names) - cap} more)' if len(names) > cap else '')
+
+
+def count_of(count, one, many):
+    return f'{count} {one if count == 1 else many}'
+
+
+def entry_kinds(fd):
+    return {name: stat.S_IFMT(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+            for name in sorted(os.listdir(fd))}
+
+
+def layout_misfits(kinds, expected, prefix=''):
+    """Why the entries are not the names and types SwiftPM writes there, or None."""
+    unknown = [prefix + name for name in kinds if name not in expected]
+    if unknown:
+        return f'holds {count_of(len(unknown), "entry", "entries")} SwiftPM does not write: {listing(unknown)}'
+    wrong = [f'{prefix}{name} ({ENTRY_TYPES.get(kind, "another type")}, SwiftPM writes {ENTRY_TYPES[expected[name]]})'
+             for name, kind in kinds.items() if kind != expected[name]]
+    if wrong:
+        return (f'holds {count_of(len(wrong), "entry", "entries")} of a type SwiftPM does not write there: '
+                f'{listing(wrong)}')
+    return None
+
+
+def swiftpm_layout(fd):
+    """Why the open folder is not a SwiftPM build folder, or None when its top level is one: only names SwiftPM
+    writes, each with its entry type, a workspace-state.json that reads as SwiftPM workspace state, and a build plan
+    or build products (a triple folder holding a configuration folder)."""
+    kinds = entry_kinds(fd)
+    why = layout_misfits(kinds, SWIFTPM_TOP)
+    if why:
+        return why
+    products = False
+    for triple in (name for name in kinds if name in SWIFTPM_TRIPLES):
+        triple_fd = os.open(triple, DIR_FLAGS, dir_fd=fd)
+        try:
+            inner = entry_kinds(triple_fd)
+        finally:
+            os.close(triple_fd)
+        why = layout_misfits(inner, SWIFTPM_IN_TRIPLE, f'{triple}/')
+        if why:
+            return why
+        products = products or any(name in SWIFTPM_CONFIGS for name in inner)
+    if 'workspace-state.json' not in kinds:
+        return 'has no workspace-state.json file'
+    if not ('debug.yaml' in kinds or 'release.yaml' in kinds or products
+            or ('manifest.pif' in kinds and 'out' in kinds)):
+        return ('has no build plan (debug.yaml, release.yaml), arm64-apple-macosx/debug-style products folder, '
+                'or manifest.pif with out/')
+    try:
+        state_fd = os.open('workspace-state.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                           dir_fd=fd)
+        with os.fdopen(state_fd, 'rb') as handle:
+            data = handle.read(MAX_RECEIPT_BYTES + 1)
+        state = json.loads(data) if len(data) <= MAX_RECEIPT_BYTES else None
+    except (OSError, ValueError, RecursionError):
+        state = None
+    if not (isinstance(state, dict) and type(state.get('version')) is int and isinstance(state.get('object'), dict)):
+        return 'workspace-state.json is not SwiftPM workspace state'
+    return None
+
+
+def swiftpm_git(target):
+    """The folder sits in <checkout>/.build.noindex, Git ignores it, and it holds no tracked or unignored file."""
+    repo, rel = target.parent.parent, f'{NOINDEX}/{target.name}'
+
+    def git(*args, codes=(0,)):
+        try:
+            result = subprocess.run(['git', '-C', str(repo), '-c', 'core.fsmonitor=false', *args],
+                                    capture_output=True, timeout=60, env=git_env())
+        except (OSError, subprocess.SubprocessError):
+            raise Refused('build-output: cannot run git') from None
+        if result.returncode not in codes or result.stderr:
+            raise Refused(f'build-output: git {args[0]} failed or warned (exit {result.returncode}); '
+                          f'{NOINDEX} must sit at the top of a Git checkout')
+        return result
+
+    if os.fsdecode(git('rev-parse', '--show-toplevel').stdout.removesuffix(b'\n')) != str(repo):
+        raise Refused(f'build-output: {NOINDEX} is not at the top of a Git checkout')
+    spec = ':(literal,icase)' + rel
+    if git('ls-files', '-z', '--', spec).stdout:
+        raise Refused('build-output: Git tracks files in this folder')
+    if git('ls-files', '-z', '--others', '--exclude-standard', '--', spec).stdout:
+        raise Refused('build-output: this folder holds files Git does not ignore')
+    if git('check-ignore', '-q', '--', rel + '/', codes=(0, 1)).returncode:
+        raise Refused('build-output: Git does not ignore this folder')
+
+
+def swiftpm_lift(parts, mode):
+    """The name classes lifted for one file of a proven SwiftPM build folder, parts being its path inside it:
+    the build database at the places SwiftPM writes it, and index-store records and units."""
+    if not stat.S_ISREG(mode):
+        return frozenset()
+    name, parent = parts[-1], parts[:-1]
+    if name == 'build.db' and (parent in ([], ['index-build']) or parent[-2:] == ['Intermediates.noindex',
+                                                                                  'XCBuildData']):
+        return frozenset(('database',))
+    match = INDEX_FILE.fullmatch(name)
+    if match and ((parent[-3:-1] == ['v5', 'records'] and parent[-1:] == [match[1][-2:]])
+                  or parent[-2:] == ['v5', 'units']):
+        return SWIFTPM_LIFT
+    return frozenset()
+
+
+def noindex_parent(bound, home):
+    """Refuse a .build.noindex folder as one row, naming what it holds: the entries that are not SwiftPM build
+    folders (QA evidence and the like), the model files, and the build folders that can go one row each."""
+    builds, others, models = [], [], []
+    for name in sorted(os.listdir(bound.root_fd)):
+        info = os.stat(name, dir_fd=bound.root_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode):
+            others.append(name)
+            continue
+        fd = os.open(name, DIR_FLAGS, dir_fd=bound.root_fd)
+        try:
+            (others if swiftpm_layout(fd) else builds).append(name)
+        finally:
+            os.close(fd)
+    ancestors = bound.target.relative_to(home).parts
+    for rel, info, _, name in walk_fd(bound.root_fd):
+        if deny_class(name, ancestors + tuple(rel.split('/')[:-1]), info.st_size, stat.S_ISREG(info.st_mode),
+                      {'model'}):
+            models.append(rel)
+    why = [f'{NOINDEX} is a mixed build parent and never goes as one row']
+    if others:
+        why.append(f'{count_of(len(others), "entry", "entries")} not proven SwiftPM build output '
+                   f'(QA evidence or other files): {listing(others)}')
+    if models:
+        why.append(f'{count_of(len(models), "model file", "model files")}: {listing(models)}')
+    if builds:
+        why.append(f'list each SwiftPM build folder as its own build-output row: {listing(builds)}')
+    raise Refused('; '.join(why))
 
 
 # ---------------------------------------------------------------- verified archive members
@@ -1920,7 +2442,15 @@ def evaluate(entries, home, releases):
             retired = entry['kind'] == 'retired-checkout'
             with check_path(target, home, retired=retired) as bound:
                 require_bound_as_checked(bound, idents, index)
-                release_tree, deny_labels, deny_skip = None, None, frozenset()
+                release_tree, deny_labels, deny_skip, lift = None, None, frozenset(), None
+                if entry['kind'] == 'build-output' and target.name == NOINDEX:
+                    noindex_parent(bound, home)
+                if entry['kind'] == 'build-output' and target.parent.name == NOINDEX:
+                    why = swiftpm_layout(bound.root_fd)
+                    if why:
+                        raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
+                    swiftpm_git(target)
+                    lift = swiftpm_lift
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)
                     release_tree = releases.tree(entry['release'])
@@ -1940,7 +2470,7 @@ def evaluate(entries, home, releases):
                         store_proof, result['proof_sha256'], result['unlink_keys'] = pnpm_store_proof(bound)
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
-                    own_databases=own_databases, store_proof=store_proof)
+                    own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache')
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:
@@ -2230,7 +2760,7 @@ def preview(raw, entries, home, state):
     results = evaluate(entries, home, ReleaseCache(state / 'work'))
     manifest_sha = sha256_bytes(raw)
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
-              'manifest_sha256': manifest_sha,
+              'manifest_sha256': manifest_sha, 'script_sha256': script_sha256(),
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256'),
@@ -2275,6 +2805,10 @@ def load_preview(state, preview_id, raw, count):
     planned = record.get('entries')
     if not isinstance(planned, list) or len(planned) != count or not all(isinstance(p, dict) for p in planned):
         raise Refused('preview record entries do not match the manifest')
+    made_by, running = record.get('script_sha256'), script_sha256()
+    if made_by != running:
+        raise Refused(f'preview was made by a different guarded-remove (script sha256 {str(made_by)[:12]}, '
+                      f'this one {running[:12]}); preview again with this one')
     return planned
 
 

@@ -255,6 +255,13 @@ script even with a quoted delimiter. Heredocs for `python`, `python3`, `node`,
 multiple heredocs on a line and missing delimiters still hold under
 `unsupported_shell_syntax`.
 
+Every `python`, `python3` or `python3.N` launch with `-c` holds as
+`unknown_shell_wrapper`, whatever its script: at any path, with options or
+redirects before `-c`, with the script attached (`-c'…'`), after `env` or
+assignments and behind `uv run`. The selector never reads inside the script.
+Not covered yet: a redirect before the command name, a line continuation
+inside `-c` and `+=` assignments.
+
 ```bash
 # WD = the SCRATCH run dir. digests/ + findings/ + mine-context/ are BULKY and
 # fully REGENERABLE (re-run discover/prepare), so they may live in gitignored
