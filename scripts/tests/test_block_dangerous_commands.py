@@ -16,7 +16,7 @@ HOOK = Path(__file__).resolve().parents[2] / ".claude" / "hooks" / "block-danger
 
 def _repo(tmp_path, branch):
     repo = tmp_path / "repo"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     subprocess.run(["git", "init", "-q", "-b", branch], cwd=repo, env=env, check=True)
     return repo
@@ -54,3 +54,43 @@ def test_safety_rules_still_block(tmp_path):
 def test_feature_branch_push_is_allowed(tmp_path):
     repo = _repo(tmp_path, "feature")
     assert _run(repo, "Bash", {"command": "git push origin feature"}).returncode == 0
+    assert _run(repo, "Bash", {"command": "git push -u origin feature"}).returncode == 0
+
+
+NAME_THE_BRANCH = "Name the branch: git push origin <your-feature-branch>."
+
+
+def _detached(tmp_path):
+    repo = _repo(tmp_path, "feature")
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "switch", "-q", "--detach"], cwd=repo, env=env, check=True)
+    return repo
+
+
+def test_push_with_no_branch_named_says_name_the_branch(tmp_path):
+    # W67, 20 Dec: a bare push from a detached HEAD was refused with a message
+    # about main/master and AUTONOMOUS=1. Keep the refusal; say what to type.
+    detached = _detached(tmp_path / "detached")
+    main = _repo(tmp_path / "main", "main")
+    for repo in (detached, main):
+        for command in ("git push", "git push origin", "git push -u origin",
+                        "git push --set-upstream origin", "git push -o ci.skip origin",
+                        "git push origin && echo pushed"):
+            result = _run(repo, "Bash", {"command": command})
+            assert result.returncode == 2, (repo.name, command, result.stdout)
+            reason = json.loads(result.stdout)["reason"]
+            assert reason.startswith(NAME_THE_BRANCH + " "), (command, reason)
+            assert "git switch <your-feature-branch>" in reason, (command, reason)
+            assert "AUTONOMOUS" not in reason, (command, reason)
+
+
+def test_push_naming_a_branch_keeps_its_main_message(tmp_path):
+    main = _repo(tmp_path, "main")
+    for command in ("git push origin main", "git push -u origin main", "git push --repo=origin main"):
+        result = _run(main, "Bash", {"command": command})
+        assert result.returncode == 2, (command, result.stdout)
+        reason = json.loads(result.stdout)["reason"]
+        assert reason.startswith("git push blocked on main/master"), (command, reason)

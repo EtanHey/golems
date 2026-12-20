@@ -102,6 +102,32 @@ def _verified_branch_cleanup(command, cwd=None):
     return False
 
 
+_PUSH_VALUE_OPTIONS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
+_SHELL_OPERATORS = {"&&", "||", ";", "|", "&"}
+
+
+def _push_names_branch(command):
+    """Does this `git push ...` name a refspec? Only picks the refusal text."""
+    import shlex
+    try:
+        words = shlex.split(command)[2:]
+    except ValueError:
+        return False
+    positional, remote, i = 0, False, 0
+    while i < len(words) and words[i] not in _SHELL_OPERATORS:
+        word = words[i]
+        if word in _PUSH_VALUE_OPTIONS:
+            remote |= word == "--repo"
+            i += 2
+            continue
+        if word.startswith("--repo="):
+            remote = True
+        elif not word.startswith("-"):
+            positional += 1
+        i += 1
+    return positional >= (1 if remote else 2)
+
+
 def check_bash(command, cwd=None):
     """Check Bash commands for blocked patterns."""
     stripped = command.strip()
@@ -109,6 +135,14 @@ def check_bash(command, cwd=None):
     # 1. git push — block on main/master only (feature branches are autonomous)
     if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd):
         if _verified_branch_cleanup(command, cwd): return
+        if not _push_names_branch(stripped):
+            # No refspec: git picks the target, which can be the default branch.
+            block(
+                "Name the branch: git push origin <your-feature-branch>. "
+                "This checkout is on main/master or a detached HEAD, which this guard "
+                "treats as main/master, so run git switch <your-feature-branch> first. "
+                "Otherwise ask your lead."
+            )
         block(
             "git push blocked on main/master — need explicit permission or AUTONOMOUS=1. "
             "Feature branches are allowed automatically."
