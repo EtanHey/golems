@@ -20,13 +20,25 @@ The gate streams the file at `transcript_path` (from the hook payload) from its 
 
 | Found first, reading backwards | Verdict |
 |---|---|
-| A `Skill` tool_use with `skill: "agent-routing"` or `"<plugin>:agent-routing"`, or a typed `/agent-routing` command | allow |
+| A `Skill` tool_use with `skill: "agent-routing"` or `"<plugin>:agent-routing"` whose `tool_result` (same `tool_use_id`) succeeded, or a typed `/agent-routing` command envelope at the start of a user message | allow |
 | A `compact_boundary` line | deny, unless the load sits in that boundary's preserved segment (messages the compaction kept verbatim, `compactMetadata.preservedMessages`) |
 | The start of the file (never compacted) | deny |
 
 So a session that never compacted needs one load at any point, and every compaction needs a
-new one. Not loads: another skill, a lookalike name (`agent-routing-notes`), a sidechain
-(sub-agent) line, or the compact summary quoting the command.
+new one. Not loads: a Skill call whose result failed (`is_error: true`, "Permission denied",
+"Unknown skill"; an earlier successful load still counts), another skill, a lookalike name
+(`agent-routing-notes`), another agent's sidechain line, the compact summary quoting the
+command, or the command tags quoted later in a user message.
+
+### Sub-agents
+
+A payload with `agent_id` comes from a sub-agent. On Claude Code 2.1.353 (checked live) that
+payload carries the parent's `transcript_path`, and the sub-agent's own lines are in
+`<session>/subagents/agent-<agent_id>.jsonl` next to it. The gate reads that file, so a
+sub-agent clears its own refusal by loading `/agent-routing` itself; the parent's loads never
+count for it. If that file is absent, only lines tagged with its `agentId` in the
+`transcript_path` file count. If neither has a line of that agent, the gate fails open with a
+ledger reason. The main thread ignores every sidechain line.
 
 Deny reason, one line:
 `AGENT-ROUTING-RELOAD-GATE: Load /agent-routing first (Skill tool), then retry this dispatch. Required once per session and after every compaction.`
@@ -35,12 +47,18 @@ Deny reason, one line:
 
 This is a reminder gate, not a safety gate. Each of these allows the dispatch and appends one
 line to the ledger:
-- a missing, unreadable or non-regular transcript, or no `transcript_path`;
+- a missing, unreadable or non-regular transcript (a FIFO is opened non-blocking and refused
+  at once), or no `transcript_path`;
 - a hit on the scan cap: 32 MiB read or 1.5 s, well inside the 5 s manifest timeout;
+- ambiguous evidence: an unreadable candidate row (a truncated boundary), a candidate row over
+  the 512 KiB line cap (a boundary with a huge preserved list, a padded Skill row), or an
+  agent-routing Skill call with no result yet;
+- a sub-agent whose own lines cannot be found;
 - malformed or oversized (over 256 KiB) hook input, or any internal error.
 
-Lines over 512 KiB (request blobs, tool results) are never parsed; only lines that contain
-`compact_boundary` or `agent-routing` are.
+Only lines that contain `compact_boundary`, `agent-routing` or `"is_error":true` are parsed,
+and only under 512 KiB. Ledger reasons are fixed strings or error codes, never any part of the
+hook input or transcript.
 
 Ledger: `AGENT_ROUTING_RELOAD_GATE_LEDGER`, default
 `~/.claude/logs/agent-routing-reload-gate-ledger.jsonl`. Denies are ledgered too, so wrong
@@ -68,8 +86,7 @@ gate), the harness reports the ungated `{}`, so every deny and ledger case fails
 
 ## Known Gaps
 
-- **Sub-agent dispatches are unverified.** If a sub-agent's hook payload carries the parent's
-  `transcript_path` while its own Skill load goes to its sidechain file, a sub-agent that loads
-  `/agent-routing` and then dispatches is judged by its parent's loads. Not checked live.
-- **A load in the same assistant message as the dispatch** may not be flushed when the hook
-  runs; the deny says to retry, and the retry passes.
+- **A load in the same assistant message as the dispatch** may have no result yet when the
+  hook runs; that fails open with a ledger reason.
+- **A sub-agent's own compaction** counts only when its boundary line carries its `agentId`
+  or sits in its own file.

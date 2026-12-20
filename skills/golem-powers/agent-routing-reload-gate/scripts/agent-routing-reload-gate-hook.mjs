@@ -6,10 +6,11 @@
 //   deny: {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"..."}}
 //
 // Fail-open contract: a reminder gate, not a safety gate. A missing, unreadable
-// or oversized transcript, a scan cap hit, malformed input or any internal error
-// allows the dispatch and appends one line to the ledger
+// or non-regular transcript, a scan cap hit, ambiguous evidence, malformed input
+// or any internal error allows the dispatch and appends one line to the ledger
 // (AGENT_ROUTING_RELOAD_GATE_LEDGER, default ~/.claude/logs/agent-routing-reload-gate-ledger.jsonl).
-// Denies are ledgered too, so wrong refusals can be counted.
+// Denies are ledgered too, so wrong refusals can be counted. Ledger reasons are
+// fixed strings or error codes, never any part of the hook input or transcript.
 
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
@@ -62,9 +63,15 @@ function main() {
       return emit({});
     }
     if (!raw.trim()) return emit({});
-    payload = JSON.parse(raw);
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      // A fixed reason: the parser's message can quote the hook input.
+      ledger({ decision: "fail-open", reason: "hook input is not valid JSON" });
+      return emit({});
+    }
     const result = evaluate(payload);
-    const base = { tool: payload?.tool_name ?? null, session_id: payload?.session_id ?? null };
+    const base = { tool: payload?.tool_name ?? null, session_id: payload?.session_id ?? null, ...(result.scope ? { scope: result.scope } : {}) };
     if (result.verdict === "DENY") {
       ledger({ ...base, decision: "deny", reason: result.reason });
       return emit({
@@ -78,7 +85,8 @@ function main() {
     if (result.verdict === "FAIL_OPEN") ledger({ ...base, decision: "fail-open", reason: result.reason });
     return emit({});
   } catch (err) {
-    ledger({ tool: payload?.tool_name ?? null, decision: "fail-open", reason: `gate error (${String(err?.message ?? err).split("\n")[0].slice(0, 160)})` });
+    // Only the error's code or class: a message can quote hook input or transcript text.
+    ledger({ tool: typeof payload?.tool_name === "string" ? payload.tool_name : null, decision: "fail-open", reason: `gate error (${err?.code ?? err?.name ?? "Error"})` });
     return emit({});
   }
 }

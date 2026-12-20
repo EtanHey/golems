@@ -7,21 +7,33 @@
 // compaction; a hook does not.
 //
 // The file at transcript_path (Claude Code JSONL) is streamed from its end:
-//   - a Skill tool_use with skill "agent-routing" (or "<plugin>:agent-routing"),
-//     or a typed /agent-routing command, before any compact boundary -> ALLOW;
+//   - a Skill tool_use with skill "agent-routing" (or "<plugin>:agent-routing")
+//     whose tool_result succeeded, or a typed /agent-routing command envelope at
+//     the start of a user message, before any compact boundary -> ALLOW;
+//     a Skill call whose result is an error (refused, unknown skill) is no load;
 //   - a compact boundary reached first -> DENY, unless the load sits in that
 //     boundary's preserved segment (messages the compaction kept verbatim);
 //   - the start of the file reached with no load (never compacted) -> DENY.
-// This is a reminder gate, not a safety gate: a missing or unreadable transcript,
-// a malformed payload, or a hit on the byte or time cap fails OPEN.
 //
-// evaluate() returns { verdict, reason, detail }:
+// Whose context: the main thread counts only its own lines (sidechains are other
+// agents). A payload with agent_id is a sub-agent: Claude Code 2.1.353 hands it the
+// PARENT's transcript_path, so its own file (<session>/subagents/agent-<id>.jsonl)
+// is read instead, or, failing that, only the parent-file lines tagged with its
+// agentId. If neither holds any of its lines, the gate cannot tell and fails open.
+//
+// This is a reminder gate, not a safety gate. A missing, unreadable or non-regular
+// transcript, a malformed payload, a hit on the byte or time cap, or ambiguous
+// evidence (an unreadable or over-cap candidate row, a load with no result yet)
+// fails OPEN with a ledger reason; nothing is decided silently.
+//
+// evaluate() returns { verdict, reason, scope, detail }:
 //   SKIP      - not a dispatch tool; the hook prints {}.
 //   ALLOW     - a load was found in the current context.
 //   DENY      - no load in the current context.
 //   FAIL_OPEN - the gate could not decide; allowed, and the hook writes a ledger line.
 
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import path from "node:path";
 
 export const DISPATCH_TOOL = /^mcp__t3[-_]code__(?:delegate_task|t3_thread_launch|create_threads)$/;
 export const DENY_REASON =
@@ -29,12 +41,29 @@ export const DENY_REASON =
 export const MAX_SCAN_BYTES = 32 * 1024 * 1024;
 export const MAX_SCAN_MS = 1500;
 const CHUNK_BYTES = 1024 * 1024;
-// Skill tool_use, command and boundary lines are small; huge lines are request
-// blobs and tool results, never evidence, so they are not parsed.
+// Skill tool_use, result, command and boundary lines are small; huge lines are
+// request blobs and tool results, so they are not parsed. One that looks like
+// evidence is ambiguous instead (see OVERSIZE_CANDIDATE).
 const MAX_PARSE_LINE_BYTES = 512 * 1024;
 const LOAD_NAME = /^\/?(?:[\w.-]+:)?agent-routing$/;
-const LOAD_COMMAND = /<command-name>\/?(?:[\w.-]+:)?agent-routing<\/command-name>/;
-const NEEDLES = [Buffer.from("compact_boundary"), Buffer.from("agent-routing")];
+// The command envelope Claude Code writes for a typed slash command, at the very
+// start of the user message; other <command-*> tags may come first.
+const LOAD_COMMAND =
+  /^\s*(?:<command-(?:message|args)>[^<]*<\/command-(?:message|args)>\s*)*<command-name>\/?(?:[\w.-]+:)?agent-routing<\/command-name>/;
+const FAILED_RESULT = /^\s*(?:<tool_use_error>|error\b|permission\b.{0,80}\bdenied|unknown skill|the user doesn't want)/i;
+const NEEDLES = [Buffer.from("compact_boundary"), Buffer.from("agent-routing"), Buffer.from('"is_error":true')];
+// Unescaped JSON keys only match real structure, never text quoted inside a tool
+// result (where the quotes are escaped).
+const OVERSIZE_CANDIDATE = [
+  [Buffer.from('"subtype":"compact_boundary"')],
+  [Buffer.from('"name":"Skill"'), Buffer.from("agent-routing")],
+  [Buffer.from('"content":"<command-'), Buffer.from("agent-routing")],
+  [Buffer.from('"text":"<command-'), Buffer.from("agent-routing")],
+];
+
+function codedError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
 
 function textOf(content) {
   if (typeof content === "string") return content;
@@ -42,21 +71,29 @@ function textOf(content) {
   return content.map((c) => (c && c.type === "text" && typeof c.text === "string" ? c.text : "")).join("\n");
 }
 
-// "boundary" | "load" | null for one parsed transcript line.
+// One parsed transcript line, already scoped to the right agent:
+//   { kind: "boundary" } | { kind: "load", ids: [...] } | { kind: "command" }
+//   | { kind: "results", items: [{ id, ok }] } | null
 export function classifyLine(obj) {
   if (!obj || typeof obj !== "object") return null;
-  if (obj.type === "system" && obj.subtype === "compact_boundary") return "boundary";
-  // A sidechain (sub-agent) load never reached this context.
-  if (obj.isSidechain === true) return null;
+  if (obj.type === "system" && obj.subtype === "compact_boundary") return { kind: "boundary" };
   const content = obj.message?.content;
   if (obj.type === "assistant" && Array.isArray(content)) {
-    const hit = content.some((c) => c && c.type === "tool_use" && c.name === "Skill" &&
-      LOAD_NAME.test(String(c.input?.skill ?? "").trim()));
-    return hit ? "load" : null;
+    const ids = content
+      .filter((c) => c && c.type === "tool_use" && c.name === "Skill" && LOAD_NAME.test(String(c.input?.skill ?? "").trim()))
+      .map((c) => (typeof c.id === "string" ? c.id : ""));
+    return ids.length ? { kind: "load", ids } : null;
+  }
+  if (obj.type !== "user") return null;
+  if (Array.isArray(content)) {
+    const items = content
+      .filter((c) => c && c.type === "tool_result" && typeof c.tool_use_id === "string")
+      .map((c) => ({ id: c.tool_use_id, ok: c.is_error !== true && !FAILED_RESULT.test(textOf(c.content)) }));
+    if (items.length) return { kind: "results", items };
   }
   // A typed /agent-routing loads the skill too. The compact summary is model
   // prose about the old context, never a load.
-  if (obj.type === "user" && obj.isCompactSummary !== true && LOAD_COMMAND.test(textOf(content))) return "load";
+  if (obj.isCompactSummary !== true && LOAD_COMMAND.test(textOf(content))) return { kind: "command" };
   return null;
 }
 
@@ -69,56 +106,94 @@ function preservedOf(boundary) {
   return { set, headNeedle: typeof head === "string" && head ? Buffer.from(`"uuid":"${head}"`) : null };
 }
 
+// Whose lines count as evidence.
+function scopeOf(agentId, ownFile) {
+  if (!agentId) return (o) => o.isSidechain !== true; // main thread: not another agent's line
+  if (ownFile) return (o) => o.agentId === undefined || o.agentId === agentId;
+  return (o) => o.agentId === agentId; // the parent's file: only this agent's tagged lines
+}
+
 // Streams `file` backwards line by line. Returns one of:
-//   { status: "loaded", compacted }           - a load in the current context;
-//   { status: "missing", compacted }          - no load since the last boundary (or ever);
-//   { status: "capped", scannedBytes, ms }    - the byte or time cap hit first.
+//   { status: "loaded", compacted }            - a load in the current context;
+//   { status: "missing", compacted }           - no load since the last boundary (or ever);
+//   { status: "ambiguous", reason, compacted } - the evidence cannot decide;
+//   { status: "capped", scannedBytes, ms }     - the byte or time cap hit first.
 // Throws on an unreadable file; the caller fails open.
 export function scanTranscript(file, opts = {}) {
   const maxBytes = opts.maxBytes ?? MAX_SCAN_BYTES;
   const maxMs = opts.maxMs ?? MAX_SCAN_MS;
   const now = opts.now ?? Date.now;
   const chunkBytes = opts.chunkBytes ?? CHUNK_BYTES;
+  const agentId = opts.agentId ?? null;
+  const ownFile = opts.ownFile === true;
+  const inScope = scopeOf(agentId, ownFile);
+  const agentNeedle = agentId && !ownFile ? Buffer.from(`"agentId":"${agentId}"`) : null;
   const started = now();
-  const fd = openSync(file, "r");
+  // O_NONBLOCK: a FIFO with no writer must not hang the open; fstat refuses it next.
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) throw new Error("transcript is not a regular file");
+    if (!st.isFile()) throw codedError("NOT_A_REGULAR_FILE", "transcript is not a regular file");
     let pos = st.size;
     let carry = Buffer.alloc(0);
     let scanned = 0;
     let preserved = null; // set once the last boundary is passed
     let compacted = false;
+    let pending = false; // a load whose tool_result is not in the transcript yet
+    let sawScope = !agentNeedle;
+    const results = new Map(); // tool_use_id -> succeeded
+
+    const ambiguous = (reason) => ({ status: "ambiguous", reason, compacted });
+    const finish = () => {
+      if (pending) return ambiguous("an agent-routing Skill call has no result in the transcript yet");
+      if (!sawScope) return ambiguous("no line of this sub-agent was found in the transcript");
+      return { status: "missing", compacted };
+    };
 
     const handle = (line) => {
       if (!line.length) return null;
+      if (agentNeedle && !sawScope && line.includes(agentNeedle)) sawScope = true;
       if (preserved?.headNeedle && line.includes(preserved.headNeedle)) preserved.passedHead = true;
-      if (line.length > MAX_PARSE_LINE_BYTES || !NEEDLES.some((n) => line.includes(n))) {
-        return preserved?.passedHead ? { status: "missing", compacted } : null;
+      const next = () => (preserved?.passedHead ? finish() : null);
+      if (line.length > MAX_PARSE_LINE_BYTES) {
+        if (OVERSIZE_CANDIDATE.some((all) => all.every((n) => line.includes(n)))) {
+          return ambiguous("a candidate row is over the 512 KiB line cap");
+        }
+        return next();
       }
+      if (!NEEDLES.some((n) => line.includes(n))) return next();
       let obj;
       try {
         obj = JSON.parse(line.toString("utf8"));
       } catch {
-        return preserved?.passedHead ? { status: "missing", compacted } : null;
+        return ambiguous("a candidate row is unreadable");
       }
-      const kind = classifyLine(obj);
-      if (preserved) {
-        if (kind === "load" && preserved.set.has(obj.uuid)) return { status: "loaded", compacted };
-        if (kind === "boundary" || preserved.passedHead) return { status: "missing", compacted };
-        return null;
+      if (!obj || typeof obj !== "object" || !inScope(obj)) return next();
+      const c = classifyLine(obj);
+      if (!c) return next();
+      if (c.kind === "results") {
+        for (const r of c.items) if (!results.has(r.id)) results.set(r.id, r.ok);
+        return next();
       }
-      if (kind === "load") return { status: "loaded", compacted };
-      if (kind === "boundary") {
+      if (c.kind === "boundary") {
+        if (preserved) return finish();
         compacted = true;
         preserved = preservedOf(obj);
-        if (!preserved) return { status: "missing", compacted };
+        return preserved ? null : finish();
       }
-      return null;
+      // A load: inside a compaction only the preserved segment still counts.
+      if (preserved && !preserved.set.has(obj.uuid)) return next();
+      if (c.kind === "command") return { status: "loaded", compacted };
+      for (const id of c.ids) {
+        const ok = id ? results.get(id) : undefined;
+        if (ok === true) return { status: "loaded", compacted };
+        if (ok === undefined) pending = true; // a failed call (ok === false) is skipped
+      }
+      return next();
     };
 
     for (;;) {
-      if (pos === 0) return handle(carry) ?? { status: "missing", compacted };
+      if (pos === 0) return handle(carry) ?? finish();
       if (scanned >= maxBytes || now() - started > maxMs) {
         return { status: "capped", scannedBytes: scanned, ms: now() - started };
       }
@@ -126,7 +201,7 @@ export function scanTranscript(file, opts = {}) {
       pos -= n;
       const buf = Buffer.allocUnsafe(n);
       const got = readSync(fd, buf, 0, n, pos);
-      if (got !== n) throw new Error("short read on transcript");
+      if (got !== n) throw codedError("SHORT_READ", "short read on transcript");
       scanned += n;
       const data = carry.length ? Buffer.concat([buf, carry]) : buf;
       let end = data.length;
@@ -145,6 +220,15 @@ export function scanTranscript(file, opts = {}) {
   }
 }
 
+// Claude Code keeps a sub-agent's transcript next to its parent's:
+// <dir>/<session>.jsonl -> <dir>/<session>/subagents/agent-<agent_id>.jsonl
+export function agentTranscriptPath(transcript, agentId) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(agentId)) return null;
+  return path.join(path.dirname(transcript), path.basename(transcript, ".jsonl"), "subagents", `agent-${agentId}.jsonl`);
+}
+
+const unreadable = (err) => `transcript unreadable (${err?.code ?? err?.name ?? "Error"})`;
+
 export function evaluate(payload, opts = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return { verdict: "FAIL_OPEN", reason: "malformed hook payload" };
@@ -155,19 +239,37 @@ export function evaluate(payload, opts = {}) {
   if (typeof transcript !== "string" || !transcript.trim()) {
     return { verdict: "FAIL_OPEN", reason: "no transcript_path in the hook payload" };
   }
+  const agentId = typeof payload.agent_id === "string" && payload.agent_id.trim() ? payload.agent_id.trim() : null;
+  let scope = "main";
   let result;
   try {
-    result = scanTranscript(transcript, opts);
+    if (!agentId) {
+      result = scanTranscript(transcript, opts);
+    } else {
+      const own = agentTranscriptPath(transcript, agentId);
+      if (!own) return { verdict: "FAIL_OPEN", reason: "agent_id is not a plain identifier", scope: "agent" };
+      try {
+        scope = "agent-file";
+        result = scanTranscript(own, { ...opts, agentId, ownFile: true });
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
+        scope = "agent-in-parent";
+        result = scanTranscript(transcript, { ...opts, agentId, ownFile: false });
+      }
+    }
   } catch (err) {
-    return { verdict: "FAIL_OPEN", reason: `transcript unreadable (${err?.code ?? String(err?.message ?? err).slice(0, 120)})` };
+    return { verdict: "FAIL_OPEN", reason: unreadable(err), scope };
   }
   if (result.status === "capped") {
-    return { verdict: "FAIL_OPEN", reason: `scan cap hit after ${result.scannedBytes} bytes in ${result.ms} ms`, detail: result };
+    return { verdict: "FAIL_OPEN", reason: `scan cap hit after ${result.scannedBytes} bytes in ${result.ms} ms`, scope, detail: result };
   }
-  if (result.status === "loaded") return { verdict: "ALLOW", detail: result };
+  if (result.status === "ambiguous") return { verdict: "FAIL_OPEN", reason: `ambiguous: ${result.reason}`, scope, detail: result };
+  if (result.status === "loaded") return { verdict: "ALLOW", scope, detail: result };
+  const where = agentId ? "in this sub-agent's context" : "in this session";
   return {
     verdict: "DENY",
-    reason: result.compacted ? "no agent-routing load since the last compaction" : "no agent-routing load in this session",
+    reason: result.compacted ? `no agent-routing load ${agentId ? `${where} ` : ""}since the last compaction` : `no agent-routing load ${where}`,
+    scope,
     detail: result,
   };
 }
