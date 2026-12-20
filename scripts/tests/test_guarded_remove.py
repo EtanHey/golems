@@ -1734,9 +1734,10 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         ('.pypirc', 'secret'), ('auth.json', 'secret'), ('id_rsa', 'secret'), ('id_rsa.pub', 'secret'),
         ('ID_RSA', 'secret'), ('id_ed25519', 'secret'), ('id_ecdsa', 'secret'), ('id_dsa', 'secret'),
         ('vault.kdbx', 'secret'), ('login.keychain-db', 'secret'), ('cert.p12', 'secret'), ('cert.pfx', 'secret'),
-        ('state.sqlite3', 'database'), ('app.db', 'database'), ('app.db-wal', 'database'), ('store-shm', 'database'),
-        ('store-journal', 'database'), ('default.realm', 'database'), ('warehouse.duckdb', 'database'),
-        ('data.lmdb', 'database'),
+        ('.envrc', 'secret'), ('.env-prod', 'secret'),
+        ('state.sqlite3', 'database'), ('app.db', 'database'), ('app.db-wal', 'database'), ('x.sqlite-shm', 'database'),
+        ('y.db-journal', 'database'), ('Z.SQLITE', 'database'), ('default.realm', 'database'),
+        ('warehouse.duckdb', 'database'), ('data.lmdb', 'database'),
     )
 
     def test_proven_never_exempt_names_are_refused(self):
@@ -1764,8 +1765,9 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             cache = self.fresh('.cache/uv')
             self.wheel(cache / entry, {'pkg/models/vocab.bin': b'\x00\x01vocab', 'pkg/models/state.sqlite3': b'SQLite'})
             self.assert_refused(self.entry(cache, 'cache'), 'contains database (archive-v0/w1/pkg/models/state.sqlite3)\n')
-        for folder, label in (('.env', 'secret'), ('id_ed25519.d', 'secret'), ('login.keychain', 'secret'),
-                              ('cache.db', 'database'), ('index.lmdb', 'database')):
+        # Database names are a file rule (test_database_rule_counts_only_a_final_suffix_on_a_regular_file).
+        for folder, label in (('.env', 'secret'), ('.envrc', 'secret'), ('id_ed25519.d', 'secret'),
+                              ('login.keychain', 'secret')):
             with self.subTest('a folder with a never-exempt name, all its files proven', folder=folder):
                 cache = self.fresh('.cache/uv')
                 self.wheel(cache / entry, {'pkg/__init__.py': b'', f'pkg/{folder}/__init__.py': b''})
@@ -1788,6 +1790,160 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.tokenizer_wheel(cache / prefix, files)
                 result = self.run_tool([self.entry(cache, 'cache')])
                 self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    # ------------------------------------------------------------ Codex review round 1 on #1648
+    # The 220 bytes torch.save({'weight': [[2., 3.]], 'bias': [1.]}, path, pickle_protocol=0,
+    # _use_new_zipfile_serialization=False) writes: magic, protocol version, sys info, object, storage
+    # keys, each a protocol-0 pickle. Every line is printable, so it passed the path-file test.
+    LEGACY_TORCH_P0 = (
+        b'L119547037146038801333356L\n.I1001\n.(dp0\nVprotocol_version\np1\nI1001\nsVlittle_endian\np2\nI01\n'
+        b'sVtype_sizes\np3\n(dp4\nVshort\np5\nI2\nsVint\np6\nI4\nsVlong\np7\nI4\nss.(dp0\nVweight\np1\n(lp2\n'
+        b'(lp3\nF2.0\naF3.0\naasVbias\np4\n(lp5\nF1.0\nas.(lp0\n.')
+    # The same magic number pickled with protocol 2: PROTO 2, LONG1 of 10 bytes.
+    LEGACY_TORCH_P2 = b'\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x02M\xe9\x03.'
+
+    def test_legacy_torch_pickle_pth_stays_a_model(self):
+        # Fail-first (finding 1): at 853dfd5c the protocol-0 checkpoint is printable text and passes as a
+        # site path file, outside uv and inside it.
+        self.assertEqual(len(self.LEGACY_TORCH_P0), 220)
+        cases = [
+            ('protocol 0', self.LEGACY_TORCH_P0),
+            ('protocol 1 (the same text LONG)', b'L119547037146038801333356L\n.I1001\n.'),
+            ('magic as a text INT', b'I119547037146038801333356\n.I1001\n.'),
+            ('magic after a comment line', b'# weights\nL119547037146038801333356L\n.'),
+            ('protocol 2', self.LEGACY_TORCH_P2),
+            ('zip container (control, refused before)', self.torch_save_bytes()),
+        ]
+        for label, data in cases:
+            for rel, inner in (('proj/dist', 'weights.pth'), ('.cache/uv', 'archive-v0/e1/weights.pth')):
+                with self.subTest(label, target=rel):
+                    target = self.fresh(rel)
+                    self.put(target / inner, data)
+                    kind = 'cache' if rel == '.cache/uv' else 'build-output'
+                    self.assert_refused(self.entry(target, kind), f'contains model ({inner})\n')
+                    self.assertTrue(target.exists())
+
+    def test_record_that_fails_strict_csv_proves_nothing(self):
+        # Fail-first (finding 2): the default reader keeps an unterminated quoted field at EOF, so the
+        # matching credentials.py row before it survived.
+        cred, data = 'google/oauth2/credentials.py', self.PACKAGE_FILES['google/oauth2/credentials.py']
+        for label, tail in (('unterminated quote at EOF', '"unfinished\n/outside,,'),
+                            ('text after a closing quote', '"pkg/a.py"x,,\n')):
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                record = self.wheel(cache / 'archive-v0/w1', {cred: data})
+                record.write_bytes(record.read_bytes() + tail.encode())
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+                self.assertTrue(cache.exists())
+
+    def test_record_self_row_must_be_exactly_unhashed(self):
+        # Fail-first (finding 3): a self-row with a rejected hash or size counted as the unhashed self-row,
+        # so the RECORD proved itself and its tokens-1.dist-info/ folder passed.
+        folder = 'contains secret (archive-v0/w/tokens-1.dist-info): its folder holds a file no RECORD proves'
+        for label, row in (('a bad hash and a wrong size', 'tokens-1.dist-info/RECORD,sha256=bad,999\n'),
+                           ('a size only', 'tokens-1.dist-info/RECORD,,5\n'),
+                           ('a hash only', 'tokens-1.dist-info/RECORD,sha256=bad,\n'),
+                           ('two fields', 'tokens-1.dist-info/RECORD,\n'),
+                           ('four fields', 'tokens-1.dist-info/RECORD,,,\n')):
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                self.put(cache / 'archive-v0/w/tokens-1.dist-info/RECORD', row.encode())
+                self.assert_refused(self.entry(cache, 'cache'), folder)
+                self.assertTrue(cache.exists())
+
+    def test_listed_bytecode_without_a_usable_row_is_unproven(self):
+        # Fail-first (finding 4): a listed pyc whose row had no usable sha256 lost its membership and took
+        # the unlisted-only header fallback, so a bare 16-byte header cleared it.
+        pyc = 'pkg/__pycache__/token.cpython-313.pyc'
+        header = self.pyc(self.TOKEN_PY, body=b'')
+        self.assertEqual(len(header), 16)
+        for label, row in (('a wrong size, no hash', f'{pyc},,999\n'), ('no hash, no size', f'{pyc},,\n'),
+                           ('the right size, no hash', f'{pyc},,16\n'),
+                           ('a usable hash, a wrong size', self.record_line(pyc, header).replace(',16\n', ',17\n'))):
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                record = self.wheel(cache / 'archive-v0/w1', {'pkg/__init__.py': b'', 'pkg/token.py': self.TOKEN_PY})
+                self.put(cache / 'archive-v0/w1' / pyc, header)
+                record.write_bytes(record.read_bytes() + row.encode())
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{pyc})\n')
+                self.assertTrue(cache.exists())
+
+    def test_records_that_disagree_on_a_size_refuse(self):
+        # Fail-first (finding 5): a second RECORD's row with no usable sha256 never reached the conflict
+        # check, so its contradicting size was lost and the first RECORD's proof won.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        self.assertEqual(len(data), 5)
+        for label, row in (('a size of 900, no hash', f'{cred},,900\n'), ('no hash, no size', f'{cred},,\n')):
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / 'archive-v0/w1', {cred: data}, info='a-1.0.dist-info')
+                self.put(cache / 'archive-v0/w1/b-1.0.dist-info/RECORD', (row + 'b-1.0.dist-info/RECORD,,\n').encode())
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+                self.assertTrue(cache.exists())
+
+    def test_proven_dotenv_shapes_are_refused(self):
+        # Fail-first (finding 6): the never-exempt pattern was .env and .env.* only, so a proven .envrc or
+        # .env-prod file, and a folder with either name, passed. The pattern is the case-folded .env*.
+        entry = 'archive-v0/w1'
+        for name in ('.envrc', '.env-prod', '.env.local', '.ENV', '.Envrc'):
+            with self.subTest('a proven file', name=name):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b'', f'pkg/{name}': b'fixture\n'})
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret ({entry}/pkg/{name})\n')
+        for name in ('.envrc', '.env-prod', '.ENV'):
+            with self.subTest('a folder, all its files proven', name=name):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b'', f'pkg/{name}/__init__.py': b''})
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret ({entry}/pkg/{name})\n')
+            with self.subTest('an empty folder', name=name):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b''})
+                (cache / entry / 'pkg' / name).mkdir()
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret ({entry}/pkg/{name})\n')
+
+    def test_database_rule_counts_only_a_final_suffix_on_a_regular_file(self):
+        # The lead's unification with #1649: only a regular file whose name ends in a database suffix
+        # (optionally -wal, -shm, -journal) is never exempt. A database word mid-name and a folder named
+        # like a database follow the normal proof.
+        entry = 'archive-v0/w1'
+        with self.subTest('proven names with a database word that is not the final suffix'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/__init__.py': b'', 'expo/expo.modules.sqlite-58.0.18.pom': b'<project/>\n',
+                                       'pkg/store-shm': b'fixture\n', 'pkg/store-journal': b'fixture\n',
+                                       'pkg/cache.db/__init__.py': b'', 'expo.modules.sqlite/Module.kt': b'class M\n'})
+            (cache / entry / 'pkg/index.lmdb').mkdir()
+            result = self.run_tool([self.entry(cache, 'cache')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        with self.subTest('a folder named like a database holding an unproven file'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/cache.db/__init__.py': b''})
+            self.put(cache / entry / 'pkg/cache.db/notes.txt', b'owner notes')
+            self.assert_refused(self.entry(cache, 'cache'),
+                                f'contains database ({entry}/pkg/cache.db): its folder holds a file no RECORD proves')
+        with self.subTest('a proven file inside a database-named folder is judged by its own name'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/cache.db/__init__.py': b'', 'pkg/cache.db/state.db': b'SQLite'})
+            self.assert_refused(self.entry(cache, 'cache'), f'contains database ({entry}/pkg/cache.db/state.db)\n')
+
+    def test_round1_near_misses_stay_eligible(self):
+        # Each finding's fix must not catch its honest neighbour.
+        env = 'archive-v0/env/lib/python3.13/site-packages'
+        pyc = 'pkg/__pycache__/token.cpython-313.pyc'
+        pyc_data = self.pyc(self.TOKEN_PY)
+        cache = self.fresh('.cache/uv')
+        # A printable site path file beside an environment's packages.
+        self.put(cache / env / '_editable_impl_brainlayer.pth', b'/opt/src/brainlayer/src\n')
+        self.put(cache / env / 'distutils-precedence.pth', self.DISTUTILS_PTH)
+        # tokenizers-0.23.3.dist-info/ is a named folder: it passes only through its RECORD,, self-row.
+        record = self.tokenizer_wheel(cache / 'archive-v0/w1', {pyc: pyc_data})
+        self.assertIn(b'\ntokenizers-0.23.3.dist-info/RECORD,,\n', record.read_bytes())
+        self.assertIn(self.record_line(pyc, pyc_data).encode(), record.read_bytes())
+        # credentials.py proven by two RECORDs that agree on its hash and size.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        self.wheel(cache / 'archive-v0/w2', {cred: data}, info='a-1.0.dist-info')
+        self.wheel(cache / 'archive-v0/w2', {cred: data}, info='b-1.0.dist-info')
+        result = self.run_tool([self.entry(cache, 'cache')])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
 
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()

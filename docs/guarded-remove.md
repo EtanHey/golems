@@ -321,7 +321,11 @@ check.
     and leaves no room for weights stored as text);
   - it decodes as UTF-8 and holds no NUL byte;
   - it does not start with a zip signature (`PK\x03\x04`, the container `torch.save` writes) or a
-    pickle protocol byte (`\x80`, older `torch.save`);
+    pickle protocol byte (`\x80`, the legacy `torch.save` format at pickle protocol 2 or later);
+  - it does not hold the legacy `torch.save` magic number `119547037146038801333356` anywhere. At
+    pickle protocols 0 and 1 the legacy format writes it as printable text first
+    (`L119547037146038801333356L`), so a loadable checkpoint can pass the line test below. Nothing
+    is unpickled to check this;
   - every non-blank line is a comment (`#`), an `import ` line (which `site` runs), or a printable
     path (no control characters).
 
@@ -339,29 +343,39 @@ check.
   - A package file is exempt from the model, backup and secret name patterns, so
     `credentials.py`, `token.py`, `brainlayer/launchd/backup-daily.sh`, certifi's `cacert.pem`, a
     `test.key` and a test `.onnx` no longer refuse the cache.
-  - **Never exempt, even when a RECORD proves them.** These names stay refused as files and as
-    folders, and a named, `models` or `sessions` folder holding one is not proven either:
-    - the whole database class (`*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`,
-      `*.realm`, `*.duckdb`, `*.lmdb`);
-    - these secret names and shapes: `.env`, `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`,
-      `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.kdbx`, `*.keychain*`, `*.p12`, `*.pfx`.
+  - **Never exempt, even when a RECORD proves them.** These stay refused, and a named, `models` or
+    `sessions` folder holding one is not proven either:
+    - a regular file whose name ends in a database suffix: `.sqlite`, `.sqlite3`, `.db`, `.realm`,
+      `.duckdb` or `.lmdb`, alone or followed by `-wal`, `-shm` or `-journal` (`state.db`,
+      `x.sqlite3`, `y.db-wal`, `Z.SQLITE`), matched case-insensitively;
+    - a file or folder with one of these key and credential names, matched case-insensitively:
+      `.env*` (so `.env`, `.envrc`, `.env-prod`, `.env.local` and `.ENV`), `.netrc`, `.npmrc`,
+      `.pypirc`, `auth.json`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.kdbx`,
+      `*.keychain*`, `*.p12`, `*.pfx`.
 
     Why: these are where live state and credentials sit, under names a package has no reason to
     ship, so the hardening costs nothing on a real cache (0 such names in the owner's two uv
     caches). Broad patterns such as `*token*`, `*secret*`, `*credential*`, `*password*`, `*.pem`,
     `*.key` and `id_*` match hundreds of ordinary package files (`tokenizers/`, `cacert.pem`,
     `id_<n>` dataset folders), so they stay exempt when proven.
+  - Only the ending of a file name counts for the database rule. A proven file with a database word
+    mid-name (`expo.modules.sqlite-58.0.18.pom`), or a proven `store-shm` or `store-journal` with no
+    database suffix before it, is exempt like any other proven name. A folder named like a database
+    (`cache.db/`, `expo.modules.sqlite/`) follows the folder rule below: proven when every file
+    below it is, and the files inside are still judged by their own names.
   - The large-binary rule still applies: a package `*.bin` over 100 MiB refuses. Every structural
     check (links, mounts, special files, Git metadata, open files) applies as before.
   - The folder rules (`*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights` folder,
     `*.jsonl` under a `sessions`/`projects` folder) lift only when every file under that folder is
     a package file. One unproven file or symlink in the folder keeps the rule for all of them.
   - Two more kinds of file count as proven, alongside a RECORD row's file:
-    - **The RECORD itself**, when it parsed and lists its own path exactly once with no hash (the
-      usual `<name>.dist-info/RECORD,,` row). It must be the same file (inode, size, mtime) that
+    - **The RECORD itself**, when it parsed and its own row is exactly `<name>.dist-info/RECORD,,`
+      (three fields, empty hash and empty size), listed once, with no other RECORD stating anything
+      else for that path. A self-row with any hash or size, or with two or four fields, is not a
+      self-row and leaves the RECORD unproven. It must be the same file (inode, size, mtime) that
       was read as proof.
     - **Bytecode for a package file.** A regular file at `<dir>/__pycache__/<stem>.<tag>.pyc`
-      (also `.opt-1.pyc` and `.opt-2.pyc`) that no RECORD row lists counts when all of these hold:
+      (also `.opt-1.pyc` and `.opt-2.pyc`) that no RECORD lists at all counts when all of these hold:
       - `<dir>/<stem>.py` is a package file;
       - the file starts with a 16-byte pyc header: a 4-byte magic ending in `\r\n`, then the
         flags word;
@@ -381,11 +395,19 @@ check.
     refuses it (`contains secret (<id>/tokenizers): its folder holds a file no RECORD proves`).
     An empty folder holds no bytes and passes. The entry folder `<id>` itself, and every
     folder outside an entry, is still checked by name.
+  - Listed is not proven. A path that a RECORD lists is judged by its rows alone: when a row has no
+    usable `sha256=` hash (`,,`, `,,999`, a malformed hash), or a size that does not match the file,
+    the file is listed and unproven. It is refused where a deny rule applies, and it never takes the
+    bytecode rule above, which is only for files no RECORD lists.
   - A file is not a package file when no RECORD row lists it, or when its hash or size differs.
-    It is not one either when its path is listed twice in one RECORD, or when two RECORDs give it
-    different hashes or sizes, or when it sits outside an `archive-v0/<id>/` entry. A RECORD that
-    cannot be read or parsed proves nothing, and so does a RECORD with a row that leaves the entry
-    (an absolute path, or `..` past the entry's top).
+    It is not one either when its path is listed twice in one RECORD, or when two rows for it (in
+    any RECORDs of the entry) state anything different: every stated hash and size is compared,
+    including rows with no usable hash, so `credentials.py,,900` in one RECORD refuses a
+    `credentials.py` another RECORD proves at 5 bytes. Nor is it one when it sits outside an
+    `archive-v0/<id>/` entry. A RECORD is parsed as strict CSV. One that cannot be read, or has any
+    parse error anywhere (an unterminated quoted field at the end, text after a closing quote),
+    proves nothing, not even its rows before the error, and so does a RECORD with a row that
+    leaves the entry (an absolute path, or `..` past the entry's top).
 
   Why this is safe: every exempt file is hash-proven to match a row in a RECORD that came with a
   package wheel, or is that RECORD, or is bytecode whose header is bound to such a file; uv

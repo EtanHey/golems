@@ -104,17 +104,21 @@ DENY_PATTERNS = {
 }
 # Names no RECORD proof exempts (PackageRecords): a RECORD is a consistency proof against accidents,
 # not a signature, so these stay refused even when a RECORD that matches their bytes lists them.
-NEVER_EXEMPT = {
-    'database': DENY_PATTERNS['database'],
-    'secret': ('.env', '.env.*', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*',
-               'id_dsa*', '*.kdbx', '*.keychain*', '*.p12', '*.pfx'),
-}
+# Key and credential names (case-folded fnmatch) apply to files and folders. The database rule applies
+# only to a regular file whose name ends in a database suffix, optionally followed by its -wal, -shm or
+# -journal companion; a database word mid-name and a folder named like a database follow the normal proof.
+NEVER_EXEMPT = ('.env*', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
+                '*.kdbx', '*.keychain*', '*.p12', '*.pfx')
+NEVER_EXEMPT_DATABASE = re.compile(r'.*\.(?:sqlite3?|db|realm|duckdb|lmdb)(?:-wal|-shm|-journal)?', re.DOTALL)
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
 # A Python site path file (*.pth that site.py reads) is not a model. Real ones are 18-151 bytes; the
 # bound leaves room for hundreds of path lines and none for weights hidden as text.
 MAX_PATH_FILE_BYTES = 64 * 1024
 MODEL_HEADERS = (b'PK\x03\x04', b'\x80')  # torch.save's zip container; a pickle protocol 2+ header
+# Legacy (non-zip) torch.save pickles this number first. Protocols 0 and 1 write it as printable text
+# (L119547037146038801333356L, or I...), so a text file holding its digits anywhere is a model.
+TORCH_LEGACY_MAGIC = b'%d' % 0x1950a86a20f9469cfc6c
 # kind cache only: a package file is one that a *.dist-info/RECORD in the same uv archive entry
 # (<uv>/archive-v0/<id>/: an unpacked wheel or an environment) lists with its sha256 and size.
 # Value: how many leading parts of a path below the cache name its entry.
@@ -194,11 +198,13 @@ def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=froz
     return None
 
 
-def never_exempt(name):
-    """The NEVER_EXEMPT class the name falls in (case-folded), or None."""
+def never_exempt(name, is_file):
+    """'secret' for a NEVER_EXEMPT name (case-folded), 'database' for a regular file whose name ends in
+    a database suffix (NEVER_EXEMPT_DATABASE), else None."""
     folded = name.casefold()
-    return next((label for label, patterns in NEVER_EXEMPT.items()
-                 if any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns)), None)
+    if any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_EXEMPT):
+        return 'secret'
+    return 'database' if is_file and NEVER_EXEMPT_DATABASE.fullmatch(folded) else None
 
 
 def read_regular(dir_fd, name, info, limit):
@@ -214,7 +220,8 @@ def read_regular(dir_fd, name, info, limit):
 
 def is_site_path_file(dir_fd, name, info):
     """A small UTF-8 text file whose every non-blank line is a comment, an import line (site.py runs
-    those) or a printable path. Anything else, including a zip or pickle header, stays a model."""
+    those) or a printable path. Anything else, including a zip or pickle header or the legacy torch
+    magic number anywhere, stays a model."""
     if info.st_size > MAX_PATH_FILE_BYTES:
         return False
     try:
@@ -222,7 +229,8 @@ def is_site_path_file(dir_fd, name, info):
         text = data.decode('utf-8')
     except (OSError, UnicodeDecodeError, Refused):
         return False
-    if len(data) > MAX_PATH_FILE_BYTES or b'\0' in data or data.startswith(MODEL_HEADERS):
+    if (len(data) > MAX_PATH_FILE_BYTES or b'\0' in data or data.startswith(MODEL_HEADERS)
+            or TORCH_LEGACY_MAGIC in data):
         return False
     for line in text.split('\n'):
         line = line.removesuffix('\r')
@@ -251,13 +259,14 @@ def open_matches(dir_fd, pattern, prefix=()):
 
 
 def record_rows(data, parent):
-    """({path relative to the entry: (size, sha256 bytes), or None for a path listed twice}, every
-    listed path) from one RECORD whose dist-info sits in parent. None when it is unreadable or a row
-    leaves the entry (absolute, or a .. past the entry's top): such a RECORD proves nothing."""
+    """{path relative to the entry: the row's fields after the path, as stated (any hash and size,
+    usable or not), or None for a path listed twice} from one RECORD whose dist-info sits in parent.
+    None when it is unreadable, fails strict CSV parsing anywhere, or a row leaves the entry (absolute,
+    or a .. past the entry's top): such a RECORD proves nothing, not even its earlier rows."""
     try:
         text = io.StringIO(data.decode('utf-8'), newline='')  # a quoted path keeps its newlines
-        rows, seen = {}, set()
-        for row in csv.reader(text):
+        rows = {}
+        for row in csv.reader(text, strict=True):
             if not row or not row[0]:
                 continue
             if row[0].startswith('/'):
@@ -265,19 +274,20 @@ def record_rows(data, parent):
             path = posixpath.normpath(posixpath.join(*parent, row[0]))
             if path == '..' or path.startswith('../'):
                 return None
-            if path in seen:
-                rows[path] = None  # listed twice: no row counts
-                continue
-            seen.add(path)
-            if len(row) != 3 or not row[1].startswith('sha256=') or not re.fullmatch('[0-9]+', row[2]):
-                continue
-            encoded = row[1][7:]
-            if not re.fullmatch('[A-Za-z0-9_-]{43}', encoded):
-                continue
-            rows[path] = int(row[2]), base64.urlsafe_b64decode(encoded + '=')
+            rows[path] = None if path in rows else tuple(row[1:])  # listed twice: no row counts
     except (UnicodeDecodeError, csv.Error, ValueError):
         return None
-    return rows, seen
+    return rows
+
+
+def usable_row(stated):
+    """(size, sha256 bytes) from a row's stated (hash, size) when both are well formed, else None."""
+    if stated is None or len(stated) != 2 or not stated[0].startswith('sha256=') or not re.fullmatch('[0-9]+', stated[1]):
+        return None
+    encoded = stated[0][7:]
+    if not re.fullmatch('[A-Za-z0-9_-]{43}', encoded):
+        return None
+    return int(stated[1]), base64.urlsafe_b64decode(encoded + '=')
 
 
 def pyc_header_matches(header, source, source_size):
@@ -298,10 +308,11 @@ class PackageRecords:
     """For kind cache on a uv cache: which walked files are package files, from the RECORDs of
     each archive-v0/<id>/ entry, read through the bound root fd without following links. Any doubt
     means not a package file, and then every check applies. A proven file is a RECORD row's file,
-    a RECORD that lists itself, or bytecode bound to a proven .py (PYC_NAME)."""
+    a RECORD that lists itself as exactly <dist-info>/RECORD,,, or unlisted bytecode bound to a
+    proven .py (PYC_NAME). Listed and proven differ: a listed file is judged by its rows alone."""
 
     def __init__(self, root_fd, depth):
-        self.root_fd, self.depth, self.claims, self.records = root_fd, depth, {}, {}
+        self.root_fd, self.depth, self.stated, self.records = root_fd, depth, {}, {}
         self.unproven = set()  # folders (relative to the cache) holding anything not a package file
         self.flagged = set()  # folders inside an entry whose own name hits a deny class
         self.pending = []  # (rel, label, folders): refused only if one of folders holds an unproven file
@@ -320,7 +331,7 @@ class PackageRecords:
         above = ['/'.join(parts[:i + 1]) for i in range(len(parts) - 1)]
         folders = {kind: [above[i] for i, part in enumerate(parts[:-1]) if part.casefold() in dirs]
                    for kind, dirs in (('model', MODEL_DIRS), ('session history', SESSION_DIRS))}
-        never = never_exempt(name) if label is not None else None
+        never = never_exempt(name, stat.S_ISREG(info.st_mode)) if label is not None else None
         if stat.S_ISDIR(info.st_mode):
             if never or label is None or self.entry_of(parts) is None:
                 return never or label
@@ -347,21 +358,22 @@ class PackageRecords:
                 raise Refused(f'contains {label} ({rel}): its folder holds a file no RECORD proves')
 
     def proves(self, parts, dir_fd, name, info):
-        """The file is proven: a RECORD in its entry lists it with this size and sha256 and no row
-        disagrees; or it is a RECORD read as proof that lists itself; or, unlisted, it is bytecode
-        bound to a proven source."""
+        """The file is proven: the RECORDs in its entry list it, every row for it states the same
+        usable sha256 and size, and the file matches them; or it is a RECORD read as proof whose
+        own row is exactly <dist-info>/RECORD,,; or, listed by no RECORD, it is bytecode bound to a
+        proven source. A listed file whose rows prove nothing never falls back to the bytecode rule."""
         entry = self.entry_of(parts)
         if entry is None:
             return False
-        if entry not in self.claims:
-            self.claims[entry], self.records[entry] = self.read(entry)
+        if entry not in self.stated:
+            self.stated[entry], self.records[entry] = self.read(entry)
         inner = '/'.join(parts[len(entry):])
-        if inner in self.claims[entry]:
-            return self.listed(self.claims[entry][inner], dir_fd, name, info) is not None
-        record = self.records[entry].get(inner)
-        if record is not None:
-            return all(getattr(info, field) == getattr(record, field)
-                       for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_mode'))
+        if inner in self.stated[entry]:
+            record = self.records[entry].get(inner)
+            if record is not None:
+                return all(getattr(info, field) == getattr(record, field)
+                           for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_mode'))
+            return self.listed(usable_row(self.stated[entry][inner]), dir_fd, name, info) is not None
         return self.proves_bytecode(entry, parts, dir_fd, name, info)
 
     @staticmethod
@@ -387,7 +399,7 @@ class PackageRecords:
         if not match or len(parts) < len(entry) + 2 or parts[-2] != '__pycache__' or info.st_size < 16:
             return False
         source_name = match[1] + '.py'
-        want = self.claims[entry].get('/'.join(parts[len(entry):-2] + [source_name]))
+        want = usable_row(self.stated[entry].get('/'.join(parts[len(entry):-2] + [source_name])))
         if want is None:
             return False
         fds = []
@@ -409,10 +421,11 @@ class PackageRecords:
                 os.close(fd)
 
     def read(self, entry):
-        """({path relative to the entry: (size, sha256 bytes)} over every readable RECORD in the
-        entry (DIST_INFO_PARENTS), a path two rows disagree on mapping to None; {path of each RECORD
-        that parsed and lists itself once, unhashed: its lstat when read})."""
-        claims, records, fds = {}, {}, []
+        """({path relative to the entry: its rows' stated (hash, size) over every RECORD in the entry
+        that parsed (DIST_INFO_PARENTS), or None when two rows state anything different, usable or
+        not}; {path of each RECORD read as proof whose own row, the only row any RECORD has for it,
+        is exactly <dist-info>/RECORD,,: its lstat when read})."""
+        stated, candidates, fds = {}, {}, []
         try:
             for part in entry:
                 fds.append(os.open(part, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
@@ -420,19 +433,18 @@ class PackageRecords:
                 for parent, parent_fd in open_matches(fds[-1], pattern):
                     for info_dir in sorted(n for n in os.listdir(parent_fd) if n.endswith('.dist-info')):
                         data, record_info = self.record(parent_fd, info_dir)
-                        parsed = record_rows(data, parent)
-                        rows, seen = parsed or ({}, set())
+                        rows = record_rows(data, parent) or {}
                         own = posixpath.join(*parent, info_dir, 'RECORD')
-                        if record_info is not None and own in seen and own not in rows:
-                            records[own] = record_info
+                        if record_info is not None and own in rows:
+                            candidates[own] = record_info
                         for path, row in rows.items():
-                            claims[path] = row if claims.get(path, row) == row else None
+                            stated[path] = row if stated.get(path, row) == row else None
         except OSError:
             return {}, {}
         finally:
             for fd in fds:
                 os.close(fd)
-        return claims, records
+        return stated, {own: info for own, info in candidates.items() if stated.get(own) == ('', '')}
 
     @staticmethod
     def record(parent_fd, info_dir):
