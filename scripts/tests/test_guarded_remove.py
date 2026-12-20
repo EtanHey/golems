@@ -1,4 +1,5 @@
 """Fixture-only tests for scripts/guarded-remove. Every path lives under a temporary home."""
+import base64
 import contextlib
 import hashlib
 import importlib.machinery
@@ -484,6 +485,539 @@ class GuardedRemoveTests(unittest.TestCase):
         self.proof['pack']['local_path'] = str(self.home / 'other' / 'docs.local' / 'chapter')
         self.write_archive_proof()
         self.assert_refused(entry, 'repository source')
+
+    # ------------------------------------------------------------ staged receipts (verified-archive)
+    # The W46 layout: the source is a whole <repo>/docs.local, packed from a copy (the stage) split
+    # into units. Every name below is synthetic.
+    STAGED_FILES = {'notes/a.txt': b'alpha', 'notes/b.txt': b'bravo', 'weave/deep/x/c.txt': b'charlie',
+                    'weave/deep/x/d.txt': b'delta'}
+
+    def staged_fixture(self, *, w46=None, units=('notes', 'weave/deep/x'), stage=None):
+        """w46: the proof tree (stage, receipts, verify copies, archives); default outside the repo.
+        Pass a path under <repo>/docs.local for the orchestrator case. stage overrides the stage path."""
+        repo = self.home / 'sample'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
+        (repo / '.gitignore').write_text('/docs.local/\n')
+        source = repo / 'docs.local'
+        w46 = w46 or self.home / 'w46'
+        stage = stage or w46 / 'stage' / 'sample' / 'docs.local'
+        folder = w46 / 'receipts' / 'sample'
+        archive = w46 / 'archives' / 'sample-docs.local.tar.zst'
+        download = w46 / 'verify' / 'sample' / archive.name
+        listing = archive.with_name(archive.name + '.listing.txt')
+        packed_manifest = w46 / 'state' / 'manifests' / 'pack-manifest.json'
+        for root in (source, stage):
+            for rel, data in self.STAGED_FILES.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+        for path in (archive, download, listing, packed_manifest):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'pack')
+        folder.mkdir(parents=True)
+        files = [dict(path=rel, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                 for rel, data in self.STAGED_FILES.items()]
+        total = sum(row['bytes'] for row in files)
+        pack = dict(archive=str(archive), bytes=100, sha256='a' * 64, status='ok')
+        self.proof = {
+            'verify': dict(pack, step='verify', local_path=None, drive_id='object', removed_at=None,
+                           uploaded_at='2026-01-01', verified_at='2026-01-02'),
+            'pack': dict(pack, step='pack', local_path=str(stage), held={}, source_bytes=total, md5='b' * 32,
+                         entries=len(files), listing=str(listing), manifest=str(packed_manifest),
+                         tree_fingerprint='c' * 64),
+            'recovery': dict(status='VERIFIED', drive_id='object', archive_bytes=100, sha256='a' * 64,
+                             download=str(download), files=len(files), bytes=total,
+                             members=[dict(row, path='docs.local/' + row['path']) for row in files]),
+            'MANIFEST': dict(source=str(source), unit='docs.local', stage=str(stage), units=list(units),
+                             files=files, total_bytes=total, archive='folder/' + archive.name, local=str(archive),
+                             partition_sha256='d' * 64, producer='fixture', restore='fixture', owner='fixture',
+                             host='fixture'),
+            'receipt': [dict(root=str(stage), status='CLEAR', heldMembers=0, held=[], reasons={},
+                             files=len(files), members=files)],
+        }
+        root = stage.stat()
+        entries = [dict(rel=rel, kind='d') for rel in ('notes', 'weave', 'weave/deep', 'weave/deep/x')]
+        entries += [dict(rel=row['path'], kind='f', size=row['bytes'], sha256=row['sha256']) for row in files]
+        self.packed = dict(version=1, local_path=str(stage), archive=str(archive), archive_sha256='a' * 64,
+                           root=dict(dev=root.st_dev, ino=root.st_ino), entries=entries, excluded=[],
+                           skipped_special=[], held={})
+        self.folder, self.source, self.stage, self.w46 = folder, source, stage, w46
+        self.archive, self.download, self.packed_manifest = archive, download, packed_manifest
+        self.write_staged_proof()
+        return [self.entry(source / rel, 'verified-archive', receipt_dir=str(folder)) for rel in self.STAGED_FILES]
+
+    def write_staged_proof(self, held=''):
+        """The pack manifest, then pack.json carrying its sha256, then the receipt folder."""
+        data = json.dumps(self.packed, sort_keys=True).encode()
+        self.packed_manifest.write_bytes(data)
+        self.proof['pack']['manifest_sha256'] = hashlib.sha256(data).hexdigest()
+        self.write_archive_proof(held)
+        for name in ('upload.json', 'scan-cache.json'):
+            (self.folder / name).write_text('{}')
+        (self.folder / 'upload-manifest.tsv').write_text('path|bytes|sha256\n')
+
+    def staged_verdicts(self, rows):
+        result = self.run_tool(rows)
+        return self.verdicts(result), result
+
+    def assert_staged_refused(self, rows, needle, verdicts=None):
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, verdicts or ['REFUSED'] * len(rows), result.stdout + result.stderr)
+        self.assertIn(needle, result.stdout)
+        return result
+
+    def test_staged_clean_every_member_eligible(self):
+        # Master refuses this shape: 'receipt unit does not match the repository source'.
+        rows = self.staged_fixture()
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 4, result.stdout + result.stderr)
+        self.assertNotIn('receipt unit does not match', result.stdout)
+
+    def test_staged_orchestrator_case_clean(self):
+        # The proof tree lies inside the source docs.local; no unit overlaps it.
+        rows = self.staged_fixture(w46=self.home / 'sample' / 'docs.local' / 'w46')
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 4, result.stdout + result.stderr)
+
+    def test_staged_apply_removes_a_whole_unit(self):
+        # Removing one member must not refuse its siblings at removal time.
+        rows = self.staged_fixture()
+        result = self.apply_with(rows)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('REMOVED'), 4, result.stdout)
+        for rel in self.STAGED_FILES:
+            self.assertFalse((self.source / rel).exists(), rel)
+            self.assertTrue((self.stage / rel).exists(), rel)
+        for path in (self.archive, self.download, self.packed_manifest, self.folder / 'MANIFEST.json'):
+            self.assertTrue(path.exists(), path)
+
+    def test_staged_pack_local_path_not_stage(self):
+        rows = self.staged_fixture()
+        self.proof['pack']['local_path'] = str(self.source)
+        self.write_staged_proof()
+        self.assert_staged_refused(rows[:1], 'pack.json local_path is not the stage')
+        # Every readable stage path is protected, so with siblings the source (named as a stage) holds
+        # the other rows: they refuse as manifest conflicts, before their own check runs.
+        self.assertEqual(self.staged_verdicts(rows)[0], ['REFUSED'] * 4)
+
+    def test_staged_scan_root_not_stage(self):
+        rows = self.staged_fixture()
+        self.proof['receipt'][0]['root'] = str(self.source)
+        self.write_staged_proof()
+        self.assert_staged_refused(rows[:1], 'receipt.json root is not the stage')
+        self.assertEqual(self.staged_verdicts(rows)[0], ['REFUSED'] * 4)
+
+    def test_staged_stage_named_unlike_source(self):
+        rows = self.staged_fixture(stage=self.home / 'w46' / 'stage' / 'sample' / 'copy')
+        self.assert_staged_refused(rows, 'stage is not a clean absolute copy path')
+
+    def test_staged_file_outside_every_unit(self):
+        rows = self.staged_fixture(units=('notes',))
+        self.assert_staged_refused(rows, 'a file lies outside every unit')
+
+    def test_staged_file_in_two_units(self):
+        rows = self.staged_fixture(units=('notes', 'weave', 'weave/deep/x'))
+        self.assert_staged_refused(rows, 'a file lies in two units')
+
+    def test_staged_duplicate_units(self):
+        rows = self.staged_fixture(units=('notes', 'weave/deep/x', 'notes'))
+        self.assert_staged_refused(rows, 'duplicate unit')
+
+    def test_staged_unit_with_parent_step(self):
+        rows = self.staged_fixture(units=('notes', 'weave/../weave/deep/x'))
+        self.assert_staged_refused(rows, 'a unit is not a clean relative path')
+
+    def test_staged_missing_staged_copy(self):
+        rows = self.staged_fixture()
+        (self.stage / 'notes/b.txt').unlink()
+        result = self.assert_staged_refused(rows, "unit 'notes' refused: a member's staged copy is missing",
+                                            ['REFUSED', 'REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+        # The reason names the unit, never the private file.
+        reasons = [line.split('\t')[4] for line in result.stdout.splitlines()[1:] if line.count('\t') >= 4]
+        self.assertFalse([why for why in reasons if 'b.txt' in why], reasons)
+
+    def test_staged_copy_differs(self):
+        rows = self.staged_fixture()
+        (self.stage / 'notes/b.txt').write_bytes(b'BRAVO')
+        self.assert_staged_refused(rows, "unit 'notes' refused: a member's staged copy differs from MANIFEST.json",
+                                   ['REFUSED', 'REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+
+    def test_staged_copy_is_a_symlink(self):
+        rows = self.staged_fixture()
+        copy = self.stage / 'notes/b.txt'
+        copy.unlink()
+        copy.symlink_to(self.source / 'notes/b.txt')
+        self.assert_staged_refused(rows, "a member's staged copy is not a regular file",
+                                   ['REFUSED', 'REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+
+    def test_staged_copy_is_the_original(self):
+        rows = self.staged_fixture()
+        copy = self.stage / 'notes/b.txt'
+        copy.unlink()
+        os.link(self.source / 'notes/b.txt', copy)
+        # Row b refuses on its own link count; row a refuses because its unit does.
+        result = self.assert_staged_refused(rows[:1], "a member's staged copy is the original itself")
+        self.assertIn("unit 'notes'", result.stdout)
+
+    def test_staged_original_changed_refuses_whole_unit(self):
+        rows = self.staged_fixture()
+        (self.source / 'notes/b.txt').write_bytes(b'BRAVO')
+        result = self.assert_staged_refused(rows, "unit 'notes' refused: a member's original no longer matches",
+                                            ['REFUSED', 'REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+        # The unchanged sibling refuses for its unit, not for its own bytes.
+        first = [line for line in result.stdout.splitlines() if line.endswith('a.txt') or 'notes/a.txt' in line][0]
+        self.assertIn("unit 'notes' refused", first)
+
+    def test_staged_manifest_edited_after_packing(self):
+        rows = self.staged_fixture()
+        data = b'BRAVO'
+        for root in (self.source, self.stage):
+            (root / 'notes/b.txt').write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        for record in (self.proof['MANIFEST']['files'], self.proof['receipt'][0]['members'],
+                       self.proof['recovery']['members']):
+            record[1]['sha256'] = digest
+        # The pack manifest still holds what was packed; only the receipt folder was edited.
+        data = self.packed_manifest.read_bytes()
+        self.write_archive_proof()
+        self.assertEqual(self.packed_manifest.read_bytes(), data)
+        self.assert_staged_refused(rows, 'MANIFEST.json disagrees with the pack manifest')
+
+    def test_staged_pack_manifest_edited(self):
+        rows = self.staged_fixture()
+        self.packed_manifest.write_bytes(self.packed_manifest.read_bytes() + b' ')
+        self.assert_staged_refused(rows, 'the pack manifest differs from pack.json manifest_sha256')
+
+    def test_staged_pack_manifest_missing(self):
+        rows = self.staged_fixture()
+        self.packed_manifest.unlink()
+        self.assert_staged_refused(rows, 'the pack manifest is missing or unreadable')
+
+    def test_staged_pack_manifest_other_pack(self):
+        rows = self.staged_fixture()
+        self.packed['archive_sha256'] = 'e' * 64
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the pack manifest names another pack')
+
+    def test_staged_stage_replaced_since_pack(self):
+        rows = self.staged_fixture()
+        self.packed['root']['ino'] += 1
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the stage is not the directory the pack read')
+
+    def test_staged_stage_after_reboot_dev_changed(self):
+        # macOS renumbers st_dev at mount time: after a reboot the same stage (same path, same inode)
+        # reports another device. The M1 case: the pack recorded dev=16777232, the stage now has 16777230.
+        rows = self.staged_fixture()
+        self.packed['root']['dev'] += 2
+        self.write_staged_proof()
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 4, result.stdout + result.stderr)
+        self.assertNotIn('the stage is not the directory the pack read', result.stdout)
+
+    def test_staged_stage_swapped_at_same_path(self):
+        # A new directory with the same bytes at the stage's path is another inode: still refused,
+        # whatever device the pack recorded.
+        rows = self.staged_fixture()
+        moved = self.stage.with_name('docs.local.old')
+        self.stage.rename(moved)
+        shutil.copytree(moved, self.stage)
+        self.assertNotEqual(self.stage.stat().st_ino, self.packed['root']['ino'])
+        self.packed['root']['dev'] = self.stage.stat().st_dev
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the stage is not the directory the pack read')
+
+    def test_staged_stage_inode_not_an_integer(self):
+        rows = self.staged_fixture()
+        self.packed['root']['ino'] = str(self.packed['root']['ino'])
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the stage is not the directory the pack read')
+
+    def test_staged_pack_manifest_names_another_stage(self):
+        # The path binding carries the stage identity together with the inode.
+        rows = self.staged_fixture()
+        self.packed['local_path'] = str(self.stage.with_name('other'))
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'the pack manifest names another pack')
+
+    def test_staged_manifest_bound_by_its_own_bytes(self):
+        # When pack.json manifest_sha256 is MANIFEST.json's own sha256, the bytes bind it directly.
+        rows = self.staged_fixture()
+        self.packed_manifest.unlink()
+        self.write_archive_proof()
+        self.proof['pack']['manifest'] = str(self.folder / 'MANIFEST.json')
+        self.proof['pack']['manifest_sha256'] = hashlib.sha256(
+            (self.folder / 'MANIFEST.json').read_bytes()).hexdigest()
+        self.write_archive_proof()
+        got, result = self.staged_verdicts(rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 4, result.stdout + result.stderr)
+
+    def test_staged_recovery_members_disagree(self):
+        rows = self.staged_fixture()
+        self.proof['recovery']['members'][0]['path'] = 'docs.local/notes/other.txt'
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'MANIFEST.json disagrees with recovery members')
+
+    def test_staged_two_scanner_results(self):
+        rows = self.staged_fixture()
+        self.proof['receipt'] *= 2
+        self.write_staged_proof()
+        self.assert_staged_refused(rows, 'expected one scanner result in receipt.json')
+
+    def inside_source(self):
+        return self.staged_fixture(w46=self.home / 'sample' / 'docs.local' / 'w46')
+
+    def test_staged_target_inside_stage(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.stage / 'notes/a.txt', 'verified-archive',
+                                               receipt_dir=str(self.folder))], 'target is or lies inside the stage')
+
+    def test_staged_target_inside_receipt_folder(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.folder / 'upload.json', 'verified-archive',
+                                               receipt_dir=str(self.folder))], 'cannot remove a receipt')
+
+    def test_staged_target_is_verify_copy(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.download, 'verified-archive', receipt_dir=str(self.folder))],
+                                   'target is or lies inside the verify folder')
+
+    def test_staged_target_is_archive(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.archive, 'verified-archive', receipt_dir=str(self.folder))],
+                                   'target is or lies inside the archive')
+
+    def test_staged_target_is_pack_manifest(self):
+        self.inside_source()
+        self.assert_staged_refused([self.entry(self.packed_manifest, 'verified-archive',
+                                               receipt_dir=str(self.folder))],
+                                   'target is or lies inside the pack manifest')
+
+    def test_staged_unit_contains_proof_tree(self):
+        # Orchestrator case: the proof tree sits under weave/, and a unit 'weave' would sweep it.
+        rows = self.staged_fixture(w46=self.home / 'sample' / 'docs.local' / 'weave' / 'w46',
+                                   units=('notes', 'weave'))
+        self.assert_staged_refused(rows, "unit 'weave' refused: the unit overlaps the stage",
+                                   ['ELIGIBLE', 'ELIGIBLE', 'REFUSED', 'REFUSED'])
+
+    def test_staged_conflict_pass_is_linear_in_rows(self):
+        # W46 has thousands of rows per receipt folder. Rows sharing a receipt share its proofs, so the
+        # manifest-conflict pass must compare each target once per distinct proof path, not per row:
+        # 24 rows cost under 12 identity climbs each (quadratic: 24 x 23 x folders).
+        self.STAGED_FILES = {f'unit{i % 2}/f{i:02d}.txt': f'body {i}'.encode() for i in range(24)}
+        rows = self.staged_fixture(units=('unit0', 'unit1'))
+        self.packed['entries'] = [e for e in self.packed['entries'] if e['kind'] == 'f']
+        self.write_staged_proof()
+        real, calls = self.module.inside_by_identity, []
+
+        def counted(*args):
+            calls.append(args)
+            return real(*args)
+
+        result = self.run_tool(rows, patches=[mock.patch.object(self.module, 'inside_by_identity', counted)])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'] * 24, result.stdout + result.stderr)
+        self.assertLess(len(calls), 12 * 24, len(calls))
+
+    def test_staged_stage_is_proof_for_other_rows(self):
+        # A build-output row that would sweep the stage of a staged row refuses, and so does that row.
+        output = self.home / 'proj' / 'dist'
+        rows = self.staged_fixture(stage=output / 'stage' / 'sample' / 'docs.local')
+        build = self.entry(output)
+        self.assert_conflict([build, rows[0]], [output, self.stage / 'notes/a.txt'])
+        preview = self.run_tool([build, rows[0]])
+        self.assertIn('contains the stage', preview.stdout)
+
+    # Codex review round 1 on #1644, finding 1: a row inside the stage removes staged copies too.
+    def test_staged_row_inside_stage_conflicts(self):
+        # Unit dist holds dist/a.txt. A build-output row for stage/dist would remove the very copy that
+        # authorizes removing source/dist/a.txt, so both rows refuse, in either order.
+        self.STAGED_FILES = {'dist/a.txt': b'alpha'}
+        rows = self.staged_fixture(units=('dist',))
+        build = self.entry(self.stage / 'dist')
+        for manifest in ([build, rows[0]], [rows[0], build]):
+            with self.subTest(first=manifest[0]['kind']):
+                self.assert_conflict(manifest, [self.stage / 'dist/a.txt', self.source / 'dist/a.txt'])
+                preview = self.run_tool(manifest)
+                self.assertIn('is inside the stage', preview.stdout)
+                self.assertIn('stage contains another manifest target', preview.stdout)
+
+    def test_staged_row_beside_stage_stays_eligible(self):
+        # Near miss: a build-output folder next to the stage, neither over nor under it.
+        rows = self.staged_fixture()
+        beside = self.stage.parent / 'dist'
+        beside.mkdir()
+        (beside / 'pkg.js').write_text('rebuild me')
+        got, result = self.staged_verdicts([self.entry(beside)] + rows)
+        self.assertEqual(got, ['ELIGIBLE'] * 5, result.stdout + result.stderr)
+
+    # Finding 2: a missing receipt part keeps every stage path it can still read protected.
+    def stage_under_build_output(self):
+        output = self.home / 'proj' / 'dist'
+        rows = self.staged_fixture(stage=output / 'stage' / 'sample' / 'docs.local')
+        return self.entry(output), rows, output
+
+    def test_staged_missing_verify_keeps_stage_protected(self):
+        build, rows, output = self.stage_under_build_output()
+        (self.folder / 'verify.json').unlink()
+        self.assert_conflict([build, rows[0]], [output, self.stage / 'notes/a.txt'])
+        self.assertIn('contains the stage', self.run_tool([build, rows[0]]).stdout)
+
+    def test_staged_missing_manifest_keeps_stage_protected(self):
+        # MANIFEST.json gone: pack.json local_path and the scanner root still name the stage.
+        build, rows, output = self.stage_under_build_output()
+        (self.folder / 'MANIFEST.json').unlink()
+        self.assert_conflict([build, rows[0]], [output, self.stage / 'notes/a.txt'])
+        self.assertIn('contains the stage', self.run_tool([build, rows[0]]).stdout)
+
+    # Codex review round 2 on #1644, finding 1: a stale MANIFEST.json stage must not hide the stage the
+    # pack and the scanner still name. Every readable stage path is protected, in both row orders.
+    def test_staged_stale_manifest_stage_keeps_real_stage_protected(self):
+        build, rows, output = self.stage_under_build_output()
+        self.proof['MANIFEST']['stage'] = str(output.parent / 'old' / 'docs.local')
+        self.write_staged_proof()
+        for manifest in ([build, rows[0]], [rows[0], build]):
+            with self.subTest(first=manifest[0]['kind']):
+                self.assert_conflict(manifest, [output, self.stage / 'notes/a.txt'])
+                self.assertIn('contains the stage', self.run_tool(manifest).stdout)
+
+    def test_staged_pack_manifest_alone_names_stage(self):
+        # Near the same hole: MANIFEST.json, pack.json and the scanner all name a stale path; only the
+        # pack manifest's local_path still names the real stage, and that alone keeps it protected.
+        build, rows, output = self.stage_under_build_output()
+        stale = str(output.parent / 'old' / 'docs.local')
+        self.proof['MANIFEST']['stage'] = self.proof['pack']['local_path'] = stale
+        self.proof['receipt'][0]['root'] = stale
+        self.write_staged_proof()
+        for manifest in ([build, rows[0]], [rows[0], build]):
+            with self.subTest(first=manifest[0]['kind']):
+                self.assert_conflict(manifest, [output, self.stage / 'notes/a.txt'])
+
+    def test_staged_unknown_stage_fails_closed(self):
+        # Nothing readable names the stage any more: every other row refuses, even an unrelated one.
+        rows = self.staged_fixture()
+        for name in ('MANIFEST.json', 'pack.json', 'receipt.json'):
+            (self.folder / name).unlink()
+        build = self.entry(self.build_output())
+        self.assert_conflict([build, rows[0]], [Path(build['path']), self.stage / 'notes/a.txt'])
+        self.assertIn('cannot be established', self.run_tool([build, rows[0]]).stdout)
+
+    def test_staged_missing_verify_unrelated_row_stays_eligible(self):
+        # Near miss: the stage is still known, so a row that does not touch it is not refused.
+        rows = self.staged_fixture()
+        (self.folder / 'verify.json').unlink()
+        got, result = self.staged_verdicts([self.entry(self.build_output()), rows[0]])
+        self.assertEqual(got, ['ELIGIBLE', 'REFUSED'], result.stdout + result.stderr)
+        self.assertNotIn('manifest conflict', result.stdout)
+
+    # Finding 3: no receipt authorizes removing an active collab file.
+    def test_staged_collab_member_refused(self):
+        self.STAGED_FILES = {'collab/inbox.md': b'inbox', 'collaborate/x.txt': b'x-ray', 'notes/a.txt': b'alpha'}
+        rows = self.staged_fixture(units=('collab', 'collaborate', 'notes'))
+        result = self.assert_staged_refused(rows, 'docs.local/collab', ['REFUSED', 'ELIGIBLE', 'ELIGIBLE'])
+        self.assertIn('active collab folder', result.stdout)
+        self.assertTrue((self.source / 'collab/inbox.md').exists())
+
+    # Finding 4: the target's own staged copy is checked again right before its original is unlinked.
+    def rewrite_before_removal(self, on_call, rel, data=b'ALPHA'):
+        """Patch remove_entry: before its on_call-th call (after apply's own evaluation), overwrite the
+        staged copy of rel with same-length bytes."""
+        real, calls = self.module.remove_entry, []
+
+        def wrapped(*args):
+            calls.append(args)
+            if len(calls) == on_call:
+                (self.stage / rel).write_bytes(data)
+            return real(*args)
+        return mock.patch.object(self.module, 'remove_entry', wrapped)
+
+    def test_staged_copy_rewritten_before_unlink_refuses(self):
+        rows = self.staged_fixture()
+        result = self.apply_with(rows[:1], patches=[self.rewrite_before_removal(1, 'notes/a.txt')])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("staged copy differs from MANIFEST.json", result.stderr)
+        self.assertNotIn('REMOVED', result.stdout)
+        self.assertTrue((self.source / 'notes/a.txt').exists())
+
+    def test_staged_copy_recheck_skips_removed_siblings(self):
+        # a.txt is removed first; b.txt's own staged copy then changes. b refuses on its own copy, and
+        # a's absence (a removed sibling) is not what refuses it.
+        rows = self.staged_fixture()
+        result = self.apply_with(rows[:2], patches=[self.rewrite_before_removal(2, 'notes/b.txt', b'BRAVO')])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('REMOVED'), 1, result.stdout)
+        self.assertIn("staged copy differs from MANIFEST.json", result.stderr)
+        self.assertNotIn('missing', result.stderr)
+        self.assertFalse((self.source / 'notes/a.txt').exists())
+        self.assertTrue((self.source / 'notes/b.txt').exists())
+
+    # Codex review round 2 on #1644, finding 2: one directory must not prove the stage's inode while
+    # another supplies the member bytes. The recorded stage loses notes/a.txt; a byte-identical copy
+    # (another inode, same volume) is swapped in at the stage path right before the second stage open.
+    def root_swapped_before_second_open(self, whole_units, role='stage'):
+        rows = self.staged_fixture()
+        entry, target = rows[0], self.source / 'notes/a.txt'
+        with self.module.check_path(target, self.home, archive_file=True) as bound:
+            planned = self.module.inspect_archive(bound, entry, {})[1]
+        root = getattr(self, role)
+        copy = root.with_name('docs.local.copy')
+        shutil.copytree(root, copy)
+        if role == 'stage':
+            (root / 'notes/a.txt').rename(root / 'notes/a.txt.away')
+        else:  # the bound source's sibling changed, so its unit must refuse; the copy still matches
+            (root / 'notes/b.txt').write_bytes(b'BRAVO')
+        real, opens, swapped = self.module.open_root, [], []
+
+        def racing_open(path):
+            if Path(path) == root:
+                opens.append(path)
+                if len(opens) == 2:
+                    root.rename(root.with_name('docs.local.recorded'))
+                    copy.rename(root)
+                    swapped.append(True)
+            return real(path)
+
+        with mock.patch.object(self.module, 'open_root', racing_open), \
+                self.module.check_path(target, self.home, archive_file=True) as bound:
+            try:
+                got = self.module.inspect_archive(bound, entry, {}, whole_units=whole_units)[1]
+            except self.module.Refused as error:
+                got = str(error)
+        self.assertEqual(swapped, [True], opens)
+        self.assertNotEqual(got, planned)
+        self.assertIn(f'the {role} is not the directory bound at the start of this run', got)
+
+    def test_staged_stage_swapped_before_copy_recheck(self):
+        # The removal-time read (whole_units=False, check_copy): the reviewer's falsifier.
+        self.root_swapped_before_second_open(whole_units=False)
+
+    def test_staged_stage_swapped_before_unit_check(self):
+        # The preview-time unit read (verify_unit) walks from a descriptor checked the same way.
+        self.root_swapped_before_second_open(whole_units=True)
+
+    def test_staged_source_swapped_before_unit_check(self):
+        # Same shape for the originals: a byte-identical copy of the source cannot vouch for a unit
+        # whose bound source changed. (On 9981b3ca the source had no binding open, so no second open.)
+        self.root_swapped_before_second_open(whole_units=True, role='source')
+
+    def test_staged_source_swapped_after_target_bound(self):
+        # The target is proved through its bound fd, but the unit check re-read its original (and its
+        # siblings) through a fresh open of the source path. Swap a byte-identical copy in at that path
+        # after the target is bound: the copy must not vouch for the target's real, changed unit.
+        rows = self.staged_fixture()
+        entry, target = rows[0], self.source / 'notes/a.txt'
+        with self.module.check_path(target, self.home, archive_file=True) as bound:
+            planned = self.module.inspect_archive(bound, entry, {})[1]
+        copy = self.source.with_name('docs.local.copy')
+        shutil.copytree(self.source, copy)
+        (self.source / 'notes/b.txt').write_bytes(b'BRAVO')
+        with self.module.check_path(target, self.home, archive_file=True) as bound:
+            self.source.rename(self.source.with_name('docs.local.recorded'))
+            copy.rename(self.source)
+            try:
+                got = self.module.inspect_archive(bound, entry, {})[1]
+            except self.module.Refused as error:
+                got = str(error)
+        self.assertNotEqual(got, planned)
+        self.assertIn('the target is not inside the bound source', got)
 
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
@@ -1259,6 +1793,1683 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertFalse(target.exists())
 
+    def pnpm_store(self):
+        """A pnpm store with v3, v10 and a v11 shaped like pnpm 11 writes it: content files, the
+        links folder and the SQLite index (WAL mode) at the v11 root."""
+        store = self.home / 'Library/pnpm/store'
+        for version in ('v3', 'v10'):
+            (store / version / 'files/00').mkdir(parents=True)
+            (store / version / 'files/00/abc').write_text('content')
+        v11 = store / 'v11'
+        (v11 / 'files/ab').mkdir(parents=True)
+        (v11 / 'files/ab/cdef0123').write_text('content')
+        (v11 / 'links/left-pad/1.3.0/node_modules/left-pad').mkdir(parents=True)
+        (v11 / 'links/left-pad/1.3.0/node_modules/left-pad/index.js').write_text('module.exports = 1')
+        for name in ('index.db', 'index.db-wal', 'index.db-shm'):
+            (v11 / name).write_bytes(b'SQLite format 3\0')
+        return store, v11
+
+    def test_pnpm_store_v11_with_its_index_is_eligible_and_removed(self):
+        store, v11 = self.pnpm_store()
+        result = self.run_tool([self.entry(v11, 'cache')])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+        self.assertTrue((store / 'v3/files/00/abc').exists() and (store / 'v10/files/00/abc').exists())
+
+    def test_pnpm_store_neighbours_of_v11_are_not_on_the_cache_list(self):
+        store, v11 = self.pnpm_store()
+        for rel in ('Library/pnpm/store/v3', 'Library/pnpm/store/v10', 'Library/pnpm/store', 'Library/pnpm'):
+            with self.subTest(rel):
+                self.assert_refused(self.entry(self.home / rel, 'cache'), 'closed cache list')
+        self.assertTrue((v11 / 'index.db').exists() and (store / 'v3/files/00/abc').exists())
+
+    def test_pnpm_store_v11_spelling_variants_are_not_on_the_cache_list(self):
+        # The closed list compares the exact spelling, before anything is opened. On APFS these
+        # aliases open the real v11; they are still refused. The path is ASCII, so NFC and NFD agree.
+        _, v11 = self.pnpm_store()
+        for rel in ('Library/pnpm/store/V11', 'library/pnpm/store/v11', 'Library/PNPM/store/v11'):
+            with self.subTest(rel):
+                self.assert_refused(self.entry(self.home / rel, 'cache'), 'closed cache list')
+        self.assertTrue((v11 / 'index.db').exists())
+
+    def test_pnpm_store_v11_refuses_any_other_database_file(self):
+        def file(rel):
+            return lambda v11: (v11 / rel).write_bytes(b'SQLite format 3\0')
+        cases = [
+            ('second db at the root', file('other.db')),
+            ('sqlite at the root', file('state.sqlite')),
+            ('rollback journal', file('index.db-journal')),
+            ('index.db in a subfolder', file('files/ab/index.db')),
+            ('index.db in links', file('links/left-pad/1.3.0/index.db')),
+            ('index.db-wal in a subfolder', file('files/index.db-wal')),
+            ('index.db as a folder', lambda v11: (
+                (v11 / 'index.db').unlink(), (v11 / 'index.db').mkdir())),
+        ]
+        for label, prepare in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                prepare(v11)
+                self.assert_refused(self.entry(v11, 'cache'), 'contains database')
+                self.assertTrue((v11 / 'files/ab/cdef0123').exists())
+
+    def test_pnpm_store_v11_keeps_the_other_deny_lists(self):
+        _, v11 = self.pnpm_store()
+        token = v11 / 'links/js-tokens/4.0.0/node_modules/js-tokens'
+        token.mkdir(parents=True)
+        (token / 'index.js').write_text('module.exports = 1')
+        self.assert_refused(self.entry(v11, 'cache'), 'contains secret')
+
+    def test_pnpm_index_allowance_does_not_reach_other_caches(self):
+        target = self.home / '.cache/pip'
+        target.mkdir(parents=True)
+        for name in ('index.db', 'index.db-wal', 'index.db-shm'):
+            (target / name).write_bytes(b'SQLite format 3\0')
+        self.assert_refused(self.entry(target, 'cache'), 'contains database')
+
+    # A v11 store whose links/ files are all pnpm copies of files/ entries. The names hit every name
+    # deny class and both folder rules; the hashes prove each one is a content-addressed copy in the
+    # store, not where its bytes came from (these are arbitrary local bytes, never published).
+    PACKAGE = 'links/@/agent-device/0.21.36/' + 'ab' * 32 + '/node_modules/agent-device'
+    STORE_FILES = {
+        'dist/ios/RunnerListenerToken.swift': b'final class RunnerListenerToken {}\n',
+        'lib/credentials.js': b'module.exports = {};\n',
+        'lib/index.js': b'module.exports = require("./credentials");\n',
+        'scripts/backup-daily.sh': b'#!/bin/sh\necho daily\n',
+        'assets/silero.onnx': b'onnx-bytes',
+        'models/weights.bin': b'\x00weights',
+        'sessions/run.jsonl': b'{"step": 1}\n',
+        'node_modules/tokenizers/index.js': b'export const tokenize = 1;\n',
+        'node_modules/tokenizers/lib/tokenizer.js': b'export const vocab = {};\n',
+        'certs/cacert.pem': b'-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n',
+        'keys/signing.key': b'fixture key bytes\n',
+    }
+
+    def test_pnpm_store_v11_proof_never_exempts_databases_or_key_files(self):
+        # The proof shows a content-addressed copy, not provenance (a local tarball lands in files/ too).
+        # A proven copy named like a database or a key file keeps every check; the folders above it are
+        # not proven. Other proven names (cacert.pem, *Token*) stay exempt: the happy path covers them.
+        cases = ['lib/.npmrc', 'lib/state.db', 'lib/index.db-wal', 'config/.env', 'config/.env.production',
+                 'config/.netrc', 'config/.pypirc', 'config/auth.json', 'ssh/id_rsa', 'ssh/id_ed25519.pub',
+                 'ssh/id_ecdsa', 'ssh/id_dsa', 'vault/team.kdbx', 'vault/login.keychain-db', 'certs/client.p12',
+                 'certs/client.pfx']
+        for rel in cases:
+            with self.subTest(rel):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+                v11, _ = self.store_v11(files=dict(self.STORE_FILES, **{rel: b'proven bytes for ' + rel.encode()}))
+                label = 'database' if rel in ('lib/state.db', 'lib/index.db-wal') else 'secret'
+                self.assert_refused(self.entry(v11, 'cache'), f'contains {label} ({self.PACKAGE}/{rel})')
+                with self.module.check_path(v11, self.home) as bound:
+                    keys = self.module.pnpm_store_proof(bound)[0]
+                folder = f'{self.PACKAGE}/{rel.rsplit("/", 1)[0]}'
+                self.assertNotIn(f'{self.PACKAGE}/{rel}', keys)
+                self.assertNotIn(folder, keys)
+                self.assertIn(f'{self.PACKAGE}/lib/index.js', keys)
+        # A folder named like a key file is not proven either, even when every file below it is.
+        shutil.rmtree(self.home / 'Library', ignore_errors=True)
+        shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+        v11, _ = self.store_v11(files=dict(self.STORE_FILES, **{'id_rsa/readme.txt': b'proven readme'}))
+        self.assert_refused(self.entry(v11, 'cache'), f'contains secret ({self.PACKAGE}/id_rsa)')
+
+    # expo-sqlite ships a Java package folder in a local Maven repo: database words mid-name, no database files.
+    MAVEN = 'local-maven-repo/host/exp/exponent/expo.modules.sqlite'
+    EXPO_SQLITE = {
+        f'{MAVEN}/58.0.18/expo.modules.sqlite-58.0.18.pom': b'<project>expo.modules.sqlite</project>\n',
+        f'{MAVEN}/58.0.18/expo.modules.sqlite-58.0.18.module': b'{"formatVersion": "1.1"}\n',
+        f'{MAVEN}/58.0.18/expo.modules.sqlite-58.0.18.aar': b'PK\x03\x04aar-bytes',
+        f'{MAVEN}/58.0.18/expo.modules.sqlite-58.0.18.aar.sha512': b'ab' * 64 + b'\n',
+        'cache.db/readme.txt': b'a folder named like a database\n',
+    }
+
+    def test_pnpm_store_v11_proof_exempts_database_words_mid_name_and_database_named_folders(self):
+        # Only a regular file whose name ends in a database suffix is never exempt. A folder named like a
+        # database follows the folder rule, and a name with a database word mid-name is a proven name.
+        v11, _ = self.store_v11(files=dict(self.STORE_FILES, **self.EXPO_SQLITE))
+        result = self.run_tool([self.entry(v11, 'cache')])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        with self.module.check_path(v11, self.home) as bound:
+            keys = self.module.pnpm_store_proof(bound)[0]
+        for rel in [*self.EXPO_SQLITE, self.MAVEN, f'{self.MAVEN}/58.0.18', 'cache.db']:
+            self.assertIn(f'{self.PACKAGE}/{rel}', keys)
+
+    def test_pnpm_store_v11_proof_never_exempts_files_ending_in_a_database_suffix(self):
+        # (file, the entry the refusal names, its folder). The folders above the file lose their proof, so a
+        # folder named like a database then meets the plain deny list first, in walk order.
+        cases = [(rel, rel, None) for rel in ('state.db', 'x.sqlite3', 'y.db-wal', 'Z.SQLITE', 'cache.realm')] + [
+            ('lib/state.db', 'lib/state.db', 'lib'),
+            (f'{self.MAVEN}/58.0.18/x.sqlite3', self.MAVEN, f'{self.MAVEN}/58.0.18')]
+        for rel, refused, folder in cases:
+            with self.subTest(rel):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+                files = dict(self.STORE_FILES, **self.EXPO_SQLITE, **{rel: b'proven bytes for ' + rel.encode()})
+                v11, _ = self.store_v11(files=files)
+                self.assert_refused(self.entry(v11, 'cache'), f'contains database ({self.PACKAGE}/{refused})')
+                with self.module.check_path(v11, self.home) as bound:
+                    keys = self.module.pnpm_store_proof(bound)[0]
+                self.assertNotIn(f'{self.PACKAGE}/{rel}', keys)
+                self.assertNotIn(self.PACKAGE, keys)
+                if folder:
+                    self.assertNotIn(f'{self.PACKAGE}/{folder}', keys)
+                self.assertIn(f'{self.PACKAGE}/cache.db', keys)  # an untouched folder keeps its proof
+
+    def store_v11(self, root=None, files=None, index=True, tokens=True):
+        """Write files (rel -> bytes) under links/PACKAGE and each one's pnpm copy under files/; an
+        -exec content entry; an empty tokens/ folder; the index; projects/ symlinks to a project
+        outside the store. Returns (v11, project)."""
+        v11 = root or self.home / 'Library/pnpm/store/v11'
+        files = dict(self.STORE_FILES if files is None else files)
+        files['bin/cli'] = b'#!/usr/bin/env node\n'
+        for rel, data in files.items():
+            digest = hashlib.sha512(data).hexdigest()
+            content = v11 / 'files' / digest[:2] / (digest[2:] + ('-exec' if rel == 'bin/cli' else ''))
+            content.parent.mkdir(parents=True, exist_ok=True)
+            content.write_bytes(data)
+            copy = v11 / self.PACKAGE / rel
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(data)
+        (v11 / self.PACKAGE / 'bin/cli').chmod(0o755)
+        if tokens:
+            (v11 / self.PACKAGE / 'node_modules/tokens').mkdir(parents=True)
+        if index:
+            (v11 / 'index.db').write_bytes(b'SQLite format 3\0')
+        project = self.base / 'outside-project'
+        project.mkdir(exist_ok=True)
+        (project / 'package.json').write_text('{}')
+        (v11 / 'projects').mkdir()
+        for name in ('0a1b2c3d', '4e5f6a7b'):
+            (v11 / 'projects' / name).symlink_to(project)
+        return v11, project
+
+    def content_path(self, v11, data):
+        digest = hashlib.sha512(data).hexdigest()
+        return v11 / 'files' / digest[:2] / digest[2:]
+
+    def test_pnpm_store_v11_proven_package_files_are_eligible_and_removed(self):
+        v11, project = self.store_v11()
+        result = self.run_tool([self.entry(v11, 'cache')])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+        # The projects/ symlinks were unlinked, never followed: the project they point at survives.
+        self.assertEqual((project / 'package.json').read_text(), '{}')
+
+    def test_pnpm_store_v11_unproven_files_keep_every_check(self):
+        package = 'Library/pnpm/store/v11/' + self.PACKAGE
+        cred = b'module.exports = {};\n'
+
+        def rename_content(new_name):
+            def prepare(v11):
+                source = self.content_path(v11, cred)
+                target = source.parent / new_name(source.name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.rename(target)
+            return prepare
+
+        def symlink_content(v11):
+            source = self.content_path(v11, cred)
+            source.rename(v11 / 'moved')
+            source.symlink_to(v11 / 'moved')
+
+        def write(rel, data=b'x'):
+            def prepare(v11):
+                (v11 / rel).parent.mkdir(parents=True, exist_ok=True)
+                (v11 / rel).write_bytes(data)
+            return prepare
+
+        cases = [
+            ('files/ name is not the content hash', rename_content(lambda n: ('0' if n[0] != '0' else '1') + n[1:]),
+             'contains secret'),
+            ('files/ name one character short', rename_content(lambda n: n[:-1]), 'contains secret'),
+            ('files/ entry in a subfolder', rename_content(lambda n: 'sub/' + n), 'contains secret'),
+            ('files/ entry is a symlink', symlink_content, 'contains secret'),
+            ('links/ copy has no files/ entry', lambda v11: self.content_path(v11, cred).unlink(), 'contains secret'),
+            ('unlisted .env in links/', write(self.PACKAGE + '/.env'), 'contains secret'),
+            ('models/ with an unproven .safetensors', write(self.PACKAGE + '/models/extra.safetensors'),
+             'contains model'),
+            ('models/ with an unproven plain file', write(self.PACKAGE + '/models/README'),
+             f'contains model ({self.PACKAGE}/models/weights.bin)'),
+            ('sessions/ with an unproven plain file', write(self.PACKAGE + '/sessions/notes.txt'),
+             f'contains session history ({self.PACKAGE}/sessions/run.jsonl)'),
+            ('tokenizers/ with one unproven file', write(self.PACKAGE + '/node_modules/tokenizers/lib/extra.js'),
+             'contains secret'),
+            ('a file in the empty tokens/ folder', write(self.PACKAGE + '/node_modules/tokens/index.js'),
+             f'contains secret ({self.PACKAGE}/node_modules/tokens)'),
+            ('regular file in projects/', write('projects/notes.txt'), 'pnpm store projects folder'),
+            ('folder in projects/', lambda v11: (v11 / 'projects/sub').mkdir(), 'pnpm store projects folder'),
+        ]
+        for label, prepare, needle in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                v11, _ = self.store_v11()
+                prepare(v11)
+                self.assert_refused(self.entry(v11, 'cache'), needle)
+                self.assertTrue((self.home / package / 'lib/credentials.js').exists())
+
+    def test_pnpm_store_v11_projects_holds_only_symlinks(self):
+        # Benign names everywhere, so only the projects/ rule can refuse.
+        files = {'lib/index.js': b'module.exports = 1;\n'}
+        cases = [
+            ('only symlinks', lambda v11: None, None),
+            ('a regular file', lambda v11: (v11 / 'projects/notes.txt').write_text('mine'), 'projects/notes.txt'),
+            ('a folder', lambda v11: (v11 / 'projects/sub').mkdir(), 'projects/sub'),
+            ('a symlink folder entry', lambda v11: (v11 / 'projects/sub').mkdir() or
+             (v11 / 'projects/sub/link').symlink_to(self.base / 'outside-project'), 'projects/sub'),
+        ]
+        for label, prepare, where in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+                v11, _ = self.store_v11(files=files, tokens=False)
+                prepare(v11)
+                if where is None:
+                    result = self.run_tool([self.entry(v11, 'cache')])
+                    self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+                else:
+                    self.assert_refused(self.entry(v11, 'cache'),
+                                        f'contains more than symlinks in the pnpm store projects folder ({where})')
+
+    def test_pnpm_store_v11_links_copy_must_match_content_size(self):
+        # sha512 cannot collide in a fixture, so a weak stand-in digest (the first byte) lets a links/
+        # file of another size share a files/ entry's digest. The size must still refuse it.
+        def weak(dir_fd, name, info):
+            fd = os.open(name, os.O_RDONLY, dir_fd=dir_fd)
+            try:
+                return hashlib.sha512(os.read(fd, 1)).hexdigest()
+            finally:
+                os.close(fd)
+
+        v11 = self.home / 'Library/pnpm/store/v11'
+        digest = hashlib.sha512(b'c').hexdigest()
+        (v11 / 'files' / digest[:2]).mkdir(parents=True)
+        (v11 / 'files' / digest[:2] / digest[2:]).write_bytes(b'content')
+        (v11 / 'links/pkg').mkdir(parents=True)
+        (v11 / 'links/pkg/same-size-credentials.js').write_bytes(b'c123456')
+        patch = mock.patch.object(self.module, 'store_digest', weak)
+        result = self.run_tool([self.entry(v11, 'cache')], patches=[patch])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        (v11 / 'links/pkg/other-size-credentials.js').write_bytes(b'c12')
+        result = self.run_tool([self.entry(v11, 'cache')], patches=[patch])
+        self.assertIn('contains secret (links/pkg/other-size-credentials.js)', result.stdout)
+
+    def test_pnpm_store_v11_large_binary_rule_still_applies_to_store_files(self):
+        v11, _ = self.store_v11(files={'native/addon.bin': b'0123456789abcdef'})
+        with mock.patch.object(self.module, 'LARGE_BIN', 8):
+            self.assert_refused(self.entry(v11, 'cache'), f'contains model ({self.PACKAGE}/native/addon.bin)')
+
+    def test_pnpm_store_v11_apply_hashes_again_and_binds_the_proven_bytes(self):
+        # Same inode, size and mtime after the preview: the stat identity cannot tell. Apply proves the
+        # content again, and the preview's proof digest must match, so nothing is removed.
+        # credentials.js turns REFUSED; lib/index.js keeps the verdict and the stat identity, so only the
+        # proof digest in the preview record can catch it.
+        for rel in ('lib/credentials.js', 'lib/index.js'):
+            with self.subTest(rel):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                v11, _ = self.store_v11()
+                preview = self.run_tool([self.entry(v11, 'cache')])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+                path = v11 / self.PACKAGE / rel
+                before = path.stat()
+                with open(path, 'r+b') as handle:
+                    handle.write(b'X')
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+                self.assertIn('tree or verdict changed since preview', applied.stderr)
+                self.assertTrue(path.exists() and (v11 / 'index.db').exists())
+
+    def test_pnpm_store_proof_reaches_only_the_v11_entry(self):
+        def build(rel, kind):
+            root = self.home / rel
+            self.store_v11(root=root, index=False)  # outside v11, index.db would refuse first
+            return self.entry(root, kind)
+
+        onnx = self.PACKAGE + '/assets/silero.onnx'
+        cases = [
+            ('v10', lambda: build('Library/pnpm/store/v10', 'cache'), 'closed cache list'),
+            ('store root', lambda: (self.store_v11(), self.entry(self.home / 'Library/pnpm/store', 'cache'))[1],
+             'closed cache list'),
+            # The first name hit in the walk is the proven .onnx: without the proof it is a model.
+            ('another cache', lambda: build('.cache/pip', 'cache'), f'contains model ({onnx})'),
+            ('non-cache kind', lambda: build('proj/dist', 'build-output'), f'contains model ({onnx})'),
+            ('a store layout one level down in v11', lambda: (
+                self.store_v11(root=self.home / 'Library/pnpm/store/v11/nested', index=False),
+                self.entry(self.home / 'Library/pnpm/store/v11', 'cache'))[1], f'contains model (nested/{onnx})'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                for top in ('Library', '.cache', 'proj'):
+                    shutil.rmtree(self.home / top, ignore_errors=True)
+                shutil.rmtree(self.base / 'outside-project', ignore_errors=True)
+                self.assert_refused(make(), needle)
+
+    # Dependents of the global virtual store: a project or a global install whose node_modules links
+    # into v11/links breaks when v11 goes, and lsof cannot see a symlink.
+    LEFT_PAD = 'links/left-pad/1.3.0/node_modules/left-pad'
+
+    def register(self, v11, project, name='0a1b2c3d'):
+        """A projects/ registration, relative to the link's folder as pnpm writes it."""
+        (v11 / 'projects').mkdir(exist_ok=True)
+        if not (v11 / 'projects' / name).is_symlink():
+            (v11 / 'projects' / name).symlink_to(os.path.relpath(project, v11 / 'projects'))
+
+    def project_linking(self, v11, modules='proj/node_modules', name='left-pad', target=None):
+        """A project whose modules/<name> links into the store's links/; registers <home>/proj."""
+        link = self.home / modules / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target or v11 / self.LEFT_PAD)
+        self.register(v11, self.home / 'proj')
+        return link
+
+    def assert_store_kept(self, v11):
+        self.assertTrue((v11 / self.LEFT_PAD / 'index.js').exists() and (v11 / 'index.db').exists())
+
+    def test_pnpm_store_v11_refuses_a_registered_project_linking_into_links(self):
+        # The pre-review falsifier: the happy-path store plus ~/proj/node_modules/left-pad -> links/.
+        real_realpath = os.path.realpath
+
+        def firmlink(path, **kwargs):  # realpath stops at the alias, as at a firmlink; the identity climb must not
+            # kwargs: Path.resolve (script_sha256) passes strict= through os.path.realpath.
+            if os.path.islink(path) and '/alias/' in os.readlink(path):
+                return os.path.normpath(os.readlink(path))
+            return real_realpath(path, **kwargs)
+
+        cases = [
+            ('a direct link', lambda v11: None, []),
+            ('a case-variant spelling', lambda v11: Path(str(v11).replace('/pnpm/', '/PNPM/')) / self.LEFT_PAD, []),
+            ('through a symlinked alias of the store', lambda v11: (
+                (self.home / 'alias').symlink_to(v11), self.home / 'alias' / self.LEFT_PAD)[1], []),
+            ('an alias spelling realpath cannot see', lambda v11: (
+                (self.home / 'alias').symlink_to(v11), self.home / 'alias' / self.LEFT_PAD)[1],
+             [mock.patch.object(self.module.os.path, 'realpath', firmlink)]),
+        ]
+        for label, target, patches in cases:
+            with self.subTest(label):
+                for top in ('Library', 'proj', 'alias'):
+                    path = self.home / top
+                    path.unlink() if path.is_symlink() else shutil.rmtree(path, ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                if label == 'a case-variant spelling' and not target(v11).exists():
+                    continue  # a case-sensitive fixture volume has no such alias
+                link = self.project_linking(v11, target=target(v11))
+                result = self.run_tool([self.entry(v11, 'cache')], patches=patches)
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                self.assertIn('in use: 1 link from ~/proj into the store', result.stdout)
+                self.assert_store_kept(v11)
+                self.assertTrue(link.exists())
+
+    def test_pnpm_store_v11_refuses_a_link_in_a_nested_workspace_package(self):
+        _, v11 = self.pnpm_store()
+        (self.home / 'proj/node_modules/.pnpm').mkdir(parents=True)
+        self.project_linking(v11, 'proj/packages/app/node_modules/@acme')
+        self.project_linking(v11, 'proj/packages/app/node_modules/.pnpm/node_modules')
+        self.assert_refused(self.entry(v11, 'cache'), 'in use: 2 links from ~/proj into the store')
+        self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_refuses_a_global_install_linking_into_links(self):
+        cases = [('~/Library/pnpm/global', self.home / 'Library/pnpm', None),
+                 ('$PNPM_HOME/global', self.base / 'pnpm-home', str(self.base / 'pnpm-home'))]
+        for label, pnpm_home, env in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.base / 'pnpm-home', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                link = pnpm_home / 'global/5/node_modules/left-pad'
+                link.parent.mkdir(parents=True)
+                link.symlink_to(v11 / self.LEFT_PAD)
+                result = self.run_tool([self.entry(v11, 'cache')], extra_env={'PNPM_HOME': env} if env else None)
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                where = '~/Library/pnpm/global' if env is None else str(pnpm_home / 'global')
+                self.assertIn(f'in use: 1 link from {where} into the store', result.stdout)
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_refuses_when_the_dependents_walk_reaches_its_bounds(self):
+        cases = [('entry count', 'MAX_DEPENDENT_ENTRIES', 3, 'more than 3 entries to check (at ~/proj)'),
+                 ('folder depth', 'MAX_DEPENDENT_DEPTH', 2, '~/proj/a/b/c is more than 2 folders deep')]
+        for label, name, value, needle in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.home / 'proj', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                (self.home / 'proj/a/b/c').mkdir(parents=True)
+                for index in range(4):
+                    (self.home / 'proj' / f'file{index}.js').write_text('1')
+                self.register(v11, self.home / 'proj')
+                result = self.run_tool([self.entry(v11, 'cache')],
+                                       patches=[mock.patch.object(self.module, name, value, create=True)])
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                self.assertIn('cannot prove nothing links into the store: ' + needle, result.stdout)
+
+    def test_pnpm_store_v11_refuses_an_unreadable_registered_project(self):
+        for label, rel, needle in (('the project folder', 'proj', 'cannot read ~/proj (Permission denied)'),
+                                   ('a folder inside it', 'proj/packages',
+                                    'cannot read ~/proj/packages (Permission denied)')):
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.home / 'proj', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                locked = self.home / rel
+                locked.mkdir(parents=True)
+                self.register(v11, self.home / 'proj')
+                locked.chmod(0)
+                try:
+                    self.assert_refused(self.entry(v11, 'cache'), 'cannot prove nothing links into the store: ' + needle)
+                finally:
+                    locked.chmod(0o755)
+
+    def test_pnpm_store_v11_projects_without_links_into_the_store_stay_eligible(self):
+        def local_store_project(v11):
+            # pnpm's default layout: node_modules/<name> links into the project's own node_modules/.pnpm.
+            pkg = self.home / 'proj/node_modules/.pnpm/left-pad@1.3.0/node_modules'
+            (pkg / 'left-pad').mkdir(parents=True)
+            (pkg / 'left-pad/index.js').write_text('module.exports = 1')
+            (pkg / 'dep').symlink_to('../../dep@1.0.0/node_modules/dep')
+            (self.home / 'proj/node_modules/left-pad').symlink_to('.pnpm/left-pad@1.3.0/node_modules/left-pad')
+            (self.home / 'proj/node_modules/gone').symlink_to(self.home / 'nowhere/links/x')
+            (self.home / 'proj/packages/app/node_modules').mkdir(parents=True)
+            self.register(v11, self.home / 'proj')
+
+        def stale(v11):
+            (self.home / 'proj').mkdir()
+            self.register(v11, self.home / 'proj')
+            self.register(v11, self.home / 'removed-worktree', '4e5f6a7b')
+            os.rmdir(self.home / 'proj')
+
+        cases = [('stale registrations whose targets are gone', stale),
+                 ('no projects folder', lambda v11: None),
+                 ('a project using a local node_modules/.pnpm', local_store_project)]
+        for label, prepare in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.home / 'proj', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                prepare(v11)
+                result = self.run_tool([self.entry(v11, 'cache')])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+        self.assertTrue((self.home / 'proj/node_modules/left-pad/index.js').exists())
+
+    def test_pnpm_store_v11_apply_refuses_a_project_that_links_in_after_the_preview(self):
+        # Between preview and apply, the apply's own evaluation sees it; right before the removal
+        # (after the apply's evaluation passed), the last check sees it.
+        for label, on_call in (('before apply', None), ('right before the removal', 2)):
+            with self.subTest(label):
+                shutil.rmtree(self.home / 'Library', ignore_errors=True)
+                shutil.rmtree(self.home / 'proj', ignore_errors=True)
+                _, v11 = self.pnpm_store()
+                (self.home / 'proj').mkdir()
+                self.register(v11, self.home / 'proj')
+                manifest = [self.entry(v11, 'cache')]
+                preview = self.run_tool(manifest)
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+
+                def link_in():
+                    (self.home / 'proj/node_modules').mkdir()
+                    (self.home / 'proj/node_modules/left-pad').symlink_to(v11 / self.LEFT_PAD)
+                patches = []
+                if on_call is None:
+                    link_in()
+                else:
+                    patches = [self.unused_hook(on_call, link_in)]
+                applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview), patches=patches)
+                self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                if on_call is None:
+                    self.assertIn('tree or verdict changed since preview', applied.stderr)
+                else:
+                    self.assertIn('in use: 1 link from ~/proj into the store', applied.stderr)
+                self.assert_store_kept(v11)
+                self.assertTrue((self.home / 'proj/node_modules/left-pad/index.js').exists())
+
+    def fresh_home(self):
+        """An empty fixture home (and no $PNPM_HOME folder or outside project) for the next subtest."""
+        for child in self.home.iterdir():
+            child.unlink() if child.is_symlink() or not child.is_dir() else shutil.rmtree(child)
+        for path in (self.base / 'pnpm-home', self.base / 'outside-project'):
+            shutil.rmtree(path, ignore_errors=True)
+
+    def workspace_package(self):
+        """A real package folder outside the store: ~/workspace/left-pad/index.js."""
+        package = self.home / 'workspace/left-pad'
+        package.mkdir(parents=True)
+        (package / 'index.js').write_text('module.exports = 2')
+        return package
+
+    def test_pnpm_store_v11_refuses_a_link_whose_hops_pass_through_the_store(self):
+        # Codex round 1, finding 1: the realpath ends outside the store, but an intermediate symlink lives
+        # inside it, so removing the store breaks the chain.
+        def through_links_alias(v11):
+            (v11 / 'links/alias').symlink_to(self.workspace_package())
+            return v11 / 'links/alias'
+
+        def through_a_root_link(v11):
+            (v11 / 'alias').symlink_to(self.workspace_package())
+            return v11 / 'alias'
+
+        def middle_hop(v11):
+            (v11 / 'links/alias').symlink_to(self.workspace_package())
+            (self.home / 'hop').symlink_to(v11 / 'links/alias')
+            return self.home / 'hop'
+
+        def relative_hops(v11):
+            self.workspace_package()
+            (v11 / 'links/alias').symlink_to('../../../../../workspace/left-pad')
+            (self.home / 'hop').symlink_to('Library/pnpm/store/v11/links/alias')
+            return self.home / 'hop'
+
+        def through_and_back_out(v11):
+            self.workspace_package()
+            return v11 / 'links/../../../../../workspace/left-pad'  # real store folders, then '..' out
+
+        for label, prepare in (('a symlink in links/', through_links_alias), ('a symlink at the store root', through_a_root_link),
+                               ('a store symlink reached through an outside hop', middle_hop),
+                               ('relative links all the way', relative_hops),
+                               ('store folders, then back out with ..', through_and_back_out)):
+            with self.subTest(label):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                link = self.project_linking(v11, target=prepare(v11))
+                self.assertEqual((link / 'index.js').read_text(), 'module.exports = 2')
+                self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_scans_a_symlinked_node_modules(self):
+        # Codex round 1, finding 2: node_modules itself is a symlink to a folder outside the store.
+        cases = [('proj/node_modules', None), ('proj/node_modules', '../outside-modules'),
+                 ('proj/packages/app/node_modules', None)]
+        for modules, spelling in cases:
+            with self.subTest(f'{modules} -> {spelling or "~/outside-modules"}'):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                outside = self.home / 'outside-modules'
+                outside.mkdir()
+                (outside / 'left-pad').symlink_to(v11 / self.LEFT_PAD)
+                link = self.home / modules
+                link.parent.mkdir(parents=True)
+                link.symlink_to(spelling or outside)
+                self.register(v11, self.home / 'proj')
+                self.assertTrue((link / 'left-pad/index.js').exists())
+                self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_reach_restarts_in_each_nested_node_modules(self):
+        # Codex round 1, finding 3: a scoped link one level inside the innermost node_modules.
+        for modules in ('proj/node_modules/a/node_modules/b/node_modules/@scope',
+                        'proj/packages/app/node_modules/.pnpm/x@1/node_modules/x/node_modules/@scope'):
+            with self.subTest(modules):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                self.project_linking(v11, modules)
+                self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_rewalks_a_folder_reached_again_with_more_reach(self):
+        # Codex round 2, finding 1: D = proj/node_modules/a/b/c/d is 4 levels into node_modules, so its @scope
+        # folder is past the reach; <parent>/app/node_modules -> D (absolute) starts the count again at D.
+        # 'packages' sorts after node_modules (D is first reached deep), 'apps' before it: both refuse.
+        for parent in ('packages', 'apps'):
+            with self.subTest(parent):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                deep = self.home / 'proj/node_modules/a/b/c/d'
+                link = self.project_linking(v11, 'proj/node_modules/a/b/c/d/@scope')
+                alias = self.home / 'proj' / parent / 'app/node_modules'
+                alias.parent.mkdir(parents=True)
+                alias.symlink_to(deep)
+                self.assertTrue((alias / '@scope/left-pad/index.js').exists())
+                self.assert_refused(self.entry(v11, 'cache'), 'in use: 1 link from ~/proj into the store')
+                self.assert_store_kept(v11)
+                self.assertTrue(link.exists())
+
+    def test_pnpm_store_v11_refuses_a_scan_root_that_resolves_into_the_store(self):
+        # Codex round 1, finding 4: the global root (or a registered project) is itself a path into the store.
+        def global_link(v11):
+            (self.home / 'Library/pnpm/global').symlink_to(v11 / self.LEFT_PAD)
+            return '~/Library/pnpm/global resolves into the store'
+
+        def global_through_hop(v11):
+            (self.home / 'hop').symlink_to(v11 / 'links/left-pad/1.3.0')
+            (self.home / 'Library/pnpm/global').symlink_to(self.home / 'hop/node_modules/left-pad')
+            return '~/Library/pnpm/global resolves into the store'
+
+        def global_through_store_alias(v11):
+            (v11 / 'links/alias').symlink_to(self.workspace_package().parent)
+            (self.home / 'Library/pnpm/global').symlink_to(v11 / 'links/alias')
+            return '~/Library/pnpm/global resolves into the store'
+
+        def pnpm_home_global(v11):
+            (self.base / 'pnpm-home').mkdir()
+            (self.base / 'pnpm-home/global').symlink_to(v11 / self.LEFT_PAD)
+            return f'{self.base}/pnpm-home/global resolves into the store'
+
+        def registration(v11):
+            self.register(v11, v11 / self.LEFT_PAD)
+            return f'~/Library/pnpm/store/v11/{self.LEFT_PAD} resolves into the store'
+
+        for prepare in (global_link, global_through_hop, global_through_store_alias, pnpm_home_global, registration):
+            with self.subTest(prepare.__name__):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                needle = prepare(v11)
+                env = {'PNPM_HOME': str(self.base / 'pnpm-home')} if prepare is pnpm_home_global else None
+                result = self.run_tool([self.entry(v11, 'cache')], extra_env=env)
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                self.assertIn('in use: ' + needle, result.stdout)
+                self.assert_store_kept(v11)
+
+    def test_pnpm_store_v11_apply_refuses_a_file_rewritten_after_its_proof(self):
+        # Codex round 1, finding 5: links/<pkg>/lib/credentials.js rewritten in place (same inode) after the
+        # apply's proof. During the dependents scan, longer bytes change the tree digest; the same size with
+        # its mtime put back changes only the ctime, which only the per-file check before unlink sees. After
+        # the last digest, only the per-file check is left.
+        def rewrite(path, same_size):
+            def action():
+                before = path.stat()
+                data = path.read_bytes()
+                with open(path, 'r+b') as handle:
+                    handle.write(data.replace(b'{}', b'[]') if same_size else b'module.exports = {k: "rewritten"};\n')
+                if same_size:
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return action
+
+        def on_call(name, number, action, before):
+            real, calls = getattr(self.module, name), []
+
+            def wrapped(*args, **kwargs):
+                calls.append(1)
+                if before and len(calls) == number:
+                    action()
+                result = real(*args, **kwargs)
+                if not before and len(calls) == number:
+                    action()
+                return result
+            return mock.patch.object(self.module, name, wrapped)
+
+        changed = 'is not the entry that was checked'
+        # (label, the patched step, its call number during apply, rewrite before it runs, same size, needle)
+        cases = [('during the dependents scan, longer', 'pnpm_store_dependents', 2, True, False,
+                  'tree changed right before deletion'),
+                 ('during the dependents scan, same size and mtime', 'pnpm_store_dependents', 2, True, True, changed),
+                 ('after the last digest, longer', 'tree_identity', 1, False, False, changed),
+                 ('after the last digest, same size and mtime', 'tree_identity', 1, False, True, changed)]
+        for label, name, number, before, same_size, needle in cases:
+            with self.subTest(label):
+                self.fresh_home()
+                v11, _ = self.store_v11()
+                path = v11 / self.PACKAGE / 'lib/credentials.js'
+                manifest = [self.entry(v11, 'cache')]
+                preview = self.run_tool(manifest)
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+                inode = path.stat().st_ino
+                applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview),
+                                        patches=[on_call(name, number, rewrite(path, same_size), before)])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn(needle, applied.stderr)
+                self.assertEqual(path.stat().st_ino, inode)  # rewritten in place, then kept
+                self.assertNotEqual(path.read_bytes(), self.STORE_FILES['lib/credentials.js'])
+
+    def hard_linked_store(self):
+        """store_v11 with links/<pkg>/lib/credentials.js a hard link to its files/<hh>/<rest> entry."""
+        v11, _ = self.store_v11()
+        alias = v11 / self.PACKAGE / 'lib/credentials.js'
+        content = self.content_path(v11, self.STORE_FILES['lib/credentials.js'])
+        alias.unlink()
+        os.link(content, alias)
+        self.assertEqual(alias.stat().st_nlink, 2)
+        return v11, content, alias
+
+    def test_pnpm_store_v11_hard_links_inside_the_store_are_removed_whole(self):
+        # Codex round 2, finding 2: unlinking files/<hh>/<rest> changes the ctime and link count of its hard
+        # link under links/, which must not stop the run halfway: the second name goes too, and the whole store.
+        v11, content, alias = self.hard_linked_store()
+        applied = self.apply_with([self.entry(v11, 'cache')])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+
+    def test_pnpm_store_v11_hard_link_changed_after_its_twin_is_unlinked_refuses(self):
+        # After files/<hh>/<rest> is unlinked, its hard link under links/ is held to the proof's bytes and to a
+        # link count lower by exactly one: a same-size rewrite with the mtime put back, or a new hard link
+        # elsewhere, stops the run before that name is unlinked.
+        def rewrite_same_size(alias):
+            before = alias.stat()
+            with open(alias, 'r+b') as handle:
+                handle.write(b'M')
+            os.utime(alias, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        def new_hard_link(alias):
+            os.link(alias, self.base / 'outside-link')
+
+        real_unlink = os.unlink
+        for action in (rewrite_same_size, new_hard_link):
+            with self.subTest(action.__name__):
+                self.fresh_home()
+                with contextlib.suppress(FileNotFoundError):
+                    (self.base / 'outside-link').unlink()
+                v11, content, alias = self.hard_linked_store()
+                inode = alias.stat().st_ino
+
+                def unlink(name, *args, action=action, content=content, alias=alias, **kwargs):
+                    real_unlink(name, *args, **kwargs)
+                    if name == content.name and kwargs.get('dir_fd') is not None:
+                        action(alias)
+                applied = self.apply_with([self.entry(v11, 'cache')],
+                                          patches=[mock.patch.object(self.module.os, 'unlink', unlink)])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn(f'{self.PACKAGE}/lib/credentials.js is not the entry that was checked', applied.stderr)
+                self.assertFalse(content.exists())
+                self.assertEqual(alias.stat().st_ino, inode)  # kept, not unlinked
+
+    def test_pnpm_store_v11_hard_link_the_proof_did_not_hash_refuses_before_any_unlink(self):
+        # Root files are not hashed, so a hard-linked pair there cannot be held to its bytes: refuse up front.
+        v11, _ = self.store_v11()
+        os.link(v11 / 'index.db', v11 / 'index.db-wal')
+        applied = self.apply_with([self.entry(v11, 'cache')])
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertIn('index.db shares its inode with another name in the store', applied.stderr)
+        self.assertIn('nothing removed', applied.stderr)
+        self.assertTrue((v11 / 'index.db-wal').exists() and (v11 / self.PACKAGE / 'lib/index.js').exists())
+        self.assertTrue(self.content_path(v11, self.STORE_FILES['lib/index.js']).exists())
+
+    def test_pnpm_store_v11_projects_is_checked_without_links(self):
+        # Codex round 1, finding 6: no links/, and projects is not a real folder.
+        def regular_file(v11):
+            (v11 / 'projects').write_text('not a folder')
+
+        def symlink(v11):
+            (self.home / 'elsewhere').mkdir()
+            (v11 / 'projects').symlink_to(self.home / 'elsewhere')
+
+        for prepare in (regular_file, symlink):
+            with self.subTest(prepare.__name__):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                shutil.rmtree(v11 / 'links')
+                prepare(v11)
+                self.assert_refused(self.entry(v11, 'cache'), 'cannot prove nothing links into the store: projects is not a folder')
+                self.assertTrue((v11 / 'projects').exists() and (v11 / 'index.db').exists())
+
+    def test_pnpm_store_v11_registrations_count_against_the_entry_budget(self):
+        # Codex round 1, finding 7: four stale registrations and a budget of three.
+        _, v11 = self.pnpm_store()
+        for index in range(4):
+            self.register(v11, self.home / f'gone-{index}', f'{index:08x}')
+        result = self.run_tool([self.entry(v11, 'cache')],
+                               patches=[mock.patch.object(self.module, 'MAX_DEPENDENT_ENTRIES', 3, create=True)])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+        self.assertIn('cannot prove nothing links into the store: more than 3 entries to check (at projects/', result.stdout)
+
+    def test_pnpm_store_v11_never_exempt_folder_unproves_its_ancestors(self):
+        # Codex round 1, finding 8: an empty links/<pkg>/models/id_rsa/ folder.
+        v11, _ = self.store_v11()
+        (v11 / self.PACKAGE / 'models/id_rsa').mkdir()
+        self.assert_refused(self.entry(v11, 'cache'), f'contains secret ({self.PACKAGE}/models/id_rsa)')
+        with self.module.check_path(v11, self.home) as bound:
+            keys = self.module.pnpm_store_proof(bound)[0]
+        for rel in (f'{self.PACKAGE}/models/id_rsa', f'{self.PACKAGE}/models', self.PACKAGE):
+            self.assertNotIn(rel, keys)
+        self.assertIn(f'{self.PACKAGE}/models/weights.bin', keys)
+
+    def test_pnpm_store_v11_dependents_near_misses_stay_eligible(self):
+        # Shapes next to findings 1 to 4 that break nothing when the store goes.
+        def outside_hops(v11):
+            package = self.workspace_package()
+            (self.home / 'hop').symlink_to(package)
+            # A folder spelled like the store but beside it: identity, not a path prefix, decides.
+            (self.home / 'Library/pnpm/store/v11-old').mkdir()
+            (self.home / 'Library/pnpm/store/v11-old/alias').symlink_to(self.home / 'hop')
+            self.project_linking(v11, target=self.home / 'Library/pnpm/store/v11-old/alias')
+            self.project_linking(v11, name='relative', target='../../hop')
+
+        def deep_nested_install(v11):
+            pkg = self.home / 'proj/node_modules/a/node_modules/b/node_modules/@scope/pkg'
+            pkg.mkdir(parents=True)
+            (pkg / 'index.js').write_text('1')
+            (pkg.parent / 'other').symlink_to('../../../../../a')
+            self.register(v11, self.home / 'proj')
+
+        def plain_global_root(v11):
+            package = self.home / 'Library/pnpm/global/5/node_modules/left-pad'
+            package.mkdir(parents=True)
+            (package / 'index.js').write_text('1')
+
+        def global_root_linked_outside(v11):
+            outside = self.home / 'pnpm-global'
+            (outside / '5/node_modules').mkdir(parents=True)
+            (outside / '5/node_modules/left-pad').symlink_to(self.workspace_package())
+            (self.home / 'Library/pnpm/global').symlink_to(outside)
+
+        def symlinked_node_modules_outside(v11):
+            outside = self.home / 'outside-modules'
+            outside.mkdir()
+            (outside / 'left-pad').symlink_to(self.workspace_package())
+            (outside / 'gone').symlink_to(self.home / 'nowhere')
+            (self.home / 'proj').mkdir()
+            (self.home / 'proj/node_modules').symlink_to(outside)
+            (self.home / 'proj/packages/app').mkdir(parents=True)
+            (self.home / 'proj/packages/app/node_modules').symlink_to(self.home / 'nowhere')
+            self.register(v11, self.home / 'proj')
+
+        for prepare in (outside_hops, deep_nested_install, plain_global_root, global_root_linked_outside,
+                        symlinked_node_modules_outside):
+            with self.subTest(prepare.__name__):
+                self.fresh_home()
+                _, v11 = self.pnpm_store()
+                prepare(v11)
+                result = self.run_tool([self.entry(v11, 'cache')])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        applied = self.run_tool([self.entry(v11, 'cache')], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(v11.exists())
+        self.assertTrue((self.home / 'proj/node_modules/left-pad/index.js').exists())
+
+    # ------------------------------------------------------------ Python path files and packaged files
+    MODEL_REL = 'deepchecks/vision/datasets/assets/mnist/mnist_model.pth'
+    DISTUTILS_PTH = (b"import os; var = 'SETUPTOOLS_USE_DISTUTILS'; enabled = os.environ.get(var, 'local') == "
+                     b"'local'; enabled and __import__('_distutils_hack').add_shim(); \n")
+
+    def fresh(self, rel):
+        root = self.home / rel
+        if root.exists():
+            shutil.rmtree(root)
+        root.mkdir(parents=True)
+        return root
+
+    def put(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    @staticmethod
+    def torch_save_bytes():
+        """The container torch.save writes (zip, with a pickle inside), without needing torch."""
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('mnist_model/data.pkl', b'\x80\x02}q\x00X\x06\x00\x00\x00weightsq\x01.')
+            archive.writestr('mnist_model/version', b'3\n')
+        return buffer.getvalue()
+
+    def wheel(self, entry, files, rows=None, info='deepchecks-0.18.1.dist-info'):
+        """An unpacked wheel at entry with a RECORD. rows overrides a file's (sha256 digest, size);
+        None leaves its row out."""
+        lines = []
+        for rel, data in files.items():
+            self.put(entry / rel, data)
+            row = (rows or {}).get(rel, (hashlib.sha256(data).digest(), len(data)))
+            if row is not None:
+                lines.append(f'{rel},sha256={base64.urlsafe_b64encode(row[0]).rstrip(b"=").decode()},{row[1]}')
+        lines.append(f'{info}/RECORD,,')
+        return self.put(entry / info / 'RECORD', ('\n'.join(lines) + '\n').encode())
+
+    def test_python_path_files_are_not_models(self):
+        # Fail-first: master refuses every *.pth as a PyTorch model, so a uv cache or a venv holding an
+        # editable install is never eligible.
+        cache = self.fresh('.cache/uv')
+        self.put(cache / 'archive-v0/e1/_editable_impl_brainlayer.pth', b'/opt/src/brainlayer/src\n')
+        self.put(cache / 'archive-v0/e2/_virtualenv.pth', b'import _virtualenv\n')
+        self.put(cache / 'archive-v0/e3/distutils-precedence.pth', self.DISTUTILS_PTH)
+        self.put(cache / 'archive-v0/e4/mixed.pth', b'# editable\r\n\r\n/opt/src/a\r\n../b\nimport\tsite\n')
+        # Exactly at the size bound is still a path file.
+        at_bound = b'/opt/src/x\n' * 5957
+        self.put(cache / 'archive-v0/e5/many.pth', at_bound + b'#' * (64 * 1024 - len(at_bound)))
+        venv = self.fresh('proj/.venv')
+        self.put(venv / 'lib/python3.12/site-packages/_editable_impl_pkg.pth', b'/opt/src/pkg/src\n')
+        applied = self.apply_with([self.entry(cache, 'cache'), self.entry(venv)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(cache.exists() or venv.exists())
+
+    def test_model_shaped_pth_files_stay_models(self):
+        oversized = b'/opt/src/x\n' * 5958
+        self.assertGreater(len(oversized), 64 * 1024)
+        cases = [
+            ('torch.save zip', self.torch_save_bytes()),
+            ('zip signature', b'PK\x03\x04/opt/src\n'),
+            ('pickle header', b'\x80\x02/opt/src\n'),
+            ('oversized text', oversized),
+            ('NUL byte', b'# note\x00\n/opt/src\n'),
+            ('control character', b'/opt/\x01src\n'),
+            ('not UTF-8', b'/opt/\xffsrc\n'),
+        ]
+        for label, data in cases:
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                path = self.put(cache / 'archive-v0/e1/weights.pth', data)
+                self.assert_refused(self.entry(cache, 'cache'), 'contains model (archive-v0/e1/weights.pth)')
+                self.assertTrue(path.exists())
+        with self.subTest('a path file keeps every other deny class'):
+            cache = self.fresh('.cache/uv')
+            self.put(cache / 'archive-v0/e1/token.pth', b'/opt/src\n')
+            self.assert_refused(self.entry(cache, 'cache'), 'contains secret (archive-v0/e1/token.pth)')
+
+    def test_packaged_model_in_uv_cache_is_eligible(self):
+        # Fail-first: a model file shipped inside a public wheel (deepchecks ships an MNIST .pth) refuses
+        # the whole uv cache on master.
+        caches = [self.fresh('.cache/uv'), self.fresh('Library/Caches/uv')]
+        for cache in caches:
+            self.wheel(cache / 'archive-v0/w1', {self.MODEL_REL: self.torch_save_bytes(),
+                                                 'deepchecks/__init__.py': b'', 'deepchecks/vad.onnx': b'onnx'})
+        applied = self.apply_with([self.entry(cache, 'cache') for cache in caches])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(any(cache.exists() for cache in caches))
+
+    def test_packaged_model_refusals(self):
+        model = self.torch_save_bytes()
+        digest = hashlib.sha256(model).digest()
+        files = {self.MODEL_REL: model, 'deepchecks/__init__.py': b''}
+
+        def wrong_hash(cache):
+            self.wheel(cache / 'archive-v0/w1', files, {self.MODEL_REL: (b'\0' * 32, len(model))})
+
+        def wrong_size(cache):
+            self.wheel(cache / 'archive-v0/w1', files, {self.MODEL_REL: (digest, len(model) + 1)})
+
+        def no_row(cache):
+            self.wheel(cache / 'archive-v0/w1', files, {self.MODEL_REL: None})
+
+        def no_dist_info(cache):
+            self.put(cache / 'archive-v0/w1' / self.MODEL_REL, model)
+
+        def two_records_disagree(cache):
+            self.wheel(cache / 'archive-v0/w1', files)
+            self.wheel(cache / 'archive-v0/w1', files, {self.MODEL_REL: (b'\0' * 32, len(model))},
+                       info='other-1.0.dist-info')
+
+        def record_symlink(cache):
+            real = self.wheel(self.base / 'elsewhere', files)
+            self.put(cache / 'archive-v0/w1' / self.MODEL_REL, model)
+            (cache / 'archive-v0/w1/deepchecks-0.18.1.dist-info').mkdir()
+            os.symlink(real, cache / 'archive-v0/w1/deepchecks-0.18.1.dist-info/RECORD')
+
+        def listed_twice(cache):
+            record = self.wheel(cache / 'archive-v0/w1', files)
+            record.write_bytes(record.read_bytes() + record.read_bytes().splitlines(True)[0])
+
+        def other_bucket(cache):
+            self.wheel(cache / 'wheels-v5/w1', files)
+
+        def archive_top_level(cache):
+            self.wheel(cache / 'archive-v0', {'mnist_model.pth': model})
+
+        def unlisted(name):
+            return lambda cache: (self.wheel(cache / 'archive-v0/w1', files),
+                                  self.put(cache / 'archive-v0/w1' / name, b'GGUF weights'))
+
+        uv, pip = '.cache/uv', '.cache/pip'
+        cases = [
+            ('wrong hash', uv, wrong_hash, 'model'),
+            ('wrong size', uv, wrong_size, 'model'),
+            ('no RECORD row', uv, no_row, 'model'),
+            ('no dist-info', uv, no_dist_info, 'model'),
+            ('two RECORDs disagree on the hash', uv, two_records_disagree, 'model'),
+            ('RECORD is a symlink', uv, record_symlink, 'model'),
+            ('listed twice', uv, listed_twice, 'model'),
+            ('outside archive-v0', uv, other_bucket, 'model'),
+            ('not inside a package entry', uv, archive_top_level, 'model'),
+            ('unlisted safetensors', uv, unlisted('deepchecks/w.safetensors'), 'model'),
+            ('unlisted gguf', uv, unlisted('llama.gguf'), 'model'),
+            ('not a uv cache', pip, lambda cache: self.wheel(cache / 'archive-v0/w1', files), 'model'),
+        ]
+        for label, rel, prepare, needle in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.base / 'elsewhere', ignore_errors=True)
+                cache = self.fresh(rel)
+                prepare(cache)
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                self.assertTrue(cache.exists())
+
+    def test_packaged_model_outside_kind_cache_is_refused(self):
+        model = self.torch_save_bytes()
+        dist = self.fresh('proj/dist')
+        self.wheel(dist / 'archive-v0/w1', {self.MODEL_REL: model})
+        venv = self.fresh('proj/.venv')
+        self.wheel(venv / 'lib/python3.12/site-packages', {self.MODEL_REL: model})
+        for target in (dist, venv):
+            with self.subTest(target.name):
+                self.assert_refused(self.entry(target), 'contains model')
+        # The RECORD rule is for kind cache alone, even on a uv cache path.
+        cache = self.fresh('.cache/uv')
+        self.wheel(cache / 'archive-v0/w1', {self.MODEL_REL: model})
+        with self.module.check_path(cache, self.home) as bound:
+            with self.assertRaisesRegex(self.module.Refused, 'contains model'):
+                self.module.inspect_tree(bound, self.home, None)
+            self.module.inspect_tree(bound, self.home, None, cache=True)
+
+    # ------------------------------------------------------------ package files in a uv archive entry
+    # Ordinary package files whose names hit a deny class: the shapes the owner's M1 uv cache holds.
+    PACKAGE_FILES = {
+        'google/oauth2/credentials.py': b'class Credentials:\n    pass\n',
+        'spacy/lang/tokenizer_exceptions.py': b'EXC = {}\n',
+        'brainlayer/launchd/backup-daily.sh': b'#!/bin/sh\nexec brainlayer backup\n',
+        'brainlayer/launchd/com.example.backup.plist': b'<plist version="1.0"/>\n',
+        'onnxruntime/test/model.onnx': b'onnx test model',
+        'pkg/models/__init__.py': b'',
+        'pkg/models/vocab.bin': b'\x00\x01vocab',
+        'pkg/sessions/__init__.py': b'',
+        'pkg/sessions/example.jsonl': b'{"turn": 1}\n',
+    }
+
+    @staticmethod
+    def record_line(path, data):
+        return f'{path},sha256={base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()},{len(data)}\n'
+
+    def test_package_files_in_uv_archive_are_eligible(self):
+        # Fail-first: at 4db25b7 archive-v0 is not on the cache list, and a RECORD row cleared only the
+        # model class, so backup-daily.sh and credentials.py refused the whole uv cache.
+        for pair in (('.cache/uv/archive-v0', 'Library/Caches/uv'), ('Library/Caches/uv/archive-v0', '.cache/uv')):
+            with self.subTest(pair):
+                archive, cache = self.fresh(pair[0]), self.fresh(pair[1])
+                self.wheel(archive / 'w1', self.PACKAGE_FILES)
+                self.wheel(cache / 'archive-v0/w1', self.PACKAGE_FILES)
+                applied = self.apply_with([self.entry(archive, 'cache'), self.entry(cache, 'cache')])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(archive.exists() or cache.exists())
+
+    def test_package_files_in_a_nested_environment_are_eligible(self):
+        # Fail-first: an environment archive has no top-level dist-info; its RECORDs sit in
+        # lib/python3.*/site-packages and list scripts as ../../../bin/<name>, inside the entry.
+        for rel, prefix in (('.cache/uv/archive-v0', ''), ('.cache/uv', 'archive-v0/')):
+            with self.subTest(rel):
+                cache = self.fresh(rel)
+                env = cache / prefix / 'env1'
+                record = self.wheel(env / 'lib/python3.12/site-packages',
+                                    {'keyring/credentials.py': b'pass\n', 'keyring/backends/token_store.py': b'pass\n'},
+                                    info='keyring-25.0.dist-info')
+                script = b'#!/bin/sh\nexec keyring "$@"\n'
+                self.put(env / 'bin/keyring-token', script)
+                record.write_bytes(record.read_bytes() + self.record_line('../../../bin/keyring-token', script).encode())
+                self.put(env / 'pyvenv.cfg', b'home = /opt/python/bin\n')
+                applied = self.apply_with([self.entry(cache, 'cache')])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(cache.exists())
+
+    def test_package_file_proof_refusals(self):
+        entry = 'archive-v0/w1'
+        cred, cred_data = 'google/oauth2/credentials.py', self.PACKAGE_FILES['google/oauth2/credentials.py']
+        models = {'pkg/models/__init__.py': b'', 'pkg/models/vocab.bin': b'\x00\x01vocab'}
+
+        def only(rel, rows=None):
+            """A wheel holding pkg/__init__.py and the package file rel, with rows overriding RECORD rows."""
+            return lambda cache: self.wheel(cache / entry, {'pkg/__init__.py': b'', rel: self.PACKAGE_FILES[rel]}, rows)
+
+        def extra(files, more):
+            return lambda cache: (self.wheel(cache / entry, files),
+                                  [self.put(cache / entry / rel, data) for rel, data in more.items()])
+
+        def append(*lines):
+            def prepare(cache):
+                record = self.wheel(cache / entry, {cred: cred_data})
+                record.write_bytes(record.read_bytes() + ''.join(lines).encode())
+            return prepare
+
+        def disagree(cache):
+            self.wheel(cache / entry, {cred: cred_data})
+            self.wheel(cache / entry, {cred: cred_data}, {cred: (b'\0' * 32, len(cred_data))}, info='other-1.0.dist-info')
+
+        def newline_row(cache):
+            # The row names 'google/oauth2/cred<newline>entials.py', not the credentials.py on disk.
+            record = self.wheel(cache / entry, {'pkg/__init__.py': b''})
+            self.put(cache / entry / cred, cred_data)
+            row = self.record_line('"google/oauth2/cred\nentials.py"', cred_data)
+            record.write_bytes(record.read_bytes() + row.encode())
+
+        def symlink_in_models(cache):
+            self.wheel(cache / entry, models)
+            os.symlink('vocab.bin', cache / entry / 'pkg/models/alias')
+
+        uv, pip = '.cache/uv', '.cache/pip'
+        cases = [
+            # The same names with no RECORD row, or a wrong hash or size.
+            ('credentials.py, no row', uv, only(cred, {cred: None}), 'contains secret (archive-v0/w1/google'),
+            ('backup-daily.sh, no row', uv, only('brainlayer/launchd/backup-daily.sh',
+                                                 {'brainlayer/launchd/backup-daily.sh': None}), 'contains backup'),
+            ('model.onnx, no row', uv, only('onnxruntime/test/model.onnx', {'onnxruntime/test/model.onnx': None}),
+             'contains model'),
+            ('sample.sqlite3, no row', uv,
+             extra({'pkg/__init__.py': b''}, {'pkg/fixtures/sample.sqlite3': b'SQLite format 3\x00'}), 'contains database'),
+            ('sessions/*.jsonl, no row', uv, only('pkg/sessions/example.jsonl', {'pkg/sessions/example.jsonl': None}),
+             'contains session history'),
+            ('credentials.py, wrong hash', uv, only(cred, {cred: (b'\0' * 32, len(cred_data))}), 'contains secret'),
+            ('credentials.py, wrong size', uv,
+             only(cred, {cred: (hashlib.sha256(cred_data).digest(), len(cred_data) + 1)}), 'contains secret'),
+            # Files nobody's RECORD lists.
+            ('unlisted .env', uv, extra({cred: cred_data}, {'.env': b'KEY=fixture\n'}), 'contains secret (archive-v0/w1/.env)'),
+            ('models/ with an unproven safetensors', uv, extra(models, {'pkg/models/w.safetensors': b'x'}),
+             'contains model (archive-v0/w1/pkg/models/w.safetensors)'),
+            ('models/ with an unproven sibling', uv, extra(models, {'pkg/models/notes.txt': b'owner notes'}),
+             'contains model (archive-v0/w1/pkg/models/vocab.bin): its folder holds a file no RECORD proves'),
+            ('models/ with a symlink', uv, symlink_in_models,
+             'contains model (archive-v0/w1/pkg/models/vocab.bin): its folder holds a file no RECORD proves'),
+            ('sessions/ with an unproven sibling', uv,
+             extra({'pkg/sessions/example.jsonl': b'{}\n'}, {'pkg/sessions/notes.txt': b'owner notes'}),
+             'contains session history (archive-v0/w1/pkg/sessions/example.jsonl)'),
+            # RECORDs that prove nothing.
+            ('a RECORD row with .. past the entry', uv, append('../../outside.py,sha256=,1\n'), 'contains secret'),
+            ('an absolute RECORD row', uv, append('/etc/hosts,,\n'), 'contains secret'),
+            ('a row listed twice', uv, append(self.record_line(cred, cred_data)), 'contains secret'),
+            ('a quoted row whose path holds a newline names another file', uv, newline_row, 'contains secret'),
+            ('two RECORDs disagree', uv, disagree, 'contains secret'),
+            # The proof applies to uv caches in kind cache only.
+            ('a pip cache', pip, lambda cache: self.wheel(cache / entry, {cred: cred_data}), 'contains secret'),
+        ]
+        for label, rel, prepare, needle in cases:
+            with self.subTest(label):
+                cache = self.fresh(rel)
+                prepare(cache)
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                self.assertTrue(cache.exists())
+        for rel, kind in (('proj/dist', 'build-output'), ('proj/.venv', 'build-output')):
+            with self.subTest(rel):
+                target = self.fresh(rel)
+                self.wheel(target / 'lib/python3.12/site-packages', {cred: cred_data})
+                self.wheel(target / entry, {cred: cred_data})
+                self.assert_refused(self.entry(target, kind), 'contains secret')
+        with self.subTest('a proven .bin over the size bound stays a model'):
+            cache = self.fresh(uv)
+            self.wheel(cache / entry, models)
+            result = self.run_tool([self.entry(cache, 'cache')], patches=(mock.patch.object(self.module, 'LARGE_BIN', 4),))
+            self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+            self.assertIn('contains model (archive-v0/w1/pkg/models/vocab.bin)\n', result.stdout + '\n')
+
+    # ------------------------------------------------------------ package folders and bytecode in a uv archive entry
+    TOKEN_PY = b'TOKEN = 1\n'
+
+    @staticmethod
+    def pyc(source, flags=0, magic=None, size=None, source_hash=None, body=b'\xe3code'):
+        """A pyc header (PEP 552) for source: timestamp-based (flags 0) with size, or hash-based."""
+        magic = importlib.util.MAGIC_NUMBER if magic is None else magic
+        if flags & 1:
+            tail = importlib.util.source_hash(source) if source_hash is None else source_hash
+        else:
+            tail = (1_700_000_000).to_bytes(4, 'little') + (len(source) if size is None else size).to_bytes(4, 'little')
+        return magic + flags.to_bytes(4, 'little') + tail + body
+
+    def tokenizer_wheel(self, entry, extra=None, rows=None):
+        """The shapes the owner's M1 archive holds: a tokenizers/ package, its dist-info, a
+        secrets_engines/ folder, token.py with its bytecode and an empty tokens/ folder."""
+        files = {
+            'tokenizers/__init__.py': b'from .tokenizers import *\n',
+            'tokenizers/tokenizers.abi3.so': b'\xcf\xfa\xed\xfe native',
+            'tokenizers/pre_tokenizers/__init__.py': b'',
+            'tokenizers-0.23.3.dist-info/METADATA': b'Name: tokenizers\n',
+            'tokenizers-0.23.3.dist-info/WHEEL': b'Wheel-Version: 1.0\n',
+            'hvac/api/secrets_engines/__init__.py': b'',
+            'hvac/api/secrets_engines/kv_v2.py': b'class KvV2: pass\n',
+            'pkg/token.py': self.TOKEN_PY,
+            'pkg/__init__.py': b'',
+        }
+        files.update(extra or {})
+        record = self.wheel(entry, files, rows, info='tokenizers-0.23.3.dist-info')
+        (entry / 'pkg/tokens').mkdir()
+        return record
+
+    def test_package_folders_and_bytecode_in_uv_archive_are_eligible(self):
+        # Fail-first: at 06d8ed78 a folder's own name is checked against every pattern, so tokenizers/,
+        # secrets_engines/, tokenizers-0.23.3.dist-info/ and an empty tokens/ refuse the cache, and an
+        # unlisted __pycache__/token.cpython-314.pyc refuses as a secret.
+        token_pyc = 'pkg/__pycache__/token.cpython-314.pyc'
+        foreign = b'\x99\x0e\r\n'  # a later Python's magic: a timestamp pyc binds by the source size alone
+        cases = [
+            ('tokenizers/ package folder', {}, 'tokenizers'),
+            ('secrets_engines/ folder', {}, 'hvac/api/secrets_engines'),
+            ('tokenizers-0.23.3.dist-info/ folder', {}, 'tokenizers-0.23.3.dist-info'),
+            ('empty tokens/ folder', {}, 'pkg/tokens'),
+            ('timestamp pyc', {token_pyc: self.pyc(self.TOKEN_PY)}, token_pyc),
+            ('pyc of a later Python', {'pkg/__pycache__/token.cpython-315.pyc': self.pyc(self.TOKEN_PY, magic=foreign)},
+             'token.cpython-315.pyc'),
+            ('optimised pyc', {'pkg/__pycache__/token.cpython-314.opt-1.pyc': self.pyc(self.TOKEN_PY)}, 'opt-1'),
+            ('checked hash pyc', {token_pyc: self.pyc(self.TOKEN_PY, flags=3)}, token_pyc),
+            ('unchecked hash pyc', {token_pyc: self.pyc(self.TOKEN_PY, flags=1)}, token_pyc),
+            ('pyc inside a named folder', {'tokenizers/__pycache__/__init__.cpython-314.pyc':
+                                           self.pyc(b'from .tokenizers import *\n')}, 'tokenizers'),
+        ]
+        for label, pycs, _ in cases:
+            for rel, prefix in (('.cache/uv/archive-v0', 'w1'), ('.cache/uv', 'archive-v0/w1'),
+                                ('Library/Caches/uv', 'archive-v0/env/lib/python3.14/site-packages')):
+                with self.subTest(label, cache=rel, entry=prefix):
+                    cache = self.fresh(rel)
+                    self.tokenizer_wheel(cache / prefix)
+                    for path, data in pycs.items():
+                        self.put(cache / prefix / path, data)
+                    result = self.run_tool([self.entry(cache, 'cache')])
+                    self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_package_folder_and_bytecode_refusals(self):
+        entry = 'archive-v0/w1'
+        token_pyc = 'pkg/__pycache__/token.cpython-314.pyc'
+        good = self.pyc(self.TOKEN_PY)
+        folder = 'its folder holds a file no RECORD proves'
+
+        def layout(extra=None, rows=None, after=None):
+            def prepare(cache):
+                record = self.tokenizer_wheel(cache / entry, rows=rows)
+                for rel, data in (extra or {}).items():
+                    self.put(cache / entry / rel, data)
+                if after:
+                    after(cache / entry, record)
+            return prepare
+
+        def drop_own_row(root, record):
+            record.write_bytes(record.read_bytes().replace(b'tokenizers-0.23.3.dist-info/RECORD,,\n', b''))
+
+        cases = [
+            # A folder named by a deny pattern keeps every check when anything under it is unproven.
+            ('tokenizers/ with one unlisted file', layout({'tokenizers/notes.txt': b'owner notes'}),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+            ('tokenizers/ with an unlisted file deep down', layout({'tokenizers/a/b/c/notes.txt': b'owner notes'}),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+            ('tokenizers/ with a symlink', layout(after=lambda root, _: os.symlink('__init__.py', root / 'tokenizers/alias')),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+            ('tokenizers/ with a file whose hash differs', layout(rows={'tokenizers/__init__.py': (b'\0' * 32, 26)}),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+            ('dist-info with a file its RECORD does not list', layout({'tokenizers-0.23.3.dist-info/INSTALLER': b'uv\n'}),
+             f'contains secret (archive-v0/w1/tokenizers-0.23.3.dist-info): {folder}'),
+            ('a RECORD that does not list itself', layout(after=drop_own_row),
+             f'contains secret (archive-v0/w1/tokenizers-0.23.3.dist-info): {folder}'),
+            ('the same folder name at the entry top', lambda cache: self.wheel(cache / 'archive-v0/tokens', {'a.py': b''}),
+             'contains secret (archive-v0/tokens)'),
+            # Bytecode binds only to a proven .py beside its __pycache__, through a real header.
+            ('pyc whose .py is missing', layout({'pkg/__pycache__/tokenize.cpython-314.pyc': good}),
+             'contains secret (archive-v0/w1/pkg/__pycache__/tokenize.cpython-314.pyc)'),
+            ('pyc whose .py is unproven', layout({token_pyc: good}, rows={'pkg/token.py': None}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc whose .py hash differs', layout({token_pyc: good}, rows={'pkg/token.py': (b'\0' * 32, 10)}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc with a bad magic', layout({token_pyc: self.pyc(self.TOKEN_PY, magic=b'\x2b\x0e\n\n')}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc whose source size differs', layout({token_pyc: self.pyc(self.TOKEN_PY, size=11)}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('hash pyc whose hash differs', layout({token_pyc: self.pyc(self.TOKEN_PY, flags=3, source_hash=b'\0' * 8)}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc with unknown flags', layout({token_pyc: self.pyc(self.TOKEN_PY, flags=2)}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc shorter than its header', layout({token_pyc: good[:15]}), f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('pyc outside __pycache__', layout({'pkg/token.cpython-314.pyc': good}),
+             'contains secret (archive-v0/w1/pkg/token.cpython-314.pyc)'),
+            ('pyc in a folder named like __pycache__', layout({'pkg/__pycache__x/token.cpython-314.pyc': good}),
+             'contains secret (archive-v0/w1/pkg/__pycache__x/token.cpython-314.pyc)'),
+            ('a token.cpython-314.pyc that is not a pyc', layout({token_pyc: b'TOKEN=hunter2 not bytecode\n'}),
+             f'contains secret (archive-v0/w1/{token_pyc})'),
+            ('a pyc named for no module', layout({'pkg/__pycache__/token.pyc': good}),
+             'contains secret (archive-v0/w1/pkg/__pycache__/token.pyc)'),
+            ('pyc under an unproven named folder', layout({'tokenizers/__pycache__/x.cpython-314.pyc': good}),
+             f'contains secret (archive-v0/w1/tokenizers): {folder}'),
+        ]
+        for label, prepare, needle in cases:
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                prepare(cache)
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                self.assertTrue(cache.exists())
+        # The same layout, proven in a uv cache, stays refused anywhere else.
+        for rel, kind in (('.cache/pip', 'cache'), ('Library/Caches/pip', 'cache'), ('proj/.venv', 'build-output'),
+                          ('proj/dist', 'build-output')):
+            with self.subTest(rel):
+                target = self.fresh(rel)
+                self.tokenizer_wheel(target / entry)
+                self.put(target / entry / token_pyc, good)
+                self.assert_refused(self.entry(target, kind), 'contains secret')
+                self.assertTrue(target.exists())
+        with self.subTest('kind cache alone, even on a uv cache path'):
+            cache = self.fresh('.cache/uv')
+            layout({token_pyc: good})(cache)
+            with self.module.check_path(cache, self.home) as bound:
+                with self.assertRaisesRegex(self.module.Refused, 'contains secret'):
+                    self.module.inspect_tree(bound, self.home, None)
+                self.module.inspect_tree(bound, self.home, None, cache=True)
+        with self.subTest('without a source hash, a hash pyc stays unproven'):
+            cache = self.fresh('.cache/uv')
+            layout({token_pyc: self.pyc(self.TOKEN_PY, flags=3)})(cache)
+            result = self.run_tool([self.entry(cache, 'cache')],
+                                   patches=(mock.patch.object(self.module, 'pyc_source_hash', None),))
+            self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+            self.assertIn(f'contains secret (archive-v0/w1/{token_pyc})', result.stdout)
+        with self.subTest('a proven package .bin over the size bound under a named folder stays a model'):
+            cache = self.fresh('.cache/uv')
+            self.tokenizer_wheel(cache / entry, {'tokenizers/vocab.bin': b'\x00\x01vocab'})
+            result = self.run_tool([self.entry(cache, 'cache')], patches=(mock.patch.object(self.module, 'LARGE_BIN', 4),))
+            self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+            self.assertIn('contains model (archive-v0/w1/tokenizers/vocab.bin)', result.stdout)
+
+    # ------------------------------------------------------------ names no RECORD proof exempts
+    # A RECORD is a consistency proof against accidents, not a signature: these stay refused even when
+    # a RECORD written to match their bytes lists them.
+    NEVER_EXEMPT_NAMES = (
+        ('.env', 'secret'), ('.env.local', 'secret'), ('.netrc', 'secret'), ('.npmrc', 'secret'),
+        ('.pypirc', 'secret'), ('auth.json', 'secret'), ('id_rsa', 'secret'), ('id_rsa.pub', 'secret'),
+        ('ID_RSA', 'secret'), ('id_ed25519', 'secret'), ('id_ecdsa', 'secret'), ('id_dsa', 'secret'),
+        ('vault.kdbx', 'secret'), ('login.keychain-db', 'secret'), ('cert.p12', 'secret'), ('cert.pfx', 'secret'),
+        ('.envrc', 'secret'), ('.env-prod', 'secret'),
+        ('state.sqlite3', 'database'), ('app.db', 'database'), ('app.db-wal', 'database'), ('x.sqlite-shm', 'database'),
+        ('y.db-journal', 'database'), ('Z.SQLITE', 'database'), ('default.realm', 'database'),
+        ('warehouse.duckdb', 'database'), ('data.lmdb', 'database'),
+    )
+
+    def test_proven_never_exempt_names_are_refused(self):
+        # Fail-first: at 14bbcb59 a RECORD whose rows match the bytes clears any name, so the pre-review
+        # probe's entry holding id_rsa, .env and state.sqlite3 was ELIGIBLE.
+        entry = 'archive-v0/w1'
+        with self.subTest('the pre-review probe: id_rsa, .env and state.sqlite3 with matching rows'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/__init__.py': b'', 'id_rsa': b'fixture key\n', '.env': b'KEY=fixture\n',
+                                       'state.sqlite3': b'SQLite format 3\x00'})
+            result = self.assert_refused(self.entry(cache, 'cache'), 'contains ')
+            self.assertRegex(result.stdout, r'contains (secret|database) \(archive-v0/w1/(id_rsa|\.env|state\.sqlite3)\)')
+        for name, label in self.NEVER_EXEMPT_NAMES:
+            for rel, prefix in (('.cache/uv', entry), ('Library/Caches/uv/archive-v0', 'env/lib/python3.14/site-packages')):
+                with self.subTest(name, cache=rel):
+                    cache = self.fresh(rel)
+                    self.wheel(cache / prefix, {'pkg/__init__.py': b'', f'pkg/conf/{name}': b'fixture\n'})
+                    self.assert_refused(self.entry(cache, 'cache'), f'contains {label} ({prefix}/pkg/conf/{name})\n')
+                    self.assertTrue(cache.exists())
+        with self.subTest('a proven tokenizers/ folder holding one proven .npmrc'):
+            cache = self.fresh('.cache/uv')
+            self.tokenizer_wheel(cache / entry, {'tokenizers/.npmrc': b'registry=fixture\n'})
+            self.assert_refused(self.entry(cache, 'cache'), 'contains secret (archive-v0/w1/tokenizers/.npmrc)\n')
+        with self.subTest('a proven models/ folder holding one proven state.sqlite3'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/models/vocab.bin': b'\x00\x01vocab', 'pkg/models/state.sqlite3': b'SQLite'})
+            self.assert_refused(self.entry(cache, 'cache'), 'contains database (archive-v0/w1/pkg/models/state.sqlite3)\n')
+        # Database names are a file rule (test_database_rule_counts_only_a_final_suffix_on_a_regular_file).
+        for folder, label in (('.env', 'secret'), ('.envrc', 'secret'), ('id_ed25519.d', 'secret'),
+                              ('login.keychain', 'secret')):
+            with self.subTest('a folder with a never-exempt name, all its files proven', folder=folder):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b'', f'pkg/{folder}/__init__.py': b''})
+                self.assert_refused(self.entry(cache, 'cache'), f'contains {label} (archive-v0/w1/pkg/{folder})\n')
+            with self.subTest('an empty folder with a never-exempt name', folder=folder):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b''})
+                (cache / entry / 'pkg' / folder).mkdir()
+                self.assert_refused(self.entry(cache, 'cache'), f'contains {label} (archive-v0/w1/pkg/{folder})\n')
+
+    def test_proven_ordinary_secret_names_stay_exempt(self):
+        # Unchanged from round 3: names in the secret class outside NEVER_EXEMPT, the shapes the owner's
+        # caches hold (certifi's cacert.pem, a test.key, credentials.py, tokenizers/, id_<n> dataset folders).
+        files = {'certifi/cacert.pem': b'-----BEGIN CERTIFICATE-----\nfixture\n', 'pkg/tests/test.key': b'fixture\n',
+                 'google/oauth2/credentials.py': b'class Credentials:\n    pass\n',
+                 'datasets/id_7/__init__.py': b'', 'pkg/password_hasher.py': b'pass\n'}
+        for rel, prefix in (('.cache/uv', 'archive-v0/w1'), ('.cache/uv/archive-v0', 'env/lib/python3.14/site-packages')):
+            with self.subTest(cache=rel):
+                cache = self.fresh(rel)
+                self.tokenizer_wheel(cache / prefix, files)
+                result = self.run_tool([self.entry(cache, 'cache')])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    # ------------------------------------------------------------ Codex review round 1 on #1648
+    # The 220 bytes torch.save({'weight': [[2., 3.]], 'bias': [1.]}, path, pickle_protocol=0,
+    # _use_new_zipfile_serialization=False) writes: magic, protocol version, sys info, object, storage
+    # keys, each a protocol-0 pickle. Every line is printable, so it passed the path-file test.
+    LEGACY_TORCH_P0 = (
+        b'L119547037146038801333356L\n.I1001\n.(dp0\nVprotocol_version\np1\nI1001\nsVlittle_endian\np2\nI01\n'
+        b'sVtype_sizes\np3\n(dp4\nVshort\np5\nI2\nsVint\np6\nI4\nsVlong\np7\nI4\nss.(dp0\nVweight\np1\n(lp2\n'
+        b'(lp3\nF2.0\naF3.0\naasVbias\np4\n(lp5\nF1.0\nas.(lp0\n.')
+    # The same magic number pickled with protocol 2: PROTO 2, LONG1 of 10 bytes.
+    LEGACY_TORCH_P2 = b'\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x02M\xe9\x03.'
+
+    def test_legacy_torch_pickle_pth_stays_a_model(self):
+        # Fail-first (finding 1): at 853dfd5c the protocol-0 checkpoint is printable text and passes as a
+        # site path file, outside uv and inside it.
+        self.assertEqual(len(self.LEGACY_TORCH_P0), 220)
+        cases = [
+            ('protocol 0', self.LEGACY_TORCH_P0),
+            ('protocol 1 (the same text LONG)', b'L119547037146038801333356L\n.I1001\n.'),
+            ('magic as a text INT', b'I119547037146038801333356\n.I1001\n.'),
+            ('magic after a comment line', b'# weights\nL119547037146038801333356L\n.'),
+            ('protocol 2', self.LEGACY_TORCH_P2),
+            ('zip container (control, refused before)', self.torch_save_bytes()),
+        ]
+        for label, data in cases:
+            for rel, inner in (('proj/dist', 'weights.pth'), ('.cache/uv', 'archive-v0/e1/weights.pth')):
+                with self.subTest(label, target=rel):
+                    target = self.fresh(rel)
+                    self.put(target / inner, data)
+                    kind = 'cache' if rel == '.cache/uv' else 'build-output'
+                    self.assert_refused(self.entry(target, kind), f'contains model ({inner})\n')
+                    self.assertTrue(target.exists())
+
+    def test_record_that_fails_strict_csv_proves_nothing(self):
+        # Fail-first (finding 2): the default reader keeps an unterminated quoted field at EOF, so the
+        # matching credentials.py row before it survived.
+        cred, data = 'google/oauth2/credentials.py', self.PACKAGE_FILES['google/oauth2/credentials.py']
+        for label, tail in (('unterminated quote at EOF', '"unfinished\n/outside,,'),
+                            ('text after a closing quote', '"pkg/a.py"x,,\n')):
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                record = self.wheel(cache / 'archive-v0/w1', {cred: data})
+                record.write_bytes(record.read_bytes() + tail.encode())
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+                self.assertTrue(cache.exists())
+
+    def test_record_self_row_must_be_exactly_unhashed(self):
+        # Fail-first (finding 3): a self-row with a rejected hash or size counted as the unhashed self-row,
+        # so the RECORD proved itself and its tokens-1.dist-info/ folder passed.
+        folder = 'contains secret (archive-v0/w/tokens-1.dist-info): its folder holds a file no RECORD proves'
+        for label, row in (('a bad hash and a wrong size', 'tokens-1.dist-info/RECORD,sha256=bad,999\n'),
+                           ('a size only', 'tokens-1.dist-info/RECORD,,5\n'),
+                           ('a hash only', 'tokens-1.dist-info/RECORD,sha256=bad,\n'),
+                           ('two fields', 'tokens-1.dist-info/RECORD,\n'),
+                           ('four fields', 'tokens-1.dist-info/RECORD,,,\n')):
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                self.put(cache / 'archive-v0/w/tokens-1.dist-info/RECORD', row.encode())
+                self.assert_refused(self.entry(cache, 'cache'), folder)
+                self.assertTrue(cache.exists())
+
+    def test_listed_bytecode_without_a_usable_row_is_unproven(self):
+        # Fail-first (finding 4): a listed pyc whose row had no usable sha256 lost its membership and took
+        # the unlisted-only header fallback, so a bare 16-byte header cleared it.
+        pyc = 'pkg/__pycache__/token.cpython-313.pyc'
+        header = self.pyc(self.TOKEN_PY, body=b'')
+        self.assertEqual(len(header), 16)
+        for label, row in (('a wrong size, no hash', f'{pyc},,999\n'), ('no hash, no size', f'{pyc},,\n'),
+                           ('the right size, no hash', f'{pyc},,16\n'),
+                           ('a usable hash, a wrong size', self.record_line(pyc, header).replace(',16\n', ',17\n'))):
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                record = self.wheel(cache / 'archive-v0/w1', {'pkg/__init__.py': b'', 'pkg/token.py': self.TOKEN_PY})
+                self.put(cache / 'archive-v0/w1' / pyc, header)
+                record.write_bytes(record.read_bytes() + row.encode())
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{pyc})\n')
+                self.assertTrue(cache.exists())
+
+    def test_records_that_disagree_on_a_size_refuse(self):
+        # Fail-first (finding 5): a second RECORD's row with no usable sha256 never reached the conflict
+        # check, so its contradicting size was lost and the first RECORD's proof won.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        self.assertEqual(len(data), 5)
+        for label, row in (('a size of 900, no hash', f'{cred},,900\n'), ('no hash, no size', f'{cred},,\n')):
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / 'archive-v0/w1', {cred: data}, info='a-1.0.dist-info')
+                self.put(cache / 'archive-v0/w1/b-1.0.dist-info/RECORD', (row + 'b-1.0.dist-info/RECORD,,\n').encode())
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+                self.assertTrue(cache.exists())
+
+    def test_proven_dotenv_shapes_are_refused(self):
+        # Fail-first (finding 6): the never-exempt pattern was .env and .env.* only, so a proven .envrc or
+        # .env-prod file, and a folder with either name, passed. The pattern is the case-folded .env*.
+        entry = 'archive-v0/w1'
+        for name in ('.envrc', '.env-prod', '.env.local', '.ENV', '.Envrc'):
+            with self.subTest('a proven file', name=name):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b'', f'pkg/{name}': b'fixture\n'})
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret ({entry}/pkg/{name})\n')
+        for name in ('.envrc', '.env-prod', '.ENV'):
+            with self.subTest('a folder, all its files proven', name=name):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b'', f'pkg/{name}/__init__.py': b''})
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret ({entry}/pkg/{name})\n')
+            with self.subTest('an empty folder', name=name):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / entry, {'pkg/__init__.py': b''})
+                (cache / entry / 'pkg' / name).mkdir()
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret ({entry}/pkg/{name})\n')
+
+    def test_database_rule_counts_only_a_final_suffix_on_a_regular_file(self):
+        # The lead's unification with #1649: only a regular file whose name ends in a database suffix
+        # (optionally -wal, -shm, -journal) is never exempt. A database word mid-name and a folder named
+        # like a database follow the normal proof.
+        entry = 'archive-v0/w1'
+        with self.subTest('proven names with a database word that is not the final suffix'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/__init__.py': b'', 'expo/expo.modules.sqlite-58.0.18.pom': b'<project/>\n',
+                                       'pkg/store-shm': b'fixture\n', 'pkg/store-journal': b'fixture\n',
+                                       'pkg/cache.db/__init__.py': b'', 'expo.modules.sqlite/Module.kt': b'class M\n'})
+            (cache / entry / 'pkg/index.lmdb').mkdir()
+            result = self.run_tool([self.entry(cache, 'cache')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        with self.subTest('a folder named like a database holding an unproven file'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/cache.db/__init__.py': b''})
+            self.put(cache / entry / 'pkg/cache.db/notes.txt', b'owner notes')
+            self.assert_refused(self.entry(cache, 'cache'),
+                                f'contains database ({entry}/pkg/cache.db): its folder holds a file no RECORD proves')
+        with self.subTest('a proven file inside a database-named folder is judged by its own name'):
+            cache = self.fresh('.cache/uv')
+            self.wheel(cache / entry, {'pkg/cache.db/__init__.py': b'', 'pkg/cache.db/state.db': b'SQLite'})
+            self.assert_refused(self.entry(cache, 'cache'), f'contains database ({entry}/pkg/cache.db/state.db)\n')
+
+    def test_round1_near_misses_stay_eligible(self):
+        # Each finding's fix must not catch its honest neighbour.
+        env = 'archive-v0/env/lib/python3.13/site-packages'
+        pyc = 'pkg/__pycache__/token.cpython-313.pyc'
+        pyc_data = self.pyc(self.TOKEN_PY)
+        cache = self.fresh('.cache/uv')
+        # A printable site path file beside an environment's packages.
+        self.put(cache / env / '_editable_impl_brainlayer.pth', b'/opt/src/brainlayer/src\n')
+        self.put(cache / env / 'distutils-precedence.pth', self.DISTUTILS_PTH)
+        # tokenizers-0.23.3.dist-info/ is a named folder: it passes only through its RECORD,, self-row.
+        record = self.tokenizer_wheel(cache / 'archive-v0/w1', {pyc: pyc_data})
+        self.assertIn(b'\ntokenizers-0.23.3.dist-info/RECORD,,\n', record.read_bytes())
+        self.assertIn(self.record_line(pyc, pyc_data).encode(), record.read_bytes())
+        # credentials.py proven by two RECORDs that agree on its hash and size.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        self.wheel(cache / 'archive-v0/w2', {cred: data}, info='a-1.0.dist-info')
+        self.wheel(cache / 'archive-v0/w2', {cred: data}, info='b-1.0.dist-info')
+        result = self.run_tool([self.entry(cache, 'cache')])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    # ------------------------------------------------------------ Codex review round 2 on #1648
+    def test_a_record_that_fails_to_parse_leaves_its_entry_unproven(self):
+        # Fail-first (round 2, finding 1): at 44615b9d a RECORD with a parse error was dropped whole, so
+        # its negative evidence went with it. B's size of 900 no longer contradicted A and C, and B's
+        # listed .pyc,,16 looked unlisted and took the bytecode header fallback.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        pyc = 'pkg/__pycache__/token.cpython-313.pyc'
+        header = self.pyc(self.TOKEN_PY, body=b'')
+        self.assertEqual((len(data), len(header)), (5, 16))
+        tail = '"unfinished\n'
+
+        def agreeing(cache, files):
+            for info in ('a-1.0.dist-info', 'c-1.0.dist-info'):
+                self.wheel(cache / 'archive-v0/w1', files, info=info)
+
+        with self.subTest('B states size 900, then an unterminated quote at EOF'):
+            cache = self.fresh('.cache/uv')
+            agreeing(cache, {cred: data})
+            self.put(cache / 'archive-v0/w1/b-1.0.dist-info/RECORD',
+                     (self.record_line(cred, data).replace(',5\n', ',900\n') + tail).encode())
+            self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+        with self.subTest('B lists the .pyc as ,,16, then an unterminated quote at EOF'):
+            cache = self.fresh('.cache/uv')
+            agreeing(cache, {'pkg/__init__.py': b'', 'pkg/token.py': self.TOKEN_PY})
+            self.put(cache / 'archive-v0/w1' / pyc, header)
+            self.put(cache / 'archive-v0/w1/b-1.0.dist-info/RECORD', f'{pyc},,16\n{tail}'.encode())
+            self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{pyc})\n')
+        with self.subTest('B is a symlink to a RECORD stating size 900'):
+            cache = self.fresh('.cache/uv')
+            agreeing(cache, {cred: data})
+            real = self.put(self.base / 'elsewhere/RECORD', self.record_line(cred, data).replace(',5\n', ',900\n').encode())
+            (cache / 'archive-v0/w1/b-1.0.dist-info').mkdir()
+            os.symlink(real, cache / 'archive-v0/w1/b-1.0.dist-info/RECORD')
+            self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+
+    def test_a_record_with_a_byte_order_mark_leaves_its_entry_unproven(self):
+        # Fail-first (round 2, finding 2): at 44615b9d the BOM stayed glued to the first path, so that row
+        # named no file. A listed .pyc looked unlisted and an absolute row looked relative.
+        bom = b'\xef\xbb\xbf'
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        pyc = 'pkg/__pycache__/token.cpython-313.pyc'
+        header = self.pyc(self.TOKEN_PY, body=b'')
+        bytecode = {'pkg/token.py': self.TOKEN_PY, pyc: header}
+        cases = {
+            'BOM, then a listed .pyc,,16 and a matching token.py row':
+                (bom + f'{pyc},,16\n'.encode() + self.record_line('pkg/token.py', self.TOKEN_PY).encode(), bytecode, pyc),
+            'BOM before /outside,,, then a matching credentials.py row':
+                (bom + b'/outside,,\n' + self.record_line(cred, data).encode(), {cred: data}, cred),
+            'a BOM inside a later row':
+                (self.record_line(cred, data).encode() + bom + b'pkg/other.py,,\n', {cred: data}, cred),
+        }
+        for label, (record, files, refused) in cases.items():
+            with self.subTest(label):
+                cache = self.fresh('.cache/uv')
+                for rel, content in files.items():
+                    self.put(cache / 'archive-v0/w1' / rel, content)
+                self.put(cache / 'archive-v0/w1/a-1.0.dist-info/RECORD', record)
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{refused})\n')
+                self.assertTrue(cache.exists())
+
+    def test_a_record_path_field_is_checked_before_it_is_joined(self):
+        # Fail-first (round 2, finding 3): at 44615b9d normpath turned a folder spelling into the RECORD's
+        # own path, so a lone tokens.dist-info/RECORD/,, became its exact self-row and the folder passed.
+        folder = 'contains secret (archive-v0/wheel/tokens.dist-info): its folder holds a file no RECORD proves'
+        for row in ('tokens.dist-info/RECORD/,,', 'tokens.dist-info/RECORD/.,,', 'tokens.dist-info/x/../RECORD,,',
+                    'tokens.dist-info//RECORD,,', './tokens.dist-info/RECORD,,'):
+            with self.subTest('a self-row spelled as a folder', row=row):
+                cache = self.fresh('.cache/uv')
+                self.put(cache / 'archive-v0/wheel/tokens.dist-info/RECORD', (row + '\n').encode())
+                self.assert_refused(self.entry(cache, 'cache'), folder)
+        # Any invalid path field fails the whole RECORD, so a valid row beside it proves nothing.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        for row in ('pkg\\other.py,,', 'pkg/\0other.py,,', 'pkg/other.py/,,', 'pkg/./other.py,,', 'pkg/x/../other.py,,',
+                    ',,', '/etc/hosts,,', '../outside.py,,'):
+            with self.subTest('an invalid row beside a matching credentials.py row', row=row):
+                cache = self.fresh('.cache/uv')
+                record = self.wheel(cache / 'archive-v0/w1', {cred: data})
+                record.write_bytes(record.read_bytes() + (row + '\n').encode())
+                self.assert_refused(self.entry(cache, 'cache'), f'contains secret (archive-v0/w1/{cred})\n')
+
+    def test_round2_near_misses_stay_eligible(self):
+        # Each round-2 fix must not catch its honest neighbour.
+        cred, data = 'pkg/credentials.py', b'pass\n'
+        with self.subTest('a correctly quoted self-row'):
+            cache = self.fresh('.cache/uv')
+            self.put(cache / 'archive-v0/wheel/tokens.dist-info/RECORD', b'"tokens.dist-info/RECORD","",""\n')
+            result = self.run_tool([self.entry(cache, 'cache')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        with self.subTest('three RECORDs that agree'):
+            cache = self.fresh('.cache/uv')
+            for info in ('a-1.0.dist-info', 'b-1.0.dist-info', 'c-1.0.dist-info'):
+                self.wheel(cache / 'archive-v0/w1', {cred: data}, info=info)
+            result = self.run_tool([self.entry(cache, 'cache')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        with self.subTest("an environment's leading ../../../bin row, with a non-ASCII path beside it"):
+            cache = self.fresh('.cache/uv')
+            env = cache / 'archive-v0/env/lib/python3.13/site-packages'
+            record = self.wheel(env, {cred: data, 'pkg/café.py': b'pass\n'})
+            script = b'#!/bin/sh\nexec token-tool "$@"\n'
+            self.put(cache / 'archive-v0/env/bin/token-tool', script)
+            record.write_bytes(record.read_bytes() + self.record_line('../../../bin/token-tool', script).encode())
+            result = self.run_tool([self.entry(cache, 'cache')])
+            self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        for label, protected in (('holds no protected name', 'pkg/plain.py'), ('holds a protected name', cred)):
+            with self.subTest('a clean entry beside an entry whose RECORD is broken', broken_entry=label):
+                cache = self.fresh('.cache/uv')
+                self.wheel(cache / 'archive-v0/w1', {cred: data})
+                record = self.wheel(cache / 'archive-v0/w2', {protected: data})
+                record.write_bytes(record.read_bytes() + b'"unfinished\n')
+                result = self.run_tool([self.entry(cache, 'cache')])
+                if protected == cred:
+                    # The walk reaches w1 first, so a refusal naming w2 shows w1's proof still held.
+                    self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+                    self.assertIn(f'contains secret (archive-v0/w2/{cred})\n', result.stdout)
+                else:
+                    self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
     def test_app_bundle_matching_release_is_eligible_and_removed(self):
         app = self.app_bundle()
         self.publish(app)
@@ -1755,8 +3966,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         (target / 'sub/a.js').write_text('previewed')
         real = self.module.remove_contents
 
-        def contents_then_swap(fd, prefix, ids):
-            real(fd, prefix, ids)
+        def contents_then_swap(fd, prefix, ids, *rest):
+            real(fd, prefix, ids, *rest)
             if prefix == 'sub/':
                 (target / 'sub').rename(self.base / 'emptied-sub')
                 (target / 'sub').mkdir()

@@ -12,16 +12,20 @@ preview itself was refused.
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import ctypes
 import errno
 import fcntl
 import fnmatch
 import getpass
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import plistlib
+import posixpath
 import pwd
 import re
 import socket
@@ -32,6 +36,11 @@ import tempfile
 import time
 import unicodedata
 import zipfile
+
+try:  # CPython's keyed source hash for hash-based pycs; without it those pycs stay unproven
+    from _imp import source_hash as pyc_source_hash
+except ImportError:
+    pyc_source_hash = None
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive')
@@ -96,10 +105,30 @@ INDEX_FILE = re.compile(r'.+-([0-9A-Z]{8,16})')
 SWIFTPM_LIFT = frozenset(('database', 'backup', 'secret'))
 # Closed list of cache directories, relative to the home. Exact paths only.
 CACHE_DIRS = frozenset((
-    '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.npm/_cacache',
-    '.bun/install/cache', 'Library/Caches/Homebrew', 'Library/Caches/org.swift.swiftpm',
-    'Library/Developer/Xcode/DerivedData',
+    '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
+    'Library/Caches/uv/archive-v0', '.npm/_cacache', '.bun/install/cache', 'Library/Caches/Homebrew',
+    'Library/Caches/org.swift.swiftpm', 'Library/Developer/Xcode/DerivedData', 'Library/pnpm/store/v11',
 ))
+# The pnpm 11 content store. Only this exact cache entry gets the content proof (pnpm_store_proof).
+PNPM_STORE = 'Library/pnpm/store/v11'
+# The database files a listed cache may hold, by cache path: the cache tool's own regenerable index.
+# Exact on-disk names, at the cache root only, regular files only; every other database name refuses.
+# pnpm 11 keeps its content index in SQLite (WAL mode) at the store root and rebuilds it on install.
+CACHE_OWN_DATABASES = {
+    PNPM_STORE: frozenset(('index.db', 'index.db-wal', 'index.db-shm')),
+}
+# A pnpm content file is files/<2 hex>/<126 hex>[-exec]: the bucket and the name spell its sha512.
+PNPM_BUCKET = re.compile('[0-9a-f]{2}')
+PNPM_CONTENT_NAME = re.compile('([0-9a-f]{126})(-exec)?')
+# pnpm_store_dependents walks each project that uses the store (and each global install folder) for
+# symlinks that pass through the store. Inside a node_modules it lists entries down to
+# .pnpm/<pkg>/node_modules/@scope/<name> (5 levels), counted again from each nested node_modules; outside
+# one it walks every folder. Past the depth or the entry budget (registrations included) it refuses.
+NODE_MODULES_REACH = 5
+MAX_DEPENDENT_DEPTH = 64
+MAX_DEPENDENT_ENTRIES = 2_000_000
+# More symlinks than this in one resolution is a loop (macOS stops at 32): nothing resolves through it.
+MAX_SYMLINK_HOPS = 40
 # An entry equal to or inside one of these (relative to the home) is refused whatever its kind.
 # Compared case-folded and NFC-normalised: APFS is case- and normalisation-insensitive.
 PROTECTED_ROOTS = (
@@ -120,9 +149,39 @@ DENY_PATTERNS = {
                'id_*', '*.p12', '*.pfx', '*.keychain*', '*.kdbx', '.netrc', '.npmrc', '.pypirc',
                'auth.json'),
 }
+NAME_PATTERNS = frozenset(pattern for patterns in DENY_PATTERNS.values() for pattern in patterns)
 DENY_CLASSES = frozenset(DENY_PATTERNS) | {'session history'}
+# Names no content proof exempts: neither a uv RECORD row (PackageRecords) nor the pnpm store proof
+# (pnpm_store_proof). A RECORD is a consistency proof against accidents, not a signature, and the pnpm
+# proof shows an entry is a content-addressed copy pnpm wrote, not where the bytes came from (a local
+# tarball or cached build output lands there too). So these stay refused, and in the pnpm store the
+# folders above them stay unproven too. Key and credential names (case-folded fnmatch) apply to files and
+# folders. The database rule applies only to a regular file whose name ends in a database suffix,
+# optionally followed by its -wal, -shm or -journal companion; a database word mid-name
+# (expo.modules.sqlite-58.0.18.pom) and a folder named like a database follow the normal proof.
+NEVER_EXEMPT = ('.env*', '.netrc', '.npmrc', '.pypirc', 'auth.json', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*',
+                '*.kdbx', '*.keychain*', '*.p12', '*.pfx')
+NEVER_EXEMPT_DATABASE = re.compile(r'.*\.(?:sqlite3?|db|realm|duckdb|lmdb)(?:-wal|-shm|-journal)?', re.DOTALL)
 MODEL_DIRS = {'models', 'model', 'huggingface', 'hub', 'weights'}
 SESSION_DIRS = {'sessions', 'projects'}
+# A Python site path file (*.pth that site.py reads) is not a model. Real ones are 18-151 bytes; the
+# bound leaves room for hundreds of path lines and none for weights hidden as text.
+MAX_PATH_FILE_BYTES = 64 * 1024
+MODEL_HEADERS = (b'PK\x03\x04', b'\x80')  # torch.save's zip container; a pickle protocol 2+ header
+# Legacy (non-zip) torch.save pickles this number first. Protocols 0 and 1 write it as printable text
+# (L119547037146038801333356L, or I...), so a text file holding its digits anywhere is a model.
+TORCH_LEGACY_MAGIC = b'%d' % 0x1950a86a20f9469cfc6c
+# kind cache only: a package file is one that a *.dist-info/RECORD in the same uv archive entry
+# (<uv>/archive-v0/<id>/: an unpacked wheel or an environment) lists with its sha256 and size.
+# Value: how many leading parts of a path below the cache name its entry.
+UV_CACHES = {'.cache/uv': 2, 'Library/Caches/uv': 2, '.cache/uv/archive-v0': 1, 'Library/Caches/uv/archive-v0': 1}
+UV_ARCHIVE = 'archive-v0'
+# Where an entry's RECORDs sit, relative to the entry: its top (a wheel) or an environment's
+# site-packages. A RECORD row is a path relative to its dist-info's parent.
+DIST_INFO_PARENTS = ((), ('lib', 'python3.*', 'site-packages'))
+MAX_RECORD_BYTES = 16 * 1024 * 1024
+# Bytecode for a package file: <dir>/__pycache__/<stem>.<tag>[.opt-1|.opt-2].pyc beside <dir>/<stem>.py.
+PYC_NAME = re.compile(r'([^.]+)\.[^.]+(?:\.opt-[12])?\.pyc')
 LARGE_BIN = 100 * 1024 * 1024
 MAX_ZIP_BYTES = 4 * 1024 ** 3
 PREVIEW_MAX_AGE = 24 * 3600
@@ -180,14 +239,14 @@ def home_dir():
     return Path(home)
 
 
-def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=frozenset()):
+def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=frozenset(), names=True):
     """The first deny class the name falls in, among labels (None = every class), ignoring the
-    name patterns in skip."""
+    name patterns in skip. names=False checks only the size and folder rules after the patterns."""
     def on(label):
         return labels is None or label in labels
     folded = name.casefold()
     for label, patterns in DENY_PATTERNS.items():
-        if on(label) and any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns if pattern not in skip):
+        if names and on(label) and any(fnmatch.fnmatchcase(folded, pattern) for pattern in patterns if pattern not in skip):
             return label
     lowered = {part.casefold() for part in ancestors}
     if on('model') and is_file and folded.endswith('.bin') and (lowered & MODEL_DIRS or (size or 0) > LARGE_BIN):
@@ -195,6 +254,316 @@ def deny_class(name, ancestors, size=None, is_file=False, labels=None, skip=froz
     if on('session history') and is_file and folded.endswith('.jsonl') and lowered & SESSION_DIRS:
         return 'session history'
     return None
+
+
+def never_exempt(name, is_file):
+    """'secret' for a NEVER_EXEMPT name (case-folded), 'database' for a regular file whose name ends in
+    a database suffix (NEVER_EXEMPT_DATABASE), else None."""
+    folded = name.casefold()
+    if any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_EXEMPT):
+        return 'secret'
+    return 'database' if is_file and NEVER_EXEMPT_DATABASE.fullmatch(folded) else None
+
+
+def read_regular(dir_fd, name, info, limit):
+    """At most limit + 1 bytes of the regular file name, opened without following links; it must
+    be the file info describes."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as handle:
+        now = os.fstat(handle.fileno())
+        if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now):
+            raise Refused(f'{name} changed while it was read')
+        return handle.read(limit + 1)
+
+
+def is_site_path_file(dir_fd, name, info):
+    """A small UTF-8 text file whose every non-blank line is a comment, an import line (site.py runs
+    those) or a printable path. Anything else, including a zip or pickle header or the legacy torch
+    magic number anywhere, stays a model."""
+    if info.st_size > MAX_PATH_FILE_BYTES:
+        return False
+    try:
+        data = read_regular(dir_fd, name, info, MAX_PATH_FILE_BYTES)
+        text = data.decode('utf-8')
+    except (OSError, UnicodeDecodeError, Refused):
+        return False
+    if (len(data) > MAX_PATH_FILE_BYTES or b'\0' in data or data.startswith(MODEL_HEADERS)
+            or TORCH_LEGACY_MAGIC in data):
+        return False
+    for line in text.split('\n'):
+        line = line.removesuffix('\r')
+        if line.strip(' \t') and not (line.startswith(('#', 'import ', 'import\t')) or line.isprintable()):
+            return False
+    return True
+
+
+def open_matches(dir_fd, pattern, prefix=()):
+    """Yield (parts, fd) for each directory below dir_fd whose path matches pattern, one fnmatch
+    pattern per part, opened without following links. Each fd opened here is closed after its yield."""
+    if not pattern:
+        yield prefix, dir_fd
+        return
+    for name in sorted(os.listdir(dir_fd)):
+        if not fnmatch.fnmatchcase(name, pattern[0]):
+            continue
+        try:
+            fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        except OSError:
+            continue
+        try:
+            yield from open_matches(fd, pattern[1:], prefix + (name,))
+        finally:
+            os.close(fd)
+
+
+def record_path(field, parent):
+    """The path relative to the entry that a RECORD row's raw path field names, from a dist-info
+    sitting in parent; None when the field is invalid: absolute, ending in /, with an empty or .
+    component, a backslash or a NUL, or a .. anywhere except a leading run that climbs from parent
+    and stays inside the entry (an environment's ../../../bin/<script>). It is checked before it is
+    joined, so no spelling of a folder (RECORD/, RECORD/., RECORD/x/..) collapses into a file's path."""
+    parts = field.split('/')
+    climb = next((i for i, part in enumerate(parts) if part != '..'), len(parts))
+    rest = parts[climb:]
+    if not rest or climb > len(parent) or '\\' in field or '\0' in field or {'', '.', '..'} & set(rest):
+        return None
+    return '/'.join(tuple(parent[:len(parent) - climb]) + tuple(rest))
+
+
+def record_rows(data, parent):
+    """{path relative to the entry: the row's fields after the path, as stated (any hash and size,
+    usable or not), or None for a path listed twice} from one RECORD whose dist-info sits in parent.
+    None when it is not UTF-8, holds a byte-order mark anywhere (pip and uv never write one, and it
+    is not stripped), fails strict CSV parsing anywhere, or has a row whose path field is invalid
+    (record_path). Such a RECORD is incomplete evidence: PackageRecords.read then proves nothing in
+    its entry, since its unread rows may have contradicted the others."""
+    try:
+        text = data.decode('utf-8')
+        if '\ufeff' in text:
+            return None
+        rows = {}
+        for row in csv.reader(io.StringIO(text, newline=''), strict=True):  # a quoted path keeps its newlines
+            if not row:
+                continue
+            path = record_path(row[0], parent)
+            if path is None:
+                return None
+            rows[path] = None if path in rows else tuple(row[1:])  # listed twice: no row counts
+    except (UnicodeDecodeError, csv.Error, ValueError):
+        return None
+    return rows
+
+
+def usable_row(stated):
+    """(size, sha256 bytes) from a row's stated (hash, size) when both are well formed, else None."""
+    if stated is None or len(stated) != 2 or not stated[0].startswith('sha256=') or not re.fullmatch('[0-9]+', stated[1]):
+        return None
+    encoded = stated[0][7:]
+    if not re.fullmatch('[A-Za-z0-9_-]{43}', encoded):
+        return None
+    return int(stated[1]), base64.urlsafe_b64decode(encoded + '=')
+
+
+def pyc_header_matches(header, source, source_size):
+    """header (a pyc's first 16 bytes) is a pyc header bound to the source: timestamp-based with the
+    source's size, or hash-based with its keyed source hash. source() returns the source bytes."""
+    if len(header) != 16 or header[2:4] != b'\r\n':
+        return False
+    flags = int.from_bytes(header[4:8], 'little')
+    if flags == 0:
+        return int.from_bytes(header[12:16], 'little') == source_size & 0xFFFFFFFF
+    if flags in (1, 3) and pyc_source_hash is not None:
+        data = source()
+        return data is not None and pyc_source_hash(int.from_bytes(header[:4], 'little'), data) == header[8:16]
+    return False
+
+
+class PackageRecords:
+    """For kind cache on a uv cache: which walked files are package files, from the RECORDs of
+    each archive-v0/<id>/ entry, read through the bound root fd without following links. Any doubt
+    means not a package file, and then every check applies. A proven file is a RECORD row's file,
+    a RECORD that lists itself as exactly <dist-info>/RECORD,,, or unlisted bytecode bound to a
+    proven .py (PYC_NAME). Listed and proven differ: a listed file is judged by its rows alone."""
+
+    def __init__(self, root_fd, depth):
+        self.root_fd, self.depth, self.stated, self.records = root_fd, depth, {}, {}
+        self.unproven = set()  # folders (relative to the cache) holding anything not a package file
+        self.flagged = set()  # folders inside an entry whose own name hits a deny class
+        self.pending = []  # (rel, label, folders): refused only if one of folders holds an unproven file
+
+    def entry_of(self, parts):
+        if len(parts) <= self.depth or (self.depth == 2 and parts[0] != UV_ARCHIVE):
+            return None
+        return tuple(parts[:self.depth])
+
+    def judge(self, rel, name, ancestors, info, dir_fd, label, deny_labels, deny_skip):
+        """The deny label once package proof applies. A package file is exempt from the name
+        classes; the large-binary rule still holds. A folder inside an entry whose name hits a deny
+        class, and a model or session folder rule, only lift when every file at any depth under
+        that folder is a package file (settled in finish). A NEVER_EXEMPT name is never proven."""
+        parts = rel.split('/')
+        above = ['/'.join(parts[:i + 1]) for i in range(len(parts) - 1)]
+        folders = {kind: [above[i] for i, part in enumerate(parts[:-1]) if part.casefold() in dirs]
+                   for kind, dirs in (('model', MODEL_DIRS), ('session history', SESSION_DIRS))}
+        never = never_exempt(name, stat.S_ISREG(info.st_mode)) if label is not None else None
+        if stat.S_ISDIR(info.st_mode):
+            if never or label is None or self.entry_of(parts) is None:
+                return never or label
+            self.flagged.add(rel)
+            self.pending.append((rel, label, [rel]))
+            return None
+        needs = label is not None or any(folders.values()) or not self.flagged.isdisjoint(above)
+        proven = needs and not never and stat.S_ISREG(info.st_mode) and self.proves(parts, dir_fd, name, info)
+        if needs and not proven:
+            self.unproven.update(above)
+        if label is None or not proven:
+            return never or label
+        label = deny_class(name, ancestors, info.st_size, True, deny_labels, deny_skip, names=False)
+        if label is None:
+            return None
+        if (label == 'model' and info.st_size > LARGE_BIN) or not folders[label]:
+            return label  # the large-binary rule, or a folder above the cache
+        self.pending.append((rel, label, folders[label]))
+        return None
+
+    def finish(self):
+        for rel, label, folders in self.pending:
+            if self.unproven.intersection(folders):
+                raise Refused(f'contains {label} ({rel}): its folder holds a file no RECORD proves')
+
+    def proves(self, parts, dir_fd, name, info):
+        """The file is proven: the RECORDs in its entry list it, every row for it states the same
+        usable sha256 and size, and the file matches them; or it is a RECORD read as proof whose
+        own row is exactly <dist-info>/RECORD,,; or, listed by no RECORD, it is bytecode bound to a
+        proven source. A listed file whose rows prove nothing never falls back to the bytecode rule."""
+        entry = self.entry_of(parts)
+        if entry is None:
+            return False
+        if entry not in self.stated:
+            self.stated[entry], self.records[entry] = self.read(entry)
+        inner = '/'.join(parts[len(entry):])
+        if inner in self.stated[entry]:
+            record = self.records[entry].get(inner)
+            if record is not None:
+                return all(getattr(info, field) == getattr(record, field)
+                           for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_mode'))
+            return self.listed(usable_row(self.stated[entry][inner]), dir_fd, name, info) is not None
+        return self.proves_bytecode(entry, parts, dir_fd, name, info)
+
+    @staticmethod
+    def listed(want, dir_fd, name, info, keep=False):
+        """True (or the bytes, when keep) if the regular file name is info and has want's
+        (size, sha256); else None."""
+        if want is None or info.st_size != want[0]:
+            return None
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+        with os.fdopen(fd, 'rb') as handle:
+            now = os.fstat(handle.fileno())
+            if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now) or now.st_size != want[0]:
+                return None
+            if keep:
+                data = handle.read(want[0] + 1)
+                return data if len(data) == want[0] and hashlib.sha256(data).digest() == want[1] else None
+            return True if hashlib.file_digest(handle, 'sha256').digest() == want[1] else None
+
+    def proves_bytecode(self, entry, parts, dir_fd, name, info):
+        """parts is <dir>/__pycache__/<stem>.<tag>[.opt-N].pyc inside entry, <dir>/<stem>.py is a
+        package file, and the pyc's 16-byte header is bound to that .py (pyc_header_matches)."""
+        match = PYC_NAME.fullmatch(name)
+        if not match or len(parts) < len(entry) + 2 or parts[-2] != '__pycache__' or info.st_size < 16:
+            return False
+        source_name = match[1] + '.py'
+        want = usable_row(self.stated[entry].get('/'.join(parts[len(entry):-2] + [source_name])))
+        if want is None:
+            return False
+        fds = []
+        try:
+            for part in parts[:-2]:
+                fds.append(os.open(part, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
+            if not os.path.samestat(os.stat('__pycache__', dir_fd=fds[-1], follow_symlinks=False), os.fstat(dir_fd)):
+                return False
+            source = os.stat(source_name, dir_fd=fds[-1], follow_symlinks=False)
+            if not stat.S_ISREG(source.st_mode) or self.listed(want, fds[-1], source_name, source) is None:
+                return False
+            header = read_regular(dir_fd, name, info, 16)[:16]
+            return pyc_header_matches(header, lambda: self.listed(want, fds[-1], source_name, source, keep=True),
+                                      source.st_size)
+        except (OSError, Refused):
+            return False
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+    def read(self, entry):
+        """({path relative to the entry: its rows' stated (hash, size) over every RECORD in the entry
+        (DIST_INFO_PARENTS), or None when two rows state anything different, usable or not}; {path of
+        each RECORD read as proof whose own row, the only row any RECORD has for it, is exactly
+        <dist-info>/RECORD,,: its lstat when read}). ({}, {}) when the entry's evidence is incomplete:
+        any RECORD in it that cannot be read (record) or fails record_rows. Then no file in the entry
+        is proven, by a row, a self-row or the bytecode rule."""
+        stated, candidates, fds = {}, {}, []
+        try:
+            for part in entry:
+                fds.append(os.open(part, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
+            for pattern in DIST_INFO_PARENTS:
+                for parent, parent_fd in open_matches(fds[-1], pattern):
+                    for info_dir in sorted(n for n in os.listdir(parent_fd) if n.endswith('.dist-info')):
+                        data, record_info = self.record(parent_fd, info_dir)
+                        rows = None if data is None else record_rows(data, parent)
+                        if rows is None:
+                            return {}, {}
+                        own = posixpath.join(*parent, info_dir, 'RECORD')
+                        if record_info is not None and own in rows:
+                            candidates[own] = record_info
+                        for path, row in rows.items():
+                            stated[path] = row if stated.get(path, row) == row else None
+        except OSError:
+            return {}, {}
+        finally:
+            for fd in fds:
+                os.close(fd)
+        return stated, {own: info for own, info in candidates.items() if stated.get(own) == ('', '')}
+
+    @staticmethod
+    def record(parent_fd, info_dir):
+        """(the bytes of info_dir/RECORD, a regular file reached without links, and its lstat);
+        (b'', None) when the folder info_dir holds no RECORD, which lists nothing; (None, None) when
+        info_dir is not a folder reached without links, or its RECORD is not a readable regular file
+        within MAX_RECORD_BYTES: a RECORD whose rows cannot be read."""
+        try:
+            fd = os.open(info_dir, DIR_FLAGS, dir_fd=parent_fd)
+        except OSError:
+            return None, None
+        try:
+            try:
+                info = os.stat('RECORD', dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return b'', None
+            if not stat.S_ISREG(info.st_mode):
+                return None, None
+            data = read_regular(fd, 'RECORD', info, MAX_RECORD_BYTES)
+            return (None, None) if len(data) > MAX_RECORD_BYTES else (data, info)
+        except (OSError, Refused):
+            return None, None
+        finally:
+            os.close(fd)
+
+
+def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
+    """deny_class for one walked entry, with two narrow exemptions: a Python path file is not a
+    model, and in kind cache on a uv cache a package file is judged by PackageRecords.
+    place = (dir_fd, rel, packages): packages is a PackageRecords, else None."""
+    is_file = stat.S_ISREG(info.st_mode)
+    label = deny_class(name, ancestors, info.st_size, is_file, deny_labels, deny_skip)
+    if place is None:
+        return label
+    dir_fd, rel, packages = place
+    if (label == 'model' and is_file and fnmatch.fnmatchcase(name.casefold(), '*.pth')
+            and is_site_path_file(dir_fd, name, info)):
+        label = deny_class(name, ancestors, info.st_size, is_file, deny_labels, deny_skip | {'*.pth'})
+    if packages is None:
+        return label
+    return packages.judge(rel, name, ancestors, info, dir_fd, label, deny_labels, deny_skip)
 
 
 # ---------------------------------------------------------------- manifest shape
@@ -511,19 +880,321 @@ def identity_row(rel, info):
     return [rel, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode]
 
 
+def stat_key(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode
+
+
+def unlink_key(info):
+    """What a regular file must still be right before its unlink: any write changes the ctime, even one
+    that keeps the inode, the size and (put back with utime) the mtime. A new or removed hard link changes
+    the link count (and the ctime)."""
+    return (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode), info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            info.st_nlink)
+
+
+def store_digest(dir_fd, name, info):
+    """sha512 hex of the regular file name in dir_fd, which must still be the file info describes."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as handle:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise Refused(f'{name} changed while it was read')
+        digest = hashlib.file_digest(handle, 'sha512').hexdigest()
+        if stat_key(os.fstat(fd)) != stat_key(info):
+            raise Refused(f'{name} changed while it was read')
+    return digest
+
+
+def pnpm_store_proof(bound):
+    """Which entries in the pnpm v11 store are pnpm's own copies of package content, proven by hash.
+
+    A regular file at files/<hh>/<rest> is proven when its sha512 is <hh><rest> (minus a trailing
+    -exec). A regular file under links/ is proven when its sha512 and size are those of a proven
+    files/ entry. A folder under files/ or links/ is proven when every non-folder entry below it, at
+    any depth, is a proven file; an empty folder holds no bytes and counts as proven. Returns
+    ({rel: stat_key} for proven files and folders, a sha256 over every proven file's sha512,
+    {rel: (unlink_key, sha512 this walk read or None)} for every regular file in the store; files outside
+    files/ and links/ are not hashed). An entry is treated as proven later only while its stat still
+    equals the key recorded here, and removal unlinks a file only while it still equals its unlink key
+    (remove_contents: a hard link to a file already unlinked in the run is held to the sha512 instead of
+    the ctime)."""
+    hashed, digests, folders, others, unlink_keys = {}, {}, {}, [], {}
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        parts = rel.split('/')
+        if stat.S_ISREG(info.st_mode):
+            unlink_keys[rel] = unlink_key(info), None
+        if parts[0] not in ('files', 'links') or len(parts) == 1:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            folders[rel] = stat_key(info)
+        elif stat.S_ISREG(info.st_mode):
+            key = stat_key(info)
+            if key not in digests:  # a hard-linked copy is read once
+                digests[key] = store_digest(fd, name, info)
+            hashed[rel] = key, digests[key]
+            unlink_keys[rel] = unlink_key(info), digests[key]
+        else:
+            others.append(rel)
+
+    def named_by_hash(rel, digest):
+        parts = rel.split('/')
+        match = len(parts) == 3 and PNPM_BUCKET.fullmatch(parts[1]) and PNPM_CONTENT_NAME.fullmatch(parts[2])
+        return bool(match) and parts[1] + match.group(1) == digest
+
+    content = {(digest, key[3]) for rel, (key, digest) in hashed.items()
+               if rel.startswith('files/') and named_by_hash(rel, digest)}
+
+    def never_exempt(rel):
+        folded = rel.rsplit('/', 1)[-1].casefold()
+        return any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_EXEMPT)
+
+    def is_proven(rel, key, digest):  # rel is a regular file
+        if never_exempt(rel) or NEVER_EXEMPT_DATABASE.fullmatch(rel.rsplit('/', 1)[-1].casefold()):
+            return False
+        if rel.startswith('files/'):
+            return named_by_hash(rel, digest)
+        return (digest, key[3]) in content
+
+    proven = {rel: value for rel, value in hashed.items() if is_proven(rel, *value)}
+    tainted = set()
+    unproven = others + [rel for rel in hashed if rel not in proven] + [rel for rel in folders if never_exempt(rel)]
+    for rel in unproven:
+        parts = rel.split('/')
+        tainted.update('/'.join(parts[:depth]) for depth in range(2, len(parts)))
+    keys = {rel: key for rel, (key, _) in proven.items()}
+    keys.update((rel, key) for rel, key in folders.items() if rel not in tainted and not never_exempt(rel))
+    digest = hashlib.sha256()
+    for rel in sorted(proven):
+        digest.update(canonical_json([rel, proven[rel][1]]) + b'\n')
+    return keys, digest.hexdigest(), unlink_keys
+
+
+def home_short(path, home):
+    path = os.path.normpath(path)
+    return '~' + path[len(str(home)):] if path == str(home) or path.startswith(str(home) + '/') else path
+
+
+def pnpm_store_dependents(bound, home):
+    """Refuse while anything outside the store resolves through it (links/ is pnpm's global virtual store).
+
+    The roots are the live targets of the projects/ registration symlinks (resolved from the link's own
+    folder; a target that does not exist is a stale registration and is skipped) and the global install
+    folders ~/Library/pnpm/global and $PNPM_HOME/global. A root whose own resolution passes through the
+    store refuses before it is opened. Each root is walked without following symlinks: every folder
+    outside node_modules (except .git), and NODE_MODULES_REACH levels inside each node_modules, counted
+    again from each nested one. A symlink named node_modules is resolved and walked as a node_modules.
+    A symlink is a dependent when any hop of its resolution (a symlink followed on the way, or where it
+    ends) lies in the store, judged by folder identity. A folder reached again (through a symlinked
+    node_modules, or as a nested root) is walked again whenever the new visit lists more than every earlier
+    one did, charging the same entry budget. A bound reached (registrations count against the entry budget),
+    an unreadable folder, a projects entry that is not a real folder or a registration that is not a symlink
+    refuses: the walk cannot rule them out."""
+    store_id = (bound.info.st_dev, bound.info.st_ino)
+    try:
+        links = os.stat('links', dir_fd=bound.root_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(links.st_mode):
+            raise Refused('cannot prove nothing links into the store: links is not a folder')
+    except FileNotFoundError:
+        pass  # a link can still pass through any other store path, and projects is still checked
+    roots, root_ids, visits, inside, hits, count = [], set(), {}, {}, {}, [0]
+
+    def unproven(why):
+        return Refused(f'cannot prove nothing links into the store: {why}')
+
+    def unreadable(path, error):
+        return unproven(f'cannot read {home_short(path, home)} ({error.strerror})')
+
+    def charge(label):
+        count[0] += 1
+        if count[0] > MAX_DEPENDENT_ENTRIES:
+            raise unproven(f'more than {MAX_DEPENDENT_ENTRIES} entries to check (at {label})')
+
+    def in_store(path):
+        """path (resolved, existing) is the store or inside it, by (st_dev, st_ino): alias spellings such as a
+        firmlink or a case variant count too."""
+        if path not in inside:
+            info = os.stat(path)
+            parent = os.path.dirname(path)
+            inside[path] = (info.st_dev, info.st_ino) == store_id or (parent != path and in_store(parent))
+        return inside[path]
+
+    def resolve(folder, parts):
+        """Follow parts from folder (a path with no symlinks in it) one component at a time, as the kernel
+        does. Returns (end, through): end is where it lands (its tail may not exist; None for a loop) and
+        through is whether a symlink followed on the way sits in the store, a '..' leaves a store folder
+        (the path goes through the store and back out) or end lies in it."""
+        pending, followed, leading = list(parts), 0, True
+        while pending:
+            part = pending.pop(0)
+            if part in ('', '.'):
+                continue
+            if part == '..':
+                # A leading '..' climbs out of the starting folder itself (a registration starts in projects/).
+                if not leading and in_store(folder):
+                    return None, True  # the path walks into a store folder and back out
+                folder = os.path.dirname(folder)
+                continue
+            leading = False
+            candidate = os.path.join(folder, part)
+            try:
+                info = os.lstat(candidate)
+            except (FileNotFoundError, NotADirectoryError):
+                return os.path.normpath(os.path.join(candidate, *pending)), in_store(folder)
+            except OSError as error:
+                raise unreadable(candidate, error) from None
+            if not stat.S_ISLNK(info.st_mode):
+                folder = candidate
+                continue
+            if in_store(folder):
+                return None, True  # this hop is a symlink inside the store
+            followed += 1
+            if followed > MAX_SYMLINK_HOPS:
+                return None, False
+            try:
+                target = os.readlink(candidate)
+            except OSError as error:
+                raise unreadable(candidate, error) from None
+            if target.startswith('/'):
+                folder = '/'
+            pending[:0] = target.split('/')
+        return folder, in_store(folder)
+
+    def add_root(folder, parts, label):
+        end, through = resolve(folder, parts)
+        if through:
+            raise Refused(f'in use: {label} resolves into the store')
+        if end is None:
+            return  # a symlink loop: nothing is installed through it
+        try:
+            info = os.stat(end)
+        except (FileNotFoundError, NotADirectoryError):
+            return  # a stale registration, or no global installs
+        except OSError as error:
+            raise unreadable(end, error) from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise unproven(f'{label} is not a folder')
+        if (info.st_dev, info.st_ino) not in root_ids:
+            root_ids.add((info.st_dev, info.st_ino))
+            roots.append((end, info, label))
+
+    try:
+        projects = os.open('projects', DIR_FLAGS, dir_fd=bound.root_fd)
+    except FileNotFoundError:
+        projects = None
+    except OSError:
+        raise unproven('projects is not a folder') from None
+    if projects is not None:
+        try:
+            for name in sorted(os.listdir(projects)):
+                charge(f'projects/{name}')
+                if not stat.S_ISLNK(os.stat(name, dir_fd=projects, follow_symlinks=False).st_mode):
+                    raise Refused(f'contains more than symlinks in the pnpm store projects folder (projects/{name})')
+                target = os.readlink(name, dir_fd=projects)
+                add_root('/' if target.startswith('/') else f'{bound.target}/projects', target.split('/'),
+                         home_short(os.path.join(f'{bound.target}/projects', target), home))
+        finally:
+            os.close(projects)
+    pnpm_home = os.environ.get('PNPM_HOME')
+    if pnpm_home and not os.path.isabs(pnpm_home):
+        raise unproven('PNPM_HOME is not an absolute path')
+    for base in [str(home / 'Library/pnpm')] + ([pnpm_home] if pnpm_home else []):
+        path = os.path.join(base, 'global')
+        add_root('/', path.split('/'), home_short(path, home))
+
+    def covered(folder, modules):
+        """True when an earlier visit to this folder (by identity) already listed everything this visit would;
+        otherwise records this visit. modules is None outside node_modules (every level below, .git skipped)
+        or the node_modules level the visit starts at (fewer levels left the higher it is, .git listed), so a
+        visit outside node_modules and one inside never cover each other. Each folder is walked at most
+        NODE_MODULES_REACH + 1 times."""
+        outside, level = visits.get(folder, (False, None))
+        if modules is None:
+            if outside:
+                return True
+            visits[folder] = (True, level)
+        else:
+            if level is not None and level <= modules:
+                return True
+            visits[folder] = (outside, modules)
+        return False
+
+    def enter(info, opener, path, label, depth, modules):
+        if depth + 1 > MAX_DEPENDENT_DEPTH:
+            raise unproven(f'{home_short(path, home)} is more than {MAX_DEPENDENT_DEPTH} folders deep')
+        if covered((info.st_dev, info.st_ino), modules):
+            return  # a nested registered project, another root or an alias: already listed this far down
+        try:
+            sub = opener()
+        except OSError as error:
+            raise unreadable(path, error) from None
+        try:
+            if not os.path.samestat(info, os.fstat(sub)):
+                raise unproven(f'{home_short(path, home)} changed while it was read')
+            walk(sub, path, label, depth + 1, modules)
+        finally:
+            os.close(sub)
+
+    def walk(fd, path, label, depth, modules):
+        try:
+            names = sorted(os.listdir(fd))
+        except OSError as error:
+            raise unreadable(path, error) from None
+        for name in names:
+            charge(label)
+            child = f'{path}/{name}'
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError as error:
+                raise unreadable(child, error) from None
+            if stat.S_ISLNK(info.st_mode):
+                end, through = resolve(path, [name])
+                if through:
+                    hits[label] = hits.get(label, 0) + 1
+                elif name == 'node_modules' and end is not None:
+                    try:
+                        modules_info = os.stat(end)
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue  # a dangling node_modules link: nothing is installed through it
+                    except OSError as error:
+                        raise unreadable(end, error) from None
+                    if stat.S_ISDIR(modules_info.st_mode):
+                        enter(modules_info, lambda end=end: os.open(end, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC),
+                              end, label, depth, 0)
+                continue
+            if not stat.S_ISDIR(info.st_mode) or (modules is None and name == '.git'):
+                continue
+            inner = 0 if name == 'node_modules' else None if modules is None else modules + 1
+            if inner is not None and inner >= NODE_MODULES_REACH:
+                continue
+            enter(info, lambda name=name: os.open(name, DIR_FLAGS, dir_fd=fd), child, label, depth, inner)
+
+    for root, info, label in roots:
+        enter(info, lambda root=root: os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC), root, label, -1, None)
+    if hits:
+        total, names = sum(hits.values()), list(hits)
+        more = f' and {len(names) - 2} more' if len(names) > 2 else ''
+        raise Refused(f'in use: {total} link{"s" if total != 1 else ""} from {", ".join(names[:2])}{more} into the store')
+
+
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
-                 retired=False, lift=None):
+                 retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
-    dropped for one entry. Asset copies keep the full deny lists and are
-    hashed in the same walk that records their identity."""
+    dropped for one entry; own_databases names regular files directly in the root that the
+    database list lets through. store_proof (pnpm_store_proof's keys) exempts a proven entry from
+    the name patterns and a proven folder from the folder rules; projects/ must then hold only
+    symlinks. cache (kind cache) lets a uv cache's package RECORD rows clear the files they prove
+    of the name deny classes. Asset copies keep the full deny lists and are hashed in the same
+    walk that records their identity."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
+    depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
+    packages = PackageRecords(bound.root_fd, depth) if depth else None
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     seen = {}
     size = root_info.st_blocks * 512
     observed = {}
+    proven = set()
     for rel, info, fd, name in walk_fd(bound.root_fd):
         mode = info.st_mode
         parts = rel.split('/')
@@ -533,13 +1204,22 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             raise Refused(f'contains a mount point: {rel}')
         if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
+        if store_proof is not None and parts[0] == 'projects' and len(parts) > 1 and not stat.S_ISLNK(mode):
+            raise Refused(f'contains more than symlinks in the pnpm store projects folder ({rel})')
         if release_tree is None:
+            skip, folders = deny_skip, parts[:-1]
+            if store_proof is not None and store_proof.get(rel) == stat_key(info):
+                proven.add(rel)
+                # The large-binary rule and the folder rules for unproven folders still apply.
+                skip = deny_skip | NAME_PATTERNS
+                folders = [part for level, part in enumerate(folders, 1) if '/'.join(parts[:level]) not in proven]
             labels = deny_labels
             lifted = lift(parts, mode) if lift else frozenset()
             if lifted:
                 labels = (DENY_CLASSES if labels is None else labels) - lifted
-            label = deny_class(name, ancestors + tuple(parts[:-1]), info.st_size, stat.S_ISREG(mode), labels,
-                               deny_skip)
+            label = content_deny(name, ancestors + tuple(folders), info, labels, skip, (fd, rel, packages))
+            if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
+                label = None
             if label:
                 raise Refused(f'contains {label} ({rel})')
         if asset_release is not None and not stat.S_ISREG(mode):
@@ -550,6 +1230,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         key = (info.st_dev, info.st_ino)
         previous = seen.get(key, (info, 0))
         seen[key] = (info, previous[1] + 1)
+    if packages is not None:
+        packages.finish()
     for info, links in seen.values():
         if stat.S_ISDIR(info.st_mode) or info.st_nlink <= links:
             size += info.st_blocks * 512
@@ -818,41 +1500,70 @@ MAX_RECEIPT_BYTES = 16 * 1024 * 1024
 RECEIPT_FILES = ('verify.json', 'recovery.json', 'MANIFEST.json', 'receipt.json', 'held.tsv', 'pack.json')
 
 
-def read_archive_records(folder):
-    """Read the proof as regular files through one directory fd. Never echo private values."""
+def open_receipt_dir(folder):
     try:
         fd = open_parent(folder)
         try:
-            directory = open_dir(folder.name, fd, folder)
+            return open_dir(folder.name, fd, folder)
         finally:
             os.close(fd)
     except (Refused, OSError):
         raise Refused('verified-archive: cannot open receipt_dir without symlinks') from None
+
+
+def read_record(directory, name):
+    """(sha256 of the bytes, parsed record) of one receipt file read through the folder fd; held.tsv
+    parses to None. Any defect raises OSError, ValueError, Refused or RecursionError."""
+    check_spelling(directory, name, name)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError
+        data = stream.read(MAX_RECEIPT_BYTES + 1)
+    if len(data) > MAX_RECEIPT_BYTES:
+        raise ValueError
+    text = data.decode('utf-8')
+    if name == 'held.tsv':
+        if text.splitlines() != ['path\treasons']:
+            raise ValueError
+        return sha256_bytes(data), None
+    return sha256_bytes(data), json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+
+
+def read_archive_records(folder):
+    """Read the proof as regular files through one directory fd. Never echo private values."""
+    directory = open_receipt_dir(folder)
     records, pins = {}, {}
     try:
         for name in RECEIPT_FILES:
             try:
-                check_spelling(directory, name, name)
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
-                with os.fdopen(fd, 'rb') as stream:
-                    if not stat.S_ISREG(os.fstat(fd).st_mode):
-                        raise ValueError
-                    data = stream.read(MAX_RECEIPT_BYTES + 1)
-                if len(data) > MAX_RECEIPT_BYTES:
-                    raise ValueError
-                pins[name] = sha256_bytes(data)
-                text = data.decode('utf-8')
-                if name == 'held.tsv':
-                    if text.splitlines() != ['path\treasons']:
-                        raise ValueError
-                else:
-                    records[name] = json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+                pins[name], record = read_record(directory, name)
             except (OSError, ValueError, Refused, RecursionError):
                 raise Refused(f'verified-archive: missing, unreadable or invalid {name}'
                               + (' (possible scanner HOLD)' if name == 'held.tsv' else '')) from None
+            if name != 'held.tsv':
+                records[name] = record
     finally:
         os.close(directory)
-    return records, sha256_bytes(canonical_json(pins))
+    return records, sha256_bytes(canonical_json(pins)), pins
+
+
+def readable_records(folder):
+    """Every JSON receipt file that can be read and parsed on its own; the rest are left out."""
+    try:
+        directory = open_receipt_dir(folder)
+    except Refused:
+        return {}
+    records = {}
+    try:
+        for name in RECEIPT_FILES:
+            try:
+                records[name] = read_record(directory, name)[1]
+            except (OSError, ValueError, Refused, RecursionError):
+                continue
+    finally:
+        os.close(directory)
+    return records
 
 
 def archive_members(rows, label):
@@ -869,7 +1580,7 @@ def archive_members(rows, label):
 
 
 def archive_index(folder, repo):
-    records, pin = read_archive_records(folder)
+    records, pin, pins = read_archive_records(folder)
     verify, recovery = records['verify.json'], records['recovery.json']
     manifest, pack = records['MANIFEST.json'], records['pack.json']
     scans = records['receipt.json']
@@ -890,13 +1601,24 @@ def archive_index(folder, repo):
     # The verify step records the archive, but leaves local_path null. The pack step
     # records the source. Require both links, including the scanner's absolute root.
     source, archive = Path(manifest['source']), Path(verify['archive'])
-    archive_require(source.is_relative_to(repo / 'docs.local') and '..' not in source.parts
-                    and str(source) == manifest['source'] == pack['local_path'] == scan['root']
-                    and source.name == manifest['unit'] and folder.name == repo.name,
-                    'receipt unit does not match the repository source')
+    # A staged receipt (MANIFEST.json carries stage and units) packed a copy of the source, so the
+    # pack and the scanner name the stage, not the source. Detected by its fields, never by path.
+    staged = 'stage' in manifest and 'units' in manifest
+    if staged:
+        packed = staged_root(manifest, pack, scan, source)
+        archive_require(source.is_relative_to(repo / 'docs.local') and '..' not in source.parts
+                        and str(source) == manifest['source']
+                        and source.name == manifest['unit'] and folder.name == repo.name,
+                        'receipt unit does not match the repository source')
+    else:
+        packed = source
+        archive_require(source.is_relative_to(repo / 'docs.local') and '..' not in source.parts
+                        and str(source) == manifest['source'] == pack['local_path'] == scan['root']
+                        and source.name == manifest['unit'] and folder.name == repo.name,
+                        'receipt unit does not match the repository source')
     download = Path(recovery['download'])
     archive_require(archive.is_absolute() and str(archive) == pack['archive'] == verify['archive'] == manifest['local']
-                    and verify['local_path'] in (None, str(source))
+                    and verify['local_path'] in (None, str(packed))
                     and Path(manifest['archive']).name == archive.name == download.name
                     and download.is_absolute() and '..' not in archive.parts and '..' not in download.parts
                     and archive != download, 'archive path mismatch')
@@ -917,14 +1639,340 @@ def archive_index(folder, repo):
                     and all(type(n) is int and n == total for n in
                             (manifest['total_bytes'], recovery['bytes'], pack['source_bytes'])),
                     'member count or byte total mismatch')
-    return source, members, pin
+    units = None
+    if staged:
+        units = StagedUnits(folder, manifest, pack, recovery, pins, source, packed, archive, download, members,
+                            repo)
+    return source, members, pin, units
+
+
+# ---------------------------------------------------------------- staged receipts (verified-archive)
+# A staged receipt archived a copy of the source (the stage), split into units. The chain, each link
+# required: original == staged copy (size and sha256, per member, a whole unit at a time); the stage
+# == the pack manifest (bound by pack.json manifest_sha256); the pack == the Drive download (the
+# verify/recovery checks shared with the direct shape). Any break refuses every target in the unit.
+
+def staged_require(ok, message):
+    archive_require(ok, 'staged receipt: ' + message)
+
+
+def clean_absolute(text):
+    return (isinstance(text, str) and os.path.isabs(text) and os.path.normpath(text) == text
+            and '..' not in Path(text).parts and not any(c in text for c in '\0\n\r'))
+
+
+def staged_root(manifest, pack, scan, source):
+    """The stage path: absolute, clean, named like the source, and the root the pack and scanner read."""
+    stage = manifest['stage']
+    staged_require(clean_absolute(stage) and Path(stage).name == source.name and Path(stage) != source
+                   and not source.is_relative_to(stage), 'stage is not a clean absolute copy path of the source')
+    staged_require(pack['local_path'] == stage, 'pack.json local_path is not the stage')
+    staged_require(scan['root'] == stage, 'receipt.json root is not the stage')
+    return Path(stage)
+
+
+def read_bound_file(path):
+    """A proof file's bytes, reached from / without symlinks; regular, at most MAX_RECEIPT_BYTES."""
+    target = Path(path)
+    fd = open_parent(target)
+    try:
+        handle = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+    finally:
+        os.close(fd)
+    with os.fdopen(handle, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise ValueError('not a regular file')
+        data = stream.read(MAX_RECEIPT_BYTES + 1)
+    if len(data) > MAX_RECEIPT_BYTES:
+        raise ValueError('too large')
+    return data
+
+
+def open_root(path):
+    """A directory fd reached from / without symlinks."""
+    fd = open_parent(path)
+    try:
+        return open_dir(path.name, fd, path)
+    finally:
+        os.close(fd)
+
+
+def overlaps(first, second):
+    """Equal or nested either way, compared as APFS compares names."""
+    a, b = fold(str(first)), fold(str(second))
+    return a == b or a.startswith(b.rstrip('/') + '/') or b.startswith(a.rstrip('/') + '/')
+
+
+def overlaps_by_identity(first, second):
+    """Equal or nested either way, judged by (st_dev, st_ino), so another spelling of either path
+    cannot hide the overlap. An error counts as an overlap (fail closed)."""
+    try:
+        one, two = present(first), present(second)
+        if one is None or two is None:
+            return False
+        if (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino):
+            return True
+        return ((stat.S_ISDIR(one.st_mode) and inside_by_identity(str(second), one))
+                or (stat.S_ISDIR(two.st_mode) and inside_by_identity(str(first), two)))
+    except (Refused, OSError):
+        return True
+
+
+class StagedUnits:
+    """The staged-shape index of one receipt folder: every link that holds for the receipt as a whole,
+    checked once, and each unit's verdict, computed the first time a target in it is checked."""
+
+    def __init__(self, folder, manifest, pack, recovery, pins, source, stage, archive, download, members, repo):
+        self.source, self.stage, self.members, self.verdicts = source, stage, members, {}
+        # (st_dev, st_ino) of the stage and the source, from this run's binding open. Every later member
+        # read opens the root again and must land on this same pair (open_bound): two stats from one
+        # run, so a reboot's new st_dev never matters.
+        self.bound_ids = {}
+        self.bind_pack_manifest(manifest, pack, pins, archive, members)
+        for role, path in (('stage', stage), ('source', source)):
+            if role not in self.bound_ids:
+                self.bind(role, path)
+        listing = pack['listing']
+        staged_require(all(clean_absolute(p) for p in (listing, recovery['download'], str(archive))),
+                       'pack listing, archive or download path is not clean and absolute')
+        # Never eligible, and a unit that overlaps any of them refuses whole. The repository's
+        # docs.local/collab holds active collab files, which no receipt authorizes removing.
+        self.hazards = [('stage', stage), ('receipt folder', folder), ('verify folder', download.parent),
+                        ('verify download', download), ('archive', archive), ('pack listing', Path(listing)),
+                        ('active collab folder', repo / 'docs.local' / 'collab')]
+        if self.pack_manifest is not None:
+            self.hazards.append(('pack manifest', self.pack_manifest))
+        self.unit_of = self.partition(manifest['units'], members)
+        self.by_unit = {}
+        for rel, unit in self.unit_of.items():
+            self.by_unit.setdefault(unit, []).append(rel)
+
+    def bind_pack_manifest(self, manifest, pack, pins, archive, members):
+        """Bind MANIFEST.json to the pack through pack.json manifest_sha256. That is the sha256 of the
+        manifest the pack step wrote (BrainLayer drive_archive pack(): pack.json manifest), which lists
+        every packed entry with its sha256; when it is MANIFEST.json itself, its bytes are enough."""
+        expected = pack['manifest_sha256']
+        staged_require(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected),
+                       'pack.json has no manifest_sha256')
+        self.pack_manifest = None
+        if pins['MANIFEST.json'] == expected:
+            return
+        path = pack['manifest']
+        staged_require(clean_absolute(path), 'pack.json manifest is not a clean absolute path')
+        try:
+            data = read_bound_file(path)
+        except (OSError, ValueError, Refused):
+            raise Refused('verified-archive: staged receipt: the pack manifest is missing or unreadable') from None
+        staged_require(sha256_bytes(data) == expected, 'the pack manifest differs from pack.json manifest_sha256')
+        try:
+            packed = json.loads(data.decode('utf-8'), object_pairs_hook=unique_object, parse_constant=invalid_constant)
+        except (ValueError, RecursionError):
+            raise Refused('verified-archive: staged receipt: the pack manifest is not valid JSON') from None
+        staged_require(isinstance(packed, dict) and packed['local_path'] == manifest['stage']
+                       and packed['archive'] == str(archive) and packed['archive_sha256'] == pack['sha256']
+                       and packed['held'] == pack['held'], 'the pack manifest names another pack')
+        files = {}
+        for row in packed['entries']:
+            staged_require(row['kind'] in ('d', 'f'), 'the pack manifest lists a link or special entry')
+            if row['kind'] == 'f':
+                staged_require(row['rel'] not in files, 'the pack manifest lists a file twice')
+                files[row['rel']] = row['size'], row['sha256']
+        staged_require(files == members, 'MANIFEST.json disagrees with the pack manifest')
+        info = self.bind('stage', self.stage)
+        # The stage is the directory the pack read: the same path (local_path == stage, above) and the
+        # same inode. The recorded dev is not compared: macOS numbers a volume's st_dev at mount time,
+        # so it changes across a reboot, and the pack manifest records no reboot-stable volume id.
+        root = packed['root']
+        staged_require(isinstance(root, dict) and type(root.get('ino')) is int and root['ino'] == info.st_ino,
+                       'the stage is not the directory the pack read')
+        self.pack_manifest = Path(path)
+
+    def bind(self, role, path):
+        """Open the root once, without symlinks, and record its (st_dev, st_ino) for this run."""
+        try:
+            fd = open_root(path)
+            try:
+                info = os.fstat(fd)
+            finally:
+                os.close(fd)
+        except (OSError, Refused):
+            raise Refused(f'verified-archive: staged receipt: cannot open the {role} without symlinks') from None
+        self.bound_ids[role] = (info.st_dev, info.st_ino)
+        return info
+
+    def open_bound(self, role, path):
+        """A fresh fd for the root, refused unless it is the directory bound at the start of this run.
+        Every member read walks from this fd, so a directory swapped in after the binding (even on the
+        same volume) can never supply the bytes."""
+        fd = open_root(path)
+        try:
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) != self.bound_ids[role]:
+                raise Refused(f'the {role} is not the directory bound at the start of this run')
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def check_source(self, bound, rel):
+        """The bound source is the directory that holds the bound target: climb '..' from the target's
+        parent fd (identity, never spelling) once per folder in rel and land on the source's bound pair.
+        The unit check then reads the target's own original, and its siblings, from that directory."""
+        fd = os.dup(bound.parent_fd)
+        try:
+            for _ in rel.split('/')[1:]:
+                parent = os.open('..', DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = parent
+            info = os.fstat(fd)
+        except OSError:
+            raise Refused('verified-archive: staged receipt: cannot climb from the target to the source') from None
+        finally:
+            os.close(fd)
+        staged_require((info.st_dev, info.st_ino) == self.bound_ids['source'],
+                       'the target is not inside the bound source')
+
+    @staticmethod
+    def partition(units, members):
+        staged_require(isinstance(units, list) and units, 'MANIFEST.json units is not a non-empty list')
+        seen = set()
+        for unit in units:
+            staged_require(isinstance(unit, str) and unit and not unit.startswith('/')
+                           and not set(unit.split('/')) & {'', '.', '..'}
+                           and not any(c in unit for c in '\0\n\r'), 'a unit is not a clean relative path')
+            staged_require(fold(unit) not in seen, 'duplicate unit')
+            seen.add(fold(unit))
+        names, unit_of = set(units), {}
+        for path in members:
+            parts = path.split('/')
+            owners = [p for p in ('/'.join(parts[:n]) for n in range(1, len(parts) + 1)) if p in names]
+            staged_require(owners, 'a file lies outside every unit')
+            staged_require(len(owners) == 1, 'a file lies in two units')
+            unit_of[path] = owners[0]
+        return unit_of
+
+    def check_target(self, bound):
+        """The target is none of the proof paths and lies inside none of them, by name and by identity."""
+        for role, path in self.hazards:
+            if overlaps(bound.target, path):
+                archive_require(False, f'target is or lies inside the {role}')
+            info = present(path)
+            if info is None:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                try:
+                    inside = inside_by_identity(str(bound.target), info)
+                except Refused:
+                    inside = True
+                archive_require(not inside, f'target is or lies inside the {role}')
+            else:
+                archive_require((info.st_dev, info.st_ino) != (bound.info.st_dev, bound.info.st_ino),
+                                f'target is the {role}')
+
+    def check_unit(self, unit):
+        """Every member of the unit, original and staged copy, against MANIFEST.json. Once per unit."""
+        if unit not in self.verdicts:
+            # The verdict is stored only once the check ends; any other error propagates and is
+            # never cached as a pass.
+            try:
+                self.verify_unit(unit)
+                verdict = None
+            except Refused as error:
+                verdict = str(error)
+            except OSError as error:
+                verdict = f'cannot read a member ({type(error).__name__})'
+            self.verdicts[unit] = verdict
+        if self.verdicts[unit] is not None:
+            raise Refused(f'verified-archive: staged receipt: unit {unit!r} refused: {self.verdicts[unit]}')
+
+    def verify_unit(self, unit):
+        place = self.source / unit
+        for role, path in self.hazards:
+            if overlaps(place, path) or overlaps_by_identity(place, path):
+                raise Refused(f'the unit overlaps the {role}')
+        roots = []
+        try:
+            for role, root in (('source', self.source), ('stage', self.stage)):
+                roots.append(self.open_bound(role, root))
+            for rel in self.by_unit[unit]:
+                size, digest = self.members[rel]
+                original = member_proof(roots[0], rel, 'original')
+                copy = member_proof(roots[1], rel, 'staged copy')
+                if original[:2] == copy[:2]:
+                    raise Refused('a member\'s staged copy is the original itself')
+                if original[2:] != (size, digest):
+                    raise Refused('a member\'s original no longer matches MANIFEST.json')
+                if copy[2:] != (size, digest):
+                    raise Refused('a member\'s staged copy differs from MANIFEST.json')
+        except Refused:
+            raise
+        except OSError:
+            raise Refused('a member\'s original or staged copy cannot be opened without symlinks') from None
+        finally:
+            for fd in roots:
+                os.close(fd)
+
+    def check_copy(self, rel, bound):
+        """At removal time, the target's own staged copy alone: it exists, it is not the target, and its
+        size and sha256 still match MANIFEST.json. Siblings removed earlier in the apply are not read."""
+        size, digest = self.members[rel]
+        try:
+            root = self.open_bound('stage', self.stage)
+            try:
+                copy = member_proof(root, rel, 'staged copy')
+            finally:
+                os.close(root)
+            if copy[:2] == (bound.info.st_dev, bound.info.st_ino):
+                raise Refused('a member\'s staged copy is the original itself')
+            if copy[2:] != (size, digest):
+                raise Refused('a member\'s staged copy differs from MANIFEST.json')
+        except Refused as error:
+            raise Refused(f'verified-archive: staged receipt: {error}') from None
+        except OSError:
+            raise Refused('verified-archive: staged receipt: a member\'s staged copy cannot be opened '
+                          'without symlinks') from None
+
+
+def member_proof(root_fd, rel, role):
+    """(st_dev, st_ino, size, sha256) of the regular file at rel under root_fd, reached without symlinks."""
+    parts = rel.split('/')
+    fd = root_fd
+    try:
+        for part in parts[:-1]:
+            try:
+                child = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                raise Refused(f'a member\'s {role} is missing') from None
+            if fd != root_fd:
+                os.close(fd)
+            fd = child
+        try:
+            handle = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+        except FileNotFoundError:
+            raise Refused(f'a member\'s {role} is missing') from None
+        except OSError:
+            raise Refused(f'a member\'s {role} is not a regular file') from None
+    finally:
+        if fd != root_fd:
+            os.close(fd)
+    with os.fdopen(handle, 'rb') as stream:
+        before = os.fstat(handle)
+        if not stat.S_ISREG(before.st_mode):
+            raise Refused(f'a member\'s {role} is not a regular file')
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if file_identity(os.fstat(handle)) != file_identity(before):
+            raise Refused(f'a member\'s {role} changed while it was read')
+    return before.st_dev, before.st_ino, before.st_size, digest
 
 
 def file_identity(info):
     return [info.st_dev, *identity_row('.', info)[1:], info.st_ctime_ns, info.st_nlink]
 
 
-def inspect_archive(bound, entry, cache):
+def inspect_archive(bound, entry, cache, *, whole_units=True):
+    """whole_units=False only at removal time: the apply run already checked every unit, before any
+    removal, in its own evaluate pass, and a removed sibling must not refuse the rest of its unit. The
+    target's own staged copy is still checked again then, as the last read before the unlink."""
     repo = archive_repo(bound.target)
     folder = Path(entry['receipt_dir'])
     key = folder, repo
@@ -935,10 +1983,16 @@ def inspect_archive(bound, entry, cache):
             raise Refused(f'verified-archive: missing receipt key {error.args[0]}') from None
         except (TypeError, ValueError, IndexError):
             raise Refused('verified-archive: malformed receipt fields') from None
-    source, members, pin = cache[key]
+    source, members, pin, units = cache[key]
+    if units is not None:
+        units.check_target(bound)
     archive_require(bound.target.is_relative_to(source), 'file is outside the archived unit')
     relative = bound.target.relative_to(source).as_posix()
     archive_require(relative in members, 'file absent from recovery members')
+    if units is not None:
+        units.check_source(bound, relative)
+    if units is not None and whole_units:
+        units.check_unit(units.unit_of[relative])
     size, expected = members[relative]
     archive_require(bound.info.st_size == size, 'size now differs from the recovery receipt')
     with os.fdopen(os.dup(bound.root_fd), 'rb') as stream:
@@ -946,6 +2000,8 @@ def inspect_archive(bound, entry, cache):
     archive_require(digest == expected, 'sha256 now differs from the recovery receipt')
     identity = file_identity(bound.info)
     archive_require(file_identity(os.fstat(bound.root_fd)) == identity, 'file changed while checking it')
+    if units is not None and not whole_units:
+        units.check_copy(relative, bound)
     return bound.info.st_blocks * 512, sha256_bytes(canonical_json([identity, digest, pin]))
 
 
@@ -1622,19 +2678,76 @@ def check_retired(bound, entry, work_root):
 
 def manifest_proofs(entries, targets):
     """The proof files and receipt folders that validated rows rely on: proofs as (owner row, role, path),
-    folders as (owner row, path). A new kind lists its proof files here; every other row's target is
-    then checked against them."""
-    proofs, folders = [], []
+    folders as (owner row, role, path), and blind as (owner row, receipt folder) for each staged receipt
+    whose stage cannot be established. A new kind lists its proof files here; every other row's target
+    is then checked against them."""
+    proofs, folders, blind, staged = [], [], [], {}
     for index in targets:
         entry = entries[index]
         if entry['kind'] == 'retired-checkout':
             proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
         elif entry['kind'] == 'verified-archive':
-            folders.append((index, entry['receipt_dir']))
-            proofs += [(index, 'receipt', os.path.join(entry['receipt_dir'], name)) for name in RECEIPT_FILES]
+            folder = entry['receipt_dir']
+            folders.append((index, 'receipt_dir', folder))
+            proofs += [(index, 'receipt', os.path.join(folder, name)) for name in RECEIPT_FILES]
+            if folder not in staged:
+                staged[folder] = staged_proof_paths(folder)
+            paths, established = staged[folder]
+            for role, path, is_folder in paths:
+                (folders if is_folder else proofs).append((index, role, path))
+            if not established:
+                blind.append((index, folder))
         elif entry['kind'] == 'unreleased-bundle':
             proofs.append((index, 'authority file', entry['authority_file']))
-    return proofs, folders
+    return proofs, folders, blind
+
+
+# Proof folders whose whole subtree is proof (the stage holds every staged copy): a row inside one
+# conflicts too, not only a row that contains it.
+STAGED_TREE_ROLES = frozenset(('stage', 'verify folder'))
+
+
+def staged_proof_paths(folder):
+    """A staged receipt's other proof paths as (role, path, is_folder), and whether its stage is known.
+    Each receipt file and field is read on its own, so a missing or unreadable one drops only the paths
+    it names. A receipt that is not staged (a readable MANIFEST.json with neither stage nor units)
+    names none. One that is or may be staged but names no readable stage is not established, and the
+    caller fails closed. Every readable stage source is protected, even when they disagree:
+    MANIFEST.json stage, pack.json local_path, the pack manifest's local_path and the scanner root.
+    A stale MANIFEST.json stage must not hide the stage the pack and scanner name."""
+    records = readable_records(Path(folder))
+    manifest = records.get('MANIFEST.json')
+    if isinstance(manifest, dict) and 'stage' not in manifest and 'units' not in manifest:
+        return [], True
+
+    def field(record, key):
+        return record.get(key) if isinstance(record, dict) else None
+
+    pack, recovery, verify = (records.get(name) for name in ('pack.json', 'recovery.json', 'verify.json'))
+    scans = records.get('receipt.json')
+    download = field(recovery, 'download')
+    stages = [field(manifest, 'stage'), field(pack, 'local_path'), packed_stage(field(pack, 'manifest'))]
+    stages += [field(scan, 'root') for scan in (scans if isinstance(scans, list) else [])]
+    paths = [('stage', stage, True) for stage in stages]
+    paths += [('verify download', download, False),
+              ('verify folder', os.path.dirname(download) if clean_absolute(download) else None, True),
+              ('archive', field(pack, 'archive'), False), ('archive', field(verify, 'archive'), False),
+              ('archive', field(manifest, 'local'), False), ('pack listing', field(pack, 'listing'), False),
+              ('pack manifest', field(pack, 'manifest'), False)]
+    kept = list(dict.fromkeys((role, path, is_folder) for role, path, is_folder in paths if clean_absolute(path)))
+    return kept, any(role == 'stage' for role, _, _ in kept)
+
+
+def packed_stage(path):
+    """The local_path the pack manifest at path names, or None when it cannot be read and parsed."""
+    if not clean_absolute(path):
+        return None
+    try:
+        packed = json.loads(read_bound_file(path).decode('utf-8'), object_pairs_hook=unique_object,
+                            parse_constant=invalid_constant)
+    except (OSError, ValueError, Refused, RecursionError):
+        return None
+    return packed.get('local_path') if isinstance(packed, dict) else None
 
 
 def present(path):
@@ -1669,7 +2782,7 @@ def manifest_conflicts(entries, targets, results):
     file or a receipt_dir, or a file target inside a receipt_dir. Every pair is collected first; then
     every row in any pair is refused, naming the other row. Returns the bound identities, which the
     eligibility pass requires its own binding to match."""
-    proofs, folders = manifest_proofs(entries, targets)
+    proofs, folders, blind = manifest_proofs(entries, targets)
     idents = {index: bind_identity(Path(path)) for index, path in targets.items()}
     notes, paired = {}, set()
 
@@ -1685,29 +2798,70 @@ def manifest_conflicts(entries, targets, results):
         info = present(folder)
         return info is not None and stat.S_ISDIR(info.st_mode) and inside_by_identity(target, info)
 
+    # Rows that share a receipt folder share its proofs, so each target is compared once per distinct
+    # proof path (memo), not once per row: the pass stays linear in rows for a many-member receipt.
+    proof_paths = list(dict.fromkeys(path for _, _, path in proofs))
+    folder_paths = list(dict.fromkeys(path for _, _, path in folders))
+    tree_paths = list(dict.fromkeys(path for _, role, path in folders if role in STAGED_TREE_ROLES))
     for index, info in idents.items():
         if info is None:
             continue
         is_dir = stat.S_ISDIR(info.st_mode)
+        memo = {}
+
+        def compared(test, mine, path):
+            key = mine, path
+            if key not in memo:
+                try:
+                    memo[key] = bool(test(info, path))
+                except (Refused, OSError):
+                    memo[key] = None  # cannot be compared: counts as a hit
+            return memo[key]
+
+        def target_inside(_, folder):
+            return inside_folder(targets[index], folder)
+
+        keys = ([(contains, 'contains', p) for p in proof_paths + folder_paths]
+                + [(target_inside, 'is inside', p) for p in tree_paths] if is_dir else
+                [(same, 'is', p) for p in proof_paths] + [(target_inside, 'is inside', p) for p in folder_paths])
+        if all(compared(*key) is False for key in keys):
+            continue  # nothing this target touches is a proof of any row
         pairs = [(owner, role, path, contains, 'contains', 'is inside') if is_dir else
                  (owner, role, path, same, 'is', 'is') for owner, role, path in proofs]
         if is_dir:
-            pairs += [(owner, 'receipt_dir', folder, contains, 'contains', 'is inside')
-                      for owner, folder in folders]
+            pairs += [(owner, role, folder, contains, 'contains', 'is inside')
+                      for owner, role, folder in folders]
+            pairs += [(owner, role, folder, target_inside, 'is inside', 'contains')
+                      for owner, role, folder in folders if role in STAGED_TREE_ROLES]
         else:
-            pairs += [(owner, 'receipt_dir', folder, lambda _, f: inside_folder(targets[index], f),
-                       'is inside', 'contains') for owner, folder in folders]
+            pairs += [(owner, role, folder, target_inside, 'is inside', 'contains')
+                      for owner, role, folder in folders]
         for owner, role, path, test, mine, theirs in pairs:
             if owner == index or frozenset((index, owner)) in paired:
                 continue  # one reason per pair of rows is enough to refuse both
-            try:
-                hit = test(info, path)
-            except (Refused, OSError):
+            hit = compared(test, mine, path)
+            if hit is None:
                 hit, mine, theirs = True, 'cannot be compared with', 'cannot be compared with'
             if hit:
                 paired.add(frozenset((index, owner)))
                 notes.setdefault(index, []).append(f'this target {mine} the {role} {path} of row {owner}')
                 notes.setdefault(owner, []).append(f'{role} {theirs} another manifest target (row {index}): {path}')
+    # A staged receipt whose stage cannot be established protects nothing by path, so no other row can
+    # be shown to leave its stage alone: fail closed. One reason per receipt folder keeps this linear.
+    owners_of = {}
+    for owner, folder in blind:
+        owners_of.setdefault(folder, []).append(owner)
+    for folder, owners in owners_of.items():
+        named = set(owners)
+        others = [index for index in targets if index not in named]
+        if not others:
+            continue
+        for index in others:
+            notes.setdefault(index, []).append(f'the stage of receipt_dir {folder} (row {owners[0]}) cannot be '
+                                               'established, so this target cannot be shown to leave it alone')
+        for owner in owners:
+            notes.setdefault(owner, []).append(f'the stage of receipt_dir {folder} cannot be established and '
+                                               f'other manifest rows exist (row {others[0]})')
     for index, parts in notes.items():
         why = 'manifest conflict: ' + '; '.join(parts)
         if results[index].get('verdict') == 'REFUSED':
@@ -1778,9 +2932,17 @@ def evaluate(entries, home, releases):
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
+                own_databases, store_proof = frozenset(), None
+                if entry['kind'] == 'cache':
+                    own_databases = CACHE_OWN_DATABASES.get(target.relative_to(home).as_posix(), frozenset())
+                    if target.relative_to(home).as_posix() == PNPM_STORE:
+                        pnpm_store_dependents(bound, home)
+                        # Kept in memory only (never in the preview record): apply's removal unlinks a file
+                        # only while it is still exactly what this proof read.
+                        store_proof, result['proof_sha256'], result['unlink_keys'] = pnpm_store_proof(bound)
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
-                    lift=lift)
+                    own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache')
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:
@@ -1817,12 +2979,42 @@ def drift(rel):
                    'stopped, nothing more removed')
 
 
-def require_checked(ids, rel, info):
-    if ids.get(rel) != entry_id(info):
+def require_checked(ids, rel, info, fd=None, name=None, unlinked=None):
+    """info must be the checked entry ids[rel]: (st_dev, st_ino, file type), plus, when ids carries one,
+    the (unlink_key, sha512) the content proof read (a pnpm store file), so a rewrite in place stops the
+    run too.
+
+    unlinked counts, per (st_dev, st_ino) planned under more than one name, the names this run already
+    unlinked. Each of those unlinks changed the remaining names' ctime and lowered their link count, so a
+    remaining name passes only when device, inode, type, size and mtime are unchanged, the link count is
+    lower by exactly that number, and its bytes, read again through fd, hash to the sha512 the proof read;
+    then its stat must not have moved while it was read. A file the proof did not hash refuses."""
+    want = ids.get(rel)
+    if want is None or want[:3] != entry_id(info):
+        raise drift(rel)
+    if len(want) == 3:
+        return
+    if want[3] is None:
+        raise drift(rel)
+    key, digest = want[3]
+    now = unlink_key(info)
+    gone = unlinked.get(want[:2], 0) if unlinked else 0
+    if not gone:
+        if now != key:
+            raise drift(rel)
+        return
+    if now[:5] != key[:5] or now[6] != key[6] - gone or digest is None:
+        raise drift(rel)
+    try:
+        fresh = store_digest(fd, name, info)
+        after = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except (Refused, OSError):
+        raise drift(rel) from None
+    if fresh != digest or unlink_key(after) != now:
         raise drift(rel)
 
 
-def remove_contents(fd, prefix, ids):
+def remove_contents(fd, prefix, ids, unlinked=None):
     """Empty the open directory fd, accepting only entries in ids (the checked tree).
 
     Each entry is stat'ed through fd and must be the checked entry at that relative path, or the
@@ -1830,12 +3022,15 @@ def remove_contents(fd, prefix, ids):
     directory, the walk recurses on that fd, and the emptied directory is rmdir'ed by name only
     after the name is confirmed once more to be it. Files and symlinks are unlinked through fd
     right after their stat: POSIX has no unlink-by-handle, so that gap is the one window left.
+    unlinked (remove_bound) counts the names unlinked so far per hard-linked inode (require_checked).
     """
     for name in sorted(os.listdir(fd)):
         rel = prefix + name
-        require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False))
+        require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False), fd, name, unlinked)
         if ids[rel][2] != stat.S_IFDIR:
             os.unlink(name, dir_fd=fd)
+            if unlinked and ids[rel][:2] in unlinked:
+                unlinked[ids[rel][:2]] += 1
             continue
         try:
             child = os.open(name, DIR_FLAGS, dir_fd=fd)
@@ -1843,7 +3038,7 @@ def remove_contents(fd, prefix, ids):
             raise drift(rel) from None
         try:
             require_checked(ids, rel, os.fstat(child))
-            remove_contents(child, rel + '/', ids)
+            remove_contents(child, rel + '/', ids, unlinked)
             now = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not os.path.samestat(now, os.fstat(child)):
                 raise drift(rel)
@@ -1859,9 +3054,23 @@ def remove_bound(bound, ids):
     swapped in at the path nor a child swapped in below it is opened or emptied. The final rmdir is
     by name inside the bound parent and runs only while that name is still the bound root; rmdir
     cannot remove a non-empty directory, so a late swap loses nothing.
+    Before the first unlink, the planned pnpm store files (ids entries carrying an unlink key) are
+    grouped by inode; only an inode planned under two or more names gets a count of names unlinked, and
+    such a group refuses here when any of its names has no sha512 from the proof to be held to.
     """
+    names, unhashed = {}, {}
+    for rel, ident in ids.items():
+        if len(ident) > 3:
+            names[ident[:2]] = names.get(ident[:2], 0) + 1
+            if ident[3] is None or ident[3][1] is None:
+                unhashed.setdefault(ident[:2], rel)
+    unlinked = {inode: 0 for inode, count in names.items() if count > 1}
+    for inode, rel in unhashed.items():
+        if inode in unlinked:
+            raise Refused(f'{rel} shares its inode with another name in the store and the content proof did not '
+                          'hash it; nothing removed')
     confirm_root(bound)
-    remove_contents(bound.root_fd, '', ids)
+    remove_contents(bound.root_fd, '', ids, unlinked)
     now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
     if not os.path.samestat(now, os.fstat(bound.root_fd)):
         raise Refused('the path was replaced during removal; the checked tree was emptied, '
@@ -1869,18 +3078,20 @@ def remove_bound(bound, ids):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan, work_root):
+def remove_entry(entry, home, plan, work_root, unlink_keys=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
     the store) first, then the tree identity walk, then the owner record and the process list as
-    the last reads before the removal, so neither can change unseen behind a slow check."""
+    the last reads before the removal, so neither can change unseen behind a slow check.
+    The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
+    file only while it still matches unlink_keys, the stat its content proof read during this apply."""
     if entry['kind'] == 'verified-archive':
         target = validate_entry(entry, home)
         check_lsof(['--', str(target)])
         with check_path(target, home, archive_file=True) as bound:
             archive_require(bound.root_id() == plan['root'], 'file replaced since preview')
-            _, digest = inspect_archive(bound, entry, {})
+            _, digest = inspect_archive(bound, entry, {}, whole_units=False)
             archive_require(digest == plan['tree_sha256'], 'file or receipts changed since preview')
             confirm_root(bound)
             now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
@@ -1903,6 +3114,11 @@ def remove_entry(entry, home, plan, work_root):
             raise Refused('the directory at the path is not the one previewed')
         if retired:
             check_retired(bound, entry, work_root)
+        pnpm_store = entry['kind'] == 'cache' and target.relative_to(home).as_posix() == PNPM_STORE
+        if pnpm_store:
+            if unlink_keys is None:
+                raise Refused('the pnpm store content proof did not run in this apply; nothing removed')
+            pnpm_store_dependents(bound, home)  # a project can start linking in at any moment
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
@@ -1911,6 +3127,9 @@ def remove_entry(entry, home, plan, work_root):
             failed_checks(checks)
             if recheck.get('authority_sha256') != plan.get('authority_sha256'):
                 raise Refused('the authority record changed since the preview')
+        if pnpm_store:  # a regular file the proof did not read gets None, which no stat matches
+            ids = {rel: ident + (unlink_keys.get(rel),) if ident[2] == stat.S_IFREG else ident
+                   for rel, ident in ids.items()}
         remove_bound(bound, ids)
 
 
@@ -2016,7 +3235,8 @@ def preview(raw, entries, home, state):
               'manifest_sha256': manifest_sha, 'script_sha256': script_sha256(),
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
                            'root': r.get('root'), 'bytes': r['bytes'],
-                           'authority_sha256': r.get('authority_sha256')} for r in results]}
+                           'authority_sha256': r.get('authority_sha256'),
+                           'proof_sha256': r.get('proof_sha256')} for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
     receipts = Receipts(state)
     with receipts.open() as log:
@@ -2070,7 +3290,8 @@ def apply(raw, entries, home, state, preview_id):
     drift = [r['path'] for r, p in zip(results, planned)
              if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
                                                     or r.get('root') != p.get('root')
-                                                    or r.get('authority_sha256') != p.get('authority_sha256'))]
+                                                    or r.get('authority_sha256') != p.get('authority_sha256')
+                                                    or r.get('proof_sha256') != p.get('proof_sha256'))]
     receipts = Receipts(state)
     status = 0
     with receipts.open() as log:
@@ -2089,7 +3310,7 @@ def apply(raw, entries, home, state, preview_id):
                 status = 1
                 continue
             try:
-                remove_entry(entry, home, plan, state / 'work')
+                remove_entry(entry, home, plan, state / 'work', result.get('unlink_keys'))
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
