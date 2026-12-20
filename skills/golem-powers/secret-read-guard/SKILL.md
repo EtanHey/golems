@@ -15,7 +15,8 @@ file, and nothing stopped it.
 `tool_input` is scanned, recursively through object keys, values and arrays,
 for every Claude tool: Write/Edit/MultiEdit content, Bash/Monitor commands,
 Read/Grep arguments and `mcp__*` arguments included. Other tools get this
-value scan only; the path checks below stay on Bash/Monitor/Read/Grep.
+value scan only; the path checks below stay on Bash/Monitor/Read/Grep
+(plus Glob, for the session-folder rule).
 Codex's Bash policy adapter runs the same shared scanner on the command.
 
 The single format list is `_shared/secret_values.py`: AWS access key IDs
@@ -210,6 +211,103 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   (`open('.env')`) or runs the helper. Code that needs a key belongs in a
   script file; `( set -a; . x.env; set +a; python3 tool.py )` keeps working.
 
+## Session folders are off limits
+
+`~/.claude/projects`, `~/.codex/sessions` and `~/.codex/archived_sessions`
+hold every session's transcript, so they get a stricter rule than the file
+list: **any** access below them is refused, file names included. On 19 Dec a
+worker ran `ls`, `find` and a `python3 -c` read under
+`~/.claude/projects/<slug>/` and nothing refused them. The folders are data,
+`private_dirs` in `secret-files.json`.
+
+- **Bash/Monitor (Claude) and Bash (Codex):** every word of every command is
+  resolved the usual way (`~`, `$HOME`, globs, `cd` targets, links by real
+  path, case- and normalization-insensitive) and refused when it lands in a
+  session folder: `ls`, `find`, `stat`, `cat`, `head`, `tail`, `jq`, `wc`,
+  `rg`/`grep`, `cp`, `dd if=`/`of=`, redirects (with or without a command:
+  `> f`, `$(< f)`), a script's arguments and unknown commands.
+  Printers are judged by their file operands only, so
+  `rg '~/.claude/projects' .` (a pattern) stays allowed; patternless modes
+  (`rg --files`, `grep -f FILE`, `jq --from-file`) take their first word as a
+  file. `echo`/`printf` are judged only by their globs
+  (`echo ~/.claude/projects/*` lists the folder; the literal path is just
+  text). A glob is judged on its pattern first (its literal root, and whether
+  its parts can match into an existing session folder), so a folder with more
+  files than the expansion cap still refuses.
+- **Walks from above:** from a folder above a session folder, these walk into
+  it and are refused: a recursive search (`rg x ~/.claude`, `grep -r`,
+  `rg --files`; a pattern file is no search root, so `rg -f PATTERNS` run in
+  `~/.claude` searches `~/.claude` and is refused), an archive (`tar`,
+  `zip -r`, `7z a`, `pax -w`), a recursive copy (`cp -r`, `rsync -a`,
+  `scp -r`, `ditto`), a move or link of the parent (`mv`, `ln`) and a
+  recursive listing (`ls -R`, `tree`, `du -a`). A source resolved under
+  `tar -C` is refused when it is a session folder, lies in one or holds one
+  (`tar -C ~/.claude -cf x projects`); `tar -C ~/.claude -cf x skills` is
+  allowed. A copy's destination is not a source: `cp -r tool.py ~/` is
+  allowed. `ls ~/.claude` is allowed.
+- **find and fd print names**, so a `find` whose start folder (or the current
+  folder, when none is given) holds an existing session folder is refused,
+  `find ~ -name '*.jsonl'` and `find ~/.claude -name '*.md'` included, unless:
+  - its `-maxdepth` keeps it above every session folder (`find ~/.claude
+    -maxdepth 1` may print the folder's own name, as `ls ~/.claude` does); or
+  - its expression prunes each one before anything else runs:
+    `find ~/.claude -path '*/.claude/projects' -prune -o -name '*.md' -print`,
+    `-name projects -prune -o ...`, or a `\( ... -o ... \) -prune` group.
+    Names match as spelled (find compares strings), a pattern with `~` or `$`
+    does not count (its quoting is unknown), and `-depth`/`-delete` turn
+    prunes off. A prune word that itself resolves into a session folder
+    (`cd ~/.claude && find . -path ./projects -prune ...`) is still refused
+    as a word.
+
+  `fd` gets the same rule with `--max-depth`; its excludes and its hidden-file
+  default are not modelled, so they never allow. `find ~/.claude/skills ...`
+  and a `find` in a repo stay allowed.
+- **Interpreter code** (`python`, `node`, `ruby`, `perl`, `bun`, `deno`,
+  inline `-c`/`-e` code and heredocs) is refused when it names a path there,
+  joins one from parts (on one line or across lines:
+  `os.path.join(home, '.claude',\n 'projects')`,
+  `Path.home() / '.codex' / 'sessions'`), or names a string that resolves
+  there from the shell's folder (`cd ~/.claude && python3 -c
+  "os.listdir('projects')"`).
+- **A named script** (`python3 script.py`, `node x.js`, `bun run x.js`,
+  `deno run x.ts`): the guard reads the script once, read-only, at most
+  256 KB, and applies the same code check to its text. It follows no imports.
+  The entry point is found before the interpreter's options and the script's
+  own arguments: `python3 -E script.py`, `python3 script.py -p demo` and
+  `python3 -m script` (a local `script.py` or `script/__main__.py`) all get
+  the check, and Python flags such as `-E` are never taken for inline code.
+  A script that is unreadable or over 256 KB is judged by its arguments only,
+  so a big script, or one that imports a module that reads the folders, is
+  not refused by this rule.
+- **Read, Grep and Glob tools:** Read of a file there; Grep in any output
+  mode (names and counts say which sessions mention what) on or above a
+  session folder; Glob whose pattern can reach inside one (`**`, or parts
+  that match `projects/*/*.jsonl`).
+
+Exceptions:
+
+1. **The session's own transcript**, the exact `transcript_path` in the hook
+   payload (and its real path), in a command or in inline code. Any other
+   spelling that normalizes to it (`SLUG/../SLUG/OWN.jsonl`) is treated the
+   same in Read, `cat` and inline code. The harness
+   tells a compacted session to read it. Its folder, every other session's
+   file, and code naming both the own transcript and another file stay
+   refused; a glob that matches the own transcript lists its folder and is
+   refused too.
+2. **A `brain-worker` sub-agent** (`private_dir_agents`): the payload must
+   carry a non-empty `agent_id` (a sub-agent) and an `agent_type` of exactly
+   `brain-worker` (no plugin or case variants). Claude Code 2.1.353 puts
+   `agent_type` and `agent_id` in a sub-agent's PreToolUse payload and neither
+   in the main thread's (verified with a real `claude -p` session that
+   spawned a brain-worker). A main session started with
+   `--agent brain-worker` carries `agent_type` without `agent_id`, so it is
+   refused. The exemption covers session folders only; every secret rule
+   still applies. Codex payloads carry no agent type, so Codex has no
+   exemption.
+
+A refusal names the folder, logs `rule: "private-dir"` and points at
+BrainLayer or a brain-worker for past sessions.
+
 ## The masked reader
 
 ```bash
@@ -316,6 +414,17 @@ Specific gaps known today:
 - Editing a listed file needs a path that never prints it: Claude's Edit tool
   needs a Read first (refused), and inline code that opens the file is
   refused. Use a script file or the tool that owns the file.
+- Session folders: a path only known at run time (`ls "$(cat where)"`,
+  xargs input) is not refused by the session-folder rule, and a path built
+  in code from variables (`os.path.join(base, sub)`) is out of reach, and so
+  is a link below a find or walk root that leads into a session folder
+  (`find -L .`). A named script is read up to 256 KB, imports not followed;
+  for node, bun, deno, ruby and perl the entry point comes from a table of
+  their common options, so an option it misses can hide the script (then
+  judged by its arguments only). Inline
+  code that merely mentions `.claude/projects` as text is refused, and so is
+  any other command word naming the folder exactly (`git commit -m
+  ~/.claude/projects`); a sentence around it keeps it text.
 - These limits are why the keyout lane also takes secrets out of readable
   files. This guard narrows the accident; it is not a sandbox.
 
