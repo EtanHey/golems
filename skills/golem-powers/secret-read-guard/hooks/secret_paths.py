@@ -129,6 +129,29 @@ class SecretList:
                     return self.private_names[folder]
         return None
 
+    def private_under(self, path: str) -> list[tuple[str, list[str]]]:
+        """Every existing session folder strictly below `path`: (the list's
+        spelling, its parts below `path` as spelled on disk). A find walks into
+        each one; a folder that is not there holds no names to list."""
+        if self.private_exempt:
+            return []
+        out = []
+        for spelling in self._spellings(path):
+            prefix = spelling.rstrip("/") + "/"
+            for folder in self.private_dirs:
+                if folder.startswith(prefix) and os.path.isdir(self.private_paths[folder]):
+                    depth = len(folder[len(prefix):].split("/"))
+                    parts = self.private_paths[folder].rstrip("/").split("/")[-depth:]
+                    if (self.private_names[folder], parts) not in out:
+                        out.append((self.private_names[folder], parts))
+        return out
+
+    def is_own_transcript(self, path: str) -> bool:
+        """Is `path`, normalized (`..` segments) or by its real path, the
+        session's own transcript?"""
+        return bool(self.private_allow) and os.path.isabs(path) and any(
+            s in self.private_allow for s in self._spellings(path))
+
     def glob_private(self, pattern: str, itself: bool, shell: bool) -> str | None:
         """The session folder an absolute glob pattern can reach, judged on the
         pattern alone (no expansion, so no match count can empty the check).

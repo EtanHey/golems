@@ -339,9 +339,14 @@ def resolve(ctx, word, cwds):
     return out
 
 
-def _option_parse(spec, words):
-    """Split a printer's argv into (files, quiet, recursive)."""
+def _option_parse(spec, words, targets=None):
+    """Split a printer's argv into (files, quiet, recursive).
+
+    `targets`, when given, collects the free words only: what a search walks.
+    A file an option names (a pattern file, `-f PATTERNS`) is read, not walked.
+    """
     files, quiet, recursive, program_given = [], False, spec["always_recursive"], False
+    targets = [] if targets is None else targets
     takes_value = spec["values"] | spec["prog_opts"] | spec["file_opts"]
     # rg --files, rg --type-list: no pattern, so the first free word is a file.
     for word in words:
@@ -354,6 +359,7 @@ def _option_parse(spec, words):
         word = words[i]
         if word is DYNAMIC:
             files.append(word)
+            targets.append(word)
         elif options and word == "--":
             options = False
         elif options and isinstance(word, str) and word.startswith("--"):
@@ -402,6 +408,7 @@ def _option_parse(spec, words):
                 quiet = True
         else:
             files.append(word)
+            targets.append(word)
         i += 1
     return files, quiet, recursive
 
@@ -701,6 +708,11 @@ def _private_walk_reason(ctx, cmd, args, cwds):
         return None
     for word in sources:
         for path in resolve(ctx, word, bases) or []:
+            # A source that is a session folder or lies in one (`tar -C ~/.claude
+            # -cf x projects`: the word alone names no path there), or holds one.
+            folder = ctx.secrets.private_dir(path)
+            if folder:
+                return REASON_PRIVATE.format(folder=folder, what=f"{cmd} {word}")
             folder = ctx.secrets.private_below(path)
             if folder and os.path.isdir(path):
                 return REASON_PRIVATE_WALK.format(path=path, cmd=cmd, folder=folder)
@@ -728,14 +740,17 @@ def _private_reason(ctx, cmd, raw, args, redirects, cwds):
         return reason
     spec = PRINTERS.get(cmd)
     if spec is not None:
-        files, _quiet, recursive = _option_parse(spec, args)
+        targets = []
+        files, _quiet, recursive = _option_parse(spec, args, targets)
         for word in files:
             reason = _private_paths_reason(ctx, word, cwds, f"{cmd} {word}")
             if reason:
                 return reason
         if recursive:
-            roots = [p for w in files if w is not DYNAMIC for p in (resolve(ctx, w, cwds) or [])]
-            return _private_search_reason(ctx, roots if any(w is not DYNAMIC for w in files) else cwds)
+            # A pattern file (`-f PATTERNS`) is no search root: with no target
+            # given, the search walks the current folder.
+            roots = [p for w in targets if w is not DYNAMIC for p in (resolve(ctx, w, cwds) or [])]
+            return _private_search_reason(ctx, roots if any(w is not DYNAMIC for w in targets) else cwds)
         return None
     for word in args:
         if word is DYNAMIC or not isinstance(word, str):
@@ -760,18 +775,170 @@ def _private_reason(ctx, cmd, raw, args, redirects, cwds):
     reason = _private_walk_reason(ctx, cmd, args, cwds)
     if reason:
         return reason
-    if cmd in ("find", "fd") and any(a in _FIND_ACTIONS for a in args if isinstance(a, str)):
-        words = []
-        for word in args:
-            if not isinstance(word, str):
+    if cmd in ("find", "gfind"):
+        return _private_find_reason(ctx, cmd, args, cwds)
+    if cmd in ("fd", "fdfind"):
+        return _private_fd_reason(ctx, cmd, args, cwds)
+    return None
+
+
+REASON_PRIVATE_FIND = ("it lists names under {path} ({cmd}), which holds the agent session folder {folder}. Past "
+                       "sessions' file names are off limits to agents; start in a narrower folder, keep -maxdepth "
+                       "above it, or prune it first (-path '*/{name}' -prune -o ...)")
+_FD_VALUES = frozenset(("-e", "--extension", "-E", "--exclude", "-t", "--type", "-d", "--max-depth", "--maxdepth",
+                        "--min-depth", "--exact-depth", "-S", "--size", "--changed-within", "--changed-before",
+                        "--change-newer-than", "--change-older-than", "-o", "--owner", "--max-results", "-j",
+                        "--threads", "--base-directory", "--search-path", "--path-separator", "--format", "-c",
+                        "--color", "--ignore-file", "--max-buffer-time", "--batch-size", "--and", "--hyperlink"))
+
+
+def _private_fd_reason(ctx, cmd, args, cwds):
+    """fd lists names like find: a start folder holding a session folder is
+    refused unless --max-depth keeps it above every such folder. Its excludes
+    and hidden-file default are not modelled, so they never allow."""
+    words = [a for a in args if isinstance(a, str)]
+    cut = next((k for k, w in enumerate(words) if w in _FIND_ACTIONS), len(words))
+    _flags, opts, free = _argv(words[:cut], _FD_VALUES)
+    roots = free[1:] + [v for name, v in opts if name in ("--search-path", "--base-directory")]
+    depths = [int(v) for name, v in opts if name in ("-d", "--max-depth", "--maxdepth", "--exact-depth")
+              and re.fullmatch(r"\d+", v)]
+    maxdepth = max(depths) if depths else None
+    starts = [p for w in roots for p in (resolve(ctx, w, cwds) or [])] if roots else [c for c in cwds if c]
+    for path in starts:
+        if not os.path.isdir(path):
+            continue
+        for folder, parts in ctx.secrets.private_under(path):
+            if maxdepth is None or maxdepth > len(parts):
+                return REASON_PRIVATE_FIND.format(path=path, cmd=cmd, folder=folder, name=parts[-1])
+    return None
+
+
+# find's options before its start folders, and the global options and tests in
+# its expression that take a value.
+_FIND_LEAD = frozenset(("-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"))
+_FIND_LEAD_VALUES = frozenset(("-D", "-f"))
+_FIND_GLOBALS = frozenset(("-follow", "-xdev", "-mount", "-noleaf", "-daystart", "-ignore_readdir_race",
+                           "-noignore_readdir_race", "-nowarn", "-warn"))
+_FIND_GLOBAL_VALUES = frozenset(("-maxdepth", "-mindepth", "-regextype"))
+_FIND_NAME_TESTS = frozenset(("-name", "-iname"))
+_FIND_PATH_TESTS = frozenset(("-path", "-ipath", "-wholename", "-iwholename"))
+
+
+def _find_printed_roots(ctx, word, cwds):
+    """The start folder as find prints it (the shell expands `~` and known
+    variables; find does not absolutize), or None when that is unknown."""
+    if word.startswith("~"):
+        if word != "~" and not word.startswith("~/"):
+            return None
+        word = ctx.home + word[1:]
+    if re.search(r"[*?\[{`]", word):
+        return None
+    words = _expand_vars(ctx, word, cwds)
+    return words if words and len(words) == 1 else None
+
+
+def _find_prunes(expr):
+    """The (test, pattern) pairs the expression prunes before anything else
+    runs: `-path P -prune -o ...`, `\\( -name A -o -name B \\) -prune -o ...`,
+    each such clause in front, joined by -o. Anything else in front of a prune
+    (another test, `!`, an `-a` group) could skip it, so it does not count."""
+    i, pruned = 0, []
+    while i < len(expr) and (expr[i] in _FIND_GLOBALS or expr[i] in _FIND_GLOBAL_VALUES):
+        i += 2 if expr[i] in _FIND_GLOBAL_VALUES else 1
+    while i < len(expr):
+        tests = []
+        if expr[i] == "(":
+            j = i + 1
+            while j + 1 < len(expr) and (expr[j] in _FIND_NAME_TESTS or expr[j] in _FIND_PATH_TESTS):
+                tests.append((expr[j], expr[j + 1]))
+                j += 2
+                if j < len(expr) and expr[j] in ("-o", "-or"):
+                    j += 1
+                elif j < len(expr) and expr[j] == ")":
+                    break
+                else:
+                    return pruned
+            if not tests or j >= len(expr) or expr[j] != ")":
+                return pruned
+            j += 1
+        elif expr[i] in _FIND_NAME_TESTS or expr[i] in _FIND_PATH_TESTS:
+            if i + 1 >= len(expr):
+                return pruned
+            tests, j = [(expr[i], expr[i + 1])], i + 2
+        else:
+            return pruned
+        if j >= len(expr) or expr[j] != "-prune":
+            return pruned
+        pruned.extend(tests)
+        i = j + 1
+        if i < len(expr) and expr[i] in ("-o", "-or"):
+            i += 1
+        else:
+            return pruned
+    return pruned
+
+
+def _find_pruned(tests, printed, parts):
+    """Does a prune stop find before it enters the folder `parts` below a start
+    folder printed as `printed`? A test may match the folder or any folder
+    between. Names match as spelled on disk (find compares strings; the disk's
+    case-insensitivity does not apply), and a -path pattern must match every
+    way find may print the path (`root/x`, and `root//x` for a trailing /)."""
+    if any("~" in pattern or "$" in pattern or "`" in pattern for _, pattern in tests):
+        return False  # quoting is unknown, so find may get the pattern unexpanded
+    bases = {printed.rstrip("/") or "/"}
+    if printed.endswith("/") and printed != "/":
+        bases.add(printed + "/")
+    for k in range(1, len(parts) + 1):
+        below = "/".join(parts[:k])
+        for test, pattern in tests:
+            fold = test.startswith("-i")
+            if test in _FIND_NAME_TESTS:
+                name, pat = (parts[k - 1].lower(), pattern.lower()) if fold else (parts[k - 1], pattern)
+                if fnmatch.fnmatchcase(name, pat):
+                    return True
+            else:
+                spellings = [(b if b.endswith("/") else b + "/") + below for b in bases]
+                if fold:
+                    spellings, pattern = [s.lower() for s in spellings], pattern.lower()
+                if all(fnmatch.fnmatchcase(s, pattern) for s in spellings):
+                    return True
+    return False
+
+
+def _private_find_reason(ctx, cmd, args, cwds):
+    """find prints names, and row (d) covers names: a find whose start folder
+    holds a session folder is refused, unless -maxdepth keeps it above every
+    such folder (it may print a folder's own name, as `ls ~/.claude` does) or
+    the expression prunes each one before anything else runs."""
+    words = [a for a in args if isinstance(a, str)]
+    i, roots = 0, []
+    while i < len(words) and (words[i] in _FIND_LEAD or words[i] in _FIND_LEAD_VALUES):
+        if words[i] == "-f" and i + 1 < len(words):
+            roots.append(words[i + 1])  # BSD find -f names a start folder
+        i += 2 if words[i] in _FIND_LEAD_VALUES else 1
+    while i < len(words) and not words[i].startswith(("-", "(", "!")):
+        roots.append(words[i])
+        i += 1
+    expr = words[i:]
+    depth_first = "-depth" in expr or "-d" in words[:i] or "-delete" in expr
+    maxdepth = None
+    for k, word in enumerate(expr[:-1]):
+        if word == "-maxdepth" and re.fullmatch(r"\d+", expr[k + 1]):
+            maxdepth = max(maxdepth or 0, int(expr[k + 1]))
+    prunes = [] if depth_first else _find_prunes(expr)
+    starts = [(w, p) for w in roots for p in (resolve(ctx, w, cwds) or [])] if roots else [
+        (".", c) for c in cwds if c is not None]
+    for word, path in starts:
+        if not os.path.isdir(path):
+            continue
+        printed = _find_printed_roots(ctx, word, cwds)
+        for folder, parts in ctx.secrets.private_under(path):
+            if maxdepth is not None and maxdepth <= len(parts):
                 continue
-            if word.startswith(("-", "(", "!")):
-                if cmd == "find":
-                    break  # find's start folders come before its expression
+            if prunes and printed and len(printed) == 1 and _find_pruned(prunes, printed[0], parts):
                 continue
-            words.append(word)
-        starts = [p for w in words for p in (resolve(ctx, w, cwds) or []) if os.path.isdir(p)]
-        return _private_search_reason(ctx, starts or list(cwds))
+            return REASON_PRIVATE_FIND.format(path=path, cmd=cmd, folder=folder, name=parts[-1])
     return None
 
 
@@ -779,10 +946,21 @@ _PATH_EDGE = "\\s'\"`()=,;\\[\\]{}"
 
 
 def _without_own_transcript(ctx, text):
-    """Code text with each exact spelling of the session's own transcript cut
-    out. Only a whole path counts: `OWN/../OTHER` or `OWN.bak` is left in."""
-    for spelling in ctx.secrets.private_allow_text:
+    """Code text with each spelling of the session's own transcript cut out:
+    the exact path, and any absolute or `~/` path that normalizes to it (a `..`
+    segment, a link), as Read and cat resolve it. Only a whole path counts:
+    `OWN/../OTHER` or `OWN.bak` is left in."""
+    s = ctx.secrets
+    for spelling in s.private_allow_text:
         text = re.sub(f"(?<![^{_PATH_EDGE}])" + re.escape(spelling) + f"(?![^{_PATH_EDGE}])", "", text)
+
+    def own(match):
+        token = match.group(0)
+        path = ctx.home + token[1:] if token.startswith("~/") else token
+        return "" if s.is_own_transcript(path) else token
+
+    if s.private_allow:
+        text = re.sub(f"[^{_PATH_EDGE}]+", own, text)
     return text
 
 
@@ -817,19 +995,116 @@ SCRIPT_CAP = 256 * 1024
 SCRIPT_INTERPRETERS = re.compile(r"(python(\d+(\.\d+)?)?|node|nodejs|bun|deno|ruby|perl)$")
 
 
+# What each interpreter's options look like, to find its entry point before
+# any script argument: short letters that take a value (attached or the next
+# word), letters whose value can only be attached, letters that start inline
+# code, and long options that take a value or start inline code. An option the
+# table misses can only make a value look like the script (read, never
+# trusted) or hide the script (judged by its arguments, as before).
+_ENTRY_RULES = {
+    "python": {"values": "WX", "attached": "", "code": "c", "module": "m",
+               "long_values": ("--check-hash-based-pycs",), "long_code": ()},
+    "node": {"values": "rC", "attached": "", "code": "ep", "module": "",
+             "long_values": ("--require", "--import", "--loader", "--experimental-loader", "--input-type",
+                             "--env-file", "--conditions", "--title", "--inspect-port", "--redirect-warnings",
+                             "--icu-data-dir", "--openssl-config", "--disable-warning", "--watch-path",
+                             "--test-reporter", "--test-reporter-destination"),
+             "long_code": ("--eval", "--print")},
+    "bun": {"values": "r", "attached": "", "code": "ep", "module": "",
+            "long_values": ("--preload", "--cwd", "--env-file", "--config", "--define", "--loader",
+                            "--tsconfig-override", "--conditions", "--port"),
+            "long_code": ("--eval", "--print")},
+    "deno": {"values": "cL", "attached": "", "code": "", "module": "",
+             "long_values": ("--config", "--import-map", "--lock", "--cert", "--location", "--seed", "--log-level"),
+             "long_code": ()},
+    "ruby": {"values": "ICrEF", "attached": "xTW0iK", "code": "e", "module": "",
+             "long_values": ("--encoding",), "long_code": ()},
+    "perl": {"values": "IMm", "attached": "0lixdDCVF", "code": "eE", "module": "",
+             "long_values": (), "long_code": ()},
+}
+
+
+def _entry_family(cmd):
+    if re.fullmatch(r"python(\d+(\.\d+)?)?|pypy3?", cmd):
+        return "python"
+    return {"nodejs": "node"}.get(cmd, cmd) if cmd in ("node", "nodejs", "bun", "deno", "ruby", "perl") else None
+
+
+def _entry_point(cmd, args):
+    """(kind, word) of what an interpreter runs, found before its script's own
+    arguments: ("code", text), ("module", name), ("stdin", None),
+    ("script", word), or (None, None) when it can't tell. `python3 -E x.py`,
+    `python3 x.py -p demo`: -E is a flag and -p a script argument, not code."""
+    family = _entry_family(cmd)
+    rule = _ENTRY_RULES.get(family)
+    if rule is None:
+        return None, None
+    words = list(args)
+    if family in ("bun", "deno") and words[:1] == ["run"]:
+        words = words[1:]
+    if family == "deno" and words[:1] == ["eval"]:
+        return "code", words[1] if len(words) > 1 and isinstance(words[1], str) else None
+    i = 0
+    while i < len(words):
+        word = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) and isinstance(words[i + 1], str) else None
+        if not isinstance(word, str):
+            return None, None
+        if word == "-":
+            return "stdin", None
+        if word == "--":
+            return ("script", nxt) if nxt is not None else (None, None)
+        if word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if name in rule["long_code"]:
+                return "code", value if eq else nxt
+            if name in rule["long_values"] and not eq:
+                i += 1
+            i += 1
+            continue
+        if word.startswith("-") and len(word) > 1:
+            for j, char in enumerate(word[1:], 1):
+                rest = word[j + 1:]
+                if char in rule["code"] or char in rule["module"]:
+                    kind = "code" if char in rule["code"] else "module"
+                    return kind, rest or nxt
+                if char in rule["values"]:
+                    if not rest:
+                        i += 1
+                    break
+                if char in rule["attached"]:
+                    break
+            i += 1
+            continue
+        return "script", word
+    return None, None
+
+
+def _module_files(name):
+    """A local module file `python -m name` would run: name.py or name/__main__.py."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*", name):
+        return []
+    base = name.replace(".", "/")
+    return [base + ".py", base + "/__main__.py"]
+
+
 def _named_script_texts(ctx, cmd, args, cwds):
     """The text of the script an interpreter runs by name (`python3 script.py`,
+    `python3 -E script.py`, `python3 -m script` for a local module file,
     `bun run x.js`, `deno run --allow-read x.ts`): read once, read-only, at most
     SCRIPT_CAP bytes, imports not followed. Unreadable or over the cap: none,
     so only the arguments are judged."""
-    if not SCRIPT_INTERPRETERS.fullmatch(cmd) or _inline_mode(cmd, args):
+    if not SCRIPT_INTERPRETERS.fullmatch(cmd):
         return []
-    words = [a for a in args if isinstance(a, str)]
-    if cmd in ("bun", "deno") and words[:1] == ["run"]:
-        words = words[1:]
-    word = _script_word(words)
+    kind, word = _entry_point(cmd, args)
+    if kind == "script":
+        candidates = [word] if word else []
+    elif kind == "module":
+        candidates = _module_files(word)
+    else:
+        return []
     texts = []
-    for path in (resolve(ctx, word, cwds) or []) if word else []:
+    for path in [p for w in candidates for p in (resolve(ctx, w, cwds) or [])]:
         try:
             if not os.path.isfile(path) or os.path.getsize(path) > SCRIPT_CAP:
                 continue
@@ -1128,7 +1403,11 @@ def _inline_mode(cmd, args):
     `-c CODE`, clustered `-Ic`/`-sc`, attached `-cCODE`/`-e'CODE'`, `--eval=CODE`,
     perl `-ne`/`-E`, php `-r`, node `-p`, `-` (stdin), `deno eval`, `bun -e`.
     Over-detecting only means the argv text is scanned too; it never allows more.
+    Python's options are few and known, so its entry point decides: `-E` is a
+    flag and `python3 x.py -p demo` passes `-p` to the script, not code.
     """
+    if _entry_family(cmd) == "python":
+        return _entry_point(cmd, args)[0] in ("code", "stdin")
     for word in args:
         if not isinstance(word, str):
             continue
@@ -1604,18 +1883,6 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
             if hit:
                 return REASON_FILE.format(path=hit), cwds, interpreter
     return None, cwds, interpreter
-
-
-def _script_word(args):
-    for word in args:
-        if not isinstance(word, str):
-            return None
-        if word in ("-c", "-m", "-"):
-            return None
-        if word.startswith("-"):
-            continue
-        return word
-    return None
 
 
 def _is_masked_reader(ctx, word, cwds):

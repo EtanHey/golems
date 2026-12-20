@@ -139,6 +139,8 @@ DENY = [
     "rg user ~/.claude",
     "grep -rl user ~/.codex",
     "find ~/.claude -name '*.jsonl' -exec cat {} +",
+    # a plain find from above prints names (Codex round 2 #4; was an allow)
+    "find ~/.claude -name '*.md'",
     # interpreters naming a path there, literally or joined
     "python3 -c \"import os; print(os.listdir(os.path.join(os.path.expanduser('~'), '.claude', 'projects')))\"",
     "python -c \"from pathlib import Path; print(list((Path.home() / '.codex' / 'sessions').rglob('*')))\"",
@@ -173,7 +175,7 @@ ALLOW = [
     "ls ~/.claude",
     "cat ~/.claude/CLAUDE.md",
     "cat ~/.codex/AGENTS.md",
-    "find ~/.claude -name '*.md'",
+    "find ~/.claude/skills -name '*.md'",
     # the path as text, not as an operand
     "rg '~/.claude/projects' .",
     "grep -rn '.claude/projects' README.md",
