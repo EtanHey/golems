@@ -177,6 +177,9 @@ breaks, the remover refuses every target in that unit and names the unit, not th
    same device and inode, then walks to the member from that descriptor. One directory
    can therefore never prove the inode while a different one, even on the same volume,
    supplies the bytes. Both stats come from the same run, so a reboot does not matter.
+   The bound source must also be the directory that holds the bound target: the remover
+   climbs `..` from the target's own parent descriptor and must land on the source's
+   device and inode. A copy swapped in at the source path cannot vouch for the unit.
 4. **The pack matches the Drive download.** The same verify, recovery and pack checks as
    above apply. Recovery lists every file as `docs.local/<path>`.
 5. **Each unit holds together.** The first time a target in a unit is checked, the

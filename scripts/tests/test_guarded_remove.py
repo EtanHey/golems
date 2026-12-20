@@ -950,22 +950,26 @@ class GuardedRemoveTests(unittest.TestCase):
     # Codex review round 2 on #1644, finding 2: one directory must not prove the stage's inode while
     # another supplies the member bytes. The recorded stage loses notes/a.txt; a byte-identical copy
     # (another inode, same volume) is swapped in at the stage path right before the second stage open.
-    def stage_swapped_before_second_open(self, whole_units):
+    def root_swapped_before_second_open(self, whole_units, role='stage'):
         rows = self.staged_fixture()
         entry, target = rows[0], self.source / 'notes/a.txt'
         with self.module.check_path(target, self.home, archive_file=True) as bound:
             planned = self.module.inspect_archive(bound, entry, {})[1]
-        copy = self.stage.with_name('docs.local.copy')
-        shutil.copytree(self.stage, copy)
-        (self.stage / 'notes/a.txt').rename(self.stage / 'notes/a.txt.away')
+        root = getattr(self, role)
+        copy = root.with_name('docs.local.copy')
+        shutil.copytree(root, copy)
+        if role == 'stage':
+            (root / 'notes/a.txt').rename(root / 'notes/a.txt.away')
+        else:  # the bound source's sibling changed, so its unit must refuse; the copy still matches
+            (root / 'notes/b.txt').write_bytes(b'BRAVO')
         real, opens, swapped = self.module.open_root, [], []
 
         def racing_open(path):
-            if Path(path) == self.stage:
+            if Path(path) == root:
                 opens.append(path)
                 if len(opens) == 2:
-                    self.stage.rename(self.stage.with_name('docs.local.recorded'))
-                    copy.rename(self.stage)
+                    root.rename(root.with_name('docs.local.recorded'))
+                    copy.rename(root)
                     swapped.append(True)
             return real(path)
 
@@ -977,15 +981,41 @@ class GuardedRemoveTests(unittest.TestCase):
                 got = str(error)
         self.assertEqual(swapped, [True], opens)
         self.assertNotEqual(got, planned)
-        self.assertIn('the stage is not the directory bound at the start of this run', got)
+        self.assertIn(f'the {role} is not the directory bound at the start of this run', got)
 
     def test_staged_stage_swapped_before_copy_recheck(self):
         # The removal-time read (whole_units=False, check_copy): the reviewer's falsifier.
-        self.stage_swapped_before_second_open(whole_units=False)
+        self.root_swapped_before_second_open(whole_units=False)
 
     def test_staged_stage_swapped_before_unit_check(self):
         # The preview-time unit read (verify_unit) walks from a descriptor checked the same way.
-        self.stage_swapped_before_second_open(whole_units=True)
+        self.root_swapped_before_second_open(whole_units=True)
+
+    def test_staged_source_swapped_before_unit_check(self):
+        # Same shape for the originals: a byte-identical copy of the source cannot vouch for a unit
+        # whose bound source changed. (On 9981b3ca the source had no binding open, so no second open.)
+        self.root_swapped_before_second_open(whole_units=True, role='source')
+
+    def test_staged_source_swapped_after_target_bound(self):
+        # The target is proved through its bound fd, but the unit check re-read its original (and its
+        # siblings) through a fresh open of the source path. Swap a byte-identical copy in at that path
+        # after the target is bound: the copy must not vouch for the target's real, changed unit.
+        rows = self.staged_fixture()
+        entry, target = rows[0], self.source / 'notes/a.txt'
+        with self.module.check_path(target, self.home, archive_file=True) as bound:
+            planned = self.module.inspect_archive(bound, entry, {})[1]
+        copy = self.source.with_name('docs.local.copy')
+        shutil.copytree(self.source, copy)
+        (self.source / 'notes/b.txt').write_bytes(b'BRAVO')
+        with self.module.check_path(target, self.home, archive_file=True) as bound:
+            self.source.rename(self.source.with_name('docs.local.recorded'))
+            copy.rename(self.source)
+            try:
+                got = self.module.inspect_archive(bound, entry, {})[1]
+            except self.module.Refused as error:
+                got = str(error)
+        self.assertNotEqual(got, planned)
+        self.assertIn('the target is not inside the bound source', got)
 
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):

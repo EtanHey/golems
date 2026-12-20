@@ -952,6 +952,24 @@ class StagedUnits:
             raise
         return fd
 
+    def check_source(self, bound, rel):
+        """The bound source is the directory that holds the bound target: climb '..' from the target's
+        parent fd (identity, never spelling) once per folder in rel and land on the source's bound pair.
+        The unit check then reads the target's own original, and its siblings, from that directory."""
+        fd = os.dup(bound.parent_fd)
+        try:
+            for _ in rel.split('/')[1:]:
+                parent = os.open('..', DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = parent
+            info = os.fstat(fd)
+        except OSError:
+            raise Refused('verified-archive: staged receipt: cannot climb from the target to the source') from None
+        finally:
+            os.close(fd)
+        staged_require((info.st_dev, info.st_ino) == self.bound_ids['source'],
+                       'the target is not inside the bound source')
+
     @staticmethod
     def partition(units, members):
         staged_require(isinstance(units, list) and units, 'MANIFEST.json units is not a non-empty list')
@@ -1109,6 +1127,8 @@ def inspect_archive(bound, entry, cache, *, whole_units=True):
     archive_require(bound.target.is_relative_to(source), 'file is outside the archived unit')
     relative = bound.target.relative_to(source).as_posix()
     archive_require(relative in members, 'file absent from recovery members')
+    if units is not None:
+        units.check_source(bound, relative)
     if units is not None and whole_units:
         units.check_unit(units.unit_of[relative])
     size, expected = members[relative]
