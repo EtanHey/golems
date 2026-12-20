@@ -119,6 +119,9 @@ def _push_names_branch(command):
     positional, remote, i = [], False, 0
     while i < len(words):
         word = words[i]
+        if not word:  # an empty quoted argument ("") would crash word[0]
+            i += 1
+            continue
         if not word.strip(lexer.punctuation_chars):
             if word[0] in "<>" and positional and positional[-1].isdigit():
                 positional.pop()  # the 2 of 2>&1 is a file descriptor
@@ -148,9 +151,8 @@ def check_bash(command, cwd=None):
                 "Name the branch: git push origin <your-feature-branch>. "
                 "This checkout is on main/master or a detached HEAD, which this guard "
                 "treats as main/master. To keep the commits here, run "
-                "git switch -c <new-feature-branch> (a new branch at this commit); "
-                "switch to an existing branch only after git rev-parse <branch> "
-                "prints the same commit as git rev-parse HEAD. Otherwise ask your lead."
+                "git switch -c <new-feature-branch> (a new branch at this commit). "
+                "Otherwise ask your lead."
             )
         block(
             "git push blocked on main/master — need explicit permission or AUTONOMOUS=1. "

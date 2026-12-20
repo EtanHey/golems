@@ -82,23 +82,47 @@ def _detached(tmp_path):
     return repo
 
 
-def test_detached_advice_never_drops_the_detached_commit(tmp_path):
-    # Round 1 #1: `feature` at A, detach, commit B. The old advice,
-    # `git switch <your-feature-branch>`, put HEAD back on A and a push left B behind.
+def _detached_at_b(tmp_path):
+    # The reviewers' fixture: branch `feature` at A, detach, commit B, and a
+    # lightweight tag `feature` at B, so the short name `feature` is ambiguous.
     repo = _detached(tmp_path)
     _git(repo, "commit", "-q", "--allow-empty", "-m", "B")
-    b = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "tag", "feature")
+    return repo, _git(repo, "rev-parse", "HEAD")
+
+
+def test_detached_advice_never_drops_the_detached_commit(tmp_path):
+    # Round 1 #1: `git switch <your-feature-branch>` put HEAD back on A, so a
+    # push left B behind. Round 2 #2: "switch only after git rev-parse <branch>
+    # matches HEAD" passed on the tag at B, then the switch landed on A.
+    repo, _ = _detached_at_b(tmp_path / "probe")
     result = _run(repo, "Bash", {"command": "git push"})
     assert result.returncode == 2, result.stdout
     reason = json.loads(result.stdout)["reason"]
-    advised = re.findall(r"git switch (?:-c )?<[a-z-]+>", reason)
-    assert advised, reason
     names = {"<your-feature-branch>": "feature", "<new-feature-branch>": "rescue"}
-    for command in advised:
-        _git(repo, "switch", "-q", "--detach", b)
-        _git(repo, *[names.get(w, "feature") if w.startswith("<") else w
-                     for w in command.split()[1:]])
-        assert _git(repo, "rev-parse", "HEAD") == b, (command, reason)
+    routes = [[names.get(w, "feature") if w.startswith("<") else w for w in c.split()[1:]]
+              for c in re.findall(r"git switch (?:-c )?<[a-z-]+>", reason)]
+    if "git rev-parse <branch>" in reason:
+        routes.append("check, then switch to feature")
+    assert routes, reason
+    for n, route in enumerate(routes):  # follow every route the message offers
+        repo, b = _detached_at_b(tmp_path / f"route{n}")
+        if isinstance(route, list):
+            _git(repo, *route)
+        elif _git(repo, "rev-parse", "feature") == _git(repo, "rev-parse", "HEAD"):
+            _git(repo, "switch", "-q", "feature")
+        assert _git(repo, "rev-parse", "HEAD") == b, (route, reason)
+        assert _git(repo, "branch", "--contains", b), (route, reason)  # B is on a branch
+
+
+def test_empty_quoted_argument_still_blocks(tmp_path):
+    # Round 2 #1: "" survived the lexer and word[0] raised IndexError, so the
+    # hook exited 1 with no JSON and lost its block decision.
+    for repo in (_detached(tmp_path / "detached"), _repo(tmp_path / "main", "main")):
+        for command in ('git push origin ""', 'git push ""', 'git push origin main ""'):
+            result = _run(repo, "Bash", {"command": command})
+            assert result.returncode == 2, (repo.parent.name, command, result.stderr)
+            assert json.loads(result.stdout)["decision"] == "block", (command, result.stdout)
 
 
 def test_push_with_no_branch_named_says_name_the_branch(tmp_path):
