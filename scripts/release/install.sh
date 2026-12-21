@@ -264,15 +264,19 @@ load_release_pins() {
     printf 'golems install: warning: release-pins must be a directory\n' >&2
     return
   fi
+  if [ -d "$pins_dir" ] && ! { [ -r "$pins_dir" ] && [ -x "$pins_dir" ]; }; then
+    printf 'golems install: warning: release-pins directory is unreadable\n' >&2
+    return
+  fi
   for pin in "$pins_dir"/*.pin; do
     [ -e "$pin" ] || [ -L "$pin" ] || continue
     pin_name=${pin##*/}
-    if [ -L "$pin" ] || [ ! -f "$pin" ] || ! pin_entry=$(awk -F '\t' '
+    if [ -L "$pin" ] || [ ! -f "$pin" ] || ! pin_entry=$(LC_ALL=C awk -F '\t' '
       NR!=1 || NF!=3 || $1 !~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ || length($1)!=18 ||
-        $2 !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || $3 !~ /[^[:space:]]/ || $3 ~ /[[:cntrl:]]/ {exit 1}
-      {print $1 "\t" $2 ": " $3}
+        $2 !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ {exit 1}
+      {gsub(/[^ -~]/, "", $3); if ($3 !~ /[^ ]/) exit 1; print $1 "\t" $2 ": " $3}
       END {if(NR!=1) exit 1}
-    ' "$pin"); then
+    ' "$pin" 2>/dev/null); then
       printf 'golems install: warning: invalid release pin %s\n' "$pin_name" >&2
       continue
     fi
@@ -290,7 +294,8 @@ pin_reasons() {
 replay_prune() {
   [ -f "$prefix/release-prune-plan" ] || return 0
   # Validate the whole journal before any deletion, including on a retry.
-  awk -F '\t' '
+  # Validate bytes in a fixed locale, including plans written by earlier installers.
+  LC_ALL=C awk -F '\t' '
     (NF!=2 && !(NF==3 && $1=="keep" && $3!="" && $3 !~ /[[:cntrl:]]/)) ||
     ($1!="keep" && $1!="prune") || length($2)!=18 ||
     $2 !~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ || seen[$2]++ {exit 1}

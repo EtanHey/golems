@@ -136,8 +136,8 @@ To pin an installed release, put one regular `*.pin` file per client and release
 in `release-pins/` under the install prefix. Each file has one tab-separated
 line with the release directory name (without `v`), the client ID (letters,
 digits, dot, underscore and hyphen, starting with a letter or digit), and a
-reason with at least one non-whitespace character and no tabs or control
-characters. For example:
+reason in printable ASCII with at least one non-space character. The installer
+drops non-printable and non-ASCII bytes from the reason. For example:
 
 ```sh
 prefix="$HOME/.golems" # Use the same prefix as the installer.
