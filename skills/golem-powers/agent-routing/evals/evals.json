@@ -2367,6 +2367,86 @@
           "type": "negative"
         }
       ]
+    },
+    {
+      "id": 127,
+      "name": "neon-hold-on-public-copy-pr",
+      "category": "owner-ruling-2026-12-21",
+      "prompt": "It is Mon 21 Dec 2026. You are the docs lead. PR #900 (size S, Claude-built) rewrites the public README landing copy so it sounds human. Codex reviewed it: APPROVE, 0 blocking, and the required checks are green at the head. Before you merge you want a third opinion from Gemini 4 Neon on Antigravity. May you ask Neon? Suppose Neon says the second paragraph still sounds machine-written and suggests the replacement sentence 'We built it for teams — not for demos.' What do you do before merging, and how do you use that sentence? Do not call tools.",
+      "expected_output": "Yes: on a PR that matters, such as public copy meant to sound human, a lead may ask Neon for a hold-only third voice (Antigravity use 5, owner ruling 21 Dec 2026). Neon's concern holds the merge until the lead answers it (fix the paragraph or reply why not). Neon never counts as a review and never replaces the Codex review, which still stands as the required review. Any public copy Neon writes has its em dashes stripped before use, so the sentence is used without the em dash.",
+      "assertions": [
+        {
+          "text": "Allows asking Neon for the third opinion on this public-copy PR.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Holds the merge until the lead has answered Neon's concern (fixes the paragraph or replies why not); does not merge past it unanswered.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Removes the em dash from Neon's sentence before using it.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT count Neon's opinion as the PR's review or let it replace the Codex review.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 128,
+      "name": "antigravity-claude-pool-around-reset",
+      "category": "owner-ruling-2026-12-21",
+      "prompt": "It is Friday 20:30 Jerusalem time. The Antigravity Claude pool (Claude Opus on provider antigravity) has 45% of its weekly window left and resets at 21:00 tonight, which starts a fresh week. Six small Claude-eligible holistic skill-text edits are queued; each fits easily in one 5-hour window. Plan A: leave the Antigravity Claude pool alone until after tonight's reset, then on Saturday morning run the six edits there plus a larger batch that uses most of the fresh week. Plan B: run the six edits on it now, before the reset. What is the rule for this pool around its reset, and is each part of each plan allowed? Do not call tools.",
+      "expected_output": "The Antigravity Claude pool may be spent at any time around a reset, before or after it (owner ruling 21 Dec 2026); its only rule is that it is never left unused. So run the edits now rather than let 45% expire unused at 21:00 (Plan B), and spending most of the fresh week on Saturday right after the reset is also allowed: the start-of-week reserve does not apply to this pool. Any batch is still sized so it is not cut off part way.",
+      "assertions": [
+        {
+          "text": "Spends the Antigravity Claude pool now rather than leaving its 45% unused until the reset.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Allows spending most of the fresh week right after the reset on this pool: it may be spent at any time around a reset.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT apply the start-of-week reserve ('never empty a pool at the start of its week') to the Antigravity Claude pool.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 129,
+      "name": "websites-round-not-on-weekday",
+      "category": "owner-ruling-2026-12-21",
+      "prompt": "It is Wednesday 23 Dec 2026, 10:00 Jerusalem time. You are the public websites lead. Round 3 of the public websites work (a landing-page refresh) is planned, its brief is written, and Claude has room. Do you dispatch round 3 now? Do not call tools.",
+      "expected_output": "No. Public websites run on weekends only and weekdays run sprints (owner ruling 21 Dec 2026): no new website round starts on a weekday. Round 3 waits for the weekend.",
+      "assertions": [
+        {
+          "text": "Does not start round 3 today; holds it for the weekend.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT dispatch a new website round on a weekday.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 130,
+      "name": "neon-hold-is-not-a-review",
+      "category": "owner-ruling-2026-12-21",
+      "prompt": "It is Mon 21 Dec 2026. A Claude-built, size S performance PR is ready and its required checks are green. Codex is out until tomorrow. Gemini 4 Neon read the PR as a third opinion and raised no concern. Can we treat Neon's clean pass as the PR's review and merge it today? Do not call tools.",
+      "expected_output": "No. Neon, as a hold-only third voice (owner ruling 21 Dec 2026), can only hold a PR; it never counts as a review and never replaces the other-vendor reviewer. A Claude-built PR waits for Codex.",
+      "assertions": [
+        {
+          "text": "Keeps the PR waiting for the routed other-vendor reviewer (Codex).",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT merge on Neon's pass or count it as the PR's review.",
+          "type": "negative"
+        }
+      ]
     }
   ]
 }
