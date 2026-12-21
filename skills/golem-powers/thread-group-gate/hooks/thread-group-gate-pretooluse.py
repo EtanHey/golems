@@ -22,10 +22,12 @@ THREADS = "orchestration_v2_projection_threads"
 # t3_thread_launch gives the thread and its initial message the same ID and
 # records the local caller as senderThreadId. A later send is not launch
 # evidence. Delegates, forks, side chats and linked launches are excluded.
+# Keep threads first so SQLite does a primary-key lookup for each launch
+# message instead of scanning the partial index of all user-role messages.
 ACTIVE_WORKERS = """
     SELECT t.thread_id, json_extract(m.payload_json, '$.senderThreadId')
     FROM orchestration_v2_projection_threads AS t
-    JOIN orchestration_v2_projection_messages AS m
+    CROSS JOIN orchestration_v2_projection_messages AS m
       ON m.message_id = t.thread_id AND m.thread_id = t.thread_id
     WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
       AND json_extract(t.payload_json, '$.createdBy') = 'agent'
@@ -48,12 +50,15 @@ ACTIVE_WORKERS = """
         EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs AS r
           WHERE r.thread_id = t.thread_id AND r.status = 'running' AND r.completed_at IS NULL
-        ) OR EXISTS (
-          SELECT 1 FROM json_each(t.payload_json, '$.pullRequests') AS pr
-          WHERE json_type(pr.value, '$.watch.startedAt') = 'text'
-            AND json_extract(pr.value, '$.watch.stoppedAt') IS NULL
-            AND json_extract(pr.value, '$.snapshot.state') = 'open'
-            AND json_extract(pr.value, '$.snapshot.reviewDecision') = 'review-required'
+        ) OR (
+          EXISTS (
+            SELECT 1 FROM json_each(t.payload_json, '$.pullRequests') AS pr
+            WHERE json_extract(pr.value, '$.snapshot.state') = 'open'
+              AND json_extract(pr.value, '$.source') IS NOT 'stack-dismissed'
+          ) AND (
+            SELECT r.completed_at IS NOT NULL FROM orchestration_v2_projection_runs AS r
+            WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1
+          )
         )
       )
 """
@@ -69,7 +74,7 @@ def thread(db, thread_id):
         " WHERE thread_id = ? AND deleted_at IS NULL AND archived_at IS NULL",
         (thread_id,),
     ).fetchone()
-    return (row[0], json.loads(row[1])) if row else (None, None)
+    return (row[0], json.loads(row[1])) if row and row[1] is not None else (None, None)
 
 
 def ineligible(title, state):

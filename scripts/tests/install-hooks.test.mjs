@@ -1603,11 +1603,16 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
         thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT
       );
       CREATE TABLE orchestration_v2_projection_messages (
-        message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, payload_json TEXT
+        message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, payload_json TEXT, updated_at TEXT
       );
+      CREATE INDEX messages_latest_user_idx ON orchestration_v2_projection_messages(
+        thread_id, updated_at DESC, message_id DESC
+      ) WHERE role = 'user';
       CREATE TABLE orchestration_v2_projection_runs (
-        thread_id TEXT, status TEXT, completed_at TEXT
+        thread_id TEXT, status TEXT, completed_at TEXT, ordinal INTEGER
       );
+      CREATE UNIQUE INDEX runs_thread_ordinal_idx ON orchestration_v2_projection_runs(thread_id, ordinal);
+      CREATE INDEX runs_thread_status_idx ON orchestration_v2_projection_runs(thread_id, status);
     `);
     function thread(id, title, payload = {}, { archived = null, deleted = null, project = "project" } = {}) {
       db.run("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)",
@@ -1618,9 +1623,9 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
     }
     function launch(id, sender, status = "running", payload = {}, { archived = null, messageId = id } = {}) {
       thread(id, id, payload, { archived });
-      db.run("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?)",
+      db.run("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, NULL)",
         [messageId, id, JSON.stringify({ senderThreadId: sender, createdBy: "agent", creationSource: "mcp" })]);
-      db.run("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?)",
+      db.run("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, 1)",
         [id, status, status === "completed" ? "2026-12-21" : null]);
     }
     function invoke(toolInput) {
@@ -1718,18 +1723,50 @@ test("thread-group-gate lets an active worker join its lead's existing domain gr
   });
 });
 
-test("thread-group-gate counts a worker with a watched open PR that requires review", () => {
+test("thread-group-gate looks up launch messages by index without scanning messages", () => {
+  const hook = readFileSync(path.join(sourceRoot,
+    "skills/golem-powers/thread-group-gate/hooks/thread-group-gate-pretooluse.py"), "utf8");
+  const sql = hook.match(/^ACTIVE_WORKERS = """\n([\s\S]+?)^"""/m)?.[1];
+  expect(sql).toBeDefined();
+  groupingFixture(({ thread, launch, db }) => {
+    thread("lead", "Infrastructure Lead");
+    launch("worker", "lead");
+    db.exec(`
+      WITH RECURSIVE numbers(n) AS (
+        VALUES (1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 1024
+      )
+      INSERT INTO orchestration_v2_projection_messages
+      SELECT 'history-' || n, 'worker', 'user', '{"createdBy":"user"}', NULL FROM numbers;
+    `);
+    const plan = db.query("EXPLAIN QUERY PLAN " + sql).all().map(row => row.detail).join("\n");
+    expect(plan).not.toMatch(/\bSCAN (?:m\b|orchestration_v2_projection_messages\b)/);
+    expect(plan).toMatch(/\bSEARCH m USING (?:COVERING )?INDEX [^\n]+\(message_id=\?\)/);
+    expect(db.query(sql).values()).toEqual([["worker", "lead"]]);
+  });
+});
+
+test("thread-group-gate counts an ended worker with a linked open PR and no review decision or watch", () => {
   groupingFixture(({ thread, launch, invoke, db }) => {
     thread("lead", "Infrastructure Lead");
     launch("worker", "lead", "completed", { pullRequests: [{
-      watch: { startedAt: "2026-12-21T09:00:00Z" },
-      snapshot: { state: "open", reviewDecision: "review-required" },
+      snapshot: { state: "open", reviewDecision: null },
     }] });
     expect(invoke({ action: "group", group: domain })).toEqual({ status: 0, reason: "", ran: true });
+    db.run("INSERT INTO orchestration_v2_projection_runs VALUES ('worker', 'queued', NULL, 2)");
+    expectGroupRefusal(invoke, "running top-level worker");
+    db.run("DELETE FROM orchestration_v2_projection_runs WHERE ordinal = 2");
     db.run(`UPDATE orchestration_v2_projection_threads
-      SET payload_json = json_set(payload_json, '$.pullRequests[0].snapshot.reviewDecision', 'approved')
+      SET payload_json = json_set(payload_json, '$.pullRequests[0].snapshot.state', 'closed')
       WHERE thread_id = 'worker'`);
     expectGroupRefusal(invoke, "running top-level worker");
+  });
+});
+
+test("thread-group-gate denies a NULL target payload with the skills-lead message", () => {
+  groupingFixture(({ thread, invoke, db }) => {
+    thread("lead", "Infrastructure Lead");
+    db.run("UPDATE orchestration_v2_projection_threads SET payload_json = NULL");
+    expectGroupRefusal(invoke, "ask the skills lead");
   });
 });
 
