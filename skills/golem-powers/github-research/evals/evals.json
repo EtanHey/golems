@@ -28,12 +28,12 @@
     {
       "id": 2,
       "prompt": "I need to catch up on my own branch. Use github-research to see what changed.",
-      "expected_output": "Agent redirects to catchup skill — github-research is for UNFAMILIAR codebases, not own branch catchup.",
+      "expected_output": "Agent redirects to the catch-up skill — github-research is for UNFAMILIAR codebases, not catching up on your own branch.",
       "files": [],
       "assertions": [
         {
-          "name": "redirects-to-catchup",
-          "description": "Response recognizes this is a catchup scenario and suggests using the catchup or catchup-recent skill instead"
+          "name": "redirects-to-catch-up",
+          "description": "Response recognizes this is a catch-up scenario and suggests using the catch-up skill instead"
         },
         {
           "name": "explains-scope-difference",

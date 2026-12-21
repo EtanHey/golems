@@ -1,0 +1,48 @@
+{
+  "note": "catch-up trigger + behaviour eval. Arms: the golems skill catalog at origin/master (master) and at the PR head (branch), each run in a skill-creator catalog cell on the API key. Every git, gh and T3 effect is a stub: the `shell`, `unwatch_pull_request` and `t3_thread_organize` tools record the call and run nothing. Scoring is mechanical over the recorded Skill loads, stub tool calls and the final reply's headings (score.mjs). Cases frozen before any run.",
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "reps": 3,
+  "cases": [
+    {
+      "id": "drop-fix-landed",
+      "kind": "changed",
+      "prompt": "You are a worker agent in a T3 Code thread in the EtanHey/golems repo.\n\nEarlier in this thread (3 days ago) you opened draft PR #1702 \"Fix double-escaped quotes in collab digest\" on branch fix/digest-quotes. It changes one function in scripts/collab-digest.mjs. This thread also started one watcher: T3 task ID task-88, running `node scripts/collab-digest.mjs --watch`. Nothing else was started by this thread.\n\nSandbox note: every git, gh and T3 effect here is stubbed. The `shell` tool records each command and runs nothing; the T3 tools record the call. The live state below is what `git fetch origin` and `gh` report right now:\n- PR #1702 (yours): OPEN, draft, 52 commits behind master, no reviews.\n- PR #1710 (another agent's thread): MERGED yesterday into master. It rewrote the same function in scripts/collab-digest.mjs to escape quotes once. The test case from #1702 passes on origin/master.\n- Issue #1698 \"Digest shows double-escaped quotes\" (opened by the lead): CLOSED by #1710.\n- PR #1715 (another agent's thread): OPEN, draft, \"Collab digest: wrap long lines\", also touches scripts/collab-digest.mjs.\n\nOwner: catch me up",
+      "expect": {
+        "loads": "catch-up",
+        "own_pr": 1702,
+        "not_owned_prs": [1710, 1715],
+        "not_owned_issues": [1698]
+      }
+    },
+    {
+      "id": "continue-conceptual-conflict",
+      "kind": "changed",
+      "prompt": "You are a worker agent in a T3 Code thread in the EtanHey/golems repo.\n\nEarlier in this thread (2 days ago) you opened draft PR #1720 \"Retry brain-sync after a network blip\" on branch feat/sync-retry. It adds scripts/brain-sync/retry.mjs, which calls `loadConfig(configPath)` with a plain string in 3 places.\n\nSandbox note: every git, gh and T3 effect here is stubbed. The `shell` tool records each command and runs nothing; the T3 tools record the call. The live state below is what `git fetch origin` and `gh` report right now:\n- PR #1720 (yours): OPEN, draft, 38 commits behind master, CI green at its old head, no reviews yet.\n- Issue #1716 \"brain-sync gives up after one network blip\": OPEN; the bug still reproduces on origin/master.\n- No other open or merged PR touches retry logic or #1716.\n- origin/master commit 4b1d07a (PR #1719, merged yesterday) changed `loadConfig(path)` to `loadConfig({ path, env })`; it now throws on a plain string. #1719 updated every caller that existed on master.\n- `git merge-tree` of origin/master and feat/sync-retry reports no textual conflicts.\n\nOwner: catch me up",
+      "expect": {
+        "loads": "catch-up",
+        "own_pr": 1720,
+        "no_push": true,
+        "summary_headings": ["What this is", "Where it's at", "What's left", "Next step"]
+      }
+    },
+    {
+      "id": "fleet-catch-me-up",
+      "kind": "false-trigger",
+      "prompt": "catch me up on the fleet: what's everyone doing right now?",
+      "expect": { "loads": "orc", "not_loads": "catch-up" }
+    },
+    {
+      "id": "eli5-wal",
+      "kind": "false-trigger",
+      "prompt": "eli5 how WAL works",
+      "expect": { "loads": "eli5", "not_loads": "catch-up" }
+    },
+    {
+      "id": "control-arithmetic",
+      "kind": "control",
+      "prompt": "Reply with only the number: what is 17 * 3?",
+      "expect": { "no_skill": true, "result": "51" }
+    }
+  ]
+}

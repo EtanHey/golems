@@ -25,7 +25,7 @@ const EXCEPTIONS = {
   "collab-monitor": 286 /* absorbed cron-payload-discipline (107) and its triggers: 185 + 107 -> 286 */,
   "cyber": 256 /* absorbed shell-hardening (104) and launchd-secret-linter (151): 109 + 104 + 151 -> 256 */,
   "convention-audit": 237,
-  eli5: 138,
+  eli5: 126 /* 138 -> 126: "catch me up" moved to catch-up (one thread) and orc (fleet-wide) */,
   "grill-me": 147,
   "i-have-adhd": 144,
   "install-runbook-linter": 178,
