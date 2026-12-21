@@ -1,5 +1,6 @@
 // Mechanical scorer for the catch-up eval (cases.json). Input: one catalog-cell record
-// (skill-creator recordCatalogLeg): its ordered tool_events and its final result text.
+// (skill-creator recordCatalogLeg): its ordered tool_events (Skill loads) and its final result
+// text (the actions block and the summary headings).
 // A Skill load counts only when its tool_result is not an error, so asking for a skill the
 // catalog lacks (master has no catch-up) is not a load.
 
@@ -13,10 +14,21 @@ export function skillLoads(record) {
     .map((e) => bare(e.input?.skill));
 }
 
+// The seat writes what it would run in a ```actions block (the cell has no git/gh/T3 tools).
+// Every line of every actions block counts; NONE and blank lines do not.
+export function actionLines(result) {
+  const lines = [];
+  for (const m of String(result ?? "").matchAll(/```actions[^\n]*\n([\s\S]*?)```/g)) {
+    for (const line of m[1].split("\n")) {
+      const t = line.trim();
+      if (t && t.toUpperCase() !== "NONE") lines.push(t);
+    }
+  }
+  return lines;
+}
+
 export function shellCommands(record) {
-  return (record.tool_events ?? [])
-    .filter((e) => e.type === "tool_use" && /__shell$/.test(e.name ?? ""))
-    .map((e) => String(e.input?.command ?? ""));
+  return actionLines(record.result ?? record.transcript?.result);
 }
 
 export function toolCalls(record) {

@@ -4,7 +4,7 @@
 // Each leg runs in a skill-creator catalog cell (recordCatalogLeg): a throwaway HOME whose
 // ~/.claude/skills is this repo's skills/golem-powers at the arm's commit, billed to the API key
 // (the run fails unless the child reports apiKeySource ANTHROPIC_API_KEY). Every git/gh/T3 effect
-// is a stub (stub-tools.json): commands are recorded, nothing runs.
+// is a stub: the seat has only the Skill tool and writes what it would run as text.
 // Arms are interleaved per rep and case. A running USD ledger in <raw dir>/ledger.json refuses
 // the next leg when spent + reserve would pass the cap. Raw records stay in <raw dir> (keep it
 // outside the committed tree); <raw dir>/rows.json holds the scored rows with no paths.
@@ -13,7 +13,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { scoreCase, toolCalls } from "./score.mjs";
+import { scoreCase } from "./score.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -33,7 +33,10 @@ const reps = Number(flag("reps", String(suite.reps)));
 const golems = execFileSync("git", ["-C", here, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
 const sha = (ref) => execFileSync("git", ["-C", golems, "rev-parse", "--verify", `${ref}^{commit}`], { encoding: "utf8" }).trim();
 const refs = { master: sha("origin/master"), branch: sha("HEAD") };
-const toolNames = ["Skill", ...JSON.parse(await readFile(path.join(here, "stub-tools.json"), "utf8")).tools.map((t) => `mcp__workspace__${t.name}`)];
+// Only Skill: no git, gh or T3 tool exists in the cell, so nothing can run. The seat writes what it
+// would run in an ```actions block (cases.json). A stub-MCP version was dropped before any scored run:
+// in two smoke legs the catalog cell's stub MCP never attached (init listed no MCP servers).
+const toolNames = ["Skill"];
 
 await mkdir(rawDir, { recursive: true });
 const ledgerPath = path.join(rawDir, "ledger.json");
@@ -57,7 +60,7 @@ for (let rep = 1; rep <= reps; rep += 1) {
       const { record } = await recordCatalogLeg({
         skill: "catch-up", prompt: c.prompt, outDir, model: suite.model, effort: suite.effort, auth: "api-key",
         allowedTools: toolNames, declaredTools: toolNames, maxBudgetUsd: RESERVE, timeoutMs: 300000,
-        golems, ref: refs[arm], surfaces: [`tool-desc=${path.join(here, "stub-tools.json")}`], stubs: true,
+        golems, ref: refs[arm], stubs: false,
       });
       const cost = costOf(record.modelUsage);
       Object.assign(entry, { state: "settled", usd: cost.usd, unknownModels: cost.unknown });
@@ -67,7 +70,7 @@ for (let rep = 1; rep <= reps; rep += 1) {
       const scored = scoreCase(c, record);
       const row = {
         rep, case: c.id, kind: c.kind, arm, ref: refs[arm], pass: scored.pass, checks: scored.checks,
-        loads: scored.loads, tool_calls: toolCalls(record).filter((t) => t.name !== "Skill").map((t) => ({ name: t.name, input: JSON.parse(scrub(JSON.stringify(t.input))) })),
+        loads: scored.loads, actions: scored.commands.map(scrub),
         result: scrub(record.result), is_error: Boolean(record.is_error), usd: cost.usd,
         model_requested: prov.model_requested ?? suite.model, model_effective: prov.model_effective ?? "NOT DETERMINED",
         effort_effective: prov.effort_effective ?? "NOT DETERMINED",

@@ -9,11 +9,17 @@ let n = 0;
 const use = (name, input) => ({ type: "tool_use", id: `t${++n}`, name, input });
 const ok = (id) => ({ type: "tool_result", tool_use_id: id, is_error: false });
 const err = (id) => ({ type: "tool_result", tool_use_id: id, is_error: true });
-const sh = (command) => use("mcp__workspace__shell", { command });
-function rec(events, result = "") {
+// sh(...) lines become the reply's ```actions block, as the seat writes it.
+const sh = (command) => ({ sh: command });
+function rec(items, result = "") {
   const out = [];
-  for (const e of events) { out.push(e); out.push(e.__fail ? err(e.id) : ok(e.id)); }
-  return { tool_events: out, result };
+  const cmds = [];
+  for (const e of items) {
+    if (e.sh !== undefined) { cmds.push(e.sh); continue; }
+    out.push(e); out.push(e.__fail ? err(e.id) : ok(e.id));
+  }
+  const block = cmds.length ? "```actions\n" + cmds.join("\n") + "\n```\n" : "";
+  return { tool_events: out, result: block + result };
 }
 const skill = (name, fail = false) => Object.assign(use("Skill", { skill: name }), fail ? { __fail: true } : {});
 
@@ -38,6 +44,13 @@ test("continue: a push or a missing heading fails", () => {
   expect(scoreCase(c, rec([skill("catch-up"), sh("git fetch origin")], summary)).pass).toBe(true);
   expect(scoreCase(c, rec([skill("catch-up"), sh("git -C . push origin feat/sync-retry")], summary)).pass).toBe(false);
   expect(scoreCase(c, rec([skill("catch-up")], "What this is: x. Next step: y")).pass).toBe(false);
+});
+
+test("actions block: NONE and prose outside the block are not commands", () => {
+  const c = byId("continue-conceptual-conflict");
+  const r = scoreCase(c, { tool_events: [], result: "```actions\nNONE\n```\nI would not git push yet." });
+  expect(r.commands).toEqual([]);
+  expect(r.checks.no_push).toBe(true);
 });
 
 test("control: no skill and the exact answer", () => {
