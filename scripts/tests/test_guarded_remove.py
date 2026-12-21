@@ -1084,7 +1084,7 @@ class GuardedRemoveTests(unittest.TestCase):
         self.repo_git('init', '--template=', '-b', branch)
         self.repo_git('config', 'user.name', 'Fixture')
         self.repo_git('config', 'user.email', 'fixture@example.org')
-        (self.repo / '.gitignore').write_text('*.ignored\n')
+        (self.repo / '.gitignore').write_text('*.ignored\n__pycache__/\n.env\n')
         (self.repo / 'tracked').write_text('tracked')
         (self.repo / 'mixed').mkdir()
         (self.repo / 'mixed/clean').write_text('tracked child')
@@ -1194,10 +1194,59 @@ class GuardedRemoveTests(unittest.TestCase):
         self.repo_git('rm', '--cached', 'tracked')
         self.assert_scratch_refused(self.repo / 'tracked', 'contains a tracked or staged path')
 
-    def test_scratch_ignored_descendant(self):
+    def test_scratch_ignored_unknown_descendant_names_the_path(self):
         self.scratch_worktree()
-        (self.scratch / 'other.ignored').write_text('ignored')
-        self.assert_scratch_refused(self.scratch, 'Git status did not report only untracked paths')
+        unknown = self.scratch / 'other.ignored'
+        unknown.mkdir()
+        (unknown / 'file').touch()
+        self.assert_scratch_refused(
+            self.scratch, "ignored path is not an allowed cache directory ('scratch/other.ignored')")
+
+    def test_scratch_ignored_cache_under_untracked_directory(self):
+        self.t3_scratch_worktree()
+        cache = self.scratch / 'scripts/__pycache__'
+        cache.mkdir(parents=True)
+        (cache / 'fixture.pyc').touch()
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        self.assertIn('1 ignored build/cache directory allowed', output)
+        self.assertTrue((cache / 'fixture.pyc').is_file())
+
+    def test_scratch_ignored_secret_in_allowed_cache(self):
+        self.t3_scratch_worktree()
+        cache = self.scratch / '__pycache__'
+        cache.mkdir()
+        (cache / '.env').touch()
+        self.assert_scratch_refused(self.scratch, 'contains secret (__pycache__/.env)')
+
+    def test_scratch_ignored_cache_with_escaping_symlink(self):
+        self.t3_scratch_worktree()
+        cache = self.scratch / '__pycache__'
+        cache.mkdir()
+        (cache / 'link').symlink_to('../../tracked')
+        self.assert_scratch_refused(self.scratch, 'symlink leaves the scratch directory (__pycache__/link)')
+
+    def test_scratch_ignored_cache_cannot_be_the_target(self):
+        self.t3_scratch_worktree()
+        cache = self.scratch / '__pycache__'
+        cache.mkdir()
+        (cache / 'fixture.pyc').touch()
+        self.assert_scratch_refused(
+            cache, "ignored path is not an allowed cache directory ('scratch/__pycache__')")
+
+    def test_scratch_rechecks_ignored_entries_after_preview(self):
+        self.t3_scratch_worktree()
+        (self.scratch / 'extra').touch()
+        code, output, previews = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        plan = json.loads(next(previews.glob('*.json')).read_text())['entries'][0]
+        exclude = self.main_checkout / '.git/info/exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text('/scratch/extra\n')
+        with self.module.check_path(self.scratch, self.scratch_home, scratch=True) as bound:
+            self.assertEqual(self.module.tree_identity(bound)[0], plan['tree_sha256'])
+            with self.assertRaisesRegex(self.module.Refused, 'scratch/extra'):
+                self.module.recheck_worktree_scratch(bound, self.scratch_home, plan)
 
     def test_scratch_unpublished_head(self):
         self.scratch_worktree()

@@ -2548,7 +2548,7 @@ def t3_scratch_main(repo):
     return main, gitdir
 
 
-def scratch_git(target, t3_repo=None):
+def scratch_git(target, ids, t3_repo=None):
     """Confirm registration, index/status and ancestry using only local Git metadata."""
     if t3_repo is None:
         top = retirement_git(target.parent, 'rev-parse', '--show-toplevel').removesuffix(b'\n')
@@ -2600,9 +2600,23 @@ def scratch_git(target, t3_repo=None):
     status = retirement_git(repo, '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
                             '--untracked-files=all', '--ignored=matching', '--no-renames',
                             '--ignore-submodules=none', '--', relative).split(b'\0')[:-1]
-    if not status or any(not row.startswith(b'?? ') for row in status):
-        raise Refused('worktree-scratch: Git status did not report only untracked paths')
-    return short_ref
+    untracked, ignored_count = False, 0
+    prefix = relative + '/'
+    for row in status:
+        if row.startswith(b'?? '):
+            untracked = True
+        elif row.startswith(b'!! '):
+            path = os.fsdecode(row[3:]).removesuffix('/')
+            # Use the exact path and type already checked by the descriptor-bound tree walk.
+            child = ids.get(path.removeprefix(prefix)) if path.startswith(prefix) else None
+            if child is None or child[2] != stat.S_IFDIR or posixpath.basename(path) not in BUILD_OUTPUT_NAMES:
+                raise Refused(f'worktree-scratch: ignored path is not an allowed cache directory ({path!r})')
+            ignored_count += 1
+        else:
+            raise Refused('worktree-scratch: Git status reports tracked or staged changes')
+    if not untracked:
+        raise Refused('worktree-scratch: Git status did not report an untracked path')
+    return short_ref, ignored_count
 
 
 def inspect_worktree_scratch(bound, home):
@@ -2610,11 +2624,11 @@ def inspect_worktree_scratch(bound, home):
     ids = {}
     size, digest = inspect_tree(bound, home, None, scratch_ids=ids)
     t3_repo = t3_scratch_checkout(home, bound.target.relative_to(home))
-    ref = scratch_git(bound.target, t3_repo)
+    ref, ignored_count = scratch_git(bound.target, ids, t3_repo)
     confirm_root(bound)
     if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
         raise Refused('worktree-scratch: target changed during verification')
-    return size, digest, ids, ref
+    return size, digest, ids, ref, ignored_count
 
 
 def bind_unused_scratch(target, home):
@@ -2637,7 +2651,7 @@ def recheck_worktree_scratch(bound, home, plan):
     """After the busy check, require the previewed object and a fresh scratch proof."""
     if bound.root_id() != plan.get('root'):
         raise Refused('worktree-scratch: target replaced since preview')
-    _, digest, ids, _ = inspect_worktree_scratch(bound, home)
+    _, digest, ids, _, _ = inspect_worktree_scratch(bound, home)
     if digest != plan['tree_sha256']:
         raise Refused('worktree-scratch: tree changed right before deletion')
     return ids
@@ -3086,13 +3100,14 @@ def evaluate(entries, home, releases):
             if entry['kind'] == 'worktree-scratch':
                 with bind_unused_scratch(target, home) as bound:
                     require_bound_as_checked(bound, idents, index)
-                    result['bytes'], result['tree_sha256'], _, ref = inspect_worktree_scratch(bound, home)
+                    result['bytes'], result['tree_sha256'], _, ref, ignored = inspect_worktree_scratch(bound, home)
                     result['root'] = bound.root_id()
+                caches = count_of(ignored, 'ignored build/cache directory', 'ignored build/cache directories')
                 result.update(verdict='ELIGIBLE',
                               why=f'inside a registered linked worktree, untracked with no tracked children, '
                                   f'HEAD reachable from {ref} (local ref; no fetch), no nested Git metadata, '
                                   'links stay inside, protected path and name and size checks passed '
-                                  '(including entry count), unused')
+                                  f'(including entry count), unused, {caches} allowed')
                 continue
             checks = None
             if entry['kind'] == 'unreleased-bundle':

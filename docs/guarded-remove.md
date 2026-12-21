@@ -539,8 +539,11 @@ For example:
   must point back to the worktree, and the main checkout must list it. Symlinks in the
   path and targets belonging to a nested checkout refuse.
 - Git's index must have no tracked or staged path at or below the target, including a
-  clean tracked child. Git status must report only untracked paths (`??`) for the
-  target. Ignored files are refused.
+  clean tracked child. Git status must report an untracked path (`??`). The only
+  ignored entries (`!!`) allowed are real directories strictly below the target whose
+  names are in the shared `scripts/lib/trim-build-output-names.txt` list, such as
+  `__pycache__`. Their contents must pass the same checks as the rest of the scratch.
+  A refusal names any ignored path outside this rule.
 - Local `origin/HEAD` must select `origin/main` or `origin/master`, and the worktree's
   commit must be reachable from that ref. The preview names the ref it used. It uses
   the tracking ref already on disk and makes no fetch.
