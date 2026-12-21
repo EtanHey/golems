@@ -9,20 +9,22 @@ import sys
 import pytest
 
 HOOK = Path(__file__).resolve().parents[1] / 'hooks/human-confirm-pretooluse.py'
+GENERIC_DENIAL = "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."
 
 
 @pytest.mark.parametrize('command,reason', [
     ('cd {repo} && PATH=/opt/homebrew/bin:$PATH git push -u origin fix/speech-dark-goldens-27-3',
      "Blocked: a push's PATH or other Git environment value must be literal. "
-     "Write it out without variable expansion, ~, or globs. "
+     "Write it out without variable expansion or globs. "
      "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ..."),
     ('cd {repo} && PATH=/opt/homebrew/bin:/usr/bin:/bin git push -u origin fix/speech-dark-goldens-27-3',
      None),
     ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -u origin topic', None),
-    ('GIT_DIR=$HOME/repo/.git git -C {repo} push -u origin topic',
-     "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."),
-    ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -f origin topic',
-     "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."),
+    ('GIT_DIR=$HOME/repo/.git git -C {repo} push -u origin topic', GENERIC_DENIAL),
+    ('env GIT_DIR=$X git -C {repo} push -u origin topic', GENERIC_DENIAL),
+    ("GIT_DIR=$X sh -c 'git -C {repo} push -u origin topic'", GENERIC_DENIAL),
+    ('env PATH=$X GIT_DIR=/x/.git git -C {repo} push -u origin topic', GENERIC_DENIAL),
+    ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -f origin topic', GENERIC_DENIAL),
     ('git -C {repo} push -f origin topic',
      "Blocked: force-pushing can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
 ])

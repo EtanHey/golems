@@ -70,7 +70,7 @@ class CodexAdapter(unittest.TestCase):
         self.assertEqual(out.get('permissionDecision'), 'deny')
         self.assertEqual(out.get('permissionDecisionReason'),
                          "Blocked: a push's PATH or other Git environment value must be literal. "
-                         "Write it out without variable expansion, ~, or globs. "
+                         "Write it out without variable expansion or globs. "
                          "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ...")
 
     def test_apply_patch_is_projected_never_parsed_as_shell(self):

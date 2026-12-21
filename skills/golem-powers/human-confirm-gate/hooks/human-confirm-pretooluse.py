@@ -102,7 +102,7 @@ def evaluate(payload, home, *, archive_check_only=False):
         except UnresolvedPushEnvironment as exc:
             raise ConfirmationRequired(
                 "Blocked: a push's PATH or other Git environment value must be literal. "
-                "Write it out without variable expansion, ~, or globs. "
+                "Write it out without variable expansion or globs. "
                 "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ...") from exc
         if ops and not authorize(payload, ops, home):
             allowed, reason = own_lease_scope(payload, ops)
