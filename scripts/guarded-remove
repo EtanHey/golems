@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove enumerated directories or verified archive members under the passwd home. Preview first.
+"""Remove enumerated directories or allowed single files under the passwd home. Preview first.
 
 Usage:
   guarded-remove --manifest FILE                  # preview: verdict per entry + preview id
@@ -43,7 +43,7 @@ except ImportError:
     pyc_source_hash = None
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
-         'unreleased-bundle', 'verified-archive')
+         'unreleased-bundle', 'verified-archive', 'worktree-scratch')
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
@@ -183,6 +183,8 @@ MAX_RECORD_BYTES = 16 * 1024 * 1024
 # Bytecode for a package file: <dir>/__pycache__/<stem>.<tag>[.opt-1|.opt-2].pyc beside <dir>/<stem>.py.
 PYC_NAME = re.compile(r'([^.]+)\.[^.]+(?:\.opt-[12])?\.pyc')
 LARGE_BIN = 100 * 1024 * 1024
+MAX_SCRATCH_BYTES = 100 * 1024 * 1024
+MAX_SCRATCH_ENTRIES = 10_000
 MAX_ZIP_BYTES = 4 * 1024 ** 3
 PREVIEW_MAX_AGE = 24 * 3600
 PREVIEW_VERSION = 2
@@ -568,6 +570,14 @@ def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
 
 # ---------------------------------------------------------------- manifest shape
 
+def t3_scratch_checkout(home, relative):
+    """The only eligible path shape in ~/.t3. Filesystem and Git checks follow."""
+    parts = relative.parts
+    if len(parts) > 4 and parts[:2] == ('.t3', 'worktrees'):
+        return home.joinpath(*parts[:4])
+    return None
+
+
 def validate_entry(entry, home):
     """Return the normalized entry or raise Refused. No filesystem access."""
     if not isinstance(entry, dict):
@@ -603,6 +613,8 @@ def validate_entry(entry, home):
     rel_folded = fold(rel.as_posix())
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
+            if root == '.t3' and kind == 'worktree-scratch' and t3_scratch_checkout(home, rel) is not None:
+                continue
             raise Refused(f'path is inside protected root ~/{root}')
     rel_posix = rel.as_posix()
     if kind == 'retired-checkout':
@@ -807,17 +819,18 @@ def open_parent(target, *, mount_root=None):
         raise
 
 
-def check_path(target, home, *, archive_file=False, retired=False):
-    """Bind one directory or archive member. Refuse links, aliases, repos and mount points.
+def check_path(target, home, *, archive_file=False, retired=False, scratch=False):
+    """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds."""
     if archive_file and retired:
         raise Refused('archive_file and retired cannot both be set')
-    parent_fd = open_parent(target, mount_root=home if archive_file else None)
+    parent_fd = open_parent(target, mount_root=home if archive_file or scratch else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        if archive_file:
+        is_file = archive_file or (scratch and stat.S_ISREG(info.st_mode))
+        if is_file:
             if not stat.S_ISREG(info.st_mode):
                 raise Refused('verified-archive: expected one regular file')
             root_fd = os.open(target.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -835,9 +848,10 @@ def check_path(target, home, *, archive_file=False, retired=False):
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
-        if archive_file:
+        if is_file:
             if bound.info.st_nlink != 1:
-                raise Refused('verified-archive: link count must be one')
+                kind = 'worktree-scratch' if scratch else 'verified-archive'
+                raise Refused(f'{kind}: link count must be one')
         else:
             try:
                 metadata = os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
@@ -848,7 +862,9 @@ def check_path(target, home, *, archive_file=False, retired=False):
             except FileNotFoundError:
                 if retired:
                     raise Refused('retired-checkout: missing .git directory') from None
-        label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, archive_file)
+        label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, is_file)
+        if scratch:
+            label = never_exempt(target.name, is_file) or label
         if label:
             raise Refused(f'path name matches the {label} deny list')
     except BaseException:
@@ -1176,7 +1192,8 @@ def pnpm_store_dependents(bound, home):
 
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
-                 retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False):
+                 retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
+                 scratch_ids=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -1185,7 +1202,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     the name patterns and a proven folder from the folder rules; projects/ must then hold only
     symlinks. cache (kind cache) lets a uv cache's package RECORD rows clear the files they prove
     of the name deny classes. Asset copies keep the full deny lists and are hashed in the same
-    walk that records their identity."""
+    walk that records their identity. For worktree scratch, collect checked entry IDs in
+    scratch_ids and check the scratch caps and link destinations in that same walk."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
@@ -1195,7 +1213,11 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     size = root_info.st_blocks * 512
     observed = {}
     proven = set()
-    for rel, info, fd, name in walk_fd(bound.root_fd):
+    is_directory = stat.S_ISDIR(root_info.st_mode)
+    logical_size = 0 if is_directory else root_info.st_size
+    if scratch_ids is not None and logical_size > MAX_SCRATCH_BYTES:
+        raise Refused('worktree-scratch: scratch size limit exceeded')
+    for rel, info, fd, name in (walk_fd(bound.root_fd) if is_directory else ()):
         mode = info.st_mode
         parts = rel.split('/')
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
@@ -1204,6 +1226,18 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             raise Refused(f'contains a mount point: {rel}')
         if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
+        if scratch_ids is not None:
+            if len(identity) >= MAX_SCRATCH_ENTRIES:
+                raise Refused('worktree-scratch: scratch entry limit exceeded')
+            if not stat.S_ISDIR(mode):
+                logical_size += info.st_size
+                if logical_size > MAX_SCRATCH_BYTES:
+                    raise Refused('worktree-scratch: scratch size limit exceeded')
+            if label := never_exempt(name, stat.S_ISREG(mode)):
+                raise Refused(f'contains {label} ({rel})')
+            if stat.S_ISLNK(mode):
+                check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd))
+            scratch_ids[rel] = entry_id(info)
         if store_proof is not None and parts[0] == 'projects' and len(parts) > 1 and not stat.S_ISLNK(mode):
             raise Refused(f'contains more than symlinks in the pnpm store projects folder ({rel})')
         if release_tree is None:
@@ -1240,6 +1274,18 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     if asset_release is not None:
         check_asset_copies(observed, asset_release)
     return size, sha256_bytes(canonical_json(identity))
+
+
+def check_scratch_link(root, rel, link):
+    destination = (root / rel).parent / link
+    if not Path(os.path.normpath(destination)).is_relative_to(root):
+        raise Refused(f'worktree-scratch: symlink leaves the scratch directory ({rel})')
+    try:
+        resolved = destination.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise Refused(f'worktree-scratch: cannot resolve symlink ({rel})') from None
+    if not resolved.is_relative_to(root):
+        raise Refused(f'worktree-scratch: symlink leaves the scratch directory ({rel})')
 
 
 def tree_identity(bound):
@@ -1671,8 +1717,8 @@ def staged_root(manifest, pack, scan, source):
     return Path(stage)
 
 
-def read_bound_file(path):
-    """A proof file's bytes, reached from / without symlinks; regular, at most MAX_RECEIPT_BYTES."""
+def read_bound_file(path, limit=MAX_RECEIPT_BYTES):
+    """A regular proof file's bytes, reached from / without symlinks, up to limit."""
     target = Path(path)
     fd = open_parent(target)
     try:
@@ -1682,8 +1728,8 @@ def read_bound_file(path):
     with os.fdopen(handle, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(handle).st_mode):
             raise ValueError('not a regular file')
-        data = stream.read(MAX_RECEIPT_BYTES + 1)
-    if len(data) > MAX_RECEIPT_BYTES:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
         raise ValueError('too large')
     return data
 
@@ -2468,6 +2514,149 @@ def retirement_git(repo, *args, data=b'', scratch_unbundle=False):
     return result.stdout
 
 
+def worktree_metadata_path(file, prefix=b''):
+    """One Git metadata path, without following symlinks in the metadata file."""
+    try:
+        data = read_bound_file(file, limit=4096).removesuffix(b'\n')
+    except (OSError, Refused, ValueError):
+        return None
+    if not data.startswith(prefix):
+        return None
+    value = data[len(prefix):]
+    if not value or any(char in value for char in (b'\0', b'\r', b'\n', b'\t')):
+        return None
+    return Path(os.path.abspath(file.parent / os.fsdecode(value)))
+
+
+def t3_scratch_main(repo):
+    """Find the real main checkout from this linked worktree's two-way Git registration."""
+    gitfile = repo / '.git'
+    gitdir = worktree_metadata_path(gitfile, b'gitdir: ')
+    if gitdir is None:
+        raise Refused('worktree-scratch: expected a readable linked worktree .git file')
+    common = gitdir.parent.parent
+    if gitdir.parent.name != 'worktrees' or common.name != '.git':
+        raise Refused('worktree-scratch: gitdir is outside main checkout worktree metadata')
+    if worktree_metadata_path(gitdir / 'commondir') != common:
+        raise Refused('worktree-scratch: gitdir has no matching main checkout metadata')
+    if worktree_metadata_path(gitdir / 'gitdir') != gitfile:
+        raise Refused('worktree-scratch: worktree gitdir backlink does not match')
+    main = common.parent
+    observed = retirement_git(main, 'rev-parse', '--show-toplevel', '--absolute-git-dir').splitlines()
+    if observed != [os.fsencode(main), os.fsencode(common)]:
+        raise Refused('worktree-scratch: gitdir is outside a real main checkout')
+    return main, gitdir
+
+
+def scratch_git(target, ids, t3_repo=None):
+    """Confirm registration, index/status and ancestry using only local Git metadata."""
+    if t3_repo is None:
+        top = retirement_git(target.parent, 'rev-parse', '--show-toplevel').removesuffix(b'\n')
+        repo = Path(os.fsdecode(top))
+        if not repo.is_absolute() or target == repo or not target.is_relative_to(repo):
+            raise Refused('worktree-scratch: expected a path inside a linked worktree')
+        main = repo
+    else:
+        repo = t3_repo
+        main, gitdir = t3_scratch_main(repo)
+        top = os.fsencode(repo)
+        observed = retirement_git(target.parent, 'rev-parse', '--show-toplevel', '--absolute-git-dir').splitlines()
+        if observed != [top, os.fsencode(gitdir)]:
+            raise Refused('worktree-scratch: target belongs to a nested Git checkout or gitdir changed')
+    worktrees = retirement_git(main, 'worktree', 'list', '--porcelain', '-z').split(b'\0\0')
+    head, *linked = worktrees
+    record_path = b'worktree ' + top
+    if head.split(b'\0', 1)[0] == record_path:
+        raise Refused('worktree-scratch: target is in the main checkout')
+    record = next((row.split(b'\0') for row in linked if row.split(b'\0', 1)[0] == record_path), ())
+    if not record or any(line == b'prunable' or line.startswith(b'prunable ') for line in record):
+        raise Refused('worktree-scratch: target is not in a registered linked worktree')
+
+    ref = retirement_git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD').strip()
+    if ref not in (b'refs/remotes/origin/main', b'refs/remotes/origin/master'):
+        raise Refused('worktree-scratch: origin/HEAD must select origin/main or origin/master')
+    short_ref = ref.decode().removeprefix('refs/remotes/')
+    commit = retirement_git(repo, 'rev-parse', '--verify', 'HEAD^{commit}').strip()
+    if b'HEAD ' + commit not in record:
+        raise Refused('worktree-scratch: worktree HEAD changed during verification')
+    try:
+        base = retirement_git(repo, 'merge-base', commit.decode('ascii'), ref.decode('ascii')).strip()
+    except Refused:
+        base = None
+    if base != commit:
+        raise Refused(f'worktree-scratch: HEAD is not reachable from {short_ref} (local ref)')
+
+    # Read the index and status after the ancestry walk, closest to possible removal.
+    relative = target.relative_to(repo).as_posix()
+    folded = fold(relative)
+    # Status omits clean children, and the index omits staged deletions. Check both sets
+    # of tracked paths, including APFS aliases that a literal status pathspec cannot find.
+    index = retirement_git(repo, 'ls-files', '--cached', '-z')
+    committed = retirement_git(repo, 'ls-tree', '-r', '--name-only', '-z', commit.decode('ascii'))
+    for raw in (index + committed).split(b'\0')[:-1]:
+        path = fold(os.fsdecode(raw))
+        if path == folded or path.startswith(folded + '/') or folded.startswith(path + '/'):
+            raise Refused('worktree-scratch: target is or contains a tracked or staged path')
+    status = retirement_git(repo, '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
+                            '--untracked-files=all', '--ignored=matching', '--no-renames',
+                            '--ignore-submodules=none', '--', relative).split(b'\0')[:-1]
+    untracked, ignored_count = False, 0
+    prefix = relative + '/'
+    for row in status:
+        if row.startswith(b'?? '):
+            untracked = True
+        elif row.startswith(b'!! '):
+            path = os.fsdecode(row[3:]).removesuffix('/')
+            # Use the exact path and type already checked by the descriptor-bound tree walk.
+            child = ids.get(path.removeprefix(prefix)) if path.startswith(prefix) else None
+            if child is None or child[2] != stat.S_IFDIR or posixpath.basename(path) not in BUILD_OUTPUT_NAMES:
+                raise Refused(f'worktree-scratch: ignored path is not an allowed cache directory ({path!r})')
+            ignored_count += 1
+        else:
+            raise Refused('worktree-scratch: Git status reports tracked or staged changes')
+    if not untracked:
+        raise Refused('worktree-scratch: Git status did not report an untracked path')
+    return short_ref, ignored_count
+
+
+def inspect_worktree_scratch(bound, home):
+    """Shared preview and removal gate. It never removes or fetches anything."""
+    ids = {}
+    size, digest = inspect_tree(bound, home, None, scratch_ids=ids)
+    t3_repo = t3_scratch_checkout(home, bound.target.relative_to(home))
+    ref, ignored_count = scratch_git(bound.target, ids, t3_repo)
+    confirm_root(bound)
+    if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
+        raise Refused('worktree-scratch: target changed during verification')
+    return size, digest, ids, ref, ignored_count
+
+
+def bind_unused_scratch(target, home):
+    """Check the path, then prove it unused without holding our own descriptors open."""
+    with check_path(target, home, scratch=True) as initial:
+        before = unlink_key(initial.info)
+        is_file = stat.S_ISREG(initial.info.st_mode)
+    if is_file:
+        check_lsof(['--', str(target)])
+    else:
+        unused(target)
+    bound = check_path(target, home, scratch=True)
+    if unlink_key(bound.info) != before:
+        bound.close()
+        raise Refused('worktree-scratch: target changed during the busy check')
+    return bound
+
+
+def recheck_worktree_scratch(bound, home, plan):
+    """After the busy check, require the previewed object and a fresh scratch proof."""
+    if bound.root_id() != plan.get('root'):
+        raise Refused('worktree-scratch: target replaced since preview')
+    _, digest, ids, _, _ = inspect_worktree_scratch(bound, home)
+    if digest != plan['tree_sha256']:
+        raise Refused('worktree-scratch: tree changed right before deletion')
+    return ids
+
+
 def archive_stamp(path, bound):
     if os.path.realpath(path) != path or not stat.S_ISREG(os.lstat(path).st_mode):
         raise Refused(f'archive must be a regular file reached without symlinks: {path}')
@@ -2908,6 +3097,18 @@ def evaluate(entries, home, releases):
                 result.update(verdict='ELIGIBLE', why='all checks passed')
                 files.append(result)
                 continue
+            if entry['kind'] == 'worktree-scratch':
+                with bind_unused_scratch(target, home) as bound:
+                    require_bound_as_checked(bound, idents, index)
+                    result['bytes'], result['tree_sha256'], _, ref, ignored = inspect_worktree_scratch(bound, home)
+                    result['root'] = bound.root_id()
+                caches = count_of(ignored, 'ignored build/cache directory', 'ignored build/cache directories')
+                result.update(verdict='ELIGIBLE',
+                              why=f'inside a registered linked worktree, untracked with no tracked children, '
+                                  f'HEAD reachable from {ref} (local ref; no fetch), no nested Git metadata, '
+                                  'links stay inside, protected path and name and size checks passed '
+                                  f'(including entry count), unused, {caches} allowed')
+                continue
             checks = None
             if entry['kind'] == 'unreleased-bundle':
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
@@ -3097,6 +3298,18 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
             now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
             archive_require(file_identity(now) == file_identity(bound.info), 'file changed before unlink')
             os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
+    if entry['kind'] == 'worktree-scratch':
+        target = validate_entry(entry, home)
+        with bind_unused_scratch(target, home) as bound:
+            ids = recheck_worktree_scratch(bound, home, plan)
+            if stat.S_ISDIR(bound.info.st_mode):
+                remove_bound(bound, ids)
+            else:
+                now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+                if unlink_key(now) != unlink_key(bound.info):
+                    raise Refused('worktree-scratch: file changed before unlink')
+                os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     unused(Path(entry['path']))
     target = validate_entry(entry, home)
