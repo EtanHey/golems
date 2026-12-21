@@ -84,8 +84,9 @@ window's send result and text findings in `visual/t3/<window>/`. Record each rec
 `t3-read-receipt.py <workdir> <window> <send.json> <findings.json>`: it reads the child
 with `t3 thread show` and, read-only, T3's state database (activity, runs and the
 attachment message's attachments, for that one child, never message text) plus the stored
-attachment bytes, and saves its thread read. Any T3 read failure stops `T3_UNAVAILABLE` and a
-changed T3 schema stops `T3_SCHEMA_CHANGED`, with no fallback (the
+attachment bytes, and saves its thread read. Any T3 read failure stops `T3_UNAVAILABLE`, a
+changed T3 schema stops `T3_SCHEMA_CHANGED` and a read outside the column allowlist stops
+`T3_READ_REFUSED`, with no fallback (the
 [reader reference](references/t3-image-reader.md) step 6 says what counts and what it
 cannot show). Finalize
 re-derives every receipt and counts only verified windows. A receipt file alone never

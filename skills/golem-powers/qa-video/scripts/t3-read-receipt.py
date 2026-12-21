@@ -11,11 +11,12 @@ Two T3 sources, both read by this script:
 - T3's own state database (statev2.sqlite), opened read-only: the child's
   activity item types, its runs and models, and the attachments of its
   attachment message (id, name, MIME, size). It is queried only for the
-  window's child thread id, bound as a parameter, never for message text.
+  window's child thread id, bound as a parameter, never for message text:
+  SQLite's authorizer refuses any column outside STATE_READS.
   The attachment bytes are read from T3's attachments folder by the exact id
   the database names, and hashed here.
 If either source is missing, errors, or its schema changed, the window fails
-closed (T3_UNAVAILABLE / T3_SCHEMA_CHANGED) and earns no read.
+closed (T3_UNAVAILABLE / T3_SCHEMA_CHANGED / T3_READ_REFUSED) and earns no read.
 
 No provider session file is read. This is same-user evidence custody, not an
 OS sandbox or authentication against the host UID.
@@ -53,21 +54,45 @@ ID_TOKEN = r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{12,80}(?![A-Za-z0-9_-])'
 ENVIRONMENT = re.compile(r'(?:/threads/|t3-thread://v2/)([0-9a-f-]{36})/')
 
 
-# T3 statev2 tables and columns the receipt reads, with their declared types.
-# Any difference (a missing table or column, a changed type) is T3_SCHEMA_CHANGED.
+# The complete schema of the six T3 statev2 objects the receipt reads (t3 nightly,
+# 2026-12-21). Each must be a table, not a view, with exactly these columns and
+# declared types. Any difference (missing, added, renamed or retyped column, a
+# view in place of a table) is T3_SCHEMA_CHANGED, before any row is queried.
 STATE_SCHEMA = {
     'orchestration_v2_projection_messages': {
-        'message_id': 'TEXT', 'thread_id': 'TEXT', 'run_id': 'TEXT', 'role': 'TEXT', 'streaming': 'INTEGER',
-        'created_at': 'TEXT', 'payload_json': 'TEXT'},
+        'message_id': 'TEXT', 'thread_id': 'TEXT', 'run_id': 'TEXT', 'node_id': 'TEXT', 'role': 'TEXT',
+        'streaming': 'INTEGER', 'created_at': 'TEXT', 'updated_at': 'TEXT', 'payload_json': 'TEXT',
+        'search_text': 'TEXT', 'cjk_bigrams': 'TEXT'},
     'orchestration_v2_projection_turn_items': {
-        'turn_item_id': 'TEXT', 'thread_id': 'TEXT', 'run_id': 'TEXT', 'type': 'TEXT', 'status': 'TEXT'},
+        'turn_item_id': 'TEXT', 'thread_id': 'TEXT', 'run_id': 'TEXT', 'node_id': 'TEXT',
+        'provider_thread_id': 'TEXT', 'provider_turn_id': 'TEXT', 'parent_item_id': 'TEXT', 'ordinal': 'INTEGER',
+        'type': 'TEXT', 'status': 'TEXT', 'updated_at': 'TEXT', 'payload_json': 'TEXT',
+        'inline_work_output': 'INTEGER'},
     'orchestration_v2_turn_item_positions': {'thread_id': 'TEXT', 'turn_item_id': 'TEXT', 'ordinal': 'INTEGER'},
     'orchestration_v2_projection_thread_item_counts': {'thread_id': 'TEXT', 'item_count': 'INTEGER'},
     'orchestration_v2_projection_runs': {
-        'run_id': 'TEXT', 'thread_id': 'TEXT', 'ordinal': 'INTEGER', 'status': 'TEXT', 'requested_at': 'TEXT',
-        'completed_at': 'TEXT', 'payload_json': 'TEXT'},
+        'run_id': 'TEXT', 'thread_id': 'TEXT', 'ordinal': 'INTEGER', 'provider': 'TEXT',
+        'provider_thread_id': 'TEXT', 'status': 'TEXT', 'requested_at': 'TEXT', 'completed_at': 'TEXT',
+        'payload_json': 'TEXT', 'provider_instance_id': 'TEXT', 'model_anchor': 'INTEGER'},
     'orchestration_v2_projection_provider_turns': {
-        'thread_id': 'TEXT', 'run_attempt_id': 'TEXT', 'ordinal': 'INTEGER', 'payload_json': 'TEXT'},
+        'provider_turn_id': 'TEXT', 'thread_id': 'TEXT', 'provider_thread_id': 'TEXT', 'node_id': 'TEXT',
+        'run_attempt_id': 'TEXT', 'ordinal': 'INTEGER', 'status': 'TEXT', 'started_at': 'TEXT',
+        'completed_at': 'TEXT', 'payload_json': 'TEXT'},
+}
+# The only columns a row query may read: non-text metadata of the child's own rows
+# (orc's ruling, 2026-12-21 12:19 IST, item 2). SQLite's authorizer denies every
+# other column, so a query that names message text fails before it returns a row.
+# payload_json is read only through the JSON paths in STATE_QUERIES, never whole.
+STATE_READS = {
+    'orchestration_v2_projection_turn_items': {'turn_item_id', 'thread_id', 'run_id', 'type', 'status'},
+    'orchestration_v2_turn_item_positions': {'thread_id', 'turn_item_id', 'ordinal'},
+    'orchestration_v2_projection_thread_item_counts': {'thread_id', 'item_count'},
+    'orchestration_v2_projection_messages': {
+        'message_id', 'thread_id', 'run_id', 'role', 'streaming', 'created_at', 'payload_json'},
+    'orchestration_v2_projection_runs': {
+        'run_id', 'thread_id', 'ordinal', 'status', 'requested_at', 'completed_at', 'payload_json'},
+    'orchestration_v2_projection_provider_turns': {'thread_id', 'run_attempt_id', 'ordinal', 'payload_json'},
+    'json_each': {'key', 'value'},
 }
 # Every row query is filtered by one child thread id, bound as a parameter. None
 # selects message text: payload_json is read only through the JSON paths named here.
@@ -118,18 +143,44 @@ class StateT3:
         path = self.home/'userdata/statev2.sqlite'
         if not path.is_file():
             raise ValueError('T3_UNAVAILABLE: T3 state database not found')
+        # A WAL database (file-format header byte 18 is 2) is readable only while T3
+        # holds its -wal and -shm files; opening it without them, even read-only,
+        # leaves a -wal file behind in T3's folder. Refuse before opening.
+        with path.open('rb') as file:
+            header = file.read(100)
+        if len(header) == 100 and header[18] == 2 and not all(
+                path.with_name(path.name + suffix).is_file() for suffix in ('-wal', '-shm')):
+            raise ValueError('T3_UNAVAILABLE: T3 is not running (its WAL state database has no -wal and -shm files)')
         try:
             uri = path.as_uri() + '?mode=ro&vfs=unix&readonly_shm=1'
             with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
                 db.execute('PRAGMA query_only=ON')
                 db.execute('BEGIN')
                 for table, columns in STATE_SCHEMA.items():
+                    kinds = [k for (k,) in db.execute('SELECT type FROM sqlite_master WHERE name = ?', (table,))]
+                    if kinds != ['table']:
+                        raise ValueError(f'T3_SCHEMA_CHANGED: {table} is {" ".join(kinds) or "missing"}, '
+                                         'expected a table')
                     found = dict(db.execute('SELECT name, type FROM pragma_table_info(?)', (table,)).fetchall())
-                    for column, kind in columns.items():
-                        if found.get(column) != kind:
-                            raise ValueError(f'T3_SCHEMA_CHANGED: {table}.{column} is '
-                                             f'{found.get(column) or "missing"}, expected {kind}')
-                result = {name: db.execute(STATE_QUERIES[name], params).fetchall() for name, params in queries}
+                    if found != columns:
+                        diff = ', '.join(f'{c} is {found.get(c, "missing")}, expected {columns.get(c, "absent")}'
+                                         for c in sorted(found.keys() | columns.keys())
+                                         if found.get(c) != columns.get(c))
+                        raise ValueError(f'T3_SCHEMA_CHANGED: {table} columns differ ({diff})')
+                refused = []
+                def authorize(action, table, column, *_):
+                    if action == sqlite3.SQLITE_READ and column not in STATE_READS.get(table, ()):
+                        refused.append(f'{table}.{column}')
+                        return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+                db.set_authorizer(authorize)
+                try:
+                    result = {name: db.execute(STATE_QUERIES[name], params).fetchall() for name, params in queries}
+                except sqlite3.DatabaseError:
+                    if refused:
+                        raise ValueError('T3_READ_REFUSED: a state query reads a column outside the allowlist '
+                                         f'({", ".join(refused)})') from None
+                    raise
                 db.rollback()
                 return result
         except sqlite3.Error as error:

@@ -324,14 +324,73 @@ def text_free(sql):
 
 def row_queries(statements):
     skip = ('PRAGMA query_only', 'BEGIN', 'ROLLBACK', 'SELECT name, type FROM pragma_table_info(',
-            '-- PRAGMA table_info=')
+            '-- PRAGMA table_info=', 'SELECT type FROM sqlite_master WHERE name = ')
     return [s for s in statements if not s.startswith(skip)]
+
+
+# orc's ruling (2026-12-21 12:19 IST, item 2), written out here independently of the
+# script: the non-text metadata of the child's own rows the receipt may read.
+RULED_READS = {
+    'orchestration_v2_projection_turn_items': {'turn_item_id', 'thread_id', 'run_id', 'type', 'status'},
+    'orchestration_v2_turn_item_positions': {'thread_id', 'turn_item_id', 'ordinal'},
+    'orchestration_v2_projection_thread_item_counts': {'thread_id', 'item_count'},
+    'orchestration_v2_projection_messages': {
+        'message_id', 'thread_id', 'run_id', 'role', 'streaming', 'created_at', 'payload_json'},
+    'orchestration_v2_projection_runs': {
+        'run_id', 'thread_id', 'ordinal', 'status', 'requested_at', 'completed_at', 'payload_json'},
+    'orchestration_v2_projection_provider_turns': {'thread_id', 'run_attempt_id', 'ordinal', 'payload_json'},
+    'json_each': {'key', 'value'},
+}
+CONTENT_COLUMNS = {'search_text', 'cjk_bigrams'}
+
+
+def columns_read(tmp_path, sql):
+    """Every (table, column) SQLite itself reads to run this exact statement."""
+    reads = set()
+    def record_read(action, table, column, *_):
+        if action == sqlite3.SQLITE_READ:
+            reads.add((table, column))
+        return sqlite3.SQLITE_OK
+    with closing(sqlite3.connect(state_db(tmp_path))) as db:
+        db.set_authorizer(record_read)
+        db.execute(sql).fetchall()
+    return reads
 
 
 def test_every_state_query_is_text_free_and_filtered_by_one_bound_thread_id():
     for name, sql in receipt.STATE_QUERIES.items():
         assert text_free(sql), name
         assert re.search(r'\bthread_id = \?', sql) and '{' not in sql and '%' not in sql, name
+
+
+def test_the_allowlist_is_the_ruling_and_names_no_content_column():
+    assert receipt.STATE_READS == RULED_READS
+    for table, columns in RULED_READS.items():
+        assert not columns & CONTENT_COLUMNS, table
+        assert table == 'json_each' or columns <= receipt.STATE_SCHEMA[table].keys(), table
+
+
+def test_every_column_the_reader_actually_reads_is_on_the_ruled_allowlist(tmp_path, monkeypatch):
+    """SQLite reports each column the executed statements read; none is outside the ruling."""
+    window = fixture(tmp_path)
+    statements = traced(monkeypatch)
+    record(tmp_path, window)
+    queries = row_queries(statements)
+    assert len(queries) == 5, queries
+    reads = set().union(*(columns_read(tmp_path, sql) for sql in queries))
+    assert reads and all(column in RULED_READS.get(table, ()) for table, column in reads), reads
+    assert not {column for _, column in reads} & CONTENT_COLUMNS
+    assert all(text_free(sql) for sql in queries)
+
+
+@pytest.mark.parametrize('column', sorted(CONTENT_COLUMNS))
+def test_a_content_column_added_to_a_projection_is_refused_before_any_row(tmp_path, monkeypatch, column):
+    window = fixture(tmp_path)
+    monkeypatch.setitem(receipt.STATE_QUERIES, 'messages', receipt.STATE_QUERIES['messages'].replace(
+        'SELECT message_id,', f'SELECT {column}, message_id,'))
+    with pytest.raises(ValueError, match=f'T3_READ_REFUSED: .*orchestration_v2_projection_messages.{column}'):
+        record(tmp_path, window)
+    assert not (tmp_path/'helper-receipts').exists()
 
 
 def test_state_reads_touch_only_the_child_thread_and_no_text_column(tmp_path, monkeypatch):
@@ -356,12 +415,17 @@ def test_a_text_column_query_would_be_caught(tmp_path, monkeypatch):
     assert not text_free("SELECT json_extract(payload_json, '$.text') FROM m WHERE thread_id = ?")
     assert not text_free('SELECT search_text FROM orchestration_v2_projection_messages WHERE thread_id = ?')
     window = fixture(tmp_path)
-    monkeypatch.setitem(receipt.STATE_QUERIES, 'messages', receipt.STATE_QUERIES['messages'].replace(
-        "json_array_length(payload_json, '$.attachments')", "length(search_text)"))
+    bad = receipt.STATE_QUERIES['messages'].replace(
+        "json_array_length(payload_json, '$.attachments')", "length(search_text)")
+    monkeypatch.setitem(receipt.STATE_QUERIES, 'messages', bad)
+    assert not text_free(bad)
+    assert ('orchestration_v2_projection_messages', 'search_text') in columns_read(
+        tmp_path, bad.replace('?', "'child'"))
     statements = traced(monkeypatch)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='T3_READ_REFUSED: .*search_text'):
         record(tmp_path, window)
-    assert not all(text_free(sql) for sql in row_queries(statements))
+    # Refused while SQLite prepares it: the statement never ran.
+    assert not any('search_text' in sql for sql in statements)
 
 
 def test_a_query_without_the_thread_filter_reads_another_thread_and_fails(tmp_path, monkeypatch):
@@ -394,19 +458,34 @@ SCHEMA_DRIFT = {
                      'CREATE TABLE orchestration_v2_projection_thread_item_counts'
                      ' (thread_id TEXT PRIMARY KEY, item_count TEXT)',
                      "INSERT INTO orchestration_v2_projection_thread_item_counts VALUES ('child', '7')"],
+    'added_column': ['ALTER TABLE orchestration_v2_projection_turn_items ADD COLUMN text TEXT'],
+    'table_to_view': ['ALTER TABLE orchestration_v2_projection_runs RENAME TO runs_data',
+                      'CREATE VIEW orchestration_v2_projection_runs AS SELECT * FROM runs_data'],
 }
 
 
 @pytest.mark.parametrize('drift', sorted(SCHEMA_DRIFT))
-def test_a_schema_change_fails_closed(tmp_path, drift):
+def test_a_schema_change_fails_closed_before_any_row_query(tmp_path, monkeypatch, drift):
     window = fixture(tmp_path)
     with closing(sqlite3.connect(state_db(tmp_path))) as db:
         for sql in SCHEMA_DRIFT[drift]:
             db.execute(sql)
         db.commit()
+    statements = traced(monkeypatch)
     with pytest.raises(ValueError, match='T3_SCHEMA_CHANGED'):
         record(tmp_path, window)
+    assert any('sqlite_master' in s for s in statements) and row_queries(statements) == []
     assert not (tmp_path/'helper-receipts').exists()
+
+
+def test_the_pinned_schema_is_the_whole_real_table_and_the_fixture_matches_it(tmp_path):
+    window = fixture(tmp_path)
+    with closing(sqlite3.connect(state_db(tmp_path))) as db:
+        for table, columns in receipt.STATE_SCHEMA.items():
+            assert db.execute('SELECT type FROM sqlite_master WHERE name = ?', (table,)).fetchall() == [('table',)]
+            assert dict(db.execute('SELECT name, type FROM pragma_table_info(?)', (table,))) == columns
+    assert set(receipt.STATE_SCHEMA) == set(TABLES)
+    assert json.loads(record(tmp_path, window).read_text())['read_count'] == 1
 
 
 def test_a_missing_or_locked_database_fails_closed(tmp_path):
@@ -462,14 +541,22 @@ def test_no_lock_is_left_behind(tmp_path):
         writer.execute('ROLLBACK')
 
 
-def test_a_wal_database_without_t3_running_fails_closed(tmp_path):
-    """Without T3's shared-memory file the read-only open cannot start: no fallback."""
+@pytest.mark.parametrize('left', [(), ('-shm',)], ids=['no_sidecars', 'stale_shm_only'])
+def test_a_wal_database_without_t3_running_fails_closed(tmp_path, monkeypatch, left):
+    """Without T3's -wal and -shm files the database is not opened at all, so nothing is left behind."""
     window = fixture(tmp_path)
     with closing(sqlite3.connect(state_db(tmp_path))) as db:
         db.execute('PRAGMA journal_mode=WAL')
-    assert not state_db(tmp_path).with_name('statev2.sqlite-shm').exists()
-    with pytest.raises(ValueError, match='T3_UNAVAILABLE: T3 state database read failed'):
+    sidecars = {s: state_db(tmp_path).with_name('statev2.sqlite' + s) for s in ('-wal', '-shm')}
+    assert not any(p.exists() for p in sidecars.values())
+    for suffix in left:
+        sidecars[suffix].write_bytes(b'stale')
+    calls, _ = opened(monkeypatch)
+    with pytest.raises(ValueError, match='T3_UNAVAILABLE: T3 is not running'):
         record(tmp_path, window)
+    assert calls == []
+    assert [s for s, p in sidecars.items() if p.exists()] == list(left), 'the refused read left a sidecar'
+    assert all(sidecars[s].read_bytes() == b'stale' for s in left)
 
 
 # ---------------------------------------------------------------------------
@@ -597,6 +684,16 @@ def test_narration_items_are_allowed_only_when_t3_reports_them(tmp_path, kind):
     assert json.loads(record(tmp_path, window).read_text())['read_count'] == 1
 
 
+@pytest.mark.parametrize('position', [4, 5], ids=['user_message', 'assistant_message'])
+def test_reasoning_cannot_replace_required_evidence(tmp_path, position):
+    """Restored from the deleted activity-export suite: narration never stands in for the exchange."""
+    window = fixture(tmp_path)
+    edit_t3(tmp_path, lambda s: s['state']['child']['items'][position].update(type='reasoning'))
+    with pytest.raises(ValueError, match='activity messages differ from the thread read'):
+        record(tmp_path, window)
+    assert not (tmp_path/'helper-receipts').exists()
+
+
 STATE = {
     'wrong_message_id': (lambda c: c['messages'][2].update(messageId='message:typed-by-agent'),
                          'not the T3 attachment send'),
@@ -695,6 +792,13 @@ MESSAGES = {
                       'not admission identity or paths'),
     'not_ready': (lambda m, w: m[1].update(text='Here is what I expect to see.'), 'readiness contract only'),
     'prompt_lacks_id': (lambda m, w: m[2].update(text='Window ' + w['window_id']), 'exact ordered opaque'),
+    # Restored from the deleted hub-binding suite: a valid id inside a longer identifier is not the id.
+    'prompt_id_inside_longer_prefix': (lambda m, w: m[2].update(text=m[2]['text'].replace(
+        w['images'][0]['image_id'], 'frame-' + w['images'][0]['image_id'])), 'exact ordered opaque'),
+    'prompt_id_inside_longer_suffix': (lambda m, w: m[2].update(text=m[2]['text'].replace(
+        w['images'][0]['image_id'], w['images'][0]['image_id'] + '_v2')), 'exact ordered opaque'),
+    'prompt_id_truncated': (lambda m, w: m[2].update(text=m[2]['text'].replace(
+        w['images'][0]['image_id'], w['images'][0]['image_id'][:-1])), 'exact ordered opaque'),
     'interleaved_pairs': (lambda m, w: m.__setitem__(slice(1, 3), [m[2], m[1]]), 'two ordered request/reply pairs'),
     'reply_in_other_run': (lambda m, w: m[3].update(runId='r0'), 'share one run'),
     'answer_not_json': (lambda m, w: m[3].update(text='{"images": [oops'), 'Expecting value'),

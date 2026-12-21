@@ -92,7 +92,7 @@ EOF
   Run reader-policy.py upload-path <admission> <source image> for each attachment.
   t3_attachment_prepare_upload -> POST the returned file's exact bytes -> t3_thread_send_attachments to childThreadId, in minted order.
   The attachment message carries the window ID and the minted opaque IDs with decoded PTS/narration data; never parent paths or admission run ID.
-  Receipt: t3-read-receipt.py "$WORKDIR" <window> <send.json> <findings.json>. It reads the child and, read-only, T3's state database and stored attachments; T3_UNAVAILABLE or T3_SCHEMA_CHANGED means no read.
+  Receipt: t3-read-receipt.py "$WORKDIR" <window> <send.json> <findings.json>. It reads the child and, read-only, T3's state database and stored attachments; T3_UNAVAILABLE, T3_SCHEMA_CHANGED or T3_READ_REFUSED means no read.
   See references/t3-image-reader.md for cost admission, window minting and per-window receipts.
   Without dispatch/attachments: NEEDS_READERS; never run a headless model CLI in the shell.
   Bound waits by the remaining call/stage/parent deadline; delegate_task wait is at most 45000 ms.
