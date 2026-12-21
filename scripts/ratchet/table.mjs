@@ -18,6 +18,13 @@ const BYTES_METRICS = new Set(["payload_bytes", "db_bytes"]);
 const MIN_METRICS = new Set(["throughput_mbps"]);
 const MAX_REPEATS = 25; // bounds a row's wall time to repeats × timeout_s
 export const perfRepeats = (row) => row.repeats ?? 7;
+// A row that could not start for want of a tool (python-env.mjs): its result is
+// {cannot_run: <tool>}. Never a PASS; a row that ran and failed stays FAIL, and a result whose
+// tool name is malformed stays MISSING.
+export const CANNOT_RUN = "CANNOT RUN HERE";
+const TOOL_NAME = /^[A-Za-z0-9._+-]{1,40}(?:,[A-Za-z0-9._+-]{1,40}){0,7}$/;
+const cannotRun = (entry) => entry !== null && typeof entry === "object" && Object.hasOwn(entry, "cannot_run")
+  ? (typeof entry.cannot_run === "string" && TOOL_NAME.test(entry.cannot_run) ? entry.cannot_run : null) : undefined;
 const perfTolerance = (row) => row.tolerance ?? (BYTES_METRICS.has(row.metric) ? 0 : row.metric === "latency_p50_ms" ? 0.05 : 0.10);
 const perfReporting = (row) => row.kind === "perf" && (row.status ?? "report-only") === "report-only";
 
@@ -200,7 +207,10 @@ function evaluatePerf(row, { values, base, baseRow, head, attestation, attestati
   const before = sampled(baseRow ?? row, (m1 ? attested(attestationBaseline, attestationRepo) : base)[row.id], m1);
   const tol = perfTolerance(row);
   let status = "PASS", detail;
-  if (value === undefined) {
+  const tool = m1 ? undefined : cannotRun(entry);
+  if (tool) {
+    [status, detail] = [CANNOT_RUN, entry.detail];
+  } else if (value === undefined) {
     status = m1 ? "FAIL" : "MISSING";
     detail = m1 ? (reporting ? "no attestation" : "missing/stale M1 attestation") : "missing/invalid samples";
   } else if (!reporting && !baseRow) {
@@ -212,7 +222,7 @@ function evaluatePerf(row, { values, base, baseRow, head, attestation, attestati
   } else if (!judge(row, value) || (row.direction === "max" ? value > before * (1 + tol) : value < before * (1 - tol))) {
     status = "FAIL";
   }
-  return { ...row, value, baseline: before, delta: value !== undefined && before !== undefined ? value - before : null, status, detail, perfReportOnly: reporting };
+  return { ...row, value: tool ? undefined : value, baseline: before, delta: !tool && value !== undefined && before !== undefined ? value - before : null, status, detail, perfReportOnly: reporting, missingTool: tool || undefined };
 }
 
 // `baseRows: null` is accepted only with `bootstrap: true` (the base has no row file yet).
@@ -226,9 +236,12 @@ export function evaluate({ rows, results, head, baseRows, bootstrap = false, bas
   const basePerf = new Map((baseRows?.rows ?? []).filter((row) => row.kind === "perf").map((row) => [row.id, row]));
   const out = selected.map((row) => {
     if (row.kind === "perf") return evaluatePerf(row, { values, base, baseRow: basePerf.get(row.id), head, attestation, attestationBaseline, attestationRepo });
-    const now = resultOf(values[row.id]);
+    const tool = cannotRun(values[row.id]);
+    // A malformed cannot_run is a malformed measurement: MISSING, never its value.
+    const now = tool === null ? undefined : resultOf(values[row.id]);
     const before = resultOf(base[row.id]);
     const activeReportOnly = isReportOnly(row, clock);
+    if (tool) return { ...row, activeReportOnly, pushWarning: false, value: undefined, detail: now.detail, baseline: before?.value, delta: null, status: CANNOT_RUN, missingTool: tool };
     const measured = row.id === "installed-skill-parity" ? typeof now?.value === "boolean"
       : (row.id === "ratchet-runs-size" ? validRunsMeasurement(now?.measurement) : validDiskMeasurement(now?.measurement)) && now.value === now.measurement.health;
     let status = now === undefined ? "MISSING" : activeReportOnly
@@ -329,7 +342,7 @@ export function renderTable(evaluation, { marker, title = "Ratchet table", produ
       ? `${Object.hasOwn(m, "available_gb") ? `Available ${m.available_gb ?? "unknown"} GB; ${m.free_gb} GB free now; ` : ""}free_gb=${m.free_gb} floor=${m.floor} merged_worktrees=${m.merged_worktrees} ceiling=${m.ceiling}; measured health ${m.health ? "PASS" : "FAIL"}`
       : row.id === "ratchet-runs-size" && validRunsMeasurement(m) ? `bytes=${m.bytes} ceiling_gb=${m.ceiling_gb}` : row.detail;
     const value = detail ? `${cell(row, row.value)} (${escapeCell(detail)})` : cell(row, row.value);
-    lines.push(`| \`${row.id}\` ${escapeCell(row.metric)} | ${row.kind} | ${cell(row, row.baseline)} | ${value} | ${deltaCell(row.delta)} | ${ceilingCell(row)} | ${row.status}${row.pushWarning ? " (push event)" : ""}${row.activeReportOnly ? (row.report_only_until ? ` (report-only, until ${row.report_only_until.slice(0, 10)})` : " (report-only)") : row.perfReportOnly ? " (report-only)" : ""} |`);
+    lines.push(`| \`${row.id}\` ${escapeCell(row.metric)} | ${row.kind} | ${cell(row, row.baseline)} | ${value} | ${deltaCell(row.delta)} | ${ceilingCell(row)} | ${row.status}${row.missingTool ? ` \`${row.missingTool}\`` : ""}${row.pushWarning ? " (push event)" : ""}${row.activeReportOnly ? (row.report_only_until ? ` (report-only, until ${row.report_only_until.slice(0, 10)})` : " (report-only)") : row.perfReportOnly ? " (report-only)" : ""} |`);
   }
   lines.push("");
   if (evaluation.rows.some(row => row.activeReportOnly && row.id === "disk-free-floor")) lines.push("Temporary disk report-only: health remains visible; enforcement resumes after durable proof of one successful GC on BOTH Macs. Measurement errors still FAIL.", "");
@@ -488,6 +501,11 @@ export function main(argv) {
     const detail = String(row.detail ?? "freshness failed; post-merge live receipt pending")
       .replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
     process.stdout.write(`::warning::live-tier-freshness: ${detail} (report-only on push)\n`);
+  }
+  // Loud in CI as well as in the table: a missing tool is red there, never a silent skip.
+  for (const row of evaluation.rows.filter(row => row.missingTool)) {
+    const detail = String(row.detail ?? "").replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+    process.stdout.write(`::error::${row.id}: ${CANNOT_RUN} ${row.missingTool}: ${detail}\n`);
   }
   process.stdout.write(`${body}\n`);
   if (options.out) writeFileSync(options.out, `${body}\n`);

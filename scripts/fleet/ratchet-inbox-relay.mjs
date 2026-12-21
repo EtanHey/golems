@@ -116,7 +116,7 @@ export function collect({ gh = args => run('gh', args), git = args => run('git',
       for (const id of JSON.parse(incident.causeKey)[1]) {
         const lines = log.split('\n');
         const line = (id === 'live-tier-freshness' && lines.find(line => /live-tier freshness.*(?:FAIL|invalid|stale)/.test(line)))
-          || lines.find(line => line.includes(id) && /FAIL|MISSING/.test(line));
+          || lines.find(line => line.includes(id) && /FAIL|MISSING|CANNOT RUN HERE/.test(line));
         if (line) reasons[id] = line.slice(-1500);
       }
     } catch { /* run URL remains an explicit fallback */ }

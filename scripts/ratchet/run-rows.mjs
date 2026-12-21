@@ -4,29 +4,33 @@
 // and print its number on the last stdout line; otherwise it is left out, so the table shows
 // MISSING (FAIL), never a guessed value. The bounded disk report-only row also requires a
 // valid structured measurement and a matching exit status; unhealthy health remains false. This script never decides PASS/FAIL itself.
+// A Python row runs on the interpreter python-env.mjs resolves; when none can run it, the row is
+// not started and its result names the missing tool ({cannot_run}), which the table shows as
+// CANNOT RUN HERE.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { median, parseRows, perfRepeats, validDiskMeasurement, validRunsMeasurement } from "./table.mjs";
+import { isPythonRow, pythonRowEnv, resolvePython } from "./python-env.mjs";
+import { CANNOT_RUN, median, parseRows, perfRepeats, validDiskMeasurement, validRunsMeasurement } from "./table.mjs";
 
 const DEFAULT_TIMEOUT_S = 900;
 
-function runCommand(row, cwd, log) {
+function runCommand(row, cwd, log, env) {
   const started = Date.now();
   const run = spawnSync("bash", ["-c", row.command], {
-    cwd, encoding: "utf8", timeout: (row.timeout_s ?? DEFAULT_TIMEOUT_S) * 1000, maxBuffer: 256 * 1024 * 1024,
+    cwd, env, encoding: "utf8", timeout: (row.timeout_s ?? DEFAULT_TIMEOUT_S) * 1000, maxBuffer: 256 * 1024 * 1024,
   });
   const code = run.status ?? (run.signal ? `killed by ${run.signal}` : "spawn error");
   log(`ratchet row ${row.id}: exit ${code} in ${((Date.now() - started) / 1000).toFixed(1)}s`, run);
   return { run, code };
 }
 
-export function runPerfRow(row, cwd, log = () => {}) {
+export function runPerfRow(row, cwd, log = () => {}, env = undefined) {
   const samples = [];
   for (let i = 0; i < perfRepeats(row); i++) {
-    const { run } = runCommand(row, cwd, log);
+    const { run } = runCommand(row, cwd, log, env);
     const last = String(run.stdout ?? "").trim().split("\n").pop()?.trim() ?? "";
     if (run.status !== 0 || !/^\d+(\.\d+)?$/.test(last) || !Number.isFinite(Number(last))) return undefined;
     samples.push(Number(last));
@@ -34,16 +38,27 @@ export function runPerfRow(row, cwd, log = () => {}) {
   return { samples, value: median(samples) };
 }
 
-export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = () => {} }) {
+// `python` overrides the resolver (tests). Otherwise it is resolved once per run when a selected
+// row names Python. The resolved interpreter is then first on PATH for EVERY row, as it is in CI,
+// because a row can reach python3 indirectly (prepush-selection collects pytest suites).
+export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = () => {}, python = undefined }) {
   const results = {};
-  for (const row of parseRows(rows).rows) {
-    if (row.runner === "m1" || (runner && row.runner !== runner)) continue;
+  const selected = parseRows(rows).rows.filter(row => row.runner !== "m1" && (!runner || row.runner === runner));
+  const resolved = python ?? (selected.some(isPythonRow) ? resolvePython() : undefined);
+  const env = resolved?.python ? pythonRowEnv(resolved) : undefined;
+  for (const row of selected) {
+    if (isPythonRow(row) && !resolved.python) {
+      results[row.id] = { cannot_run: resolved.cannot_run, detail: resolved.detail };
+      // One log line per row, like a run: pre-push pairs log lines with rows in order.
+      log(`ratchet row ${row.id}: ${CANNOT_RUN} ${resolved.cannot_run}: ${resolved.detail}`, { status: null, stdout: "", stderr: "" });
+      continue;
+    }
     if (row.kind === "perf") {
-      const measured = runPerfRow(row, cwd, log);
+      const measured = runPerfRow(row, cwd, log, env);
       if (measured) results[row.id] = measured;
       continue;
     }
-    const { run, code } = runCommand(row, cwd, log);
+    const { run, code } = runCommand(row, cwd, log, env);
     if (["disk-free-floor", "ratchet-runs-size"].includes(row.id) && row.report_only) {
       try {
         const measurement = JSON.parse(String(run.stdout ?? "").trim().split("\n").pop());

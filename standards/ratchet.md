@@ -102,6 +102,10 @@ install to measure a candidate. Two tiers:
 ```
 
 - **Values:** a value is a number, a boolean, or `{ value, detail }`.
+- **Could not start:** `{ "cannot_run": "<tool>", "detail": "<why; fix>" }` means the row was never
+  started because a tool it needs is missing. The table shows `CANNOT RUN HERE` with the tool
+  named. It is never a PASS: the verdict is FAIL and a schedule counts it as a failing row. A row
+  that ran and failed stays FAIL, and a `cannot_run` that is not a short tool name is MISSING.
 - **Bound to a SHA:** a results file bound to any SHA other than `--head` is stale, and every
   row is then MISSING. So is a file that is absent or unreadable.
 - **Published verbatim:** `detail` is published as written, so keep secrets out of it. Cells are
@@ -136,7 +140,7 @@ node scripts/ratchet/table.mjs --rows <rows.json> --results <results.json> --hea
   - FAILs a `bootstrap: true` verdict whenever the base branch has a row file.
 - **Exit codes:**
   - `0`: every selected row PASS, and nothing loosened without a ruling.
-  - `1`: any row FAIL or MISSING, no row selected, or an unruled loosening.
+  - `1`: any row FAIL, MISSING or CANNOT RUN HERE, no row selected, or an unruled loosening.
   - `2`: bad input (row file, arguments, base ref, a non-string SHA, PR body).
 - **Other repos:** call the script pinned to a golems SHA (fetch
   `scripts/ratchet/table.mjs` at that SHA, or vendor that exact file with the SHA in a comment).
@@ -150,6 +154,17 @@ The opt-in `.githooks/pre-push` runs the package suite, CI ratchet rows, then `s
   [--cwd <dir>]`: the generic producer. It runs each selected row's `command` (bash). A `pass` row
   is true only on exit 0. A numeric row must exit 0 and print its number on the last stdout line,
   or it is left out (MISSING).
+- **Python rows** (`scripts/ratchet/python-env.mjs`): a row whose command names `python3`,
+  `python` or `PYTHON_BIN` never runs on whichever `python3` comes first on PATH. The producer
+  resolves one interpreter per run. An explicit `PYTHON_BIN` comes first; CI sets it to the
+  setup-python interpreter. Otherwise it uses a uv-managed environment built from
+  `scripts/ratchet/python/.python-version` and `requirements.txt` (the one place pytest and
+  pyflakes are pinned) and kept in `~/.local/state/golems/ratchet-python/`. Every row of that run
+  gets the interpreter first on PATH and in `PYTHON_BIN`, as in CI, because a row can reach
+  `python3` indirectly. Row commands are unchanged. The interpreter must import every pin; when
+  none does (no uv, a failed build, a `PYTHON_BIN` without pytest), each Python row reads
+  `CANNOT RUN HERE <tool>` with the fix, and pre-push refuses the push. There is no fallback to a
+  bare `python3`.
 - `scripts/ratchet/check-comment.mjs --repo --pr --marker --head --rows --runner --author <login>`
   exits 0 only when that producer's comment carries a fixed-line verdict for exactly `--head`
   with every real row of `--runner` PASS. The comment must be by an allowed author.

@@ -23,8 +23,9 @@ class LiveConfig(unittest.TestCase):
         ratchet = self.main / 'scripts/ratchet'
         ratchet.mkdir(parents=True)
         (self.main / '.git').mkdir()
-        for name in ['live-rows.sh', 'installed-skills.py', 'run-rows.mjs', 'table.mjs']:
+        for name in ['live-rows.sh', 'installed-skills.py', 'run-rows.mjs', 'python-env.mjs', 'table.mjs']:
             shutil.copy2(ROOT / 'scripts/ratchet' / name, ratchet / name)
+        shutil.copytree(ROOT / 'scripts/ratchet/python', ratchet / 'python')
         (self.main / 'scripts/release').mkdir()
         shutil.copy2(ROOT / 'scripts/release/shipped-paths.json', self.main / 'scripts/release/shipped-paths.json')
         self.pins = [{k: hashlib.sha256((label+k).encode()).hexdigest()
@@ -65,14 +66,18 @@ class LiveConfig(unittest.TestCase):
         if not real_node: self.fail('node required; no capability skip')
         self.real_node = real_node
         self.command('node', "os.execv(%r, [%r]+sys.argv[1:]) if sys.argv[1].endswith('run-rows.mjs') else print('class-table-publication-stub')" % (real_node, real_node))
+        # The ratchet's Python resolver (python-env.mjs) probes this stub with `-c`; it answers
+        # that every pin imports, so the row runs on the stub as the explicit PYTHON_BIN.
         self.command('python3', '''args=sys.argv[1:]
+if args and args[0]=='-c': print('ratchet-missing='); sys.exit(0)
 if args and args[0]=='-B': args=args[1:]
 spec=importlib.util.spec_from_file_location('class_checker',args[0]); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
 module.observed_identity=lambda: %r
 sys.argv=args
 sys.exit(module.main())''' % self.pins[0])
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('RATCHET_', 'GIT_'))}
-        self.env.update(HOME=str(self.home), PATH=str(self.bin)+':'+os.environ['PATH'], PYTHONDONTWRITEBYTECODE='1')
+        self.env.update(HOME=str(self.home), PATH=str(self.bin)+':'+os.environ['PATH'], PYTHONDONTWRITEBYTECODE='1',
+                        PYTHON_BIN=str(self.bin / 'python3'))
 
     def settings(self, directory, plugins):
         path = self.home / directory / 'settings.json'

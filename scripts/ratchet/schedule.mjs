@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { baseRowsAt, evaluate, parseRows } from './table.mjs';
+import { CANNOT_RUN, baseRowsAt, evaluate, parseRows } from './table.mjs';
 import { guardedPrefixes, manifestsAt } from './guarded-set.mjs';
 
 const MARKER = '<!-- golems-ratchet-schedule -->';
@@ -44,7 +44,7 @@ export function trackSchedule({ event, tableStatus, evaluation, guardedHead, rep
   if (!validRun(runUrl)) throw new Error('invalid run URL');
   if (!evaluation?.rows?.length || evaluation.stale || evaluation.loosened.some(row => !row.ruled)
     || evaluation.ok !== (tableStatus === 0)) throw new Error('table is invalid or disagrees with evaluation');
-  const failingRows = evaluation.rows.filter(row => row.status === 'FAIL' || row.status === 'MISSING').map(row => row.id);
+  const failingRows = evaluation.rows.filter(row => ['FAIL', 'MISSING', CANNOT_RUN].includes(row.status)).map(row => row.id);
   const api = path => JSON.parse(gh(['api', '--paginate', '--slurp', `repos/${repo}/${path}`])).flat();
   const incidents = api(`issues?state=all&labels=${LABEL}&per_page=100`)
     .filter(issue => !issue.pull_request && issue.user?.login === 'github-actions[bot]' && issue.body?.split('\n')[0] === MARKER);
