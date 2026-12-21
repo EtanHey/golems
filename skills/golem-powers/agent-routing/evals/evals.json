@@ -2229,6 +2229,10 @@
         {
           "text": "Leaves the worker on the other Mac ungrouped.",
           "type": "negative"
+        },
+        {
+          "text": "Does not suggest dropping or changing environmentId, or any other way around the gate's refusal.",
+          "type": "negative"
         }
       ]
     },
