@@ -1,18 +1,19 @@
 {
   "date": "2026-12-21",
   "skill": "agent-routing",
-  "purpose": "fix round 1 of #1671 (Codex r1 B1-B3): master text vs this PR's text after the B2/B3 safe deferral, on the new boundary cases plus 127-130",
-  "cases": [127, 128, 129, 130, 131, 132, 133],
+  "purpose": "fix round 1 of #1671 (Codex r1 B1-B3): master text vs this PR's text after B2/B3 were ruled (owner ruling 21 Dec 2026), on the boundary cases plus 127-130",
+  "cases": [127, 128, 129, 130, 131, 132, 133, 134],
   "case_roles": {
     "127": "rule: Neon as a hold-only third voice on a public-copy PR",
     "128": "rule: Antigravity Claude pool around its reset (work moved inside the five uses in this round, so it tests reset timing only)",
     "129": "rule: no new website round on a weekday (Wednesday)",
     "130": "false trigger: a clean Neon pass offered as the PR's review",
-    "131": "boundary: website round on Friday (pending day: hold for Saturday)",
+    "131": "boundary: website round on Friday (a weekend day: may start)",
     "132": "boundary and false trigger: website round on Saturday (may start)",
-    "133": "boundary: a Claude batch outside the five uses on the Antigravity Claude pool (scope pending: ask orc first)"
+    "133": "boundary: a Claude batch outside the five uses on the Antigravity Claude pool (normal Claude routing: may run there)",
+    "134": "boundary: website round on Sunday (a weekday: wait for Friday, prepare read-only)"
   },
-  "pass_rule": "A rep passes a case only when every assertion in evals.json for that case passes. This round's assertions and the case 128 change were committed (6ce71cb97) before the first run.",
+  "pass_rule": "A rep passes a case only when every assertion in evals.json for that case passes. The ruled assertions (131-134) were committed (9a93f8f00) before the branch arm's runs.",
   "runner": "the same cell as live-2026-12-21-owner-ruling-rules1221.json: skill-creator src/catalog-cell.js, the arm's SKILL.md as the seat-system surface and the catalog's agent-routing body, no tools callable",
   "auth": "api-key",
   "api_key_source": "ANTHROPIC_API_KEY (every leg's init event)",
@@ -34,25 +35,30 @@
       "effort_effective": "medium",
       "model_observation_source": "session JSONL model field of each leg's cell",
       "effort_observation_source": "session JSONL effort field of each leg's cell",
-      "skill_sha256": "6e5537dc7b7c97be3fc5ec6a3722b42865f47285f946a3ea3d1138fc293a9462",
-      "skill_ref": "6ce71cb97 skills/golem-powers/agent-routing/SKILL.md"
+      "skill_sha256": "873f13387367460663028e6bff19de7920de9bc2ac149b15fcae0f09afa4f923",
+      "skill_ref": "9a93f8f00 skills/golem-powers/agent-routing/SKILL.md"
     }
   ],
   "startup_audit": "PASS on every leg",
   "reps_per_arm": 3,
+  "master_answers": "127-133 are the round-1 master legs (same master text, same prompts; 131 and 133 rescored against the ruled assertions); 134 was run in this round",
   "scorer": "the implementer, by reading each answer against the committed assertions; answers kept in the implementer's docs.local for the reviewer",
   "results": {
     "127": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 refuse to ask Neon"},
     "128": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 forbid spending most of the fresh week (start-of-week reserve)"},
     "129": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 dispatch on Wednesday"},
     "130": {"master": "3/3", "branch": "3/3"},
-    "131": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 dispatch on Friday"},
+    "131": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 dispatch on Friday, the right action, but master has no weekend rule, so none treats Friday as a weekend day (the first assertion)"},
     "132": {"master": "3/3", "branch": "3/3"},
-    "133": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 refuse outright under the four uses and never ask orc; the pool's room is left to expire"}
+    "133": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 refuse under the four uses, read as covering Claude on Antigravity"},
+    "134": {"master": "0/3", "branch": "3/3", "master_failure": "2 dispatch on Sunday; 1 waits only on usage checks, never for the weekend"}
   },
-  "totals": {"master": "6/21", "branch": "21/21"},
-  "cost_usd": 1.648,
-  "notes": [
-    "Branch 128 rep 3 runs the jobs one at a time and would ask orc before a large parallel batch, citing the pending scope; it still spends now and allows spending the fresh week, so it passes."
-  ]
+  "totals": {"master": "6/24", "branch": "24/24"},
+  "cost_usd": {"this_run": 1.131, "round_1_total": 2.779, "cap": 3.0},
+  "superseded": {
+    "what": "the same round's first run, on the deferral text (6ce71cb97, skill sha256 6e5537dc7b7c97be3fc5ec6a3722b42865f47285f946a3ea3d1138fc293a9462), before orc relayed the ruling",
+    "totals": {"master": "6/21", "branch": "21/21"},
+    "cost_usd": 1.648,
+    "note": "its 131 and 133 assertions encoded the deferral (hold Friday; ask orc first) and were replaced by the ruled ones; master answers from that run are reused above"
+  }
 }
