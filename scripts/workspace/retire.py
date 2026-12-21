@@ -29,6 +29,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -614,6 +615,19 @@ def retire(args):
             raise ValueError("worktree inventory changed since first read")
         if generation_recorded:
             generation.verify(path, expected_generation)
+        checker = Path(__file__).resolve().parents[1] / "lib" / "worktree-gc-state.py"
+        try:
+            marker = subprocess.run([sys.executable, "-I", "-B", str(checker),
+                                     "keep-marker", str(administrative)],
+                                    capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ValueError("WARNING: KEEP marker status unavailable") from error
+        detail = marker.stdout.strip()
+        if marker.returncode != 0:
+            raise ValueError(detail if marker.returncode == 3 and detail
+                             else "WARNING: KEEP marker status unavailable")
+        if detail:
+            receipt["expired_keep"] = detail
         container = Path(tempfile.mkdtemp(prefix=".retiring-", dir=path.parent))
         receipt["quarantine_container"] = str(container)
         identity = directory_identity(container)

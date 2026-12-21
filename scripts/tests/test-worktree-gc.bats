@@ -126,6 +126,19 @@ load lib/worktree-gc-fixtures
     [ -d "$worktree" ]
 }
 
+@test "apply keeps an eligible worktree with a dangling KEEP marker symlink" {
+  repo="$(make_fixture_repo symlink-keep-repo)"
+  worktree="$(add_branch_worktree "$repo" symlink-keep-branch)"
+  admin="$(git -C "$worktree" rev-parse --absolute-git-dir)"
+  ln -s "$admin/missing.json" "$admin/golems-keep.json"
+
+  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
+
+  [ "$status" -eq 0 ] &&
+    [[ "$output" == *"KEEP-marker"*"WARNING: malformed KEEP marker"* ]] &&
+    [ -d "$worktree" ]
+}
+
 @test "falls back to origin master when origin main does not exist" {
   repo="$(make_fixture_repo master-repo master)"
   worktree="$(add_branch_worktree "$repo" master-candidate origin/master)"
