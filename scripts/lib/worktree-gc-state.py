@@ -5,11 +5,50 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 import sys
 import sqlite3
 import time
 from urllib.parse import quote
+
+
+def keep_marker(admin, now):
+    """Return the marker's CLI exit code and one-line diagnostic."""
+    marker = Path(admin) / "golems-keep.json"
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 0, ""
+    except OSError:
+        return 3, "WARNING: malformed KEEP marker (cannot open regular file)"
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError()
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError()
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) or set(data) != {"who", "why", "expires"}:
+            raise ValueError()
+        if not all(isinstance(value, str) and value.strip() and value.isprintable()
+                   for value in data.values()):
+            raise ValueError()
+        expires = data["expires"]
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", expires):
+            raise ValueError()
+        deadline = datetime.datetime.fromisoformat(expires[:-1] + "+00:00")
+        current = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+        if deadline - current > datetime.timedelta(days=14):
+            raise ValueError()
+    except (OSError, ValueError, RecursionError):
+        return 3, "WARNING: malformed KEEP marker (expected who, why and UTC expiry within 14 days)"
+    detail = f'{data["who"]}: {data["why"]} (expires {expires})'
+    if deadline <= current:
+        return 0, "expired KEEP marker: " + detail
+    return 3, "KEEP marker: " + detail
 
 
 PENDING = (
@@ -213,7 +252,12 @@ def finish_report(journal, directory, run_status, publish):
 if __name__ == "__main__":
     try:
         command, *args = sys.argv[1:]
-        if command == "snapshot":
+        if command == "keep-marker":
+            code, detail = keep_marker(args[0], float(args[1]) if len(args) > 1 else time.time())
+            if detail:
+                print(detail)
+            sys.exit(code)
+        elif command == "snapshot":
             snapshot_database(args[0])
         elif command == "symlinks":
             Path(args[0]).write_text(json.dumps(list(symlink_targets())))

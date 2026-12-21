@@ -1,6 +1,6 @@
 # Install: github-research
 
-> Use when auditing an UNFAMILIAR codebase for the first time — architecture mapping, undocumented features, configuration gaps. NOT for catching up on your own branch (use catchup). Always searches BrainLayer first before touching files.
+> Use when auditing an UNFAMILIAR codebase for the first time — architecture mapping, undocumented features, configuration gaps. NOT for catching up on your own branch (use catch-up). Always searches BrainLayer first before touching files.
 
 ## One-Paste Install
 
