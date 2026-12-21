@@ -466,7 +466,7 @@ Not every branch goes through the full PR flow. When implementation is done:
 |--------|-------------|----------|
 | **Create PR** (default) | Most cases — full review loop | Continue with [steps 7-11](pr-creation.md#the-full-loop) |
 | **Merge locally** | Small team, already reviewed | `git checkout main && git merge <branch> && git branch -d <branch>` |
-| **Keep as-is** | Need to park work | Set a [worktree KEEP marker](../../../../scripts/fleet/README.md#keep-a-worktree-until-a-deadline) with a reason and expiry. |
+| **Keep as-is** | Need to park work | Set a [worktree KEEP marker](https://github.com/EtanHey/golems/blob/master/scripts/fleet/README.md#keep-a-worktree-until-a-deadline) with a reason and expiry. |
 | **Discard** | Wrong approach, start over | Requires typed "discard" confirmation. `git branch -D <branch>` |
 
 **Worktree cleanup (lane close):** The lead's leftover sweep covers settled or merged lanes under `<main>/.worktrees` only, after all consumers release and the contract permits retirement. Use the existing scoped `worktree-gc.sh` protections; live consumers and unpreserved data stay retained. T3-managed paths remain `KEEP-out-of-scope` for that sweep: never bypass managed-root ownership with a direct-removal fallback. For both harnesses, the authorized parent follows the contract's [interim retirement path](https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/_shared/lifecycle/CONTRACT.md#parent-retirement-path-both-harnesses-interim) (`golems: skills/golem-powers/_shared/lifecycle/CONTRACT.md`) from outside the resource.
