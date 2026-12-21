@@ -86,13 +86,14 @@ EOF
   cat <<EOF
   Resolve claude.subagent.cheap from standards/model-roles.json (resolved: $READER_MODEL).
   Call orchestrator_capabilities. Pin target.model and providerInstanceId; fastMode:false only where offered.
-  delegate_task creates ONE visible child per window, instructed READY FOR ATTACHMENT and no tools.
-  delegate_task({title: "qa-video gather window N", role: "research", isolation: "worktree", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "Use no tools or memory. Return READY FOR ATTACHMENT, then read attached images as visible facts only."})
+  Mint each window first: python3 "$SCRIPTS/reader-policy.py" window "$WORKDIR" <window> <images...> (prints its window ID and opaque image IDs).
+  delegate_task creates ONE visible child per window, in its own worktree (required), instructed READY FOR ATTACHMENT and no tools.
+  delegate_task({title: "qa-video gather window N", role: "research", isolation: "worktree", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "<window ID>. Use no tools or memory. Reply exactly READY FOR ATTACHMENT, then read attached images as visible facts only."})
   Run reader-policy.py upload-path <admission> <source image> for each attachment.
-  t3_attachment_prepare_upload -> POST the returned file's exact bytes -> t3_thread_send_attachments to childThreadId.
-  Keep the original source path in the parent receipt and use the upload file's MIME, size and SHA-256.
-  Include opaque image IDs with decoded PTS/narration data; never send parent paths or admission run ID.
-  See references/t3-image-reader.md for cost admission, per-window receipts and subscription hub proof.
+  t3_attachment_prepare_upload -> POST the returned file's exact bytes -> t3_thread_send_attachments to childThreadId, in minted order.
+  The attachment message carries the window ID and the minted opaque IDs with decoded PTS/narration data; never parent paths or admission run ID.
+  Receipt: t3-read-receipt.py "$WORKDIR" <window> <send.json> <findings.json>. Today it ends DELIVERY_UNVERIFIED (no T3 read returns delivered attachments).
+  See references/t3-image-reader.md for cost admission, window minting and per-window receipts.
   Without dispatch/attachments: NEEDS_READERS; never run a headless model CLI in the shell.
   Bound waits by the remaining call/stage/parent deadline; delegate_task wait is at most 45000 ms.
   On timeout preserve unread windows as NOT DETERMINED; cancel only the expired owned child.

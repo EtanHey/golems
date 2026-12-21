@@ -28,8 +28,9 @@ No headless model CLI is allowed in ANY qa-video mode (qa, debrief, review, gems
 Every NEW sheet, frame or crop read uses a visible T3 `delegate_task` child pinned to
 `claude.subagent.cheap` through `standards/model-roles.json`, then
 `t3_thread_send_attachments` hands over image bytes. Readers need no tools for the read.
-Use subscription authentication through the traced hub; verify `proxy_usage.auth_type=oauth`
-for the child requests. A CLI session label alone does not prove billing. Never load an API key.
+Use subscription authentication through the traced hub. Receipts cannot bind a child's
+requests to hub rows (T3 does not expose the provider session ID), so per-child billing
+stays UNKNOWN. A CLI session label alone does not prove billing. Never load an API key.
 See [T3 image reader](references/t3-image-reader.md) for the hand-off and per-window receipts.
 Legacy experiments are outside every qa-video mode; no shell inference fallback.
 
@@ -65,9 +66,9 @@ with the error receipt path. Preserve the transcript and unfinished notes as evi
 The partial-report rules below apply only when some frames were successfully read. A launch,
 auth startup, transcript, empty response or NOT DETERMINED-only response is not a visual read.
 **Pointer-only judge reads do NOT count as valid visual reads.** The minimum gate requires
-successful gathering of admitted sheets/stills, re-derived from fresh T3 state and live
-provider image blocks. Saved Read transcripts, summaries and prose attestations never
-replace that evidence. Pointer frames remain mandatory additional evidence.
+successful gathering of admitted sheets/stills, re-derived from T3 reads the receipt
+script makes itself. Saved Read transcripts, saved exports, summaries and prose
+attestations never replace that evidence. Pointer frames remain mandatory additional evidence.
 
 `default.sh plan` starts a new run ID in `visual/run.json`, invalidating prior receipts even when
 pixels are identical. If dense/index.tsv exists it computes and prints the whole-run estimate;
@@ -76,16 +77,17 @@ otherwise admission is PENDING. After extraction, before ANY delegate reader, ru
 targeted debrief still paths. This writes `visual/cost-admission.json` as ADMITTED or COST_HOLD.
 `default.sh gather` returns NEEDS_READERS; it launches no model. Validate the same admission before every window attachment upload with
 `reader-policy.py validate <admission> <all window paths>`. Admission accumulates images and
-cannot shrink within a run. Keep each window's child link, attachment IDs, hashes, model,
-text findings in `visual/t3/`. Record each window's receipt from T3 state only:
-`t3-read-receipt.py <workdir> <send.json> <findings.json>` reads the child with
-`t3 thread show --json` itself and saves that read, so no agent retypes T3 JSON.
-Only when the t3 CLI cannot answer, pass `--activity` with the saved
-`t3_thread_read` activity pages. The [reader reference](references/t3-image-reader.md)
-step 6 says exactly what counts as proof and what it cannot show. Finalize
-independently re-derives every receipt from fresh T3 state. A receipt file alone
-never counts. It requires a successful current-run native read; a readiness
-message or upload acceptance is not a read.
+cannot shrink within a run. Before each dispatch, mint the window with
+`reader-policy.py window <workdir> <window> <images...>`; its window ID and opaque image
+IDs are the only ones to use, and each reader runs with `isolation: "worktree"`. Keep each
+window's send result and text findings in `visual/t3/<window>/`. Record each receipt with
+`t3-read-receipt.py <workdir> <window> <send.json> <findings.json>`: it reads the child
+from T3 itself and saves that read. A read counts only when T3 itself returns the child's
+activity and the delivered attachments; today's t3 CLI returns neither, so every window
+ends `DELIVERY_UNVERIFIED` and counts no read (the
+[reader reference](references/t3-image-reader.md) step 6 says exactly why). Finalize
+re-derives every receipt and counts only verified windows. A receipt file alone never
+counts; a readiness message or upload acceptance is not a read.
 
 ## Visual-first exhaustive override (gems / debrief / review)
 
@@ -317,10 +319,10 @@ If a provenance tool or column is missing, keep reading the frames directly, say
   `scripts/inspected.sh <workdir> <frame> <why> [finding-id]`. The report's
   coverage line is the pasted output of `scripts/coverage-count.sh <workdir>`: `inspected` counts
   spot-checks; historical pre-sort artifacts are counted separately and cannot earn gathering evidence;
-  For `gathered=N/M (batches b1..bK)`, the judge sums each batch's `read_count` from
-  the JSON receipts written by `scripts/t3-read-receipt.py` in `helper-receipts/`
-  for N and sums the admitted image counts for those windows for M. A window
-  without a valid receipt contributes zero reads.
+  For `gathered=N/M (batches b1..bK)`, N is `verified_reads` from
+  `visual/verified-reads.json`, which finalize writes after re-deriving every receipt,
+  and M sums the admitted image counts for those windows. A window the ledger marks
+  unread contributes zero reads.
 - **One image per read.** Spot-checks and gatherer briefs read frames and sheets
   one image per tool call, sequentially; never parallel or batched image reads in one turn.
   On `[media removed …]` (including `[media removed: request limit]`) or a

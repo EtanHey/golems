@@ -57,9 +57,10 @@ PARTIAL notes and exact unread windows. Debrief.py exits STILLS_READY for native
 attachment handoff; do not use --presort in any mode. No read can be inferred from a
 launch, exit code or helper text alone.
 
-The judge saves each child's activity using MCP `t3_thread_read` with
-`view: "activity", afterPosition: -1`, then every `nextPosition` while `hasMore`.
-Write the ordered `structuredContent` pages as a single JSON array at
-`<workdir>/visual/t3/<window>/activity.json`; pass it directly to
-`t3-read-receipt.py`. Follow ../references/t3-image-reader.md for exact parameters.
-There is no CLI activity-export command. Never omit evidence or invent an export.
+Before each dispatch the judge mints the window with `reader-policy.py window`
+and uses only its window ID and opaque IDs; readers run with
+`isolation: "worktree"`. After the reply, run
+`t3-read-receipt.py <workdir> <window> <send.json> <findings.json>` from the
+parent thread; it reads T3 itself, and no saved export is ever passed to it.
+On today's T3 it ends `DELIVERY_UNVERIFIED` (no read counts); report that, do
+not work around it. Follow ../references/t3-image-reader.md steps 3–7.

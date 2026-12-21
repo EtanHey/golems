@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import sys
 import subprocess
 import tempfile
@@ -393,9 +394,42 @@ def validate(admission, images):
     return row
 
 
-def check(work, transcript, *, read_thread=None):
-    """Only receipts re-derived from T3 state can earn gathering; local summaries never do."""
+def mint_window(work, name, images):
+    """Bind a reader window to this admitted run before dispatch.
+
+    The window ID and opaque image IDs are random and minted only after
+    admission, so a child dispatched earlier (or for another window) cannot
+    carry them. The receipt maps ID -> image from this record, never from
+    the judge's own send notes.
+    """
     work = Path(work).resolve()
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', name):
+        raise ValueError('window name must be 1-40 letters, digits, _ or -')
+    images = [str(Path(image).resolve()) for image in images]
+    if not 1 <= len(images) <= 8 or len(set(images)) != len(images):
+        raise ValueError('a window holds 1..8 distinct admitted images')
+    admission = validate(work/'visual/cost-admission.json', images)
+    path = work/'visual/windows'/f'{name}.json'
+    if path.is_file() and json.loads(path.read_text()).get('run_id') == admission['run_id']:
+        raise ValueError(f'window {name} is already minted for this run; mint a new window name')
+    row = {'run_id': admission['run_id'], 'window': name, 'window_id': 'win_' + secrets.token_hex(8),
+           'minted_ns': time.time_ns(),
+           'images': [{'image': image, 'image_id': 'img_' + secrets.token_hex(8),
+                       'upload': admission.get('upload_paths', {}).get(image, image),
+                       'sha256': admission['image_sha256'][image]} for image in images]}
+    save(path, row)
+    return row
+
+
+def check(work, transcript, *, t3=None):
+    """Verify EVERY receipt against T3 state; only verified windows count.
+
+    Writes visual/verified-reads.json: each receipt as verified (with its read
+    count) or unread (with the reason). The report's gathered count comes from
+    that ledger, never from the receipts themselves.
+    """
+    work = Path(work).resolve()
+    ledger = {'verified_reads': 0, 'windows': []}
     try:
         admission = validate(work/'visual/cost-admission.json', [])
         import importlib.util
@@ -403,26 +437,36 @@ def check(work, transcript, *, read_thread=None):
         reader = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(reader)
         allowed = set(admission['sheets'])
-        for path in work.rglob('helper-receipts/*.json'):
+        for path in sorted(work.rglob('helper-receipts/*.json')):
+            entry = {'receipt': str(path.relative_to(work)), 'status': 'unread', 'reads': 0}
+            ledger['windows'].append(entry)
             try:
                 row = json.loads(path.read_text())
                 if (row.get('provider') != 't3-attachment' or row.get('run_id') != admission['run_id']
                         or row.get('exit_code') != 0 or row.get('failure')):
+                    entry['reason'] = 'not a current-run T3 receipt'
                     continue
-                verified = reader.verify(work, row, **({'read_thread': read_thread} if read_thread else {}))
+                verified = reader.verify(work, row, **({'t3': t3} if t3 else {}))
                 if any(row.get(k) != verified[k] for k in verified):
-                    continue  # Hashes/counts/findings must match the T3 source, not the receipt.
-                for image in verified['image_sha256']:
-                    image = Path(image).resolve()
-                    if (str(image) in allowed and image.is_relative_to(work)
-                            and 'must-read' not in image.relative_to(work).parts):
-                        return
+                    entry['reason'] = 'receipt differs from its T3 derivation'
+                    continue
+                images = [image for image in verified['image_sha256']
+                          if image in allowed and Path(image).is_relative_to(work)
+                          and 'must-read' not in Path(image).relative_to(work).parts]
+                entry.update(status='verified', window=verified['window'], reads=len(images), images=images)
+                ledger['verified_reads'] += len(images)
             except (OSError, ValueError, TypeError, AttributeError, KeyError, StopIteration,
-                    subprocess.SubprocessError):
-                continue
+                    subprocess.SubprocessError) as error:
+                entry['reason'] = str(error)[:300]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    raise ValueError(NO_READS)
+    try:
+        save(work/'visual/verified-reads.json', ledger)
+    except OSError:
+        pass
+    if not ledger['verified_reads']:
+        raise ValueError(NO_READS)
+    return ledger
 
 
 def main():
@@ -433,6 +477,10 @@ def main():
         image = str(Path(image).resolve())
         row = validate(path, [image])
         print(row.get('upload_paths', {}).get(image, image))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'window':
+        if len(sys.argv) < 5:
+            raise ValueError('usage: reader-policy.py window <workdir> <window name> <image>...')
+        print(json.dumps(mint_window(sys.argv[2], sys.argv[3], sys.argv[4:]), indent=1))
     elif len(sys.argv) > 1 and sys.argv[1] in ('plan', 'admit'):
         p = argparse.ArgumentParser()
         p.add_argument('action'); p.add_argument('work', type=Path)
