@@ -7,6 +7,41 @@ import { spawnSync } from 'node:child_process';
 import { syncClones } from '../ci/boundary-clones.mjs';
 const checker = resolve('scripts/ci/boundary-prepush.mjs');
 const run = (cwd, cmd, args, input, env = process.env) => spawnSync(cmd, args, { cwd, input, env, encoding: 'utf8' });
+
+const publicationCases = [
+  ['prose from #1656', '// Read the session' + ' transcript.', null],
+  ['role before content', JSON.stringify({ role: 'user', content: 'Synthetic message' }), 'push-raw-session'],
+  ['content before nested role', JSON.stringify({ message: { content: [], role: 'assistant' } }), 'push-raw-session'],
+  ['dash-encoded fixture path', 'const slug = "-' + 'Users-someowner-Gits-somerepo";', 'publication-operational-data'],
+  ['literal home path', '/' + 'Users/someowner/fixture', 'publication-operational-data'],
+  ['portable fixture path from #1655', 'const slug = "-Volumes-work-demo-repo";', null],
+];
+
+for (const [name, line, violation] of publicationCases) {
+  test('publication boundary vocabulary: ' + name, () => {
+    const root = mkdtempSync(join(tmpdir(), 'boundary-vocabulary-'));
+    const git = (...args) => {
+      const result = run(root, 'git', args);
+      assert.equal(result.status, 0);
+      return result.stdout.trim();
+    };
+    try {
+      git('init', '-q');
+      git('config', 'user.name', 'Fixture');
+      git('config', 'user.email', 'fixture@example.com');
+      git('commit', '--allow-empty', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD');
+      writeFileSync(join(root, 'candidate.txt'), line + '\n');
+      git('add', 'candidate.txt');
+      git('commit', '-qm', 'candidate');
+      const result = run(root, process.execPath, [checker], `refs/heads/main ${git('rev-parse', 'HEAD')} refs/heads/main ${base}\n`);
+      assert.equal(result.status, violation ? 1 : 0, result.stderr);
+      if (violation) assert.ok(result.stderr.includes(`publication violation (${violation}); content withheld`));
+      if (violation === 'publication-operational-data') assert.match(result.stderr, /use a portable fixture path/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
 test('real local push boundary, history, chain and drift', () => {
   const root = mkdtempSync(join(tmpdir(), 'boundary-test-'));
   const repo = join(root, 'clone'); mkdirSync(repo);

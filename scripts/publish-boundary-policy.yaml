@@ -40,7 +40,7 @@ forbidden_classes:
       - '((smoking|weed|tobacco|cannabis)[ -](frequency|protocol|habit|use)|smokes?[[:space:]]+weed|weed[[:space:]]+most)'
   raw-session:
     patterns:
-      - '(raw type:user|session transcript|operator turn cite)'
+      - '(raw type:user|operator turn cite)'
   client-or-third-party:
     patterns:
       - '((client|customer)[ -](name|email|phone|jid):|third[- ]party PII:|NDA (terms|rate):|client transcript:)'
@@ -116,6 +116,9 @@ forbidden_classes:
 # Additional added-line push protections. Documentation IPv4 blocks: RFC 5737.
 # Existing forbidden_classes and their exact-path exceptions apply as well.
 push_patterns:
+  push-raw-session:
+    patterns:
+      - '^[[:space:]]*[{][^[:cntrl:]]*("role"[[:space:]]*:[[:space:]]*"[^"]+"[^[:cntrl:]]*"content"[[:space:]]*:|"content"[[:space:]]*:[^[:cntrl:]]*"role"[[:space:]]*:[[:space:]]*"[^"]+")'
   push-credentials:
     patterns:
       - '(^|[^[:alnum:]]|\\[nrt]|\\u[0-9a-f]{4}|%[0-9a-f]{2}|\[[0-9;]*m)(sk-|ghp_|github_pat_|xox[baprs]-|AKIA)[[:alnum:]_./+-]{16,}'

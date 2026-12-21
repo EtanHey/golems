@@ -426,6 +426,7 @@ expect_reject "health marker" "health" setup_health
 expect_reject "health score marker" "health" setup_health_score
 expect_reject "substance marker" "substance" setup_substance
 expect_reject "raw session marker" "raw-session" setup_raw_session
+expect_accept "session vocabulary in source comments" setup_session_vocabulary
 expect_reject "generic client marker" "client-or-third-party" setup_client_generic
 expect_reject "finance rate marker" "finance-rate" setup_finance_rate
 expect_reject "identity marker" "identity-pii" setup_identity_marker

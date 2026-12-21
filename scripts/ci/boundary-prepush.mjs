@@ -204,7 +204,12 @@ try {
               }
               return '';
             });
-            if (rule.patterns.some(re => { re.lastIndex = 0; return re.test(text); })) throw new Error(`publication violation (${name}); content withheld`);
+            if (rule.patterns.some(re => { re.lastIndex = 0; return re.test(text); })) {
+              const remedy = name === 'publication-operational-data'
+                ? '; remove private operational data or, for your own synthetic examples, reword the prose or use a portable fixture path'
+                : '';
+              throw new Error(`publication violation (${name}); content withheld${remedy}`);
+            }
           }
         }
       }
