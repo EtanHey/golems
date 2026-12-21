@@ -1,9 +1,10 @@
-# Remove a directory or a verified archive member
+# Remove a directory or a single file
 
 git-guardian denies `rm -r` outside the few cleanups it can prove safe, and moving a folder
 to the Trash or deleting it from an interpreter one-liner is a workaround. When a ruling says a directory
 goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
-directories and individually verified archived files under your home after checks, and logs every verdict.
+directories, verified archive members and eligible worktree scratch under your home after checks,
+and logs every verdict.
 
 ## Which copy to run
 
@@ -50,7 +51,8 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 
 ## Manifest
 
-A JSON list. Each entry names one directory, except for `verified-archive`, which names one file.
+A JSON list. Each entry names one directory, except for `verified-archive` (one file) and
+`worktree-scratch` (one directory or one regular file).
 
 ```json
 [{
@@ -92,6 +94,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
+| `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
 packs extended attributes as AppleDouble members (`._name` beside `name`); those become
@@ -504,6 +507,57 @@ The list takes one exact home-relative path per line. `#` starts a comment. Only
   Unknown remote formats, failed queries, incomplete results and reaching the 1,000-PR
   query limit refuse. Archive and PR checks repeat before removal.
 
+## `worktree-scratch`
+
+Use this for the worker's own scratch after the worker has settled and the owner or lead
+has authorized its removal. In case C, W70 left two untracked directories and four
+untracked files after its commit reached the default branch. List each path separately.
+For example:
+
+```json
+[
+  {
+    "path": "/Users/<you>/.t3/worktrees/golems/w70/.w70_scratch_master",
+    "kind": "worktree-scratch",
+    "reason": "Settled W70 worker's scratch directory",
+    "authority": "Example owner cleanup ruling"
+  },
+  {
+    "path": "/Users/<you>/.t3/worktrees/golems/w70/.w70_receipt.txt",
+    "kind": "worktree-scratch",
+    "reason": "Settled W70 worker's scratch file",
+    "authority": "Example owner cleanup ruling"
+  }
+]
+```
+
+- Git must list the containing checkout as a linked worktree. Its root and the main
+  checkout are refused.
+- Under protected `~/.t3`, this kind accepts only paths strictly inside
+  `~/.t3/worktrees/<project>/<worktree>`. The worktree's regular `.git` file must point
+  to a worktree record in a real main checkout's `.git/worktrees` directory. The record
+  must point back to the worktree, and the main checkout must list it. Symlinks in the
+  path and targets belonging to a nested checkout refuse.
+- Git's index must have no tracked or staged path at or below the target, including a
+  clean tracked child. Git status must report an untracked path (`??`). The only
+  ignored entries (`!!`) allowed are real directories strictly below the target whose
+  names are in the shared `scripts/lib/trim-build-output-names.txt` list, such as
+  `__pycache__`. Their contents must pass the same checks as the rest of the scratch.
+  A refusal names any ignored path outside this rule.
+- Local `origin/HEAD` must select `origin/main` or `origin/master`, and the worktree's
+  commit must be reachable from that ref. The preview names the ref it used. It uses
+  the tracking ref already on disk and makes no fetch.
+- A directory may hold up to 10,000 entries including the root, with at most 100 MiB
+  of logical file and link bytes. Every symlink below it must resolve inside it. The
+  common protected paths and deny lists apply, including nested Git metadata and
+  secret names. A single-file target must be regular and have one hard link.
+
+The remover closes its own target descriptors for the busy check and verifies the target's
+identity when reopening it. It repeats the scratch checks immediately before removal.
+Keep writers and Git operations stopped while applying a preview.
+
+After removing the scratch, run plain `git worktree remove <worktree>` without `--force`.
+
 ## `unreleased-bundle`: five checks
 
 There is no release asset to compare against, so the owner's ruling, the build identity and
@@ -605,6 +659,7 @@ refusals below still apply.
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
   `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
+  The only exception under `~/.t3` is eligible [worktree scratch](#worktree-scratch).
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
   inside (only `retired-checkout` permits its own root and immediate `.git` directory);
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
@@ -784,7 +839,10 @@ its root or tree identity moved, nothing is removed. Entries refused at preview 
 (and the run exits 1).
 
 Directory removals then run in this order, with nothing slow between the checks and the removal.
-The single-file sequence is under [verified archive files](#verified-archive-files).
+Verified archive members follow [their own sequence](#verified-archive-files). A
+worktree scratch file gets the same scratch and identity checks as a scratch directory,
+then the bound file's identity is verified again before it is unlinked through its
+parent descriptor.
 
 1. The lsof busy check (it can take minutes on a large tree).
 2. The path is opened from `/` one component at a time with `O_NOFOLLOW` and the spelling
