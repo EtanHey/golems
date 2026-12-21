@@ -2,6 +2,17 @@
   "schema": 1,
   "rows": [
     {
+      "id": "publication-boundary-vocabulary",
+      "metric": "added-line guard allows session prose and refuses structured records and private path shapes",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "d55a60ac983ba3617cbe89aec161ebef55257dad",
+      "fix_sha": "2647fdcfd5a28e733d875c7520d216b047e22848",
+      "command": "out=$(node --test --test-reporter=tap --test-name-pattern='publication boundary vocabulary' scripts/tests/boundary-prepush.test.mjs) && printf '%s\\n' \"$out\" | grep -qx '# pass 16'"
+    },
+    {
       "id": "git-guardian-secret-write-targets",
       "metric": "real hook separates report data from secret write targets and names forced worktree removal",
       "kind": "unit",
