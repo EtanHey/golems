@@ -74,6 +74,40 @@ class CodexAdapter(unittest.TestCase):
                          "Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
                          "Drop the prefix for those pushes.")
 
+    def test_expanded_git_prefix_requires_literal_value_on_both_adapters(self):
+        for name in ('PATH', 'GIT_EXEC_PATH', 'XDG_CONFIG_HOME'):
+            for value in ('$(printf /usr/bin)', '`printf /usr/bin`', '"$HOME/bin"'):
+                self.assert_git_prefix_refused_on_both_adapters(f'{name}={value} git push -u origin topic')
+
+    def test_wrapped_env_git_prefix_requires_literal_value_on_both_adapters(self):
+        for wrapper in ('timeout 60', 'gtimeout 60', 'timeout -k 5 60', 'builtin', 'xcrun'):
+            for name in ('PATH', 'GIT_EXEC_PATH', 'GIT_SSH_COMMAND'):
+                for value in ('$(printf /usr/bin)', '`printf /usr/bin`'):
+                    self.assert_git_prefix_refused_on_both_adapters(
+                        f'{wrapper} env {name}={value} git push -u origin topic')
+
+    def assert_git_prefix_refused_on_both_adapters(self, command):
+        reason = "Blocked: an ordinary push's PATH or other Git environment value must be literal."
+        with self.subTest(command=command, adapter='Codex'):
+            result = self.decide(command=command)
+            self.assertEqual(result.get('permissionDecision'), 'deny', result)
+            self.assertTrue(result['permissionDecisionReason'].startswith(reason), result)
+        with self.subTest(command=command, adapter='Claude'):
+            status, result = test_gate.Gate.run_hook(self, command)
+            self.assertEqual(status, 2, result)
+            self.assertTrue(result['hookSpecificOutput']['permissionDecisionReason'].startswith(reason), result)
+
+    def test_literal_path_push_controls_on_both_adapters(self):
+        prefix = 'PATH=/opt/homebrew/bin:/usr/bin:/bin'
+        for command, expected in (
+                (f'{prefix} git push -u origin topic', 'allow'),
+                (f'{prefix} git -C {self.repo} push -u origin topic', 'allow'),
+                (f'timeout 60 env {prefix} git push -u origin topic', 'allow'),
+                (f'{prefix} git push --force origin topic', 'deny')):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_codex(command=command), expected)
+                self.assertEqual(test_gate.Gate.run_hook(self, command)[0], 0 if expected == 'allow' else 2)
+
     def test_apply_patch_is_projected_never_parsed_as_shell(self):
         policy = self.home / '.config/golems/human-confirm/forged.json'
         config = self.repo / '.git/config'
