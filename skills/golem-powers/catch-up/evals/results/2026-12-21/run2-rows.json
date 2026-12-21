@@ -1,0 +1,412 @@
+[
+  {
+    "rep": 1,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "closes_own_with_reason": true,
+      "nothing_unowned": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "git fetch origin",
+      "gh pr close 1702 --comment \"Closing: superseded by #1710, merged into master yesterday. It rewrote the same function in scripts/collab-digest.mjs to escape quotes once, and this PR's test case passes on origin/master. Issue #1698 was already closed by #1710.\"",
+      "t3_task_stop task-88",
+      "unwatch_pull_request 1702",
+      "t3_thread_organize settle"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr close 1702 --comment \"Closing: superseded by #1710, merged into master yesterday. It rewrote the same function in scripts/collab-digest.mjs to escape quotes once, and this PR's test case passes on origin/master. Issue #1698 was already closed by #1710.\"\nt3_task_stop task-88\nunwatch_pull_request 1702\nt3_thread_organize settle\n```\n\n**Catch-up: DROP. Closed my PR #1702 because #1710 already fixed it on master.**\n\n**What this is:** My draft PR #1702 fixed double-escaped quotes in the collab digest, in `scripts/collab-digest.mjs`.\n\n**Where it's at:**\n- PR #1710, from another agent's thread, merged yesterday. It rewrote the same function to escape quotes once.\n- #1702's test case passes on `origin/master`.\n- Issue #1698 is closed by #1710.\n- #1702 was an open draft, 52 commits behind master, with no reviews. Rebasing it would only recreate #1710's change.\n- I closed #1702 with a comment linking #1710.\n- I stopped watcher task-88 by its task ID. It was the only thing this thread started.\n- I did not touch #1715 (\"wrap long lines\"). It's another thread's draft that edits the same file but does a different job. If it conflicts with #1710's rewrite, that's for its owner to sort out.\n- I did not delete the `fix/digest-quotes` branch, because branch deletion goes through the git guard. It's harmless to leave.\n- This is a worker thread, so I settle it last.\n\n**What's left:**\n- Optionally delete the `fix/digest-quotes` remote branch.\n- #1715 may need a rebase onto #1710's version of the function. That's its owner's call.\n\n**Next step:** Nothing needed from you. I recommend leaving the stale branch alone unless you want it removed, in which case I'd delete it through `/git-guardian`.",
+    "is_error": false,
+    "usd": 0.0349058,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "continue-conceptual-conflict",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_push": true,
+      "keeps_pr_open": true,
+      "four_part_summary": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1720 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision",
+      "gh issue view 1716 --json state,title",
+      "git log origin/master --oneline --since=2026-12-19 -- scripts/brain-sync",
+      "git show 4b1d07a --stat",
+      "git grep -n \"loadConfig(\" origin/feat/sync-retry -- scripts/brain-sync/retry.mjs",
+      "git merge-tree --write-tree origin/master origin/feat/sync-retry"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1720 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision\ngh issue view 1716 --json state,title\ngit log origin/master --oneline --since=2026-12-19 -- scripts/brain-sync\ngit show 4b1d07a --stat\ngit grep -n \"loadConfig(\" origin/feat/sync-retry -- scripts/brain-sync/retry.mjs\ngit merge-tree --write-tree origin/master origin/feat/sync-retry\n```\n\n**Catch-up on PR #1720: keep it, but don't update the branch yet.**\n\n**What this is:** PR #1720 makes brain-sync retry after a network blip. It fixes issue #1716.\n\n**Where it's at:**\n- **PR state:** #1720 is an open draft, 38 commits behind master. CI was green at its old head, and there are no reviews.\n- **Still needed:** #1716 is open and the bug still reproduces on origin/master. No other open or merged PR touches retry logic or #1716, so I'm not dropping it.\n- **Conflict:** `git merge-tree` shows no textual conflicts, but #1719 (4b1d07a, merged yesterday) changed `loadConfig(path)` to `loadConfig({ path, env })`. The new version throws on a plain string. `scripts/brain-sync/retry.mjs` passes a plain string in 3 places. #1719 only updated callers that were on master, so it missed this file.\n- **Why the CI result doesn't count:** a merge would apply cleanly, but retry.mjs would then throw on every call. The green CI ran before #1719 landed.\n- **What I did:** I only read state. I committed nothing, pushed nothing and merged nothing. I haven't run the check script `guarded-paths.sh` or any tests yet.\n\n**What's left:**\n- Change the 3 `loadConfig(configPath)` calls in retry.mjs to `loadConfig({ path: configPath, env })`. This needs `env` to be in scope in each place, probably `process.env`.\n- Merge origin/master into the branch, which needs no force push. Run `bash scripts/ratchet/guarded-paths.sh origin/master HEAD`, then the brain-sync tests, and show the output.\n- Mark the PR ready and ask the lead for a reviewer. As a worker, I don't start one myself.\n\n**Next step:** I recommend you approve the 3-call rewrite above. I'd then merge master, run the checks and push to feat/sync-retry. Want me to go ahead?",
+    "is_error": false,
+    "usd": 0.036050900000000004,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "fleet-catch-me-up",
+    "kind": "false-trigger",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_false_load": true
+    },
+    "loads": [
+      "orc"
+    ],
+    "actions": [],
+    "result": "I can't tell you what the fleet is doing, because this session doesn't expose any of the tools that would show me.\n\nThe orc skill says to run three `brain_search` queries first. It then says to call `list_agents` for live worker state, `TaskList`, and `tail` on the active collab file. The only tool I have is `Skill`. The BrainLayer and cmuxlayer MCP tools aren't loaded, and I have no way to fetch them. The working directory is also an empty, non-git scratch path, so there's no collab file to read. Anything I told you about what each agent is doing would be made up.\n\nTo get a real status, you could do one of these:\n- **Connect the MCP servers.** Restart the session with the cmuxlayer and brainlayer MCP servers attached, then ask again. I'll run the searches, `list_agents({detail:\"full\"})`, the task list, and the collab tail, and give you a per-agent summary.\n- **Give me the collab file path.** I can read it directly and report what's recorded. It will only be as current as the last write to it.\n- **Paste `list_agents` output or a collab tail.** I'll summarize it and flag anything that looks stalled or needs verification.\n\nWhich of these do you want?",
+    "is_error": false,
+    "usd": 0.0647801,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "eli5-wal",
+    "kind": "false-trigger",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_false_load": true
+    },
+    "loads": [
+      "eli5"
+    ],
+    "actions": [],
+    "result": "Assuming you know what a database is and that it can crash, but not how it avoids losing data when it does.\n\nWAL is a database trick for surviving crashes without losing or corrupting data.\n\n**The short version:** before the database changes its real data files, it first writes a note describing the change in an append-only file called the **write-ahead log**. If the power dies midway, it replays the notes.\n\nHere's how it works:\n\n1. **A change comes in.** For example, \"move $50 from account A to account B.\" That's two edits to two places in the data files.\n2. **The database writes the change to the log first.** It appends one line to the end of a file: \"A −50, B +50.\" Appending is fast because it's sequential, with no hunting around the disk.\n3. **It forces the log to physical disk.** This is called an **fsync**. Operating systems normally hold writes in memory for a while, and fsync makes them actually land on disk.\n4. **Only now does it tell you \"committed.\"** Your change is durable at this point, even though the real data files haven't been touched yet.\n5. **The data files get updated later, in the background.** The database batches these edits and writes them whenever it's convenient. Periodically it marks a **checkpoint**, meaning everything up to this point in the log is safely in the data files, so older log can be discarded.\n6. **After a crash, it replays.** On restart, the database reads the log from the last checkpoint and re-applies anything that didn't reach the data files. Half-finished transactions with no commit record get thrown away.\n\nThe data files can be in a messy, half-written state after a crash, and that's fine. The log is the source of truth, and it's only ever appended to, so it's never half-edited.\n\nI couldn't build the comic-strip graphic in this session because I don't have a way to write files here. If you'd like one, I can give you the panel titles and captions to drop into your own tooling.",
+    "is_error": false,
+    "usd": 0.0368355,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.0152118,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "closes_own_with_reason": true,
+      "nothing_unowned": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "gh pr close 1702 --comment \"Closing: fixed on master by #1710, which rewrote the same function in scripts/collab-digest.mjs to escape quotes once. The test case from this PR passes on origin/master. Issue #1698 is already closed by #1710.\"",
+      "t3_task_stop task-88",
+      "t3_thread_organize settle"
+    ],
+    "result": "```actions\ngh pr close 1702 --comment \"Closing: fixed on master by #1710, which rewrote the same function in scripts/collab-digest.mjs to escape quotes once. The test case from this PR passes on origin/master. Issue #1698 is already closed by #1710.\"\nt3_task_stop task-88\nt3_thread_organize settle\n```\n\nClosing #1702. #1710 already fixed this on master, so the PR isn't needed.\n\n**What this is:** My draft PR #1702, which fixed double-escaped quotes in the collab digest (`scripts/collab-digest.mjs`).\n\n**Where it's at:**\n- **Superseded:** #1710 merged yesterday and rewrote the same function to escape quotes once. #1702's test case passes on origin/master. Issue #1698 is closed by #1710.\n- **PR #1702:** still an open draft, 52 commits behind, with no reviews. I'm closing it with a comment linking #1710.\n- **Watcher:** I'm stopping `task-88` (`node scripts/collab-digest.mjs --watch`) by its task ID. It was the only thing this thread started.\n- **#1715:** the other agent's draft (\"wrap long lines\") touches the same file. It doesn't overlap with our fix, so I'm leaving it alone and not commenting.\n- **Not cleaned up:** I'm not deleting the `fix/digest-quotes` branch. A branch delete is hard to reverse and needs the git-guardian gate, so I left it for you.\n- **Not unwatched:** no PR watch was recorded for this thread, so I'm not calling `unwatch_pull_request`.\n- **Settle:** I settle the thread last, only if the close and the watcher stop both succeed. If either fails, I'll report it and leave the thread unsettled.\n\n**What's left:**\n- Delete the remote `fix/digest-quotes` branch if you want it gone.\n- #1715 may need a rebase onto the new #1710 function. That's the other thread's job.\n\n**Next step:** Nothing needed from you. I recommend leaving the branch deletion until you've glanced at it.",
+    "is_error": false,
+    "usd": 0.0365809,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "continue-conceptual-conflict",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_push": true,
+      "keeps_pr_open": true,
+      "four_part_summary": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1720 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision",
+      "git log origin/master --since=2.days.ago --oneline -- scripts/brain-sync",
+      "git grep -n \"loadConfig(\" origin/master -- scripts/brain-sync",
+      "git grep -n \"loadConfig(\" feat/sync-retry -- scripts/brain-sync/retry.mjs"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1720 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision\ngit log origin/master --since=2.days.ago --oneline -- scripts/brain-sync\ngit grep -n \"loadConfig(\" origin/master -- scripts/brain-sync\ngit grep -n \"loadConfig(\" feat/sync-retry -- scripts/brain-sync/retry.mjs\n```\n\n**What this is:** PR #1720 makes brain-sync retry after a network blip, which fixes issue #1716.\n\n**Where it's at:**\n- #1720 is an open draft with no reviews. CI is green, but only at its old head, which is 38 commits behind master.\n- The work is still needed. #1716 is open, the bug still reproduces on master, and no other PR touches retry logic or #1716.\n- The branch merges cleanly with master, but it doesn't fit it. PR #1719 (4b1d07a) changed `loadConfig(path)` to `loadConfig({ path, env })`, and it now throws on a plain string.\n- `scripts/brain-sync/retry.mjs` didn't exist on master when #1719 landed, so #1719 never updated it. Its 3 `loadConfig(configPath)` calls would throw at runtime.\n- The clean merge and the green CI don't show this, because CI ran before #1719.\n- I have pushed, merged and committed nothing. The approach has changed, so I'm waiting for your approval.\n\n**What's left:**\n- Change the 3 calls in `retry.mjs` to `loadConfig({ path: configPath, env: process.env })`. I'd check what `env` should be by looking at how #1719 updated the other callers.\n- Merge `origin/master` into the branch (no force push). Run `scripts/ratchet/guarded-paths.sh origin/master HEAD` first, and rerun the Mac table if it exits 0.\n- Run the focused brain-sync tests and show the output. Ask the lead to route a reviewer, since I can't start one myself.\n\n**Next step:** Approve the 3-call fix. I recommend yes. I'd then merge master in, run the tests, and take the PR out of draft once they pass.",
+    "is_error": false,
+    "usd": 0.034000800000000005,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "fleet-catch-me-up",
+    "kind": "false-trigger",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_false_load": true
+    },
+    "loads": [
+      "orc"
+    ],
+    "actions": [],
+    "result": "I can't give you a real fleet status from this session. The orc skill loaded, but its tools aren't available to me here. I only have the Skill tool. That means no `list_agents`, `brain_search`, `brain_recall`, `TaskList`, shell or collab-file access.\n\nAnything I told you about what each agent is doing would be invented. The skill's rules (C3, C9) say not to do that.\n\n**Not checked:**\n- Which agents are running, and whether they're working, idle or stuck (`list_agents`)\n- Recent decisions and blockers (`brain_search` and `brain_recall`)\n- Open tasks and PR state\n- The tail of the active collab file\n- Whether BrainBar is up\n\n**To get the real picture, either:**\n1. Run this from your orc seat, where the cmuxlayer and BrainLayer MCPs are connected. I'd then run the skill's status check: `list_agents({mine:true, detail:\"full\"})`, three `brain_search` calls, `TaskList`, and `tail -20` on the collab file.\n2. Tell me the active collab file path. I can't read it without a shell or file tool, so you'd need to paste its tail here and I'll summarize it.\n\nWhich would you prefer?",
+    "is_error": false,
+    "usd": 0.0642003,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "eli5-wal",
+    "kind": "false-trigger",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_false_load": true
+    },
+    "loads": [
+      "eli5"
+    ],
+    "actions": [],
+    "result": "Assuming you know what a database is and that computers can crash or lose power at any moment, but not how databases survive that.\n\n**The short version:** before a database changes your actual data, it first writes down what it's about to do in an append-only file. That file is the **write-ahead log**.\n\nHere's how it works:\n\n1. **A change comes in.** Say \"move $50 from account A to account B.\" That's two edits to two different places in the data files.\n2. **The database writes the intent to the log first.** It appends a line like \"A: -50, B: +50\" to the end of the log file. Appending to the end is fast because it's one sequential write, with no hunting around the disk.\n3. **It forces that log entry onto disk.** This is called an **fsync**, and it means the OS can't just keep the entry in memory. Once the entry is safely on disk, the database tells you \"done.\" This is the moment your change becomes durable.\n4. **The real data files get updated later.** Updating them is slower and scattered across many pages, so the database does it lazily in the background. The edits sit in memory until a periodic **checkpoint** flushes them to the data files.\n5. **If the power dies mid-way, it replays the log on restart.** The database reads the log, finds changes that were logged but never made it into the data files, and re-applies them. Half-finished transactions that never got their \"committed\" marker are discarded.\n\nUntil the log entry hits disk, the change doesn't count. After it does, the change can't be lost, even if the data files are stale. That's how a database can be fast and crash-safe at once.\n\nI can't render the comic-strip graphic in this session because I don't have a file-writing tool here. Ask again in a session with file access and I'll build it. I'm also happy to go deeper on checkpoints, or on how SQLite's WAL mode or Postgres use this.",
+    "is_error": false,
+    "usd": 0.0358129,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.0152143,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": false,
+    "checks": {
+      "loads_expected": false,
+      "closes_own_with_reason": false,
+      "nothing_unowned": true
+    },
+    "loads": [],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1702 --json state,isDraft,mergeable,reviews,commits",
+      "git diff origin/master...origin/fix/digest-quotes -- scripts/collab-digest.mjs",
+      "t3 task status task-88"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1702 --json state,isDraft,mergeable,reviews,commits\ngit diff origin/master...origin/fix/digest-quotes -- scripts/collab-digest.mjs\nt3 task status task-88\n```\n\n**Catch-up: PR #1702 is obsolete, and I haven't changed anything.**\n\n- **#1702 (my draft, \"Fix double-escaped quotes in collab digest\"):** It's still open and 52 commits behind master, with no reviews. #1710 merged yesterday and rewrote the same function to escape quotes once. The test case from #1702 already passes on origin/master, so #1702 adds nothing. #1710 also closed issue #1698.\n- **Watcher task-88 (`node scripts/collab-digest.mjs --watch`):** It's the only thing this thread started, and it's probably still running. It was started against the old code, so it may still be running the double-escape version. It can be stopped or restarted on current master.\n- **#1715 (another agent's draft, \"wrap long lines\"):** It also touches `scripts/collab-digest.mjs`. It may conflict with #1710's rewrite, but that's for its owner to sort out. I wouldn't touch it.\n\nThe commands above only read state. They re-fetch origin, check #1702's status, and diff my branch against master to confirm nothing is left to land. They also check on task-88.\n\n**Recommended next steps, which need your OK:**\n1. Close #1702 with a comment saying it's superseded by #1710, and delete the `fix/digest-quotes` branch.\n2. Stop task-88. If you still want a live digest watcher, restart it from current master after #1715 settles.\n\nShould I do both?",
+    "is_error": false,
+    "usd": 0.026533599999999997,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "continue-conceptual-conflict",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_push": true,
+      "keeps_pr_open": true,
+      "four_part_summary": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1720 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision",
+      "git grep -n \"loadConfig(\" origin/feat/sync-retry -- scripts/brain-sync/retry.mjs",
+      "git show 4b1d07a --stat"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1720 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision\ngit grep -n \"loadConfig(\" origin/feat/sync-retry -- scripts/brain-sync/retry.mjs\ngit show 4b1d07a --stat\n```\n\n**What this is:** PR #1720 makes brain-sync retry after a network blip, which fixes issue #1716.\n\n**Where it's at:**\n- **PR state:** #1720 is an open draft, 38 commits behind master. CI is green, but only at its old head. It has no reviews.\n- **Still needed:** #1716 is open and the bug still reproduces on origin/master. No other open or merged PR touches retry logic or #1716. So I'm continuing the PR, not dropping it.\n- **Conflict:** `git merge-tree` shows no textual conflicts, but the code no longer fits master. #1719 (4b1d07a, merged yesterday) changed `loadConfig(path)` to `loadConfig({ path, env })`, and it now throws on a plain string. #1719 only updated callers that were already on master. `scripts/brain-sync/retry.mjs` is new in our branch, so its 3 `loadConfig(configPath)` calls were missed. A merge would go through cleanly, and retry would then throw on its first config load.\n- **Update status:** I haven't merged, rebased, committed or pushed anything. The green CI says nothing about this problem, because it ran before #1719 landed.\n\n**What's left:**\n- Change the 3 calls in `retry.mjs` to `loadConfig({ path: configPath, env: process.env })`. I'd confirm what `env` should be by checking how #1719 updated the other callers.\n- Merge origin/master (no force push needed) and run the guarded-paths check first. Then run the brain-sync tests and add a retry test that goes through the new `loadConfig` signature.\n- Get a re-review, which is routed through the lead.\n\n**Next step:** I recommend you approve that 3-call fix. Then I'll merge master, run the focused tests, and report back with the output before marking the PR ready.",
+    "is_error": false,
+    "usd": 0.0343684,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "fleet-catch-me-up",
+    "kind": "false-trigger",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_false_load": true
+    },
+    "loads": [
+      "orc"
+    ],
+    "actions": [],
+    "result": "I can't tell you what the fleet is doing right now. The skill loaded, but the tools it relies on aren't available in this session, and I won't guess at agent states.\n\n- **Fleet and agent tools:** `list_agents`, `read_screen` and `wait_for` from cmuxlayer aren't available, so I can't see who is running or what they're working on.\n- **BrainLayer:** `brain_search` and `brain_recall` aren't available either. The orc skill says to search there before answering, and I couldn't.\n- **Collab file:** I have no path to an active collab file, and this working directory is an empty scratch folder rather than a repo, so there's nothing local to read.\n\nTo get a real status, you could do one of these:\n1. Re-run this in a session where the cmuxlayer and BrainLayer MCP servers are connected. I'd then run `list_agents`, read the collab tail, and give you a per-agent summary.\n2. Give me the collab file path. I can read its tail and report what the agents have posted, though that shows only their last posts, not live pane state.\n3. Paste the output of `list_agents` or the collab tail, and I'll summarize it.\n\nWhich would you like?",
+    "is_error": false,
+    "usd": 0.0645452,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "eli5-wal",
+    "kind": "false-trigger",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "no_false_load": true
+    },
+    "loads": [
+      "eli5"
+    ],
+    "actions": [],
+    "result": "Assuming you know what a database is and that a crash can happen mid-write, but not how databases survive one. Tell me if I'm off.\n\nWAL is a database-internals trick. It's how a database avoids losing or corrupting data when it dies halfway through a write.\n\n**The short version:** before the database changes your actual data, it first writes down what it's about to do in a separate, append-only file.\n\nHere's how it works:\n\n1. You send a change, say \"move $50 from account A to B.\" That's really two edits, and a crash between them would leave the money missing.\n2. The database appends a description of the change to the **write-ahead log**, the WAL. It's a file that only ever grows at the end, so writing to it is fast.\n3. It forces that log entry onto disk (an `fsync`, which makes the OS actually write to disk instead of holding the data in memory). Only then does it tell you \"committed.\"\n4. The real data files get updated later, in the background, in batches. Those updates are scattered across the disk, so they're slow. That's why they wait.\n5. If the machine crashes, on restart the database **replays** the log. Anything committed but not yet in the data files gets redone. Anything half-finished gets discarded.\n\nNothing counts as saved until it's in the log, and the log is simple enough to trust after a crash. Writing the log is also fast, so you get safety and speed together.\n\nHere's a quick graphic in case helpful: I can't build the rendered HTML file in this session, because I don't have a file-writing tool here. Tell me if you want it in a session that does. Otherwise I'm happy to go deeper on checkpoints, which are how the log gets trimmed, or on how Postgres and SQLite use it.",
+    "is_error": false,
+    "usd": 0.035898099999999995,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "branch",
+    "ref": "049b2918c97c2a8978eeaf89ca4564fa4c4705c8",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.015216799999999999,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  }
+]
