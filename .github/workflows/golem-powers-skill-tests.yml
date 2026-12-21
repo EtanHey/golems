@@ -164,6 +164,7 @@ jobs:
           python -m pytest scripts/tests/test_git_guardian_trash_move.py -q
           python -m pytest scripts/tests/test_git_guardian_branch_moves.py -q
           python -m pytest scripts/tests/test_git_guardian_glob_move.py -q
+          python -m pytest scripts/tests/test_guard_decisions.py -q
           python -m pytest scripts/tests/test_guarded_remove.py -q
           python -m pytest scripts/tests/test_heavy_suite_lock.py -q
           python -m pytest scripts/tests/test_heavy_suite_nested_records.py -q
@@ -243,6 +244,7 @@ jobs:
                    ./scripts/tests/lead-skill-etan-rules-contract.test.mjs \
                    ./scripts/tests/pr-loop-root-ff.test.mjs \
                    ./scripts/tests/hooks-fail-open.test.mjs \
+                   ./scripts/tests/refusal-count.test.mjs \
                    ./scripts/tests/hooks-planted-module.test.mjs \
                    ./scripts/tests/hooks-interpreter-parity.test.mjs \
                    ./scripts/tests/codex-hooks-install.test.mjs \

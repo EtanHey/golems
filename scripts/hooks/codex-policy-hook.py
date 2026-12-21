@@ -458,6 +458,28 @@ def confirm_inputs(payload):
     return items
 
 
+_DECISION_INPUT = {"raw": None}
+
+
+def record_decision(gate, result):
+    """One deny record per Codex denial, through the launcher's own writer.
+    Only the installed adapter (under .worktrees/hooks-live/) records unless
+    GOLEMS_GUARD_DECISIONS_DIR is set; a failure never changes `result`."""
+    try:
+        specific = result.get("hookSpecificOutput", {})
+        if specific.get("permissionDecision") != "deny":
+            return
+        writer = load_parser("scripts/hooks/fail-open.py", "codex_guard_decisions")
+        guard = writer.guard_name(str(ROOT / TARGETS[gate])) if gate in TARGETS else "codex-policy-hook"
+        raw = _DECISION_INPUT["raw"]
+        installed = "/.worktrees/hooks-live/" in os.path.abspath(__file__)
+        writer.record_denial(guard, specific.get("permissionDecisionReason"),
+                             raw.encode("utf-8", "surrogatepass") if isinstance(raw, str) else None,
+                             harness="codex", installed=installed)
+    except BaseException:  # noqa: BLE001 - recording never changes a decision
+        return
+
+
 def guardian_batch():
     """Amortize imports, retaining the existing entry point for every write."""
     raw = sys.stdin.read(1024 * 1024 + 1)
@@ -504,6 +526,7 @@ def evaluate():
     if mode and (gate != "m1-window-gate" or mode != ["--mode", "seat"]):
         raise ValueError("invalid gate mode")
     raw = sys.stdin.read(1024 * 1024 + 1)
+    _DECISION_INPUT["raw"] = raw
     if len(raw) > 1024 * 1024:
         raise ValueError("payload budget exceeded")
     p = json.loads(raw)
@@ -543,6 +566,8 @@ def evaluate():
     # Preserve existing policy environment semantics, including the worker
     # exemption. Only the library source is fixed to hooks-live.
     env.pop("GIT_GUARDIAN_LIB", None)
+    # This adapter records each Codex denial once; its launcher children don't.
+    env["GOLEMS_GUARD_DECISIONS_OFF"] = "1"
     result = {}
     # The heredoc policy judges shell expansion before Codex patch projection.
     # secret-read-guard scans Bash input values and judges reads directly,
@@ -612,4 +637,6 @@ if __name__ == "__main__":
         result = denial()
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
+    if sys.argv[1:] != ["--guardian-batch"]:
+        record_decision(sys.argv[1] if len(sys.argv) > 1 else "", result)
     print(json.dumps(result, separators=(",", ":")))

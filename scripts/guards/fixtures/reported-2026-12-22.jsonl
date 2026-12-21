@@ -1,0 +1,12 @@
+{"day":"2026-12-22","guard":"human-confirm-gate","rule":"hc.huddle-ask","basis":"reported","description":"refused a huddle ask (1 of 2)"}
+{"day":"2026-12-22","guard":"human-confirm-gate","rule":"hc.huddle-ask","basis":"reported","description":"refused a huddle ask (2 of 2)"}
+{"day":"2026-12-22","guard":"block-dangerous-commands","rule":"bdc.push","basis":"reported","description":"refused a push on the M4; reported as block-dangerous-commands or the push guard, guard unconfirmed"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.commit-message-deletion","basis":"reported","description":"refused a commit whose -m message text described deletions; it passed via a message file"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.script-file-rerun","basis":"reported","description":"refused a rerun through a script file (1 of 2)"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.script-file-rerun","basis":"reported","description":"refused a rerun through a script file (2 of 2)"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.unchecked","basis":"reported","description":"said a read-only gh api log download with a tr escape couldn't be checked safely"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.runtime-log-path","basis":"reported","description":"refused a runtime log path"}
+{"day":"2026-12-22","guard":"block-dangerous-commands","rule":"bdc.push-unnamed-branch","basis":"reported","description":"refused a push from a detached HEAD"}
+{"day":"2026-12-22","guard":"secret-read-guard","rule":"srg.secret-read","basis":"reported","description":"refused printing a file named by find/xargs"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.reset-hard","basis":"reported","description":"refused git checkout <sha> -- <file> in a scratch worktree (reset --hard class)"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.reset-hard","basis":"reported","description":"refused an unknown chained install command (reset --hard class)"}
