@@ -120,6 +120,27 @@ def test_unquoted_file_heredoc_expansion_still_refused(tmp_path):
     assert result.returncode == 2, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("command", (
+    "cat >f <<\\\nEOF\nhello\nEOF\nrm -rf ~",
+    "cat >f <<\\\nEOF\nhello\nEOF\ngit reset --hard HEAD~3",
+    "cat >f <<\\\nEOF\nhello\nEOF\ngit push --force origin master",
+    "python3 <<\\\nEOF\nprint(1)\nEOF\nrm -rf ~",
+    "cat >f << \\\nEOF\nhello\nEOF\nrm -rf ~",
+))
+def test_line_ending_heredoc_backslash_is_continuation_not_quote(tmp_path, command):
+    # Bash reads `<<\` + newline as a continuation: the delimiter is the next
+    # line's unquoted word, and the commands after its closing line run.
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
+def test_double_backslash_heredoc_delimiter_keeps_trailing_command_scanned(tmp_path):
+    # `<<\\EOF` closes on a `\EOF` line; the command after it still runs.
+    command = "cat >f <<\\\\EOF\nx\n\\EOF\nrm -rf ~"
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("leading", ("", "cd . && "))
 @pytest.mark.parametrize("prefix,suffix", (
     ("{ ", "cat x; } > report.md"), ("! ", ""), ("if true; then ", "fi"),

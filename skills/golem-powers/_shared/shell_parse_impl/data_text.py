@@ -456,6 +456,10 @@ def shell_text_without_heredoc_bodies(
             start = match.end()
             while start < len(line) and line[start] in " \t":
                 start += 1
+            # A backslash that ends the line is a line continuation to the
+            # shell, not a quoted delimiter: read none, as master's `\s*` did.
+            if start == len(line) - 1 and line[start] == "\\":
+                continue
             parsed = _heredoc_delimiter_span(line, start)
             if parsed:
                 delimiter, quoted, word_end = parsed
