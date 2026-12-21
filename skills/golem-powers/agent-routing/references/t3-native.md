@@ -125,8 +125,8 @@ Worktree bases and the single post-launch preparation read follow the canonical
   (Claude 7.4M + Codex 0.4M tokens a week, cache audit 2026-10-19). A same-PR fix round inside the
   window may still reuse the child (SKILL.md § Lead Topology #5).
 - When a lane arms a `schedule_task`, record its `scheduledTaskId` in the plan
-  ([large-plan § At every turn end](../../large-plan/SKILL.md#at-every-turn-end-lead)). The close-out in § 4 cancels
-  it by that record.
+  ([large-plan § At every turn end](../../large-plan/SKILL.md#at-every-turn-end-lead)). The close-out in § 4 uses
+  that record to check eligibility.
 
 ### Thread groups
 
