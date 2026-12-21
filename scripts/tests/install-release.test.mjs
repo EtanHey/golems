@@ -434,13 +434,18 @@ test('upgrade uses new payload link rules instead of the running installer rules
     expect(readlinkSync(link)).toBe(join(dir, '.golems/current/skills/golem-powers/pr-loop'));
   } finally { writeFileSync(sourceInstaller, original); git('add', '.'); git('commit', '--allow-empty', '-m', 'restore fixture installer'); }
 });
-test('prune replay recovers an actual unlink interrupted before history replacement', () => {
+for (const pinned of [false, true]) test(`prune replay recovers an actual unlink interrupted before history replacement (client pin: ${pinned})`, () => {
   const dir = home(), prefix = join(dir, '.golems'), bin = join(dir, 'bin');
   const old = ['aaaaaaa', 'bbbbbbb', 'ccccccc', 'ddddddd'].map(sha => `2026.01.01-${sha}`);
   mkdirSync(bin); mkdirSync(join(prefix, 'releases'), { recursive: true });
   for (const version of old) mkdirSync(join(prefix, 'releases', version));
   const history = `${old.join('\n')}\n`, target = join(prefix, 'releases', old[2]);
   writeFileSync(join(prefix, 'release-history'), history);
+  if (pinned) {
+    mkdirSync(join(prefix, 'release-pins'));
+    writeFileSync(join(prefix, 'release-pins', 'audio-dashboard.pin'), `${old[3]}\taudio-dashboard\tStable scripts_dir\n`);
+    writeFileSync(join(prefix, 'releases', old[3], 'client-file'), 'keep this release');
+  }
   for (const name of readdirSync(minimal).filter(name => name !== 'rm')) symlinkSync(join(minimal, name), join(bin, name));
   writeFileSync(join(bin, 'rm'), `#!/bin/sh
 "${join(minimal, 'rm')}" "$@" || exit
@@ -460,11 +465,40 @@ done
   expect(readFileSync(join(dir, 'history-at-unlink'), 'utf8')).toBe(history);
   expect(existsSync(join(dir, 'plan-at-unlink'))).toBe(true);
   expect(readFileSync(join(dir, 'plan-at-unlink'), 'utf8')).toContain(`prune\t${old[2]}\n`);
+  if (pinned) expect(readFileSync(join(dir, 'plan-at-unlink'), 'utf8')).toContain(`keep\t${old[3]}\taudio-dashboard: Stable scripts_dir\n`);
   ok(install(dir)); // Same-version retry must finish only the committed cleanup.
-  expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(`${release.version}\n${old.slice(0, 2).join('\n')}\n`);
-  expect(existsSync(join(prefix, 'releases', old[3]))).toBe(false);
+  expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(`${release.version}\n${old.slice(0, 2).join('\n')}\n${pinned ? `${old[3]}\n` : ''}`);
+  expect(existsSync(join(prefix, 'releases', old[3]))).toBe(pinned);
+  if (pinned) expect(readFileSync(join(prefix, 'releases', old[3], 'client-file'), 'utf8')).toBe('keep this release');
   expect(existsSync(join(prefix, 'release-prune-plan'))).toBe(false);
   expect(existsSync(join(prefix, 'current/scripts/release/install.sh'))).toBe(true);
+});
+test('a stale client pin warns without changing normal retention', () => {
+  const dir = home(), prefix = join(dir, '.golems');
+  const old = ['aaaaaaa', 'bbbbbbb', 'ccccccc'].map(sha => `2026.01.01-${sha}`);
+  for (const version of old) mkdirSync(join(prefix, 'releases', version), { recursive: true });
+  writeFileSync(join(prefix, 'release-history'), `${old.join('\n')}\n`);
+  mkdirSync(join(prefix, 'release-pins'));
+  const pin = '2026.01.01-ddddddd\taudio-dashboard\tStable scripts_dir\n';
+  const pinPath = join(prefix, 'release-pins', 'audio-dashboard.pin');
+  writeFileSync(pinPath, pin);
+  const result = install(dir);
+  expect(result.status).toBe(0);
+  expect(result.stderr).toContain('warning: release pin audio-dashboard.pin names uninstalled release 2026.01.01-ddddddd');
+  expect(readFileSync(pinPath, 'utf8')).toBe(pin);
+  expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(`${release.version}\n${old.slice(0, 2).join('\n')}\n`);
+  expect(readdirSync(join(prefix, 'releases')).sort()).toEqual([release.version, ...old.slice(0, 2)].sort());
+});
+test('prune replay honors a client pin registered after the plan was written', () => {
+  const dir = home(), prefix = join(dir, '.golems'), old = '2026.01.01-aaaaaaa';
+  ok(install(dir));
+  mkdirSync(join(prefix, 'releases', old));
+  writeFileSync(join(prefix, 'release-prune-plan'), `keep\t${release.version}\nprune\t${old}\n`);
+  mkdirSync(join(prefix, 'release-pins'));
+  writeFileSync(join(prefix, 'release-pins', 'client.pin'), `${old}\tclient\tLate pin\n`);
+  ok(install(dir));
+  expect(existsSync(join(prefix, 'releases', old))).toBe(true);
+  expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(`${release.version}\n${old}\n`);
 });
 test('pruning retains the installed generation and the generation running this installer', () => {
   const dir = home(), prefix = join(dir, '.golems');

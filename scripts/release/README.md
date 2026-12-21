@@ -130,7 +130,30 @@ sync to that same commit already left one, a later `--sync-m1` to it stops with
 
 Pass `--preserve-releases` to keep every previously installed release directory
 when activating an update. The default keeps the current release and two prior
-versions, plus any release still pinned by the client hook receipt.
+versions, plus releases pinned by the client hook receipt or by a client pin.
+
+To pin an installed release, put one regular `*.pin` file per client and release
+in `release-pins/` under the install prefix. Each file has one tab-separated
+line with the release directory name (without `v`), the client ID (letters,
+digits, dot, underscore and hyphen, starting with a letter or digit), and a
+reason with at least one non-whitespace character and no tabs or control
+characters. For example:
+
+```sh
+prefix="$HOME/.golems" # Use the same prefix as the installer.
+mkdir -p "$prefix/release-pins"
+printf '%s\t%s\t%s\n' '2026.10.11-abcdef0' 'audio-dashboard' 'Stable scripts_dir' \
+  > "$prefix/release-pins/audio-dashboard.pin"
+```
+
+Register the pin before starting an update and remove it once the client no
+longer needs the release. The installer warns about stale or invalid pins and
+ignores them. Valid pins appear with their reasons on `keep` rows in the prune
+plan. On a retry, the installer honors those rows and checks current pins before
+replaying a pending deletion.
+If the current release predates pin support, use the bootstrap command above
+for the first pin-aware update. `golems-cli update` runs the installer bundled
+in the current release.
 
 The installer needs POSIX sh, standard macOS/Linux utilities (including awk,
 xargs and mktemp), curl, tar and shasum. A fresh bootstrap needs no Git, Node,

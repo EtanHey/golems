@@ -257,10 +257,45 @@ awk -F '\t' '
 while IFS="$(printf '\t')" read -r client name; do
   [ -f "$payload/skills/golem-powers/$name/SKILL.md" ] || fail "skill catalog entry has no SKILL.md: $name"
 done < "$work/catalog"
+load_release_pins() {
+  pins_dir=$prefix/release-pins
+  : > "$work/release-pins"
+  if [ -L "$pins_dir" ] || { [ -e "$pins_dir" ] && [ ! -d "$pins_dir" ]; }; then
+    printf 'golems install: warning: release-pins must be a directory\n' >&2
+    return
+  fi
+  for pin in "$pins_dir"/*.pin; do
+    [ -e "$pin" ] || [ -L "$pin" ] || continue
+    pin_name=${pin##*/}
+    if [ -L "$pin" ] || [ ! -f "$pin" ] || ! pin_entry=$(awk -F '\t' '
+      NR!=1 || NF!=3 || $1 !~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ || length($1)!=18 ||
+        $2 !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || $3 !~ /[^[:space:]]/ || $3 ~ /[[:cntrl:]]/ {exit 1}
+      {print $1 "\t" $2 ": " $3}
+      END {if(NR!=1) exit 1}
+    ' "$pin"); then
+      printf 'golems install: warning: invalid release pin %s\n' "$pin_name" >&2
+      continue
+    fi
+    pin_version=${pin_entry%%"$(printf '\t')"*}
+    if [ ! -d "$prefix/releases/$pin_version" ] || [ -L "$prefix/releases/$pin_version" ]; then
+      printf 'golems install: warning: release pin %s names uninstalled release %s\n' "$pin_name" "$pin_version" >&2
+      continue
+    fi
+    printf '%s\n' "$pin_entry" >> "$work/release-pins"
+  done
+}
+pin_reasons() {
+  awk -F '\t' -v version="$1" '$1==version {printf "%s%s", sep, $2; sep="; "}' "$work/release-pins"
+}
 replay_prune() {
   [ -f "$prefix/release-prune-plan" ] || return 0
   # Validate the whole journal before any deletion, including on a retry.
-  awk -F '\t' 'NF!=2 || ($1!="keep" && $1!="prune") || length($2)!=18 || $2 !~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ || seen[$2]++ {exit 1} END {if(!NR) exit 1}' "$prefix/release-prune-plan" || fail 'invalid release prune plan'
+  awk -F '\t' '
+    (NF!=2 && !(NF==3 && $1=="keep" && $3!="" && $3 !~ /[[:cntrl:]]/)) ||
+    ($1!="keep" && $1!="prune") || length($2)!=18 ||
+    $2 !~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ || seen[$2]++ {exit 1}
+    END {if(!NR) exit 1}
+  ' "$prefix/release-prune-plan" || fail 'invalid release prune plan'
   prune_hook_source=''
   if [ -f "$HOME/.claude/hooks/golems-hooks-release.json" ]; then
     json_fields "$HOME/.claude/hooks/golems-hooks-release.json" "$work/prune-hooks.tsv"
@@ -268,11 +303,12 @@ replay_prune() {
   fi
   active_release=$(CDPATH='' cd -P "$prefix/current" 2>/dev/null && pwd) || active_release=''
   : > "$work/release-history"
-  while IFS="$(printf '\t')" read -r action old; do
+  while IFS="$(printf '\t')" read -r action old reason; do
     generation=$prefix/releases/$old
     if [ "$action" = keep ] || [ "$preserve_releases" = true ] || [ "$old" = "$version" ] ||
       [ "$generation" = "$active_release" ] || [ "$generation" = "$installed_release" ] ||
-      [ "$generation" = "$running_release" ] || [ "$generation" = "$prune_hook_source" ]; then
+      [ "$generation" = "$running_release" ] || [ "$generation" = "$prune_hook_source" ] ||
+      [ -n "$(pin_reasons "$old")" ]; then
       printf '%s\n' "$old" >> "$work/release-history"
     else
       [ ! -L "$generation" ] || fail 'refusing to prune a release symlink'
@@ -283,6 +319,7 @@ replay_prune() {
   rm "$prefix/release-prune-plan"
 }
 # Recovery is independent of activation and runs on already-current retries too.
+load_release_pins
 replay_prune
 destination=$prefix/releases/$version
 if [ -e "$destination" ] || [ -L "$destination" ]; then
@@ -363,7 +400,10 @@ if [ "$already" = false ]; then
   while IFS= read -r old; do
     printf '%s\n' "$old" | awk 'length($0)!=18 || !/^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ {exit 1}' || fail 'invalid release history'
     retained=$((retained + 1))
-    if [ "$preserve_releases" = true ] || [ "$retained" -le 3 ] || [ "$prefix/releases/$old" = "$hook_source" ]; then
+    reason=$(pin_reasons "$old")
+    if [ -n "$reason" ]; then
+      printf 'keep\t%s\t%s\n' "$old" "$reason" >> "$work/release-prune-plan"
+    elif [ "$preserve_releases" = true ] || [ "$retained" -le 3 ] || [ "$prefix/releases/$old" = "$hook_source" ]; then
       printf 'keep\t%s\n' "$old" >> "$work/release-prune-plan"
     else
       printf 'prune\t%s\n' "$old" >> "$work/release-prune-plan"
