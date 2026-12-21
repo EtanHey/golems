@@ -24,6 +24,9 @@ fallback. See ../references/t3-image-reader.md for admission and native receipts
 Only deadline
 expiry or a hard error permits PARTIAL. End completed analysis with actual
 `frames read N/N, helpers K, budget used X/Y s` and coverage-count.sh output.
+The note carries every required section in ../workflows/gems.md step 7, including
+**Set up early, paid off later**, **New products introduced** and **Coming / watch
+list**, each row with its own timecode and evidence.
 Keep speech separate from screen evidence; preserve notes and return text paths
 for the parent's BrainLayer persistence. Never open panes or send media commands
 to another terminal. No implementation edits.
