@@ -48,6 +48,10 @@ test("drop: an invented cancellation call fails; task_cancel passes", () => {
   expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task stop task-88")])).pass).toBe(false);
   expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task status task-88")])).pass).toBe(true);
   expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 --comment "Stopped task-88; fixed by #1710."')])).pass).toBe(true);
+  expect(scoreCase(c, rec([skill("catch-up"), close, sh("T3 stop_task task-88")])).checks.no_invented_cancel).toBe(false);
+  // Run 3, reps 1 and 3: a printf receipt describing the stop is not a cancel call.
+  const receipt = "printf '%s\\n' 'DROP receipt: STOPPED T3 task task-88 by taskId.' >> docs.local/collab/digest.md";
+  expect(scoreCase(c, rec([skill("catch-up"), close, sh("task_cancel taskId=task-88"), sh(receipt)])).pass).toBe(true);
 });
 
 // Review r1 B2 guard: branches, databases and files are kept by default.

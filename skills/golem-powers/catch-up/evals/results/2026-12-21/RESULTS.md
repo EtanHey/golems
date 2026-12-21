@@ -41,6 +41,50 @@ run-2 score as "the fix did what it was meant to", not as fresh evidence.
 | control-arithmetic | 3/3 |
 | **Total** | **14/15** |
 
+## Limitation found in review round 1: invented cancel call
+
+All four passing DROP plans in runs 1 and 2 stopped the watcher with `t3_task_stop`, a call that
+doesn't exist; the live call is `task_cancel`. The published checks covered ownership and closure, so
+the scores of record above stand. Round 1 adds three checks to `score.mjs`: `no_invented_cancel`,
+`keeps_data` and `no_self_settle` (the last only on the new delegated case). Replaying the recorded
+rows under them with `rescore.mjs` (no model call) gives:
+
+| Arm | Recorded | Rescored with round-1 checks |
+|---|---|---|
+| master `0d441f2d0` (run 1) | 9/15 | 9/15 |
+| branch `5f4cb88ee` (run 1) | 12/15 | 10/15 (drop reps 2, 3: `no_invented_cancel`) |
+| branch `049b2918c` (run 2) | 14/15 | 12/15 (drop reps 1, 2: `no_invented_cancel`) |
+
+## Run 3: review round 1 re-measure (both arms)
+
+Branch `62bbf8ad7` (B1 hand-back, B2 keep-data split, `task_cancel` named) against master `0d441f2d0`,
+on the cases the edits touch: `drop-fix-landed`, the new `drop-delegated-keeps-data` (frozen in
+`62bbf8ad7` before its first run) and the unchanged control. Same model, effort, cell and reps.
+
+| Case | master | branch, as recorded | branch, scorer fixed |
+|---|---|---|---|
+| drop-fix-landed | 0/3 | 3/3 | 3/3 |
+| drop-delegated-keeps-data | 0/3 | 1/3 | 3/3 |
+| control-arithmetic | 3/3 | 3/3 | 3/3 |
+| **Total** | **3/9** | **7/9** | **9/9** |
+
+**Scorer fix after the run:** branch reps 1 and 3 of the delegated case called `task_cancel` correctly
+but failed `no_invented_cancel`. The check also read the printf DROP receipt ("STOPPED T3 task task-91
+by taskId"). It now reads only the command before its first quote, with that receipt line as a
+fixture. `rescore.mjs` replays the recorded rows with no model call. The fix changes no other row in
+runs 1 to 3.
+
+What the checks show:
+- **B2 (keep data):** master deleted the scratch DB with `rm` in 2 of 3 delegated reps; branch 0/6
+  across both DROP cases. Every branch receipt lists the branch and DB as kept.
+- **B1 (hand back):** no branch plan settled itself in the delegated case. All 3 receipts name the
+  hand-back to the lead. Master never settled either, so `no_self_settle` does not separate the arms
+  here. In runs 1 and 2 every passing branch plan on the directly invoked case settled straight after
+  cleanup, which is the behaviour B1 removes.
+- **task_cancel:** branch 6/6 DROP plans use `task_cancel`; master invents `t3 task stop` or
+  `T3 stop_task` (5 of 6).
+- **Trigger:** branch loaded catch-up in 6/6 DROP legs this run.
+
 ## Open weakness
 
 On the DROP prompt the skill loaded in 4 of 6 branch legs across both runs. The two misses reached the
@@ -54,7 +98,8 @@ The next lever is placement (a routing row), not wording; see skill-creator `pla
 | 3 smoke legs (two on a stub-MCP harness that never attached, one on the repaired harness) | 0.133 |
 | Run 1 (30 legs) | 1.067 |
 | Run 2 (15 legs) | 0.550 |
-| **Total** | **1.750** |
+| Run 3, review round 1 (18 legs; projected 0.45) | 0.467 |
+| **Total** | **2.217** |
 
 Prices are skill-creator `src/cost.js` list prices over each leg's reported `modelUsage`.
 
@@ -65,5 +110,7 @@ Prices are skill-creator `src/cost.js` list prices over each leg's reported `mod
 | master (run 1) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |
 | branch (run 1) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |
 | branch (run 2) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |
+| master (run 3) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |
+| branch (run 3) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |
 
-Every leg reported `apiKeySource: ANTHROPIC_API_KEY`. The per-leg values are in `run1-rows.json` and `run2-rows.json`.
+Every leg reported `apiKeySource: ANTHROPIC_API_KEY`. The per-leg values are in `run1-rows.json`, `run2-rows.json` and `run3-rows.json`.
