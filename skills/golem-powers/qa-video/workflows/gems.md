@@ -124,9 +124,33 @@ empty transcript is a mode switch, not a reason to end the visual pass.
    record native receipts. Never read them in the judge to plan the split. Keep
    absent/unclear observations NOT DETERMINED; no invented visuals.
 6. Check that both decoded `pts_s` lie in `[window_start_s, window_end_s)`. An out-of-window frame does not earn coverage: refine inside the window or mark NOT DETERMINED. If the content is still unclear, choose a tighter ≤2 fps short window within the remaining computed total budget (or explicit parent deadline). Preserve each pass and citation. If unresolved or budget exhausted, report the limit.
-7. Produce a structured gems note with:
+7. Produce a structured gems note. Every section below is **required**, in this
+   order; write `none found` under a section only after the search it describes.
+   A note missing a section is incomplete, in every mode, including PARTIAL exits.
+   Rows come from the transcript and the frames actually read; evidence the mode
+   lacks (frames on a PARTIAL or transcript-first gap, speech on a silent video)
+   is `NOT DETERMINED`, and the section names the unread spans it could not cover.
    - source title, URL, channel/speaker, and date if available
    - top gems with timestamps
+   - **Set up early, paid off later.** Search the whole transcript and the frame
+     reads for every tease, promise or "stay tuned" ("stick around", "at the end",
+     "I'll show you", "more on that later", "we'll get there") and every early
+     mention that comes back later. One row each: the setup's timecode and quote
+     (plus frame if shown), then the payoff's timecode with its own evidence, a
+     frame with `pts_s` and a transcript quote, or `no payoff found`. A payoff
+     can be shown and not said: the promised thing appears on screen done, merged
+     or live. A plain example used to illustrate a point is not a setup. Never
+     invent a setup: if something is shown done with no earlier setup, write
+     `no setup found` and list it under New products.
+   - **New products introduced.** Every product, feature, service, integration or
+     merged change the video introduces, announces or shows, even in passing or
+     only as an example: name, timecode, transcript quote and frame with `pts_s`.
+     Ask of every PR, repo, site and app on screen: is this new to the viewer? An
+     item shown "as an example of something else" still gets its own row.
+   - **Coming / watch list.** Everything the video says is coming. Look each item
+     up upstream (PR, issue, release notes, docs) and give the link and its state
+     on the lookup date; `not found upstream` is a valid row. With no lookup tool,
+     write `not looked up` and the reason, never a guessed state.
    - direct action items
    - claims that need later verification
    - frame evidence references (full-size stills or crops with `pts_s` from frames.tsv)
@@ -163,7 +187,9 @@ or Drive storage has succeeded.
 ## Notes
 
 - Exa or web search can be used only as a scout for whether a video is worth
-  deep extraction. The full gems workflow uses the actual transcript and frames.
+  deep extraction, and for the upstream lookups of the Coming / watch list.
+  The full gems workflow uses the actual transcript and frames; lookup results
+  stay marked as upstream evidence, apart from transcript and frame evidence.
 - For batches of 5+ videos, scout first, then run the full workflow on the top
   candidates.
 - QA and gems share media tooling, but the analysis target differs: QA looks for
