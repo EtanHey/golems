@@ -162,6 +162,12 @@ def git_scope_variable(name):
     return bool(_GIT_SCOPE.fullmatch(name))
 
 
+def substituted_git_assignment(word):
+    match = shell._ASSIGNMENT_RE.match(word)
+    return bool(match and git_scope_variable(match['name']) and
+                any(marker in word for marker in ('${command-substitution}', '$(', '`')))
+
+
 def git_env_scope_options(tokens, positions):
     """Inspect env's options only, stopping before its child executable."""
     for i, token in enumerate(tokens):
@@ -198,7 +204,7 @@ def git_scope_environment(tokens, i, bindings):
         if git_scope_variable(match['name']):
             value = tokens[j].split('=', 1)[1]
             value = resolve_word(value, bindings)
-            if match['append'] or match['subscript'] or syntax.unresolved(value, Path.home()):
+            if match['append'] or match['subscript'] or '$' in value or syntax.unresolved(value, Path.home()):
                 value = None  # Carry uncertainty; ordinary wrapper payloads still run.
             values.setdefault(match['name'], value)
         j -= 1
@@ -294,18 +300,35 @@ def _operations(command, cwd, alias_lookup=configured_alias, depth=0, bindings=N
             raise ValueError('protected argv hidden in executable expansion')
         word = resolve_word(word, current)
         args, _ = syntax.argv_at(outer, segs, outer_scopes, i)
-        pending = [(word, args, depth)]
+        pending = [(word, args, depth, False)]
         while pending:
-            executable, argv, level = pending.pop()
+            executable, argv, level, substituted_env = pending.pop()
             executable = resolve_word(executable, current)
             argv = [resolve_word(a, current) for a in argv]
-            base = syntax.executable(executable)[0]
+            base, direct = syntax.executable(executable)
+            if base == 'git':
+                # The primary parser exposes substitution bodies as separate
+                # commands, losing the assignment attached to the outer Git.
+                # This view can refuse the push without using it to authorize.
+                j = i - 1
+                while not substituted_env and j >= 0 and shell._ASSIGNMENT_RE.match(outer[j]):
+                    substituted_env = substituted_git_assignment(outer[j])
+                    j -= 1
+                if substituted_env:
+                    _, _, git_argv, _ = git_words([direct, *argv] if direct else argv, cwd)
+                    if git_argv and git_argv[0] in ('push', 'send-pack'):
+                        raise UnresolvedPushEnvironment(protected_push=bool(push_operation(git_argv[1:], cwd)))
             if (not shell._ASSIGNMENT_RE.match(executable) and base not in syntax.DATA and
                     opaque_executable(executable, argv, _script)):
                 raise ValueError('unresolved executable for protected operation')
             if level > 8: raise ValueError('command inspection budget exceeded')
             for child in syntax.wrapper_payload(base, argv):
-                if child: pending.append((child[0], child[1:], level + 1))
+                if child:
+                    # For env, the child is an argv suffix. Its leading
+                    # assignments were consumed by wrapper_payload.
+                    child_env = substituted_env or (base == 'env' and
+                        any(substituted_git_assignment(arg) for arg in argv[:len(argv) - len(child)]))
+                    pending.append((child[0], child[1:], level + 1, child_env))
     for i, word in enumerate(tokens):
         if not positions[i] or syntax.looked_up(tokens, positions, i): continue
         current = assigned_bindings(tokens, positions, i, bindings, scopes, scopes[i])
@@ -426,7 +449,7 @@ def _operations(command, cwd, alias_lookup=configured_alias, depth=0, bindings=N
             if relevant and any(prefix.startswith(GIT_SCOPE_REFUSAL_PREFIXES) for prefix in tokens[:i]):
                 raise ValueError('Git environment changes obscure repository/config scope')
             local_environment = git_scope_environment(tokens, i, bindings) if sub in ('push', 'send-pack') else {}
-            if any(v is None or syntax.unresolved(v, Path.home()) for v in local_environment.values()):
+            if any(v is None or '$' in v or syntax.unresolved(v, Path.home()) for v in local_environment.values()):
                 # Wrapper assignments can obscure scope even after their values are made literal.
                 if any((key + '=').startswith(GIT_SCOPE_REFUSAL_PREFIXES) for key in local_environment):
                     raise ValueError('Git environment changes obscure repository/config scope')
