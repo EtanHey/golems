@@ -69,9 +69,12 @@ Answer four questions, each with the evidence you read:
    point in the areas the PR uses: renamed or moved paths, changed function signatures or
    invariants, new rules in skill or instruction text. **A clean merge or rebase does not prove the
    implementation still fits.**
-2. **Goal holds but the approach no longer fits?** Stop. Push nothing. Put the smallest credible
-   rewrite in the summary as the next step, for the owner or the lead to decide.
-3. **Otherwise update the branch the `/pr-loop` way.** In golems, run
+2. **Found a conceptual conflict? Stop before pushing.** If the PR needs new code to fit the
+   default branch, beyond the merge itself (call sites to adapt, a moved path, a broken invariant),
+   the approach has changed, even when the fix looks small. Push nothing and commit nothing. Put
+   the smallest credible rewrite in the summary as the next step (for example, "change the 3
+   `loadConfig(path)` calls to the new object form"), for the owner or the lead to approve.
+3. **No conceptual conflict: update the branch the `/pr-loop` way.** In golems, run
    `bash scripts/ratchet/guarded-paths.sh origin/master HEAD` first: exit 0 means the PR touches
    guarded paths and its Mac table must be rerun at the new head; exit 2 is a stop. Default to
    `git merge origin/<default>`: it needs no force push. Rebase only when there is a reason, and
