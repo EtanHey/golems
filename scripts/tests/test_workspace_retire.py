@@ -1,4 +1,5 @@
 """Terminal receipts against real Git fixtures and bounded failure shims."""
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import os
@@ -142,6 +143,30 @@ def test_happy_path_keeps_branch(tree):
     assert receipt["branch"] == "retire-me" and receipt["head"] == head
     assert receipt["repo_common_dir"] == str(repo / ".git") and receipt["path"] == str(target)
     assert git(repo, "rev-parse", "refs/heads/retire-me") == head
+
+
+@pytest.mark.parametrize("marker_kind", ["active", "malformed", "unreadable", "expired"])
+def test_keep_marker_controls_retirement(tree, marker_kind):
+    _, target, _ = tree
+    marker = Path(git(target, "rev-parse", "--absolute-git-dir")) / "golems-keep.json"
+    deadline = datetime.now(timezone.utc) + timedelta(days=-1 if marker_kind == "expired" else 1)
+    data = dict(who="fixture worker", why="release handoff", expires=deadline.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    if marker_kind == "unreadable":
+        marker.symlink_to(marker.with_name("missing.json"))
+    else:
+        marker.write_text("{}" if marker_kind == "malformed" else json.dumps(data))
+
+    result, receipt = run(tree)
+
+    if marker_kind == "expired":
+        assert result.returncode == 0 and receipt["disposition"] == "REMOVED"
+        assert "expired KEEP marker: fixture worker: release handoff" in receipt["expired_keep"]
+    else:
+        assert result.returncode != 0 and receipt["disposition"] == "RETAINED"
+        assert ("KEEP marker: fixture worker: release handoff" if marker_kind == "active"
+                else "WARNING: malformed KEEP marker") in receipt["reason"]
+        assert receipt["quarantine_path"] is None and receipt["move_rc"] is None
+        assert receipt["registered_after"] is True and target.is_dir()
 
 
 def test_dirty_tracked_content_is_retained_by_git(tree):

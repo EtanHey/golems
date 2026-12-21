@@ -2,12 +2,66 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
 import pytest
 
 HOOK = Path(__file__).resolve().parents[1] / 'hooks/human-confirm-pretooluse.py'
+GENERIC_DENIAL = "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."
+DROP_PUSH_PREFIX = (
+    "Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
+    "Drop the prefix for those pushes.")
+PROTECTED_PUSHES = [
+    ('push -f origin topic', 'force-pushing'),
+    ('push --force-with-lease origin topic', 'force-pushing'),
+    ('push origin +topic', 'force-pushing'),
+    ('push origin :topic', 'deleting a remote branch'),
+    ('push --delete origin topic', 'deleting a remote branch'),
+    ('push --mirror origin', 'force-pushing'),
+]
+
+
+@pytest.mark.parametrize('command,reason', [
+    ('cd {repo} && PATH=/opt/homebrew/bin:$PATH git push -u origin fix/speech-dark-goldens-27-3',
+     "Blocked: an ordinary push's PATH or other Git environment value must be literal. "
+     "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ... " + DROP_PUSH_PREFIX),
+    ('cd {repo} && PATH=/opt/homebrew/bin:/usr/bin:/bin git push -u origin fix/speech-dark-goldens-27-3',
+     None),
+    ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -u origin topic', None),
+    ('GIT_DIR=$HOME/repo/.git git -C {repo} push -u origin topic', GENERIC_DENIAL),
+    ('env GIT_DIR=$X git -C {repo} push -u origin topic', GENERIC_DENIAL),
+    ("GIT_DIR=$X sh -c 'git -C {repo} push -u origin topic'", GENERIC_DENIAL),
+    ('env PATH=$X GIT_DIR=/x/.git git -C {repo} push -u origin topic', GENERIC_DENIAL),
+    ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -f origin topic', GENERIC_DENIAL),
+    ('git -C {repo} push -f origin topic',
+     "Blocked: force-pushing can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
+    *((f'{prefix}git -C {{repo}} {tail}', "Blocked: " + DROP_PUSH_PREFIX if prefix else f"Blocked: {action}")
+      for tail, action in PROTECTED_PUSHES
+      for prefix in ('PATH=/opt/homebrew/bin:$PATH ', 'GIT_SSH_COMMAND=$X ', '')),
+])
+def test_push_environment_message(tmp_path, command, reason):
+    env = {'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin'}
+    repo = tmp_path / 'repo'
+    subprocess.run(['git', 'init', '-q', '-b', 'topic', str(repo)], check=True, env=env)
+    subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin',
+                    'git@github.com:o/r.git'], check=True, env=env)
+    command = command.format(repo=shlex.quote(str(repo)))
+    result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)],
+        input=json.dumps(dict(tool_name='Bash', cwd=str(tmp_path), tool_input=dict(command=command))),
+        cwd=tmp_path, text=True, capture_output=True, env=env, timeout=10)
+    assert not result.stderr
+    if reason is None:
+        assert result.returncode == 0 and json.loads(result.stdout) == {}
+    else:
+        assert result.returncode == 2
+        output = json.loads(result.stdout)['hookSpecificOutput']
+        assert output['permissionDecision'] == 'deny'
+        if reason in ("Blocked: force-pushing", "Blocked: deleting a remote branch"):
+            assert output['permissionDecisionReason'].startswith(reason + " can't be undone")
+        else:
+            assert output['permissionDecisionReason'] == reason
 
 
 @pytest.mark.parametrize('command,action', [
@@ -80,7 +134,6 @@ def test_pinned_gate_write_names_the_rule(tmp_path, tool, tree, command, symlink
         alias.symlink_to(directory, target_is_directory=True)
         directory = alias
     # These strings are inspected, never executed against the real gate tree.
-    import shlex
     command = command.format(target=shlex.quote(str(directory / 'fixture.py')))
     result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)],
         input=json.dumps(dict(tool_name=tool, cwd=str(tmp_path), tool_input=dict(command=command))),

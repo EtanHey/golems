@@ -89,7 +89,7 @@ def evaluate(payload, home, *, archive_check_only=False):
         return
     if not isinstance(args.get('command'), str):
         return
-    from commands import PolicyWriteRefused, operations, shell
+    from commands import PolicyWriteRefused, UnresolvedPushEnvironment, operations, shell
     from tokens import authorize, own_lease_scope
     with shell.policy_evaluation_deadline(8):
         from branch_cleanup import allowed as branch_cleanup_allowed
@@ -99,6 +99,15 @@ def evaluate(payload, home, *, archive_check_only=False):
             ops = operations(args['command'], payload['cwd'])
         except PolicyWriteRefused as exc:
             raise ConfirmationRequired(str(exc)) from exc
+        except UnresolvedPushEnvironment as exc:
+            drop_prefix = ("Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
+                           "Drop the prefix for those pushes.")
+            if exc.protected_push:
+                raise ConfirmationRequired("Blocked: " + drop_prefix) from exc
+            raise ConfirmationRequired(
+                "Blocked: an ordinary push's PATH or other Git environment value must be literal. "
+                "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ... "
+                + drop_prefix) from exc
         if ops and not authorize(payload, ops, home):
             allowed, reason = own_lease_scope(payload, ops)
             if not allowed and not reason:
