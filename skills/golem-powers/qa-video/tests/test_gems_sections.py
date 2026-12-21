@@ -15,7 +15,7 @@ def flat(text):
 
 def step7():
     text = (SKILL/'workflows/gems.md').read_text()
-    start = re.search(r'^7\. Produce a structured gems note', text, re.M)
+    start = re.search(r'^7\. Produce a structured gems note\b', text, re.M)
     assert start, 'step 7 heading not found'
     end = re.search(r'^8\. ', text[start.end():], re.M)
     assert end, 'step 8 not found after step 7'
