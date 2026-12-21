@@ -269,6 +269,59 @@ test('eligibility: only a Neon model can take the hold, whatever the other candi
   assert.deepEqual(pickScheduleProvider(healthy, [codex], FIRE).pick, codex);
 });
 
+// AIDEV-NOTE: Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the five-use and Neon-only gates bind the Antigravity
+// Gemini quota only. The Antigravity Claude pool follows normal Claude routing, never takes a Neon-only use, and an
+// Antigravity model that is neither a known Gemini nor a known Claude model is refused (fail closed).
+test('eligibility: the Antigravity Claude pool follows normal Claude routing; unknown Antigravity models fail closed', () => {
+  const agOpus = { provider: 'antigravity', model: 'claude-opus-5-5' };
+  const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+  const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
+  // The reviewer's command: Claude work outside the five uses runs on the Antigravity Claude pool.
+  const cli = spawnSync('node', [join(root, 'scripts/schedule-provider.mjs'), '--at', '2026-12-21T10:00:00Z',
+    '--use', 'skill-text-edits', 'antigravity:claude-opus-5-5'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout).pick, agOpus);
+  // Eligible wherever a Claude model is, with or without a use, as pick or fallback.
+  for (const use of ['skill-text-edits', 'review', 'build', 'recon', 'narration-scripts', undefined]) {
+    const r = pickScheduleProvider(healthy, [agOpus], FIRE, { use });
+    assert.deepEqual(r.pick, agOpus, String(use));
+  }
+  const outCodex = { ...healthy, 'codex-worker': { state: 'exhausted', resets_at: null } };
+  assert.deepEqual(pickScheduleProvider(outCodex, [codex, agOpus], FIRE, { use: 'review' }).pick, agOpus);
+  assert.deepEqual(pickScheduleProvider(healthy, [codex, agOpus], FIRE, { use: 'build' }).fallback, agOpus);
+  // Never a Neon-only use: alone it is refused; beside Neon, Neon wins and the pool is not the fallback.
+  for (const use of sp.NEON_ONLY_USES) {
+    const alone = pickScheduleProvider(healthy, [agOpus], FIRE, { use });
+    assert.equal(alone.ok, false, use);
+    assert.match(alone.skipped[0].reason, /Antigravity Claude pool/);
+    const beside = pickScheduleProvider(healthy, [agOpus, neon], FIRE, { use });
+    assert.deepEqual(beside.pick, neon, use);
+    assert.equal(beside.fallback, null, use);
+  }
+  // An Antigravity model that is neither a known Gemini nor a known Claude model is refused, for any use.
+  for (const unknownModel of [{ provider: 'antigravity', model: 'gemini-9-unlisted' }, { provider: 'antigravity', model: 'claude-unlisted' }, { provider: 'antigravity' }]) {
+    for (const use of ['narration-scripts', 'skill-text-edits']) {
+      const r = pickScheduleProvider(healthy, [unknownModel], FIRE, { use });
+      assert.equal(r.ok, false, `${unknownModel.model} ${use}`);
+      assert.match(r.skipped[0].reason, /unknown Antigravity model/);
+    }
+    assert.throws(() => pickScheduleProvider(healthy, [unknownModel], FIRE), /antigravity candidate needs a use/);
+  }
+  // The Gemini quota is unchanged: Neon and Flash are still refused outside their uses.
+  for (const gemini of [neon, flash]) {
+    for (const use of ['skill-text-edits', 'review', 'build', 'recon']) {
+      const r = pickScheduleProvider(healthy, [gemini], FIRE, { use });
+      assert.equal(r.ok, false, `${gemini.model} ${use}`);
+      assert.match(r.skipped[0].reason, /the Antigravity Gemini quota is not for/);
+    }
+    assert.throws(() => pickScheduleProvider(healthy, [gemini], FIRE), /antigravity candidate needs a use/);
+  }
+  // The pools come from model-roles.json, not a list in this file.
+  const ag = sp.antigravityModels();
+  assert.ok(ag.claude.includes('claude-opus-5-5') && ag.gemini.includes('gemini-4-neon') && ag.gemini.includes('gemini-3.8-flash'));
+  assert.ok(!ag.gemini.some(m => ag.claude.includes(m)), 'the two pools never share a model');
+});
+
 const grok = { provider: 'cursor', model: 'grok-4.7' };
 const GROK_CUTOFF = '2026-12-04T19:00:00.000Z';
 const BEFORE_GROK_CUTOFF = '2026-12-04T18:59:59.999Z';

@@ -47,7 +47,13 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // Codex r1 on #1454: scheduled dispatch filters by route BEFORE usage, so Antigravity is never a fallback for
   // ineligible work; cases 39 and 52 no longer assume a Gemini audit agent or a Gemini worker.
   assert.match(text, /first drop every candidate the work's route does not allow, before reading any usage/);
-  assert.match(text, /Antigravity is never a fallback outside its five uses/);
+  assert.match(text, /The Antigravity Gemini quota is never a fallback outside its five uses/);
+  // Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the scheduled rules scope the five uses to the Gemini quota;
+  // the Antigravity Claude pool follows normal Claude routing, never a Neon-only use; unknown models are refused.
+  assert.match(text, /the Antigravity Claude pool is a pick or fallback wherever a Claude model is \(pool rule 3\)/);
+  assert.match(text, /A Gemini model on Antigravity \(the Antigravity Gemini quota\) is a candidate only for its five uses/);
+  assert.match(text, /A Claude model on Antigravity \(the Antigravity Claude pool\) is a candidate wherever a Claude model is under normal Claude routing, never for a Neon-only use \(owner ruling 21 Dec 2026\)\. Any other model on Antigravity is refused\./);
+  assert.doesNotMatch(text, /Antigravity is a candidate only for its five uses|never lists it, as pick or fallback/);
   assert.doesNotMatch(text, /\bfour (Antigravity )?uses\b/, 'every count of the Antigravity uses says five');
   assert.doesNotMatch(text, /for each candidate \(Codex: `codex`, `codex-worker`; Antigravity\)/);
   const c39 = suite.evals.find(e => e.id === 39);
@@ -284,7 +290,7 @@ test('pool usage states the owner rule once and withdraws the ceiling and half r
   assert.doesNotMatch(skill, /pending an owner ruling/, 'the deferral is replaced by the ruling');
   assert.match(skill, /The Antigravity Gemini quota \(Gemini 4 Neon, plain or Orchestrator/);
   assert.doesNotMatch(skill, /Antigravity quota/, 'the two are named apart: Antigravity Gemini quota, Antigravity Claude pool');
-  assert.equal(skill.split('Antigravity Claude pool').length, 3, 'the pool exception and rule 3, nowhere else');
+  assert.equal(skill.split('Antigravity Claude pool').length, 5, 'the pool exception, rule 3 and scheduled tasks #10 and #11, nowhere else');
 });
 
 test('public websites rounds start on weekends only (owner ruling 21 Dec 2026)', () => {
