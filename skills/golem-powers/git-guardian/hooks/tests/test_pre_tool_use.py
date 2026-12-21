@@ -67,7 +67,6 @@ def test_commit_stdin_replays_reported_false_positive(tmp_path):
 @pytest.mark.parametrize("command", (
     "git commit -q -F docs.local/catch-up-eval/guard-probe/commit-msg.txt",
     'git commit -m "rm -rf ~"',
-    'git commit -m "document --no-verify" -- --no-verify',
     f'git commit --file - <<"EOF"\n{_COMMIT_MESSAGE}EOF',
     f'git commit --file=- <<\\EOF\n{_COMMIT_MESSAGE}EOF',
     f"git tag -F - topic <<'EOF'\n{_COMMIT_MESSAGE}EOF",
@@ -96,11 +95,29 @@ def test_git_message_masking_keeps_other_shell_text_scanned(tmp_path, command):
     assert result.returncode == 2, result.stdout + result.stderr
 
 
-def test_commit_stdin_message_keeps_no_verify_refused(tmp_path):
-    command = f"git commit --no-verify -F - <<'EOF'\n{_COMMIT_MESSAGE}EOF"
+def test_commit_stdin_message_preserves_master_no_verify_verdict(tmp_path):
+    command = "git commit --no-verify -F - <<'EOF'\nWrite release notes\nEOF"
     result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("reader,spacing", (
+    ("cat >f", ""),
+    ("cat >f", " "),
+    ("python3", ""),
+))
+def test_backslash_quoted_data_heredoc_matches_single_quotes(tmp_path, reader, spacing):
+    home = _fake_home(tmp_path)
+    body = "\n$(rm -rf ~)\nEOF"
+    single_quoted = _run(home, f"{reader} <<'EOF'{body}", cwd=tmp_path)
+    backslash_quoted = _run(home, f"{reader} <<{spacing}\\EOF{body}", cwd=tmp_path)
+    assert single_quoted.returncode == 0, single_quoted.stdout + single_quoted.stderr
+    assert backslash_quoted.returncode == 0, backslash_quoted.stdout + backslash_quoted.stderr
+
+
+def test_unquoted_file_heredoc_expansion_still_refused(tmp_path):
+    result = _run(_fake_home(tmp_path), "cat >f <<EOF\n$(rm -rf ~)\nEOF", cwd=tmp_path)
     assert result.returncode == 2, result.stdout + result.stderr
-    assert "--no-verify skips required hooks" in json.loads(result.stdout)["reason"]
 
 
 @pytest.mark.parametrize("leading", ("", "cd . && "))

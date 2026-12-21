@@ -122,8 +122,6 @@ def is_unauthorized_no_verify(command: str, authorized: bool = False, *, split_g
         if skip_next:
             skip_next = False
             continue
-        if token == "--":
-            break
         if token in api["_MESSAGE_FLAGS_WITH_VALUE"]:
             skip_next = True
             continue

@@ -1096,8 +1096,6 @@ def block(reason):
             break
     subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
     result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
-    if reason == 'Dangerous command: git --no-verify skips required hooks':
-        result_reason = 'Blocked: git --no-verify skips required hooks. Run git with verification enabled.'
     if 'git worktree remove --force' in (reason or ''):
         result_reason = (
             'Blocked: forced worktree removal can destroy uncommitted work. '
