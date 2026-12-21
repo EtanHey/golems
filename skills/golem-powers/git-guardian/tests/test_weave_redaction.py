@@ -134,12 +134,19 @@ def test_weave_link(sandbox, pilot, link):
     assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
-@pytest.mark.parametrize('name', ['.env.txt', 'credentials.txt', 'login.keychain.txt', 'secrets.txt'])
+@pytest.mark.parametrize('name', ['.env.txt', 'credentials.txt', 'secrets.txt'])
 def test_weave_sensitive_match(sandbox, pilot, name):
     command, work = pilot
     (work / 'm4asafe' / name).touch()
     code, decision = hook(command, sandbox)
-    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
+    assert code == 2 and 'changing secret files' in decision['reason']
+
+
+def test_weave_keychain_match(sandbox, pilot):
+    command, work = pilot
+    (work / 'm4asafe/login.keychain.txt').touch()
+    code, decision = hook(command, sandbox)
+    assert code == 2 and 'changing secret files' in decision['reason']
 
 
 def test_weave_no_matches(sandbox, pilot):
