@@ -24,6 +24,10 @@ class PolicyWriteRefused(ValueError):
 class UnresolvedPushEnvironment(ValueError):
     """The environment attached to a push could not be resolved."""
 
+    def __init__(self, *, protected_push):
+        super().__init__('unresolved Git invocation environment')
+        self.protected_push = protected_push
+
 
 GIT_SCOPE_REFUSAL_PREFIXES = ('GIT_CONFIG', 'GIT_DIR=', 'GIT_WORK_TREE=', 'HOME=')
 PINNED_GATE_REFUSAL = (
@@ -426,7 +430,8 @@ def _operations(command, cwd, alias_lookup=configured_alias, depth=0, bindings=N
                 # Wrapper assignments can obscure scope even after their values are made literal.
                 if any((key + '=').startswith(GIT_SCOPE_REFUSAL_PREFIXES) for key in local_environment):
                     raise ValueError('Git environment changes obscure repository/config scope')
-                raise UnresolvedPushEnvironment('unresolved Git invocation environment')
+                # Use argv only for the refusal advice. Config inspection needs a resolved environment.
+                raise UnresolvedPushEnvironment(protected_push=bool(push_operation(tail, repo)))
             scope_environment = dict(os.environ, **local_environment) if local_environment else None
             alias = aliases.get(sub.lower())
             if sub == 'push' or sub not in GIT_BUILTINS:

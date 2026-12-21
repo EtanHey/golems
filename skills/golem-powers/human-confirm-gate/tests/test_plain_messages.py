@@ -10,13 +10,23 @@ import pytest
 
 HOOK = Path(__file__).resolve().parents[1] / 'hooks/human-confirm-pretooluse.py'
 GENERIC_DENIAL = "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."
+DROP_PUSH_PREFIX = (
+    "Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
+    "Drop the prefix for those pushes.")
+PROTECTED_PUSHES = [
+    ('push -f origin topic', 'force-pushing'),
+    ('push --force-with-lease origin topic', 'force-pushing'),
+    ('push origin +topic', 'force-pushing'),
+    ('push origin :topic', 'deleting a remote branch'),
+    ('push --delete origin topic', 'deleting a remote branch'),
+    ('push --mirror origin', 'force-pushing'),
+]
 
 
 @pytest.mark.parametrize('command,reason', [
     ('cd {repo} && PATH=/opt/homebrew/bin:$PATH git push -u origin fix/speech-dark-goldens-27-3',
-     "Blocked: a push's PATH or other Git environment value must be literal. "
-     "Write it out without variable expansion or globs. "
-     "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ..."),
+     "Blocked: an ordinary push's PATH or other Git environment value must be literal. "
+     "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ... " + DROP_PUSH_PREFIX),
     ('cd {repo} && PATH=/opt/homebrew/bin:/usr/bin:/bin git push -u origin fix/speech-dark-goldens-27-3',
      None),
     ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -u origin topic', None),
@@ -27,6 +37,9 @@ GENERIC_DENIAL = "Blocked: this command couldn't be checked safely. Rewrite it a
     ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -f origin topic', GENERIC_DENIAL),
     ('git -C {repo} push -f origin topic',
      "Blocked: force-pushing can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
+    *((f'{prefix}git -C {{repo}} {tail}', "Blocked: " + DROP_PUSH_PREFIX if prefix else f"Blocked: {action}")
+      for tail, action in PROTECTED_PUSHES
+      for prefix in ('PATH=/opt/homebrew/bin:$PATH ', 'GIT_SSH_COMMAND=$X ', '')),
 ])
 def test_push_environment_message(tmp_path, command, reason):
     env = {'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin'}
@@ -45,7 +58,10 @@ def test_push_environment_message(tmp_path, command, reason):
         assert result.returncode == 2
         output = json.loads(result.stdout)['hookSpecificOutput']
         assert output['permissionDecision'] == 'deny'
-        assert output['permissionDecisionReason'] == reason
+        if reason in ("Blocked: force-pushing", "Blocked: deleting a remote branch"):
+            assert output['permissionDecisionReason'].startswith(reason + " can't be undone")
+        else:
+            assert output['permissionDecisionReason'] == reason
 
 
 @pytest.mark.parametrize('command,action', [

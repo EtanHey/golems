@@ -69,9 +69,10 @@ class CodexAdapter(unittest.TestCase):
         out = self.decide(command='PATH=/opt/homebrew/bin:$PATH git push -u origin topic')
         self.assertEqual(out.get('permissionDecision'), 'deny')
         self.assertEqual(out.get('permissionDecisionReason'),
-                         "Blocked: a push's PATH or other Git environment value must be literal. "
-                         "Write it out without variable expansion or globs. "
-                         "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ...")
+                         "Blocked: an ordinary push's PATH or other Git environment value must be literal. "
+                         "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ... "
+                         "Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
+                         "Drop the prefix for those pushes.")
 
     def test_apply_patch_is_projected_never_parsed_as_shell(self):
         policy = self.home / '.config/golems/human-confirm/forged.json'
