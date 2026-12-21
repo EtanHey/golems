@@ -58,7 +58,7 @@ The next lever is placement (a routing row), not wording; see skill-creator `pla
 
 Prices are skill-creator `src/cost.js` list prices over each leg's reported `modelUsage`.
 
-## Eval Provenance
+## Eval Provenance (run evidence)
 
 | agent_or_arm | model_requested | model_effective | effort_effective | model_observation_source | effort_observation_source |
 |---|---|---|---|---|---|
