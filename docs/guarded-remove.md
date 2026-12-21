@@ -511,19 +511,19 @@ The list takes one exact home-relative path per line. `#` starts a comment. Only
 
 Use this for the worker's own scratch after the worker has settled and the owner or lead
 has authorized its removal. In case C, W70 left two untracked directories and four
-untracked files after its commit reached the default branch. For a worktree in an eligible
-location, list each path separately. For example:
+untracked files after its commit reached the default branch. List each path separately.
+For example:
 
 ```json
 [
   {
-    "path": "/Users/<you>/Gits/worktrees/w70/.w70_scratch_master",
+    "path": "/Users/<you>/.t3/worktrees/golems/w70/.w70_scratch_master",
     "kind": "worktree-scratch",
     "reason": "Settled W70 worker's scratch directory",
     "authority": "Example owner cleanup ruling"
   },
   {
-    "path": "/Users/<you>/Gits/worktrees/w70/.w70_receipt.txt",
+    "path": "/Users/<you>/.t3/worktrees/golems/w70/.w70_receipt.txt",
     "kind": "worktree-scratch",
     "reason": "Settled W70 worker's scratch file",
     "authority": "Example owner cleanup ruling"
@@ -531,10 +531,13 @@ location, list each path separately. For example:
 ]
 ```
 
-W70's actual worktree was under `~/.t3`, a protected root that this kind also refuses.
-
 - Git must list the containing checkout as a linked worktree. Its root and the main
   checkout are refused.
+- Under protected `~/.t3`, this kind accepts only paths strictly inside
+  `~/.t3/worktrees/<project>/<worktree>`. The worktree's regular `.git` file must point
+  to a worktree record in a real main checkout's `.git/worktrees` directory. The record
+  must point back to the worktree, and the main checkout must list it. Symlinks in the
+  path and targets belonging to a nested checkout refuse.
 - Git's index must have no tracked or staged path at or below the target, including a
   clean tracked child. Git status must report only untracked paths (`??`) for the
   target. Ignored files are refused.
@@ -546,8 +549,9 @@ W70's actual worktree was under `~/.t3`, a protected root that this kind also re
   common protected paths and deny lists apply, including nested Git metadata and
   secret names. A single-file target must be regular and have one hard link.
 
-The remover repeats these checks immediately before removal. Keep writers and Git
-operations stopped while applying a preview.
+The remover closes its own target descriptors for the busy check and verifies the target's
+identity when reopening it. It repeats the scratch checks immediately before removal.
+Keep writers and Git operations stopped while applying a preview.
 
 After removing the scratch, run plain `git worktree remove <worktree>` without `--force`.
 
@@ -652,6 +656,7 @@ refusals below still apply.
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
   `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
+  The only exception under `~/.t3` is eligible [worktree scratch](#worktree-scratch).
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
   inside (only `retired-checkout` permits its own root and immediate `.git` directory);
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
