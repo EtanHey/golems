@@ -1,4 +1,5 @@
 import { boundaryFiles } from "../ci/boundary-clones.mjs";
+import { Database } from "bun:sqlite";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -1569,8 +1570,8 @@ const closedDeny = { decision: "block", reason: REPAIR_REASON, hookSpecificOutpu
 const callHook = (fx, command, input = "{}") => spawnSync("sh", ["-c", command],
   { input, encoding: "utf8", env: { ...fixtureEnv(fx), HOME: fx.home } });
 
-test("the policy gates (antigravity-brief-gate, heredoc-guard, secret-read-guard, tmp-block, git-guardian, human-confirm) opt into fail-closed on every host where they run", () => {
-  const closed = ["antigravity-brief-gate", "heredoc-guard", "human-confirm-gate", "pre_tool_use", "secret-read-guard", "tmp-block"];
+test("policy gates, including thread-group-gate, opt into fail-closed on every host where they run", () => {
+  const closed = ["antigravity-brief-gate", "heredoc-guard", "human-confirm-gate", "pre_tool_use", "secret-read-guard", "thread-group-gate", "tmp-block"];
   for (const entries of Object.values(realManifest.hosts)) {
     expect(entries.filter((e) => e.command?.includes("--fail-closed")).map((e) => e.id).sort()).toEqual(closed);
     for (const id of closed) {
@@ -1580,6 +1581,180 @@ test("the policy gates (antigravity-brief-gate, heredoc-guard, secret-read-guard
     expect(entries.find((e) => e.id === "pre_tool_use").source)
       .toBe("skills/golem-powers/git-guardian/hooks/pre_tool_use.py");
   }
+});
+
+const groupTool = "mcp__t3_code__t3_thread_group";
+const domain = { id: "domain-id", name: "Infrastructure" };
+
+function groupingFixture(body, { tool = groupTool, caller = "lead", state = true } = {}) {
+  const scratch = path.join(sourceRoot, "docs.local");
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(path.join(scratch, "thread-group-test-"));
+  dirs.push(root);
+  const home = path.join(root, "home");
+  const userdata = path.join(home, ".t3/userdata");
+  mkdirSync(userdata, { recursive: true });
+  const db = state ? new Database(path.join(userdata, "statev2.sqlite")) : null;
+  try {
+    db?.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA wal_autocheckpoint = 0;
+      CREATE TABLE orchestration_v2_projection_threads (
+        thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_messages (
+        message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, payload_json TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_runs (
+        thread_id TEXT, status TEXT, completed_at TEXT
+      );
+    `);
+    function thread(id, title, payload = {}, { archived = null, deleted = null, project = "project" } = {}) {
+      db.run("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)",
+        [id, project, title, archived, deleted, JSON.stringify({
+          createdBy: "agent", creationSource: "mcp", settledAt: null, settledOverride: null,
+          lineage: { parentThreadId: null, relationshipToParent: null }, ...payload,
+        })]);
+    }
+    function launch(id, sender, status = "running", payload = {}, { archived = null, messageId = id } = {}) {
+      thread(id, id, payload, { archived });
+      db.run("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?)",
+        [messageId, id, JSON.stringify({ senderThreadId: sender, createdBy: "agent", creationSource: "mcp" })]);
+      db.run("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?)",
+        [id, status, status === "completed" ? "2026-12-21" : null]);
+    }
+    function invoke(toolInput) {
+      const entry = realManifest.hosts.mbp.find(e => e.id === "thread-group-gate"
+        && e.event === "PreToolUse" && new RegExp(e.matcher).test(tool));
+      if (!entry) return { status: 0, reason: "", ran: false };
+      const command = entry.command
+        .replace("{python}", '"' + hookPython() + '"')
+        .replace("{hooks}/golems-fail-open.py", '"' + wrapper + '"')
+        .replace(" --fail-closed ", ` --fail-closed --budget ${entry.timeout - 1} `)
+        .replace(`{hooks}/${entry.link}/hooks/${entry.match}`, '"' + path.join(sourceRoot, entry.source, "hooks", entry.match) + '"');
+      const r = spawnSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8",
+        env: { HOME: home, PATH: process.env.PATH, T3CODE_THREAD_ID: caller },
+        input: JSON.stringify({ session_id: "fixture", hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, cwd: root }),
+      });
+      const verdict = r.stdout ? JSON.parse(r.stdout) : {};
+      if (r.status === 2) {
+        expect(verdict.hookSpecificOutput.permissionDecision).toBe("deny");
+        expect(verdict.hookSpecificOutput.permissionDecisionReason).toBe(verdict.reason);
+      }
+      return { status: r.status, reason: verdict.reason ?? "", ran: true };
+    }
+    body({ thread, launch, invoke, db });
+  } finally {
+    db?.close();
+  }
+}
+
+function expectGroupRefusal(invoke, reason, input = { action: "group", group: domain }) {
+  const result = invoke(input);
+  expect(result.status).toBe(2);
+  expect(result.reason).toContain(reason);
+}
+
+test("thread-group-gate rejects a case-insensitive, trimmed match against another project's archived title", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Infrastructure Lead");
+    launch("worker", "lead");
+    thread("elsewhere", "  iNfRaStRuCtUrE ", {}, { archived: "2026-12-21", project: "separate-project" });
+    expectGroupRefusal(invoke, "matches a thread title");
+  });
+});
+
+for (const title of ["  Orc — fleet", "TRIAGE", "coach (5) — long-running seat"]) {
+  test(`thread-group-gate protects ${title.trim()} even when it has a running worker`, () => {
+    groupingFixture(({ thread, launch, invoke }) => {
+      thread("caller", "Caller");
+      thread("protected", title);
+      launch("worker", "protected");
+      expectGroupRefusal(invoke, "orc, triage and coach", { action: "group", threadId: "protected", group: domain });
+    }, { caller: "caller", tool: "mcp__t3-code-direct__t3_thread_group" });
+  });
+}
+
+test("thread-group-gate requires a running top-level worker of this lead", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Infrastructure Lead");
+    thread("other-lead", "Other Lead");
+    launch("other-worker", "other-lead");
+    launch("idle-worker", "lead", "completed");
+    launch("queued-worker", "lead", "queued");
+    launch("later-send", "lead", "running", {}, { messageId: "not-the-launch" });
+    launch("settled-worker", "lead", "running", { settledAt: "2026-12-21" });
+    launch("archived-worker", "lead", "running", {}, { archived: "2026-12-21" });
+    launch("delegate", "lead", "running", { delegatedFrom: { threadId: "lead" } });
+    launch("nested", "lead", "running", { lineage: { parentThreadId: "lead", relationshipToParent: "subagent" } });
+    expectGroupRefusal(invoke, "running top-level worker");
+  });
+});
+
+test("thread-group-gate allows ungroup before looking up state or environment", () => {
+  groupingFixture(({ invoke }) => {
+    expect(invoke({ action: "ungroup", environmentId: "remote", threadId: "unknown" }))
+      .toEqual({ status: 0, reason: "", ran: true });
+  }, { state: false, caller: "" });
+});
+
+test("thread-group-gate lets a lead with a running worker use a domain name", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Infrastructure Lead");
+    launch("worker", "lead");
+    thread("old", domain.name, {}, { deleted: "2026-12-21" });
+    expect(invoke({ action: "group", group: domain })).toEqual({ status: 0, reason: "", ran: true });
+  });
+});
+
+test("thread-group-gate lets an active worker join its lead's existing domain group", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Infrastructure Lead", { group: domain });
+    launch("worker", "lead");
+    expect(invoke({ action: "group", group: domain, threadId: "worker" }))
+      .toEqual({ status: 0, reason: "", ran: true });
+    expectGroupRefusal(invoke, "running top-level worker",
+      { action: "group", group: { ...domain, id: "different-domain" }, threadId: "worker" });
+  });
+});
+
+test("thread-group-gate counts a worker with a watched open PR that requires review", () => {
+  groupingFixture(({ thread, launch, invoke, db }) => {
+    thread("lead", "Infrastructure Lead");
+    launch("worker", "lead", "completed", { pullRequests: [{
+      watch: { startedAt: "2026-12-21T09:00:00Z" },
+      snapshot: { state: "open", reviewDecision: "review-required" },
+    }] });
+    expect(invoke({ action: "group", group: domain })).toEqual({ status: 0, reason: "", ran: true });
+    db.run(`UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.pullRequests[0].snapshot.reviewDecision', 'approved')
+      WHERE thread_id = 'worker'`);
+    expectGroupRefusal(invoke, "running top-level worker");
+  });
+});
+
+test("thread-group-gate refuses unknown state and has explicit local-only evidence", () => {
+  groupingFixture(({ invoke }) => expectGroupRefusal(invoke, "ask the skills lead"), { state: false });
+  groupingFixture(({ thread, launch, invoke, db }) => {
+    thread("lead", "Infrastructure Lead");
+    launch("worker", "lead");
+    expectGroupRefusal(invoke, "linked environment", { action: "group", group: domain, environmentId: "remote" });
+    expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: domain, threadId: "missing" });
+    db.exec("DROP TABLE orchestration_v2_projection_runs");
+    expectGroupRefusal(invoke, "ask the skills lead");
+  });
+});
+
+test("thread-group-gate never groups owner threads or nested delegates", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Infrastructure Lead", { group: domain });
+    launch("owner", "lead", "running", { createdBy: "user" });
+    launch("delegate", "lead", "running", { delegatedFrom: { threadId: "lead" } });
+    for (const threadId of ["owner", "delegate"]) {
+      expectGroupRefusal(invoke, "owner threads and nested delegates",
+        { action: "group", group: domain, threadId });
+    }
+  });
 });
 
 const legacyLauncher = "import os,sys\nif not os.path.isfile(sys.argv[1]):\n print('legacy missing target (allowing)', file=sys.stderr)\n sys.exit(0)\n";
