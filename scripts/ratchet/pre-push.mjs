@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'no
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { machineHost } from '../hooks/machine-host.mjs';
-import { runRows } from './run-rows.mjs';
+import { pythonFor, runRows } from './run-rows.mjs';
 import { baseRowsAt, evaluate, parseRows, renderTable } from './table.mjs';
 
 const root = process.cwd();
@@ -38,7 +38,9 @@ function measure(cwd, head, base, pr) {
     const log = (line, r) => {
       console.log(line); if (r.status !== 0) process.stderr.write(`${r.stdout ?? ''}${r.stderr ?? ''}`);
     };
-    results = runRows({ rows: measured, head, cwd, runner: 'ci', log: (line, r) => {
+    // One interpreter for the first run and its retry: a retry subset must not resolve differently.
+    const python = pythonFor(measured, 'ci');
+    results = runRows({ rows: measured, head, cwd, runner: 'ci', python, log: (line, r) => {
       firstRuns.set(ciRows[index++].id, r); log(line, r);
     } });
     evaluation = assess(results);
@@ -46,7 +48,7 @@ function measure(cwd, head, base, pr) {
     const failed = blockingRows(evaluation).filter(r => !r.missingTool);
     if (failed.length) {
       const retry = runRows({ rows: { ...measured, rows: measured.rows.filter(r => failed.some(f => f.id === r.id)) },
-        head, cwd, runner: 'ci', log });
+        head, cwd, runner: 'ci', python, log });
       // Missing measurements on retry must replace, never retain, the first measurement.
       for (const row of failed) delete results.results[row.id];
       Object.assign(results.results, retry.results);

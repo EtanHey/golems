@@ -210,6 +210,9 @@ function evaluatePerf(row, { values, base, baseRow, head, attestation, attestati
   const tool = m1 ? undefined : cannotRun(entry);
   if (tool) {
     [status, detail] = [CANNOT_RUN, entry.detail];
+  } else if (tool === null) {
+    // A malformed cannot_run is a malformed measurement: MISSING, whatever samples sit beside it.
+    [status, detail] = ["MISSING", "malformed cannot_run"];
   } else if (value === undefined) {
     status = m1 ? "FAIL" : "MISSING";
     detail = m1 ? (reporting ? "no attestation" : "missing/stale M1 attestation") : "missing/invalid samples";
@@ -222,7 +225,8 @@ function evaluatePerf(row, { values, base, baseRow, head, attestation, attestati
   } else if (!judge(row, value) || (row.direction === "max" ? value > before * (1 + tol) : value < before * (1 - tol))) {
     status = "FAIL";
   }
-  return { ...row, value: tool ? undefined : value, baseline: before, delta: !tool && value !== undefined && before !== undefined ? value - before : null, status, detail, perfReportOnly: reporting, missingTool: tool || undefined };
+  const measured = tool === undefined ? value : undefined;
+  return { ...row, value: measured, baseline: before, delta: measured !== undefined && before !== undefined ? measured - before : null, status, detail, perfReportOnly: reporting, missingTool: tool || undefined };
 }
 
 // `baseRows: null` is accepted only with `bootstrap: true` (the base has no row file yet).
@@ -286,7 +290,8 @@ export function evaluate({ rows, results, head, baseRows, bootstrap = false, bas
     realTotal: real.length,
     // No selected row is every row missing (a runner typo, `rows: []`), never a pass. A failing
     // unit row still fails the job (it is a test), but it never counts as ratchet evidence.
-    ok: out.length > 0 && out.every((row) => row.perfReportOnly || row.status === "PASS" || row.status === "WARN") && loosened.every((entry) => entry.ruled),
+    // CANNOT RUN HERE is checked before the report-only perf exemption: a missing tool is never green.
+    ok: out.length > 0 && out.every((row) => row.status !== CANNOT_RUN && (row.perfReportOnly || row.status === "PASS" || row.status === "WARN")) && loosened.every((entry) => entry.ruled),
   };
 }
 

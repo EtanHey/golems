@@ -38,12 +38,19 @@ export function runPerfRow(row, cwd, log = () => {}, env = undefined) {
   return { samples, value: median(samples) };
 }
 
-// `python` overrides the resolver (tests). Otherwise it is resolved once per run when a selected
-// row names Python. The resolved interpreter is then first on PATH for EVERY row, as it is in CI,
-// because a row can reach python3 indirectly (prepush-selection collects pytest suites).
+const selectRows = (rows, runner) => parseRows(rows).rows.filter(row => row.runner !== "m1" && (!runner || row.runner === runner));
+
+// The interpreter for a run: resolved when a selected row is a Python row (python-env.mjs, which
+// also marks rows that reach python3 indirectly), else undefined. A caller that runs rows twice
+// (pre-push's retry) resolves once and passes the same result, failed or not, to both runs, so a
+// retry can never land on a different python3.
+export const pythonFor = (rows, runner = null) => (selectRows(rows, runner).some(isPythonRow) ? resolvePython() : undefined);
+
+// `python` is that resolution (pre-push, tests); without it, runRows resolves once itself. The
+// resolved interpreter is first on PATH for EVERY row of the run, as it is in CI.
 export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = () => {}, python = undefined }) {
   const results = {};
-  const selected = parseRows(rows).rows.filter(row => row.runner !== "m1" && (!runner || row.runner === runner));
+  const selected = selectRows(rows, runner);
   const resolved = python ?? (selected.some(isPythonRow) ? resolvePython() : undefined);
   const env = resolved?.python ? pythonRowEnv(resolved) : undefined;
   for (const row of selected) {

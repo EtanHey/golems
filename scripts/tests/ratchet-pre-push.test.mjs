@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 const head = 'a'.repeat(40), base = 'b'.repeat(40), old = 'c'.repeat(40);
 // Each scenario runs several real shell/Node subprocesses, including on cold CI.
 setDefaultTimeout(30_000);
-function fixture(check, { pythonRow = false } = {}) {
+function fixture(check, { pythonRow = false, indirectRow = false } = {}) {
   mkdirSync(resolve('docs.local/n4-tests'), { recursive: true });
   const dir = mkdtempSync(resolve('docs.local/n4-tests/push-'));
   try {
@@ -23,8 +23,13 @@ function fixture(check, { pythonRow = false } = {}) {
       { id: 'live-tier-freshness', metric: 'freshness', kind: 'unit', runner: 'ci', direction: 'pass', ceiling: true, command: 'false' },
       ...(pythonRow ? [{ id: 'fixture-py', metric: 'python row', kind: 'unit', runner: 'ci', direction: 'pass', ceiling: true,
         command: 'echo fixture-py >> "$ROW_PY_CALLS"; python3 -m pytest --version' }] : []),
+      // prepush-selection is marked as reaching python3 indirectly; it fails once, then passes.
+      ...(indirectRow ? [{ id: 'prepush-selection', metric: 'indirect python row', kind: 'unit', runner: 'ci', direction: 'pass', ceiling: true,
+        command: 'sh scripts/ratchet/indirect-row.sh' }] : []),
     ] };
     writeFileSync(join(dir, 'scripts/ratchet/rows.json'), JSON.stringify(rows));
+    // The row's command never names Python; the script it runs does, like the real row's test.
+    writeFileSync(join(dir, 'scripts/ratchet/indirect-row.sh'), 'command -v python3 >> "$ROW_WHICH"\nif [ ! -f indirect-attempt ]; then touch indirect-attempt; exit 7; fi\n');
     writeFileSync(join(dir, 'scripts/ci/prepush-touched.sh'), '#!/bin/bash\nrefs="$(cat)"\nprintf "touched held=%s refs=%s\\n" "${GOLEMS_HEAVY_SUITE_HELD:-}" "$refs" >> "$CALL_LOG"\nexit "${TOUCHED_FAIL:-0}"\n');
     writeFileSync(join(dir, 'scripts/ratchet/local-run.sh'), `#!/bin/bash
 set -e
@@ -186,7 +191,7 @@ test('CI passing rows run once and persistent failures run twice before blocking
 function pythonFixture(dir) {
   mkdirSync(join(dir, 'py'), { recursive: true });
   // A python3 whose probe answers FAKE_MISSING and whose `-m pytest --version` succeeds.
-  writeFileSync(join(dir, 'py/python3'), '#!/bin/sh\nif [ "$1" = -c ]; then echo "ratchet-missing=$FAKE_MISSING"; [ -z "$FAKE_MISSING" ]; exit $?; fi\necho "fixture pytest $*"\n', { mode: 0o755 });
+  writeFileSync(join(dir, 'py/python3'), '#!/bin/sh\nif [ "$1" = -c ]; then [ -n "$PROBE_CALLS" ] && echo probe >> "$PROBE_CALLS"; if [ -n "$FAKE_MISSING" ]; then echo "ratchet-probe={\\"$FAKE_MISSING\\": \\"ModuleNotFoundError: fixture\\"}"; else echo "ratchet-probe={}"; fi; exit 0; fi\necho "fixture pytest $*"\n', { mode: 0o755 });
   writeFileSync(join(dir, 'bin/uv'), '#!/bin/sh\necho "uv $*" >> "$CALL_LOG"\necho "error: fixture uv cannot reach the index" >&2\nexit 2\n', { mode: 0o755 });
   return { python: join(dir, 'py/python3'), calls: join(dir, 'py-calls') };
 }
@@ -195,7 +200,7 @@ test('a Python row with no interpreter that has pytest is CANNOT RUN HERE pytest
   const r = run({ PYTHON_BIN: py.python, FAKE_MISSING: 'pytest', ROW_PY_CALLS: py.calls });
   expect(r.status).toBe(1);
   expect(r.output).toContain('CANNOT RUN HERE `pytest`');
-  expect(r.output).toContain(`BLOCKED fixture-py CANNOT RUN HERE pytest: PYTHON_BIN=${py.python} cannot import pytest; fix: install uv`);
+  expect(r.output).toContain(`BLOCKED fixture-py CANNOT RUN HERE pytest: PYTHON_BIN=${py.python} cannot import pytest (ModuleNotFoundError: fixture); fix: install uv`);
   expect(r.output).toContain('CI ratchet failed before push');
   // Never started, and not retried as a flake.
   expect(() => readFileSync(py.calls, 'utf8')).toThrow();
@@ -212,3 +217,23 @@ test('without PYTHON_BIN a failed managed build names the pinned packages; a res
   expect(green.output).toContain('ratchet: local CI gate PASS');
   expect(readFileSync(py.calls, 'utf8').trim().split('\n')).toEqual(['fixture-py']);
 }, { pythonRow: true }));
+// Review r1 B3: an indirect Python row retried after a failure runs on the same resolved
+// interpreter as its first attempt, and a failed resolution is reused, never re-tried on ambient python3.
+test('B3: the retry of an indirect Python row reuses the first resolution, including a failed one', () => fixture((run, dir) => {
+  const py = pythonFixture(dir);
+  const which = join(dir, 'which'), probes = join(dir, 'probes');
+  const r = run({ PYTHON_BIN: py.python, FAKE_MISSING: '', ROW_WHICH: which, PROBE_CALLS: probes });
+  expect(r.status).toBe(0);
+  expect(r.output).toContain('ratchet: FLAKE prepush-selection failed then passed on retry');
+  // Resolved once for the whole push: the retry reuses it rather than probing again.
+  expect(readFileSync(probes, 'utf8').trim().split('\n')).toHaveLength(1);
+  const seen = readFileSync(which, 'utf8').trim().split('\n');
+  expect(seen).toHaveLength(2);
+  expect(seen[0]).toContain('/ratchet-python/shims/');
+  expect(seen[1]).toBe(seen[0]);
+  rmSync(join(dir, 'indirect-attempt'), { force: true }); rmSync(which, { force: true });
+  const failed = run({ PYTHON_BIN: py.python, FAKE_MISSING: 'pytest', ROW_WHICH: which });
+  expect(failed.status).toBe(1);
+  expect(failed.output).toContain('BLOCKED prepush-selection CANNOT RUN HERE pytest');
+  expect(() => readFileSync(which, 'utf8')).toThrow();
+}, { indirectRow: true }));

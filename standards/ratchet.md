@@ -165,6 +165,19 @@ The opt-in `.githooks/pre-push` runs the package suite, CI ratchet rows, then `s
   none does (no uv, a failed build, a `PYTHON_BIN` without pytest), each Python row reads
   `CANNOT RUN HERE <tool>` with the fix, and pre-push refuses the push. There is no fallback to a
   bare `python3`.
+- **Python pins: trust boundary and hash policy.** The ratchet job runs on `pull_request`, never
+  `pull_request_target`. It already executes code the PR controls: every row command and every
+  test it runs. So the PR also controls what CI installs, and the setup-python inputs
+  (`.python-version`, `requirements.txt`) are part of that trust boundary, not outside it. The
+  job's token can read contents and write PR and issue comments, nothing more. Hashes are **not**
+  used: `requirements.txt` pins the two direct packages to exact versions, and their transitive
+  dependencies resolve from PyPI at install time, unpinned and unhashed. Hash-pinning would not
+  move the boundary, because a PR that can edit the pins can edit the hashes and the commands
+  beside them. What it would buy is protection from a replaced upload on PyPI; that risk is
+  accepted for a measurement job with no deploy or secret beyond its token. Two known limits:
+  a transitive release can change a CI result with no diff in this repo, and, because `PYTHON_BIN`
+  is set for the whole job, a PR that changes the pins has its base measured on the interpreter
+  installed from the PR's pins.
 - `scripts/ratchet/check-comment.mjs --repo --pr --marker --head --rows --runner --author <login>`
   exits 0 only when that producer's comment carries a fixed-line verdict for exactly `--head`
   with every real row of `--runner` PASS. The comment must be by an allowed author.

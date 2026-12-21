@@ -69,7 +69,7 @@ class LiveConfig(unittest.TestCase):
         # The ratchet's Python resolver (python-env.mjs) probes this stub with `-c`; it answers
         # that every pin imports, so the row runs on the stub as the explicit PYTHON_BIN.
         self.command('python3', '''args=sys.argv[1:]
-if args and args[0]=='-c': print('ratchet-missing='); sys.exit(0)
+if args and args[0]=='-c': print('ratchet-probe={}'); sys.exit(0)
 if args and args[0]=='-B': args=args[1:]
 spec=importlib.util.spec_from_file_location('class_checker',args[0]); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
 module.observed_identity=lambda: %r

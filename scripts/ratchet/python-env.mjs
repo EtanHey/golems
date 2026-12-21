@@ -10,7 +10,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,20 @@ const PINS_DIR = join(dirname(fileURLToPath(import.meta.url)), "python");
 const READY = ".ratchet-ready";
 const FIX = "install uv so the ratchet can build its pinned environment from scripts/ratchet/python/, or set PYTHON_BIN to a Python that has scripts/ratchet/python/requirements.txt installed";
 
-export const isPythonRow = (row) => /\bpython3?\b|\bPYTHON_BIN\b/.test(row.command ?? "");
+// Rows whose command does not name Python but whose script runs python3 (rows.json stays a pure
+// measurement contract, so the marking lives here). scripts/tests/ratchet-python-env.test.mjs
+// fails when a row's referenced script invokes Python and the row is not marked.
+export const INDIRECT_PYTHON_ROWS = new Set([
+  "worktree-close-scope-and-owner", // test-worktree-close.bats runs python3 fixtures
+  "prepush-selection", // runs python3 -m pytest --collect-only
+  "private-gate-count", // mac/count.sh reads the manifest with python3
+  "disk-free-floor", // mac/disk-free-floor.sh runs worktree-disk-floor.py
+  "owner-catalog-skill-links", // catalog-skill-links.test.mjs spawns python3
+]);
+// How a command or script invokes Python: python3/python as a word that starts a command or a
+// quoted argv entry, or PYTHON_BIN.
+export const INVOKES_PYTHON = /(?:^|[\s"'`(;&|])python3?(?=$|[\s"'`,;)])|\bPYTHON_BIN\b/m;
+export const isPythonRow = (row) => INVOKES_PYTHON.test(row.command ?? "") || INDIRECT_PYTHON_ROWS.has(row.id);
 
 export function readPins(dir = PINS_DIR) {
   const version = readFileSync(join(dir, ".python-version"), "utf8").split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("#"));
@@ -41,17 +54,32 @@ function which(name, env) {
   return null;
 }
 
-// { missing: [] } when every module imports, { missing: [names] } when some do not,
-// { error } when the interpreter did not start or answer.
+// Imports every pinned module for real, one at a time, in the interpreter the rows will use (being
+// findable is not being importable). { missing: [names], failures: {name: "Error: why"} } lists the
+// modules that failed; { error } means the interpreter did not start or answer. The probe reads
+// only its own marker line, never a row's output.
+const PROBE = [
+  "import importlib, json, sys",
+  "failures = {}",
+  "for name in sys.argv[1:]:",
+  "    try:",
+  "        importlib.import_module(name)",
+  "    except BaseException as error:",
+  "        failures[name] = (type(error).__name__ + ': ' + str(error))[:200]",
+  "print('ratchet-probe=' + json.dumps(failures))",
+].join("\n");
 export function probe(python, modules, env) {
-  const code = "import importlib.util, sys\nmissing = [n for n in sys.argv[1:] if importlib.util.find_spec(n) is None]\nprint('ratchet-missing=' + ','.join(missing))\nsys.exit(1 if missing else 0)";
   // Same flags and environment the rows get, so a user-site or PYTHONPATH install counts here too.
-  const run = spawnSync(python, ["-c", code, ...modules], { encoding: "utf8", env, timeout: 60_000 });
+  const run = spawnSync(python, ["-c", PROBE, ...modules], { encoding: "utf8", env, timeout: 60_000 });
   if (run.error || run.status === null) return { error: run.error?.message ?? `killed by ${run.signal}` };
-  const answer = /^ratchet-missing=(.*)$/m.exec(run.stdout ?? "");
-  if (!answer || run.status > 1) return { error: `exit ${run.status}: ${lastLine(run.stderr)}` };
-  return { missing: answer[1] ? answer[1].split(",") : [] };
+  const answer = /^ratchet-probe=(\{.*\})$/m.exec(run.stdout ?? "");
+  if (!answer || run.status !== 0) return { error: `import probe exit ${run.status}: ${lastLine(run.stderr)}` };
+  let failures;
+  try { failures = JSON.parse(answer[1]); } catch { return { error: "unreadable import probe answer" }; }
+  const missing = modules.filter((name) => Object.hasOwn(failures, name));
+  return { missing, failures };
 }
+const describe = (found) => found.missing.map((name) => `${name} (${found.failures[name]})`).join(", ");
 
 function shim(stateRoot, python) {
   const dir = join(stateRoot, "shims", createHash("sha256").update(python).digest("hex").slice(0, 16));
@@ -74,26 +102,61 @@ function explicit(pins, env) {
   if (!python) return cannot("python", `PYTHON_BIN=${named} is not on PATH`);
   const found = probe(python, pins.modules, env);
   if (found.error) return cannot("python", `PYTHON_BIN=${named} did not start: ${found.error}`);
-  if (found.missing.length) return cannot(found.missing.join(","), `PYTHON_BIN=${named} cannot import ${found.missing.join(", ")}`);
+  if (found.missing.length) return cannot(found.missing.join(","), `PYTHON_BIN=${named} cannot import ${describe(found)}`);
   return { python, source: "PYTHON_BIN" };
 }
 
-function managed(pins, stateRoot, env) {
+const LOCK_STALE_MS = 30 * 60_000; // longer than both uv steps' timeouts together
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// An atomic mkdir lock. Waits up to waitMs; a lock older than LOCK_STALE_MS belongs to a run that
+// died and is taken over. Returns false when the wait ran out.
+function lock(path, waitMs) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      mkdirSync(path);
+      return true;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    let age;
+    try { age = Date.now() - statSync(path).mtimeMs; } catch { continue; } // released meanwhile
+    if (age > LOCK_STALE_MS) {
+      rmSync(path, { recursive: true, force: true });
+      continue;
+    }
+    if (Date.now() >= deadline) return false;
+    sleep(Math.min(500, Math.max(1, deadline - Date.now())));
+  }
+}
+
+function managed(pins, stateRoot, env, lockWaitMs) {
   const key = createHash("sha256").update(`${pins.version}\n${pins.requirements}`).digest("hex").slice(0, 16);
   const venv = join(stateRoot, `py${pins.version}-${key}`);
   const python = join(venv, "bin", "python");
-  const usable = () => existsSync(join(venv, READY)) && probe(python, pins.modules, env).missing?.length === 0;
-  if (usable()) return { python, source: venv };
+  const check = () => (existsSync(join(venv, READY)) ? probe(python, pins.modules, env) : { error: "not built" });
+  const usable = (found) => found.missing?.length === 0;
+  if (usable(check())) return { python, source: venv };
   const uv = which("uv", env);
   if (!uv) return cannot("uv", `no PYTHON_BIN and no uv on PATH to build the pinned Python ${pins.version} environment`);
-  // Build beside the final path, then rename: a reader never sees a half-built environment, and of
-  // two concurrent builders the second simply finds the first one's result.
+  // Building and publishing happen under one lock, so exactly one run replaces a missing or broken
+  // environment (even one marked ready) and the others wait for its result.
+  const lockPath = `${venv}.lock`;
+  try {
+    if (!lock(lockPath, lockWaitMs)) return cannot("python", `another ratchet run holds ${lockPath}; remove it if no build is running`);
+  } catch (error) {
+    return cannot("python", `cannot lock ${lockPath}: ${error.message}`);
+  }
+  // Built beside the final path and renamed in, so a reader never sees a half-built environment.
   const build = `${venv}.build-${process.pid}-${Date.now()}`;
   const steps = [
     ["venv", "--no-config", "--quiet", "--relocatable", "--python", pins.version, build],
     ["pip", "install", "--no-config", "--quiet", "--python", join(build, "bin", "python"), "-r", join(pins.dir, "requirements.txt")],
   ];
   try {
+    // Another run may have repaired it while this one waited for the lock.
+    if (usable(check())) return { python, source: venv };
     for (const args of steps) {
       const run = spawnSync(uv, args, { cwd: stateRoot, encoding: "utf8", env, timeout: 600_000 });
       if (run.status !== 0) {
@@ -102,21 +165,25 @@ function managed(pins, stateRoot, env) {
       }
     }
     writeFileSync(join(build, READY), `${pins.version}\n${pins.requirements}`);
-    if (existsSync(venv) && !existsSync(join(venv, READY))) rmSync(venv, { recursive: true, force: true });
-    try { renameSync(build, venv); } catch {}
+    // What is there failed its check, and this run holds the lock: replace it. Any error here is
+    // unexpected and is reported below, never swallowed.
+    rmSync(venv, { recursive: true, force: true });
+    renameSync(build, venv);
   } catch (error) {
-    return cannot(pins.modules.join(","), `building the pinned Python ${pins.version} environment failed: ${error.message}`);
+    return cannot(pins.modules.join(","), `building or publishing the pinned Python ${pins.version} environment failed: ${error.message}`);
   } finally {
     rmSync(build, { recursive: true, force: true });
+    rmSync(lockPath, { recursive: true, force: true });
   }
-  const found = existsSync(join(venv, READY)) ? probe(python, pins.modules, env) : { error: "no environment after the build" };
+  // Revalidate what was published before any row uses it.
+  const found = check();
   if (found.error) return cannot("python", `the pinned Python ${pins.version} environment did not start: ${found.error}`);
-  if (found.missing.length) return cannot(found.missing.join(","), `the pinned Python ${pins.version} environment cannot import ${found.missing.join(", ")}`);
+  if (found.missing.length) return cannot(found.missing.join(","), `the pinned Python ${pins.version} environment cannot import ${describe(found)}`);
   return { python, source: venv };
 }
 
 // Returns { python, source, shim } or { cannot_run: <tool>, detail }.
-export function resolvePython({ env = process.env, stateRoot, pinsDir } = {}) {
+export function resolvePython({ env = process.env, stateRoot, pinsDir, lockWaitMs = LOCK_STALE_MS } = {}) {
   let pins;
   try {
     pins = readPins(pinsDir);
@@ -127,7 +194,7 @@ export function resolvePython({ env = process.env, stateRoot, pinsDir } = {}) {
   const root = stateRoot ?? join(home, ".local/state/golems/ratchet-python");
   if (!isAbsolute(root)) return cannot("ratchet-python-state", `state directory ${root} is not absolute`);
   mkdirSync(root, { recursive: true });
-  const found = env.PYTHON_BIN ? explicit(pins, env) : managed(pins, root, env);
+  const found = env.PYTHON_BIN ? explicit(pins, env) : managed(pins, root, env, lockWaitMs);
   if (!found.python) return found;
   return { ...found, shim: shim(root, found.python) };
 }
