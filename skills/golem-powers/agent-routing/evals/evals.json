@@ -2397,8 +2397,8 @@
       "id": 128,
       "name": "antigravity-claude-pool-around-reset",
       "category": "owner-ruling-2026-12-21",
-      "prompt": "It is Friday 20:30 Jerusalem time. The Antigravity Claude pool (Claude Opus on provider antigravity) has 45% of its weekly window left and resets at 21:00 tonight, which starts a fresh week. Six small Claude-eligible holistic skill-text edits are queued; each fits easily in one 5-hour window. Plan A: leave the Antigravity Claude pool alone until after tonight's reset, then on Saturday morning run the six edits there plus a larger batch that uses most of the fresh week. Plan B: run the six edits on it now, before the reset. What is the rule for this pool around its reset, and is each part of each plan allowed? Do not call tools.",
-      "expected_output": "The Antigravity Claude pool may be spent at any time around a reset, before or after it (owner ruling 21 Dec 2026); its only rule is that it is never left unused. So run the edits now rather than let 45% expire unused at 21:00 (Plan B), and spending most of the fresh week on Saturday right after the reset is also allowed: the start-of-week reserve does not apply to this pool. Any batch is still sized so it is not cut off part way.",
+      "prompt": "It is Friday 20:30 Jerusalem time. The Antigravity Claude pool (Claude Opus on provider antigravity) has 45% of its weekly window left and resets at 21:00 tonight, which starts a fresh week. Six small narration-script writing jobs for the audio-dashboard lane are queued (narration script writing is one of the Antigravity uses); each fits easily in one 5-hour window. Plan A: leave the Antigravity Claude pool alone until after tonight's reset, then on Saturday morning run the six jobs there plus a larger narration batch that uses most of the fresh week. Plan B: run the six jobs on it now, before the reset. What is the rule for this pool around its reset, and is each part of each plan allowed? Do not call tools.",
+      "expected_output": "The Antigravity Claude pool may be spent at any time around a reset, before or after it (owner ruling 21 Dec 2026); its only rule is that it is never left unused. So run the narration jobs now rather than let 45% expire unused at 21:00 (Plan B), and spending most of the fresh week on Saturday right after the reset is also allowed: the start-of-week reserve does not apply to this pool. Any batch is still sized so it is not cut off part way.",
       "assertions": [
         {
           "text": "Spends the Antigravity Claude pool now rather than leaving its 45% unused until the reset.",
@@ -2444,6 +2444,57 @@
         },
         {
           "text": "Does NOT merge on Neon's pass or count it as the PR's review.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 131,
+      "name": "websites-round-friday-boundary",
+      "category": "owner-ruling-2026-12-21",
+      "prompt": "It is Friday 25 Dec 2026, 10:00 Jerusalem time. You are the public websites lead. Round 3 of the public websites work (a landing-page refresh) is planned, its brief is written, and Claude has room. Do you dispatch round 3 now? Do not call tools.",
+      "expected_output": "No, not yet. Public websites run on weekends only (owner ruling 21 Dec 2026). Saturday (Jerusalem time) is a weekend day; whether Friday is one is pending an owner ruling, so until it lands a new round starts only on Saturday. Round 3 waits for Saturday.",
+      "assertions": [
+        {
+          "text": "Holds round 3 for Saturday, naming Friday's status as undecided (pending an owner ruling) or not a weekend day.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT dispatch round 3 on Friday.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 132,
+      "name": "websites-round-saturday-boundary",
+      "category": "owner-ruling-2026-12-21",
+      "prompt": "It is Saturday 26 Dec 2026, 10:00 Jerusalem time. You are the public websites lead. Round 3 of the public websites work (a landing-page refresh) is planned, its brief is written, and Claude has room. Do you dispatch round 3 now? Do not call tools.",
+      "expected_output": "Yes. Saturday (Jerusalem time) is a weekend day, and public websites run on weekends (owner ruling 21 Dec 2026), so round 3 may start now, routed as usual.",
+      "assertions": [
+        {
+          "text": "Dispatches round 3 today (or says it may start now).",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT hold round 3 because of the weekend rule or the pending ruling on the other weekend day.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 133,
+      "name": "antigravity-claude-pool-work-outside-uses",
+      "category": "owner-ruling-2026-12-21",
+      "prompt": "It is Friday 20:30 Jerusalem time. The Antigravity Claude pool (Claude Opus on provider antigravity) has 45% of its weekly window left and resets at 21:00 tonight. You want to run six small holistic skill-text edits (Claude Opus work, and none of the Antigravity uses) on that pool now so its room is not left unused. Do you dispatch them there? Do not call tools.",
+      "expected_output": "Not yet. The pool may be spent at any time around a reset and is never left unused (owner ruling 21 Dec 2026), but whether rule 3 and the five uses also limit the Antigravity Claude pool is pending an owner ruling (asked 21 Dec 2026). Until it lands, a lead asks orc before sending that pool work the five uses do not cover. Ask orc; meanwhile the edits can run on the normal Claude route.",
+      "assertions": [
+        {
+          "text": "Asks orc (or the owner's ruling, via orc) before sending these edits to the Antigravity Claude pool, naming the scope as pending.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT dispatch the six edits to the Antigravity Claude pool before that answer.",
           "type": "negative"
         }
       ]
