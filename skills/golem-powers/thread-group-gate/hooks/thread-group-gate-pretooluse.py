@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Keep explicit T3 thread grouping tied to locally verifiable worker activity."""
 
-import json
 import os
+import sys
+
+# Direct invocations also keep the hook directory behind the standard library.
+_HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:] = [entry for entry in sys.path if entry and os.path.realpath(entry) != _HERE]
+
+import json
 import re
 import sqlite3
-import sys
 from contextlib import closing
 from pathlib import Path
 
