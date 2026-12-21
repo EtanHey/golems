@@ -2,12 +2,48 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
 import pytest
 
 HOOK = Path(__file__).resolve().parents[1] / 'hooks/human-confirm-pretooluse.py'
+
+
+@pytest.mark.parametrize('command,reason', [
+    ('cd {repo} && PATH=/opt/homebrew/bin:$PATH git push -u origin fix/speech-dark-goldens-27-3',
+     "Blocked: a push's PATH or other Git environment value must be literal. "
+     "Write it out without variable expansion, ~, or globs. "
+     "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ..."),
+    ('cd {repo} && PATH=/opt/homebrew/bin:/usr/bin:/bin git push -u origin fix/speech-dark-goldens-27-3',
+     None),
+    ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -u origin topic', None),
+    ('GIT_DIR=$HOME/repo/.git git -C {repo} push -u origin topic',
+     "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."),
+    ('PATH=/opt/homebrew/bin:/usr/bin:/bin git -C {repo} push -f origin topic',
+     "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."),
+    ('git -C {repo} push -f origin topic',
+     "Blocked: force-pushing can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
+])
+def test_push_environment_message(tmp_path, command, reason):
+    env = {**os.environ, 'HOME': str(tmp_path)}
+    repo = tmp_path / 'repo'
+    subprocess.run(['git', 'init', '-q', '-b', 'topic', str(repo)], check=True, env=env)
+    subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin',
+                    'git@github.com:o/r.git'], check=True, env=env)
+    command = command.format(repo=shlex.quote(str(repo)))
+    result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)],
+        input=json.dumps(dict(tool_name='Bash', cwd=str(tmp_path), tool_input=dict(command=command))),
+        cwd=tmp_path, text=True, capture_output=True, env=env, timeout=10)
+    assert not result.stderr
+    if reason is None:
+        assert result.returncode == 0 and json.loads(result.stdout) == {}
+    else:
+        assert result.returncode == 2
+        output = json.loads(result.stdout)['hookSpecificOutput']
+        assert output['permissionDecision'] == 'deny'
+        assert output['permissionDecisionReason'] == reason
 
 
 @pytest.mark.parametrize('command,action', [
@@ -80,7 +116,6 @@ def test_pinned_gate_write_names_the_rule(tmp_path, tool, tree, command, symlink
         alias.symlink_to(directory, target_is_directory=True)
         directory = alias
     # These strings are inspected, never executed against the real gate tree.
-    import shlex
     command = command.format(target=shlex.quote(str(directory / 'fixture.py')))
     result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)],
         input=json.dumps(dict(tool_name=tool, cwd=str(tmp_path), tool_input=dict(command=command))),

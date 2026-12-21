@@ -21,6 +21,10 @@ class PolicyWriteRefused(ValueError):
     """A deliberate policy denial, rather than a command inspection failure."""
 
 
+class UnresolvedPushEnvironment(ValueError):
+    """The environment attached to a push could not be resolved."""
+
+
 PINNED_GATE_REFUSAL = (
     "Blocked: agents never change the approval trust anchor or the installed approval gate's files. Ask the lead.")
 
@@ -418,7 +422,7 @@ def _operations(command, cwd, alias_lookup=configured_alias, depth=0, bindings=N
                 raise ValueError('Git environment changes obscure repository/config scope')
             local_environment = git_scope_environment(tokens, i, bindings) if sub in ('push', 'send-pack') else {}
             if any(v is None or syntax.unresolved(v, Path.home()) for v in local_environment.values()):
-                raise ValueError('unresolved Git invocation environment')
+                raise UnresolvedPushEnvironment('unresolved Git invocation environment')
             scope_environment = dict(os.environ, **local_environment) if local_environment else None
             alias = aliases.get(sub.lower())
             if sub == 'push' or sub not in GIT_BUILTINS:
