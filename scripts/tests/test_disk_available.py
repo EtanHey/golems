@@ -102,7 +102,10 @@ def test_last_line_survives_ratchet_consumers(tmp_path, available, healthy):
     assert consumer.returncode == 0, consumer.stderr
     data = json.loads(consumer.stdout)
     assert data['valid'] is True
-    assert data['results']['results']['disk-free-floor']['value'] is healthy
+    row = data['results']['results']['disk-free-floor']
+    # A row that could not run (no PYTHON_BIN and no uv) says why, not KeyError 'value'.
+    assert 'value' in row, f'disk-free-floor did not run: {row}'
+    assert row['value'] is healthy
     assert data['ok'] is True  # Unhealthy measurement stays report-only WARN.
     assert measurement['floor'] == 50
     assert measurement['source'] == ('free_now_only' if available is None else 'brainlayer')

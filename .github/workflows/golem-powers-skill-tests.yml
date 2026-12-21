@@ -91,6 +91,22 @@ jobs:
       # Installer integration tests execute the isolated regression runner.
       - run: python -m pip install pytest pyflakes==4.0.0 PyYAML
 
+      # Suites here run ratchet rows through scripts/ratchet/run-rows.mjs (test_disk_available.py,
+      # ratchet-run-rows, ratchet-pre-push, ratchet-python-env). Their Python rows take the
+      # interpreter from PYTHON_BIN (scripts/ratchet/python-env.mjs) and read CANNOT RUN HERE
+      # without it. Same pins as ratchet.yml; PATH and the python3 above are left unchanged.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        id: ratchet-python
+        with:
+          python-version-file: scripts/ratchet/python/.python-version
+          update-environment: false
+      - name: Ratchet row interpreter (PYTHON_BIN)
+        env:
+          RATCHET_PYTHON: ${{ steps.ratchet-python.outputs.python-path }}
+        run: |
+          "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
+          echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
+
       - name: Regression gate contracts
         run: python -m pytest scripts/tests/test_private_regression_gate.py scripts/tests/test_release_hook_bytecode.py -q
 
@@ -339,6 +355,21 @@ jobs:
       - name: Install config parser for Python skill suites
         run: python -m pip install PyYAML
 
+      # test_disk_available.py runs the disk-free-floor ratchet row through run-rows.mjs, whose
+      # Python rows take their interpreter from PYTHON_BIN (scripts/ratchet/python-env.mjs).
+      # Same pins as ratchet.yml; PATH is left unchanged.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        id: ratchet-python
+        with:
+          python-version-file: scripts/ratchet/python/.python-version
+          update-environment: false
+      - name: Ratchet row interpreter (PYTHON_BIN)
+        env:
+          RATCHET_PYTHON: ${{ steps.ratchet-python.outputs.python-path }}
+        run: |
+          "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
+          echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
+
       - name: Cache apt downloads (zsh jq lsof ffmpeg)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -426,6 +457,21 @@ jobs:
           bun-version-file: .bun-version
 
       - run: bun install --frozen-lockfile
+
+      # test-disk-free-floor.bats runs the disk-free-floor ratchet row through run-rows.mjs, whose
+      # Python rows take their interpreter from PYTHON_BIN (scripts/ratchet/python-env.mjs).
+      # Same pins as ratchet.yml; PATH and the runner's python3 are left unchanged.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        id: ratchet-python
+        with:
+          python-version-file: scripts/ratchet/python/.python-version
+          update-environment: false
+      - name: Ratchet row interpreter (PYTHON_BIN)
+        env:
+          RATCHET_PYTHON: ${{ steps.ratchet-python.outputs.python-path }}
+        run: |
+          "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
+          echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
 
       - name: Guard scripts/tests Bats coverage
         run: node scripts/ci/run-bats-suites.mjs --check
