@@ -169,9 +169,15 @@ function assess(usage, candidate, atMs) {
 // may take them, never Flash or Hydrogen.
 export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design', 'public-websites-design-review', 'pr-hold-third-voice'];
 export const NEON_ONLY_USES = ['public-websites-design-review', 'pr-hold-third-voice'];
+// Codex r1 on #1671 (B1): the hold is Neon's in every direction. No other provider may take it, as pick or
+// fallback, whatever its usage, so the check runs before ranking for every candidate, not only Antigravity ones.
+export const ANTIGRAVITY_ONLY_USES = ['pr-hold-third-voice'];
 const RESTRICTED_PROVIDERS = new Set([...VENDOR_INSTANCES.antigravity, ...VENDOR_INSTANCES.cursor]);
 
 function ineligibleReason(candidate, use, atMs, grok, neonModels) {
+  if (ANTIGRAVITY_ONLY_USES.includes(use) && candidate.provider !== 'antigravity') {
+    return `${use} is Gemini 4 Neon's alone (gemini.judgment on antigravity): ${candidate.provider} may not take it`;
+  }
   if (candidate.provider === 'antigravity') {
     if (!ANTIGRAVITY_USES.includes(use)) {
       return `Antigravity is not for ${use}: its five uses are ${ANTIGRAVITY_USES.join(', ')} (owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026)`;
@@ -210,7 +216,7 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
     throw new Error('a cursor candidate needs a use (--use)');
   }
   const grok = candidates.some(c => c.provider === 'cursor') ? loadConfig().roles['cursor.grok'] : undefined;
-  const neonModels = NEON_ONLY_USES.includes(use) && candidates.some(c => c.provider === 'antigravity')
+  const neonModels = NEON_ONLY_USES.includes(use) && (ANTIGRAVITY_ONLY_USES.includes(use) || candidates.some(c => c.provider === 'antigravity'))
     ? loadConfig().roles['gemini.judgment'].t3_delegate.models : undefined;
   const usable = [];
   const skipped = [];
@@ -225,6 +231,15 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
     else skipped.push({ ...c, state: a.entry.state, resets_at: a.entry.resets_at ?? null, reason: a.entry.reason });
   }
   if (!usable.length) {
+    if (skipped.every(s => s.state === 'ineligible')) {
+      const neon = neonModels?.length ? `; list a Gemini 4 Neon candidate (${neonModels.join(', ')})` : '';
+      return {
+        ok: false,
+        refusal: `no eligible candidate for ${use}: ${[...new Set(skipped.map(s => s.reason))].join('; ')}${neon}`,
+        retry_after: null,
+        skipped,
+      };
+    }
     const resets = skipped.map(s => s.resets_at).filter(Boolean).map(r => ms(r, 'resets_at'));
     return {
       ok: false,

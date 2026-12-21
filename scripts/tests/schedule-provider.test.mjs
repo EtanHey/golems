@@ -232,6 +232,43 @@ test('eligibility: each of the five uses may pick Antigravity; any other use or 
   assert.deepEqual(sp.ANTIGRAVITY_USES, JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles['gemini.judgment'].use_only);
 });
 
+// AIDEV-NOTE: Codex r1 on #1671 (B1): the hold was gated only inside the Antigravity branch, so a healthy Codex or
+// Claude candidate could take it, win first place, or become Neon's fallback. Only a Neon model may take the hold.
+test('eligibility: only a Neon model can take the hold, whatever the other candidates\' usage or order', () => {
+  const HOLD = { use: 'pr-hold-third-voice' };
+  const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+  const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
+  for (const alone of [codex, opus]) {
+    const r = pickScheduleProvider(healthy, [alone], FIRE, HOLD);
+    assert.equal(r.ok, false, `${alone.provider} alone, healthy, must be refused`);
+    assert.equal(r.pick, undefined);
+    assert.deepEqual(r.skipped.map(s => s.state), ['ineligible']);
+    assert.match(r.refusal, /no eligible candidate for pr-hold-third-voice/);
+    assert.match(r.refusal, /Gemini 4 Neon/);
+  }
+  for (const order of [[neon, codex], [codex, neon], [opus, neon, codex]]) {
+    const r = pickScheduleProvider(healthy, order, FIRE, HOLD);
+    assert.deepEqual(r.pick, neon, 'only Neon can win');
+    assert.equal(r.fallback, null, 'Codex or Claude is never the fallback for the hold');
+    assert.ok(r.skipped.every(s => s.state === 'ineligible' && s.provider !== 'antigravity'));
+  }
+  // Unknown usage: a non-Neon candidate stays ineligible, and a Neon pick with unknown usage says so.
+  const unknown = { antigravity: { state: 'unknown', reason: 'stale' } };
+  const u = pickScheduleProvider(unknown, [codex, neon], FIRE, HOLD);
+  assert.deepEqual(u.pick, neon);
+  assert.equal(u.unverified, true);
+  assert.equal(u.fallback, null);
+  assert.equal(pickScheduleProvider(unknown, [codex, opus], FIRE, HOLD).ok, false);
+  // No Neon in the list: refused, naming why, even when every candidate has room.
+  const none = pickScheduleProvider(healthy, [codex, opus, flash], FIRE, HOLD);
+  assert.equal(none.ok, false);
+  assert.equal(none.retry_after, null);
+  assert.match(none.refusal, /no eligible candidate for pr-hold-third-voice/);
+  // Other work is unchanged: Codex stays eligible for every other route.
+  assert.deepEqual(pickScheduleProvider(healthy, [codex, opus], FIRE, { use: 'review' }).pick, codex);
+  assert.deepEqual(pickScheduleProvider(healthy, [codex], FIRE).pick, codex);
+});
+
 const grok = { provider: 'cursor', model: 'grok-4.7' };
 const GROK_CUTOFF = '2026-12-04T19:00:00.000Z';
 const BEFORE_GROK_CUTOFF = '2026-12-04T18:59:59.999Z';
