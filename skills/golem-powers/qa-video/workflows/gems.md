@@ -127,6 +127,9 @@ empty transcript is a mode switch, not a reason to end the visual pass.
 7. Produce a structured gems note. Every section below is **required**, in this
    order; write `none found` under a section only after the search it describes.
    A note missing a section is incomplete, in every mode, including PARTIAL exits.
+   Rows come from the transcript and the frames actually read; evidence the mode
+   lacks (frames on a PARTIAL or transcript-first gap, speech on a silent video)
+   is `NOT DETERMINED`, and the section names the unread spans it could not cover.
    - source title, URL, channel/speaker, and date if available
    - top gems with timestamps
    - **Set up early, paid off later.** Search the whole transcript and the frame
@@ -184,7 +187,9 @@ or Drive storage has succeeded.
 ## Notes
 
 - Exa or web search can be used only as a scout for whether a video is worth
-  deep extraction. The full gems workflow uses the actual transcript and frames.
+  deep extraction, and for the upstream lookups of the Coming / watch list.
+  The full gems workflow uses the actual transcript and frames; lookup results
+  stay marked as upstream evidence, apart from transcript and frame evidence.
 - For batches of 5+ videos, scout first, then run the full workflow on the top
   candidates.
 - QA and gems share media tooling, but the analysis target differs: QA looks for

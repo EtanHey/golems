@@ -38,6 +38,12 @@ def test_watch_list_never_guesses_upstream_state():
     assert 'write `not looked up` and the reason, never a guessed state' in section
 
 
+def test_rows_never_claim_unread_frames():
+    assert 'Rows come from the transcript and the frames actually read' in step7()
+    notes = flat((SKILL/'workflows/gems.md').read_text())
+    assert 'and for the upstream lookups of the Coming / watch list' in notes
+
+
 def test_agent_contract_names_the_required_sections():
     agent = flat((SKILL/'agents/video-gems.md').read_text())
     for name in REQUIRED:
