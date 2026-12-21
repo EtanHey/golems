@@ -1072,6 +1072,160 @@ class GuardedRemoveTests(unittest.TestCase):
         row.update(overrides)
         return row
 
+    # ------------------------------------------------------------ linked worktree scratch
+    def scratch_worktree(self, branch='main', parent='checkouts'):
+        local = SCRIPT.parents[1] / 'docs.local'
+        local.mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(prefix='guarded-scratch-', dir=local)
+        self.addCleanup(temp.cleanup)
+        self.scratch_home = Path(temp.name).resolve()
+        self.repo = self.scratch_home / 'main'
+        self.repo.mkdir()
+        self.repo_git('init', '--template=', '-b', branch)
+        self.repo_git('config', 'user.name', 'Fixture')
+        self.repo_git('config', 'user.email', 'fixture@example.org')
+        (self.repo / '.gitignore').write_text('*.ignored\n')
+        (self.repo / 'tracked').write_text('tracked')
+        (self.repo / 'mixed').mkdir()
+        (self.repo / 'mixed/clean').write_text('tracked child')
+        self.repo_git('add', '.')
+        self.repo_git('commit', '-m', 'published fixture')
+        self.repo_git('remote', 'add', 'origin', str(self.scratch_home / 'unused-remote'))
+        self.repo_git('update-ref', f'refs/remotes/origin/{branch}', 'HEAD')
+        self.repo_git('symbolic-ref', 'refs/remotes/origin/HEAD', f'refs/remotes/origin/{branch}')
+        linked = self.scratch_home / parent / 'linked'
+        self.repo_git('worktree', 'add', '--detach', str(linked), 'HEAD')
+        self.repo, self.main_checkout = linked, self.repo
+        self.scratch = linked / 'scratch'
+        self.scratch.mkdir()
+        (self.scratch / 'note').write_text('synthetic scratch')
+
+    def scratch_preview(self, path):
+        entries = [self.entry(path, 'worktree-scratch')]
+        # Keep receipt files outside Git as usual. Only the scratch targets live in the test checkout.
+        state = self.home / '.golems/scratch-preview'
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.child_env(), clear=True), contextlib.redirect_stdout(out):
+            code = self.module.preview(json.dumps(entries).encode(), entries, self.scratch_home, state)
+        return code, out.getvalue(), state / 'previews'
+
+    def assert_scratch_refused(self, path, why):
+        code, output, _ = self.scratch_preview(path)
+        self.assertEqual(code, 1, output)
+        self.assertIn('REFUSED\t', output)
+        self.assertIn(why, output)
+
+    def test_scratch_directory_preview(self):
+        self.scratch_worktree()
+        (self.scratch / 'link').symlink_to('note')
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        for evidence in ('ELIGIBLE', str(self.scratch), 'linked worktree', 'untracked', 'origin/main',
+                         'links stay inside', 'name and size checks passed', 'unused'):
+            self.assertIn(evidence, output)
+        self.assertTrue((self.scratch / 'note').is_file())
+
+    def test_scratch_regular_file_preview(self):
+        self.scratch_worktree(branch='master')
+        file = self.scratch / 'note'
+        self.stub('lsof', 'test "$2" = "--" && exit 1; exit 2')
+        code, output, _ = self.scratch_preview(file)
+        self.assertEqual(code, 0, output)
+        self.assertIn('origin/master', output)
+        self.assertTrue(file.is_file())
+
+    def test_scratch_tracked_descendant(self):
+        self.scratch_worktree()
+        (self.repo / 'mixed/other').write_text('untracked sibling')
+        self.assert_scratch_refused(self.repo / 'mixed', 'contains a tracked or staged path')
+
+    def test_scratch_modified_file(self):
+        self.scratch_worktree()
+        (self.repo / 'tracked').write_text('modified')
+        self.assert_scratch_refused(self.repo / 'tracked', 'contains a tracked or staged path')
+
+    def test_scratch_staged_file(self):
+        self.scratch_worktree()
+        self.repo_git('add', 'scratch/note')
+        self.assert_scratch_refused(self.scratch, 'contains a tracked or staged path')
+
+    def test_scratch_staged_deletion(self):
+        self.scratch_worktree()
+        self.repo_git('rm', '--cached', 'tracked')
+        self.assert_scratch_refused(self.repo / 'tracked', 'contains a tracked or staged path')
+
+    def test_scratch_ignored_descendant(self):
+        self.scratch_worktree()
+        (self.scratch / 'other.ignored').write_text('ignored')
+        self.assert_scratch_refused(self.scratch, 'Git status did not report only untracked paths')
+
+    def test_scratch_unpublished_head(self):
+        self.scratch_worktree()
+        self.repo_git('commit', '--allow-empty', '-m', 'only local')
+        self.assert_scratch_refused(self.scratch, 'HEAD is not reachable from origin/main')
+
+    def test_scratch_nested_git_file(self):
+        self.scratch_worktree()
+        nested = self.scratch / 'nested'
+        nested.mkdir()
+        (nested / '.git').write_text('synthetic metadata')
+        self.assert_scratch_refused(self.scratch, 'contains Git metadata')
+
+    def test_scratch_nested_git_directory(self):
+        self.scratch_worktree()
+        (self.scratch / 'nested/.git').mkdir(parents=True)
+        self.assert_scratch_refused(self.scratch, 'contains Git metadata')
+
+    def test_scratch_escaping_symlink(self):
+        self.scratch_worktree()
+        (self.scratch / 'link').symlink_to('../tracked')
+        self.assert_scratch_refused(self.scratch, 'symlink leaves the scratch directory')
+
+    def test_scratch_secret_name(self):
+        self.scratch_worktree()
+        (self.scratch / '.env').touch()
+        self.assert_scratch_refused(self.scratch, 'contains secret (.env)')
+
+    def test_scratch_session_history(self):
+        self.scratch_worktree()
+        sessions = self.scratch / 'sessions'
+        sessions.mkdir()
+        (sessions / 'example.jsonl').touch()
+        self.assert_scratch_refused(self.scratch, 'contains session history')
+
+    def test_scratch_main_checkout(self):
+        self.scratch_worktree()
+        file = self.main_checkout / 'scratch'
+        file.touch()
+        self.assert_scratch_refused(file, 'target is in the main checkout')
+
+    def test_scratch_worktree_root(self):
+        self.scratch_worktree()
+        self.assert_scratch_refused(self.repo, 'path is a Git repository root')
+
+    def test_scratch_protected_root(self):
+        self.scratch_worktree(parent='.t3/worktrees')
+        self.assert_scratch_refused(self.scratch, 'path is inside protected root ~/.t3')
+
+    def test_scratch_entry_and_size_caps(self):
+        self.scratch_worktree()
+        with mock.patch.object(self.module, 'MAX_SCRATCH_ENTRIES', 1, create=True):
+            self.assert_scratch_refused(self.scratch, 'scratch entry limit')
+        with mock.patch.object(self.module, 'MAX_SCRATCH_BYTES', 1, create=True):
+            self.assert_scratch_refused(self.scratch, 'scratch size limit')
+
+    def test_scratch_recheck_after_preview(self):
+        self.scratch_worktree()
+        code, output, previews = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        plan = json.loads(next(previews.glob('*.json')).read_text())['entries'][0]
+        self.repo_git('add', 'scratch/note')
+        with self.module.check_path(self.scratch, self.scratch_home, scratch=True) as bound:
+            self.assertEqual(self.module.tree_identity(bound)[0], plan['tree_sha256'])
+            with self.assertRaisesRegex(self.module.Refused, 'contains a tracked or staged path'):
+                self.module.recheck_worktree_scratch(bound, self.scratch_home, plan)
+        self.assertTrue((self.scratch / 'note').is_file())
+
     # ------------------------------------------------------------ retired checkouts
     def fixture_git_env(self):
         return {'HOME': str(self.home), 'PATH': os.environ.get('PATH', os.defpath),
