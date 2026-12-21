@@ -8,6 +8,8 @@
       "runner": "ci",
       "direction": "pass",
       "ceiling": true,
+      "bug_sha": "d55a60ac983ba3617cbe89aec161ebef55257dad",
+      "fix_sha": "cfe2f373c41b402a1003099330f64c34dbd6d873",
       "command": "node --test --test-name-pattern='publication boundary vocabulary' scripts/tests/boundary-prepush.test.mjs"
     },
     {
