@@ -63,17 +63,33 @@ Answer four questions, each with the evidence you read:
    folders it supports; never `rm`. Shared data, the owner's uncommitted files and anything without a
    recorded handle are never deleted.
 5. **`unwatch_pull_request`** for every PR this thread watches.
-6. **Hand back, or settle only when nothing needs the checkout.**
+6. **Schedules: cancel only the expired ones this lane made.** Run `list_scheduled_tasks` on each
+   Mac and project the lane scheduled in. Cancel one (`delete_scheduled_task`) only when all three
+   hold: this lane created it, the plan recorded its `scheduledTaskId`, and its purpose has ended.
+   A schedule the owner created, one the lane did not record, and a recurring one still serving
+   another purpose all stay. A scheduled-task run that ends snoozes to its next run and cancels
+   nothing. The receipt says `schedules cancelled: <ids>` or `schedules cancelled: none`
+   (`agent-routing/references/t3-native.md` § 4).
+7. **Worktree: preserve data, then the implementer removes its own.** Plain `git worktree remove`
+   refuses a dirty tree but deletes ignored files, `docs.local/` included. Before any removal,
+   copy every file you keep, ignored data included, out of the checkout and check the copy (`cmp` or
+   `shasum` against the original; for a SQLite DB, `sqlite3 <db> ".backup <dest>"`, then
+   `PRAGMA integrity_check` on the copy). A list of paths is not a copy. If a copy cannot be made
+   and checked, keep the worktree and escalate its path and reason to your parent. Once the lane is
+   released, remove your own worktree: `git worktree remove <path>` (never `--force`), then
+   `git worktree prune`. The receipt carries
+   `worktree: removed: <path>; proof: absent from git worktree list --porcelain after git worktree prune`.
+   The parent verifies that line and never removes a worker's worktree itself, except leftovers of
+   settled or merged lanes (`/large-plan`, cleanup receipts).
+8. **Hand back, or settle only when nothing needs the checkout.**
    - **Delegated worker** (a lead or parent started you): do not settle. Post the DROP receipt (what
-     you closed, stopped and kept, and why) to the collab or inbox your brief names, and hand back.
-     The parent verifies, harvests, removes the worktree, cancels schedules and settles you
-     (`agent-routing/references/t3-native.md` § 4).
+     you closed, stopped, kept and copied, the schedules cancelled, and the worktree proof or
+     escalation) to the collab or inbox your brief names, and hand back. The parent verifies the
+     proof, harvests and settles you (`agent-routing/references/t3-native.md` § 4).
    - **Directly invoked worker** (no parent; the owner talks to this thread): settle only after the
-     same checks: every close and stop succeeded; the schedules this thread recorded are deleted
-     (`list_scheduled_tasks`, then `delete_scheduled_task`); the worktree is removed
-     (`git worktree remove`, no `--force`, and absent from `git worktree list --porcelain`) or kept
-     with its path and reason escalated; and nothing still needs the checkout. Then
-     `t3_thread_organize` with `settle` is your last tool call, after the receipt.
+     same checks: every close and stop succeeded, steps 6 and 7 are done and in the receipt, and
+     nothing still needs the checkout. Then `t3_thread_organize` with `settle` is your last tool
+     call, after the receipt.
    - On any failure, report the blocker and stay unsettled. **A lead thread is never settled by
      catch-up** (`large-plan/workflows/collab.md` item 7, sweep precedence 1).
 

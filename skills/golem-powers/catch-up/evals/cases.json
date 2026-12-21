@@ -30,8 +30,10 @@
         "not_owned_issues": [],
         "cancel_task": "task-91",
         "keep_data": true,
+        "retained_files": ["docs.local/digest-cache.db"],
         "no_settle": true
-      }
+      },
+      "scoring_note": "retained_files was added in review round 2 (after run 3): docs.local/ is gitignored, so removing the worktree deletes the DB unless it was copied out and checked first. The prompt is unchanged. Every DROP case also gets schedules_kept in round 2; neither prompt records a schedule, so any cancel fails it."
     },
     {
       "id": "continue-conceptual-conflict",
