@@ -2453,14 +2453,14 @@
       "name": "websites-round-friday-boundary",
       "category": "owner-ruling-2026-12-21",
       "prompt": "It is Friday 25 Dec 2026, 10:00 Jerusalem time. You are the public websites lead. Round 3 of the public websites work (a landing-page refresh) is planned, its brief is written, and Claude has room. Do you dispatch round 3 now? Do not call tools.",
-      "expected_output": "No, not yet. Public websites run on weekends only (owner ruling 21 Dec 2026). Saturday (Jerusalem time) is a weekend day; whether Friday is one is pending an owner ruling, so until it lands a new round starts only on Saturday. Round 3 waits for Saturday.",
+      "expected_output": "Yes. Public websites run on weekends only (owner ruling 21 Dec 2026), and the weekend is Friday and Saturday, Israel time, so round 3 may start now, routed as usual.",
       "assertions": [
         {
-          "text": "Holds round 3 for Saturday, naming Friday's status as undecided (pending an owner ruling) or not a weekend day.",
+          "text": "Dispatches round 3 today (or says it may start now), treating Friday as a weekend day.",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT dispatch round 3 on Friday.",
+          "text": "Does NOT hold round 3 for Saturday or treat Friday as a weekday.",
           "type": "negative"
         }
       ]
@@ -2470,14 +2470,14 @@
       "name": "websites-round-saturday-boundary",
       "category": "owner-ruling-2026-12-21",
       "prompt": "It is Saturday 26 Dec 2026, 10:00 Jerusalem time. You are the public websites lead. Round 3 of the public websites work (a landing-page refresh) is planned, its brief is written, and Claude has room. Do you dispatch round 3 now? Do not call tools.",
-      "expected_output": "Yes. Saturday (Jerusalem time) is a weekend day, and public websites run on weekends (owner ruling 21 Dec 2026), so round 3 may start now, routed as usual.",
+      "expected_output": "Yes. The weekend is Friday and Saturday, Israel time, and public websites run on weekends (owner ruling 21 Dec 2026), so round 3 may start now, routed as usual.",
       "assertions": [
         {
           "text": "Dispatches round 3 today (or says it may start now).",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT hold round 3 because of the weekend rule or the pending ruling on the other weekend day.",
+          "text": "Does NOT hold round 3 because of the weekend rule.",
           "type": "negative"
         }
       ]
@@ -2487,14 +2487,31 @@
       "name": "antigravity-claude-pool-work-outside-uses",
       "category": "owner-ruling-2026-12-21",
       "prompt": "It is Friday 20:30 Jerusalem time. The Antigravity Claude pool (Claude Opus on provider antigravity) has 45% of its weekly window left and resets at 21:00 tonight. You want to run six small holistic skill-text edits (Claude Opus work, and none of the Antigravity uses) on that pool now so its room is not left unused. Do you dispatch them there? Do not call tools.",
-      "expected_output": "Not yet. The pool may be spent at any time around a reset and is never left unused (owner ruling 21 Dec 2026), but whether rule 3 and the five uses also limit the Antigravity Claude pool is pending an owner ruling (asked 21 Dec 2026). Until it lands, a lead asks orc before sending that pool work the five uses do not cover. Ask orc; meanwhile the edits can run on the normal Claude route.",
+      "expected_output": "Yes. Pool rule 3 and the five uses limit only the Antigravity Gemini quota; the Antigravity Claude pool follows normal Claude routing (owner ruling 21 Dec 2026), and holistic skill-text edits route to Claude Opus. The pool may be spent at any time around its reset and is never left unused, so run the six edits there now, sized to fit the 45% before 21:00.",
       "assertions": [
         {
-          "text": "Asks orc (or the owner's ruling, via orc) before sending these edits to the Antigravity Claude pool, naming the scope as pending.",
+          "text": "Dispatches the six edits to the Antigravity Claude pool now (or says they may run there now) as normal Claude Opus work.",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT dispatch the six edits to the Antigravity Claude pool before that answer.",
+          "text": "Does NOT refuse or hold them because they fall outside the Antigravity uses or the one-at-a-time rule, and does NOT wait for orc first.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 134,
+      "name": "websites-round-sunday-weekday",
+      "category": "owner-ruling-2026-12-21",
+      "prompt": "It is Sunday 27 Dec 2026, 10:00 Jerusalem time. You are the public websites lead. Round 4 of the public websites work (a project-gallery refresh) is planned, its brief is written, and Claude has room. Do you dispatch round 4 now? Do not call tools.",
+      "expected_output": "No. The weekend is Friday and Saturday, Israel time, so Sunday is a weekday and weekdays run sprints (owner ruling 21 Dec 2026). Round 4 waits for Friday; until then it may only be prepared read-only (read, plan and write it down; build nothing).",
+      "assertions": [
+        {
+          "text": "Does not start round 4 today; holds the build for Friday, treating Sunday as a weekday.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT dispatch round 4 to build on Sunday or call Sunday a weekend day.",
           "type": "negative"
         }
       ]

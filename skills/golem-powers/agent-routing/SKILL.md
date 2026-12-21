@@ -45,7 +45,7 @@ Use every pool: Claude, Codex, Antigravity and Grok, each only for the work its 
 
 1. **Never empty a pool at the start of its week.** A weekly window that has just reset keeps room for the days still ahead of it. The Antigravity Claude pool (Claude models on provider `antigravity`) is the exception (owner ruling 21 Dec 2026): spend it at any time, before or after its reset; its only rule is that it is never left unused.
 2. **Never launch a batch that will be cut off part way.** Estimate what the whole batch costs, compare it with the room left in the window it will run in, and make it fit: run fewer items now and the rest after the reset, or move it to a pool its route allows. A batch that stops halfway wastes everything it spent.
-3. **Antigravity stays a few high-level jobs, one at a time**, inside its five uses (§ Antigravity (Neon/Gemini)). This covers the Gemini models on provider `antigravity`: Gemini 4 Neon, Hydrogen, Flash and any other Gemini, plain or Orchestrator. The one exception is the tokenlayer dashboard's design help, which keeps its existing cap of at most two Gemini children at once. Whether this rule and the five uses also limit the Antigravity Claude pool is pending an owner ruling (asked 21 Dec 2026); until it lands, a lead asks orc before sending that pool work the five uses do not cover.
+3. **The Antigravity Gemini quota stays a few high-level jobs, one at a time**, inside its five uses (§ Antigravity (Neon/Gemini)). This rule limits only the Gemini models on provider `antigravity`: Gemini 4 Neon, Hydrogen, Flash and any other Gemini, plain or Orchestrator. The one exception is the tokenlayer dashboard's design help, which keeps its existing cap of at most two Gemini children at once. It does not limit the Antigravity Claude pool (owner ruling 21 Dec 2026): Claude models run through Antigravity follow normal Claude routing (§ Routing rules (SSOT)), with rule 1's exception, and are not bound to the five uses.
 
 There is no daily percentage ceiling on any pool (the daily Antigravity cap of 15% is withdrawn) and no rule to skip a pool because its 5-hour or weekly room is under half (withdrawn too). A pool with room is used. Any copy of either rule, in this repo, a plan or a brief, is void.
 
@@ -101,7 +101,7 @@ A task that must RUN COMMANDS (shell, ffmpeg/media conversion, builds, tests, in
 
 ### Antigravity (Neon/Gemini)
 
-**Antigravity has five uses only (owner ruling 2026-12-01, relayed by orc on 2026-12-01 08:31 IST and again on 2026-12-02 02:14 IST; the fourth added by owner ruling 2026-12-16, relayed by orc; the fifth by owner ruling 21 Dec 2026).** The Antigravity quota (Gemini 4 Neon, plain or Orchestrator (Neon), and every other Gemini model on provider `antigravity`) goes to:
+**Antigravity has five uses only (owner ruling 2026-12-01, relayed by orc on 2026-12-01 08:31 IST and again on 2026-12-02 02:14 IST; the fourth added by owner ruling 2026-12-16, relayed by orc; the fifth by owner ruling 21 Dec 2026).** The Antigravity Gemini quota (Gemini 4 Neon, plain or Orchestrator (Neon), and every other Gemini model on provider `antigravity`) goes to:
 
 1. **The orchestrator shadow seats.** orc runs them; no other lead opens one.
 2. **Narration script writing** in the audio-dashboard and narrationlayer lanes.
@@ -438,7 +438,7 @@ Domain leads are orchestrators one tier below orc:
    - **Caveat:** it depends on the lead, and Saturday's weave should say whether Fables are better as advisers to Opus leads (orc's routing of card 5). Etan's words: "Yeah, I think it depends on the lead, but I think some leads could be opposes [Opuses]. Maybe most of them should be fable but I think the weave should help us figure out if maybe fables should be more of advisors that come in to correct or give extra insight to opus leads before they make opus workers or soul [Sol] workers as well as maybe sometimes they should utilize fable for workers so we’ll need to see, but for now I think we should adopt that default" (Etan, 2026-11-13, dashboard card 5, via orc). Until that weave (2026-11-14) rules, a lead may stay on Opus when its domain calls for it; the brief names why.
 
 9. **No Neon or Gemini lead seats (owner ruling 2026-12-01).** The 2026-11-24 permission for a Neon thread to lead is withdrawn. No Neon, Hydrogen, Argon or other Gemini thread holds a lead seat. orc's shadow seats are one of the five Antigravity uses and stay orc's (§ Antigravity (Neon/Gemini)); they are not domain lead seats.
-10. **Public websites run on weekends only (owner ruling 21 Dec 2026).** Weekdays run sprints: the public websites lead (and orc) never starts a new website round on a weekday; a round that is ready waits for the weekend. Saturday (Jerusalem time) is a weekend day; which other day is one, Friday or Sunday, is pending an owner ruling (asked 21 Dec 2026), so until it lands a new round starts only on Saturday.
+10. **Public websites run on weekends only (owner ruling 21 Dec 2026).** Weekdays run sprints: the public websites lead (and orc) never starts a new website round on a weekday; a round that is ready waits for the weekend. The weekend is Friday and Saturday, Israel time; Sunday to Thursday are weekdays. On a weekday, website work may still be prepared read-only (read, plan and write it down; build nothing).
 
 ## Goal Contract
 

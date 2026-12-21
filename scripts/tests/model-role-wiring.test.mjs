@@ -276,11 +276,15 @@ test('pool usage states the owner rule once and withdraws the ceiling and half r
   assert.doesNotMatch(pools, /limit is unchanged/);
   assert.match(skill, /Design help only: at most two Gemini children/);
   assert.equal(skill.split('### Using the pools').length, 2, 'the rule is stated once');
-  // Codex r1 on #1671 (B2): rule 3 names the Gemini models it covers; its reach over the Claude pool awaits a ruling.
-  for (const rule of ['This covers the Gemini models on provider `antigravity`: Gemini 4 Neon, Hydrogen, Flash and any other Gemini',
-    'Whether this rule and the five uses also limit the Antigravity Claude pool is pending an owner ruling (asked 21 Dec 2026)',
-    'a lead asks orc before sending that pool work the five uses do not cover']) assert.ok(pools.includes(rule), rule);
-  assert.equal(skill.split('Antigravity Claude pool').length, 3, 'the pool rule and its pending scope, nowhere else');
+  // Codex r1 on #1671 (B2), owner ruling 21 Dec 2026: rule 3 limits the Antigravity Gemini quota only, naming
+  // its models; the Antigravity Claude pool follows normal Claude routing.
+  for (const rule of ['**The Antigravity Gemini quota stays a few high-level jobs, one at a time**',
+    'This rule limits only the Gemini models on provider `antigravity`: Gemini 4 Neon, Hydrogen, Flash and any other Gemini',
+    'It does not limit the Antigravity Claude pool (owner ruling 21 Dec 2026): Claude models run through Antigravity follow normal Claude routing']) assert.ok(pools.includes(rule), rule);
+  assert.doesNotMatch(skill, /pending an owner ruling/, 'the deferral is replaced by the ruling');
+  assert.match(skill, /The Antigravity Gemini quota \(Gemini 4 Neon, plain or Orchestrator/);
+  assert.doesNotMatch(skill, /Antigravity quota/, 'the two are named apart: Antigravity Gemini quota, Antigravity Claude pool');
+  assert.equal(skill.split('Antigravity Claude pool').length, 3, 'the pool exception and rule 3, nowhere else');
 });
 
 test('public websites rounds start on weekends only (owner ruling 21 Dec 2026)', () => {
@@ -291,8 +295,9 @@ test('public websites rounds start on weekends only (owner ruling 21 Dec 2026)',
   assert.match(line[0], /owner ruling 21 Dec 2026/);
   assert.match(line[0], /Weekdays run sprints: the public websites lead \(and orc\) never starts a new website round on a weekday/);
   assert.equal(skill.split('weekends only').length, 2, 'the weekend rule is stated once');
-  // Codex r1 on #1671 (B3): Saturday is named, with its clock; the other weekend day awaits a ruling.
-  assert.match(line[0], /Saturday \(Jerusalem time\) is a weekend day; which other day is one, Friday or Sunday, is pending an owner ruling \(asked 21 Dec 2026\), so until it lands a new round starts only on Saturday/);
+  // Codex r1 on #1671 (B3), owner ruling 21 Dec 2026: the weekend days and their clock are named; weekday prep stays read-only.
+  assert.match(line[0], /The weekend is Friday and Saturday, Israel time; Sunday to Thursday are weekdays\./);
+  assert.match(line[0], /On a weekday, website work may still be prepared read-only \(read, plan and write it down; build nothing\)/);
 });
 
 test('routing SSOT carries the dated flip trial, risk-sized review and the Codex model list', () => {
