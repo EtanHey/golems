@@ -161,7 +161,27 @@ The opt-in `.githooks/pre-push` runs the package suite, CI ratchet rows, then `s
   `scripts/ratchet/python/.python-version` and `requirements.txt` (the one place pytest and
   pyflakes are pinned) and kept in `~/.local/state/golems/ratchet-python/`. Every row of that run
   gets the interpreter first on PATH and in `PYTHON_BIN`, as in CI, because a row can reach
-  `python3` indirectly. Row commands are unchanged. The interpreter must import every pin; when
+  `python3` indirectly. Row commands are unchanged. A row that reaches `python3` only through the
+  files it runs is listed in `INDIRECT_PYTHON_ROWS` (in `python-env.mjs`) and is a Python row too.
+  `scripts/ratchet/python-reach.mjs` follows each row's command through local imports and script
+  paths, transitively and through symlinks, and the test fails when a row reaches Python unlisted.
+  Two reviewed inventories sit beside it, and the test fails when an entry stops being reached:
+  `NOT_EXECUTED_EDGES` (a path that names a fixture's own copy, not this repo's file), and
+  `HOST_INTERPRETER_INSPECTION`. The status wrappers `hooks-status` and `live-hooks-status` are on
+  the second, not the first: `install-hooks.mjs --status` and `hook-interpreters.mjs` run host
+  interpreter candidates only to inspect them (their version, and with `-I` and the stdlib only, the
+  Codex config and the Firecrawl plan). That host interpreter is what those rows measure, and no
+  pinned package is needed; Python workloads run only under `--apply`, which no row passes.
+- **The managed environment's lock and layout.** `<name>.current` is a symlink to one tree under
+  `trees/`. A published tree is never changed or deleted: a repair builds a new tree and switches
+  the link with one rename, so a run reading the old tree is never cut off. Building, publishing and
+  revalidating happen under `<name>.current.lock`, a directory that appears atomically with its
+  owner record (pid, process start time, random token). Age never revokes it. It is taken over only
+  when its owner is provably gone (no such pid, or the pid now belongs to a process with another
+  start time), by renaming it to `.dead-<owner token>`. Those tombstones are never removed, so of
+  two runs that saw the same dead owner only one can take over. A run releases the lock only while
+  its record is still the run's own. Only the lock's disappearance is retried; any other error
+  reading it surfaces as CANNOT RUN HERE `python`, and a failed cleanup never skips the release. The interpreter must import every pin; when
   none does (no uv, a failed build, a `PYTHON_BIN` without pytest), each Python row reads
   `CANNOT RUN HERE <tool>` with the fix, and pre-push refuses the push. There is no fallback to a
   bare `python3`.
