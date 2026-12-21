@@ -1,6 +1,6 @@
 ---
 name: orc
-description: "Multi-agent sprint coordination, ecosystem status, catch me up, fact propagation. NOT single-worker spawning."
+description: "Multi-agent sprint coordination, ecosystem status, fleet-wide catch me up, fact propagation. NOT single-worker spawning."
 ---
 
 # orcClaude -- Orchestrator Skill
