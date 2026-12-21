@@ -41,6 +41,28 @@ function loadCorpus() {
   }
   return { docs, evals };
 }
+
+test("thread-group evals cover active workers, ungrouping, and local evidence", () => {
+  const { docs, evals } = loadCorpus();
+  const localGrouping = /grouping works only for threads on this Mac.+gate refuses group with a linked environmentId.+worker on the other Mac stays ungrouped/i;
+  const groups = flat(section(docs["agent-routing/references/t3-native.md"], "### Thread groups"));
+  expect(groups.replaceAll("`", "")).toMatch(localGrouping);
+  const groupCases = new Map(evals["agent-routing"].filter(c => c.category === "t3-thread-groups")
+    .map(c => [c.id, c]));
+  for (const [id, expectation] of [
+    [118, localGrouping],
+    [119, /lead stays ungrouped.+no top-level worker/i],
+    [120, /running top-level worker.+owner-created lead stays ungrouped/i],
+    [121, /delegate child stays ungrouped/i],
+    [122, /ungroup.+lead.+same turn.+last worker settles/i],
+  ]) {
+    const scenario = groupCases.get(id);
+    expect(scenario?.expected_output).toMatch(expectation);
+    expect(scenario.assertions.some(a => a.type === "behavioral")).toBe(true);
+    expect(scenario.assertions.some(a => a.type === "negative")).toBe(true);
+  }
+  expect(groupCases.get(123)?.expected_output).toMatch(/leave coach pinned and ungrouped/i);
+});
 const flat = (text) => text.replace(/\s+/g, " ");
 // Raw-text section: from a heading line to the next heading of the same or higher level.
 function section(text, heading) {
