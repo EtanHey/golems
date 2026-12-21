@@ -317,6 +317,10 @@ setup_raw_session() {
   printf 'raw type:user transcript excerpt\n' > "$1/session.txt"
 }
 
+setup_session_vocabulary() {
+  printf '// Read the %s %s.\n' session transcript > "$1/comment.js"
+}
+
 setup_client_generic() {
   printf 'client name: Example Customer\n' > "$1/client.txt"
 }

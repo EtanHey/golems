@@ -204,7 +204,15 @@ try {
               }
               return '';
             });
-            if (rule.patterns.some(re => { re.lastIndex = 0; return re.test(text); })) throw new Error(`publication violation (${name}); content withheld`);
+            if (rule.patterns.some(re => { re.lastIndex = 0; return re.test(text); })) {
+              let remedy = '';
+              if (name === 'publication-operational-data') {
+                remedy = '; remove private operational data or, for your own synthetic examples, reword the prose or use a portable fixture path';
+              } else if (name === 'push-raw-session') {
+                remedy = '; remove the private record or use a synthetic fixture without the session envelope';
+              }
+              throw new Error(`publication violation (${name}); content withheld${remedy}`);
+            }
           }
         }
       }
