@@ -393,8 +393,8 @@ def validate(admission, images):
     return row
 
 
-def check(work, transcript, provider_sessions=(), *, read_thread=None, read_hub=None):
-    """Only fresh native evidence can earn gathering; local summaries never do."""
+def check(work, transcript, *, read_thread=None):
+    """Only receipts re-derived from T3 state can earn gathering; local summaries never do."""
     work = Path(work).resolve()
     try:
         admission = validate(work/'visual/cost-admission.json', [])
@@ -409,18 +409,14 @@ def check(work, transcript, provider_sessions=(), *, read_thread=None, read_hub=
                 if (row.get('provider') != 't3-attachment' or row.get('run_id') != admission['run_id']
                         or row.get('exit_code') != 0 or row.get('failure')):
                     continue
-                for session in provider_sessions:
-                    if Path(session).stem != row.get('provider_session_id'):
-                        continue
-                    verified = reader.verify(work, row, session, **({'read_thread': read_thread} if read_thread else {}),
-                                             **({'read_hub': read_hub} if read_hub else {}))
-                    if any(row.get(k) != verified[k] for k in verified):
-                        continue  # Hashes/counts/findings must match the fresh source, not the receipt.
-                    for image in verified['image_sha256']:
-                        image = Path(image).resolve()
-                        if (str(image) in allowed and image.is_relative_to(work)
-                                and 'must-read' not in image.relative_to(work).parts):
-                            return
+                verified = reader.verify(work, row, **({'read_thread': read_thread} if read_thread else {}))
+                if any(row.get(k) != verified[k] for k in verified):
+                    continue  # Hashes/counts/findings must match the T3 source, not the receipt.
+                for image in verified['image_sha256']:
+                    image = Path(image).resolve()
+                    if (str(image) in allowed and image.is_relative_to(work)
+                            and 'must-read' not in image.relative_to(work).parts):
+                        return
             except (OSError, ValueError, TypeError, AttributeError, KeyError, StopIteration,
                     subprocess.SubprocessError):
                 continue
@@ -462,10 +458,12 @@ def main():
               max_weekly_pct=a.max_weekly_pct, max_stills=a.max_stills)
     else:
         p = argparse.ArgumentParser()
+        if any(arg == '--provider-session' or arg.startswith('--provider-session=') for arg in sys.argv[1:]):
+            raise ValueError('REMOVED: --provider-session is gone; finalize re-derives receipts from T3 state '
+                             'only (see references/t3-image-reader.md step 7)')
         p.add_argument('work'); p.add_argument('transcript')
-        p.add_argument('--provider-session', action='append', default=[])
         a = p.parse_args()
-        check(a.work, a.transcript, a.provider_session)
+        check(a.work, a.transcript)
 
 
 if __name__ == '__main__':

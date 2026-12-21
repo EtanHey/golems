@@ -77,16 +77,15 @@ targeted debrief still paths. This writes `visual/cost-admission.json` as ADMITT
 `default.sh gather` returns NEEDS_READERS; it launches no model. Validate the same admission before every window attachment upload with
 `reader-policy.py validate <admission> <all window paths>`. Admission accumulates images and
 cannot shrink within a run. Keep each window's child link, attachment IDs, hashes, model,
-text findings and exported T3 activity in `visual/t3/`. To save activity, call MCP
-`t3_thread_read` with `view: "activity", afterPosition: -1, runLimit: 50,
-limit: 100, maxCharsPerItem: 20000`; follow every
-`nextPosition` while `hasMore`, then write the ordered `structuredContent` pages
-as one JSON array to `visual/t3/<window>/activity.json` with your file-write tool.
-There is no CLI activity-export command. Pass that array file directly to
-`t3-read-receipt.py`; the [reader reference](references/t3-image-reader.md) gives
-exact call parameters and completeness rules. Record its receipt with
-`t3-read-receipt.py` as described in the reader reference. Finalize independently re-derives the receipt from fresh T3 state and the parent-selected live provider session; pass --provider-session for each child. A receipt file alone never counts. It requires a successful
-current-run native read; a readiness message or upload acceptance is not a read.
+text findings in `visual/t3/`. Record each window's receipt from T3 state only:
+`t3-read-receipt.py <workdir> <send.json> <findings.json>` reads the child with
+`t3 thread show --json` itself and saves that read, so no agent retypes T3 JSON.
+Only when the t3 CLI cannot answer, pass `--activity` with the saved
+`t3_thread_read` activity pages. The [reader reference](references/t3-image-reader.md)
+step 6 says exactly what counts as proof and what it cannot show. Finalize
+independently re-derives every receipt from fresh T3 state. A receipt file alone
+never counts. It requires a successful current-run native read; a readiness
+message or upload acceptance is not a read.
 
 ## Visual-first exhaustive override (gems / debrief / review)
 

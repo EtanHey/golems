@@ -1,10 +1,9 @@
 """Adverse cases from the first independent review; no live inference."""
 import json
-from pathlib import Path
 
 import pytest
 
-from test_t3_read_receipt import fixture, record, receipt, check, trusted_parent
+from test_t3_read_receipt import fixture, record, receipt, trusted_parent, unavailable
 
 
 def test_handwritten_minimal_receipt_cannot_finalize(tmp_path):
@@ -21,13 +20,13 @@ def test_handwritten_minimal_receipt_cannot_finalize(tmp_path):
 def test_execution_activity_type_fails_closed(tmp_path, kind):
     image, activity, send = fixture(tmp_path)
     activity['items'].append({'runId': 'r', 'type': kind})
-    with pytest.raises(ValueError): record(tmp_path, image, activity, send)
+    with pytest.raises(ValueError): record(tmp_path, image, activity, send, saved=True, read_thread=unavailable)
 
 
 def test_checkpoint_with_changes_fails_closed(tmp_path):
     image, activity, send = fixture(tmp_path)
     activity['items'].append({'runId': 'r', 'type': 'checkpoint', 'text': '["written-file"]'})
-    with pytest.raises(ValueError): record(tmp_path, image, activity, send)
+    with pytest.raises(ValueError): record(tmp_path, image, activity, send, saved=True, read_thread=unavailable)
 
 
 def test_no_proven_attachment_cannot_earn_read(tmp_path):

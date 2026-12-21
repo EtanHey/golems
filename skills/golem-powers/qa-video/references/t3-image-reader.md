@@ -60,80 +60,100 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    Reference crops count in the eight and must be admitted too. Readiness or upload
    acceptance is not a read. Respect remaining call/stage/parent deadlines, cancel
    an expired owned task, preserve partial text and unread IDs; no shell fallback.
-6. Save the activity with the **T3 MCP tool**, not a CLI activity-export command
-   (there is no such CLI command). Call
-   `t3_thread_read({threadId: childThreadId, view: "activity", afterPosition: -1,
-   limit: 100, maxCharsPerItem: 20000, runLimit: 50})` on the child's environment.
-   Save its `structuredContent` object verbatim as the first element of a JSON
-   array. While `hasMore` is true, call the same tool with
-   `afterPosition: previous.nextPosition` and append each page in returned order.
-   Start at -1, never the newest-first default. Keep all items and recentRuns.
-   Use your file-write tool (or a quoted heredoc with the literal returned JSON)
-   to write that array to `<workdir>/visual/t3/<window>/activity.json`. Do not
-   concatenate bare JSON objects: the file must be one valid JSON array. The
-   receipt command below accepts this array directly, including pages wrapped
-   in `structuredContent`; no manual flattening or fabricated metadata needed.
-   Missing/repeated/out-of-order pages or changing thread/run metadata fail
-   closed. Truncated user/assistant evidence must be fetched in full; if that
-   cannot fit this export path, stop NEEDS_READERS rather than omit it. The
-   fresh run-window check also refuses exports missing older recentRuns.
+6. Receipt each window from **T3 state only**. Save the child's JSON reply as an
+   opaque-ID-to-finding map in `findings.json` beside `send.json`, then run
+   `t3-read-receipt.py <workdir> <send.json> <findings.json>` from the parent
+   thread. The script reads the child itself with `t3 thread show <child> --json`
+   and saves that read as `t3-state.json` beside `send.json` and inside the
+   receipt; no agent retypes or transcribes any T3 JSON. It never reads an agent
+   session folder, and no step of this skill needs one.
 
-   The export threadId must equal the attachment send threadId.
-   Required user/assistant fields are allowlisted and matched to fresh messages.
-   Only the observed pure-narration types `reasoning` and `system_notice` are
-   skipped; neither can earn reads. Every other unknown non-message type is
-   refused, including future types. Execution kinds `command_execution`,
-   `file_change`, `dynamic_tool`, `subagent`, MCP/tool and web kinds are refused,
-   except T3's exact observed
-   Workspace ready preparation record before every provider user turn.
-   Checkpoint text must remain exactly `[]`. Provider-session tool use and
-   unknown records/content still fail closed. Save the returned JSON findings
-   as an opaque-ID-to-finding map. Locate the child's actual provider session from
-   its own T3 worktree's Claude project directory, not a copied or child-written log.
-   The passed file must be the ONLY `*.jsonl` in that project folder; any second
-   file (even empty or outside the run window) means NEEDS_READERS. The parent
-   rechecks this after the hub read, so a newly planted file also revokes evidence.
-   Run `t3-read-receipt.py <workdir> <activity.json> <send.json> <findings.json>
-   --provider-session <canonical live .claude/projects/.../session.jsonl>`.
-   Named Claude overrides require --named-model plus --override-reason; live model
-   must match. Other providers stop NEEDS_READERS until a live-source parser can
-   prove their attachment bytes; an export or prose claim cannot substitute.
+   **What counts as proof.** A window is receipted only when all of these hold:
+   - *The bytes:* each attachment's `sha256`, `sizeBytes` and `mimeType` in
+     the parent's saved `send.json` equal the admitted upload file, which
+     `reader-policy.py` re-hashes from disk at record time and again after the
+     T3 read.
+   - *The send:* `send.json` is the saved `t3_thread_send_attachments` result
+     (with its input `attachments`), and its `messageId` carries T3's
+     `message:mcp:attachments:` prefix; 1..8 unique attachments.
+   - *The dispatch:* T3 records the child as a `subagent` whose
+     `parentThreadId` is this thread (`T3CODE_THREAD_ID`), created after this
+     run's admission, completed, no active run, on the pinned model and
+     provider, with `latestRunId` equal to the send's run.
+   - *The order:* every child run is exactly one user message then one reply;
+     the attachment run is the last run; `runCount` matches.
+   - *The prompt:* the attachment message lists the opaque IDs as whole tokens
+     in send order, and holds no admission run ID or image path.
+   - *The reply:* the reply in that same run parses as
+     `{"images":[{"id","finding"}]}`, one non-empty finding per ID in order,
+     equal to `findings.json`. `NOT DETERMINED` findings do not count as reads.
+   - *No other activity:* T3's `itemCount` must be exactly three items per run
+     (message, reply, checkpoint) plus one workspace-preparation item when the
+     child has its own worktree. Any other item (a tool call, for example) is
+     unclassified and refused, unless saved activity pages (below) show it is
+     `reasoning` or `system_notice`.
+   - *Isolation:* a child with its own worktree must not hold the parent
+     workdir. Children may share one checkout; the item count proves they ran
+     no tools there.
+
+   **What this cannot show.** A provider session file held the base64 image
+   blocks the model actually received, so it proved the model's context held
+   these bytes. Neither T3 read (`t3 thread show` nor `t3_thread_read`) returns
+   a message's attachments, so the bytes binding rests on the parent's own
+   saved send result: the upload it prepared from the admitted file and the
+   attachment `messageId` T3 returned. With saved activity pages, that
+   `messageId` is matched to the attachment run's user message in T3; with the
+   CLI read alone, the run, its prompt and its reply are matched, not the
+   message ID. T3 state proves the child got that message, in that run, and
+   answered it, after it, with per-ID findings and no tool activity. It cannot
+   show the image survived inside the model's context (for example, if the
+   provider silently dropped or downscaled it), and it binds no per-request hub
+   row, because the hub is keyed by the provider session ID T3 does not expose.
+   That is enough here because the child gets opaque IDs only, never paths, and
+   has no tool activity, so a correct per-ID description can only come from the
+   attachments. The gatherer contract tells it to answer NOT DETERMINED rather
+   than guess, and the judge still checks findings against the cited frames.
+
+   **Fallback when the t3 CLI cannot answer** (for example, on another
+   machine): pass `--activity <workdir>/visual/t3/<window>/activity.json`, the
+   saved `t3_thread_read({threadId, view: "activity", afterPosition: -1,
+   limit: 100, maxCharsPerItem: 20000, runLimit: 50})` pages, saved verbatim
+   in order as one JSON array while following `nextPosition`. The script
+   verifies those pages instead: complete and in order, the thread and run
+   metadata, the allowlisted item types (only `reasoning` and `system_notice`
+   skipped; every execution or unknown type, truncated text, or changed
+   checkpoint refused; T3's exact Workspace ready record allowed), the send
+   `messageId` as the attachment run's user message, the executed model, and
+   every check above. When the CLI does answer and `--activity` is also given,
+   both must agree message for message, and the pages must hold every T3 item.
+   Never hand-write or retype these pages; if they cannot be saved verbatim,
+   stop NEEDS_READERS.
+
+   Named Claude overrides require --named-model plus --override-reason; T3's
+   model must match. Other providers stop NEEDS_READERS until their T3 item
+   shape is observed. The old session-file flag is refused with `REMOVED`, so
+   an older command fails loudly.
 7. **Finalization never trusts a receipt, helper result, summary or saved image-read
-   transcript by itself.** Pass the parent-selected live provider session(s) again:
-   `reader-policy.py <workdir> <judge-session.jsonl> --provider-session <live path>`
-   (repeat the flag per child). `default.sh finalize` forwards these trailing flags.
-   At EVERY check the parent runs a fresh read-only `t3 thread show --json`, checks
-   its actual child relationship/current completed run and matches messages to the
-   live provider session. Activity items, requestedAt/completedAt/executedModel
-   and named-model override/reason are still from the parent-saved export/receipt;
-   they are not fresh T3 run metadata or authenticated override approval. The
-   saved run windows must cover every fresh user/assistant turn and stay within
-   admission start and fresh thread.updatedAt, with no overlaps. Image IDs must
-   match whole tokens in first-occurrence order, never substrings. It proves exactly one image block per claimed image,
-   byte size/MIME/SHA256 and ordered opaque IDs, derives findings from that same
-   response, refuses tools/unknown record and content types, then revalidates
-   admission after the read. Receipt evidence hashes/counts must match this fresh
-   derivation. Embedded exports or hand-written receipt fields alone never count.
-   Without the live source or this parent's T3CODE_THREAD_ID, fail closed. These
-   are same-user custody checks, not authentication against arbitrary host-UID
-   tampering. Minimum reads still exclude judge-only pointer images and do not
-   replace the full-coverage/per-finding gates.
-8. Session binding is mandatory, not a billing annotation. At EVERY verify() and
-   check() the parent reads tokenlayer.proxy_usage read-only from the traced hub
-   (ClickHouse configuration in ~/.config/tokenlayer/clickhouse.env or process
-   CLICKHOUSE_* settings; no credentials are printed or written). Exactly one
-   unique successful OAuth request is required per fresh T3 user/assistant turn,
-   inside its bounded saved run window, with this provider session UUID and exact
-   model. Missing, extra, duplicate, mismatched, non-OAuth or unavailable hub rows
-   mean REFUSE/NEEDS_READERS; never retry model inference to create proof. Hub
-   ingestion can lag, so a later parent check may be needed, with no bypass.
-   Billing remains subscription through the traced hub, no loaded model API key
-   or paid eval. Retain only these safe fields:
-   timestamp, model, auth_type=oauth, status and opaque IDs only, no keys/tokens.
-   Missing rows/billing stays UNKNOWN. Per-window proof carries child link,
-   pin/executed model, checkout isolation, cost allowance, admission hashes,
-   attachments, T3 exports, live source location, derived receipts and hub rows.
-   Harvest before cancelling task handles and settling only owned children.
+   transcript by itself.** Run `default.sh finalize` (or
+   `reader-policy.py <workdir> <judge-session.jsonl>`) from the parent thread.
+   At EVERY check it re-derives each receipt from T3 state exactly as step 6
+   does: a fresh `t3 thread show --json` of each child, or that receipt's saved
+   activity pages when the CLI cannot answer, plus the admitted bytes re-hashed
+   from disk. Receipt hashes, counts, findings and evidence hash must equal this
+   fresh derivation; embedded exports or hand-written receipt fields alone
+   never count. Named-model override/reason are still parent-saved claims, not
+   authenticated approval. Without a T3 source or this parent's
+   T3CODE_THREAD_ID, fail closed. These are same-user custody checks, not
+   authentication against arbitrary host-UID tampering. Minimum reads still
+   exclude judge-only pointer images and do not replace the
+   full-coverage/per-finding gates.
+8. Per-window proof carries the child thread ID, pinned model, checkout
+   isolation, cost allowance, admission hashes, attachments, the saved T3 read
+   (`t3-state.json`) or activity pages, and the derived receipt. Billing stays
+   subscription through the traced hub, with no loaded model API key or paid
+   eval; usage you cannot see stays UNKNOWN. Never retry model inference to
+   create proof. Harvest before cancelling task handles and settling only owned
+   children.
 
 Legacy visual-batch.py / claude-image-helper.py fixtures are retained for their
 historical evaluation harnesses. They cannot earn QA gathering evidence or serve
