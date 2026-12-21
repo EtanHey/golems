@@ -86,6 +86,46 @@ load lib/worktree-gc-fixtures
     [[ "$(git -C "$repo" worktree list --porcelain)" != *"$worktree"* ]]
 }
 
+@test "apply keeps an eligible worktree with an active KEEP marker" {
+  repo="$(make_fixture_repo keep-repo)"
+  worktree="$(add_branch_worktree "$repo" keep-branch)"
+  admin="$(git -C "$worktree" rev-parse --absolute-git-dir)"
+  expiry="$(python3 -c 'from datetime import *; print((datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+  printf '{"who":"fixture worker","why":"release handoff","expires":"%s"}\n' "$expiry" > "$admin/golems-keep.json"
+
+  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
+
+  [ "$status" -eq 0 ] &&
+    [[ "$output" == *"KEEP-marker"*"fixture worker"*"release handoff"* ]] &&
+    [ -d "$worktree" ]
+}
+
+@test "apply reports an expired KEEP marker and removes an eligible worktree" {
+  repo="$(make_fixture_repo expired-repo)"
+  worktree="$(add_branch_worktree "$repo" expired-branch)"
+  admin="$(git -C "$worktree" rev-parse --absolute-git-dir)"
+  printf '{"who":"fixture worker","why":"release handoff","expires":"2000-01-01T00:00:00Z"}\n' > "$admin/golems-keep.json"
+
+  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
+
+  [ "$status" -eq 0 ] &&
+    [[ "$output" == *"expired KEEP marker"*"REMOVED"* ]] &&
+    [ ! -e "$worktree" ]
+}
+
+@test "apply keeps an eligible worktree with a malformed KEEP marker" {
+  repo="$(make_fixture_repo malformed-repo)"
+  worktree="$(add_branch_worktree "$repo" malformed-branch)"
+  admin="$(git -C "$worktree" rev-parse --absolute-git-dir)"
+  printf '{"who":"fixture worker","why":"release handoff"}\n' > "$admin/golems-keep.json"
+
+  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
+
+  [ "$status" -eq 0 ] &&
+    [[ "$output" == *"KEEP-marker"*"WARNING: malformed KEEP marker"* ]] &&
+    [ -d "$worktree" ]
+}
+
 @test "falls back to origin master when origin main does not exist" {
   repo="$(make_fixture_repo master-repo master)"
   worktree="$(add_branch_worktree "$repo" master-candidate origin/master)"

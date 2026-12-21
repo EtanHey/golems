@@ -31,6 +31,17 @@ function fixture(t) {
  return {dir,repo,wt,bin,data,run,merged};
 }
 for(const mode of ['closeout','sweeper']) {
+ test(`${mode}: KEEP marker retains a merged worktree and its build output`,t=>{
+  const f=fixture(t);f.merged();
+  const output=path.join(f.wt,'node_modules');fs.mkdirSync(output);ageTree(f.wt);
+  const admin=g(f.wt,'rev-parse','--absolute-git-dir');
+  const expires=new Date(Date.now()+86400000).toISOString().replace(/\.\d{3}Z$/,'Z');
+  fs.writeFileSync(path.join(admin,'golems-keep.json'),JSON.stringify({who:'fixture worker',why:'release handoff',expires}));
+  const r=f.run(mode);
+  assert.equal(r.status,0,r.stderr);
+  assert.ok(fs.existsSync(output),r.stdout);
+  assert.match(r.stdout,/KEEP marker.*fixture worker.*release handoff/);
+ });
  test(`${mode}: fresh origin/main tree with plan and no PR is kept`,t=>{const f=fixture(t),r=f.run(mode);assert.equal(r.status,0,r.stderr);assert.ok(fs.existsSync(path.join(f.wt,'docs.local/plan.md')));});
  for(const kind of ['merge','squash','rebase'])test(`${mode}: ${kind} PR with pruned remote branch closes`,t=>{const f=fixture(t);f.merged(kind);const r=f.run(mode);assert.equal(r.status,0,r.stderr);assert.ok(!fs.existsSync(f.wt),r.stdout);});
  test(`${mode}: fresh merged PR is kept`,t=>{const f=fixture(t);f.merged();fs.writeFileSync(path.join(f.wt,'docs.local/plan.md'),'recent');f.run(mode);assert.ok(fs.existsSync(f.wt));});

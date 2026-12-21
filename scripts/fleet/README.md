@@ -168,6 +168,29 @@ The reason is stored in the common Git directory, keyed by checkout, HEAD and
 status; a changed HEAD or dirty status invalidates it. Keep is an explicit
 exception for dirty or unpushed worktrees too. It does not alter their source.
 
+### Keep a worktree until a deadline
+
+Run this from the root of the linked worktree. Set `who` to your name or
+worker lane, `why` to what still needs the checkout, and `expires` to a UTC
+deadline in `YYYY-MM-DDTHH:MM:SSZ` form, at most 14 days away.
+
+```bash
+admin="$(git rev-parse --absolute-git-dir)" &&
+  cat > "$admin/golems-keep.json" <<'JSON'
+{"who":"release worker","why":"QA needs this build","expires":"2026-12-28T15:00:00Z"}
+JSON
+```
+
+Use a fresh deadline in place of the example. The marker lives in that
+worktree's private Git directory, outside Git's tracked files, and survives
+commits and branch switches. The nightly GC, fleet sweeper and ordinary
+closeout retain the checkout and its build output while the marker is active.
+The collectors report the reason and deadline. An expired marker is reported
+and normal eligibility rules resume. An unreadable or malformed marker
+(including a symlink, a file larger than 4 KiB, or a deadline more than 14 days
+away) keeps the worktree and emits a warning. Update the marker to extend the
+hold, or remove that file to end it early.
+
 `--triage <repo> --json` lists all registered worktrees, their state, commit and
 filesystem timestamps, logical size, branch and retained reason. Dirty takes
 precedence over unpushed; both booleans remain visible. Exit 3 means at least one

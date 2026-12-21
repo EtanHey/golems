@@ -3,7 +3,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
+const gcState = fileURLToPath(new URL('../lib/worktree-gc-state.py', import.meta.url));
+
+export function worktreeKeep(worktree, now) {
+  const admin = git(worktree, 'rev-parse', '--absolute-git-dir');
+  try {
+    fs.lstatSync(path.join(admin, 'golems-keep.json'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return { held: false, detail: '' };
+    return { held: true, detail: 'WARNING: KEEP marker status unavailable' };
+  }
+  const result = spawnSync('python3', [gcState, 'keep-marker', admin, String(now / 1000)],
+    { encoding: 'utf8', timeout: 5000 });
+  if (result.status === 0 || result.status === 3) {
+    return { held: result.status === 3, detail: result.stdout.trim() };
+  }
+  return { held: true, detail: 'WARNING: KEEP marker status unavailable' };
+}
 export const PR_QUERY = '.[] | {number, state, merged: (.merged_at != null), head: (if .head.repo.full_name == .base.repo.full_name then .head.ref else (.head.label // ("deleted:" + (.number|tostring))) end), base: .base.ref, headSha: .head.sha}';
 export function loadPullRequests(repo) {
   const output = execFileSync('gh', ['api', '--paginate', 'repos/{owner}/{repo}/pulls?state=all&per_page=100', '--jq', PR_QUERY],
