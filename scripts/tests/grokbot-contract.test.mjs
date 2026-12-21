@@ -119,20 +119,29 @@ test('public skill files contain no deployment identities, URLs or secret-file p
 test('public grokbot files obey all repository publication pattern classes', () => {
   // Consume the source policy rather than maintaining a second pattern list.
   const policy = JSON.parse(execFileSync('ruby', ['-ryaml', '-rjson', '-e',
-    'd = YAML.load_file(ARGV[0]); puts JSON.generate(d.fetch("forbidden_classes").merge(d.fetch("push_patterns")).select { |_, r| r.key?("patterns") })',
+    'd = YAML.load_file(ARGV[0]); puts JSON.generate(d.values_at("forbidden_classes", "push_patterns"))',
     fileURLToPath(new URL('scripts/publish-boundary-policy.yaml', repoRoot))], { encoding: 'utf8' }));
-  assert.ok(policy['private-structure'].patterns.length > 0);
+  const [treeRules, pushRules] = policy;
+  assert.ok(treeRules['private-structure'].patterns.length > 0);
   const files = execFileSync('git', ['ls-files', '--', prefix], gitOptions).trim().split('\n');
   files.push('scripts/tests/grokbot-contract.test.mjs');
   for (const file of files) {
     const text = file.startsWith(prefix) ? read(file.slice(prefix.length)) : readFileSync(new URL(file, repoRoot), 'utf8');
-    for (const [name, rule] of Object.entries(policy)) {
-      assert.ok(Array.isArray(rule.patterns) && rule.patterns.length > 0, name);
-      // These files require no policy exemptions; reject every pattern match.
-      for (const pattern of rule.patterns) {
-        assert.equal(typeof pattern, 'string', name);
-        const result = spawnSync('grep', ['-E', '-i', '-q', '--', pattern], { input: text, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
-        assert.equal(result.status, 1, `${file}: ${name} must have no matches (grep status ${result.status})`);
+    for (const rules of [treeRules, pushRules]) {
+      for (const [name, rule] of Object.entries(rules)) {
+        if (!Object.hasOwn(rule, 'patterns')) continue;
+        assert.ok(Array.isArray(rule.patterns) && rule.patterns.length > 0, name);
+        // Push source patterns can use lookaheads. The tree matcher uses ERE.
+        const usePerl = rules === pushRules;
+        for (const pattern of rule.patterns) {
+          assert.equal(typeof pattern, 'string', name);
+          const args = usePerl
+            ? ['-e', 'my $pattern = shift; my $re = qr/$pattern/i; while (<STDIN>) { exit 0 if /$re/ } exit 1;', '--', pattern]
+            : ['-E', '-i', '-q', '--', pattern];
+          const result = spawnSync(usePerl ? 'perl' : 'grep', args, { input: text, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+          assert.ifError(result.error);
+          assert.equal(result.status, 1, `${file}: ${name} must have no matches (scanner status ${result.status})`);
+        }
       }
     }
   }
