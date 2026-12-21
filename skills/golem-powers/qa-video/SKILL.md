@@ -381,7 +381,8 @@ If a provenance tool or column is missing, keep reading the frames directly, say
 5. **Findings live in the PROJECT repo** — `docs/qa-session-YYYY-MM-DD-HHMM/` in the project being tested, not in the orchestrator. Each round gets a suffix: `qa-findings-round2.md`.
 
 6. **Persist and iterate** — After each run, brain_store findings with `["qa", "<project>", "round-N"]`;
-   track fixed vs persistent issues across rounds. Gems target insights, opinions, numbers and advice.
+   track fixed vs persistent issues across rounds. Gems target insights, opinions, numbers and advice, plus the required
+   setups and payoffs, new products and coming items ([gems.md](workflows/gems.md) step 7).
 
 7. **BrainLayer is the destination for gems** — Files are intermediate artifacts. Use `brain_digest` for full transcripts/notes, then `brain_store` the structured gems. If BrainLayer is unavailable, write the full output to `docs.local/qa-video/[date]-[title].md` and flag that persistence failed.
 
