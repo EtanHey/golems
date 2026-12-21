@@ -27,7 +27,7 @@ HOOK = Path(__file__).resolve().parents[1] / 'hooks/human-confirm-pretooluse.py'
      "Blocked: force-pushing can't be undone, so Etan has to approve it. Ask the lead to route it to him."),
 ])
 def test_push_environment_message(tmp_path, command, reason):
-    env = {**os.environ, 'HOME': str(tmp_path)}
+    env = {'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin'}
     repo = tmp_path / 'repo'
     subprocess.run(['git', 'init', '-q', '-b', 'topic', str(repo)], check=True, env=env)
     subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin',

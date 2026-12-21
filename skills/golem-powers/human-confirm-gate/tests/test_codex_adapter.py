@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 import test_gate
 from test_gate import ROOT
@@ -35,8 +36,8 @@ class CodexAdapter(unittest.TestCase):
         payload = dict(session_id=SESSION, turn_id='turn-1', cwd=str(self.repo), hook_event_name='PreToolUse',
                        model='fixture', permission_mode='default', tool_name=tool, tool_use_id='call-1',
                        transcript_path=None, tool_input=dict(command=command or self.command))
-        env = dict(os.environ, HOME=str(self.home))
-        run = subprocess.run(['python3', '-I', '-B', str(self.adapter), 'human-confirm'], input=json.dumps(payload),
+        env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}
+        run = subprocess.run([sys.executable, '-I', '-B', str(self.adapter), 'human-confirm'], input=json.dumps(payload),
                              text=True, capture_output=True, env=env, timeout=30)
         self.assertEqual((run.returncode, run.stderr), (0, ''))
         return json.loads(run.stdout).get('hookSpecificOutput', {})
