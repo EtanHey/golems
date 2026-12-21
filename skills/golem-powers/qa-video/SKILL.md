@@ -82,10 +82,12 @@ cannot shrink within a run. Before each dispatch, mint the window with
 IDs are the only ones to use, and each reader runs with `isolation: "worktree"`. Keep each
 window's send result and text findings in `visual/t3/<window>/`. Record each receipt with
 `t3-read-receipt.py <workdir> <window> <send.json> <findings.json>`: it reads the child
-from T3 itself and saves that read. A read counts only when T3 itself returns the child's
-activity and the delivered attachments; today's t3 CLI returns neither, so every window
-ends `DELIVERY_UNVERIFIED` and counts no read (the
-[reader reference](references/t3-image-reader.md) step 6 says exactly why). Finalize
+with `t3 thread show` and, read-only, T3's state database (activity, runs and the
+attachment message's attachments, for that one child, never message text) plus the stored
+attachment bytes, and saves its thread read. Any T3 read failure stops `T3_UNAVAILABLE` and a
+changed T3 schema stops `T3_SCHEMA_CHANGED`, with no fallback (the
+[reader reference](references/t3-image-reader.md) step 6 says what counts and what it
+cannot show). Finalize
 re-derives every receipt and counts only verified windows. A receipt file alone never
 counts; a readiness message or upload acceptance is not a read.
 

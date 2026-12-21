@@ -62,5 +62,5 @@ and uses only its window ID and opaque IDs; readers run with
 `isolation: "worktree"`. After the reply, run
 `t3-read-receipt.py <workdir> <window> <send.json> <findings.json>` from the
 parent thread; it reads T3 itself, and no saved export is ever passed to it.
-On today's T3 it ends `DELIVERY_UNVERIFIED` (no read counts); report that, do
+`T3_UNAVAILABLE` or `T3_SCHEMA_CHANGED` means no read counts; report it, do
 not work around it. Follow ../references/t3-image-reader.md steps 3–7.

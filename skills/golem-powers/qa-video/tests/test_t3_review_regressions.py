@@ -18,13 +18,8 @@ def test_handwritten_minimal_receipt_cannot_finalize(tmp_path):
     assert ledger['verified_reads'] == 0 and ledger['windows'][0]['status'] == 'unread'
 
 
-def test_checkpoint_with_changes_fails_closed(tmp_path):
+def test_no_stored_attachment_cannot_earn_read(tmp_path):
     window = fixture(tmp_path)
-    edit_t3(tmp_path, lambda s: s['activity']['child']['items'][3].update(text='["written-file"]'))
-    with pytest.raises(ValueError, match='changed checkpoint'): record(tmp_path, window)
-
-
-def test_no_delivered_attachment_cannot_earn_read(tmp_path):
-    window = fixture(tmp_path)
-    edit_t3(tmp_path, lambda s: s['delivered'].clear())
-    with pytest.raises(ValueError, match='DELIVERY_UNVERIFIED'): record(tmp_path, window)
+    edit_t3(tmp_path, lambda s: s['state']['child']['messages'][2].update(attachments=[]))
+    with pytest.raises(ValueError, match='attachments must arrive only in the attachment message'):
+        record(tmp_path, window)

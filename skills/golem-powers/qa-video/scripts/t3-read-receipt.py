@@ -6,18 +6,22 @@ admission (`reader-policy.py window`), the admitted still bytes re-hashed from
 disk, and T3 state the script reads itself. Files the judge writes (send notes,
 saved exports) only name the child thread and its run; they prove nothing.
 
-A read counts only when T3 itself returns (a) the child's complete activity:
-item types and runs, and (b) the attachments T3 delivered in the attachment
-message, with their digests. Today's t3 CLI returns neither (`t3 thread show`
-gives the thread envelope and message text only; `t3 thread send` sends text
-only), so every window ends DELIVERY_UNVERIFIED and earns no read. The checks
-below run anyway, so a window's other defects are named, and they are ready
-for a T3 read that returns activity and attachments.
+Two T3 sources, both read by this script:
+- `t3 thread show --json`: the child's envelope and its messages' text.
+- T3's own state database (statev2.sqlite), opened read-only: the child's
+  activity item types, its runs and models, and the attachments of its
+  attachment message (id, name, MIME, size). It is queried only for the
+  window's child thread id, bound as a parameter, never for message text.
+  The attachment bytes are read from T3's attachments folder by the exact id
+  the database names, and hashed here.
+If either source is missing, errors, or its schema changed, the window fails
+closed (T3_UNAVAILABLE / T3_SCHEMA_CHANGED) and earns no read.
 
 No provider session file is read. This is same-user evidence custody, not an
 OS sandbox or authentication against the host UID.
 """
 import argparse
+from contextlib import closing
 from datetime import datetime
 import hashlib
 import importlib.util
@@ -25,6 +29,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 from urllib.parse import quote
@@ -48,14 +53,127 @@ ID_TOKEN = r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{12,80}(?![A-Za-z0-9_-])'
 ENVIRONMENT = re.compile(r'(?:/threads/|t3-thread://v2/)([0-9a-f-]{36})/')
 
 
+# T3 statev2 tables and columns the receipt reads, with their declared types.
+# Any difference (a missing table or column, a changed type) is T3_SCHEMA_CHANGED.
+STATE_SCHEMA = {
+    'orchestration_v2_projection_messages': {
+        'message_id': 'TEXT', 'thread_id': 'TEXT', 'run_id': 'TEXT', 'role': 'TEXT', 'streaming': 'INTEGER',
+        'created_at': 'TEXT', 'payload_json': 'TEXT'},
+    'orchestration_v2_projection_turn_items': {
+        'turn_item_id': 'TEXT', 'thread_id': 'TEXT', 'run_id': 'TEXT', 'type': 'TEXT', 'status': 'TEXT'},
+    'orchestration_v2_turn_item_positions': {'thread_id': 'TEXT', 'turn_item_id': 'TEXT', 'ordinal': 'INTEGER'},
+    'orchestration_v2_projection_thread_item_counts': {'thread_id': 'TEXT', 'item_count': 'INTEGER'},
+    'orchestration_v2_projection_runs': {
+        'run_id': 'TEXT', 'thread_id': 'TEXT', 'ordinal': 'INTEGER', 'status': 'TEXT', 'requested_at': 'TEXT',
+        'completed_at': 'TEXT', 'payload_json': 'TEXT'},
+    'orchestration_v2_projection_provider_turns': {
+        'thread_id': 'TEXT', 'run_attempt_id': 'TEXT', 'ordinal': 'INTEGER', 'payload_json': 'TEXT'},
+}
+# Every row query is filtered by one child thread id, bound as a parameter. None
+# selects message text: payload_json is read only through the JSON paths named here.
+STATE_QUERIES = {
+    'items': (
+        'SELECT i.turn_item_id, i.run_id, i.type, i.status, p.ordinal'
+        ' FROM orchestration_v2_projection_turn_items AS i'
+        ' LEFT JOIN orchestration_v2_turn_item_positions AS p'
+        ' ON p.thread_id = i.thread_id AND p.turn_item_id = i.turn_item_id'
+        ' WHERE i.thread_id = ? ORDER BY p.ordinal'),
+    'item_count': 'SELECT item_count FROM orchestration_v2_projection_thread_item_counts WHERE thread_id = ?',
+    'messages': (
+        "SELECT message_id, run_id, role, streaming, json_array_length(payload_json, '$.attachments')"
+        ' FROM orchestration_v2_projection_messages WHERE thread_id = ? ORDER BY created_at, message_id'),
+    'runs': (
+        "SELECT r.run_id, r.ordinal, r.status, r.requested_at, r.completed_at,"
+        " json_extract(r.payload_json, '$.modelSelection.instanceId'),"
+        " json_extract(r.payload_json, '$.modelSelection.model'),"
+        " (SELECT json_extract(t.payload_json, '$.model') FROM orchestration_v2_projection_provider_turns AS t"
+        "  WHERE t.thread_id = r.thread_id AND t.run_attempt_id = json_extract(r.payload_json, '$.activeAttemptId')"
+        "  ORDER BY t.ordinal DESC LIMIT 1)"
+        ' FROM orchestration_v2_projection_runs AS r WHERE r.thread_id = ? ORDER BY r.ordinal'),
+    'attachments': (
+        "SELECT json_extract(a.value, '$.type'), json_extract(a.value, '$.id'), json_extract(a.value, '$.name'),"
+        " json_extract(a.value, '$.mimeType'), json_extract(a.value, '$.sizeBytes')"
+        " FROM orchestration_v2_projection_messages AS m, json_each(m.payload_json, '$.attachments') AS a"
+        ' WHERE m.thread_id = ? AND m.message_id = ? ORDER BY CAST(a.key AS INTEGER)'),
+}
+# T3's attachment id (apps/server attachmentStore.ts) and its stored file extension by MIME.
+ATTACHMENT_ID = re.compile(r'[a-z0-9_]+(?:-[a-z0-9_]+)*-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+                           r'(?:-[a-z0-9]{1,10})?', re.I)
+STORED_EXTENSION = {'image/png': '.png', 'image/jpeg': '.jpg'}
+
+
+class StateT3:
+    """Read-only reads of T3's state database for one child thread at a time.
+
+    Opened as #1662's thread-group gate does: mode=ro on the unix VFS with
+    read-only shared memory (immutable=1 would miss changes still in the WAL),
+    a 250 ms busy timeout and query_only. One short read transaction per call;
+    the connection is closed before any attachment bytes are read.
+    """
+
+    def __init__(self, home=None):
+        self.home = Path(home or os.environ.get('T3CODE_HOME') or Path.home()/'.t3')
+
+    def _read(self, queries):
+        path = self.home/'userdata/statev2.sqlite'
+        if not path.is_file():
+            raise ValueError('T3_UNAVAILABLE: T3 state database not found')
+        try:
+            uri = path.as_uri() + '?mode=ro&vfs=unix&readonly_shm=1'
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
+                db.execute('PRAGMA query_only=ON')
+                db.execute('BEGIN')
+                for table, columns in STATE_SCHEMA.items():
+                    found = dict(db.execute('SELECT name, type FROM pragma_table_info(?)', (table,)).fetchall())
+                    for column, kind in columns.items():
+                        if found.get(column) != kind:
+                            raise ValueError(f'T3_SCHEMA_CHANGED: {table}.{column} is '
+                                             f'{found.get(column) or "missing"}, expected {kind}')
+                result = {name: db.execute(STATE_QUERIES[name], params).fetchall() for name, params in queries}
+                db.rollback()
+                return result
+        except sqlite3.Error as error:
+            raise ValueError(f'T3_UNAVAILABLE: T3 state database read failed ({type(error).__name__})') from None
+
+    def activity(self, thread_id):
+        rows = self._read([(name, (thread_id,)) for name in ('items', 'item_count', 'messages', 'runs')])
+        return {
+            'threadId': thread_id,
+            'itemCount': rows['item_count'][0][0] if len(rows['item_count']) == 1 else None,
+            'items': [dict(zip(('itemId', 'runId', 'type', 'status', 'position'), r)) for r in rows['items']],
+            'messages': [dict(zip(('messageId', 'runId', 'role', 'streaming', 'attachments'), r))
+                         for r in rows['messages']],
+            'runs': [dict(zip(('runId', 'ordinal', 'status', 'requestedAt', 'completedAt', 'providerInstanceId',
+                               'model', 'executedModel'), r)) for r in rows['runs']],
+        }
+
+    def delivered(self, thread_id, message_id):
+        rows = self._read([('attachments', (thread_id, message_id))])['attachments']
+        folder = (self.home/'userdata/attachments').resolve()
+        delivered = []
+        for kind, attachment_id, name, mime, size in rows:
+            extension = STORED_EXTENSION.get(str(mime).lower())
+            if kind != 'image' or not extension or not isinstance(attachment_id, str) \
+                    or not ATTACHMENT_ID.fullmatch(attachment_id):
+                raise ValueError('delivered attachment is not a stored T3 image')
+            path = (folder/f'{attachment_id}{extension}').resolve()
+            if path.parent != folder or not path.is_file():
+                raise ValueError('T3_UNAVAILABLE: the stored file for a delivered attachment is missing')
+            data = path.read_bytes()
+            delivered.append({'type': kind, 'id': attachment_id, 'name': name, 'mimeType': mime, 'sizeBytes': size,
+                              'fileBytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+        return delivered
+
+
 class CliT3:
-    """What a script can read from T3 with the t3 CLI (t3 v0.1.18 nightly).
+    """T3 as a script reads it: the t3 CLI for the thread, the state database for the rest.
 
     `t3 thread show --json` returns the thread envelope and each message's
-    role, run and text. No t3 CLI call returns a thread's activity items and
-    runs or a message's attachments, so activity() and delivered() return
-    None and the receipt says DELIVERY_UNVERIFIED.
+    role, run and text. Activity, runs and attachments come from StateT3.
     """
+
+    def __init__(self, state=None):
+        self.state = state or StateT3()
 
     def thread(self, thread_id):
         try:
@@ -77,40 +195,10 @@ class CliT3:
         return value
 
     def activity(self, thread_id):
-        return None
+        return self.state.activity(thread_id)
 
     def delivered(self, thread_id, message_id):
-        return None
-
-
-def activity_export(value):
-    """A complete activity read: one export, or ordered pages from afterPosition=-1."""
-    if not isinstance(value, list):
-        value = value.get('structuredContent', value)
-        if value.get('hasMore') or value.get('earlierPosition') is not None:
-            raise ValueError('complete activity export required')
-        return value
-    if not value:
-        raise ValueError('complete activity export required')
-    pages = [p.get('structuredContent', p) for p in value]
-    first = pages[0]
-    if first.get('earlierPosition') is not None:
-        raise ValueError('activity pages must start at afterPosition=-1')
-    items = []
-    cursor = -1
-    for n, page in enumerate(pages):
-        if (page['thread']['threadId'] != first['thread']['threadId']
-                or page['recentRuns'] != first['recentRuns']):
-            raise ValueError('activity thread or run metadata changed between pages')
-        positions = [i['position'] for i in page['items']]
-        if not positions or positions != list(range(cursor + 1, cursor + 1 + len(positions))):
-            raise ValueError('activity pages missing, repeated or out of order')
-        cursor = positions[-1]
-        if page.get('nextPosition') != cursor or page.get('hasMore') is not (n < len(pages)-1):
-            raise ValueError('complete activity pages and matching nextPosition required')
-        items.extend(page['items'])
-    return {**first, 'items': items, 'hasMore': False, 'earlierPosition': None,
-            'nextPosition': cursor}
+        return self.state.delivered(thread_id, message_id)
 
 
 def stamp(value):
@@ -220,50 +308,58 @@ def check_messages(messages, send, window, admission, row):
 
 
 def check_activity(activity, child, send, window, model, row):
-    """T3's own activity read: complete, allowlisted, and the same runs and messages."""
-    activity = activity_export(activity)
+    """T3's state for the child: every item allowlisted, the same messages and exact runs.
+
+    Item types, message roles and runs come from the state database; message
+    text comes only from the thread read. A checkpoint's file list is not read
+    (it is outside the columns the receipt may read); a file change needs a
+    tool item, and every tool item type is refused.
+    """
     thread = child['thread']
-    if activity['thread']['threadId'] != send['threadId']:
+    items = activity['items']
+    if activity['threadId'] != send['threadId']:
         raise ValueError('activity thread differs from send')
-    if activity['thread'].get('itemCount') != len(activity['items']) or thread.get('itemCount') != len(activity['items']):
+    positions = [i['position'] for i in items]
+    if (not items or activity['itemCount'] != len(items) or thread.get('itemCount') != len(items)
+            or any(not isinstance(p, int) for p in positions) or positions != sorted(set(positions))):
         raise ValueError('activity is not the complete child thread')
-    messages = []
-    for item in activity['items']:
-        kind = item.get('type')
-        if kind in SKIPPABLE_ACTIVITY_TYPES:
+    evidence = []
+    for item in items:
+        kind = item['type']
+        if item['status'] != 'completed':
+            raise ValueError('unfinished activity item in the child thread')
+        if kind in SKIPPABLE_ACTIVITY_TYPES or kind == 'checkpoint':
             continue
         preparation_id = ('turn-item:provider:' + row['reader_provider']
-                          + ':native-item:workspace-preparation%3A' + quote(item.get('runId') or '', safe=''))
-        if (kind == 'command_execution' and item.get('itemId') == preparation_id
-                and item.get('title') == 'Workspace ready'
-                and item.get('text') == '$ Preparing workspace\nWorkspace preparation completed.'
-                and item.get('status') == 'completed' and item.get('messageId') is None
-                and item.get('createdBy') is None and item.get('creationSource') is None
-                and not item.get('textTruncated')):
+                          + ':native-item:workspace-preparation%3A' + quote(item['runId'] or '', safe=''))
+        if kind == 'command_execution' and item['itemId'] == preparation_id:
             continue
-        if (kind not in EVIDENCE_TYPES and kind != 'checkpoint') or item.get('textTruncated') \
-                or (kind == 'checkpoint' and item.get('text') != '[]'):
-            raise ValueError('unknown activity execution, truncation or changed checkpoint')
-        if kind in EVIDENCE_TYPES:
-            if not isinstance(item.get('text'), str) or not isinstance(item.get('runId'), str):
-                raise ValueError('required read evidence fields missing')
-            messages.append({'role': EVIDENCE_TYPES[kind], 'runId': item['runId'], 'text': item['text'],
-                             'messageId': item.get('messageId')})
-    if [{k: m[k] for k in ('role', 'runId', 'text')} for m in messages] != \
-            [{k: m[k] for k in ('role', 'runId', 'text')} for m in child['messages']]:
+        if kind not in EVIDENCE_TYPES:
+            raise ValueError(f'unknown activity execution in the child thread ({kind})')
+        evidence.append((EVIDENCE_TYPES[kind], item['runId']))
+    read = [(m['role'], m['runId']) for m in child['messages']]
+    if evidence != read:
         raise ValueError('activity messages differ from the thread read')
+    messages = activity['messages']
+    if [(m['role'], m['runId']) for m in messages] != read or any(m['streaming'] for m in messages):
+        raise ValueError('T3 messages differ from the thread read')
+    if any(not isinstance(m['attachments'], int) for m in messages):
+        raise ValueError('T3_SCHEMA_CHANGED: message attachments are not a list')
+    if [m['attachments'] for m in messages] != [0, 0, len(window['images']), 0]:
+        raise ValueError('attachments must arrive only in the attachment message')
     if messages[2]['messageId'] != send['messageId'] or not str(send['messageId']).startswith(ATTACHMENT_MESSAGE):
         raise ValueError('attachment message is not the T3 attachment send')
-    runs = activity.get('recentRuns')
-    if not isinstance(runs, list) or not runs:
+    runs = activity['runs']
+    if not runs:
         raise ValueError('child run windows required')
-    pair_runs = [messages[0]['runId'], messages[2]['runId']]
+    pair_runs = [read[0][1], read[2][1]]
     ordered = sorted(runs, key=lambda r: stamp(r['requestedAt']))
-    if [r['runId'] for r in ordered] != pair_runs or len(runs) != thread.get('runCount'):
+    if ([r['runId'] for r in ordered] != pair_runs or [r['runId'] for r in runs] != pair_runs
+            or len(runs) != thread.get('runCount')):
         raise ValueError('run windows must cover exactly the child turns, in order')
     for i, run in enumerate(ordered):
-        if (run.get('status') != 'completed' or run.get('providerInstanceId') != row['reader_provider']
-                or run.get('model') != model or run.get('executedModel') != model
+        if (run['status'] != 'completed' or run['providerInstanceId'] != row['reader_provider']
+                or run['model'] != model or run['executedModel'] != model or not run['completedAt']
                 or not window['minted_ns'] <= stamp(run['requestedAt']) < stamp(run['completedAt'])
                 <= stamp(thread['updatedAt'])
                 or (i and stamp(ordered[i-1]['completedAt']) > stamp(run['requestedAt']))):
@@ -271,14 +367,14 @@ def check_activity(activity, child, send, window, model, row):
 
 
 def check_delivery(delivered, window, admission):
-    """The attachments T3 delivered, in message order, are this window's admitted bytes."""
+    """The attachments T3 stored for the attachment message, in order, are this window's admitted bytes."""
     if not isinstance(delivered, list) or len(delivered) != len(window['images']):
         raise ValueError('T3 delivered a different number of attachments')
     for sent, image in zip(delivered, window['images']):
         upload = Path(image['upload'])
-        if (sent.get('sha256') != image['sha256'] or sent.get('sha256') != admission['image_sha256'][image['image']]
-                or sent.get('sizeBytes') != upload.stat().st_size
-                or sent.get('mimeType') != MIME.get(upload.suffix.lower())):
+        if (sent['sha256'] != image['sha256'] or sent['sha256'] != admission['image_sha256'][image['image']]
+                or sent['sizeBytes'] != upload.stat().st_size or sent['fileBytes'] != sent['sizeBytes']
+                or sent['mimeType'] != MIME.get(upload.suffix.lower())):
             raise ValueError('delivered attachment differs from the admitted image at its position')
 
 
@@ -302,15 +398,9 @@ def verify(work, row, *, t3=None):
     parent = t3.thread(parent_id)
     check_envelope(work, child, parent, parent_id, send, window, model, row)
     found = check_messages(child['messages'], send, window, admission, row)
-    activity = t3.activity(send['threadId'])
-    delivered = t3.delivered(send['threadId'], send['messageId'])
-    missing = [name for name, value in (('thread activity (item types and runs)', activity),
-                                        ("the attachment message's attachments", delivered)) if value is None]
-    if missing:
-        raise ValueError('DELIVERY_UNVERIFIED: no script-callable T3 read returns '
-                         + ' or '.join(missing) + '; this window earns no read')
-    check_activity(activity, child, send, window, model, row)
-    check_delivery(delivered, window, admission)
+    # The state database is queried only now, for a child already bound to this window.
+    check_activity(t3.activity(send['threadId']), child, send, window, model, row)
+    check_delivery(t3.delivered(send['threadId'], send['messageId']), window, admission)
     successful = {i['image']: i['sha256'] for i in window['images']
                   if not found[i['image_id']].strip().upper().startswith('NOT DETERMINED')}
     evidence_hash = digest({'window': window['window_id'], 'thread': send['threadId'], 'run': send['runId'],

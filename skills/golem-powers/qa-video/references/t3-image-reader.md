@@ -71,10 +71,20 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    child's JSON reply as an opaque-ID-to-finding map in `findings.json` beside
    `send.json`, then run, from the parent thread,
    `t3-read-receipt.py <workdir> <window name> <send.json> <findings.json>`.
-   The script reads the child and the parent itself (`t3 thread show --json`)
-   and saves its child read as `t3-state.json`; no agent retypes T3 JSON, and
-   no file the judge saved can stand in for a T3 read. It never reads an agent
-   session folder.
+   The script reads two T3 sources itself:
+   - `t3 thread show --json` for the child and the parent: the thread envelope
+     and each message's role, run and text. It saves its child read as
+     `t3-state.json`.
+   - T3's state database (`~/.t3/userdata/statev2.sqlite`, or under
+     `$T3CODE_HOME`), opened read-only, only after the child is bound to this
+     window. Each query is filtered by that one child thread id, bound as a
+     parameter, and reads no message text: item types and statuses, message
+     roles and runs, attachment counts, run times and models, and the attachment
+     message's attachment id, name, MIME and size. The attachment bytes are read
+     from T3's `userdata/attachments/<id>.<png|jpg>`, by the exact id the
+     database names, and hashed here.
+   No agent retypes T3 JSON, no file the judge saved can stand in for a T3
+   read, and no agent session folder is read.
 
    **What counts as proof.** A read counts only when all of these hold:
    - *The window:* minted for this admitted run (step 3); its window ID is in
@@ -90,29 +100,40 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
      minted IDs as whole tokens in order, no paths) answered by
      `{"images":[{"id","finding"}]}`, one non-empty finding per ID in order,
      equal to `findings.json`. `NOT DETERMINED` findings count no read.
-   - *The activity, read from T3:* complete, every item allowlisted (messages,
-     `[]` checkpoints, T3's exact Workspace ready record, and `reasoning` or
-     `system_notice` only as T3 reports them; any tool, unknown or truncated
-     item is refused), the same messages as the thread read, the attachment
-     message's ID with T3's `message:mcp:attachments:` prefix, and run windows
+   - *The activity, from T3's state database:* complete (every item has a
+     position, and the count equals T3's item count and the thread read's),
+     every item completed and allowlisted (messages, checkpoints, the run's own
+     workspace-preparation item, and `reasoning` or `system_notice`; any tool or
+     unknown item is refused), the same roles and runs as the thread read, no
+     streaming message, attachments only on the attachment message, whose ID is
+     the send's and carries T3's `message:mcp:attachments:` prefix, and runs
      that cover exactly the two turns, in order, non-overlapping, after the
-     mint, completed on the pinned provider and executed model.
-   - *The delivery, read from T3:* the attachments T3 delivered in that
-     message, in order, carry the admitted upload's digest, size and MIME at
-     each minted position. `reader-policy.py` re-hashes the admitted bytes from
-     disk before and after the T3 reads.
+     mint, completed on the pinned provider, model and executed model.
+   - *The delivery, from T3's stored attachments:* the attachments T3 stored for
+     that message, in order, are images whose bytes (hashed from T3's
+     attachments folder) equal the admitted upload's digest, with its size and
+     MIME, at each minted position. `reader-policy.py` re-hashes the admitted
+     bytes from disk before and after the T3 reads.
 
-   **What today's T3 can show: no read.** No script-callable T3 read returns
-   the activity or a message's attachments: `t3 thread send` sends text only,
-   and `t3 thread show` returns the thread envelope and each message's role,
-   run and text. So every window ends `DELIVERY_UNVERIFIED` and earns no read,
-   even when every other check passes. The judge's own saves (an MCP
+   **What fails closed.** A missing CLI, a timeout, malformed JSON or an error
+   response, a missing or locked state database (250 ms busy timeout), a state
+   database T3 is not running (its WAL shared-memory file is absent, so a
+   read-only open cannot start) and a missing stored attachment stop
+   `T3_UNAVAILABLE`. A missing table or column,
+   or a changed column type, among the ones the receipt reads stops
+   `T3_SCHEMA_CHANGED`. There is no fallback: the judge's own saves (an MCP
    `t3_thread_read` export, the send result) are files it could also have
-   written, so they never stand in. A missing CLI, a timeout, malformed JSON or
-   an error response stops `T3_UNAVAILABLE`. A provider session file would
-   also show that the model's context held the image blocks; this proof
-   cannot, nor can it bind a per-request hub row, because T3 does not expose
-   the provider session ID.
+   written, so they never stand in.
+
+   **What this proof cannot show.** It shows T3 stored and attached these exact
+   bytes to the message the reader answered, in this window, on this model. It
+   cannot show that the model's context really held the image blocks, and it
+   cannot bind a per-request hub row, because T3 does not expose the provider
+   session ID. It does not read a checkpoint's file list (outside the columns
+   it may read); a file change needs a tool item, and every tool item is
+   refused. The state database is T3's internal store, not a documented
+   interface, so a T3 upgrade that changes it stops receipts with
+   `T3_SCHEMA_CHANGED` until the receipt is updated.
 
    Named Claude overrides require --named-model plus --override-reason; T3's
    model must match. Other providers stop NEEDS_READERS until their T3 item
