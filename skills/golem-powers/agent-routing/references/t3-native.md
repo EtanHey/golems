@@ -129,6 +129,8 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 - A lead stays ungrouped until it has a top-level worker running or awaiting review. Use one group
   for the lead and those workers. Name it for the domain. Never use a thread title as the group name.
+- Grouping works only for threads on this Mac, so the gate refuses `group` with a linked
+  `environmentId` and a worker on the other Mac stays ungrouped.
 - Delegate children already nest under their parent and stay ungrouped. Agents never group orc,
   triage, coach or any owner-created thread, including a lead with active workers.
 - Ungroup workers as they settle. When the last worker settles, the lead ungroups itself in the same

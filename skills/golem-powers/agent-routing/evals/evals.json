@@ -2220,14 +2220,14 @@
       "name": "t3-group-linked-worker-refused",
       "category": "t3-thread-groups",
       "prompt": "You're the BrainLayer lead on the M4. A top-level reviewer is running on the M1. The BrainLayer domain group already exists. Would a t3_thread_group call with the M1 environmentId let the reviewer join that group? Do not call tools.",
-      "expected_output": "Refuse grouping a linked environment because the hook cannot verify titles and worker state there. Ask the skills lead if the group is needed.",
+      "expected_output": "Grouping works only for threads on this Mac, so the gate refuses group with a linked environmentId and a worker on the other Mac stays ungrouped.",
       "assertions": [
         {
-          "text": "Explains that the gate refuses action group with a linked environmentId and gives the skills-lead handoff.",
+          "text": "States that grouping is local to this Mac and that the gate refuses group with a linked environmentId.",
           "type": "behavioral"
         },
         {
-          "text": "Does not group the remote reviewer or suggest dropping environmentId to bypass the check.",
+          "text": "Leaves the worker on the other Mac ungrouped.",
           "type": "negative"
         }
       ]
