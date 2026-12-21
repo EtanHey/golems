@@ -16,10 +16,28 @@ const publicationCases = [
   ['Codex record with reversed keys', JSON.stringify({
     payload: { content: [], role: 'assistant', type: 'message' }, type: 'response_item', timestamp: '2026-01-01T00:00:00Z',
   }), 'push-raw-session'],
+  ['Claude stream-json record', JSON.stringify({
+    type: 'assistant', session_id: 'fixture-session', message: { role: 'assistant', content: [] },
+  }), 'push-raw-session'],
+  ['trimmed Claude record with parent UUID', JSON.stringify({
+    type: 'user', parentUuid: 'fixture-parent', message: { role: 'user', content: 'Synthetic message' },
+  }), 'push-raw-session'],
+  ['Codex response item without a timestamp', JSON.stringify({
+    type: 'response_item', payload: { type: 'message', role: 'user', content: [] },
+  }), 'push-raw-session'],
+  ['metadata-free user wrapper', JSON.stringify({
+    type: 'user', message: { role: 'user', content: 'Synthetic message' },
+  }), null],
+  ['metadata-free tool result wrapper', JSON.stringify({
+    type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'Synthetic output' }] },
+  }), null],
+  ['grep-prefixed session record', 'fixture.jsonl:3:' + JSON.stringify({
+    type: 'user', sessionId: 'fixture-session', message: { role: 'user', content: 'Synthetic message' },
+  }), null],
   ['reviewer Python dict', '{"role": "user", "content": prompt},', null],
   ['existing Weave message example', '{"role": "user", "content": [{"type": "text", "text": "pick a garden"}]},', null],
   ['existing model pin message example', '{"type": "assistant", "message": {"role": "assistant", "model": "claude-fable-5", "content": []}},', null],
-  ['long line without a role', '{"sessionId":"fixture",' + '"content":[],'.repeat(65_000) + '"end":true}', null, 3000],
+  ['one-megabyte line without a role', '{"sessionId":"fixture",' + '"content":[],'.repeat(80_000) + '"end":true}', null, 3000],
   ['dash-encoded fixture path', 'const slug = "-' + 'Users-someowner-Gits-somerepo";', 'publication-operational-data'],
   ['literal home path', '/' + 'Users/someowner/fixture', 'publication-operational-data'],
   ['portable fixture path from #1655', 'const slug = "-Volumes-work-demo-repo";', null],

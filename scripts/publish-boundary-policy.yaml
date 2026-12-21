@@ -119,8 +119,8 @@ push_patterns:
   push-raw-session:
     patterns:
       # Separate lookaheads keep each key search linear regardless of key order.
-      # A message dict also needs Claude session metadata or a timestamped wrapper.
-      - '^[[:space:]]*[{](?=.*"role"[[:space:]]*:[[:space:]]*"[^"]+")(?=.*"content"[[:space:]]*:)(?:(?=.*"(sessionId|uuid)"[[:space:]]*:[[:space:]]*"[^"]+")|(?=.*"timestamp"[[:space:]]*:[[:space:]]*"[^"]+")(?=.*"(message|payload)"[[:space:]]*:[[:space:]]*[{]))'
+      # A message dict also needs session metadata, a Codex item, or a timestamped wrapper.
+      - '^[[:space:]]*[{](?=.*"role"[[:space:]]*:[[:space:]]*"[^"]+")(?=.*"content"[[:space:]]*:)(?:(?=.*"(sessionId|session_id|uuid|parentUuid|leafUuid)"[[:space:]]*:[[:space:]]*"[^"]+")|(?=.*"type"[[:space:]]*:[[:space:]]*"response_item")|(?=.*"timestamp"[[:space:]]*:[[:space:]]*"[^"]+")(?=.*"(message|payload)"[[:space:]]*:[[:space:]]*[{]))'
   push-credentials:
     patterns:
       - '(^|[^[:alnum:]]|\\[nrt]|\\u[0-9a-f]{4}|%[0-9a-f]{2}|\[[0-9;]*m)(sk-|ghp_|github_pat_|xox[baprs]-|AKIA)[[:alnum:]_./+-]{16,}'
