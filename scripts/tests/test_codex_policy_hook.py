@@ -93,6 +93,17 @@ def desynced_patch_cases(target):
 
 
 class CodexPolicyHookTests(unittest.TestCase):
+    def test_guardian_forwards_unchecked_path_reason(self):
+        proc = run("git-guardian", payload("rm -f author/cards/*.md"))
+        self.assertEqual(proc.returncode, 0)
+        decision = json.loads(proc.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertEqual(
+            decision["permissionDecisionReason"],
+            "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
+            "Name the paths explicitly, or ask the lead.",
+        )
+
     def test_mcp_posttooluse_warning_never_blocks_or_echoes_result(self):
         with tempfile.TemporaryDirectory() as scratch:
             ledger = Path(scratch) / "ledger.jsonl"

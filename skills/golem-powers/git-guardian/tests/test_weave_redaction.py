@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from test_secret_write_targets import hook, sandbox  # noqa: F401
+from test_secret_write_targets import UNCHECKED_TARGET, hook, sandbox  # noqa: F401
 
 
 @pytest.fixture
@@ -50,7 +50,7 @@ def test_weave_hidden_repo(sandbox, pilot, folder):
     hidden.parent.mkdir(parents=True)
     repo.rename(hidden)
     code, decision = hook(command.replace(str(repo), str(hidden)), (home, hidden))
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('which', ['run', 'skill'])
@@ -60,7 +60,7 @@ def test_weave_missing_repo_marker(sandbox, pilot, which):
     root = repo if which == 'run' else home / 'Gits/golems'
     (root / '.git').rename(root / 'no-marker')
     code, decision = hook(command, sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('slot', ['s', 'g', 'w'])
@@ -74,7 +74,7 @@ def test_weave_outside_binding(sandbox, pilot, slot):
         outside.touch()
     before = command.split(f'; {slot}=')[1].split(';')[0]
     code, decision = hook(command.replace(before, str(outside)), sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('slot', ['s', 'g', 'w'])
@@ -85,7 +85,7 @@ def test_weave_binding_link(sandbox, pilot, slot):
     path.rename(target)
     path.symlink_to(target, target_is_directory=target.is_dir())
     code, decision = hook(command, sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('name', ['plans/../plans/sample', 'credentials.json', '.ssh/key'])
@@ -93,7 +93,7 @@ def test_weave_untrusted_plan(sandbox, pilot, name):
     command, _ = pilot
     (sandbox[1] / 'docs.local' / name).mkdir(parents=True, exist_ok=True)
     code, decision = hook(command.replace('plans/sample', name), sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('before,after', [
@@ -114,7 +114,11 @@ def test_weave_unproven_command(sandbox, pilot, before, after):
     command, _ = pilot
     assert before in command
     code, decision = hook(command.replace(before, after), sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2
+    if after in {'.env', '.env.local', 'credentials.json', 'secrets.log', 'echo hi > .env'}:
+        assert 'changing secret files' in decision['reason']
+    else:
+        assert decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('link', [
@@ -127,7 +131,7 @@ def test_weave_link(sandbox, pilot, link):
     outside.touch()
     (work / link).symlink_to(outside)
     code, decision = hook(command, sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('name', ['.env.txt', 'credentials.txt', 'login.keychain.txt', 'secrets.txt'])
@@ -135,7 +139,7 @@ def test_weave_sensitive_match(sandbox, pilot, name):
     command, work = pilot
     (work / 'm4asafe' / name).touch()
     code, decision = hook(command, sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 def test_weave_no_matches(sandbox, pilot):
@@ -143,7 +147,7 @@ def test_weave_no_matches(sandbox, pilot):
     (work / 'm4asafe').rename(work / 'other')
     (work / 'm4asafe').mkdir()
     code, decision = hook(command, sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('directory', ['phase2', 'pilot/tool', 'phase3/B5/work', 'phase3/B5/work/m4asafe'])
@@ -154,7 +158,7 @@ def test_weave_directory_link(sandbox, pilot, directory):
     original.rename(outside)
     original.symlink_to(outside, target_is_directory=True)
     code, decision = hook(command, sandbox)
-    assert code == 2 and 'changing secret files' in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 def test_shell_edit_stays_refused(sandbox, pilot):

@@ -495,8 +495,12 @@ def external_data_word_indexes(tokens, parser):
     return data
 
 
-def admitted_glob_target(pattern, cwd):
-    """A `*`/`?` glob in the last path component that cannot name a secret file.
+SENSITIVE_FILE_OPERATION = "Sensitive file operation"
+UNCHECKED_WRITE_TARGET = "Unchecked expanded write target"
+
+
+def glob_target_reason(pattern, cwd):
+    """Return the reason a glob can't be admitted, or None for a checked glob.
 
     Both halves use the guard's own sensitive_path rule:
     - the pattern: the text after its last wildcard must fix the name's
@@ -510,21 +514,26 @@ def admitted_glob_target(pattern, cwd):
     Uncertain cwd (None) keeps the refusal for relative patterns.
     """
     directory, name = os.path.split(pattern)
-    if (not name or pattern.startswith('~') or re.search(r'[*?\[]', directory)
-            or any(sensitive_path(part) for part in directory.split('/') if part)
-            or cwd is None or not os.path.isabs(cwd)):
-        return False
+    if not name or pattern.startswith('~') or re.search(r'[*?\[]', directory):
+        return UNCHECKED_WRITE_TARGET
+    if any(sensitive_path(part) for part in directory.split('/') if part):
+        return SENSITIVE_FILE_OPERATION
+    if cwd is None or not os.path.isabs(cwd):
+        return UNCHECKED_WRITE_TARGET
     if not re.search(r'\.[^.*?]', re.split(r'[*?]', name)[-1]):
-        return False
+        return UNCHECKED_WRITE_TARGET
     if any(sensitive_path(re.sub(r'[*?]+', filler, name)) for filler in ('', 'x', '.x')):
-        return False
+        return UNCHECKED_WRITE_TARGET
     expansion = _git_safety._pkg.move_glob.expand_move_glob(pattern, cwd, {})
     if expansion is None:
-        return False
+        return UNCHECKED_WRITE_TARGET
+    unchecked = False
     for match in expansion[0]:
-        if sensitive_path(match) or os.path.islink(match) or not os.path.isfile(match):
-            return False
-    return True
+        if sensitive_path(match):
+            return SENSITIVE_FILE_OPERATION
+        if os.path.islink(match) or not os.path.isfile(match):
+            unchecked = True
+    return UNCHECKED_WRITE_TARGET if unchecked else None
 
 
 def secret_path_bindings(active, tokens, parser):
@@ -708,7 +717,7 @@ def weave_redaction_logs(command):
 
 
 def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitted_move_globs=frozenset(), untrusted_variables=frozenset(), uncertain_bindings=False):
-    """Inspect literal write operands using the shared quote-aware tokenizer."""
+    """Return the block reason for a write, preferring known sensitive targets."""
     # Globs are expanded only for the top-level command in a known cwd. Nested
     # payloads may run elsewhere (ssh, docker, cd inside sh -c), and any cd,
     # pushd, popd or chdir spelling makes the expansion directory uncertain.
@@ -727,7 +736,9 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
     guarded_context = guarded_context or bool(re.search(
         r'\.env|credentials\.|secrets?\.|\.pem\b|\.key\b', candidate))
     if depth > 16:
-        return guarded_context or any(char in candidate for char in '*?[')
+        if guarded_context or any(char in candidate for char in '*?['):
+            return UNCHECKED_WRITE_TARGET
+        return None
     parser = _git_safety._pkg.shell_parse
     active = parser._strip_heredoc_bodies(command)
     tokens = parser._shell_tokens(active, _operator_origin=True)
@@ -758,12 +769,29 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
         # retain the existing conservative hold in a guarded-file context.
         resolved = inherited_path(path)
         if re.search(r'[$`]', resolved):
-            return sensitive_path(path) or guarded_context or bool(re.search(r'[*?\[]', path))
+            if sensitive_path(path):
+                return SENSITIVE_FILE_OPERATION
+            if guarded_context or re.search(r'[*?\[]', path):
+                return UNCHECKED_WRITE_TARGET
+            return None
         if sensitive_path(resolved):
-            return True
+            return SENSITIVE_FILE_OPERATION
         if re.search(r'[*?\[]', resolved):
-            return not (glob_ok and admitted_glob_target(resolved, glob_cwd))
-        return False
+            return glob_target_reason(resolved, glob_cwd) if glob_ok else UNCHECKED_WRITE_TARGET
+        return None
+
+    unchecked_target = False
+
+    def confirmed_sensitive(reason):
+        nonlocal unchecked_target
+        if reason == UNCHECKED_WRITE_TARGET:
+            unchecked_target = True
+        return reason == SENSITIVE_FILE_OPERATION
+
+    def payload_is_sensitive(body):
+        reason = secret_shell_write(body, depth + 1, cwd, guarded_context,
+                                    admitted_move_globs, untrusted, uncertain_bindings)
+        return confirmed_sensitive(reason)
     # Uncertain writes retain master's unresolved-target verdict. The flag is
     # inherited by nested payloads, so they cannot revive stale environment data.
 
@@ -891,11 +919,14 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
     pilot_logs = False
     for i, token in enumerate(tokens[:-1]):
         write_position = i
-        if isinstance(token, operator) and token.startswith('>') and guarded_target(tokens[i + 1]):
+        if isinstance(token, operator) and token.startswith('>'):
+            reason = guarded_target(tokens[i + 1])
+            if not reason:
+                continue
             if not pilot_logs:
                 pilot_logs = depth == 0 and weave_redaction_logs(command)
-                if not pilot_logs:
-                    return True
+                if not pilot_logs and confirmed_sensitive(reason):
+                    return SENSITIVE_FILE_OPERATION
     segments, segment, start = [], [], 0
     for index, token in enumerate(tokens):
         if isinstance(token, operator) and token in (';', '|', '||', '&&', '&', '(', ')', '\n'):
@@ -909,9 +940,9 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
     for start, words in segments:
         write_position = start
         positions = parser._command_position_flags(words)
-        if any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs, untrusted, uncertain_bindings) for body, _, _ in
+        if any(payload_is_sensitive(body) for body, _, _ in
                parser._shell_command_payloads(words, positions, [0] * len(words))):
-            return True
+            return SENSITIVE_FILE_OPERATION
         # Exempt only a bare pure-data writer with explicit ordinary stdout.
         # Pipes, descriptor duplication and wrappers retain the whole-word scan.
         commands = [i for i, position in enumerate(positions) if position]
@@ -943,7 +974,7 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                     if script_words is None:
                         script_words = sed_script_words()
                     if start + index not in script_words:
-                        return True
+                        return SENSITIVE_FILE_OPERATION
         for i, word in enumerate(words):
             name = os.path.basename(word)
             if positions[i] and _git_safety.git_family(word) is not None:
@@ -952,8 +983,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 targets = _git_safety.restore_targets(invocation) or []
                 if split and split[0] == 'rm':
                     targets = operands_for('rm', split[1])[0]
-                if any(guarded_target(target) for target in targets):
-                    return True
+                if any(confirmed_sensitive(guarded_target(target)) for target in targets):
+                    return SENSITIVE_FILE_OPERATION
             if re.fullmatch(r'g?(cp|mv|sed|tee|install|dd|ln|truncate|rsync|sponge)', name):
                 name = name.removeprefix('g')
             if not positions[i] or name not in ('sed', 'perl', 'tee', 'cp', 'mv', 'rm', 'install', 'dd', 'ln', 'truncate', 'rsync', 'sponge'):
@@ -966,8 +997,8 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
             if name in ('cp', 'mv', 'install', 'ln', 'rsync'):
                 targets = operands[-1:]
                 if directory is not None:
-                    if guarded_target(directory):
-                        return True
+                    if confirmed_sensitive(guarded_target(directory)):
+                        return SENSITIVE_FILE_OPERATION
                     targets = [os.path.join(directory, os.path.basename(a)) for a in operands]
                 elif operands:
                     destination = os.path.expanduser(inherited_path(operands[-1]))
@@ -980,8 +1011,10 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                         # Only source globs checked at every actual scanner cwd
                         # qualify. An uncertain destination retains the hold.
                         destination = directory if directory is not None else operands[-1]
-                        if re.search(r'[$`*?\[]', destination) or guarded_target(destination):
-                            return True
+                        if re.search(r'[$`*?\[]', destination):
+                            unchecked_target = True
+                        if confirmed_sensitive(guarded_target(destination)):
+                            return SENSITIVE_FILE_OPERATION
                         targets = [destination] + [source for source in sources if source not in admitted_move_globs]
                     else:
                         targets += operands[:-1]
@@ -1005,12 +1038,14 @@ def secret_shell_write(command, depth=0, cwd=None, guarded_context=False, admitt
                 name == 'rm' or name == 'sed' and inplace and targets is not args
                 and not inplace_backup(first_command_args())
                 and bool(sed_substitution_indexes(first_command_args())))
-            if any(guarded_target(a, glob_ok) for a in targets):
-                return True
+            if any(confirmed_sensitive(guarded_target(a, glob_ok)) for a in targets):
+                return SENSITIVE_FILE_OPERATION
             break
     outer = parser.without_dollar_paren_bodies(active)
     bodies = parser._backtick_bodies(outer) + _git_safety._executed_payloads(command, active)
-    return any(secret_shell_write(body, depth + 1, cwd, guarded_context, admitted_move_globs, untrusted, uncertain_bindings) for body in bodies)
+    if any(payload_is_sensitive(body) for body in bodies):
+        return SENSITIVE_FILE_OPERATION
+    return UNCHECKED_WRITE_TARGET if unchecked_target else None
 
 
 def classify_tool(tool_name, tool_input):
@@ -1051,8 +1086,9 @@ def classify_tool(tool_name, tool_input):
 
         # Redirects remain writes even on inline-code commands.
         try:
-            if secret_shell_write(raw_command, cwd=tool_input.get('cwd', os.getcwd()), admitted_move_globs=admitted_move_globs):
-                return "RED", "Sensitive file operation"
+            reason = secret_shell_write(raw_command, cwd=tool_input.get('cwd', os.getcwd()), admitted_move_globs=admitted_move_globs)
+            if reason:
+                return "RED", reason
         except Exception:
             return "RED", "security policy could not evaluate command safely"
 
@@ -1126,6 +1162,11 @@ def block(reason):
         result_reason = (
             "Blocked: the golems safety check couldn't parse this command, so it can't confirm it's safe. "
             "Simplify it (for example, put the script in a file), or ask the lead."
+        )
+    if reason == UNCHECKED_WRITE_TARGET:
+        result_reason = (
+            "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
+            "Name the paths explicitly, or ask the lead."
         )
     json.dump({"decision": "block", "reason": result_reason}, sys.stdout)
     sys.exit(2)
