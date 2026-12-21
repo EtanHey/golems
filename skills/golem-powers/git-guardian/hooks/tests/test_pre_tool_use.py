@@ -36,14 +36,109 @@ def _fake_home(tmp_path):
     return home
 
 
-def _run(home, command):
+def _run(home, command, *, cwd=None):
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_GUARDIAN_LIB", "CLAUDE_WORKER")}
     env["HOME"] = str(home)
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "t"}
+    if cwd is not None:
+        payload["tool_input"]["cwd"] = str(cwd)
     return subprocess.run(
         ["python3", str(home / ".claude" / "hooks" / "pre_tool_use.py")],
         input=json.dumps(payload), capture_output=True, text=True, env=env, check=False,
     )
+
+
+_COMMIT_MESSAGE = (
+    "Record catch-up eval actions as text, not stub tool calls\n\n"
+    "In two smoke legs the catalog cell's stub MCP never attached (init listed\n"
+    "no MCP servers), so the seat had no tools.\n"
+)
+
+
+def test_commit_stdin_replays_reported_false_positive(tmp_path):
+    command = (
+        f"cd '{tmp_path}'; git add skills/golem-powers/catch-up/evals/cases.json"
+        f" && git commit -q -F - <<'EOF'\n{_COMMIT_MESSAGE}EOF\ngit log --oneline -1"
+    )
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("command", (
+    "git commit -q -F docs.local/catch-up-eval/guard-probe/commit-msg.txt",
+    'git commit -m "rm -rf ~"',
+    f'git commit --file - <<"EOF"\n{_COMMIT_MESSAGE}EOF',
+    f'git commit --file=- <<\\EOF\n{_COMMIT_MESSAGE}EOF',
+    f"git tag -F - topic <<'EOF'\n{_COMMIT_MESSAGE}EOF",
+    f"git notes add --file=- <<'EOF'\n{_COMMIT_MESSAGE}EOF",
+))
+def test_git_message_forms_are_data(tmp_path, command):
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("command", (
+    "git commit -F - <<EOF\n$(rm -rf x)\nEOF",
+    "git commit -F - <<EOF\n`rm -rf ~`\nEOF",
+    "bash <<'EOF'\nrm -rf ~\nEOF",
+    "sh -s <<'EOF'\nrm -rf ~\nEOF",
+    "eval <<'EOF'\nrm -rf ~\nEOF",
+    f"git commit -F - <<'EOF' &&\n{_COMMIT_MESSAGE}EOF\nrm -rf ~",
+    f"git commit -F - <<'EOF'; rm -rf ~\n{_COMMIT_MESSAGE}EOF",
+    f"git commit -F - <<'EOF'\n{_COMMIT_MESSAGE}EOF\nrm -rf ~",
+    "git commit -F message.txt <<'EOF'\nrm -rf ~\nEOF",
+))
+def test_git_message_masking_keeps_other_shell_text_scanned(tmp_path, command):
+    # A bare relative directory is protected when it is a repository root.
+    (tmp_path / "x" / ".git").mkdir(parents=True)
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
+def test_commit_stdin_message_preserves_master_no_verify_verdict(tmp_path):
+    command = "git commit --no-verify -F - <<'EOF'\nWrite release notes\nEOF"
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("reader,spacing", (
+    ("cat >f", ""),
+    ("cat >f", " "),
+    ("python3", ""),
+))
+def test_backslash_quoted_data_heredoc_matches_single_quotes(tmp_path, reader, spacing):
+    home = _fake_home(tmp_path)
+    body = "\n$(rm -rf ~)\nEOF"
+    single_quoted = _run(home, f"{reader} <<'EOF'{body}", cwd=tmp_path)
+    backslash_quoted = _run(home, f"{reader} <<{spacing}\\EOF{body}", cwd=tmp_path)
+    assert single_quoted.returncode == 0, single_quoted.stdout + single_quoted.stderr
+    assert backslash_quoted.returncode == 0, backslash_quoted.stdout + backslash_quoted.stderr
+
+
+def test_unquoted_file_heredoc_expansion_still_refused(tmp_path):
+    result = _run(_fake_home(tmp_path), "cat >f <<EOF\n$(rm -rf ~)\nEOF", cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("command", (
+    "cat >f <<\\\nEOF\nhello\nEOF\nrm -rf ~",
+    "cat >f <<\\\nEOF\nhello\nEOF\ngit reset --hard HEAD~3",
+    "cat >f <<\\\nEOF\nhello\nEOF\ngit push --force origin master",
+    "python3 <<\\\nEOF\nprint(1)\nEOF\nrm -rf ~",
+    "cat >f << \\\nEOF\nhello\nEOF\nrm -rf ~",
+))
+def test_line_ending_heredoc_backslash_is_continuation_not_quote(tmp_path, command):
+    # Bash reads `<<\` + newline as a continuation: the delimiter is the next
+    # line's unquoted word, and the commands after its closing line run.
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
+def test_double_backslash_heredoc_delimiter_keeps_trailing_command_scanned(tmp_path):
+    # `<<\\EOF` closes on a `\EOF` line; the command after it still runs.
+    command = "cat >f <<\\\\EOF\nx\n\\EOF\nrm -rf ~"
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("leading", ("", "cd . && "))
