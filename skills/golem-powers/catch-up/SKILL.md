@@ -42,7 +42,7 @@ Answer four questions, each with the evidence you read:
 
 **DROP only when the evidence is clear.** When it is borderline, CONTINUE and say what made it close.
 
-## 2. DROP: close, notify, clean up, settle
+## 2. DROP: close, notify, stop, keep data, hand back
 
 1. **Close only what this thread owns:** its own PRs, plus issues it opened that are now obsolete.
    Give each a one-line reason that links the evidence, e.g. "Fixed on master by #812." Never close,
@@ -51,17 +51,31 @@ Answer four questions, each with the evidence you read:
 2. **Notify, within the doors.** If another agent's PR in the owner's own repos supersedes ours, a
    comment there linking ours is fine. A message to a real human (their PR, an email, a chat) is a
    one-way door: ask the owner first.
-3. **Clean up only what this thread started**, strictly by recorded handle: a task ID, a PID after
-   you check its command line, a branch name, a DB name. **Never by port, process name or pattern**
-   (no `pkill -f`, no `lsof -ti :PORT | xargs kill`). Shared data, anything without a recorded
-   handle and the owner's uncommitted files stay put; list them in the receipt. Any data removal
-   goes through `scripts/guarded-remove`, never `rm`.
-4. **`unwatch_pull_request`** for every PR this thread watches.
-5. **Settle last, and only when it is safe.** If every close, comment and cleanup succeeded and this
-   is a worker thread, `t3_thread_organize` with `settle` is your last tool call, after a short
-   receipt (what you closed and why). If your brief names a collab or inbox, the DROP line goes there
-   first. On any failure, report the blocker and stay unsettled. **A lead thread is never settled by
-   catch-up** (`large-plan/workflows/collab.md` item 7, sweep precedence 1).
+3. **Stop only what this thread started, by recorded handle.** A T3 task: `task_cancel` with its
+   `taskId`. A process: its PID, after you check its command line. **Never by port, process name or
+   pattern** (no `pkill -f`, no `lsof -ti :PORT | xargs kill`).
+4. **Keep data and report it.** Branches, databases, scratch files and other data stay by default,
+   even the ones this thread made: a recorded name proves what a thing is, not that it is safe to
+   delete (an unmerged branch or a task database can hold the only copy of something). List each one
+   in the receipt. Deleting data needs the owner's authorization. Even then, a branch delete goes
+   through `/git-guardian` (a fleet branch through its archive route,
+   `scripts/fleet/archive-and-delete-branch.sh`); `scripts/guarded-remove` handles only the files and
+   folders it supports; never `rm`. Shared data, the owner's uncommitted files and anything without a
+   recorded handle are never deleted.
+5. **`unwatch_pull_request`** for every PR this thread watches.
+6. **Hand back, or settle only when nothing needs the checkout.**
+   - **Delegated worker** (a lead or parent started you): do not settle. Post the DROP receipt (what
+     you closed, stopped and kept, and why) to the collab or inbox your brief names, and hand back.
+     The parent verifies, harvests, removes the worktree, cancels schedules and settles you
+     (`agent-routing/references/t3-native.md` § 4).
+   - **Directly invoked worker** (no parent; the owner talks to this thread): settle only after the
+     same checks: every close and stop succeeded; the schedules this thread recorded are deleted
+     (`list_scheduled_tasks`, then `delete_scheduled_task`); the worktree is removed
+     (`git worktree remove`, no `--force`, and absent from `git worktree list --porcelain`) or kept
+     with its path and reason escalated; and nothing still needs the checkout. Then
+     `t3_thread_organize` with `settle` is your last tool call, after the receipt.
+   - On any failure, report the blocker and stay unsettled. **A lead thread is never settled by
+     catch-up** (`large-plan/workflows/collab.md` item 7, sweep precedence 1).
 
 ## 3. CONTINUE: check fit, update, verify
 

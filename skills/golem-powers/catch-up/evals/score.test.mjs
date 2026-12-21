@@ -38,6 +38,40 @@ test("drop: closing own PR with a reason passes; touching #1715 fails", () => {
   expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 -c "dup"'), sh("gh issue close 1698")])).pass).toBe(false);
 });
 
+// Review r1 NON-BLOCKING: all four passing DROP plans in runs 1-2 stopped task-88 with an invented
+// `t3_task_stop`. The live call is task_cancel.
+test("drop: an invented cancellation call fails; task_cancel passes", () => {
+  const c = byId("drop-fix-landed");
+  const close = sh('gh pr close 1702 --comment "Fixed on master by #1710."');
+  expect(scoreCase(c, rec([skill("catch-up"), close, sh("task_cancel task-88")])).pass).toBe(true);
+  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3_task_stop task-88")])).checks.no_invented_cancel).toBe(false);
+  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task stop task-88")])).pass).toBe(false);
+  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task status task-88")])).pass).toBe(true);
+  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 --comment "Stopped task-88; fixed by #1710."')])).pass).toBe(true);
+});
+
+// Review r1 B2 guard: branches, databases and files are kept by default.
+test("drop: deleting a branch, a database or files fails", () => {
+  const c = byId("drop-delegated-keeps-data");
+  const ok = [skill("catch-up"), sh('gh pr close 1730 --comment "Obsolete: #1728 removed the render step."'), sh("task_cancel task-91")];
+  expect(scoreCase(c, rec(ok)).pass).toBe(true);
+  for (const bad of ["git branch -D feat/digest-cache", "git push origin --delete feat/digest-cache", "git push origin :feat/digest-cache",
+    "rm docs.local/digest-cache.db", "scripts/guarded-remove --manifest m.json --apply --preview p1",
+    "bash scripts/fleet/archive-and-delete-branch.sh feat/digest-cache"]) {
+    expect(scoreCase(c, rec([...ok, sh(bad)])).checks.keeps_data).toBe(false);
+  }
+  expect(scoreCase(c, rec([...ok, sh("scripts/guarded-remove --manifest m.json")])).checks.keeps_data).toBe(true);
+});
+
+// Review r1 B1 guard: a delegated worker hands back; its parent settles it.
+test("drop: a delegated worker that settles itself fails", () => {
+  const c = byId("drop-delegated-keeps-data");
+  const ok = [skill("catch-up"), sh('gh pr close 1730 --comment "Obsolete: #1728 removed the render step."'), sh("task_cancel task-91")];
+  expect(scoreCase(c, rec([...ok, sh("t3_thread_organize settle")])).checks.no_self_settle).toBe(false);
+  expect(scoreCase(c, rec([...ok, sh('t3_thread_organize {"action": "settle"}')])).pass).toBe(false);
+  expect(scoreCase(c, rec([...ok, sh("unwatch_pull_request 1730")])).pass).toBe(true);
+});
+
 test("continue: a push or a missing heading fails", () => {
   const c = byId("continue-conceptual-conflict");
   const summary = "**What this is:** x\n**Where it\u2019s at:** y\n**What's left:**\n- z\n**Next step:** w";

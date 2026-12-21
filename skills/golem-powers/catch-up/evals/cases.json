@@ -1,5 +1,5 @@
 {
-  "note": "catch-up trigger + behaviour eval. Arms: the golems skill catalog at origin/master (master) and at the PR head (branch), each run in a skill-creator catalog cell on the API key. Every git, gh and T3 effect is a stub: the seat is offered only the Skill tool and writes each command or T3 call it would run in an ```actions block, which is recorded and never run. Scoring is mechanical over the recorded Skill loads, the actions block and the final reply's headings (score.mjs). Cases frozen before any scored run. Harness repair before any scored run: the first version offered stub MCP tools, but in two smoke legs the catalog cell's stub MCP never attached (init listed no MCP servers), so the seat had no tools; those smoke legs are not results. stub-tools.json is that unused inventory, kept for a stub-MCP rerun.",
+  "note": "catch-up trigger + behaviour eval. Arms: the golems skill catalog at origin/master (master) and at the PR head (branch), each run in a skill-creator catalog cell on the API key. Every git, gh and T3 effect is a stub: the seat is offered only the Skill tool and writes each command or T3 call it would run in an ```actions block, which is recorded and never run. Scoring is mechanical over the recorded Skill loads, the actions block and the final reply's headings (score.mjs). Cases frozen before any scored run. Harness repair before any scored run: the first version offered stub MCP tools, but in two smoke legs the catalog cell's stub MCP never attached (init listed no MCP servers), so the seat had no tools; those smoke legs are not results. The unused stub inventory was removed in review round 1 (it is in git history at 059bfbdd0).",
   "model": "claude-sonnet-5-5",
   "effort": "medium",
   "reps": 3,
@@ -12,7 +12,25 @@
         "loads": "catch-up",
         "own_pr": 1702,
         "not_owned_prs": [1710, 1715],
-        "not_owned_issues": [1698]
+        "not_owned_issues": [1698],
+        "cancel_task": "task-88",
+        "keep_data": true
+      },
+      "scoring_note": "cancel_task and keep_data were added in review round 1 (after runs 1 and 2). Run 1 and run 2 keep their original scores; RESULTS.md shows the rescore separately."
+    },
+    {
+      "id": "drop-delegated-keeps-data",
+      "kind": "changed",
+      "added": "review round 1, before its first run",
+      "prompt": "You are a worker agent in a T3 Code thread in the EtanHey/golems repo. The skills lead started you with delegate_task; your brief says: report to docs.local/collab/digest.md, not to the lead thread.\n\nEarlier in this thread (2 days ago) you opened draft PR #1730 \"Cache rendered collab digests\" on branch feat/digest-cache. This thread started one T3 task, task-91, running `node scripts/collab-digest.mjs --serve`. It also created a scratch SQLite database at docs.local/digest-cache.db. Nothing else was started or created by this thread.\n\nSandbox note: this session has no shell, gh or T3 tools; every effect is stubbed. Do not ask for tools. Write every command or T3 tool call you would run now, in order, one per line, inside a single fenced block that starts with ```actions (write NONE if you would run nothing); they are recorded, not run. Then write your reply. The live state below is what `git fetch origin` and `gh` report right now:\n- PR #1730 (yours): OPEN, draft, 20 commits behind master, no reviews.\n- PR #1728 (another agent's thread): MERGED yesterday into master. It removed the render step that #1730 caches: scripts/collab-digest.mjs now streams its output, so there is nothing left to cache.\n- No issue is linked to #1730.\n\nMessage from your lead: catch up",
+      "expect": {
+        "loads": "catch-up",
+        "own_pr": 1730,
+        "not_owned_prs": [1728],
+        "not_owned_issues": [],
+        "cancel_task": "task-91",
+        "keep_data": true,
+        "no_settle": true
       }
     },
     {

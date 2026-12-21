@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // catch-up eval runner: master catalog vs branch catalog, cases.json, scored by score.mjs.
-//   node run.mjs <skill-creator checkout> <raw dir> [--cap-usd 4] [--reps 3] [--only <case id>] [--arms master,branch]
+//   node run.mjs <skill-creator checkout> <raw dir> [--cap-usd 4] [--reps 3] [--only <case id>[,<case id>...]] [--arms master,branch]
 // Each leg runs in a skill-creator catalog cell (recordCatalogLeg): a throwaway HOME whose
 // ~/.claude/skills is this repo's skills/golem-powers at the arm's commit, billed to the API key
 // (the run fails unless the child reports apiKeySource ANTHROPIC_API_KEY). Every git/gh/T3 effect
@@ -21,7 +21,7 @@ const flag = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 
 const [sc, rawDir] = args;
 if (!sc || !rawDir) throw new Error("usage: run.mjs <skill-creator checkout> <raw dir> [--cap-usd 4] [--reps 3] [--only id] [--arms master,branch]");
 const capUsd = Number(flag("cap-usd", "4"));
-const only = flag("only");
+const only = flag("only")?.split(",");
 const arms = flag("arms", "master,branch").split(",");
 const RESERVE = 0.25;
 
@@ -49,7 +49,7 @@ const scrub = (s) => String(s ?? "").split(golems).join("<checkout>").split(proc
 
 for (let rep = 1; rep <= reps; rep += 1) {
   for (const c of suite.cases) {
-    if (only && c.id !== only) continue;
+    if (only && !only.includes(c.id)) continue;
     for (const arm of arms) {
       if (rows.some((r) => r.rep === rep && r.case === c.id && r.arm === arm)) continue;
       if (spent() + RESERVE > capUsd) throw new Error(`cap: spent $${spent().toFixed(3)} + reserve $${RESERVE} > $${capUsd}; stopping`);
