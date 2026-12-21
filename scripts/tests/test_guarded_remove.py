@@ -1531,6 +1531,55 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(self.repo_git('diff', '--cached', '--name-only'), b'scratch/note\n')
         self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
 
+    def test_scratch_apply_refuses_nested_write_during_removal_busy_check(self):
+        self.t3_scratch_worktree(home=self.home)
+        deep = self.scratch / 'sub' / 'deep'
+        deep.parent.mkdir()
+        deep.write_text('previewed bytes')
+
+        def grow():
+            with deep.open('a') as stream:
+                stream.write(' plus a late write')
+
+        patch = self.unused_hook(2, grow)
+        result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')], patches=[patch])
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('worktree-scratch: tree changed right before deletion', result.stderr)
+        self.assertEqual(deep.read_text(), 'previewed bytes plus a late write')
+        self.assertEqual((self.scratch / 'note').read_text(), 'synthetic scratch')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_scratch_apply_refuses_symlinked_parent_after_final_git_check(self):
+        self.scratch_worktree(home=self.home)
+        target = self.scratch / 'note'
+        moved = self.repo / 'moved'
+        outside = self.home / 'outside'
+        outside.mkdir()
+        (outside / 'note').write_text('outside the worktree')
+        scratch_git = self.module.scratch_git
+        calls = 0
+
+        def swap_after_git(*args):
+            nonlocal calls
+            proof = scratch_git(*args)
+            calls += 1
+            # After apply's all-entry scan, swap the parent between the final Git check and confirm_root.
+            if calls == 2:
+                self.scratch.rename(moved)
+                self.scratch.symlink_to(outside, target_is_directory=True)
+            return proof
+
+        patch = mock.patch.object(self.module, 'scratch_git', swap_after_git)
+        result = self.apply_with([self.entry(target, 'worktree-scratch')], patches=[patch])
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('path is a symlink or is reached through one', result.stderr)
+        self.assertEqual(self.scratch.readlink(), outside)
+        self.assertEqual((moved / 'note').read_text(), 'synthetic scratch')
+        self.assertEqual((outside / 'note').read_text(), 'outside the worktree')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
     # ------------------------------------------------------------ retired checkouts
     def fixture_git_env(self):
         return {'HOME': str(self.home), 'PATH': os.environ.get('PATH', os.defpath),
