@@ -18,7 +18,7 @@ from .structure import structural_source_with_status
 # unquoted ones. Both live here so they can converge in one place (GO-5 PR-4).
 
 
-_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*")
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)")
 
 
 def _heredoc_word(raw: str) -> tuple[str, bool]:
@@ -155,6 +155,15 @@ _HEREDOC_INTERPRETERS = {"python", "python3", "node", "bun", "deno", "ruby", "pe
 # Anything else keeps its quoted text: `psql -c '…'`, `bash -c '…'`, `eval`.
 _DATA_COMMANDS = {"echo", "printf", "gh"}
 _GIT_DATA_SUBCOMMANDS = {"commit", "tag", "notes"}
+
+# Match literal message readers. Keeping the option grammar closed ensures
+# that a file flag used as another option's value cannot qualify the header.
+_GIT_STDIN_MESSAGE_HEADER = re.compile(
+    r"[ \t]*git[ \t]+(?:commit|tag|notes[ \t]+add)"
+    r"(?:[ \t]+(?:-q|--quiet|--no-verify))*"
+    r"[ \t]+(?:(?:-F|--file)[ \t]+-|--file=-)"
+    r"(?:[ \t]+[A-Za-z0-9_][\w./-]*)?[ \t]*"
+)
 
 
 def _interpreter_heredoc_header(header: str, *, piped: bool = False) -> bool:
@@ -442,7 +451,12 @@ def shell_text_without_heredoc_bodies(
         header_source += source_line
         header_scan = structural_source_with_status(header_source)[0][offset:offset + len(line)]
         for match in _HEREDOC_RE.finditer(header_scan):
-            parsed = _heredoc_delimiter_span(line, match.end())
+            # The structural scan also blanks a delimiter's quoting backslash.
+            # Skip whitespace on the original source to retain that quoting.
+            start = match.end()
+            while start < len(line) and line[start] in " \t":
+                start += 1
+            parsed = _heredoc_delimiter_span(line, start)
             if parsed:
                 delimiter, quoted, word_end = parsed
                 segment_start = max(
@@ -455,8 +469,12 @@ def shell_text_without_heredoc_bodies(
                 file_write = _literal_file_heredoc_header(
                     header, piped=piped, allow_prefixes=allow_prefixes
                 ) or _interpreter_heredoc_header(header, piped=piped)
+                git_message = (
+                    quoted and not piped
+                    and _GIT_STDIN_MESSAGE_HEADER.fullmatch(header) is not None
+                )
                 pending.append(
-                    (delimiter, quoted, bool(match.group(1)), file_write)
+                    (delimiter, quoted, bool(match.group(1)), file_write or git_message)
                 )
         output.append(source_line)
     return _mask_data_argument_quotes("".join(output))

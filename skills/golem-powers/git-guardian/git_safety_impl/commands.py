@@ -320,7 +320,8 @@ def _dangerous_non_rm_in_words(
     if family is None:
         return None
 
-    parsed = api['split_git'](shlex.join(["git", *([family] if family else []), *words[position + 1:]]))
+    git_command = shlex.join(["git", *([family] if family else []), *words[position + 1:]])
+    parsed = api['split_git'](git_command)
     if parsed is None:
         return None
     subcommand, arguments = parsed
@@ -342,6 +343,8 @@ def _dangerous_non_rm_in_words(
         return "Dangerous command: git worktree remove --force can destroy uncommitted work"
     if subcommand == "push" and ("--force" in arguments or short_force):
         return "Dangerous command: git push --force"
+    if subcommand in {"commit", "push"} and api['is_unauthorized_no_verify'](git_command):
+        return "Dangerous command: git --no-verify skips required hooks"
     if subcommand == "reset" and "--hard" in arguments:
         return "Dangerous command: git reset --hard"
     if subcommand == "clean" and ("--force" in arguments or short_force):
@@ -354,10 +357,17 @@ def _dangerous_git_reason(command: str, *, api: dict, _depth: int = 0) -> str | 
     if _depth > api['_MAX_WRAPPER_DEPTH']:
         return api['_wrapper_depth_reason']()
     def lex(shell_text: str) -> list[tuple[str, bool]]:
-        return api['_shell_operator_words'](
-            api['_without_policy_redirections'](
-                api['_shell_text_with_comments_blanked'](shell_text))
-        )
+        # The data pass blanks quoted messages. Keep the resulting empty argv
+        # slot so -m does not consume the next option or the option terminator.
+        lexer = api['_pkg'].shell_parse._impl_module('tokens')
+        keep_empty = lexer._preserve_empty_words.set(True)
+        try:
+            return api['_shell_operator_words'](
+                api['_without_policy_redirections'](
+                    api['_shell_text_with_comments_blanked'](shell_text))
+            )
+        finally:
+            lexer._preserve_empty_words.reset(keep_empty)
 
     try:
         tokens = lex(command)
