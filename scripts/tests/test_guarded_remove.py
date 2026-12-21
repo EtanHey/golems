@@ -1072,6 +1072,514 @@ class GuardedRemoveTests(unittest.TestCase):
         row.update(overrides)
         return row
 
+    # ------------------------------------------------------------ linked worktree scratch
+    def scratch_worktree(self, branch='main', parent='checkouts', home=None):
+        if home is None:
+            local = SCRIPT.parents[1] / 'docs.local'
+            local.mkdir(exist_ok=True)
+            temp = tempfile.TemporaryDirectory(prefix='guarded-scratch-', dir=local)
+            self.addCleanup(temp.cleanup)
+            home = Path(temp.name).resolve()
+        self.scratch_home = home
+        self.repo = self.scratch_home / 'main'
+        self.repo.mkdir()
+        self.repo_git('init', '--template=', '-b', branch)
+        self.repo_git('config', 'user.name', 'Fixture')
+        self.repo_git('config', 'user.email', 'fixture@example.org')
+        (self.repo / '.gitignore').write_text('*.ignored\n__pycache__/\n.env\n')
+        (self.repo / 'tracked').write_text('tracked')
+        (self.repo / 'mixed').mkdir()
+        (self.repo / 'mixed/clean').write_text('tracked child')
+        self.repo_git('add', '.')
+        self.repo_git('commit', '-m', 'published fixture')
+        self.repo_git('remote', 'add', 'origin', str(self.scratch_home / 'unused-remote'))
+        self.repo_git('update-ref', f'refs/remotes/origin/{branch}', 'HEAD')
+        self.repo_git('symbolic-ref', 'refs/remotes/origin/HEAD', f'refs/remotes/origin/{branch}')
+        linked = self.scratch_home / parent / 'linked'
+        self.repo_git('worktree', 'add', '--detach', str(linked), 'HEAD')
+        self.repo, self.main_checkout = linked, self.repo
+        self.scratch = linked / 'scratch'
+        self.scratch.mkdir()
+        (self.scratch / 'note').write_text('synthetic scratch')
+
+    def scratch_preview(self, path, kind='worktree-scratch', patches=()):
+        entries = [self.entry(path, kind)]
+        # Keep receipt files outside Git as usual. Only the scratch targets live in the test checkout.
+        state = self.home / '.golems/scratch-preview'
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, self.child_env(), clear=True))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            for patch in patches:
+                stack.enter_context(patch)
+            code = self.module.preview(json.dumps(entries).encode(), entries, self.scratch_home, state)
+        return code, out.getvalue(), state / 'previews'
+
+    def assert_scratch_refused(self, path, why, kind='worktree-scratch'):
+        code, output, _ = self.scratch_preview(path, kind)
+        self.assertEqual(code, 1, output)
+        self.assertIn('REFUSED\t', output)
+        self.assertIn(why, output)
+
+    def test_scratch_directory_preview(self):
+        self.scratch_worktree()
+        (self.scratch / 'link').symlink_to('note')
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        for evidence in ('ELIGIBLE', str(self.scratch), 'linked worktree', 'untracked', 'origin/main',
+                         'links stay inside', 'name and size checks passed', 'unused'):
+            self.assertIn(evidence, output)
+        self.assertTrue((self.scratch / 'note').is_file())
+
+    def test_scratch_regular_file_preview(self):
+        self.scratch_worktree(branch='master')
+        file = self.scratch / 'note'
+        self.stub('lsof', 'test "$2" = "--" && exit 1; exit 2')
+        code, output, _ = self.scratch_preview(file)
+        self.assertEqual(code, 0, output)
+        self.assertIn('origin/master', output)
+        self.assertTrue(file.is_file())
+
+    def test_scratch_busy_check_does_not_see_its_own_descriptors(self):
+        self.scratch_worktree()
+        opened = []
+        check_path = self.module.check_path
+
+        def record_bound(*args, **kwargs):
+            bound = check_path(*args, **kwargs)
+            opened.append(bound)
+            return bound
+
+        def check_lsof(_args):
+            self.assertTrue(opened)
+            for bound in opened:
+                with self.assertRaises(OSError):
+                    os.fstat(bound.root_fd)
+
+        patches = (mock.patch.object(self.module, 'check_path', record_bound),
+                   mock.patch.object(self.module, 'check_lsof', check_lsof))
+        for path in (self.scratch, self.scratch / 'note'):
+            with self.subTest(path=path.name):
+                code, output, _ = self.scratch_preview(path, patches=patches)
+                self.assertEqual(code, 0, output)
+
+    def test_scratch_busy_check_refuses_target_replaced_during_lsof(self):
+        self.scratch_worktree()
+        path = self.scratch / 'note'
+
+        def check_lsof(_args):
+            path.rename(path.with_name('saved'))
+            path.write_text('different file')
+
+        patches = (mock.patch.object(self.module, 'check_lsof', check_lsof),)
+        code, output, _ = self.scratch_preview(path, patches=patches)
+        self.assertEqual(code, 1, output)
+        self.assertIn('target changed during the busy check', output)
+
+    def test_scratch_tracked_descendant(self):
+        self.scratch_worktree()
+        (self.repo / 'mixed/other').write_text('untracked sibling')
+        self.assert_scratch_refused(self.repo / 'mixed', 'contains a tracked or staged path')
+
+    def test_scratch_modified_file(self):
+        self.scratch_worktree()
+        (self.repo / 'tracked').write_text('modified')
+        self.assert_scratch_refused(self.repo / 'tracked', 'contains a tracked or staged path')
+
+    def test_scratch_staged_file(self):
+        self.scratch_worktree()
+        self.repo_git('add', 'scratch/note')
+        self.assert_scratch_refused(self.scratch, 'contains a tracked or staged path')
+
+    def test_scratch_staged_deletion(self):
+        self.scratch_worktree()
+        self.repo_git('rm', '--cached', 'tracked')
+        self.assert_scratch_refused(self.repo / 'tracked', 'contains a tracked or staged path')
+
+    def test_scratch_ignored_unknown_descendant_names_the_path(self):
+        self.scratch_worktree()
+        unknown = self.scratch / 'other.ignored'
+        unknown.mkdir()
+        (unknown / 'file').touch()
+        self.assert_scratch_refused(
+            self.scratch, "ignored path is not an allowed cache directory ('scratch/other.ignored')")
+
+    def test_scratch_ignored_cache_under_untracked_directory(self):
+        self.t3_scratch_worktree()
+        cache = self.scratch / 'scripts/__pycache__'
+        cache.mkdir(parents=True)
+        (cache / 'fixture.pyc').touch()
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        self.assertIn('1 ignored build/cache directory allowed', output)
+        self.assertTrue((cache / 'fixture.pyc').is_file())
+
+    def test_scratch_ignored_secret_in_allowed_cache(self):
+        self.t3_scratch_worktree()
+        cache = self.scratch / '__pycache__'
+        cache.mkdir()
+        (cache / '.env').touch()
+        self.assert_scratch_refused(self.scratch, 'contains secret (__pycache__/.env)')
+
+    def test_scratch_ignored_cache_with_escaping_symlink(self):
+        self.t3_scratch_worktree()
+        cache = self.scratch / '__pycache__'
+        cache.mkdir()
+        (cache / 'link').symlink_to('../../tracked')
+        self.assert_scratch_refused(self.scratch, 'symlink leaves the scratch directory (__pycache__/link)')
+
+    def test_scratch_ignored_cache_cannot_be_the_target(self):
+        self.t3_scratch_worktree()
+        cache = self.scratch / '__pycache__'
+        cache.mkdir()
+        (cache / 'fixture.pyc').touch()
+        self.assert_scratch_refused(
+            cache, "ignored path is not an allowed cache directory ('scratch/__pycache__')")
+
+    def test_scratch_rechecks_ignored_entries_after_preview(self):
+        self.t3_scratch_worktree()
+        (self.scratch / 'extra').touch()
+        code, output, previews = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        plan = json.loads(next(previews.glob('*.json')).read_text())['entries'][0]
+        exclude = self.main_checkout / '.git/info/exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text('/scratch/extra\n')
+        with self.module.check_path(self.scratch, self.scratch_home, scratch=True) as bound:
+            self.assertEqual(self.module.tree_identity(bound)[0], plan['tree_sha256'])
+            with self.assertRaisesRegex(self.module.Refused, 'scratch/extra'):
+                self.module.recheck_worktree_scratch(bound, self.scratch_home, plan)
+
+    def test_scratch_unpublished_head(self):
+        self.scratch_worktree()
+        self.repo_git('commit', '--allow-empty', '-m', 'only local')
+        self.assert_scratch_refused(self.scratch, 'HEAD is not reachable from origin/main')
+
+    def test_scratch_nested_git_file(self):
+        self.scratch_worktree()
+        nested = self.scratch / 'nested'
+        nested.mkdir()
+        (nested / '.git').write_text('synthetic metadata')
+        self.assert_scratch_refused(self.scratch, 'contains Git metadata')
+
+    def test_scratch_nested_git_directory(self):
+        self.scratch_worktree()
+        (self.scratch / 'nested/.git').mkdir(parents=True)
+        self.assert_scratch_refused(self.scratch, 'contains Git metadata')
+
+    def test_scratch_escaping_symlink(self):
+        self.scratch_worktree()
+        (self.scratch / 'link').symlink_to('../tracked')
+        self.assert_scratch_refused(self.scratch, 'symlink leaves the scratch directory')
+
+    def test_scratch_secret_name(self):
+        self.scratch_worktree()
+        (self.scratch / '.env').touch()
+        self.assert_scratch_refused(self.scratch, 'contains secret (.env)')
+
+    def test_scratch_session_history(self):
+        self.scratch_worktree()
+        sessions = self.scratch / 'sessions'
+        sessions.mkdir()
+        (sessions / 'example.jsonl').touch()
+        self.assert_scratch_refused(self.scratch, 'contains session history')
+
+    def test_scratch_main_checkout(self):
+        self.scratch_worktree()
+        file = self.main_checkout / 'scratch'
+        file.touch()
+        self.assert_scratch_refused(file, 'target is in the main checkout')
+
+    def test_scratch_worktree_root(self):
+        self.scratch_worktree()
+        self.assert_scratch_refused(self.repo, 'path is a Git repository root')
+
+    def test_scratch_protected_root(self):
+        self.scratch_worktree(parent='.t3/worktrees')
+        self.assert_scratch_refused(self.scratch, 'path is inside protected root ~/.t3')
+
+    def t3_scratch_worktree(self, home=None):
+        self.scratch_worktree(parent='.t3/worktrees/project', home=home)
+
+    def test_t3_scratch_previews_a_directory_and_file(self):
+        self.t3_scratch_worktree()
+        for path in (self.scratch, self.scratch / 'note'):
+            with self.subTest(path=path.name):
+                code, output, _ = self.scratch_preview(path)
+                self.assertEqual(code, 0, output)
+                self.assertIn('origin/main', output)
+
+    def test_t3_scratch_refuses_protected_roots_and_other_paths(self):
+        self.t3_scratch_worktree()
+        other = self.scratch_home / '.t3/sessions/dist'
+        other.mkdir(parents=True)
+        for path in (self.repo, self.repo.parent, self.repo.parent.parent, other):
+            with self.subTest(path=path):
+                self.assert_scratch_refused(path, 'path is inside protected root ~/.t3')
+
+    def test_t3_scratch_other_kind_does_not_get_exception(self):
+        self.t3_scratch_worktree()
+        dist = self.repo / 'dist'
+        dist.mkdir()
+        (dist / 'file').touch()
+        for path in (dist, self.repo, self.repo.parent.parent, self.scratch_home / '.t3/sessions/dist'):
+            with self.subTest(path=path):
+                self.assert_scratch_refused(path, 'path is inside protected root ~/.t3', 'build-output')
+
+    def test_t3_scratch_refuses_unregistered_directory(self):
+        self.t3_scratch_worktree()
+        unregistered = self.repo.with_name('unregistered')
+        unregistered.mkdir()
+        (unregistered / 'note').touch()
+        self.assert_scratch_refused(unregistered / 'note', 'expected a readable linked worktree .git file')
+
+    def test_t3_scratch_refuses_a_symlink_into_the_worktree(self):
+        self.t3_scratch_worktree()
+        alias = self.scratch_home / 'alias'
+        alias.symlink_to(self.repo)
+        self.assert_scratch_refused(alias / 'scratch', 'path is a symlink or is reached through one')
+
+    def test_t3_scratch_refuses_gitdir_outside_main_metadata(self):
+        self.t3_scratch_worktree()
+        (self.repo / '.git').write_text(f'gitdir: {self.main_checkout / ".git"}\n')
+        self.assert_scratch_refused(self.scratch, 'gitdir is outside main checkout worktree metadata')
+
+    def test_t3_scratch_refuses_copied_worktree_pointer(self):
+        self.t3_scratch_worktree()
+        copied = self.repo.with_name('copied')
+        self.repo_git('worktree', 'add', '--detach', str(copied), 'HEAD')
+        (copied / '.git').write_bytes((self.repo / '.git').read_bytes())
+        (copied / 'note').touch()
+        self.assert_scratch_refused(copied / 'note', 'worktree gitdir backlink does not match')
+
+    def test_t3_scratch_registered_folder_does_not_cover_nested_checkout(self):
+        self.t3_scratch_worktree()
+        nested = self.repo / 'docs.local/fixture'
+        nested.parent.mkdir()
+        self.repo_git('-C', str(self.main_checkout), 'worktree', 'add', '--detach', str(nested), 'HEAD')
+        file = nested / 'note'
+        file.touch()
+        self.assert_scratch_refused(file, 'target belongs to a nested Git checkout')
+        self.assert_scratch_refused(nested.parent, 'contains Git metadata')
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+
+    def test_t3_scratch_rechecks_registration_after_preview(self):
+        self.t3_scratch_worktree()
+        code, output, previews = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        plan = json.loads(next(previews.glob('*.json')).read_text())['entries'][0]
+        (self.repo / '.git').write_text(f'gitdir: {self.main_checkout / ".git"}\n')
+        with self.module.check_path(self.scratch, self.scratch_home, scratch=True) as bound:
+            self.assertEqual(self.module.tree_identity(bound)[0], plan['tree_sha256'])
+            with self.assertRaisesRegex(self.module.Refused, 'gitdir is outside main checkout worktree metadata'):
+                self.module.recheck_worktree_scratch(bound, self.scratch_home, plan)
+
+    def test_scratch_entry_and_size_caps(self):
+        self.scratch_worktree()
+        with mock.patch.object(self.module, 'MAX_SCRATCH_ENTRIES', 1, create=True):
+            self.assert_scratch_refused(self.scratch, 'scratch entry limit')
+        with mock.patch.object(self.module, 'MAX_SCRATCH_BYTES', 1, create=True):
+            self.assert_scratch_refused(self.scratch, 'scratch size limit')
+
+    def test_scratch_recheck_after_preview(self):
+        self.scratch_worktree()
+        code, output, previews = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        plan = json.loads(next(previews.glob('*.json')).read_text())['entries'][0]
+        self.repo_git('add', 'scratch/note')
+        with self.module.check_path(self.scratch, self.scratch_home, scratch=True) as bound:
+            self.assertEqual(self.module.tree_identity(bound)[0], plan['tree_sha256'])
+            with self.assertRaisesRegex(self.module.Refused, 'contains a tracked or staged path'):
+                self.module.recheck_worktree_scratch(bound, self.scratch_home, plan)
+        self.assertTrue((self.scratch / 'note').is_file())
+
+    def assert_scratch_apply_refuses_after_change(self, path, change):
+        manifest = [self.entry(path, 'worktree-scratch')]
+        preview = self.run_tool(manifest)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        change()
+        result = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('tree or verdict changed since preview', result.stderr)
+        self.assertEqual([row['verdict'] for row in self.receipts() if row['path']], ['ELIGIBLE', 'REFUSED'])
+
+    def test_scratch_apply_directory_removes_only_the_target(self):
+        self.t3_scratch_worktree(home=self.home)
+        cache = self.scratch / '__pycache__'
+        cache.mkdir()
+        (cache / 'fixture.pyc').touch()
+        sibling = self.repo / 'keep'
+        sibling.write_text('sibling')
+        outside = self.home / 'outside'
+        outside.write_text('outside the worktree')
+        os.link(outside, self.scratch / 'outside-link')
+        before = set(self.repo.iterdir())
+
+        result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')])
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.scratch.exists())
+        self.assertEqual(set(self.repo.iterdir()), before - {self.scratch})
+        self.assertEqual(sibling.read_text(), 'sibling')
+        self.assertEqual((self.repo / 'tracked').read_text(), 'tracked')
+        self.assertEqual(outside.read_text(), 'outside the worktree')
+        receipt = self.receipts()[-1]
+        self.assertEqual((receipt['verdict'], receipt['path']), ('REMOVED', str(self.scratch)))
+
+    def test_scratch_apply_file_removes_only_the_target(self):
+        self.scratch_worktree(home=self.home)
+        target = self.scratch / 'note'
+        sibling = self.scratch / 'keep'
+        sibling.write_text('sibling')
+        before = set(self.repo.iterdir())
+
+        result = self.apply_with([self.entry(target, 'worktree-scratch')])
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(set(self.scratch.iterdir()), {sibling})
+        self.assertEqual(set(self.repo.iterdir()), before)
+        self.assertEqual(sibling.read_text(), 'sibling')
+        self.assertEqual((self.repo / 'tracked').read_text(), 'tracked')
+        receipt = self.receipts()[-1]
+        self.assertEqual((receipt['verdict'], receipt['path']), ('REMOVED', str(target)))
+
+    def test_scratch_apply_refuses_replaced_file(self):
+        self.scratch_worktree(home=self.home)
+        target = self.scratch / 'note'
+        saved = self.scratch / 'saved'
+
+        def replace():
+            target.rename(saved)
+            target.write_text('replacement')
+
+        self.assert_scratch_apply_refuses_after_change(target, replace)
+        self.assertEqual(saved.read_text(), 'synthetic scratch')
+        self.assertEqual(target.read_text(), 'replacement')
+
+    def test_scratch_apply_refuses_file_grown_in_place(self):
+        self.scratch_worktree(home=self.home)
+        target = self.scratch / 'note'
+        before = target.stat()
+
+        def grow():
+            with target.open('a') as file:
+                file.write(' and more')
+
+        self.assert_scratch_apply_refuses_after_change(target, grow)
+        self.assertTrue(os.path.samestat(target.stat(), before))
+        self.assertEqual(target.read_text(), 'synthetic scratch and more')
+
+    def test_scratch_apply_refuses_new_directory_child(self):
+        self.t3_scratch_worktree(home=self.home)
+        new_file = self.scratch / 'new'
+        self.assert_scratch_apply_refuses_after_change(self.scratch, lambda: new_file.write_text('new file'))
+        self.assertEqual((self.scratch / 'note').read_text(), 'synthetic scratch')
+        self.assertEqual(new_file.read_text(), 'new file')
+
+    def test_scratch_apply_refuses_directory_swapped_for_symlink(self):
+        self.t3_scratch_worktree(home=self.home)
+        saved = self.repo / 'saved'
+        outside = self.home / 'outside'
+        outside.mkdir()
+        (outside / 'keep').write_text('outside')
+
+        def swap():
+            self.scratch.rename(saved)
+            self.scratch.symlink_to(outside, target_is_directory=True)
+
+        self.assert_scratch_apply_refuses_after_change(self.scratch, swap)
+        self.assertEqual(self.scratch.readlink(), outside)
+        self.assertEqual((saved / 'note').read_text(), 'synthetic scratch')
+        self.assertEqual((outside / 'keep').read_text(), 'outside')
+
+    def test_scratch_apply_refuses_staged_file_after_preview(self):
+        self.scratch_worktree(home=self.home)
+        self.assert_scratch_apply_refuses_after_change(
+            self.scratch, lambda: self.repo_git('add', 'scratch/note'))
+        self.assertEqual((self.scratch / 'note').read_text(), 'synthetic scratch')
+        self.assertEqual(self.repo_git('diff', '--cached', '--name-only'), b'scratch/note\n')
+
+    def test_scratch_apply_refuses_write_after_final_file_recheck(self):
+        self.scratch_worktree(home=self.home)
+        target = self.scratch / 'note'
+        recheck = self.module.recheck_worktree_scratch
+
+        def write_after_recheck(*args):
+            ids = recheck(*args)
+            with target.open('a') as file:
+                file.write(' late write')
+            return ids
+
+        patch = mock.patch.object(self.module, 'recheck_worktree_scratch', write_after_recheck)
+        result = self.apply_with([self.entry(target, 'worktree-scratch')], patches=[patch])
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('file changed before unlink', result.stderr)
+        self.assertEqual(target.read_text(), 'synthetic scratch late write')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_scratch_apply_refuses_stage_after_apply_evaluation(self):
+        self.t3_scratch_worktree(home=self.home)
+        # Apply checks lsof in the all-entry evaluation and again before removing this entry.
+        patch = self.unused_hook(2, lambda: self.repo_git('add', 'scratch/note'))
+        result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')], patches=[patch])
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('contains a tracked or staged path', result.stderr)
+        self.assertEqual((self.scratch / 'note').read_text(), 'synthetic scratch')
+        self.assertEqual(self.repo_git('diff', '--cached', '--name-only'), b'scratch/note\n')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_scratch_apply_refuses_nested_write_during_removal_busy_check(self):
+        self.t3_scratch_worktree(home=self.home)
+        deep = self.scratch / 'sub' / 'deep'
+        deep.parent.mkdir()
+        deep.write_text('previewed bytes')
+
+        def grow():
+            with deep.open('a') as stream:
+                stream.write(' plus a late write')
+
+        patch = self.unused_hook(2, grow)
+        result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')], patches=[patch])
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('worktree-scratch: tree changed right before deletion', result.stderr)
+        self.assertEqual(deep.read_text(), 'previewed bytes plus a late write')
+        self.assertEqual((self.scratch / 'note').read_text(), 'synthetic scratch')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_scratch_apply_refuses_symlinked_parent_after_final_git_check(self):
+        self.scratch_worktree(home=self.home)
+        target = self.scratch / 'note'
+        moved = self.repo / 'moved'
+        outside = self.home / 'outside'
+        outside.mkdir()
+        (outside / 'note').write_text('outside the worktree')
+        scratch_git = self.module.scratch_git
+        calls = 0
+
+        def swap_after_git(*args):
+            nonlocal calls
+            proof = scratch_git(*args)
+            calls += 1
+            # After apply's all-entry scan, swap the parent between the final Git check and confirm_root.
+            if calls == 2:
+                self.scratch.rename(moved)
+                self.scratch.symlink_to(outside, target_is_directory=True)
+            return proof
+
+        patch = mock.patch.object(self.module, 'scratch_git', swap_after_git)
+        result = self.apply_with([self.entry(target, 'worktree-scratch')], patches=[patch])
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('path is a symlink or is reached through one', result.stderr)
+        self.assertEqual(self.scratch.readlink(), outside)
+        self.assertEqual((moved / 'note').read_text(), 'synthetic scratch')
+        self.assertEqual((outside / 'note').read_text(), 'outside the worktree')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
     # ------------------------------------------------------------ retired checkouts
     def fixture_git_env(self):
         return {'HOME': str(self.home), 'PATH': os.environ.get('PATH', os.defpath),

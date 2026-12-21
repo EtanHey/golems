@@ -124,6 +124,9 @@ Worktree bases and the single post-launch preparation read follow the canonical
   "Read and follow" into the old child: waking a cold child re-reads its whole context uncached
   (Claude 7.4M + Codex 0.4M tokens a week, cache audit 2026-10-19). A same-PR fix round inside the
   window may still reuse the child (SKILL.md § Lead Topology #5).
+- When a lane arms a `schedule_task`, record its `scheduledTaskId` in the plan
+  ([large-plan § At every turn end](../../large-plan/SKILL.md#at-every-turn-end-lead)). The close-out in § 4 uses
+  that record to check eligibility.
 
 ### Thread groups
 
@@ -166,6 +169,15 @@ Worktree bases and the single post-launch preparation read follow the canonical
   background-watcher interval), keep the delay inside the seat's cache window: ≤50 min on a Claude
   seat, ≤25 min on a Codex seat. Never 3600 s: wakes past the window cost Claude 7.4M tokens a week
   (20 busts; 35 Monitor arms at 3600 s, cache audit 2026-10-19). Prefer the completion notification. A one-shot `schedule_task` for a duty at a set time is not a polling timer and is outside this delay cap.
+- Reading a finished child yourself uses up its wake. When its final result reaches you through
+  `task_status`, a `delegate_task` wait, or a `t3_thread_read` page that shows it, T3 marks the task
+  read (`acknowledged`) and sends no completion wake for it. A wake already queued drops that child,
+  and is cancelled once every child in it has been read. So a peek at a finished child before its
+  wake replaces the wake: act on what you read in that turn, because nothing wakes you for it later.
+  Reading a child that is still running, `t3_thread_wait` and `task_cancel` mark nothing.
+  Source: T3 upstream `ac042a2c86e`, `OrchestratorMcpService.ts:2397-2428,2518-2545,4236-4251`
+  (the reads that mark it), `:3566,4327-4391` (the ones that don't), `Orchestrator.ts:17491-17503`
+  (no wake once read) and `stories/DelegatedTasks.story.ts:80-122` (a queued wake rewritten, then cancelled).
 
 ## 4. On wake: verify, relay, settle
 
@@ -197,6 +209,20 @@ Worktree bases and the single post-launch preparation read follow the canonical
   receipt's removal proof that the path is absent from `git worktree list --porcelain`.
   Preserve dirty files or local-only commits; the receipt names the path, reason, and lead escalated to
   (`/pr-loop` § Cleanup Receipt). Neither proof nor an escalated exception = invalid receipt.
+- **Cancel the lane's scheduled runs.** Before a lane settles, whoever closes it (the worker as its
+  last step before DONE, else the lead before settle) runs `list_scheduled_tasks` on each Mac and
+  project the lane scheduled in. It calls `delete_scheduled_task` on each task the lane created
+  that has no purpose once the lane ends, such as an hourly re-check of a hunt that is over. The
+  list does not say who created a task: match it against the `scheduledTaskId`s the plan recorded
+  (§ 2). Leave these alone:
+  - a schedule the owner created;
+  - a schedule the lane did not record;
+  - one whose runs still have a purpose. A scheduled-task thread ending a run snoozes to its
+    next run and cancels nothing (SKILL.md § T3-native dispatch #10).
+
+  The DONE line names them: `schedules cancelled: <ids>` or `schedules cancelled: none`. Why: a
+  finished lane left its hourly runs going ("I should have stopped them when the hunt ended", a
+  captain thread's close-out, relayed by orc 2026-12-20).
 - Then `task_cancel` the `taskId`, `unwatch_pull_request` its PR, and `t3_thread_organize {action: "settle", threadId: <childThreadId>}`.
   Never omit threadId: an omitted threadId settles the calling lead thread.
   See /agent-routing § Goal Contract for provider release timing and the worktree caveat.

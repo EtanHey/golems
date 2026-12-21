@@ -2,6 +2,7 @@
 
 Behaviour is measured by the eval in the PR body; this guards the text from silent removal.
 """
+import re
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -14,8 +15,17 @@ def flat(text):
 
 def step7():
     text = (SKILL/'workflows/gems.md').read_text()
-    start = text.index('7. Produce a structured gems note.')
-    return flat(text[start:text.index('\n8. ', start)])
+    start = re.search(r'^7\. Produce a structured gems note\b', text, re.M)
+    assert start, 'step 7 heading not found'
+    end = re.search(r'^8\. ', text[start.end():], re.M)
+    assert end, 'step 8 not found after step 7'
+    return flat(text[start.start():start.end() + end.start()])
+
+
+def setup_section():
+    section = step7()
+    start = section.index('**Set up early, paid off later.**')
+    return section[start:section.index('**New products introduced.**', start)]
 
 
 def test_step7_marks_every_section_required():
@@ -26,7 +36,10 @@ def test_step7_marks_every_section_required():
 
 
 def test_setup_payoff_rows_carry_their_own_evidence():
-    section = step7()
+    section = setup_section()
+    assert "the setup's timecode" in section
+    assert "the payoff's timecode" in section
+    assert 'a frame with `pts_s`' in section
     assert 'or `no payoff found`' in section
     assert 'Never invent a setup' in section
     assert 'A plain example used to illustrate a point is not a setup.' in section
