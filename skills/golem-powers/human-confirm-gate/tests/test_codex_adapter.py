@@ -74,6 +74,30 @@ class CodexAdapter(unittest.TestCase):
                          "Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
                          "Drop the prefix for those pushes.")
 
+    def test_expanded_git_prefix_requires_literal_value_on_both_adapters(self):
+        reason = "Blocked: an ordinary push's PATH or other Git environment value must be literal."
+        for name in ('PATH', 'GIT_EXEC_PATH', 'XDG_CONFIG_HOME'):
+            for value in ('$(printf /usr/bin)', '`printf /usr/bin`', '"$HOME/bin"'):
+                command = f'{name}={value} git push -u origin topic'
+                with self.subTest(name=name, value=value, adapter='Codex'):
+                    result = self.decide(command=command)
+                    self.assertEqual(result.get('permissionDecision'), 'deny', result)
+                    self.assertTrue(result['permissionDecisionReason'].startswith(reason), result)
+                with self.subTest(name=name, value=value, adapter='Claude'):
+                    status, result = test_gate.Gate.run_hook(self, command)
+                    self.assertEqual(status, 2, result)
+                    self.assertTrue(result['hookSpecificOutput']['permissionDecisionReason'].startswith(reason), result)
+
+    def test_literal_path_push_controls_on_both_adapters(self):
+        prefix = 'PATH=/opt/homebrew/bin:/usr/bin:/bin'
+        for command, expected in (
+                (f'{prefix} git push -u origin topic', 'allow'),
+                (f'{prefix} git -C {self.repo} push -u origin topic', 'allow'),
+                (f'{prefix} git push --force origin topic', 'deny')):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_codex(command=command), expected)
+                self.assertEqual(test_gate.Gate.run_hook(self, command)[0], 0 if expected == 'allow' else 2)
+
     def test_apply_patch_is_projected_never_parsed_as_shell(self):
         policy = self.home / '.config/golems/human-confirm/forged.json'
         config = self.repo / '.git/config'
