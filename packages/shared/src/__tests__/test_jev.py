@@ -7,7 +7,8 @@ import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import accumulate
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
@@ -297,16 +298,36 @@ class JevTest(unittest.TestCase):
         )
 
     def test_concurrent_reservations_never_exceed_hard_cap(self):
+        self._exercise_concurrent_cap()
+
+    def test_late_reservation_reuses_reconciled_budget(self):
+        self._exercise_concurrent_cap(with_late_caller=True)
+        lines = (Path(self.tempdir.name) / "usage.jsonl").read_text().splitlines()
+        costs = [json.loads(line)["cost_usd"] for line in lines]
+        self.assertEqual(len(costs), 6)
+        for line_number, spent in enumerate(accumulate(costs), start=1):
+            self.assertLessEqual(
+                spent, 2 * jev_client.MAX_REQUEST_USD, f"Line {line_number}"
+            )
+
+    def _exercise_concurrent_cap(self, *, with_late_caller=False):
         os.environ["JEV_DAILY_USD_CAP"] = str(2 * jev_client.MAX_REQUEST_USD)
         release = threading.Event()
+        reconciled = threading.Event()
+        both_entered = threading.Event()
         calls = []
 
         def transport(*_):
             calls.append(True)
-            release.wait(1)
+            if len(calls) >= 2:
+                both_entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Waiting for held reservations to be released")
             return self.response(0.77)
 
-        def invoke(_):
+        def invoke(index):
+            if index == 8 and not reconciled.wait(5):
+                raise TimeoutError("Waiting for the first two reconciliations")
             return jev_client.jev_shadow(
                 "state",
                 self.questions,
@@ -316,16 +337,21 @@ class JevTest(unittest.TestCase):
                 transport=transport,
             )
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=9) as pool:
             pending = [pool.submit(invoke, index) for index in range(8)]
-            deadline = time.monotonic() + 1
-            while len(calls) < 2 and time.monotonic() < deadline:
-                time.sleep(0.005)
-            self.assertEqual(len(calls), 2)
-            time.sleep(0.03)
-            self.assertEqual(len(calls), 2)
-            release.set()
-            results = [future.result() for future in pending]
+            late = pool.submit(invoke, 8) if with_late_caller else None
+            try:
+                finished = as_completed(pending, timeout=3)
+                for _ in range(6):
+                    self.assertEqual(next(finished).result()[0]["source"], "fallback")
+                self.assertTrue(both_entered.wait(1))
+                self.assertEqual(len(calls), 2)
+            finally:
+                release.set()
+            results = [future.result(timeout=2) for future in pending]
+            if late is not None:
+                reconciled.set()
+                self.assertEqual(late.result(timeout=2)[0]["source"], "jev")
         self.assertEqual(sum(result[0]["source"] == "jev" for result in results), 2)
         self.assertEqual(
             sum(result[0]["source"] == "fallback" for result in results), 6
