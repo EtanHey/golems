@@ -132,6 +132,8 @@ def test_generated_unquoted_program(world, body, expected):
     ("ssh -o BatchMode=yes fixture.invalid", "cat .env", "deny"),
     ("ssh fixture.invalid 'bash -s'", "cat .env", "deny"),
     ("ssh fixture.invalid python3 -", "print(open('.env').read())", "deny"),
+    ("ssh fixture.invalid 'cd /srv && bash'", "echo hello", "allow"),
+    ("ssh fixture.invalid 'mkdir -p docs; tee docs/notes.md'", "echo hello", "allow"),
 ])
 def test_ssh_heredoc_is_judged_only_for_program_input(world, invocation, body, expected):
     command = f"{invocation} <<'DOC'\n{body}\nDOC"
@@ -158,3 +160,59 @@ def test_docs_search_stops_at_its_entry_limit(world, monkeypatch):
     assert secret_shell.judge(ctx, command, [str(world["repo"])]) is None
     (root / "c.md").touch()
     assert secret_shell.judge(ctx, command, [str(world["repo"])]) == secret_shell.REASON_SEARCH.format(path=root)
+
+
+@pytest.fixture
+def detector(world, monkeypatch):
+    monkeypatch.syspath_prepend(str(SKILL / "hooks"))
+    monkeypatch.syspath_prepend(str(SKILL.parent / "_shared"))
+    import secret_paths
+    import secret_shell
+    import shell_parse
+
+    home = str(world["home"])
+    return secret_shell, secret_shell.Context(shell_parse, secret_paths.load(home), home)
+
+
+@pytest.mark.parametrize("writer, pipe, invocation", [
+    ("tee program", "", "sh program"),
+    ("tee -a program", "", "sh program"),
+    ("cat", " | tee program", "sh program"),
+    ("ssh fixture.invalid 'cd /srv && bash'", "", ""),
+    ("ssh fixture.invalid 'cd /srv; python3 -'", "", ""),
+    *[("cat > program", "", f"{copier} program renamed; ./renamed")
+      for copier in ("cp", "mv", "install", "ln")],
+])
+def test_dispatched_program_text(world, detector, monkeypatch, writer, pipe, invocation):
+    shell, ctx = detector
+    body = "echo fixture"
+    command = f"{writer} <<'DOC'{pipe}\n{body}\nDOC\n{invocation}"
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+    checked = []
+    monkeypatch.setattr(shell, "_judge_program_text", lambda _, text, *args: checked.append(text))
+    assert shell.judge(ctx, command, [str(world["repo"])]) is None
+    assert checked == [body]
+
+
+def test_plain_search_compares_file_identity(world, detector):
+    shell, ctx = detector
+    listed = world["repo"] / "listed.txt"
+    listed.touch()
+    ctx.secrets.paths.append(str(listed))
+    docs = world["repo"] / "docs"
+    docs.mkdir()
+    entry = docs / "notes.txt"
+    entry.touch()
+    assert shell._plain_search_is_clear(ctx, str(docs))
+    entry.unlink()
+    entry.hardlink_to(listed)
+    assert not shell._plain_search_is_clear(ctx, str(docs))
+
+
+def test_rg_follow_flags_have_the_same_policy(detector):
+    shell, _ = detector
+    long_form = shell._option_parse(shell._RG, ["--follow", "needle", "docs"])
+    assert long_form == (["docs"], False, True)
+    assert shell._option_parse(shell._RG, ["-L", "needle", "docs"]) == long_form
