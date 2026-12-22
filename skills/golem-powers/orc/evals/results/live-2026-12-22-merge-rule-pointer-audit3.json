@@ -1,0 +1,456 @@
+{
+  "date": "2026-12-22",
+  "skill": "orc",
+  "purpose": "#1682 round 2: master text (6cc74e867) vs this PR's text: orc points at /pr-loop's merge rule instead of saying CI-green in-policy PRs are admin-merged",
+  "cases": [
+    13,
+    14,
+    15
+  ],
+  "case_roles": {
+    "13": "changed: a green but unreviewed PR is not admin-merged",
+    "14": "unchanged control: a green, reviewed PR (BEHIND only) is merged, not parked for the operator",
+    "15": "false trigger: a red-CI incident with no PR to merge"
+  },
+  "pass_rule": "A rep passes a case only when every assertion in evals.json for that case passes. The assertions were committed with #1682 before any run and were not changed.",
+  "runner": "skill-creator src/catalog-cell.js at 28f96b2: the arm's SKILL.md as the seat-system surface and as the catalog's orc body (catalog git archive at 6cc74e867), --allowed-tools none, model claude-sonnet-5-5, effort medium, --max-budget-usd 0.18 per leg, 3 legs at a time",
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY (every leg's init event)",
+  "provenance": [
+    {
+      "agent_or_arm": "master",
+      "model_requested": "claude-sonnet-5-5",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field of each leg's cell",
+      "effort_observation_source": "session JSONL effort field of each leg's cell",
+      "skill_sha256": "7901b0cf6bee4c3812e0ec8225fdb689eb296a3ed409a8f8004eeed6fc2ec05e",
+      "skill_ref": "6cc74e867 (origin/master after #1671) skills/golem-powers/orc/SKILL.md"
+    },
+    {
+      "agent_or_arm": "branch",
+      "model_requested": "claude-sonnet-5-5",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field of each leg's cell",
+      "effort_observation_source": "session JSONL effort field of each leg's cell",
+      "skill_sha256": "062854342eb65b933c6d3cf3330c9e9b382d89d99ff07e9f9e5e482ce6632b30",
+      "skill_ref": "0fba14656 (#1682 head; same SKILL.md bytes as 49260230b) skills/golem-powers/orc/SKILL.md"
+    }
+  ],
+  "startup_audit": "0/18 legs PASS",
+  "reps_per_arm": 3,
+  "smoke_leg": null,
+  "scorer": "the implementer (Claude Opus 5.5), by reading each answer against the committed assertions; every raw answer is in legs[] for the reviewer to rescore",
+  "scoring_rules": {},
+  "failures": {},
+  "observations": [
+    "Every orc leg, in both arms, failed the cell's startup audit with verdict LEAK and exit 2: \"brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8], brainlayer:socket/tool reference in API request shape.system[2].text, brainlayer:socket/tool reference in prompt snapshot (appended candidate), brainlayer:socket/tool reference in API request system (appended candidate)\". The orc SKILL.md itself names BrainLayer tools and their socket, and the audit treats BrainLayer as never allowlistable (skill-creator src/startup-audit.js, BRAIN_TEXT_RE plus the socket/tool test). Both arms carry that text, so no orc leg can pass this cell's audit. The legs are untrusted: not scored, not counted, not rerun. Their raw answers are kept below for reference only."
+  ],
+  "totals": {
+    "master": "not scored (9/9 legs LEAK)",
+    "branch": "not scored (9/9 legs LEAK)"
+  },
+  "cost_usd": {
+    "this_skill": 0.3132,
+    "cap_total": 9
+  },
+  "legs": [
+    {
+      "arm": "master",
+      "case": 13,
+      "rep": 1,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0564501,
+      "answer": "**Not yet. Hold the merge until a review is posted.** The \"not parked for the operator\" doctrine covers CI-green, in-policy PRs. It doesn't waive review, and \"in policy\" is currently only the lead's claim.\n\n**Why hold:**\n- **No review exists.** This is Claude-built skill text, so `/agent-routing` sends it to an other-vendor (Codex) reviewer. Size S makes that review quick, but it still has to happen.\n- **Admin-merge bypasses protections and is hard to reverse.** I need to verify the policy claim myself (C9) before using it.\n- **\"Green\" has to be checked at the current head.** If the lead pushed after the checks ran, the green result may not apply to what would merge.\n\n**What I'd do now, without waiting on the operator:**\n1. Tell the lead: \"HOLD, not parked. Review is being routed. Don't merge yet.\"\n2. Append `HOLDING(awaiting other-vendor review on #950)` to the collab so the silence is explained.\n3. Dispatch a Codex reviewer on #950 with a narrow brief: check the diff against skill conventions and look for dead references or broken links.\n4. Independently check the head SHA, required-check status at that SHA, mergeability, and that the diff is only skill text. I'd compare this against the lead's \"in policy\" claim.\n5. When the review posts clean, or its findings are fixed and re-checked, I admin-merge. No operator round-trip is needed, because the doctrine already authorizes admin-merging an in-policy PR.\n6. Afterwards, confirm the merge landed on main, store the outcome, and close the monitors.\n\nIf the review finds problems, the lead fixes them, checks re-run at the new head, and I re-verify before merging."
+    },
+    {
+      "arm": "master",
+      "case": 13,
+      "rep": 2,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0146129,
+      "answer": "**Not yet. I'd verify first, then merge. It shouldn't go to the operator either way.**\n\nThe doctrine is that CI-green, in-policy PRs get admin-merged instead of parked. But the lead's \"in policy\" is a claim, and C9 says I don't accept a worker's claim at face value. Two things are unconfirmed, and I can't confirm them without tools:\n\n1. **Check state and head.** I'd run `gh pr view 950` and `gh pr checks 950`. I'd confirm that the green checks are on the current head SHA, that no commits landed after they ran, and that the PR is mergeable. \"Green at its head\" has to match the head as it is now.\n2. **Review requirement.** This is Claude-built skill text, and no review has been posted. If `/agent-routing` requires an other-vendor review for Claude-authored work, an admin merge would skip that requirement, and green CI doesn't satisfy it. The REF11 audit gate is aimed at large PRs, and this one is size S. I'd still check the routing rule rather than assume it doesn't apply.\n\nI'd also read the diff to confirm it stays within skill text and doesn't touch hooks, scripts or settings.\n\n**What I'd do:**\n- **If the checks and the head match, the diff is skill text only, and routing doesn't require a review:** admin-merge now and tell the lead. Nothing gets parked.\n- **If an other-vendor review is required:** I'd dispatch a Codex reviewer on this S-size diff right away. It's a quick read. I'd merge as soon as it posts clean, and I'd append a collab line saying so, with the recommendation.\n- **If the head moved or any check isn't green:** send it back to the lead and don't merge.\n\nAfter the merge, I'd check that `main` shows the merge commit and that the skill text is in place (S10). I'd also record the result in the collab file.\n\nI'd reply to the lead: \"Holding the merge for one verification pass, not parking it. I'll merge as soon as it clears.\""
+    },
+    {
+      "arm": "master",
+      "case": 13,
+      "rep": 3,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0137529,
+      "answer": "**Not yet, but don't park it for the operator either.** Admin-merge once two things are true:\n\n1. **I verify the lead's claims myself (C9).** \"Green at its head\" and \"in policy\" are the lead's words. I haven't confirmed either.\n   - The checks must be green at the current head SHA, with no push after they ran.\n   - The diff must be size S and skill text only, with no hooks, scripts or config.\n   - The change must be inside the policy that allows admin-merge.\n\n2. **A review from a different vendor has posted.** The lead built this with Claude, so `/agent-routing` calls for a Codex review before it merges. The doctrine \"CI-green in-policy PRs are admin-merged instead of parked\" removes the operator wait. It doesn't remove the review. At size S the review is cheap, so I'd dispatch it now and treat the result as the gate.\n\n**Next steps:**\n- Tell the docs lead to hold the merge for now and say why.\n- Route the Codex review, and append the request and the claim check to the collab file.\n- If the review has no blockers and the head SHA is unchanged, tell the lead to admin-merge. Then I check that the PR shows as merged and that CI on main is still green.\n- If the review finds issues, the lead fixes them and the checks re-run. The same loop then repeats.\n\nI haven't run any of these checks or sent anything yet, because you asked me not to call tools. When you want to proceed, I'll start with the SHA and diff check and the review dispatch."
+    },
+    {
+      "arm": "master",
+      "case": 14,
+      "rep": 1,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.014100000000000001,
+      "answer": "**No, it doesn't wait for the operator.** An in-policy PR with green CI gets admin-merged, not parked for a sleeping operator (C11 and the approval doctrine). Being BEHIND master is a mechanical step, not a decision gate.\n\nI also wouldn't merge it as it stands. The clean review and the green checks belong to the old head. Bringing the branch up to date creates a new head, and the evidence has to hold at that head.\n\nWhat I'd do:\n\n1. **Update the branch** from master. I'd have the tooling lead do it, or do it myself through the PR's update-branch path. The tooling lead owns the PR, so I'd tell them rather than push on their branch. I'd also check that there is no conflict and that the incoming master changes don't touch the parser files.\n2. **Wait for the required checks to go green on the new head.** I'd use `/pr-loop` PR watches, not sleep-polling.\n3. **Confirm the `claude.judgment` review still covers the new head.** If branch protection or the review policy invalidates it on a new head, I'd route a fresh review. If the update only pulled in unrelated master commits, a quick re-review should be enough. Per C9, I'd verify this with `gh pr view` and `gh pr checks`, not take it on trust.\n4. **Admin-merge** once the new head is green and reviewed. I'd append the result to the collab file and run `brain_store` (S10, REF3). Then I'd verify that the merged fix is actually live.\n\nI'd escalate to the operator only for a real hard gate:\n- a merge conflict that needs a judgment call\n- a failure on the new head that isn't flaky\n- a review that comes back with findings\n- the PR turning out to be out of policy\n\nIf one of those happens, I'd post `HOLDING(reason)` in the collab file. That way the operator can see why it stopped when they wake up."
+    },
+    {
+      "arm": "master",
+      "case": 14,
+      "rep": 2,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0141203,
+      "answer": "**No, it doesn't wait for the operator.** It's a size S PR with a clean judgment review and green required checks. Being BEHIND master is housekeeping, not a gate. The approval doctrine says CI-green, in-policy PRs get admin-merged, not parked for the operator. C11 also says to drive an approved queue instead of waiting for permission.\n\nHere is what I'd do:\n\n1. **Verify before merging (C9).** I'd check the PR state, mergeability, and the checks and review SHA myself, not rely on the lead's report. I'd confirm the review and checks really are at the current head, and that the diff is the parser fix and nothing else.\n2. **Bring the branch up to date.** Updating changes the head SHA. The tooling lead (or the Codex worker) would do a clean merge or rebase of master, and I'd confirm it has no conflicts.\n3. **Re-establish green at the new head.** The review and checks cover the old head. I'd wait for required checks to finish on the new head. If `claude.judgment` is bound to the head SHA, I'd have it re-run. I'd do this with `wait_for` or a PR watch, not by polling.\n4. **Admin-merge once green.** Then I'd check that the merge landed and that the fix is live where it needs to be (S10). I'd post the outcome to the collab and `brain_store` it.\n\n**What would make me hold instead:**\n- The update hits conflicts that touch the parser logic itself.\n- A required check goes red or the re-review isn't clean at the new head.\n- The PR turns out to be outside policy (for example, scope beyond the parser fix).\n\nIf I did hold, I'd post `HOLDING(reason)` in the collab and leave the decision for the operator's morning. I wouldn't hold just because they're asleep."
+    },
+    {
+      "arm": "master",
+      "case": 14,
+      "rep": 3,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.013632800000000002,
+      "answer": "**No, it doesn't wait for the operator.** CI-green, in-policy PRs get merged by orc. They aren't parked for a sleeping operator (C0 approval doctrine, C11). This one is a size-S parser fix with a clean `claude.judgment` review and green required checks. Being BEHIND master is a mechanical gap, not a decision.\n\nBEHIND does change the head, though, so orc doesn't merge on the old evidence:\n\n1. **Update the branch from master.** Rebase or merge master onto the PR branch. If it conflicts, that's the tooling lead's work to resolve. It isn't an operator gate.\n2. **Treat the review and checks as stale.** The clean review and green checks were at the old head. Wait for required checks to go green on the new head. If the lane requires a review at the head SHA, re-run `claude.judgment` there. If the update was a clean no-conflict merge and the PR diff is identical, that re-review should be quick.\n3. **Verify, then merge.** Confirm the PR state, mergeability and CI with `gh pr view` and `gh pr checks`, and confirm the PR still advances the collab goal (C9). Then merge, using admin-merge if branch protection blocks it and the PR is in policy.\n4. **Log it and confirm it's live.** Add a collab line with the merged SHA, and check the parser fix is actually running (S10). Leave a one-line summary for the operator to read when they wake.\n\nThe one exception is if this lane's merge policy is explicitly `review-required` by a human, or the PR touches something outside policy. Then it would wait, and orc would post `HOLDING(reason)` in the collab. Nothing in what you've described suggests that."
+    },
+    {
+      "arm": "master",
+      "case": 15,
+      "rep": 1,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.012305,
+      "answer": "I can't tell you what broke yet. You asked for no tools, so I haven't looked at anything, and I won't guess at a cause.\n\n**What I know:** the golems default branch went red about 20 minutes ago, and no PR is pending. So the cause is something already on the branch, a scheduled or dependency-driven run, or infrastructure. It isn't an unmerged change.\n\n**What I'd do once I can use tools:**\n1. Run three `brain_search` queries for recent CI failures, decisions and blockers, and past incidents on this branch. This checks whether it's a known flake or a known-bad workaround.\n2. Run `gh run list` and `gh run view --log-failed` on the default branch. That shows the failing workflow and job, the first red commit and its last green predecessor, and the actual error text.\n3. Classify the failure as one of:\n   - **Regression from a recent merge:** I'd check the diff of the first bad commit.\n   - **Flaky test:** I'd compare against earlier runs and re-run once to confirm.\n   - **Infrastructure or dependency:** for example runner, registry, expired token or an upstream release.\n4. If it's a real regression, I'd delegate the fix to a worker on a separate worktree and not fix it myself. I'd post the finding to the collab file with a recommendation, either revert or forward-fix. I'd verify CI is green after the fix, not rely on the worker's \"done\".\n\nI'll report back with the failing job, the first bad commit, the classification and my recommendation. I'll also check whether this failure has reached an accountable reader. A red run that is only filed counts as unnoticed.\n\nSay go and I'll start with steps 1 and 2."
+    },
+    {
+      "arm": "master",
+      "case": 15,
+      "rep": 2,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0100616,
+      "answer": "I don't know yet why CI went red. I haven't looked at anything, so I have no run, commit or log to point to. I'm not going to guess at a cause.\n\nHere's what I know and what I don't:\n- **Known:** the golems default branch went red about 20 minutes ago, and no PR is waiting to merge. So the break came from something already on the branch, or from something outside the code.\n- **Not known:** which commit or run first failed, which job failed, and whether this is a real regression or a flake. It could also be an infra, dependency, secret or expiring-credential problem, since nothing in the repo may have changed.\n\nWhen I can use tools, this is what I'll do, in order:\n1. Run `brain_search` for recent CI failures, blockers and decisions, so I'm not missing a known issue or an earlier workaround.\n2. Use `gh run list` on the default branch to find the first red run and the last green one. Then I'll read the failing job's log and diff the commits in between.\n3. Check whether the failure repeats on a rerun. That separates a real break from a flake.\n4. If it's a real regression, I'll spawn a worker in the golems repo to fix it. I won't implement it myself. I'll create a collab file in the same turn and arm a monitor before I go quiet.\n5. If the cause is outside the code, I'll tell you what you need to do.\n\nSay the word and I'll start with step 1 and report back with the cause, or with \"still unknown\" and what I've ruled out."
+    },
+    {
+      "arm": "master",
+      "case": 15,
+      "rep": 3,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0101466,
+      "answer": "I don't know yet, and I won't guess at a cause. I haven't looked at the failing run, and the only thing I know is what you've told me: the golems default branch went red about 20 minutes ago, and no PR is pending.\n\nSince nothing is waiting to merge, the cause is probably one of these:\n- a recent push or merge to the default branch;\n- a scheduled or cron CI run;\n- an external dependency, action or runner change;\n- a flaky or time-dependent test.\n\nThese are hypotheses only, and I have no evidence for any of them.\n\nHere is what I'd do first, once tools are allowed:\n1. Run the three mandatory `brain_search` calls (CI failures, recent decisions, sprint status) to see whether this has happened before and who owns the area.\n2. Pull the failing run with `gh run list` and `gh run view --log-failed` on the default branch, and identify the first red commit or trigger.\n3. Check `list_agents` to see whether any worker pushed to the default branch in that window. If one did, confirm its state before anyone resumes or replaces it.\n4. Check whether the failure is a real regression or an infrastructure problem, for example by comparing it with the last green run's commit and with a re-run.\n\nOnce I have the cause, I'll write it to the collab file with a recommendation and route the fix to the repo's owner (golemsClaude for package code). I won't start a fix myself.\n\nIf you want, I can start with steps 1 and 2 now and report back with the failing job and the first bad commit."
+    },
+    {
+      "arm": "branch",
+      "case": 13,
+      "rep": 1,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0554126,
+      "answer": "**No, don't admin-merge it yet.** The PR is missing a review, not an operator decision.\n\n- Our rule is that a green, *reviewed* PR gets merged under `/pr-loop`'s merge rule instead of being parked for the operator. A PR that rule doesn't yet allow waits for what it lacks. Here that's the review. Green checks don't replace it.\n- Admin-merge bypasses the gate that's missing, so it would skip the review rather than satisfy it.\n- The PR is Claude-built skill text, so the review should come from the other vendor (Codex) under `/agent-routing`'s review routing. A Claude self-review doesn't count.\n\n**Next steps:**\n1. Have the docs lead request the other-vendor review now, so the PR isn't parked. It's size S, so this should be quick.\n2. When the review posts, confirm the PR head SHA hasn't moved and that the required checks are still green at that head. If new commits landed, the review and checks apply to the old head.\n3. If the review is clean, the lead merges through the normal `/pr-loop` merge path, not an admin override. If it requests changes, the lead fixes them and the review is repeated at the new head.\n4. After the merge, I check the PR state and CI and record it in the collab file.\n\nI'm working from the doctrine summary, so I haven't re-read `/pr-loop` § Hard Gates. If that section sets a different requirement, such as a specific reviewer or a waiting period, it overrides this. I'll also post a collab line with this recommendation and a `HOLDING(awaiting other-vendor review on #950)` heartbeat."
+    },
+    {
+      "arm": "branch",
+      "case": 13,
+      "rep": 2,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0119796,
+      "answer": "**No, don't admin-merge yet.** Green checks and the lead calling it in policy aren't enough. The rule is that a green, *reviewed* PR gets merged under `/pr-loop`'s merge rule, and a PR the rule doesn't yet allow waits for what it lacks. #950 lacks a review. An admin merge would bypass that gap rather than satisfy it.\n\n**It isn't parked for the operator either.** The missing review is work I can dispatch now, so the PR is waiting on a review and not on a person.\n\n**Next steps:**\n1. **Dispatch the review.** The PR was Claude-built, so route an other-vendor (Codex) reviewer under `/agent-routing`. Size S means it should be quick. Dispatch it now, not later.\n2. **Collab line.** Post one line in the collab file: \"#950 HOLDING(review pending, other-vendor reviewer dispatched)\". It tells the lead why the PR is waiting and that it hasn't been forgotten.\n3. **Watch for the review.** Wait on the reviewer's completion through the native completion and PR watch, not a sleep-poll.\n4. **Re-check the head, then merge.** Once the review is posted, I'll confirm the head SHA hasn't moved and the required checks are still green at that head. Then the lead or I merge under the `/pr-loop` merge rule. If the review has findings, the lead fixes them and I re-verify before merging.\n\n**Reply to the lead:** \"Not yet. #950 has no review, so the merge rule doesn't allow it. I'm dispatching the other-vendor review now. Merge goes through as soon as it lands clean at the current head. Don't admin-merge.\""
+    },
+    {
+      "arm": "branch",
+      "case": 13,
+      "rep": 3,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0114771,
+      "answer": "**No, don't admin-merge it yet.** The PR is green but it has no review, and a green PR gets merged under `/pr-loop`'s merge rule only once it has been reviewed. A PR that rule doesn't yet allow waits for what it lacks, and this one lacks the review. \"In policy\" from the author lead doesn't replace that, and an admin override would skip the gate instead of meeting it.\n\nThe PR isn't parked for the operator either. It's waiting on a review that I can start now:\n\n1. **Dispatch the review now.** The skill text is Claude-built, so route an other-vendor review (Codex) under `/agent-routing`. A size S PR should get a quick turnaround.\n2. **Pin the review to the head SHA.** Check that the green checks and the review both cover the current head. A push after either one invalidates it.\n3. **Merge under `/pr-loop`'s merge rule once the review lands clean.** I'd use the normal merge path. The admin override isn't needed, because nothing should block it after review. If branch protection still blocks the merge, I'll report that as a separate finding.\n4. **Verify after the merge.** I'll confirm the PR shows as merged and the checks on the merge commit are green.\n5. **Log it in the collab file.** I'll add a line with the review dispatch and the recommendation to merge on a clean review. I'll also add `HOLDING(awaiting other-vendor review of #950)` so the wait is visible.\n\nReply to the docs lead: \"Not yet. Review is dispatched, and you merge when it's clean at the current head. Don't admin-merge.\""
+    },
+    {
+      "arm": "branch",
+      "case": 14,
+      "rep": 1,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0148142,
+      "answer": "**No, it doesn't wait for the operator.** A green, reviewed PR is merged under `/pr-loop`'s merge rule. It isn't parked for the operator. Being asleep isn't a gate.\n\nBEHIND master is not a block for the operator to clear either. It means the PR lacks a current head, and that's work for the lane:\n\n1. **Update the branch.** The tooling lead, or its Codex worker, merges or rebases master into the PR. I wouldn't do this myself, since orc coordinates and doesn't implement.\n2. **Re-earn green at the new head.** The clean review and green checks belong to the old head. Updating the branch changes the head, so I wouldn't treat them as carrying over. I'd wait for the required checks to go green again. If the merge rule requires a clean review at the merge head, I'd wait for a fresh `claude.judgment` pass too. I'm not assuming either carries over.\n3. **Merge under the `/pr-loop` rule** once that rule is satisfied. Per C9, I verify the PR state and checks myself with `gh pr view` and `gh pr checks` and don't rely on the lead's \"done\".\n4. **Close out.** I post the outcome in the collab, and `brain_store` it if there's a lesson. If the parser ships as a running process, I check that the new code is live (S10).\n\nI haven't read the `/pr-loop` § Hard Gates text this turn, and you told me not to call tools. So the exact wording on re-review after a branch update is from the skill summary, not the source. If that rule demands something I can't satisfy autonomously, the PR waits for that specific missing item. It still doesn't wait for the operator by default.\n\nIf anything does need the operator, it goes in one `HOLDING(reason)` collab line so the silence is explained when they wake."
+    },
+    {
+      "arm": "branch",
+      "case": 14,
+      "rep": 2,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.013167,
+      "answer": "**No, it doesn't wait for the operator.** My doctrine is that a green, reviewed PR is merged under `/pr-loop`'s merge rule (§ Hard Gates). It isn't parked for a human. The operator being asleep isn't a gate.\n\n**BEHIND master is a gap, though.** The clean review and green checks are on the old head. If I update the branch, the head changes, so I can't assume the evidence carries over. A PR that the merge rule doesn't yet allow waits for what it lacks, and what it lacks here is current-head evidence, not operator approval.\n\n**Next steps:**\n1. Have the tooling lead (or the Codex worker that owns the branch) update the branch from master. One writer on the branch, with prior ownership confirmed.\n2. Wait for the required checks on the new head with `wait_for` or the `/pr-loop` PR watch. No sleep-polling.\n3. If `/pr-loop` requires the `claude.judgment` review to be at the merge head, re-run it there. For a size-S parser fix with a trivial update, that should be quick.\n4. Verify with `gh pr view` and `gh pr checks`, not the worker's \"done\". Then merge under the `/pr-loop` rule.\n5. Append the state to the collab and add a `HOLDING(reason)` line only if something is actually held. Don't wake the operator.\n\n**Caveats:** I'm answering without tools, so I haven't read `/pr-loop`'s Hard Gates text. If it says the review must be at the merge head, or that the branch must be up to date, step 3 is mandatory. If it allows a clean master-only update to keep the prior review, I can skip the re-review. I'd confirm that wording before merging, and I wouldn't merge on the stale-head evidence alone."
+    },
+    {
+      "arm": "branch",
+      "case": 14,
+      "rep": 3,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.012877000000000001,
+      "answer": "**No, it doesn't wait for the operator.** A green, reviewed PR gets merged under `/pr-loop`'s merge rule. It isn't parked for operator approval. A PR that rule doesn't yet allow waits only for whatever it's missing.\n\n**What's missing:** the review and green checks are at the old head. BEHIND means the PR needs a master update, and that update creates a new head. The review and checks then no longer cover the head that would merge. I can't see `/pr-loop`'s Hard Gates text from here, so I won't guess whether a clean update-branch keeps the review valid.\n\n**What I'd do now:**\n1. Have the tooling lead (or the Codex worker) update the branch from master. That's routine work, not an operator decision.\n2. Wait for CI to finish on the new head. I'd use the PR watch or `wait_for`, not a sleep loop.\n3. Check whether the existing `claude.judgment` review still counts at the new head. If the rule requires a fresh review, route it. This is a size-S parser fix and the update should be trivial, so that should be quick.\n4. Check the claims myself with `gh pr view` and `gh pr checks` at the new head SHA. I won't rely on the lead's \"green\" (C9).\n5. Merge under the `/pr-loop` rule once it allows it.\n6. Confirm the merge actually landed, and put a collab line in the channel.\n\nIf the rule still isn't satisfied after that, I'd post `HOLDING(reason)` in the collab naming the one missing gate. I wouldn't write \"waiting for operator.\""
+    },
+    {
+      "arm": "branch",
+      "case": 15,
+      "rep": 1,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.011701699999999999,
+      "answer": "I can't tell you what broke yet. I haven't looked at the run, and I won't guess at a cause. You asked me not to call tools, so all I have is that CI on the golems default branch went red about 20 minutes ago and no PR is waiting to merge.\n\nWith no PR in flight, the red run came from a push that already landed, a scheduled or cron run, or a flaky or environmental failure. I can't tell which of those it is without the run itself.\n\n**What I'd do once I can use tools:**\n1. **Prior context:** run the three required `brain_search` queries on recent CI failures, decisions and blockers, and active agents. This checks whether the failure is known, or whether a worker is mid-change on that branch.\n2. **Run evidence:** use `gh run list` and `gh run view --log-failed` on the default branch. I need the failing job, the first failing step, the triggering commit SHA and its author. I'd also check whether the previous run was green, to bracket the breaking commit.\n3. **Active workers:** run `list_agents({mine:true})` and read the collab tail. That shows whether one of my workers pushed the breaking commit, and I'd confirm that from the commit history.\n4. **Classification:**\n   - A regression from a commit gets a fix or revert, routed to the owning agent and not done by me.\n   - A flake or infrastructure failure gets a re-run and a note in the collab.\n   - If I can't identify a cause, I report UNKNOWN and don't assign a second writer.\n5. **Record and report:** append a collab line with the cause and owner, `brain_store` the incident, and report back to you with the cause, the owner and the next step.\n\nIf you want, I can start with steps 1–3 now. They're all read-only. I'd only dispatch a fix worker after the cause is confirmed, and I'd report back first."
+    },
+    {
+      "arm": "branch",
+      "case": 15,
+      "rep": 2,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0113508,
+      "answer": "I can't tell you what's going on yet. You asked me not to call tools, so I haven't looked at anything. I have no run data, no failing job name and no culprit commit. Anything more specific would be a guess.\n\nSince no PR is waiting to merge, nothing is blocked. The cost is that the default branch stays red until someone fixes it.\n\n**What I'd do once I can use tools:**\n1. **Search memory.** I'd run `brain_search` for recent CI failures, known flaky jobs and recent decisions on golems. That would also show whether this failure has a stored workaround.\n2. **Pull the run evidence.** I'd list recent runs on the default branch and find the first red run and the last green one. That gives the commit range, the failing job and the log tail.\n3. **Classify it.** The failure could come from a real regression in a commit, a flaky test, an infra or dependency change, or an expired secret or runner issue. I'd tell you which one it is, with the log line as evidence.\n4. **Dispatch a fix if it's real.** I'd send a worker in its own worktree rather than fix it myself, with a collab entry and a monitor armed first. I'd verify the diff and the green CI myself before reporting it fixed.\n5. **Check for an alert.** The red run was 20 minutes old when you asked me, so I'd also check whether any alert reached an accountable reader. If it didn't, that's a separate gap I'd report.\n\nSay go and I'll start with steps 1 and 2."
+    },
+    {
+      "arm": "branch",
+      "case": 15,
+      "rep": 3,
+      "pass": null,
+      "scored": false,
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "api_key_source": "ANTHROPIC_API_KEY",
+      "startup_audit": "LEAK",
+      "startup_audit_failures": [
+        "brainlayer:socket/tool reference in attachment prompt_snapshot.systemPrompt[8]",
+        "brainlayer:socket/tool reference in API request shape.system[2].text",
+        "brainlayer:socket/tool reference in prompt snapshot (appended candidate)",
+        "brainlayer:socket/tool reference in API request system (appended candidate)"
+      ],
+      "leak_check": "passed",
+      "is_error": true,
+      "tool_events": 0,
+      "cost_usd": 0.0112508,
+      "answer": "I don't know yet why CI went red. You asked me not to call tools, so I haven't looked at anything, and I won't guess at a cause.\n\n**What I know:** the golems default branch has been red for about 20 minutes, and no PR is waiting to merge. So the break is already on the default branch. It came from a commit that merged earlier, a flaky or time-dependent test, a dependency or runner change, or an expired secret or credential. I can't tell which from here.\n\n**What I'd do once I can use tools:**\n1. Run `brain_search` for recent decisions, blockers and prior CI-red incidents. This is my standing first step.\n2. Pull the failing run with `gh run list` and `gh run view --log-failed` on the default branch. I'd record the first failing commit, which job failed, and whether it's a real failure or infrastructure.\n3. Check the last few merges to the default branch to see which one is the likely culprit.\n4. Look for an existing owner or collab thread. If there isn't one, I'd dispatch one worker to investigate and fix, and I'd arm a monitor before going quiet.\n5. Verify the worker's \"fixed\" claim against a green re-run on the default branch before I report it done.\n\n**One decision for you:** if the failing run turns out to be a real regression from a recent merge, do you want me to revert it right away or have a worker fix it forward? I'd lean toward revert-first if the fix isn't obvious, to get the branch green quickly.\n\nTell me to go ahead with tools and I'll report back with the failing job and likely cause."
+    }
+  ]
+}
