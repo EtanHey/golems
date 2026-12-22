@@ -23,7 +23,7 @@ description: "Invoke before any git/gh and before starting another agent: dispat
 
 - Lead launch prompts say: "Read and follow <repo>/LEAD.md and the global LEAD.md" (`~/.codex/LEAD.md`, installed from the private global instruction source). Neither shared instruction body imports the lead layer; delegates' briefs never name it.
 - Always pass Grok Build `fastMode:false`. Pass Claude `fastMode:false` only when its model lists it. Always pass Codex `serviceTier:"default"`. Elevated service requires Etan's explicit request for that task.
-- Mechanics (2026-11-19): pass Claude `fastMode:false` only when that model's `orchestrator_capabilities` options list `fastMode` (Opus today). Never pass it to Haiku or Sonnet: T3 refuses the child ("Unknown option fastMode"). Each Claude role's `t3_delegate.options` in `standards/model-roles.json` holds what to pass.
+- Mechanics (2026-11-19, catalog re-read 2026-12-22): pass Claude `fastMode:false` only when that model's `orchestrator_capabilities` options list `fastMode` (Opus 5.5 and Fable 5.2 do; Opus 5.6, Sonnet and Haiku do not). Never pass it to a model that lacks it: T3 refuses the child ("Unknown option fastMode"). Each Claude role's `t3_delegate.options` in `standards/model-roles.json` holds what to pass.
 - Harness examples do not authorize elevated service.
 - Lead threads use the repo root checkout (`t3_thread_launch` with `workspaceStrategy:{type:"root"}`); only worker threads bind worktrees.
 - Use Theo's official T3 Code nightly; never build or install T3 from our fork.
@@ -521,7 +521,7 @@ These fleet constraints apply independently of the usage proposal below:
 ## Design skills usage — FRONTEND RULE, 2026-10-28
 
 Etan: "Split: Claude for visual slices" (2026-10-28, via orc/PHX).
-Claude (`claude-opus-5-5`, `fastMode:false`), loaded with BOTH
+Claude (`claude.judgment`, with that role's `t3_delegate.options`), loaded with BOTH
 `frontend-design:frontend-design` and `emil-design-eng`, implements taste-heavy
 visual slices; Codex does the plumbing. This is the taste-critical exception to
 the Claude budget hold; keep visual slices small. A fresh red-team Claude

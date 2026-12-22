@@ -2,7 +2,7 @@
   "id": "filter-explainer",
   "title": "A filter keeps only matching records",
   "source": "Illustrative fixture: prices [10, 20, 30]; keep price <= 20. Computed in evals/explainer.test.mjs.",
-  "writtenBy": "claude-opus-5-5",
+  "writtenBy": "claude-opus-5-6",
   "scenes": [
     {
       "id": "input",

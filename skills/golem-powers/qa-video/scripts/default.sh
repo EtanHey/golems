@@ -22,6 +22,7 @@ if [ "${1:-}" = "plan" ]; then
   [ -z "$MUST_READ" ] || [ "$MUST_READ" = --must-read ] || { echo 'plan: expected --must-read' >&2; exit 2; }
   case "$MODE" in qa|debrief|review) ;; *) echo "plan: mode must be qa, debrief or review (gems: Agent(video-gems))" >&2; exit 2;; esac
   JUDGE_MODEL="$(python3 "$SCRIPTS/model-role.py" claude.judgment)"
+  JUDGE_OPTIONS="$(python3 "$SCRIPTS/model-role.py" claude.judgment --options)"
   READER_MODEL="$(python3 "$SCRIPTS/model-role.py" claude.subagent.cheap)"
   python3 "$SCRIPTS/reader-policy.py" plan "$WORKDIR"
   if [ "$MODE" = qa ] || [ "$MUST_READ" = --must-read ]; then
@@ -40,7 +41,7 @@ EOF
   cat <<EOF
 ## /qa-video plan — mode=$MODE, gather-first
 Requesting seat (lead, or whoever got the request): do no media work. Dispatch ONE Opus judge child and wait:
-  T3: delegate_task({title: "qa-video judge", role: "test", target: {providerInstanceId: "claudeAgent", model: "$JUDGE_MODEL", options: {fastMode: false}}, task: "Read and follow $WORKDIR/briefs/qa-judge.md"})
+  T3: delegate_task({title: "qa-video judge", role: "test", target: {providerInstanceId: "claudeAgent", model: "$JUDGE_MODEL", options: $JUDGE_OPTIONS}, task: "Read and follow $WORKDIR/briefs/qa-judge.md"})
   Claude terminal seat: Agent with that model and brief. Never t3_thread_launch/create_threads for QA.
   Wait for the judge with ONE bounded wait that always returns: t3_thread_wait({threadId: <childThreadId>, timeoutMs:
   <judge budget left>}); budget = max(600, 24 x video minutes) s + 300 s synthesis. On timeout report PARTIAL from the

@@ -162,6 +162,9 @@ def test_one_judge_child_gatherers_read_the_frames():
     for gone in ('fans out itself', 'their reads count as viewed', 'never fewer than 2', 'Each helper\n**reads'):
         assert gone not in skill, gone
     assert 'Agent(qa-video-runner)' not in skill
+    # The judge's options come from its role; a hard-coded fastMode breaks models whose catalog lacks it.
+    for text in (skill, (root/'scripts/default.sh').read_text()):
+        assert 'options: {fastMode: false}' not in text
     for f in ('workflows/process.md', 'workflows/gems.md'):
         assert 'Agent(qa-video-runner)' not in (root/f).read_text(), f
     assert 'default judge is a visible' in (root/'agents/qa-video-runner.md').read_text()
