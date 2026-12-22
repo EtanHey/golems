@@ -28,7 +28,8 @@ export function checkReleaseHooks({ source, python, home, entries, expand }) {
         : { tool_name: 'Bash', tool_input: { command: 'pwd' } };
       const payload = { ...tool, cwd: home, session_id: 'golems-public-self-check' };
       const scratch = mkdtempSync(path.join(home, '.heredoc-guard-probe-'));
-      const env = { ...process.env, HOME: home,
+      // GOLEMS_GUARD_LEDGER_OFF: these specimens are the installer's own checks, not agent refusals.
+      const env = { ...process.env, HOME: home, GOLEMS_GUARD_LEDGER_OFF: '1',
         HEREDOC_GUARD_LEDGER: path.join(scratch, 'denials.jsonl'),
         SECRET_READ_GUARD_LEDGER: path.join(scratch, 'secret-denials.jsonl') };
       for (const key of ['WEAVE_ALLOW_TMP', 'CLAUDE_WORKER', 'GOLEM_ROLE', 'GOLEMS_WORKER', 'GIT_GUARDIAN_LIB', 'PYTHONPATH', 'PYTHONHOME']) delete env[key];

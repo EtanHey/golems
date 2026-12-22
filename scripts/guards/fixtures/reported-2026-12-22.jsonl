@@ -1,0 +1,12 @@
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.secret-file-write","basis":"reported","description":"huddle refusal 1 of 2: a heredoc brief that mentioned secret files, refused as changing secret files (that wording is git-guardian's; the case was reported as human-confirm-gate)"}
+{"day":"2026-12-22","guard":"human-confirm-gate","rule":"hc.unchecked","basis":"reported","description":"huddle refusal 2 of 2: a git ls-files | head pipeline, refused as couldn't be checked safely"}
+{"day":"2026-12-22","guard":"human-confirm-gate","rule":"hc.unchecked","basis":"reported","description":"the M4 push with an expanded PATH prefix, refused as couldn't be checked safely (reported as block-dangerous-commands or the push guard; that wording is human-confirm-gate's)"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.delete-files","basis":"reported","description":"a commit whose -m message text described deletions, refused as deleting files; it passed via a message file"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"other","basis":"reported","description":"a rerun through a script file (1 of 2); the refusal wording was not reported, so no rule can be named"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"other","basis":"reported","description":"a rerun through a script file (2 of 2); the refusal wording was not reported, so no rule can be named"}
+{"day":"2026-12-22","guard":"human-confirm-gate","rule":"hc.unchecked","basis":"reported","description":"a read-only gh api log download with a tr escape, refused as couldn't be checked safely (reported as git-guardian; that wording is human-confirm-gate's)"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"other","basis":"reported","description":"a runtime log path; the refusal wording was not reported, so no rule can be named"}
+{"day":"2026-12-22","guard":"block-dangerous-commands","rule":"bdc.push-unnamed-branch","basis":"reported","description":"a push from a detached HEAD, refused with name the branch"}
+{"day":"2026-12-22","guard":"secret-read-guard","rule":"secret-read","basis":"reported","description":"printing a file named by find/xargs"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.reset-hard","basis":"reported","description":"git checkout <sha> -- <file> in a scratch worktree, refused as reset --hard"}
+{"day":"2026-12-22","guard":"git-guardian","rule":"gg.reset-hard","basis":"reported","description":"an unknown chained install command, refused as reset --hard"}
