@@ -1,0 +1,118 @@
+import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { LEDGERS } from "../guards/refusal-count.mjs";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const script = path.join(repo, "scripts/guards/refusal-count.mjs");
+const fixture = path.join(repo, "scripts/guards/fixtures/reported-2026-12-22.jsonl");
+const scratch = path.join(repo, "docs.local", "refusal-count-tests");
+const dirs = [];
+afterEach(() => dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force: true })));
+
+const ledgerEnv = Object.fromEntries(LEDGERS.map(l => [l.env, path.join(scratch, "no-such-ledger")]));
+const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, ...ledgerEnv } });
+const dir = () => { mkdirSync(scratch, { recursive: true }); const d = mkdtempSync(path.join(scratch, "logs-")); dirs.push(d); return d; };
+
+const NOT_COUNTED = [
+  "not counted (these keep no refusal record):",
+  "  tmp-block",
+  "  m1-window-gate",
+  "  collab-guard",
+  "  daemon-gate-precheck",
+  "  thread-group-gate",
+  "  model-pin-gate",
+  "  reviewer-order-gate",
+  "  agent-routing-reload-gate (its ledger records fail-open allows, not refusals)",
+  "  worker-permission (PermissionRequest)",
+  "  the launcher's own denials (hook missing, broken or timed out)",
+  "  the Codex adapter's own denials (codex-policy-hook.py: check couldn't run, timeout, patch transport, missing cwd, PermissionRequest)",
+];
+
+test("the committed fixture counts the 12 reported refusals by guard and rule, and names what is not counted", () => {
+  const r = run("--fixture", fixture);
+  expect(r.status).toBe(0);
+  expect(r.stderr).toBe("");
+  expect(r.stdout).toBe([
+    "2026-12-22",
+    "guard                     rule                     count",
+    "git-guardian              other                        3",
+    "human-confirm-gate        hc.unchecked                 3",
+    "git-guardian              gg.reset-hard                2",
+    "block-dangerous-commands  bdc.push-unnamed-branch      1",
+    "git-guardian              gg.delete-files              1",
+    "git-guardian              gg.secret-file-write         1",
+    "secret-read-guard         secret-read                  1",
+    "total                                                 12",
+    "",
+    ...NOT_COUNTED,
+    "",
+  ].join("\n"));
+  expect(run("--fixture", fixture, "--total").stdout).toBe("12\n");
+});
+
+test("fixture rows use rule ids their guard can write, and carry no paths or command values", () => {
+  const rows = readFileSync(fixture, "utf8").trim().split("\n").map(l => JSON.parse(l));
+  expect(rows.length).toBe(12);
+  for (const row of rows) {
+    expect(Object.keys(row).sort()).toEqual(["basis", "day", "description", "guard", "rule"]);
+    const ledger = LEDGERS.find(l => l.guard === row.guard);
+    expect(row.rule === "other" || ledger.rules.includes(row.rule)).toBe(true);
+    expect(row.description).not.toMatch(/\/Users\/|~\/|\$HOME|\.config|sk-|token=/);
+  }
+});
+
+test("the six ledgers: both schemas, per day from the record's own time, bad lines skipped and counted", () => {
+  const d = dir();
+  const v1 = (guard, rule, ts = "2026-12-22T09:00:00+02:00", extra = {}) =>
+    `\n${JSON.stringify({ v: 1, ts, guard, rule, harness: "claude", tool: "shell", ...extra })}\n`;
+  writeFileSync(path.join(d, "git-guardian-ledger.jsonl"),
+    v1("git-guardian", "gg.reset-hard") + v1("git-guardian", "gg.reset-hard", "2026-12-21T23:59:00+02:00")
+    + v1("git-guardian", "gg.made-up") + v1("git-guardian", "gg.reset-hard", undefined, { v: 2 })
+    + v1("human-confirm-gate", "hc.unchecked") + '\n{"v":1,"ts":"2026-12-22T09:0' + v1("git-guardian", "gg.clean"));
+  writeFileSync(path.join(d, "block-dangerous-commands-ledger.jsonl"),
+    v1("block-dangerous-commands", "bdc.browser", undefined, { harness: "telnet" }));
+  writeFileSync(path.join(d, "secret-read-guard-ledger.jsonl"), [
+    JSON.stringify({ ts: "2026-12-22T10:00:00.1+02:00", input_sha256: "0".repeat(64), rule: "secret-read" }),
+    JSON.stringify({ ts: "2026-12-22T10:00:00+02:00", tool: "mcp__x__y", kind: "k", input_sha256: "0", rule: "mcp-result-value" }),
+    JSON.stringify({ v: 1, ts: "2026-12-22T10:00:00+02:00", guard: "secret-read-guard", rule: "secret-read", harness: "claude", tool: "shell" }),
+    "not json", "null", "[1]", "",
+  ].join("\n"));
+  writeFileSync(path.join(d, "antigravity-brief-gate-ledger.jsonl"),
+    `${JSON.stringify({ ts: "2026-12-22T11:00:00+02:00", rule: "checks-24", input_sha256: "0" })}\n`);
+  const r = run("--dir", d);
+  expect(r.status).toBe(0);
+  // made-up rule -> other; v:2, wrong guard, cut-off line, bad harness, v1 in an old ledger, 3 junk = 8 bad.
+  expect(r.stderr).toBe("refusal-count: skipped 8 bad line(s)\n");
+  expect(r.stdout).toContain("2026-12-21\nguard                     rule           count\ngit-guardian              gg.reset-hard      1\n");
+  expect(r.stdout).toContain("antigravity-brief-gate    checks-24          1\n");
+  expect(r.stdout).toContain("git-guardian              other              1\n");
+  expect(r.stdout).toContain("secret-read-guard         secret-read        1\n");
+  expect(r.stdout).toContain("all days total 6\n");
+  expect(r.stdout).toContain([
+    "ledgers (refusal lines, all days)",
+    "git-guardian              4",
+    "human-confirm-gate        no record",
+    "block-dangerous-commands  0",
+    "secret-read-guard         1",
+    "heredoc-guard             no record",
+    "antigravity-brief-gate    1",
+  ].join("\n"));
+  expect(run("--dir", d, "--day", "2026-12-22", "--total").stdout).toBe("5\n");
+});
+
+test("a missing ledger prints no record, never 0", () => {
+  const d = dir();
+  const none = run("--dir", d);
+  expect(none.stdout.startsWith("no refusals in the ledgers that exist\n")).toBe(true);
+  expect(none.stdout).toContain("git-guardian              no record\n");
+  expect(none.stdout).not.toMatch(/ 0\n/);
+  expect(run("--dir", d, "--total").stdout).toBe("no record\n");
+  writeFileSync(path.join(d, "heredoc-guard-ledger.jsonl"), "");
+  const one = run("--dir", d, "--total");
+  expect(one.stdout).toBe("0\n");
+  expect(one.stderr).toContain("no record for git-guardian, human-confirm-gate, block-dangerous-commands, secret-read-guard, antigravity-brief-gate");
+  expect(run("--day", "yesterday").status).toBe(2);
+});

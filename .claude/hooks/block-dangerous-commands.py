@@ -77,12 +77,34 @@ KILO_BLOCKED_PATTERNS = [
 ]
 
 
-def block(reason):
-    """Output block JSON and exit with code 2."""
+_PAYLOAD = None  # the hook input, kept only to name the harness and tool family
+
+
+def _record_refusal(rule):
+    """After the refusal is out: one line in this guard's own ledger (_shared/refusal_ledger.py)."""
+    try:
+        import importlib.util
+        from pathlib import Path
+        source = Path(__file__).resolve().parents[2] / 'skills/golem-powers/_shared/refusal_ledger.py'
+        spec = importlib.util.spec_from_file_location('_refusal_ledger', source)
+        ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger)
+        ledger.record('block-dangerous-commands', rule, _PAYLOAD, __file__)
+    except BaseException:  # noqa: BLE001 - a record never changes the refusal
+        pass
+
+
+def block(reason, rule):
+    """Output block JSON and exit with code 2; the refusal is flushed before it is recorded."""
     json.dump({
         "decision": "block",
         "reason": reason,
     }, sys.stdout)
+    try:
+        sys.stdout.flush()
+    except BaseException:  # noqa: BLE001 - exit flushes again, exactly as before
+        pass
+    _record_refusal(rule)
     sys.exit(2)
 
 
@@ -152,18 +174,21 @@ def check_bash(command, cwd=None):
                 "This checkout is on main/master or a detached HEAD, which this guard "
                 "treats as main/master. To keep the commits here, run "
                 "git switch -c <new-feature-branch> (a new branch at this commit). "
-                "Otherwise ask your lead."
+                "Otherwise ask your lead.",
+                "bdc.push-unnamed-branch",
             )
         block(
             "git push blocked on main/master — need explicit permission or AUTONOMOUS=1. "
-            "Feature branches are allowed automatically."
+            "Feature branches are allowed automatically.",
+            "bdc.push-protected",
         )
 
     # 2. git commit — block on main/master only (feature branches are autonomous)
     if re.match(r"git\s+commit\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd):
         block(
             "git commit blocked on main/master — need explicit permission or AUTONOMOUS=1. "
-            "Feature branches are allowed automatically."
+            "Feature branches are allowed automatically.",
+            "bdc.commit-protected",
         )
 
     # GO-5 E2: the npm / python / `git status -uall` style rules are gone. They
@@ -176,7 +201,7 @@ def check_bash(command, cwd=None):
     # so that merely MENTIONING the invocation (commit message, echo, test fixture) is not
     # blocked, while a real launch on any line of a multi-line script still is.
     if re.search(r'(?:^|[;&|\n]\s*)open\s+-a\s+["\']?(Google Chrome|Brave Browser|Brave)\b', stripped):
-        block("Use Helium, not Chrome/Brave. Try: open -a Helium")
+        block("Use Helium, not Chrome/Brave. Try: open -a Helium", "bdc.browser")
 
     # 8. Kilo in blocked directories
     if re.match(r"kilo\b", stripped) or "run.sh kilo" in stripped:
@@ -185,7 +210,8 @@ def check_bash(command, cwd=None):
             if pattern in cwd:
                 block(
                     f"Kilo blocked in {cwd}. "
-                    "Only use Kilo in: songscript, taskowl, union, rudy"
+                    "Only use Kilo in: songscript, taskowl, union, rudy",
+                    "bdc.kilo-dir",
                 )
 
 
@@ -195,16 +221,19 @@ def check_supabase_ddl(tool_input):
     if re.search(r"\b(CREATE|ALTER|DROP|TRUNCATE)\b", sql, re.IGNORECASE):
         block(
             "DDL must use mcp__supabase__apply_migration, not execute_sql. "
-            "Migrations are tracked and reversible."
+            "Migrations are tracked and reversible.",
+            "bdc.supabase-ddl",
         )
 
 
 def main():
+    global _PAYLOAD
     try:
         hook_input = json.load(sys.stdin)
     except json.JSONDecodeError:
         json.dump({}, sys.stdout)
         sys.exit(0)
+    _PAYLOAD = hook_input
 
     tool_name = hook_input.get("tool_name", "")
     tool_input = hook_input.get("tool_input", {})

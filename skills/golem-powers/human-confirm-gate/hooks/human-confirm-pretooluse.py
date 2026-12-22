@@ -40,7 +40,35 @@ sys.path += [HERE, SHARED]
 
 
 class ConfirmationRequired(ValueError):
-    pass
+    def __init__(self, message, rule='hc.unchecked'):
+        super().__init__(message)
+        self.rule = rule  # the refusal's id in this gate's own ledger
+
+
+def approval_rule(ops):
+    """Never raises: a rule id must not change which refusal is given."""
+    try:
+        op = ops[0]
+        verb = op.get('stack_command')
+        if verb in ('push', 'sync', 'submit', 'rebase', 'modify', 'merge', 'feedback'):
+            return 'hc.stack-' + verb
+        if op.get('class') == 'delete':
+            return 'hc.delete-local' if op.get('local') else 'hc.delete-remote'
+        return 'hc.' + str(op.get('class'))
+    except Exception:
+        return 'other'
+
+
+def record_refusal(rule, payload):
+    """After the refusal is out: one line in this gate's own ledger (_shared/refusal_ledger.py)."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('_refusal_ledger', os.path.join(SHARED, 'refusal_ledger.py'))
+        ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger)
+        ledger.record('human-confirm-gate', rule, payload, __file__)
+    except BaseException:  # noqa: BLE001 - a record never changes the refusal
+        pass
 
 
 def approval_reason(ops):
@@ -82,10 +110,10 @@ def evaluate(payload, home, *, archive_check_only=False):
         from syntax import policy_path
         target = args.get('file_path', args.get('notebook_path', ''))
         if policy_path(target, payload.get('cwd', str(home)), home):
-            raise ConfirmationRequired("Blocked: changing approval settings can't be undone, so Etan has to approve it. Ask the lead to route it to him.")
+            raise ConfirmationRequired("Blocked: changing approval settings can't be undone, so Etan has to approve it. Ask the lead to route it to him.", 'hc.policy-file')
         from git_config import destructive_edit
         if destructive_edit(name, args, payload.get('cwd', str(home))):
-            raise ConfirmationRequired("Blocked: changing destructive push settings can't be undone, so Etan has to approve it. Ask the lead to route it to him.")
+            raise ConfirmationRequired("Blocked: changing destructive push settings can't be undone, so Etan has to approve it. Ask the lead to route it to him.", 'hc.push-config')
         return
     if not isinstance(args.get('command'), str):
         return
@@ -98,28 +126,30 @@ def evaluate(payload, home, *, archive_check_only=False):
         try:
             ops = operations(args['command'], payload['cwd'])
         except PolicyWriteRefused as exc:
-            raise ConfirmationRequired(str(exc)) from exc
+            raise ConfirmationRequired(str(exc), 'hc.policy-write') from exc
         except UnresolvedPushEnvironment as exc:
             drop_prefix = ("Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
                            "Drop the prefix for those pushes.")
             if exc.protected_push:
-                raise ConfirmationRequired("Blocked: " + drop_prefix) from exc
+                raise ConfirmationRequired("Blocked: " + drop_prefix, 'hc.push-env-prefix') from exc
             raise ConfirmationRequired(
                 "Blocked: an ordinary push's PATH or other Git environment value must be literal. "
                 "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ... "
-                + drop_prefix) from exc
+                + drop_prefix, 'hc.push-env-literal') from exc
         if ops and not authorize(payload, ops, home):
             allowed, reason = own_lease_scope(payload, ops)
             if not allowed and not reason:
                 from archived_delete import scope
                 allowed, reason = scope(payload, ops, home, write_receipt=not archive_check_only)
             if not allowed:
-                raise ConfirmationRequired(reason or approval_reason(ops))
+                raise ConfirmationRequired(reason or approval_reason(ops),
+                                           'hc.lease-scope' if reason else approval_rule(ops))
 
 
 def main():
     denied = False
     reason = "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."
+    rule, payload = 'hc.unchecked', None
     try:
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             if stray_importables():
@@ -130,10 +160,17 @@ def main():
     except ConfirmationRequired as exc:
         denied = True
         reason = str(exc)
+        rule = exc.rule
     except BaseException:
         denied = True
     if denied:
         json.dump(dict(hookSpecificOutput=dict(hookEventName='PreToolUse', permissionDecision='deny', permissionDecisionReason=reason)), sys.stdout)
+        try:
+            sys.stdout.flush()
+        except BaseException:  # noqa: BLE001 - exit flushes again, exactly as before
+            pass
+        if sys.argv[1:] != ['--archive-check-only']:  # git-guardian's sub-check, not a refusal of its own
+            record_refusal(rule, payload)
         return 2
     json.dump({}, sys.stdout)
     return 0
