@@ -371,7 +371,7 @@
       "direction": "pass",
       "ceiling": true,
       "bug_sha": "0c0200a4cddab13c513b32dad9338ad1d156dc1e",
-      "fix_sha": "c984286334f6787dd6c8042fe5d96d92897d62aa",
+      "fix_sha": "1f31e9af6edc6a65799c598d9bc2587815bd682d",
       "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_data_writes.py",
       "timeout_s": 60
     },
