@@ -37,6 +37,10 @@ class Cancelled(Exception):
         self.signum = signum
 
 
+class MissingWorkloadProof(ValueError):
+    """The dead owner left no receipt identifying a workload process group."""
+
+
 def interrupted(signum, frame):
     raise Cancelled(signum)
 
@@ -143,13 +147,13 @@ def matching_receipt(home, name, owner):
         pass
     if not matches:
         details = f': {", ".join(skipped_names)}' if skipped_names else ''
-        raise ValueError(f'no matching run receipt ({skipped} skipped{details})')
+        raise MissingWorkloadProof(f'no matching run receipt ({skipped} skipped{details})')
     if len(matches) > 1:
         raise ValueError('multiple matching run receipts')
     receipt = matches[0]
     pgid = receipt.get('pgid')
     if pgid is None:
-        raise ValueError('run receipt has no workload process group')
+        raise MissingWorkloadProof('run receipt has no workload process group')
     if type(pgid) is not int or pgid <= 1 or receipt.get('leader_pid') != pgid:
         raise ValueError('invalid workload process group or leader in run receipt')
     return receipt, receipt_birth(receipt.get('leader_birth'))
@@ -287,9 +291,11 @@ def alarm_dead(path, owner, state, notice):
     command = f'heavy-run --release-dead {path.name}'
     try:
         verify_dead_workload(path.parent, path.name, owner)
-    except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:
+    except MissingWorkloadProof as error:
         command = (f'unavailable ({error}); ask the golems lead: '
                    'no automatic release is possible for this slot')
+    except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:
+        command = f'not releasable now ({error}); try again later: {command}'
     stamp = datetime.fromtimestamp(now, ZoneInfo('Asia/Jerusalem')).strftime('%H:%M IST %a %d %b')
     alarm_id = f'<!-- heavy-run alarm {hashlib.sha256(owner["token"].encode()).hexdigest()} -->'
     fields = [f'{key}: {owner.get(key, "unknown")}' for key in ('lane', 'worker', 'start', 'pid')]
@@ -439,15 +445,20 @@ class LaneSlot:
     def sweep(self, paths, state):
         for path in paths:
             try:
-                with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
-                    owner, _ = slot_owner(directory)
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError) as error:
-                self.notice(f'{path.name}: unknown owner ({error})')
-                continue
-            if heavy_queue.identity_status(int(owner['pid']), owner.get('pid_start')) == 'stale':
-                alarm_dead(path, owner, state, self.notice)
+                try:
+                    with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
+                        owner, _ = slot_owner(directory)
+                except FileNotFoundError:
+                    continue
+                except (OSError, ValueError) as error:
+                    self.notice(f'{path.name}: unknown owner ({error})')
+                    continue
+                if heavy_queue.identity_status(int(owner['pid']), owner.get('pid_start')) == 'stale':
+                    alarm_dead(path, owner, state, self.notice)
+            except Cancelled:
+                raise
+            except Exception as error:
+                self.notice(f'WARNING dead-slot alarm unavailable for {path.name}: {error}')
 
     def pressure_ok(self, gate, deadline):
         if self.host != 'm4' or not gate.exists():

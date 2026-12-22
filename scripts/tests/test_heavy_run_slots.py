@@ -48,9 +48,9 @@ class LaneTests(unittest.TestCase):
                 wall_time = time.time
                 time.time = lambda: wall_time() + float(os.environ['FIXTURE_CLOCK_OFFSET'])
 
-            def latch():
+            def latch(marker='latched'):
                 home = pathlib.Path.home()
-                (home / 'latched').touch()
+                (home / marker).touch()
                 with (home / 'resume').open() as pipe:
                     pipe.read(1)
 
@@ -67,6 +67,20 @@ class LaneTests(unittest.TestCase):
                         latch()
                     return replace(source, target)
                 os.replace = save
+            if os.environ.get('FIXTURE_LATCH') == 'retired':
+                unlink = os.unlink
+                def before_unlink(path, *, dir_fd=None):
+                    if path == 'owner' and dir_fd is not None:
+                        latch('retired')
+                    return unlink(path, dir_fd=dir_fd)
+                os.unlink = before_unlink
+            if 'FIXTURE_FAIL_MKDIR' in os.environ:
+                mkdir = os.mkdir
+                def limited_mkdir(path, mode=0o777, *, dir_fd=None):
+                    if path == os.environ['FIXTURE_FAIL_MKDIR'] and dir_fd is not None:
+                        raise OSError('fixture first-slot observation failed')
+                    return mkdir(path, mode, dir_fd=dir_fd)
+                os.mkdir = limited_mkdir
             '''))
         self.env['PYTHONPATH'] = str(self.home)
 
@@ -148,7 +162,9 @@ class LaneTests(unittest.TestCase):
             self.assertEqual(other_inbox.read_text(), '')
             self.assertIn('live', blocked.stderr)
             self.assertNotIn('signal.pause', inbox.read_text())
-            self.assertIn('release: unavailable', inbox.read_text())
+            self.assertIn('release: not releasable now (', inbox.read_text())
+            self.assertIn(f'try again later: heavy-run --release-dead {slot}', inbox.read_text())
+            self.assertNotIn('no automatic release is possible', inbox.read_text())
         finally:
             os.kill(pid, signal.SIGKILL)
             child.communicate(timeout=10)
@@ -235,6 +251,26 @@ class LaneTests(unittest.TestCase):
         self.assertIn(receipt.name, refusal.stderr)
         self.assertTrue(slot.exists())
 
+    def test_first_slot_fault_does_not_hide_second_slot_alarm(self):
+        primary = self.kill_before_gate()
+        if primary.name != '.m4-heavy.lock':
+            self.skipTest('requires the M4 primary and secondary slots')
+        owner = (primary / 'owner').read_text()
+        token = next(line.removeprefix('token=') for line in owner.splitlines() if line.startswith('token='))
+        secondary = self.home / '.m4-heavy-2.lock'
+        secondary.mkdir()
+        (secondary / 'owner').write_text(owner.replace(f'token={token}', f'token={"f" * 32}'))
+        self.env['FIXTURE_FAIL_MKDIR'] = f'dead-{token}'
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        self.finish(self.launch(entry=True))
+        self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+        _, _, error = self.finish(self.launch(entry=True))
+        self.assertIn('DEAD SLOT: .m4-heavy-2.lock', inbox.read_text(), error)
+        self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1)
+        self.assertIn('fixture first-slot observation failed', error)
+
     def kill_before_gate(self):
         self.install_latches()
         os.mkfifo(self.home / 'resume')
@@ -291,7 +327,7 @@ class LaneTests(unittest.TestCase):
             self.env['FIXTURE_CLOCK_OFFSET'] = '1e20'
             status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True))
             self.assertEqual(status, 17, error)
-            self.assertIn('WARNING dead-slot sweep unavailable', error)
+            self.assertIn('WARNING dead-slot alarm unavailable', error)
             self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
             status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True))
             self.assertEqual(status, 17, error)
@@ -306,8 +342,18 @@ class LaneTests(unittest.TestCase):
         resume = os.open(self.home / 'resume', os.O_RDWR | os.O_NONBLOCK)
         try:
             self.pipe_marker(self.home / 'latched', stale)
-            freed = self.try_release(slot.name)
-            self.assertEqual(freed.returncode, 0, freed.stderr)
+            releaser = subprocess.Popen(self.release_cli(slot.name),
+                                        env={**self.env, 'FIXTURE_LATCH': 'retired'},
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                self.pipe_marker(self.home / 'retired', releaser)
+                self.assertFalse(slot.exists())
+                retired, = self.home.glob(f'{slot.name}.released-*')
+                self.assertTrue((retired / 'owner').is_file())
+            finally:
+                if releaser.poll() is None:
+                    releaser.kill()
+                self.finish(releaser)
             successor = self.launch('import signal; from pathlib import Path; '
                                     '(Path.home()/"new-ready").touch(); signal.pause()', entry=True, wait='4')
             try:
@@ -315,8 +361,10 @@ class LaneTests(unittest.TestCase):
                 new_owner = (slot / 'owner').read_bytes()
                 os.write(resume, b'1')
                 status, _, error = self.finish(stale)
-                self.assertNotEqual(status, 0, error)
-                self.assertEqual((slot / 'owner').read_bytes(), new_owner)
+                owner_path = slot / 'owner'
+                actual_owner = owner_path.read_bytes() if owner_path.exists() else None
+                self.assertEqual((status, actual_owner == new_owner), (75, True), error)
+                self.assertIn('slot owner changed', error)
             finally:
                 successor.terminate()
                 self.finish(successor)
