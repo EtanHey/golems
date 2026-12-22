@@ -19,7 +19,7 @@ const FIRE = '2026-11-19T20:00:00.000Z';
 const codex = { provider: 'codex-worker', model: 'gpt-6.1-sol' };
 const opus = { provider: 'claudeAgent', model: 'claude-opus-5-5' };
 const flash = { provider: 'antigravity', model: 'gemini-3.8-flash' };
-// Antigravity candidates need one of its four uses (owner rulings 2026-12-01 and 2026-12-16); usage tests use narration.
+// Antigravity candidates need one of its five uses (owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026); usage tests use narration.
 const NARRATION = { use: 'narration-scripts' };
 
 function account(over = {}) {
@@ -191,7 +191,7 @@ const withVendors = vendors => ({ ...tokenlayer([account()]), vendors });
 const pickFrom = (usage, candidates, at = FIRE) => pickScheduleProvider(usageFromTokenlayer(usage, at), candidates, at, NARRATION);
 
 // AIDEV-NOTE: Codex r1 on #1454: with Codex out and Antigravity available, the usage-only selector picked
-// Antigravity for any work. Eligibility now runs first: Antigravity serves only its four uses.
+// Antigravity for any work. Eligibility now runs first: Antigravity serves only its five uses.
 test('eligibility: with Codex out and Antigravity available, a review is never routed to Gemini', () => {
   const usage = withVendors({ codex: fullCodex('2026-11-20T00:02:00.000Z'), antigravity: vendor({ source: 't3-cache:antigravity' }) });
   const only = pickScheduleProvider(usageFromTokenlayer(usage, FIRE), [codex, flash], FIRE, { use: 'review' });
@@ -203,7 +203,7 @@ test('eligibility: with Codex out and Antigravity available, a review is never r
   assert.equal(withClaude.fallback, null, 'Antigravity is never the fallback for recon');
 });
 
-test('eligibility: each of the four uses may pick Antigravity; any other use or a missing use may not', () => {
+test('eligibility: each of the five uses may pick Antigravity; any other use or a missing use may not', () => {
   const usage = { 'codex-worker': { state: 'exhausted', resets_at: null }, antigravity: { state: 'ok' } };
   const shared = sp.ANTIGRAVITY_USES.filter(use => !sp.NEON_ONLY_USES.includes(use));
   assert.equal(shared.length, 3);
@@ -216,7 +216,13 @@ test('eligibility: each of the four uses may pick Antigravity; any other use or 
   assert.deepEqual(design.skipped.map(s => [s.model, s.state]), [['gpt-6.1-sol', 'exhausted'], ['gemini-3.8-flash', 'ineligible']]);
   assert.match(design.skipped[1].reason, /Neon's alone/);
   assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use: 'public-websites-design-review' }).ok, false);
-  // The design review never makes Antigravity a candidate for a code review.
+  // Owner ruling 21 Dec 2026: the hold-only third voice is Neon's alone too.
+  const hold = pickScheduleProvider(usage, [codex, flash, neon], FIRE, { use: 'pr-hold-third-voice' });
+  assert.deepEqual(hold.pick, neon);
+  assert.equal(hold.fallback, null, 'Flash is never the fallback for the hold');
+  assert.match(hold.skipped[1].reason, /Neon's alone/);
+  assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use: 'pr-hold-third-voice' }).ok, false);
+  // Neither the design review nor the hold makes Antigravity a candidate for a code review.
   for (const use of ['review', 'core-pr-review', 'non-core-pr-review']) assert.equal(pickScheduleProvider(usage, [codex, neon], FIRE, { use }).ok, false, use);
   for (const use of ['review', 'build', 'council', 'lead', 'gather', 'recon']) {
     assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).ok, false, use);
@@ -224,6 +230,96 @@ test('eligibility: each of the four uses may pick Antigravity; any other use or 
   assert.throws(() => pickScheduleProvider(usage, [codex, flash], FIRE), /antigravity candidate needs a use/);
   assert.deepEqual(pickScheduleProvider({}, [codex], FIRE).pick, codex, 'no Antigravity candidate needs no use');
   assert.deepEqual(sp.ANTIGRAVITY_USES, JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles['gemini.judgment'].use_only);
+});
+
+// AIDEV-NOTE: Codex r1 on #1671 (B1): the hold was gated only inside the Antigravity branch, so a healthy Codex or
+// Claude candidate could take it, win first place, or become Neon's fallback. Only a Neon model may take the hold.
+test('eligibility: only a Neon model can take the hold, whatever the other candidates\' usage or order', () => {
+  const HOLD = { use: 'pr-hold-third-voice' };
+  const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+  const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
+  for (const alone of [codex, opus]) {
+    const r = pickScheduleProvider(healthy, [alone], FIRE, HOLD);
+    assert.equal(r.ok, false, `${alone.provider} alone, healthy, must be refused`);
+    assert.equal(r.pick, undefined);
+    assert.deepEqual(r.skipped.map(s => s.state), ['ineligible']);
+    assert.match(r.refusal, /no eligible candidate for pr-hold-third-voice/);
+    assert.match(r.refusal, /Gemini 4 Neon/);
+  }
+  for (const order of [[neon, codex], [codex, neon], [opus, neon, codex]]) {
+    const r = pickScheduleProvider(healthy, order, FIRE, HOLD);
+    assert.deepEqual(r.pick, neon, 'only Neon can win');
+    assert.equal(r.fallback, null, 'Codex or Claude is never the fallback for the hold');
+    assert.ok(r.skipped.every(s => s.state === 'ineligible' && s.provider !== 'antigravity'));
+  }
+  // Unknown usage: a non-Neon candidate stays ineligible, and a Neon pick with unknown usage says so.
+  const unknown = { antigravity: { state: 'unknown', reason: 'stale' } };
+  const u = pickScheduleProvider(unknown, [codex, neon], FIRE, HOLD);
+  assert.deepEqual(u.pick, neon);
+  assert.equal(u.unverified, true);
+  assert.equal(u.fallback, null);
+  assert.equal(pickScheduleProvider(unknown, [codex, opus], FIRE, HOLD).ok, false);
+  // No Neon in the list: refused, naming why, even when every candidate has room.
+  const none = pickScheduleProvider(healthy, [codex, opus, flash], FIRE, HOLD);
+  assert.equal(none.ok, false);
+  assert.equal(none.retry_after, null);
+  assert.match(none.refusal, /no eligible candidate for pr-hold-third-voice/);
+  // Other work is unchanged: Codex stays eligible for every other route.
+  assert.deepEqual(pickScheduleProvider(healthy, [codex, opus], FIRE, { use: 'review' }).pick, codex);
+  assert.deepEqual(pickScheduleProvider(healthy, [codex], FIRE).pick, codex);
+});
+
+// AIDEV-NOTE: Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the five-use and Neon-only gates bind the Antigravity
+// Gemini quota only. The Antigravity Claude pool follows normal Claude routing, never takes a Neon-only use, and an
+// Antigravity model that is neither a known Gemini nor a known Claude model is refused (fail closed).
+test('eligibility: the Antigravity Claude pool follows normal Claude routing; unknown Antigravity models fail closed', () => {
+  const agOpus = { provider: 'antigravity', model: 'claude-opus-5-5' };
+  const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+  const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
+  // The reviewer's command: Claude work outside the five uses runs on the Antigravity Claude pool.
+  const cli = spawnSync('node', [join(root, 'scripts/schedule-provider.mjs'), '--at', '2026-12-21T10:00:00Z',
+    '--use', 'skill-text-edits', 'antigravity:claude-opus-5-5'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout).pick, agOpus);
+  // Eligible wherever a Claude model is, with or without a use, as pick or fallback.
+  for (const use of ['skill-text-edits', 'review', 'build', 'recon', 'narration-scripts', undefined]) {
+    const r = pickScheduleProvider(healthy, [agOpus], FIRE, { use });
+    assert.deepEqual(r.pick, agOpus, String(use));
+  }
+  const outCodex = { ...healthy, 'codex-worker': { state: 'exhausted', resets_at: null } };
+  assert.deepEqual(pickScheduleProvider(outCodex, [codex, agOpus], FIRE, { use: 'review' }).pick, agOpus);
+  assert.deepEqual(pickScheduleProvider(healthy, [codex, agOpus], FIRE, { use: 'build' }).fallback, agOpus);
+  // Never a Neon-only use: alone it is refused; beside Neon, Neon wins and the pool is not the fallback.
+  for (const use of sp.NEON_ONLY_USES) {
+    const alone = pickScheduleProvider(healthy, [agOpus], FIRE, { use });
+    assert.equal(alone.ok, false, use);
+    assert.match(alone.skipped[0].reason, /Antigravity Claude pool/);
+    const beside = pickScheduleProvider(healthy, [agOpus, neon], FIRE, { use });
+    assert.deepEqual(beside.pick, neon, use);
+    assert.equal(beside.fallback, null, use);
+  }
+  // An Antigravity model that is neither a known Gemini nor a known Claude model is refused, for any use.
+  for (const unknownModel of [{ provider: 'antigravity', model: 'gemini-9-unlisted' }, { provider: 'antigravity', model: 'claude-unlisted' }, { provider: 'antigravity' }]) {
+    for (const use of ['narration-scripts', 'skill-text-edits']) {
+      const r = pickScheduleProvider(healthy, [unknownModel], FIRE, { use });
+      assert.equal(r.ok, false, `${unknownModel.model} ${use}`);
+      assert.match(r.skipped[0].reason, /unknown Antigravity model/);
+    }
+    assert.throws(() => pickScheduleProvider(healthy, [unknownModel], FIRE), /antigravity candidate needs a use/);
+  }
+  // The Gemini quota is unchanged: Neon and Flash are still refused outside their uses.
+  for (const gemini of [neon, flash]) {
+    for (const use of ['skill-text-edits', 'review', 'build', 'recon']) {
+      const r = pickScheduleProvider(healthy, [gemini], FIRE, { use });
+      assert.equal(r.ok, false, `${gemini.model} ${use}`);
+      assert.match(r.skipped[0].reason, /the Antigravity Gemini quota is not for/);
+    }
+    assert.throws(() => pickScheduleProvider(healthy, [gemini], FIRE), /antigravity candidate needs a use/);
+  }
+  // The pools come from model-roles.json, not a list in this file.
+  const ag = sp.antigravityModels();
+  assert.ok(ag.claude.includes('claude-opus-5-5') && ag.gemini.includes('gemini-4-neon') && ag.gemini.includes('gemini-3.8-flash'));
+  assert.ok(!ag.gemini.some(m => ag.claude.includes(m)), 'the two pools never share a model');
 });
 
 const grok = { provider: 'cursor', model: 'grok-4.7' };

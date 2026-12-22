@@ -1,8 +1,10 @@
 """Run the gate as a CLI against isolated, synthetic scanner processes."""
 
+import base64
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +15,55 @@ from env_redact import RedactedEnv
 
 
 CLI = Path(__file__).resolve().parents[1] / "privacy_gate.py"
+
+
+def attachment_cases():
+    claims = dict(type="file", name="a", mimeType="", sizeBytes=1,
+                  attachmentId="synthetic", expiresAt=1, nonce="")
+    raw = json.dumps(claims, separators=(",", ":"))
+    claims["nonce"] = "x" * (181 - len(raw))
+    payload = base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":")).encode()).decode().rstrip("=")
+    token = payload + "." + "s" * 43
+    assert len(token) == 286
+    path = "/api/attachments/upload/"
+    yield "short", path + token
+    for n in (1, 2, 3, 7):
+        yield f"slash-{n}", path.replace("/", "\\" * n + "/") + token
+    yield "percent", path.replace("/", "%2F") + token
+    yield "unicode", path.replace("/", "\\u002f") + token
+    yield "upper", path.upper() + token
+    for label, separator in (("lf", "\n"), ("crlf", "\r\n"),
+                             ("escaped", "\\n"), ("escaped-seven", "\\" * 7 + "n"),
+                             ("marker", "<redacted:widened>")):
+        yield label, path + token[:150] + separator + token[150:]
+    yield "next-line", path + token + "\nordinary next line stays"
+
+
+def attachment_round2_cases():
+    link = "/api/attachments/upload/" + "Q" * 243 + "." + "Z" * 43
+    for label, suffix in (("stop", "."), ("ellipsis", "..."), ("extension", ".png"),
+                          ("dotted-line", "\nsome_module.test_case_name_long"),
+                          ("plain-line", "\n" + "w" * 30)):
+        yield label, link + suffix, suffix
+    yield "short-tail", link[:-10] + "\n" + link[-10:], ""
+    token = link.rsplit("/", 1)[1]
+    yield "many-breaks", "/api/attachments/upload/" + "\n".join(token[i:i+28] for i in range(0, len(token), 28)), ""
+    yield "second-link", link + "\n" + link, ""
+
+
+def whole_link_wraps():
+    _, link = next(attachment_cases())
+    for kind, brk in enumerate(("\n", "\r\n", "\\n", "\\r\\n", "\n    ",
+                               " \t|\n|\t ", " │\n│ ", " \\u2502\n\\u2502 ", "\n\n", "\\n\\n",
+                               "\n    \n    ", " |\n| |\n| ")):
+        for pos in range(1, len(link)):
+            yield kind, pos, link[:pos] + brk + link[pos:]
+
+
+def wrap_controls():
+    return ["/api/attachments/upload/" + "a" * 60 + "." + "b" * 20,
+            "POST /api/attachments/upload/\n    def handler_name_long_enough(request):\n        return x",
+            "| /api/attachments/upload/ |\n| uploads a file | yes |\n| other.route | no |"]
 
 
 class PrivacyGateTests(unittest.TestCase):
@@ -76,6 +127,55 @@ class PrivacyGateTests(unittest.TestCase):
         if blocked:
             self.assertEqual(data, {"admitted": False, "blocked": blocked})
         return data
+
+    def test_long_space_runs(self):
+        code = ("import runpy,sys; g=runpy.run_path(sys.argv[1]); "
+                "data=(b'/api'+b' '*200+b'X')*50000; "
+                "assert not list(g['attachment_spans'](data)); "
+                "unit=b'/api/attachments/upload/'+(b'a\\n'+b' '*200)*400; "
+                "assert not list(g['attachment_spans'](unit*25))")
+        subprocess.run([sys.executable, "-c", code, str(CLI)], check=True,
+                       capture_output=True, timeout=5)
+
+    def test_whole_link_wraps(self):
+        spans = runpy.run_path(str(CLI))["attachment_spans"]
+        for kind, pos, text in whole_link_wraps():
+            with self.subTest(kind=kind, pos=pos):
+                self.assertEqual([b for _, b in spans(text.encode())], [len(text.encode())])
+        for text in wrap_controls():
+            self.assertFalse(list(spans(text.encode())))
+
+    def test_break_before_dot(self):
+        _, link = next(attachment_cases())
+        self.first.write_text(link.replace(".", "\n."))
+        self.invoke("widened")
+
+    def test_attachment_round2_block(self):
+        for label, text, _ in attachment_round2_cases():
+            with self.subTest(case=label):
+                self.first.write_text(text)
+                self.invoke("widened")
+
+    def test_attachment_review_cases_block(self):
+        for label, text in attachment_cases():
+            with self.subTest(case=label):
+                self.first.write_text(text)
+                self.invoke("widened")
+
+    def test_attachment_links_block(self):
+        token = "a" * 256 + "." + "b" * 44
+        path = "/api/attachments/upload/"
+        cases = [path + token, "https://localhost" + path + token,
+                 (path + token).replace("/", "\\/"), path + token + "\n",
+                 path + token + " " + path + token]
+        for number, text in enumerate(cases):
+            with self.subTest(case=number):
+                self.first.write_text(text)
+                self.invoke("widened")
+
+    def test_plain_attachment_paths_admit(self):
+        self.first.write_text("/api/attachments/upload/ userdata/attachments/example")
+        self.invoke()
 
     def test_complete_clean_receipt(self):
         data = self.invoke()

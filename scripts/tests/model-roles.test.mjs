@@ -54,12 +54,12 @@ test('schema requires Gemini launcher tiers and retains generic allOf and not va
   assert.ok(validate({}, { allOf: [{ required: ['ok'] }] }).length);
   assert.ok(validate({ forbidden: true }, { not: { required: ['forbidden'] } }).length);
 });
-// AIDEV-NOTE: owner rulings 2026-12-01 and 2026-12-16: Antigravity (Neon or any Gemini) has exactly four uses.
-// gemini.judgment (Neon) carries all four in use_only; the gemini.gather.* roles (Flash, Hydrogen) carry the first
-// three, because the public websites design review is Neon's alone. Every role names the forbidden routes in
-// never_for (Neon's says code review); the schema refuses a gemini role without them.
+// AIDEV-NOTE: owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026: Antigravity (Neon or any Gemini) has exactly
+// five uses. gemini.judgment (Neon) carries all five in use_only; the gemini.gather.* roles (Flash, Hydrogen) carry the
+// first three, because the public websites design review and the hold-only third voice are Neon's alone. Every role
+// names the forbidden routes in never_for (Neon's says code review); the schema refuses a gemini role without them.
 const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design'];
-const NEON_USES = [...ANTIGRAVITY_USES, 'public-websites-design-review'];
+const NEON_USES = [...ANTIGRAVITY_USES, 'public-websites-design-review', 'pr-hold-third-voice'];
 const usesFor = name => (name === 'gemini.judgment' ? NEON_USES : ANTIGRAVITY_USES);
 test('every Gemini role is restricted to its Antigravity uses and never_for names review, build, council, lead, gather and recon', () => {
   const gemini = Object.entries(config().roles).filter(([name]) => name.startsWith('gemini.'));
@@ -77,16 +77,24 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
     assert.ok(validate(bad, schema()).some(e => e.includes(field)), `schema requires ${field}`);
   }
   const bad = config(); bad.roles['gemini.judgment'].use_only = ['review'];
-  assert.ok(validate(bad, schema()).some(e => e.includes('use_only')), 'schema refuses a use outside the four');
-  // The design review is Neon's: a Flash or Hydrogen role that lists it is refused.
+  assert.ok(validate(bad, schema()).some(e => e.includes('use_only')), 'schema refuses a use outside the five');
+  // The design review and the hold are Neon's: a Flash or Hydrogen role that lists either is refused.
   for (const name of ['gemini.gather.text', 'gemini.gather.visual']) {
     const c = config(); c.roles[name].use_only = NEON_USES;
     assert.ok(validate(c, schema()).some(e => e.includes('use_only')), `${name}: design review must be refused`);
+    const h = config(); h.roles[name].use_only = [...ANTIGRAVITY_USES.slice(1), 'pr-hold-third-voice'];
+    assert.ok(validate(h, schema()).some(e => e.includes('use_only')), `${name}: the hold must be refused`);
     const d = config(); d.roles[name].never_for = config().roles['gemini.judgment'].never_for;
     assert.ok(validate(d, schema()).some(e => e.includes('never_for')), `${name}: Neon's never_for must be refused`);
   }
   const old = config(); old.roles['gemini.judgment'].use_only = ANTIGRAVITY_USES;
   assert.ok(validate(old, schema()).some(e => e.includes('use_only')), 'Neon without the design review is refused');
+  // Owner ruling 21 Dec 2026: Neon without the hold-only third voice (master's four uses) is refused too.
+  const four = config(); four.roles['gemini.judgment'].use_only = NEON_USES.slice(0, 4);
+  assert.ok(validate(four, schema()).some(e => e.includes('use_only')), 'Neon without the hold is refused');
+  const hold = config().roles['gemini.judgment'];
+  assert.match(hold.never_for, /hold-only third voice are read-only and extra, never counted as one/);
+  for (const rule of ['its concern holds the merge until the lead answers it', 'it never counts as a review', 'em dashes stripped']) assert.ok(hold.t3_delegate.check.includes(rule), rule);
   // Codex r1 on #1454 (P3): the schema enforces the exact set, not only the vocabulary.
   for (const [label, mutate] of [
     ['duplicate narration-only entries', r => { r.use_only = ['narration-scripts', 'narration-scripts', 'narration-scripts']; }],

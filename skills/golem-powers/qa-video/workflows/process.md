@@ -235,10 +235,10 @@ without a frame citation is transcript-only and must be labelled
 `scripts/coverage-count.sh "$MEDIADIR"` (`extracted= unique= repeated= inspected=
 pre-sorted-only=`), counted from `frames.tsv` and `inspected.tsv`, never
 estimated: `inspected` = your spot-checks, `pre-sorted-only` = historical pre-sort artifacts, never current gathering proof.
-For `gathered=N/M (batches b1..bK)`, sum each batch's `read_count` from the JSON
-receipts written by `scripts/t3-read-receipt.py` in `helper-receipts/` for N
-and sum the admitted image counts for those windows for M. A window without a
-valid receipt contributes zero reads. Extracted is not gathered, and a repeated
+For `gathered=N/M (batches b1..bK)`, N is `verified_reads` in
+`visual/verified-reads.json`, written by finalize after it re-derives every
+receipt, and M sums the admitted image counts for those windows. A window the
+ledger marks unread contributes zero reads. Extracted is not gathered, and a repeated
 frame is not a second observation. Never claim full
 coverage nobody read. Keep the two verdicts apart: a failure a gatherer read and you spot-checked
 stays a confirmed FAIL, whatever else went unread. The unread spans
