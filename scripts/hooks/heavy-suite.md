@@ -252,8 +252,12 @@ absolute path in `~/.config/heavy-run/inbox`. Without a writable inbox,
 heavy-run prints the alarm on stderr and retries delivery on a later sweep.
 A missing inbox file is never created. Delivery runs after the FIFO lock is
 released, so a slow inbox does not hold the lock; the delivering waiter keeps
-its FIFO place, so waiters behind it still wait for its turn. The inbox flock
-and a per-owner marker line keep concurrent waiters to one post. The sweep removes a
+its FIFO place, so waiters behind it still wait for its turn, and a slot it took
+in the same pass stays held until delivery returns or the waiter is killed.
+A delivering waiter holds the owner's `dead-<token>` directory flock and the inbox
+flock from its final `.sent` check through creating `.sent`, so concurrent
+waiters post one alarm per owner even across an inbox rotation; the per-owner
+marker line covers a waiter killed before it marked `.sent`. The sweep removes a
 `dead-*` record from the queue directory once its owner holds no slot, and
 keeps every record while any slot owner is unreadable.
 

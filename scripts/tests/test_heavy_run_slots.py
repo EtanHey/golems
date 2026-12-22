@@ -74,6 +74,21 @@ class LaneTests(unittest.TestCase):
                         latch('retired')
                     return unlink(path, dir_fd=dir_fd)
                 os.unlink = before_unlink
+            if os.environ.get('FIXTURE_LATCH') == 'sent':
+                real_stat = os.stat
+                misses = []
+                def stat_sent(path, *, dir_fd=None, follow_symlinks=True):
+                    try:
+                        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+                    except FileNotFoundError:
+                        if dir_fd is not None and isinstance(path, str) and path.endswith('.sent'):
+                            misses.append(path)
+                            # Miss 1 is alarm_due under the queue lock. Miss 2 is the early
+                            # check in alarm_dead: stop right after it says "not sent".
+                            if len(misses) == 2:
+                                latch('sent-latched')
+                        raise
+                os.stat = stat_sent
             if os.environ.get('FIXTURE_LATCH') == 'inbox':
                 real_open = os.open
                 held = []
@@ -324,8 +339,27 @@ class LaneTests(unittest.TestCase):
         receipt.write_text(json.dumps(record))
         duplicate = runs / ('a' * 32 + '.json')
         duplicate.write_text(json.dumps(dict(record, suite_id=duplicate.stem)))
-        self.assertIn('multiple matching run receipts', self.try_release(slot.name).stderr)
+        refusal = self.try_release(slot.name).stderr
+        with self.subTest(refusal='multiple receipts'):  # Nothing rewrites receipts: permanent.
+            self.assertIn('multiple matching run receipts', refusal)
+            self.assertNotIn('try again later', refusal)
         duplicate.unlink()
+        receipt.write_text(json.dumps(dict(record, pgid=1, leader_pid=1)))
+        refusal = self.try_release(slot.name).stderr
+        with self.subTest(refusal='invalid process group'):
+            self.assertIn('invalid workload process group or leader', refusal)
+            self.assertNotIn('try again later', refusal)
+        receipt.write_text(json.dumps(record))
+        # A concurrent release holding the claim lock clears by waiting: temporary.
+        claim = os.open(slot, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(claim, fcntl.LOCK_EX)
+            refusal = self.try_release(slot.name)
+        finally:
+            os.close(claim)
+        with self.subTest(refusal='concurrent release'):
+            self.assertEqual(refusal.returncode, 75, refusal.stderr)
+            self.assertIn(f'; try again later: heavy-run --release-dead {slot.name}', refusal.stderr)
         with receipt.open('r+b') as stream:
             stream.truncate(8 * 1024 * 1024 + 1)
         refusal = self.try_release(slot.name)
@@ -397,22 +431,73 @@ class LaneTests(unittest.TestCase):
                 except BlockingIOError:
                     self.fail('the queue lock is held while the inbox is written')
                 fcntl.flock(guard, fcntl.LOCK_UN)
-            # A second waiter sweeps and delivers while the first is still stuck.
-            second = self.launch(entry=True, wait='5')
-            self.pipe_marker(queue / f'dead-{token}.sent', second)
-            self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1)
+            # A second waiter sweeps (the lock is free) and tries to deliver while the
+            # first is still stuck; it gives up when its own short wait expires.
+            second = self.launch(entry=True, wait='1')
+            results = [self.finish(second)]
+            # The inbox is rotated away and replaced before the first waiter resumes.
+            inbox.rename(self.home / 'inbox.rotated.md')
+            inbox.touch()
             os.write(resume, b'1')
-            results = [self.finish(first), self.finish(second)]
+            results.append(self.finish(first))
         finally:
             os.close(resume)
             for child in (first, second):
                 if child is not None and child.poll() is None:
                     child.kill()
                     self.finish(child)
-        # Exit statuses depend on the host: M1 has no free slot beside the dead one.
-        self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1, results)
-        for _, _, error in results:
-            self.assertNotIn('dead-slot alarm unavailable', error)
+        posts = sum(path.read_text().count('DEAD SLOT:') for path in (self.home / 'inbox.rotated.md', inbox))
+        self.assertEqual(posts, 1, results)
+        self.assertTrue((queue / f'dead-{token}.sent').is_file())
+
+    def test_alarm_rechecks_sent_under_its_locks(self):
+        _, queue, token = self.aged_dead_slot()
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        resume = os.open(self.home / 'resume', os.O_RDWR | os.O_NONBLOCK)
+        self.env['FIXTURE_LATCH'] = 'sent'
+        first = self.launch(entry=True, wait='5')
+        del self.env['FIXTURE_LATCH']
+        second = None
+        try:
+            # The first waiter has just seen "not sent" outside any lock, and stops there.
+            self.pipe_marker(self.home / 'sent-latched', first)
+            second = self.launch(entry=True, wait='1')
+            results = [self.finish(second)]
+            self.assertTrue((queue / f'dead-{token}.sent').is_file(), results)
+            inbox.rename(self.home / 'inbox.rotated.md')
+            inbox.touch()
+            os.write(resume, b'1')
+            results.append(self.finish(first))
+        finally:
+            os.close(resume)
+            for child in (first, second):
+                if child is not None and child.poll() is None:
+                    child.kill()
+                    self.finish(child)
+        # Only the .sent check made under the locks stops the first waiter now:
+        # the rotated-in inbox has no alarm_id line to find.
+        self.assertEqual(inbox.read_text(), '', results)
+        self.assertEqual((self.home / 'inbox.rotated.md').read_text().count('DEAD SLOT:'), 1)
+
+    def test_alarm_record_refusal_offers_no_retry(self):
+        slot, _, _ = self.aged_dead_slot()
+        runs = self.home / '.local/state/golems/runs'
+        owner_pid = int(next(line.removeprefix('pid=') for line in (slot / 'owner').read_text().splitlines()
+                             if line.startswith('pid=')))
+        record, = (r for r in map(json.loads, (p.read_text() for p in runs.glob('*.json')))
+                   if r['wrapper_pid'] == owner_pid)  # The dead holder's own receipt.
+        duplicate = runs / ('a' * 32 + '.json')
+        duplicate.write_text(json.dumps(dict(record, suite_id=duplicate.stem)))
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        self.finish(self.launch(entry=True))
+        alarm = inbox.read_text()
+        self.assertIn(f'DEAD SLOT: {slot.name}', alarm)
+        self.assertIn('release: unavailable (multiple matching run receipts); ask the golems lead', alarm)
+        self.assertNotIn('try again later', alarm)
 
     def test_missing_inbox_is_not_created_and_alarm_retries(self):
         _, queue, token = self.aged_dead_slot()
@@ -589,8 +674,11 @@ class LaneTests(unittest.TestCase):
             with self.subTest(status=status):
                 raw = f'pid={os.getpid()}\npid_start={birth}\ntoken={"a" * 32}\nstart=2000-01-01T00:00:00+00:00\n'
                 owner.write_text(raw)
-                reason = 'no matching run receipt' if status == 'reused' else 'wrapper identity is unverified'
-                self.assertIn(reason, self.try_release(slot.name).stderr)
+                # Both are faults in the stored record, so neither refusal offers a retry.
+                reason = 'no matching run receipt' if status == 'reused' else 'invalid PID or process birth token'
+                refusal = self.try_release(slot.name).stderr
+                self.assertIn(reason, refusal)
+                self.assertNotIn('try again later', refusal)
                 self.assertEqual(raw, owner.read_text())
 
     def test_foreign_slot_never_removed(self):

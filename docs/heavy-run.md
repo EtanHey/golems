@@ -51,17 +51,23 @@ on a later sweep, with the job's exit status preserved. A missing inbox file is
 not created, so an inbox that was rotated away gets the alarm once it is back.
 Delivery happens after the queue lock is released, so other waiters can still
 sweep and take a turn. A waiter stuck on a slow inbox keeps its own place in the
-FIFO, so waiters queued behind it still wait for it.
+FIFO, so waiters queued behind it still wait for it. If it already took a slot
+in the same pass, it keeps that slot until the inbox answers or the waiter is
+killed; SIGTERM frees the slot. Each owner's alarm is posted once, also across
+an inbox rotation: a waiter holds that owner's state lock and the inbox lock
+from its final "already sent?" check until it has marked the alarm sent.
 
 Use `heavy-run --release-dead .m4-heavy.lock` to release a dead local slot when
 the command can verify that its workload has exited. Release is always manual
 because a killed wrapper can leave children using memory. A missing owner or an
-unverifiable workload leaves the slot held, with exit 75. A refusal that can
-clear on its own (a live, short-lived or unverifiable process) ends with
-`try again later: heavy-run --release-dead <slot>`: run that command again in a
-few minutes. A refusal without that hint (missing workload proof, a wrong slot
-name, or an owner that changed or cannot be read) will not clear by waiting; ask
-the golems lead. The alarm uses the same two kinds. The command writes the full owner
+unverifiable workload leaves the slot held, with exit 75. A refusal that waiting
+can change (a live, short-lived or unverifiable process, or another release
+claiming the same slot) ends with `try again later: heavy-run --release-dead <slot>`:
+run that command again in a few minutes. A refusal about the stored record itself
+has no hint and will not clear by waiting: a missing, unreadable, duplicated or
+invalid run receipt, an owner record that is missing, unreadable or changed, or
+a wrong slot name. Ask the golems lead about those. The alarm uses the same two
+kinds. The command writes the full owner
 record to the host's heavy log before it frees the slot.
 If the alarm cannot offer a release command, ask the golems lead to inspect it.
 
