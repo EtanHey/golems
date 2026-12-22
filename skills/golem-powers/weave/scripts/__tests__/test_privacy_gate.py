@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -48,6 +49,20 @@ def attachment_round2_cases():
     token = link.rsplit("/", 1)[1]
     yield "many-breaks", "/api/attachments/upload/" + "\n".join(token[i:i+28] for i in range(0, len(token), 28)), ""
     yield "second-link", link + "\n" + link, ""
+
+
+def whole_link_wraps():
+    _, link = next(attachment_cases())
+    for kind, brk in enumerate(("\n", "\r\n", "\\n", "\\r\\n", "\n    ",
+                               " \t|\n|\t ", " │\n│ ", " \\u2502\n\\u2502 ")):
+        for pos in range(1, len(link)):
+            yield kind, pos, link[:pos] + brk + link[pos:]
+
+
+def wrap_controls():
+    return ["/api/attachments/upload/" + "a" * 60 + "." + "b" * 20,
+            "POST /api/attachments/upload/\n    def handler_name_long_enough(request):\n        return x",
+            "| /api/attachments/upload/ |\n| uploads a file | yes |\n| other.route | no |"]
 
 
 class PrivacyGateTests(unittest.TestCase):
@@ -111,6 +126,26 @@ class PrivacyGateTests(unittest.TestCase):
         if blocked:
             self.assertEqual(data, {"admitted": False, "blocked": blocked})
         return data
+
+    def test_long_space_runs(self):
+        code = ("import runpy,sys; g=runpy.run_path(sys.argv[1]); "
+                "data=(b'/api'+b' '*200+b'X')*50000; "
+                "assert not list(g['attachment_spans'](data))")
+        subprocess.run([sys.executable, "-c", code, str(CLI)], check=True,
+                       capture_output=True, timeout=5)
+
+    def test_whole_link_wraps(self):
+        spans = runpy.run_path(str(CLI))["attachment_spans"]
+        for kind, pos, text in whole_link_wraps():
+            with self.subTest(kind=kind, pos=pos):
+                self.assertTrue(list(spans(text.encode())))
+        for text in wrap_controls():
+            self.assertFalse(list(spans(text.encode())))
+
+    def test_break_before_dot(self):
+        _, link = next(attachment_cases())
+        self.first.write_text(link.replace(".", "\n."))
+        self.invoke("widened")
 
     def test_attachment_round2_block(self):
         for label, text, _ in attachment_round2_cases():

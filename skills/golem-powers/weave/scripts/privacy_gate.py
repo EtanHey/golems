@@ -26,14 +26,25 @@ GREP = Path("/usr/bin/grep")
 TIMEOUT = 60
 # The smallest T3 token is about 286 characters; 120 leaves schema headroom
 # while the upload route and dotted shape keep ordinary attachment paths safe.
+# Keep the second whitespace run inside the optional border group to avoid
+# ambiguous partitions of a long run of spaces.
+EDGE = rb'(?:[ \t]{0,200}(?:(?:\||\xe2\x94\x82|\\{1,7}u2502)[ \t]{0,200})?)'
+BREAK = re.compile(rb'(?:' + EDGE + rb'(?:\r?\n|(?:\\{1,7}r)?\\{1,7}n)' + EDGE
+                   + rb'|<redacted:[A-Za-z0-9_-]+>)')
+FOLD = rb'(?:' + BREAK.pattern + rb')?'
 SEP = rb'(?:\\{0,7}/|\\{1,7}u002f|%2f)'
-BREAK = re.compile(rb'\r?\n|\\{1,7}n|<redacted:[A-Za-z0-9_-]+>')
-# Match the payload and signature separately: punctuation cannot invalidate a
-# complete token, and a break after a complete 43-character signature ends it.
-CHAR = rb'(?:(?:' + BREAK.pattern + rb')?[A-Za-z0-9_-])'
-ATTACHMENT = re.compile(SEP + rb'api' + SEP + rb'attachments' + SEP + rb'upload' + SEP
-                        + rb'(?P<token>[A-Za-z0-9_-]' + CHAR + rb'{39,4000}(?:'
-                        + BREAK.pattern + rb')?\.' + CHAR + rb'{20,43}[A-Za-z0-9_-]*)', re.I)
+
+
+def route_word(word):
+    return FOLD.join(bytes([char]) for char in word)
+
+
+ROUTE = FOLD.join([SEP, route_word(b'api'), SEP, route_word(b'attachments'),
+                   SEP, route_word(b'upload'), SEP])
+CHAR = rb'(?:' + FOLD + rb'[A-Za-z0-9_-])'
+ATTACHMENT = re.compile(ROUTE + FOLD + rb'(?P<token>[A-Za-z0-9_-]' + CHAR
+                        + rb'{39,4000}' + FOLD + rb'\.' + CHAR
+                        + rb'{20,43}[A-Za-z0-9_-]*)', re.I)
 
 
 def attachment_spans(data):

@@ -16,7 +16,7 @@ import privacy_gate
 import redact_projection
 import redact_view
 import view_pack
-from test_privacy_gate import attachment_cases, attachment_round2_cases
+from test_privacy_gate import attachment_cases, attachment_round2_cases, whole_link_wraps, wrap_controls
 
 CLI = SCRIPTS / "redact_view.py"
 LABEL = "U0001"
@@ -698,6 +698,20 @@ sys.exit(cli.main())
         values = [None, False, True, 1, -2, 0.0, 1e-7, 'א\n"\\', [], {}, {"z": [1, "漢"], "a": {}}]
         for value in [*values, values, {"items": values}]:
             self.assertEqual(redact_projection.encode(value), view_pack.encode(value))
+
+    def test_whole_link_wraps(self):
+        rules = redact_view.Rules({name: self.root / (redact_view.EXTRA if name == "shapes"
+                                  else redact_view.CORE) / (name + ".py")
+                                  for name in ("shapes", "redact-secrets", "redact-email")})
+        for kind, pos, text in whole_link_wraps():
+            with self.subTest(kind=kind, pos=pos):
+                masked = rules.mask(text, dict.fromkeys(redact_view.CLASSES, 0))
+                self.assertFalse("s" * 6 in masked)
+        for text in wrap_controls():
+            self.assertEqual(rules.mask(text, dict.fromkeys(redact_view.CLASSES, 0)), text)
+        _, link = next(attachment_cases())
+        self.assertFalse("s" * 6 in rules.mask(link.replace(".", "\n."),
+                                            dict.fromkeys(redact_view.CLASSES, 0)))
 
     def test_attachment_round2_mask(self):
         for label, text, suffix in attachment_round2_cases():
