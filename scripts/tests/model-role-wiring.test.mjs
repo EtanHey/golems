@@ -59,21 +59,26 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   const c39 = suite.evals.find(e => e.id === 39);
   assert.ok(c39.assertions.some(a => a.type === 'negative' && /Gemini\/Antigravity agent for any audit/.test(a.description)));
   assert.doesNotMatch(suite.evals.find(e => e.id === 52).prompt, /Gemini worker|agy/);
-  // orc 2026-12-02 06:59: dated temporary rule that reverts by itself at the first Claude weekly reset.
-  const temp = text.split('### Temporary: until a Claude weekly meter resets')[1]?.split('\n### ')[0];
-  assert.ok(temp, 'temporary meter rule is required');
-  for (const rule of ['Fri 4 Dec 2026 21:00 Jerusalem time', 'Codex is the default for builds, recon, scans, mechanical work and release chores', 'Claude reviews Codex-built PRs on core paths', 'Neon is never a reviewer', 'reverts automatically', 'When it cannot, it waits for the reset']) assert.ok(temp.includes(rule), rule);
-  // Codex r2 on #1454: the window's pin and cap are restated at every decision point that would otherwise pick
-  // the role's model or the four-worker cap.
-  const pinsBlock = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
-  assert.match(pinsBlock, /Until Fri 4 Dec 2026 21:00 Jerusalem time.*pins `gpt-6\.2-sol`.*overriding the model that `codex\.implement` resolves to/);
-  const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
-  // 2026-12-11: the expired window no longer carries M1 placement; the standing two-Macs rule does.
-  assert.doesNotMatch(temp, /M1 Pro/);
-  assert.match(topology, /Until Fri 4 Dec 2026 21:00 Jerusalem time:\*\* run as many Codex children as the work and the Mac can carry/);
-  assert.match(text, /9\. \*\*Who and how many:\*\*.*go through each Mac's heavy slot \(§ Dispatch Boundaries › Two Macs\)/);
-  assert.match(read('skills/golem-powers/agent-routing/references/t3-native.md'), /Until Fri 4 Dec 2026 21:00 Jerusalem time a Codex worker pins `gpt-6\.2-sol`/);
+  // The temporary routing window (orc 2026-12-02 06:59) ended at the Claude weekly reset of Fri 4 Dec 2026 21:00
+  // Jerusalem time. Its section and every "follow the window when active" pointer are gone, so the standing table and
+  // § Gathering are the only rule, and nothing restores the window's Sol pin or uncapped Codex fan-out.
   const t3 = read('skills/golem-powers/agent-routing/references/t3-native.md');
+  assert.doesNotMatch(text + t3, /### Temporary: until a Claude weekly meter resets|§ Temporary: until a Claude weekly meter resets/);
+  assert.doesNotMatch(text + t3, /temporary window|window (is )?(when )?active|Until Fri 4 Dec 2026|superseded during the temporary/i);
+  const pinsBlock = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
+  assert.doesNotMatch(pinsBlock + t3, /pins `gpt-6\.2-sol`/, 'no Codex worker pins Sol by default');
+  const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
+  assert.match(topology, /\*\*Concurrency:\*\* "at most 4 Codex workers running at once per lead"/);
+  assert.doesNotMatch(topology, /as many Codex children as the work and the Mac can carry/);
+  // Rules that lived only in the window section, moved into § Grok Build: what counts as core (outside the Grok
+  // review route whoever built it), and the resolver/selector cutoff on cursor.grok.expires_at (still enforced).
+  const grok = text.split('### Grok Build')[1]?.split('\n### ')[0];
+  assert.ok(grok, '§ Grok Build is required');
+  assert.match(grok, /Every core-path PR \(daemon, engine, release, installer and guards\) is outside the Grok review route, whoever built it/);
+  assert.match(grok, /A non-core PR is docs, tests or small tools/);
+  assert.match(grok, /The role resolver and the scheduled selector enforce the UTC cutoff in `cursor\.grok\.expires_at`/);
+  assert.match(text, /Grok Build is eligible only for non-core review \(§ Grok Build\)/);
+  assert.match(text, /9\. \*\*Who and how many:\*\*.*go through each Mac's heavy slot \(§ Dispatch Boundaries › Two Macs\)/);
   assert.match(t3, /go through each Mac's heavy slot/);
   assert.doesNotMatch(t3, /M1 Pro runs one heavy step/);
   assert.doesNotMatch(text + t3, /at most two Codex children/i);
@@ -341,7 +346,10 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   for (const rule of ['2026-10-28', 'red-team Claude', 'BOTH skills', "the table's Codex reviewer (cross-vendor, canon #1)", 'Codex plumbing', 'already the other vendor', 'Both reviews cite the Visual proof']) assert.ok(uiLine.includes(rule), rule);
   for (const rule of ['never the implementer', 'frontend-design:frontend-design', 'emil-design-eng', 'round caps', 'full panel']) assert.ok(sizing.includes(rule), rule);
   const matrix = skill.split('## Role Matrix')[1].split('### Evidence')[0];
-  assert.match(matrix, /3\. Code or file changes follow the temporary window when active\. After the reset, follow the Routing rules \(SSOT\) table.*Codex Astra at medium by default \(§ Codex seats D\)/);
+  // Decision rules 1, 3 and 5 name the standing routes as the only rule (the temporary window ended 4 Dec 2026).
+  assert.match(matrix, /3\. Code or file changes follow the Routing rules \(SSOT\) table:.*Codex Astra at medium by default \(§ Codex seats D\)/);
+  assert.match(matrix, /1\. Read-only query, scan, search, recon or audit -> § Gathering \(2026-11-27 21:09\): Codex Terra at low or medium/);
+  assert.match(matrix, /5\. Mixed gather \+ implement work -> select the gatherer from § Gathering and the implementer from the standing work table\./);
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
   assert.equal(new Set(suite.evals.map(e => e.id)).size, suite.evals.length);
   for (const [id, name] of [[90, 'rebalance-refactor-codex-implements-opus-reviews'], [91, 'refuse-gpt-5-6-pin'], [92, 'astra-only-on-etan-ask'], [93, 'l-data-path-opus-cursor-panel-no-argon'], [94, 'ui-pr-recorded-states-frontend-design'], [95, 'two-macs-heavy-slot'], [96, 'xs-ui-pr-claude-taste-plus-codex-review'], [97, 'astra-on-etan-explicit-ask']]) {
