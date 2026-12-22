@@ -517,9 +517,9 @@ os.read(control, 1)
         leader = proc.identity(child.pid)
         if leader is None: raise proc.ProcIdentityUnavailable("leader unavailable")
         tree = SuiteTree(leader, suite_id, nested)
-        os.write(gate_write, b"1")
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
         if path: outer_record(save_run, path, record)
+        os.write(gate_write, b"1")
         next_memory = 0
         while True:
             if limit_gb is not None and time.monotonic() >= next_memory:
@@ -593,12 +593,18 @@ def main(argv=None):
     for flag, default in (("timeout-seconds", str(DEFAULT_TIMEOUT_SECONDS)), ("kill-grace-seconds", str(DEFAULT_KILL_GRACE_SECONDS))):
         parser.add_argument("--" + flag, default=os.environ.get("GOLEMS_HEAVY_" + flag.upper().replace("-", "_"), default))
     parser.add_argument("--lane-slots", action="store_true", help="use one lane mkdir slot instead of flock admission")
+    parser.add_argument("--release-dead", metavar="SLOT", help="release a verified dead lane slot")
     parser.add_argument("--limit-gb", type=float)
     parser.add_argument("--max-wait", dest="max_wait_seconds", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--lane", default="heavy-suite")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.release_dead is not None:
+        if not args.lane_slots or command:
+            parser.error("--release-dead requires heavy-run and accepts only a slot name")
+        import heavy_lane
+        return heavy_lane.release_dead(args.release_dead, notice)
     if not command:
         parser.error("provide a command after --")
     for flag, positive in (("timeout_seconds", True), ("kill_grace_seconds", False)):

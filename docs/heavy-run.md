@@ -40,11 +40,23 @@ Each acquired slot immediately receives `owner` with `lane`, `worker`, ISO UTC
 `start`, `pid`, `token`, `cmd` and the native process birth token `pid_start`
 as separate `key=value` lines.
 Set `GOLEMS_HEAVY_WORKER` for a named worker (default `heavy-run:<pid>`).
-The wrapper never reclaims a foreign slot or one missing `owner`.
 The wrapper releases its own slot after command exit or catchable signal
 cleanup. A killed waiter leaves a ticket that subsequent admission can reap
-by PID and birth token. SIGKILL of a slot holder leaves its mkdir slot for
-operator inspection. The lane queue and heavy-suite flock use separate namespaces.
+by PID and birth token. After the same dead holder has been observed for more
+than an hour, the slot sweep sends one alarm to the configured inbox.
+Set `GOLEMS_HEAVY_INBOX` or put one absolute path to an existing inbox file in
+`~/.config/golems/heavy-run-inbox`. The environment variable takes precedence.
+When delivery is unavailable, heavy-run prints the alarm on stderr and retries
+on a later sweep, with the job's exit status preserved.
+
+Use `heavy-run --release-dead .m4-heavy.lock` to release a dead local slot when
+the command can verify that its workload has exited. Release is always manual
+because a killed wrapper can leave children using memory. A missing owner or an
+unverifiable workload leaves the slot held. The command writes the full owner
+record to the host's heavy log before it frees the slot.
+
+A process that left the session and hides its marker cannot be seen, as with
+the watchdog. The lane queue and heavy-suite flock use separate namespaces.
 
 See [the complete contract](../scripts/hooks/heavy-suite.md#memory-watchdog-heavy-run)
 for ownership, log paths, lane admission, and limitations.

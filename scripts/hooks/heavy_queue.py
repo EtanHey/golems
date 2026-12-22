@@ -24,7 +24,7 @@ class BlockingTicket(NamedTuple):
         return f"behind ticket {self.name} pid={self.pid} status={self.status}"
 
 
-def identity_status(pid, start):
+def identity_status(pid, start, *, distinguish_reuse=False):
     if type(pid) is not int or not 0 < pid <= 2**31 - 1:
         return "unverified"
     if not isinstance(start, str) or not re.fullmatch(START_TOKEN, start):
@@ -33,6 +33,8 @@ def identity_status(pid, start):
         current = proc.start_token(pid)
     except proc.ProcIdentityUnavailable:
         return "unverified"
+    if distinguish_reuse and current is not None and current != start:
+        return "reused"
     return "live" if current == start else "stale"
 
 
