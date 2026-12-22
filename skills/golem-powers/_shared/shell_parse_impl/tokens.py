@@ -56,6 +56,10 @@ class _ShellOperator(str):
     """Unforgeable lexical origin; input text alone cannot create this tag."""
 
 
+class _SingleQuotedWord(str):
+    """A complete word enclosed in one pair of ordinary single quotes."""
+
+
 def _shell_operator_words(command):
     """Words plus operator provenance for policy segmentation."""
     words = _shell_tokens(command, _operator_origin=True, _strict_quotes=True)
@@ -70,26 +74,29 @@ def _shell_operator_words(command):
     return result
 
 
-def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False):
+def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False, _quote_origin=False):
     """Quote-aware tokenizer. Quoted content merges into the surrounding token
     (so `echo "x > /tmp/y"` carries no redirect), while >, >>, parens and
     statement separators become standalone tokens even when glued
     (`>/tmp/x`, `2>>f`, `>(tee ...)`). `#` at a token boundary starts a
-    comment (dropped to end-of-line, Bugbot b5f80501)."""
+    comment (dropped to end-of-line, Bugbot b5f80501). With quote provenance,
+    complete single-quoted words are tagged and empty arguments are preserved."""
     tokens = []
     cur = ""
     quoted_word_started = False
+    single_quoted_word = False
     i = 0
     n = len(command)
     paren_stack = []
     operator = _ShellOperator if _operator_origin else str
 
     def flush():
-        nonlocal cur, quoted_word_started
-        if cur or (_preserve_empty_words.get() and quoted_word_started):
-            tokens.append(cur)
+        nonlocal cur, quoted_word_started, single_quoted_word
+        if cur or ((_preserve_empty_words.get() or _quote_origin) and quoted_word_started):
+            tokens.append(_SingleQuotedWord(cur) if single_quoted_word else cur)
         cur = ""
         quoted_word_started = False
+        single_quoted_word = False
 
     def suffix_emits_token(start):
         """Whether the rest of this shell word contributes a token.
@@ -219,6 +226,7 @@ def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False):
             i += 1
             continue
         if c in "\"'":
+            first_in_word = not cur and not quoted_word_started
             quoted_word_started = True
             quote = c
             i += 1
@@ -237,6 +245,8 @@ def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False):
                 i += 1
             if _strict_quotes and not closed:
                 raise ValueError('unclosed shell quote')
+            single_quoted_word = (_quote_origin and first_in_word and quote == "'" and closed
+                                  and (i == n or command[i] in " \t\n;|&()<>"))
             if "{" in buf or "}" in buf:
                 if quote == "'":
                     buf = buf.replace("{", _QUOTED_LBRACE).replace(
@@ -305,7 +315,7 @@ def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False):
             continue
         if c == "<":
             # Input redirect / heredoc operator — never a write target.
-            if _preserve_empty_words.get() and cur.isdigit() and not quoted_word_started:
+            if (_preserve_empty_words.get() or _quote_origin) and cur.isdigit() and not quoted_word_started:
                 cur = ""
             flush()
             j = i
@@ -316,7 +326,7 @@ def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False):
             continue
         if c == ">":
             # `2>` / `1>` fd prefixes: drop a pure-digit cur (it is the fd).
-            if cur.isdigit() and not (_preserve_empty_words.get() and quoted_word_started):
+            if cur.isdigit() and not ((_preserve_empty_words.get() or _quote_origin) and quoted_word_started):
                 cur = ""
             flush()
             op = ">"

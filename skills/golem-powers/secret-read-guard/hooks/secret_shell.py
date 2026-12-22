@@ -298,9 +298,8 @@ def _comment_delimiter(comments, start, token):
 
 REDIRECT_RE = re.compile(r"^\d*(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)$")
 HEREDOC_OPS = frozenset(("<<", "<<-"))
-# Only complete, standalone commands qualify. In particular the printf
-# arguments are single-quoted, and the output path has no shell expansions.
-_LITERAL_PRINTF_WRITE = re.compile(r"[ \t]*printf(?:[ \t]+'[^']*')+[ \t]*>>?[ \t]*[\w./-]+\s*")
+_STDOUT_WRITES = frozenset((">", ">>", ">|", "1>", "1>>", "1>|", "&>", "&>>"))
+_PRINTF_PART = re.compile(r"[^%\\]+|%[s%]|\\[ntr\\]")
 _PLAIN_RG_SEARCH = re.compile(r"[ \t]*rg[ \t]+[\w][\w.-]*[ \t]+(?:~/|/)?[\w./-]+\s*")
 _PLAIN_SEARCH_ENTRIES = 10000
 _PLAIN_SEARCH_SECONDS = 1.5
@@ -1646,7 +1645,7 @@ def _judge_command(ctx, command, cwds, depth):
     active = parser._strip_heredoc_bodies(command, documents=docs)
     for delimiter, _, text in docs:
         ctx.heredocs[delimiter].append(text)
-    tokens = parser._shell_tokens(active, _operator_origin=True)
+    tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)
     if reason:
         return reason
@@ -1716,7 +1715,9 @@ def _judge_tokens(ctx, tokens, cwds, depth):
     previous_documents = []
     for index, (segment, op) in enumerate(pairs):
         documents = []
-        reason, cwds, inline = _judge_segment(ctx, segment, cwds, depth, captured_documents=documents)
+        piped = op == "|" or (index > 0 and pairs[index - 1][1] == "|")
+        reason, cwds, inline = _judge_segment(ctx, segment, cwds, depth,
+                                              captured_documents=documents, piped=piped)
         if inline:
             codes.extend(inline)
         if reason:
@@ -1828,6 +1829,8 @@ def _judge_piped_code(ctx, producer, consumer, cwds, depth, documents):
     if cmd == "tee":
         if documents and pcmd == "cat" and not pargs and not any(op.startswith(">") for op, _ in predirects):
             _record_tee(ctx, args, documents, cwds)
+        elif pcmd in ("printf", "echo") and not any(op in _STDOUT_WRITES for op, _ in predirects):
+            _record_tee(ctx, args, [_printer_output(ctx, pcmd, pargs)], cwds)
         return None
     if pcmd == "cat" and ctx.generated_docs and (pargs or _stdin_files(predirects)):
         if _program_entry(cmd, args)[0] != "stdin" or _stdin_files(redirects):
@@ -1887,6 +1890,35 @@ def _first_program_word(words):
 
 def _stdin_files(redirects):
     return [target for op, target in redirects if op in ("<", "0<", "<>", "0<>")]
+
+
+def _printer_output(ctx, cmd, args):
+    """Exact bytes for simple echo/printf; None for output that depends on shell behavior."""
+    literal = ctx.parser._tokens._SingleQuotedWord
+    if any(not isinstance(a, literal) and not (isinstance(a, str) and re.fullmatch(r"[\w%.,/:+-]+", a))
+           for a in args):
+        return None
+    args = [_unmark_braces(ctx, a) for a in args]
+    if cmd == "echo":
+        if (args and args[0].startswith("-")) or any("\\" in a for a in args):
+            return None
+        return " ".join(args) + "\n"
+    if args[:1] == ["--"]:
+        args = args[1:]
+    if not args or args[0].startswith("-"):
+        return None
+    fmt, *values = args
+    parts = _PRINTF_PART.findall(fmt)
+    if "".join(parts) != fmt:
+        return None
+    count = parts.count("%s")
+    repeats = max(1, (len(values) + count - 1) // count) if count else 1
+    if len(fmt) * repeats + sum(map(len, values)) > 32768:
+        return None
+    words = iter(values)
+    escapes = {"%%": "%", r"\n": "\n", r"\t": "\t", r"\r": "\r", r"\\": "\\"}
+    return "".join(next(words, "") if part == "%s" else escapes.get(part, part)
+                   for _ in range(repeats) for part in parts)
 
 
 def _record_tee(ctx, args, documents, cwds):
@@ -1970,7 +2002,9 @@ def _judge_generated(ctx, words, cmd, cwds, depth):
             docs = ctx.generated_docs.get(os.path.realpath(path), ())
             texts, combined = [], ""
             for append, text in docs:
-                combined = combined + "\n" + text if append and combined else text
+                if text is None:
+                    return REASON_DYNAMIC.format(word="generated program " + word)
+                combined = combined + text if append else text
                 texts.extend((text, combined))
             # Judge each write and the resulting contents after each append.
             # A later overwrite does not erase the earlier checks.
@@ -1983,7 +2017,7 @@ def _judge_generated(ctx, words, cmd, cwds, depth):
     return None
 
 
-def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False, captured_documents=None):
+def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False, captured_documents=None, piped=False):
     parser = ctx.parser
     words, redirects = [], []
     i = 0
@@ -2029,12 +2063,12 @@ def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False, captured_do
     ctx.runtime_marks = tuple(outer_marks) + tuple(marks)
     try:
         return _judge_command_words(ctx, words, redirects, positions, ci, dynamic or runtime_operand,
-                                    cwds, depth, documents)
+                                    cwds, depth, documents, piped)
     finally:
         ctx.runtime_marks = outer_marks
 
 
-def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, depth, documents):
+def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, depth, documents, piped):
     parser = ctx.parser
     for body, *_ in parser._shell_command_payloads(words, positions, [0] * len(words)):
         reason = judge(ctx, body, cwds, depth + 1)
@@ -2060,7 +2094,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
             return reason, cwds, interpreter
     if cmd == "cat" and not args and documents:
         for op, target in redirects:
-            if op in (">", ">>", ">|", "1>", "1>>", "1>|", "&>", "&>>"):
+            if op in _STDOUT_WRITES:
                 for path in resolve(ctx, target, cwds) or []:
                     ctx.generated_docs[os.path.realpath(path)].extend(
                         (op.endswith(">>"), text) for text in documents)
@@ -2110,10 +2144,18 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         return None, list(dict.fromkeys(cwds + added)), False
 
     if cmd in ("echo", "printf", "print"):
-        literal_write = depth == 0 and cmd == "printf" and _LITERAL_PRINTF_WRITE.fullmatch(ctx.raw)
-        var = None if literal_write else _protected_var_name(ctx, args)
+        outputs = [(op, resolve(ctx, target, cwds)) for op, target in redirects if op in _STDOUT_WRITES]
+        literal = parser._tokens._SingleQuotedWord
+        plain = (depth == 0 and ci == 0 and raw in ("printf", "echo") and not dynamic and not piped
+                 and not (cmd == "printf" and args[:1] == ["-v"]) and all(paths for _, paths in outputs))
+        var = _protected_var_name(ctx, [a for a in args if not (plain and isinstance(a, literal))])
         if var:
             return REASON_ENV.format(what=var), cwds, False
+        if cmd in ("printf", "echo") and outputs:
+            text = _printer_output(ctx, cmd, args)
+            for op, paths in outputs:
+                for path in paths or []:
+                    ctx.generated_docs[os.path.realpath(path)].append((op.endswith(">>"), text))
         return None, cwds, False
     if cmd == "find" or cmd == "fd":
         return _judge_find(ctx, cmd, args, cwds, depth), cwds, False

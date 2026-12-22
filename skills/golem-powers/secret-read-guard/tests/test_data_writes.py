@@ -14,6 +14,21 @@ def test_literal_data_write(world, command):
     assert verdict(proc) == "allow", proc.stdout + proc.stderr
 
 
+_NOTE = "printf '### note names $DEMO_API_KEY - %s\\n' \"$(date)\" >> notes.md"
+
+
+@pytest.mark.parametrize("command", [
+    _NOTE,
+    f"git status; {_NOTE}",
+    f"cd docs && {_NOTE}",
+    f"{_NOTE}\n{_NOTE}",
+    "echo '### note names $DEMO_API_KEY' \"$(date)\" >> notes.md",
+])
+def test_mixed_literal_note_words(world, command):
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
 @pytest.mark.parametrize("entry", ["docs", "secret", "linked-secret"])
 def test_search_below_the_parent_of_a_listed_file(world, entry):
     codex_root = world["home"] / ".codex"
@@ -32,6 +47,10 @@ def test_search_below_the_parent_of_a_listed_file(world, entry):
 
 @pytest.mark.parametrize("command", [
     "printf '%s\\n' \"$DEMO_API_KEY\" > notes.txt",
+    "printf 'note - %s\\n' $DEMO_API_KEY >> notes.txt",
+    "printf 'note - %s\\n' 'text '\"$DEMO_API_KEY\" >> notes.txt",
+    "echo $'note - $DEMO_API_KEY' >> notes.txt",
+    "echo 'note - $DEMO_API_KEY' | cat",
     "eval \"printf '$DEMO_API_KEY' > notes.txt\"",
     "bash -c \"printf '$DEMO_API_KEY' > notes.txt\"",
     "sh -c \"printf '%s' '$DEMO_API_KEY' > notes.txt\"",
@@ -193,7 +212,7 @@ def test_dispatched_program_text(world, detector, monkeypatch, writer, pipe, inv
     checked = []
     monkeypatch.setattr(shell, "_judge_program_text", lambda _, text, *args: checked.append(text))
     assert shell.judge(ctx, command, [str(world["repo"])]) is None
-    assert checked == [body]
+    assert checked == [body if writer.startswith("ssh ") else body + "\n"]
 
 
 def test_plain_search_compares_file_identity(world, detector):
@@ -216,3 +235,29 @@ def test_rg_follow_flags_have_the_same_policy(detector):
     long_form = shell._option_parse(shell._RG, ["--follow", "needle", "docs"])
     assert long_form == (["docs"], False, True)
     assert shell._option_parse(shell._RG, ["-L", "needle", "docs"]) == long_form
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("printf 'echo %s\\n' 'fixture' > program; sh program", ["echo fixture\n"]),
+    ("printf '%s' 'echo ' > program; printf '%s' 'fixture' >> program; sh program",
+     ["echo ", "fixture", "echo fixture"]),
+    ("printf '%s' 'echo fixture' > program; cp program renamed; sh renamed", ["echo fixture"]),
+    ("printf '%s' 'echo fixture' | tee program; sh program", ["echo fixture"]),
+    ("printf 'echo %s\\n' 'fixture' > program; cat program | sh", ["echo fixture\n"]),
+    ("echo 'echo fixture' > program; sh program", ["echo fixture\n"]),
+    ("printf '%s%s\\n' '' 'fixture' > program; sh program", ["fixture\n"]),
+    ("printf 'echo fixture' > program; cat >> program <<'DOC'\n\nDOC\nsh program",
+     ["echo fixture", "\n", "echo fixture\n"]),
+])
+def test_generated_printer_checks_exact_output(world, detector, monkeypatch, command, expected):
+    shell, ctx = detector
+    checked = []
+    monkeypatch.setattr(shell, "_judge_program_text", lambda _, text, *args: checked.append(text))
+    assert shell.judge(ctx, command, [str(world["repo"])]) is None
+    assert checked == expected
+
+
+def test_runtime_generated_program_requires_known_output(world):
+    command = "printf '%s' \"$(date)\" > program; sh program"
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
