@@ -74,6 +74,30 @@ class LaneTests(unittest.TestCase):
                         latch('retired')
                     return unlink(path, dir_fd=dir_fd)
                 os.unlink = before_unlink
+            if os.environ.get('FIXTURE_LATCH') == 'sent':
+                real_stat = os.stat
+                misses = []
+                def stat_sent(path, *, dir_fd=None, follow_symlinks=True):
+                    try:
+                        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+                    except FileNotFoundError:
+                        if dir_fd is not None and isinstance(path, str) and path.endswith('.sent'):
+                            misses.append(path)
+                            # Miss 1 is alarm_due under the queue lock. Miss 2 is the early
+                            # check in alarm_dead: stop right after it says "not sent".
+                            if len(misses) == 2:
+                                latch('sent-latched')
+                        raise
+                os.stat = stat_sent
+            if os.environ.get('FIXTURE_LATCH') == 'inbox':
+                real_open = os.open
+                held = []
+                def open_inbox(path, flags, mode=0o777, *, dir_fd=None):
+                    if not held and dir_fd is None and os.fspath(path) == os.environ.get('GOLEMS_HEAVY_INBOX'):
+                        held.append(True)  # One latch: the first inbox delivery only.
+                        latch('inbox-latched')
+                    return real_open(path, flags, mode, dir_fd=dir_fd)
+                os.open = open_inbox
             if 'FIXTURE_FAIL_MKDIR' in os.environ:
                 mkdir = os.mkdir
                 def limited_mkdir(path, mode=0o777, *, dir_fd=None):
@@ -167,7 +191,7 @@ class LaneTests(unittest.TestCase):
         inbox.touch()
         other_inbox = self.home / 'unused-inbox.md'
         other_inbox.touch()
-        setting = self.home / '.config/golems/heavy-run-inbox'
+        setting = self.home / '.config/heavy-run/inbox'
         setting.parent.mkdir(parents=True)
         setting.write_text(f'{other_inbox}\n')
         self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
@@ -228,6 +252,34 @@ class LaneTests(unittest.TestCase):
         self.assertFalse((self.home / slot).exists())
         self.assertIn(owner, (self.home / (slot.split('-heavy')[0] + '-heavy.log')).read_bytes())
 
+    def test_release_refusal_says_whether_to_retry(self):
+        child = self.launch('import os; from pathlib import Path; '
+                            '(Path.home()/"child-ready").write_text(str(os.getpid())); '
+                            'import signal; signal.pause()', entry=True, wait='4')
+        self.addCleanup(lambda: child.kill() if child.poll() is None else None)
+        ready = self.home / 'child-ready'
+        deadline = time.monotonic() + 10
+        while not ready.exists() or not ready.read_text():
+            self.assertIsNone(child.poll())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+        workload = int(ready.read_text())
+        try:
+            slot = self.occupied_slot()
+            child.kill()  # The wrapper dies; its workload is still running.
+            child.wait(timeout=5)
+            temporary = self.try_release(slot.name)
+            self.assertEqual(temporary.returncode, 75, temporary.stderr)
+            self.assertIn(f'; try again later: heavy-run --release-dead {slot.name}', temporary.stderr)
+            self.assertTrue(slot.exists())
+        finally:
+            os.kill(workload, signal.SIGKILL)
+            child.communicate(timeout=10)
+        permanent = self.try_release('.m9-heavy.lock')
+        self.assertEqual(permanent.returncode, 75, permanent.stderr)
+        self.assertIn('release refused: expected a local slot name', permanent.stderr)
+        self.assertNotIn('try again later', permanent.stderr)
+
     def test_alarm_retries_until_settings_file_is_available(self):
         self.install_latches()
         os.mkfifo(self.home / 'resume')
@@ -242,16 +294,21 @@ class LaneTests(unittest.TestCase):
         self.env['FIXTURE_CLOCK_OFFSET'] = '0'
         self.finish(self.launch(entry=True))
         self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        # The old location sits in a folder agents may not write; it is never read.
+        retired = self.home / '.config/golems/heavy-run-inbox'
+        retired.parent.mkdir(parents=True)
+        retired.write_text(f'{inbox}\n')
         _, _, error = self.finish(self.launch(entry=True))
         self.assertIn('no inbox configured', error)
         self.assertIn('DEAD SLOT:', error)
-        self.assertIn('~/.config/golems/heavy-run-inbox', error)
+        self.assertIn('~/.config/heavy-run/inbox', error)
+        self.assertEqual(inbox.read_text(), '')
 
-        inbox = self.home / 'inbox.md'
-        inbox.touch()
         target = self.home / 'fixture-setting'
         target.write_text(f'{inbox}\n')
-        setting = self.home / '.config/golems/heavy-run-inbox'
+        setting = self.home / '.config/heavy-run/inbox'
         setting.parent.mkdir(parents=True)
         setting.symlink_to(target)
         _, _, error = self.finish(self.launch(entry=True))
@@ -271,6 +328,7 @@ class LaneTests(unittest.TestCase):
         self.assertFalse((self.home / 'gate-opened').exists())
         result = self.try_release(slot.name)
         self.assertIn('receipt has no workload process group', result.stderr)
+        self.assertNotIn('try again later', result.stderr)  # Missing proof will not clear by waiting.
         runs = self.home / '.local/state/golems/runs'
         receipt, = runs.glob('*.json')
         record = json.loads(receipt.read_text())
@@ -281,8 +339,27 @@ class LaneTests(unittest.TestCase):
         receipt.write_text(json.dumps(record))
         duplicate = runs / ('a' * 32 + '.json')
         duplicate.write_text(json.dumps(dict(record, suite_id=duplicate.stem)))
-        self.assertIn('multiple matching run receipts', self.try_release(slot.name).stderr)
+        refusal = self.try_release(slot.name).stderr
+        with self.subTest(refusal='multiple receipts'):  # Nothing rewrites receipts: permanent.
+            self.assertIn('multiple matching run receipts', refusal)
+            self.assertNotIn('try again later', refusal)
         duplicate.unlink()
+        receipt.write_text(json.dumps(dict(record, pgid=1, leader_pid=1)))
+        refusal = self.try_release(slot.name).stderr
+        with self.subTest(refusal='invalid process group'):
+            self.assertIn('invalid workload process group or leader', refusal)
+            self.assertNotIn('try again later', refusal)
+        receipt.write_text(json.dumps(record))
+        # A concurrent release holding the claim lock clears by waiting: temporary.
+        claim = os.open(slot, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(claim, fcntl.LOCK_EX)
+            refusal = self.try_release(slot.name)
+        finally:
+            os.close(claim)
+        with self.subTest(refusal='concurrent release'):
+            self.assertEqual(refusal.returncode, 75, refusal.stderr)
+            self.assertIn(f'; try again later: heavy-run --release-dead {slot.name}', refusal.stderr)
         with receipt.open('r+b') as stream:
             stream.truncate(8 * 1024 * 1024 + 1)
         refusal = self.try_release(slot.name)
@@ -324,6 +401,145 @@ class LaneTests(unittest.TestCase):
             self.finish(child)
         del self.env['FIXTURE_LATCH']
         return slot
+
+    def aged_dead_slot(self):
+        """A dead holder first observed over an hour ago: (slot, queue directory, owner token)."""
+        slot = self.kill_before_gate()
+        owner = (slot / 'owner').read_text()
+        token = next(line.removeprefix('token=') for line in owner.splitlines() if line.startswith('token='))
+        self.env['FIXTURE_CLOCK_OFFSET'] = '0'
+        self.finish(self.launch(entry=True))
+        self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+        return slot, self.home / (slot.name.split('-heavy')[0] + '-heavy.queue'), token
+
+    def test_alarm_delivery_runs_after_queue_lock(self):
+        slot, queue, token = self.aged_dead_slot()
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        resume = os.open(self.home / 'resume', os.O_RDWR | os.O_NONBLOCK)
+        self.env['FIXTURE_LATCH'] = 'inbox'
+        first = self.launch(entry=True, wait='5')
+        del self.env['FIXTURE_LATCH']
+        second = None
+        try:
+            # The first waiter is stopped inside its inbox open, as on a slow disk.
+            self.pipe_marker(self.home / 'inbox-latched', first)
+            with (queue / 'guard').open('rb') as guard:
+                try:
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    self.fail('the queue lock is held while the inbox is written')
+                fcntl.flock(guard, fcntl.LOCK_UN)
+            # A second waiter sweeps (the lock is free) and tries to deliver while the
+            # first is still stuck; it gives up when its own short wait expires.
+            second = self.launch(entry=True, wait='1')
+            results = [self.finish(second)]
+            # The inbox is rotated away and replaced before the first waiter resumes.
+            inbox.rename(self.home / 'inbox.rotated.md')
+            inbox.touch()
+            os.write(resume, b'1')
+            results.append(self.finish(first))
+        finally:
+            os.close(resume)
+            for child in (first, second):
+                if child is not None and child.poll() is None:
+                    child.kill()
+                    self.finish(child)
+        posts = sum(path.read_text().count('DEAD SLOT:') for path in (self.home / 'inbox.rotated.md', inbox))
+        self.assertEqual(posts, 1, results)
+        self.assertTrue((queue / f'dead-{token}.sent').is_file())
+
+    def test_alarm_rechecks_sent_under_its_locks(self):
+        _, queue, token = self.aged_dead_slot()
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        resume = os.open(self.home / 'resume', os.O_RDWR | os.O_NONBLOCK)
+        self.env['FIXTURE_LATCH'] = 'sent'
+        first = self.launch(entry=True, wait='5')
+        del self.env['FIXTURE_LATCH']
+        second = None
+        try:
+            # The first waiter has just seen "not sent" outside any lock, and stops there.
+            self.pipe_marker(self.home / 'sent-latched', first)
+            second = self.launch(entry=True, wait='1')
+            results = [self.finish(second)]
+            self.assertTrue((queue / f'dead-{token}.sent').is_file(), results)
+            inbox.rename(self.home / 'inbox.rotated.md')
+            inbox.touch()
+            os.write(resume, b'1')
+            results.append(self.finish(first))
+        finally:
+            os.close(resume)
+            for child in (first, second):
+                if child is not None and child.poll() is None:
+                    child.kill()
+                    self.finish(child)
+        # Only the .sent check made under the locks stops the first waiter now:
+        # the rotated-in inbox has no alarm_id line to find.
+        self.assertEqual(inbox.read_text(), '', results)
+        self.assertEqual((self.home / 'inbox.rotated.md').read_text().count('DEAD SLOT:'), 1)
+
+    def test_alarm_record_refusal_offers_no_retry(self):
+        slot, _, _ = self.aged_dead_slot()
+        runs = self.home / '.local/state/golems/runs'
+        owner_pid = int(next(line.removeprefix('pid=') for line in (slot / 'owner').read_text().splitlines()
+                             if line.startswith('pid=')))
+        record, = (r for r in map(json.loads, (p.read_text() for p in runs.glob('*.json')))
+                   if r['wrapper_pid'] == owner_pid)  # The dead holder's own receipt.
+        duplicate = runs / ('a' * 32 + '.json')
+        duplicate.write_text(json.dumps(dict(record, suite_id=duplicate.stem)))
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        self.finish(self.launch(entry=True))
+        alarm = inbox.read_text()
+        self.assertIn(f'DEAD SLOT: {slot.name}', alarm)
+        self.assertIn('release: unavailable (multiple matching run receipts); ask the golems lead', alarm)
+        self.assertNotIn('try again later', alarm)
+
+    def test_missing_inbox_is_not_created_and_alarm_retries(self):
+        _, queue, token = self.aged_dead_slot()
+        inbox = self.home / 'inbox.md'  # Rotated away: the path is configured, the file is gone.
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        _, _, error = self.finish(self.launch(entry=True))
+        self.assertIn('WARNING dead-slot alarm unavailable', error)
+        self.assertIn('DEAD SLOT:', error)
+        self.assertFalse(inbox.exists())
+        self.assertFalse((queue / f'dead-{token}.sent').exists())
+        inbox.touch()
+        self.finish(self.launch(entry=True))
+        self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1)
+        self.assertTrue((queue / f'dead-{token}.sent').is_file())
+
+    def test_dead_entries_are_removed_once_the_owner_leaves(self):
+        slot, queue, token = self.aged_dead_slot()
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        self.finish(self.launch(entry=True))
+        entries = [f'dead-{token}', f'dead-{token}.sent']
+        self.assertEqual(sorted(p.name for p in queue.glob('dead-*')), entries)
+        # While the dead owner still holds the slot, its entries stay and the
+        # alarm does not repeat into a rotated inbox.
+        inbox.unlink()
+        inbox.touch()
+        self.finish(self.launch(entry=True))
+        self.assertEqual(inbox.read_text(), '')
+        self.assertEqual(sorted(p.name for p in queue.glob('dead-*')), entries)
+        # An unreadable owner might be the one that owns them: keep them.
+        owner = (slot / 'owner').read_bytes()
+        (slot / 'owner').write_text('unreadable\n')
+        self.finish(self.launch(entry=True))
+        self.assertEqual(sorted(p.name for p in queue.glob('dead-*')), entries)
+        (slot / 'owner').write_bytes(owner)
+        # Once the owner no longer holds the slot, the next sweep removes them.
+        (slot / 'owner').unlink()
+        slot.rmdir()
+        self.finish(self.launch(entry=True))
+        self.assertEqual(list(queue.glob('dead-*')), [])
+        self.assertEqual(inbox.read_text(), '')
 
     def test_release_accepts_reused_workload_group(self):
         slot = self.kill_before_gate()
@@ -458,8 +674,11 @@ class LaneTests(unittest.TestCase):
             with self.subTest(status=status):
                 raw = f'pid={os.getpid()}\npid_start={birth}\ntoken={"a" * 32}\nstart=2000-01-01T00:00:00+00:00\n'
                 owner.write_text(raw)
-                reason = 'no matching run receipt' if status == 'reused' else 'wrapper identity is unverified'
-                self.assertIn(reason, self.try_release(slot.name).stderr)
+                # Both are faults in the stored record, so neither refusal offers a retry.
+                reason = 'no matching run receipt' if status == 'reused' else 'invalid PID or process birth token'
+                refusal = self.try_release(slot.name).stderr
+                self.assertIn(reason, refusal)
+                self.assertNotIn('try again later', refusal)
                 self.assertEqual(raw, owner.read_text())
 
     def test_foreign_slot_never_removed(self):
