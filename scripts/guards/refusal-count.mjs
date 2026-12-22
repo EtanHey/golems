@@ -11,8 +11,8 @@
 // Record dir: $GOLEMS_GUARD_DECISIONS_DIR, else ~/.local/state/golems/guard-decisions,
 // one <YYYY-MM-DD>.jsonl per local day, written by scripts/hooks/fail-open.py
 // (Claude) and scripts/hooks/codex-policy-hook.py (Codex). A record holds time,
-// host, guard, rule, harness, tool and a sha256 of the command; this script
-// reads only day, guard and rule.
+// host, guard, rule, harness and tool class, each from a fixed vocabulary; this
+// script reads only day, guard and rule, and skips any line that is not an object.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -45,6 +45,7 @@ export function readRows({ dir, fixture }) {
       if (!line.trim()) continue;
       let r;
       try { r = JSON.parse(line); } catch { skipped++; continue; }
+      if (!r || typeof r !== "object" || Array.isArray(r)) { skipped++; continue; }
       const day = typeof r?.day === "string" ? r.day : fileDay;
       if (!day || !DAY.test(day) || typeof r.guard !== "string" || typeof r.rule !== "string") { skipped++; continue; }
       rows.push({ day, guard: r.guard, rule: r.rule });

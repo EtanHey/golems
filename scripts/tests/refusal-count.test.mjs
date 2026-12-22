@@ -46,13 +46,13 @@ test("fixture rows carry only guard, rule and a generic description: no paths or
 test("record files count per day, skip junk, filter by day and give one total", () => {
   const d = mkdtempSync(path.join(tmpdir(), "refusal-count-"));
   dirs.push(d);
-  const rec = (guard, rule) => JSON.stringify({ ts: "x", host: "mbp", guard, rule, harness: "claude", tool: "Bash", input_sha256: "0".repeat(64) });
-  writeFileSync(path.join(d, "2026-12-21.jsonl"), `${rec("tmp-block", "tb.tmp-write")}\nnot json\n`);
+  const rec = (guard, rule) => JSON.stringify({ ts: "x", host: "mbp", guard, rule, harness: "claude", tool: "Bash" });
+  writeFileSync(path.join(d, "2026-12-21.jsonl"), `${rec("tmp-block", "tb.tmp-write")}\nnot json\nnull\n[1]\n"text"\n7\n`);
   writeFileSync(path.join(d, "2026-12-22.jsonl"), `${rec("git-guardian", "gg.reset-hard")}\n${rec("git-guardian", "gg.reset-hard")}\n`);
   writeFileSync(path.join(d, "notes.txt"), "ignored\n");
   const all = run("--dir", d);
   expect(all.status).toBe(0);
-  expect(all.stderr).toContain("skipped 1 line");
+  expect(all.stderr).toContain("skipped 5 line");
   expect(all.stdout).toContain("2026-12-21\n");
   expect(all.stdout).toContain("git-guardian  gg.reset-hard      2");
   expect(all.stdout.trim().endsWith("all days total 3")).toBe(true);

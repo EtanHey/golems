@@ -461,23 +461,40 @@ def confirm_inputs(payload):
 _DECISION_INPUT = {"raw": None}
 
 
-def record_decision(gate, result):
-    """One deny record per Codex denial, through the launcher's own writer.
-    Only the installed adapter (under .worktrees/hooks-live/) records unless
-    GOLEMS_GUARD_DECISIONS_DIR is set; a failure never changes `result`."""
+def record_decision(gate, reason):
+    """One deny record per Codex refusal by this gate, through the launcher's
+    own writer and detached recorder. Called only after the decision is printed
+    and flushed. Only the installed adapter (under .worktrees/hooks-live/)
+    records unless GOLEMS_GUARD_DECISIONS_DIR is set; a failure never changes
+    the decision."""
     try:
-        specific = result.get("hookSpecificOutput", {})
-        if specific.get("permissionDecision") != "deny":
+        if not isinstance(reason, str):
+            return
+        try:  # the decision goes out first; a failed flush is retried at exit as before
+            sys.stdout.flush()
+        except BaseException:  # noqa: BLE001
             return
         writer = load_parser("scripts/hooks/fail-open.py", "codex_guard_decisions")
-        guard = writer.guard_name(str(ROOT / TARGETS[gate])) if gate in TARGETS else "codex-policy-hook"
+        directory = writer.decisions_dir("/.worktrees/hooks-live/" in os.path.abspath(__file__))
+        if not directory:
+            return
+        if gate in TARGETS:
+            guard = writer.guard_name(str(ROOT / TARGETS[gate]))
+        else:
+            guard = "codex-permission-request" if gate == "permission-request" else "unknown"
         raw = _DECISION_INPUT["raw"]
-        installed = "/.worktrees/hooks-live/" in os.path.abspath(__file__)
-        writer.record_denial(guard, specific.get("permissionDecisionReason"),
-                             raw.encode("utf-8", "surrogatepass") if isinstance(raw, str) else None,
-                             harness="codex", installed=installed)
+        data = raw[:writer.COPY_CAP].encode("utf-8", "surrogatepass") if isinstance(raw, str) else None
+        facts = writer.record_facts(guard, reason, data, harness="codex")
+        writer.spawn_recorder(lambda d: writer.write_record(facts, d), directory)
     except BaseException:  # noqa: BLE001 - recording never changes a decision
         return
+
+
+def _deny_reason(result):
+    specific = result.get("hookSpecificOutput", {}) if isinstance(result, dict) else {}
+    if not isinstance(specific, dict) or specific.get("permissionDecision") != "deny":
+        return None
+    return specific.get("permissionDecisionReason")
 
 
 def guardian_batch():
@@ -618,6 +635,7 @@ if __name__ == "__main__":
         sys.exit(result_hook.main())
     if sys.argv[1:2] == ["permission-request"]:
         print(json.dumps(permission_denial(), separators=(",", ":")))
+        record_decision("permission-request", UNATTENDED_REASON)
         sys.exit(0)
 
     def timeout(_signum, _frame):
@@ -637,6 +655,6 @@ if __name__ == "__main__":
         result = denial()
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
-    if sys.argv[1:] != ["--guardian-batch"]:
-        record_decision(sys.argv[1] if len(sys.argv) > 1 else "", result)
     print(json.dumps(result, separators=(",", ":")))
+    if sys.argv[1:] != ["--guardian-batch"]:
+        record_decision(sys.argv[1] if len(sys.argv) > 1 else "", _deny_reason(result))
