@@ -320,7 +320,7 @@ function split_case_069() {
     ' _ "$REGISTRY_FILE" "$DISPATCHER"
 
     [ "$status" -eq 0 ]
-    grep -F -q -- "--model claude-opus-5-5[1m]" <<< "$output"
+    grep -F -q -- "--model claude-opus-5-6[1m]" <<< "$output"
     grep -F -q -- "--dangerously-skip-permissions" <<< "$output"
 }
 

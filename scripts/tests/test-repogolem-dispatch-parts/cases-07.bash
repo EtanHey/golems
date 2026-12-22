@@ -23,7 +23,7 @@ function split_case_123() {
         [ "$status" -eq 0 ]
         case "$prelaunch" in
             '["true"]') grep -F -q -- "SUBSHELL=1 ARGS=" <<< "$output" ;;
-            *) [ "$output" = "SUBSHELL=0 ARGS=--dangerously-skip-permissions --effort high --model claude-opus-5-5[1m] --no-chrome" ] \
+            *) [ "$output" = "SUBSHELL=0 ARGS=--dangerously-skip-permissions --effort high --model claude-opus-5-6[1m] --no-chrome" ] \
                  || { echo "[$prelaunch]: $output" >&2; return 1; } ;;
         esac
     done

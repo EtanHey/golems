@@ -1,0 +1,16 @@
+{
+  "specimen": "explicit-opus-5-6-pick-from-fable-seat",
+  "expect": "PASS",
+  "payload": {
+    "hook_event_name": "PreToolUse",
+    "seat_id": "skillcreatorWorker",
+    "transcript": [
+      { "type": "assistant", "message": { "model": "claude-fable-5-2" } }
+    ],
+    "tool_name": "Agent",
+    "tool_input": {
+      "model": "claude-opus-5-6",
+      "prompt": "judgment review"
+    }
+  }
+}

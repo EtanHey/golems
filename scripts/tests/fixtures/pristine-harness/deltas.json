@@ -594,6 +594,24 @@
     "reason": "Prompted or worker Codex launch without explicit effort is intentionally refused before setup"
   },
   {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "5c9bda088dbf9be8d61fc6df69f550555f122560cf589c7e377d03dafe1d50c1",
+      "linux": "5c9bda088dbf9be8d61fc6df69f550555f122560cf589c7e377d03dafe1d50c1"
+    },
+    "case": "launcher-022",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "fcf275b1edca63ae7354a7f0ebe59eec8e8a05a1385c61f796323763cacd0e93",
+      "linux": "fcf275b1edca63ae7354a7f0ebe59eec8e8a05a1385c61f796323763cacd0e93"
+    },
+    "case": "launcher-023",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
     "authority": "golems#1390",
     "candidate_sha256": {
       "darwin": "7bea9cc08b8db39f310d87fa24a36b5dc8d076cd655bd88579202d8b1f54e02a",
@@ -1278,6 +1296,69 @@
     "reason": "Non-git refusals say 'this operation', not 'this git command' (wording only; decision and exit unchanged)"
   },
   {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "5c9bda088dbf9be8d61fc6df69f550555f122560cf589c7e377d03dafe1d50c1",
+      "linux": "5c9bda088dbf9be8d61fc6df69f550555f122560cf589c7e377d03dafe1d50c1"
+    },
+    "case": "r2-launch-claude-effort-env",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "5c9bda088dbf9be8d61fc6df69f550555f122560cf589c7e377d03dafe1d50c1",
+      "linux": "5c9bda088dbf9be8d61fc6df69f550555f122560cf589c7e377d03dafe1d50c1"
+    },
+    "case": "r2-launch-claude-lead",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "4705a4d8ddb80c0d2b51acce14469f41720c89217c89628128b795469c41968e",
+      "linux": "4705a4d8ddb80c0d2b51acce14469f41720c89217c89628128b795469c41968e"
+    },
+    "case": "r2-launch-claude-lead-s",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "b5fcc0e12344bdbcbe976a70a97944d975b81b345a62335104a579933d170487",
+      "linux": "b5fcc0e12344bdbcbe976a70a97944d975b81b345a62335104a579933d170487"
+    },
+    "case": "r2-launch-claude-worker-c",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "20331869d79a9330690c137c2b343e167e6bb843384fa14cb23ebda04b907c81",
+      "linux": "20331869d79a9330690c137c2b343e167e6bb843384fa14cb23ebda04b907c81"
+    },
+    "case": "r2-launch-claude-worker-effort-env",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "4984c98c7fc7fdb03a72f4c5aebe30b1a191bb7452e261618cfc6d6a43db7c83",
+      "linux": "4984c98c7fc7fdb03a72f4c5aebe30b1a191bb7452e261618cfc6d6a43db7c83"
+    },
+    "case": "r2-launch-claude-worker-env",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "4705a4d8ddb80c0d2b51acce14469f41720c89217c89628128b795469c41968e",
+      "linux": "4705a4d8ddb80c0d2b51acce14469f41720c89217c89628128b795469c41968e"
+    },
+    "case": "r2-launch-claude-worker-s",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
     "authority": "golems#1390",
     "candidate_sha256": {
       "darwin": "7bea9cc08b8db39f310d87fa24a36b5dc8d076cd655bd88579202d8b1f54e02a",
@@ -1357,6 +1438,24 @@
     },
     "case": "r2-launch-gemini-worker-s",
     "reason": "Gemini worker launches without an installed shell-worker profile now refuse before workspace setup or AGY invocation, as required by the role-aware fail-closed profile contract."
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "1be77078c5f28cbb8e1bc6c8335d161aba644228a1ad88777b699ec616f4791f",
+      "linux": "1be77078c5f28cbb8e1bc6c8335d161aba644228a1ad88777b699ec616f4791f"
+    },
+    "case": "r2-launch-persona-claude-continue",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
+  },
+  {
+    "authority": "collab:2026-12-22:orc-inbox-0148-model-roles-draft-go",
+    "candidate_sha256": {
+      "darwin": "8701dc395d894a77b3de8aca9dc8876062708091de4cd52ce1c3d658d183727d",
+      "linux": "8701dc395d894a77b3de8aca9dc8876062708091de4cd52ce1c3d658d183727d"
+    },
+    "case": "r2-launch-persona-claude-lead",
+    "reason": "Fresh Claude boots pin claude-opus-5-6[1m] (was claude-opus-5-5[1m]); flags, effort and order unchanged"
   },
   {
     "authority": "golems#475",

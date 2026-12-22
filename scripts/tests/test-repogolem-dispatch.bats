@@ -285,7 +285,7 @@ load 'test-repogolem-dispatch-parts/cases-10.bash'
     split_case_068
 }
 
-@test "testrepoClaude defaults to Opus 5.5 1M-context (no manual /model flip)" {
+@test "testrepoClaude defaults to Opus 5.6 1M-context (no manual /model flip)" {
     split_case_069
 }
 
