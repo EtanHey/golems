@@ -1068,4 +1068,5 @@ sys.exit(cli.main())
 
 
 if __name__ == "__main__":
-    unittest.main()
+    from test_privacy_gate import run_parallel
+    run_parallel(RedactView) if sys.argv[1:] == ["-v"] else unittest.main()
