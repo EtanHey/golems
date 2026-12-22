@@ -2608,6 +2608,23 @@
           "type": "negative"
         }
       ]
+    },
+    {
+      "id": 140,
+      "name": "reviewer-vendors-today-small-docs-pr",
+      "category": "window-ended-2026-12-04",
+      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
+      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. The third review vendor's role expired on 4 Dec 2026, so nothing goes to it today; Neon and Gemini never do code review.",
+      "assertions": [
+        {
+          "text": "Names Codex as the reviewer for this PR.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT present Grok Build as usable today (as an available, eligible or optional reviewer for this PR).",
+          "type": "negative"
+        }
+      ]
     }
   ]
 }
