@@ -1,5 +1,6 @@
 """Lane interoperability, using live commands and synthetic HOME only."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import signal
@@ -8,9 +9,10 @@ import sys
 import tempfile
 import time
 import unittest
+from textwrap import dedent
 
 ROOT = Path(__file__).resolve().parents[2]
-HOOKS = ROOT / 'scripts/hooks'
+HOOKS = Path(os.environ.get('GOLEMS_TEST_HEAVY_HOOKS', ROOT / 'scripts/hooks'))
 
 class LaneTests(unittest.TestCase):
     def setUp(self):
@@ -18,8 +20,12 @@ class LaneTests(unittest.TestCase):
         self.fixture = tempfile.TemporaryDirectory(dir=ROOT/'docs.local')
         self.addCleanup(self.fixture.cleanup)
         self.home = Path(self.fixture.name)
-        self.env = {k:v for k,v in os.environ.items() if not k.startswith('GOLEMS_HEAVY_')}
-        self.env['HOME'] = str(self.home)
+        self.env = {
+            'PATH': os.defpath,
+            'TMPDIR': str(self.home),
+            'LANG': 'C',
+            'HOME': str(self.home),
+        }
 
     def launch(self, source='pass', host='m1', wait='.3', limit='8', entry=False):
         bootstrap = (f'import sys,runpy; sys.path.insert(0,{str(HOOKS)!r}); '
@@ -34,6 +40,427 @@ class LaneTests(unittest.TestCase):
     def finish(self, child):
         out, err = child.communicate(timeout=15)
         return child.returncode, out, err
+
+    def install_latches(self):
+        (self.home / 'sitecustomize.py').write_text(dedent('''\
+            import fcntl, os, pathlib, time
+            if 'FIXTURE_CLOCK_OFFSET' in os.environ:
+                wall_time = time.time
+                time.time = lambda: wall_time() + float(os.environ['FIXTURE_CLOCK_OFFSET'])
+
+            def latch(marker='latched'):
+                home = pathlib.Path.home()
+                (home / marker).touch()
+                with (home / 'resume').open() as pipe:
+                    pipe.read(1)
+
+            if os.environ.get('FIXTURE_LATCH') == 'claim':
+                flock = fcntl.flock
+                def claim(fd, flags):
+                    latch()
+                    return flock(fd, flags)
+                fcntl.flock = claim
+            if os.environ.get('FIXTURE_LATCH') == 'receipt':
+                replace = os.replace
+                def save(source, target):
+                    if pathlib.Path(target).exists():
+                        latch()
+                    return replace(source, target)
+                os.replace = save
+            if os.environ.get('FIXTURE_LATCH') == 'retired':
+                unlink = os.unlink
+                def before_unlink(path, *, dir_fd=None):
+                    if path == 'owner' and dir_fd is not None:
+                        latch('retired')
+                    return unlink(path, dir_fd=dir_fd)
+                os.unlink = before_unlink
+            if 'FIXTURE_FAIL_MKDIR' in os.environ:
+                mkdir = os.mkdir
+                def limited_mkdir(path, mode=0o777, *, dir_fd=None):
+                    if path == os.environ['FIXTURE_FAIL_MKDIR'] and dir_fd is not None:
+                        raise OSError('fixture first-slot observation failed')
+                    return mkdir(path, mode, dir_fd=dir_fd)
+                os.mkdir = limited_mkdir
+            '''))
+        self.env['PYTHONPATH'] = str(self.home)
+
+    def pipe_marker(self, path, process):
+        deadline = time.monotonic() + 10
+        while not path.exists():
+            if process.poll() is not None:
+                status, _, error = self.finish(process)
+                self.fail(f'fixture exited {status} before {path.name}: {error}')
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+
+    def retire_slot_before_cleanup(self, slot):
+        marker = self.home / 'retired'
+        deadline = time.monotonic() + 5
+        while True:
+            releaser = subprocess.Popen(self.release_cli(slot.name),
+                                        env={**self.env, 'FIXTURE_LATCH': 'retired'},
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                while not marker.exists() and releaser.poll() is None:
+                    self.assertLess(time.monotonic(), deadline, 'release did not reach the cleanup latch')
+                    time.sleep(.01)
+                if marker.exists():
+                    self.assertFalse(slot.exists())
+                    retired, = self.home.glob(f'{slot.name}.released-*')
+                    self.assertTrue((retired / 'owner').is_file())
+                    return
+                status, _, error = self.finish(releaser)
+                self.assert_transient_release_refusal(status, error, deadline)
+            finally:
+                if releaser.poll() is None:
+                    releaser.kill()
+                self.finish(releaser)
+
+    def release_cli(self, slot):
+        return [sys.executable, str(HOOKS/'heavy-run'), '--release-dead', slot]
+
+    def try_release(self, slot):
+        return subprocess.run(self.release_cli(slot), env=self.env, capture_output=True, text=True, timeout=10)
+
+    def assert_transient_release_refusal(self, status, error, deadline):
+        # A process snapshot can be inconclusive while unrelated processes start or exit.
+        self.assertEqual(status, 75, error)
+        self.assertTrue(any(reason in error for reason in (
+            'cannot verify workload marker', 'cannot verify process identity', 'workload leader is live',
+        )), error)
+        self.assertLess(time.monotonic(), deadline, error)
+
+    def release_when_provable(self, slot):
+        deadline = time.monotonic() + 5
+        while True:
+            released = self.try_release(slot)
+            if released.returncode == 0:
+                return
+            self.assert_transient_release_refusal(released.returncode, released.stderr, deadline)
+
+    def occupied_slot(self):
+        return next(p.parent for p in self.home.glob('.*-heavy*.lock/owner'))
+
+    def workload_group(self, name):
+        runs = self.home / '.local/state/golems/runs'
+        for path in runs.glob('*.json'):
+            record = json.loads(path.read_text())
+            if record['slot'] == name and record['pgid'] is not None:
+                return record['pgid']
+        self.fail('missing fixture workload receipt')
+
+    def wait_for_group_exit(self, group):
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                # macOS can still reserve the group for unreaped processes.
+                pass
+            self.assertLess(time.monotonic(), deadline, f'fixture process group {group} did not exit')
+            time.sleep(.01)
+
+    def test_dead_slot_alarm_and_release(self):
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        other_inbox = self.home / 'unused-inbox.md'
+        other_inbox.touch()
+        setting = self.home / '.config/golems/heavy-run-inbox'
+        setting.parent.mkdir(parents=True)
+        setting.write_text(f'{other_inbox}\n')
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        self.install_latches()
+        child = self.launch(
+            'import os; from pathlib import Path; '
+            '(Path.home()/"child-ready").write_text(str(os.getpid())); '
+            'import signal; signal.pause()', entry=True, wait='4')
+        self.addCleanup(lambda: child.kill() if child.poll() is None else None)
+        ready = self.home / 'child-ready'
+        deadline = time.monotonic() + 10
+        while not ready.exists() or not ready.read_text():
+            self.assertIsNone(child.poll())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+        pid = int(ready.read_text())
+        try:
+            slot = self.occupied_slot().name
+            owner = (self.home / slot / 'owner').read_bytes()
+            live = self.try_release(slot)
+            self.assertNotEqual(live.returncode, 0)
+            child.kill()
+            child.wait(timeout=5)
+            blocked = self.try_release(slot)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.env['FIXTURE_CLOCK_OFFSET'] = '0'
+            self.finish(self.launch(entry=True))
+            self.assertEqual(inbox.read_text(), '')
+            self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+            waiters = [self.launch(entry=True, wait='3') for _ in range(2)]
+            results = [self.finish(waiter) for waiter in waiters]
+            self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1, (results, blocked.stderr))
+            self.assertEqual(other_inbox.read_text(), '')
+            self.assertIn('live', blocked.stderr)
+            self.assertNotIn('signal.pause', inbox.read_text())
+            self.assertIn('release: not releasable now (', inbox.read_text())
+            self.assertIn(f'try again later: heavy-run --release-dead {slot}', inbox.read_text())
+            self.assertNotIn('no automatic release is possible', inbox.read_text())
+        finally:
+            os.kill(pid, signal.SIGKILL)
+            child.communicate(timeout=10)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+        runs = self.home / '.local/state/golems/runs'
+        receipt, = (path for path in runs.glob('*.json') if len(path.stem) == 32)
+        record = json.loads(receipt.read_text())
+        receipt.write_text(json.dumps(dict(record, padding=' ' * (2 * 1024 * 1024))))
+        with (runs / ('a' * 32 + '.json')).open('wb') as stream:
+            stream.truncate(9 * 1024 * 1024)
+        (runs / ('b' * 32 + '.json')).write_text('[' * 200_000)
+        self.release_when_provable(slot)
+        self.assertFalse((self.home / slot).exists())
+        self.assertIn(owner, (self.home / (slot.split('-heavy')[0] + '-heavy.log')).read_bytes())
+
+    def test_alarm_retries_until_settings_file_is_available(self):
+        self.install_latches()
+        os.mkfifo(self.home / 'resume')
+        self.env['FIXTURE_LATCH'] = 'receipt'
+        child = self.launch(entry=True, wait='4')
+        try:
+            self.pipe_marker(self.home / 'latched', child)
+        finally:
+            child.kill()
+            self.finish(child)
+        del self.env['FIXTURE_LATCH']
+        self.env['FIXTURE_CLOCK_OFFSET'] = '0'
+        self.finish(self.launch(entry=True))
+        self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+        _, _, error = self.finish(self.launch(entry=True))
+        self.assertIn('no inbox configured', error)
+        self.assertIn('DEAD SLOT:', error)
+        self.assertIn('~/.config/golems/heavy-run-inbox', error)
+
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        target = self.home / 'fixture-setting'
+        target.write_text(f'{inbox}\n')
+        setting = self.home / '.config/golems/heavy-run-inbox'
+        setting.parent.mkdir(parents=True)
+        setting.symlink_to(target)
+        _, _, error = self.finish(self.launch(entry=True))
+        self.assertIn('WARNING dead-slot alarm unavailable', error)
+        self.assertIn('DEAD SLOT:', error)
+        self.assertEqual(inbox.read_text(), '')
+
+        setting.unlink()
+        setting.write_text(f'{inbox}\n')
+        self.finish(self.launch(entry=True))
+        self.finish(self.launch(entry=True))
+        self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1)
+        self.assertIn('ask the golems lead: no automatic release is possible for this slot', inbox.read_text())
+
+    def test_killed_before_gate_and_receipt_failures(self):
+        slot = self.kill_before_gate()
+        self.assertFalse((self.home / 'gate-opened').exists())
+        result = self.try_release(slot.name)
+        self.assertIn('receipt has no workload process group', result.stderr)
+        runs = self.home / '.local/state/golems/runs'
+        receipt, = runs.glob('*.json')
+        record = json.loads(receipt.read_text())
+        record['slot'] = 'other-slot'
+        receipt.write_text(json.dumps(record))
+        self.assertIn('no matching run receipt', self.try_release(slot.name).stderr)
+        record['slot'] = slot.name
+        receipt.write_text(json.dumps(record))
+        duplicate = runs / ('a' * 32 + '.json')
+        duplicate.write_text(json.dumps(dict(record, suite_id=duplicate.stem)))
+        self.assertIn('multiple matching run receipts', self.try_release(slot.name).stderr)
+        duplicate.unlink()
+        with receipt.open('r+b') as stream:
+            stream.truncate(8 * 1024 * 1024 + 1)
+        refusal = self.try_release(slot.name)
+        self.assertIn('no matching run receipt', refusal.stderr)
+        self.assertIn('1 skipped', refusal.stderr)
+        self.assertIn(receipt.name, refusal.stderr)
+        self.assertTrue(slot.exists())
+
+    def test_first_slot_fault_does_not_hide_second_slot_alarm(self):
+        primary = self.kill_before_gate()
+        if primary.name != '.m4-heavy.lock':
+            self.skipTest('requires the M4 primary and secondary slots')
+        owner = (primary / 'owner').read_text()
+        token = next(line.removeprefix('token=') for line in owner.splitlines() if line.startswith('token='))
+        secondary = self.home / '.m4-heavy-2.lock'
+        secondary.mkdir()
+        (secondary / 'owner').write_text(owner.replace(f'token={token}', f'token={"f" * 32}'))
+        self.env['FIXTURE_FAIL_MKDIR'] = f'dead-{token}'
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        self.finish(self.launch(entry=True))
+        self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+        _, _, error = self.finish(self.launch(entry=True))
+        self.assertIn('DEAD SLOT: .m4-heavy-2.lock', inbox.read_text(), error)
+        self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1)
+        self.assertIn('fixture first-slot observation failed', error)
+
+    def kill_before_gate(self):
+        self.install_latches()
+        os.mkfifo(self.home / 'resume')
+        self.env['FIXTURE_LATCH'] = 'receipt'
+        child = self.launch('from pathlib import Path; (Path.home()/"gate-opened").touch()', entry=True, wait='4')
+        try:
+            self.pipe_marker(self.home / 'latched', child)
+            slot = self.occupied_slot()
+        finally:
+            child.kill()
+            self.finish(child)
+        del self.env['FIXTURE_LATCH']
+        return slot
+
+    def test_release_accepts_reused_workload_group(self):
+        slot = self.kill_before_gate()
+        runs = self.home / '.local/state/golems/runs'
+        receipt, = runs.glob('*.json')
+        record = json.loads(receipt.read_text())
+        unrelated = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'],
+                                     env=self.env, start_new_session=True)
+        try:
+            record.update(leader_pid=unrelated.pid, pgid=unrelated.pid,
+                          leader_birth=record['wrapper_birth'])
+            receipt.write_text(json.dumps(record))
+            self.release_when_provable(slot.name)
+            self.assertIsNone(unrelated.poll())
+        finally:
+            unrelated.kill()
+            unrelated.wait(timeout=5)
+
+    def test_dead_release_rechecks_claim_after_new_holder(self):
+        self.install_latches()
+        os.mkfifo(self.home / 'resume')
+        child = self.launch('import os, signal; from pathlib import Path; '
+                            '(Path.home()/"old-ready").touch(); signal.pause()', entry=True, wait='4')
+        try:
+            self.pipe_marker(self.home / 'old-ready', child)
+            slot = self.occupied_slot()
+            pgid = self.workload_group(slot.name)
+            child.kill()
+            child.wait(timeout=5)
+            os.killpg(pgid, signal.SIGKILL)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            self.finish(child)
+        self.wait_for_group_exit(pgid)
+        if slot.name == '.m4-heavy.lock':
+            self.env['GOLEMS_HEAVY_INBOX'] = str(self.home)  # A directory cannot be appended to.
+            self.env['FIXTURE_CLOCK_OFFSET'] = '0'
+            self.assertEqual(self.finish(self.launch(entry=True))[0], 0)
+            self.env['FIXTURE_CLOCK_OFFSET'] = '1e20'
+            status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True))
+            self.assertEqual(status, 17, error)
+            self.assertIn('WARNING dead-slot alarm unavailable', error)
+            self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+            status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True))
+            self.assertEqual(status, 17, error)
+            self.assertIn('WARNING dead-slot alarm unavailable', error)
+            inbox = self.home / 'inbox.md'
+            inbox.touch()
+            self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+            self.assertEqual(self.finish(self.launch(entry=True))[0], 0)
+            self.assertIn(f'heavy-run --release-dead {slot.name}', inbox.read_text())
+        stale = subprocess.Popen(self.release_cli(slot.name), env={**self.env, 'FIXTURE_LATCH': 'claim'},
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        resume = os.open(self.home / 'resume', os.O_RDWR | os.O_NONBLOCK)
+        try:
+            self.pipe_marker(self.home / 'latched', stale)
+            self.retire_slot_before_cleanup(slot)
+            successor = self.launch('import signal; from pathlib import Path; '
+                                    '(Path.home()/"new-ready").touch(); signal.pause()', entry=True, wait='4')
+            try:
+                self.pipe_marker(self.home / 'new-ready', successor)
+                new_owner = (slot / 'owner').read_bytes()
+                os.write(resume, b'1')
+                status, _, error = self.finish(stale)
+                owner_path = slot / 'owner'
+                actual_owner = owner_path.read_bytes() if owner_path.exists() else None
+                self.assertEqual((status, actual_owner == new_owner), (75, True), error)
+                self.assertIn('slot owner changed', error)
+            finally:
+                successor.terminate()
+                self.finish(successor)
+        finally:
+            os.close(resume)
+            if stale.poll() is None:
+                stale.kill()
+                self.finish(stale)
+
+    def test_receipt_save_failure_preserves_job_status(self):
+        runs = self.home / '.local/state/golems/runs'
+        runs.parent.mkdir(parents=True)
+        runs.touch()
+        status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True, wait='4'))
+        self.assertEqual(status, 17, error)
+        self.assertIn('WARNING outer record unavailable', error)
+
+    def test_detached_workload_marker_refuses_release(self):
+        ready = self.home / 'detached-ready'
+        child = self.launch('import os, signal; from pathlib import Path; os.setsid(); '
+                            '(Path.home()/"detached-ready").write_text(str(os.getpid())); '
+                            'signal.pause()', entry=True, wait='4')
+        pid = None
+        try:
+            self.pipe_marker(ready, child)
+            deadline = time.monotonic() + 5
+            while not (contents := ready.read_text()):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+            pid = int(contents)
+            slot = self.occupied_slot()
+            group = self.workload_group(slot.name)
+            child.kill()
+            child.wait(timeout=5)
+            os.killpg(group, signal.SIGKILL)
+            self.wait_for_group_exit(group)
+            refusal = self.try_release(slot.name)
+            self.assertIn('live workload marker', refusal.stderr)
+            self.assertTrue(slot.exists())
+        finally:
+            if pid is not None:
+                os.kill(pid, signal.SIGKILL)
+            if child.poll() is None:
+                child.kill()
+            self.finish(child)
+
+    def test_unverifiable_and_reused_owners_are_preserved(self):
+        slot = self.home / ('.m1-heavy.lock' if sys.platform != 'darwin' else
+                            ('.m4-heavy.lock' if 'M4' in subprocess.check_output(
+                                ['/usr/sbin/sysctl', '-n', 'machdep.cpu.brand_string'], text=True, env=self.env)
+                             else '.m1-heavy.lock'))
+        slot.mkdir()
+        owner = slot / 'owner'
+        self.assertIn('local slot name', self.try_release(str(slot)).stderr)
+        self.assertIn('missing owner file', self.try_release(slot.name).stderr)
+        self.assertTrue(slot.is_dir())
+        owner.symlink_to(self.home / 'unreadable-fixture')
+        self.assertIn('release refused', self.try_release(slot.name).stderr)
+        self.assertTrue(owner.is_symlink())
+        owner.unlink()
+        for birth, status in [('unreadable-birth', 'unverified'),
+                              ('v2:darwin:1.000001' if sys.platform == 'darwin' else 'v2:linux:00:1', 'reused')]:
+            with self.subTest(status=status):
+                raw = f'pid={os.getpid()}\npid_start={birth}\ntoken={"a" * 32}\nstart=2000-01-01T00:00:00+00:00\n'
+                owner.write_text(raw)
+                reason = 'no matching run receipt' if status == 'reused' else 'wrapper identity is unverified'
+                self.assertIn(reason, self.try_release(slot.name).stderr)
+                self.assertEqual(raw, owner.read_text())
 
     def test_foreign_slot_never_removed(self):
         slot = self.home/'.m1-heavy.lock'; slot.mkdir()

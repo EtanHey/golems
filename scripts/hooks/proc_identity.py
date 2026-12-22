@@ -291,7 +291,11 @@ def start_token(pid: int) -> str | None:
     observed = identity(pid)
     if observed is None:
         return None
-    first, second = observed.start
+    return birth_token(observed.start)
+
+
+def birth_token(start: StartKey) -> str:
+    first, second = start
     if isinstance(first, bytes):
         return f"v2:linux:{first.hex()}:{second}"
     return f"v2:darwin:{first}.{second:06d}"

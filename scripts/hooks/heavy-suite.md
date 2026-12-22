@@ -245,7 +245,20 @@ The unreaped direct child reserves its PID/group ID; processes outside its
 session cannot join. Watchdog cleanup never signals individual PIDs or other
 groups. An already-reaped leader is refused. Catchable wrapper signals use the
 same cleanup. For direct heavy-suite flock callers, SIGKILL releases kernel
-descriptors; heavy-run mkdir slots instead remain for operator inspection.
+descriptors. With a mkdir slot, waiters record the first time the owner is
+observed dead and send one alarm per owner after an hour, even when a different
+slot is free. The configured inbox comes from `GOLEMS_HEAVY_INBOX` or one
+absolute path in `~/.config/golems/heavy-run-inbox`. Without a writable inbox,
+heavy-run prints the alarm on stderr and retries delivery on a later sweep.
+
+`heavy-run --release-dead SLOT` accepts a local slot name. It requires a dead
+wrapper, exactly one readable run receipt matching the owner and slot, an exited
+workload leader, and no process in the recorded group or session or with the
+readable suite marker. The best-effort receipt records the workload group before
+the command can start. The release locks the slot directory, checks ownership
+again, then writes the owner record to the heavy log before freeing the slot.
+Release is manual because the killed wrapper's workload can keep running.
+A process that left the session and hides its marker cannot be seen.
 
 Memory is summed about every two seconds from observed descendants, retaining
 birth identities across reparenting. Darwin uses `proc_pid_rusage` with
