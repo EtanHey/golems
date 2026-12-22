@@ -36,12 +36,19 @@ _PAYLOAD = None  # the hook input, kept only to name the harness and tool family
 def _record_in_child(guard, rule, payload, helper, hook_file):
     """Record one refusal from a short-lived child (same text in all three guards).
 
-    The guard never waits for it and sets no alarm, handler or signal mask for it.
+    The guard never waits for it and sets no alarm, handler or signal mask for it. The
+    parent puts it in its own process group, so a caller that kills the hook's group as
+    soon as the hook answers (the Codex adapter) does not take the record with it.
     The child lets go of the caller's pipes first, ends itself after 5 s, and always
     leaves through os._exit, so it never returns into guard code or flushes a buffer.
     """
     try:
-        if os.fork():
+        child = os.fork()
+        if child:
+            try:
+                os.setpgid(child, child)
+            except OSError:
+                pass
             return
     except BaseException:  # noqa: BLE001 - no child, no record; the refusal stands
         return

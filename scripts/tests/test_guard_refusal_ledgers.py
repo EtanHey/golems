@@ -51,6 +51,9 @@ GUARDS = {
 }
 ALLOW = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
 CODEX_GATES = {"git-guardian": "git-guardian", "human-confirm-gate": "human-confirm"}
+# The adapter takes Bash and apply_patch only, so its cases refuse a Bash command.
+CODEX_DENY = {"git-guardian": ("git reset --hard HEAD~1", "gg.reset-hard"),
+              "human-confirm-gate": ("git push --force origin HEAD:refs/heads/ledger-test", "hc.force")}
 
 
 @pytest.fixture
@@ -230,9 +233,9 @@ def test_a_slow_write_never_changes_the_answer(guard, home):
     assert len(wait_lines(ledger, runs, timeout=8)) == runs
 
 
-def hung_tree(home, mode):
-    """A copy of the three guards, the launcher and the Codex adapter whose ledger helper hangs for 30 s,
-    either while it loads or just before it writes. The hanging child leaves its pid in <home>/pids."""
+def hung_tree(home, mode, seconds=30):
+    """A copy of the three guards, the launcher and the Codex adapter whose ledger helper hangs for
+    `seconds`, either while it loads or just before it writes. The hanging child leaves its pid in <home>/pids."""
     tree = home / "tree"
     copy_tree(tree)
     shutil.copytree(ROOT / "scripts/hooks", tree / "scripts/hooks", ignore=shutil.ignore_patterns("__pycache__"))
@@ -243,7 +246,7 @@ def hung_tree(home, mode):
     hang = ("import os as _os, time as _time\n"
             "def _hang():\n"
             f"    open({str(home / 'pids')!r} + '/' + str(_os.getpid()), 'w').close()\n"
-            "    _time.sleep(30)\n")
+            f"    _time.sleep({seconds})\n")
     text = helper.read_text()
     if mode == "load":
         text = hang + "_hang()\n" + text
@@ -283,25 +286,44 @@ def test_a_hung_helper_never_holds_the_refusal_and_its_child_ends_itself(mode, h
         time.sleep(0.02)
     assert len(pids(home)) == 3 and all(alive(pid) for pid in pids(home)), pids(home)
     for guard, gate in sorted(CODEX_GATES.items()):
-        g = GUARDS[guard]
-        want = run_codex(gate, home, g["deny"](home), environment(home, GOLEMS_GUARD_LEDGER_OFF="1"))
+        g, body = GUARDS[guard], {"tool_name": "Bash", "tool_input": {"command": CODEX_DENY[guard][0]}}
+        want = run_codex(gate, home, body, environment(home, GOLEMS_GUARD_LEDGER_OFF="1"))
         started = time.monotonic()
-        got = run_codex(gate, home, g["deny"](home), environment(home, **{g["env"]: str(ledger)}),
+        got = run_codex(gate, home, body, environment(home, **{g["env"]: str(ledger)}),
                         adapter=tree / "scripts/hooks/codex-policy-hook.py")
         assert got == want and time.monotonic() - started < 3.0, (guard, got)
         assert json.loads(got[0])["hookSpecificOutput"]["permissionDecision"] == "deny"
-    # The adapter kills each gate's process group as soon as the gate returns, which can take a
-    # recording child with it before it gets this far (the record is lost; the refusal stands).
-    time.sleep(0.3)
+    # The adapter kills each gate's process group as soon as the gate returns; the recording child
+    # is in its own group, so it still gets this far.
+    end = time.monotonic() + 3
+    while len(pids(home)) < 5 and time.monotonic() < end:
+        time.sleep(0.02)
     children = pids(home)
-    assert 3 <= len(children) <= 5, children
-    # Every child that hung ends itself at its 5 s alarm. Once the guard has exited nobody has
-    # to reap it, so no zombie is left either.
+    assert len(children) == 5 and all(alive(pid) for pid in children), children
+    # No group kill reaches a hung child now: each ends itself at its own 5 s alarm. Once the guard
+    # has exited nobody has to reap it, so no zombie is left either.
     end = time.monotonic() + 9
     while any(alive(pid) for pid in children) and time.monotonic() < end:
         time.sleep(0.1)
     assert not any(alive(pid) for pid in children), [pid for pid in children if alive(pid)]
     assert lines(ledger) == []
+
+
+@pytest.mark.parametrize("guard", sorted(CODEX_DENY))
+def test_a_codex_record_outlives_the_adapters_group_kill(guard, home):
+    # The adapter kills the gate's process group as soon as the gate answers. A recorder whose helper
+    # takes 1 s to load is still working then; it must be outside that group to write its line.
+    command, rule = CODEX_DENY[guard]
+    tree = hung_tree(home, "load", seconds=1)
+    ledger = home / "ledger.jsonl"
+    got = run_codex(CODEX_GATES[guard], home, {"tool_name": "Bash", "tool_input": {"command": command}},
+                    environment(home, **{GUARDS[guard]["env"]: str(ledger)}),
+                    adapter=tree / "scripts/hooks/codex-policy-hook.py")
+    answered = time.time()
+    assert json.loads(got[0])["hookSpecificOutput"]["permissionDecision"] == "deny" and got[2] == 0
+    [child] = list((home / "pids").iterdir())
+    assert answered < child.stat().st_mtime + 1.0  # the refusal came back while the recorder slept
+    assert [json.loads(line)["rule"] for line in wait_lines(ledger, 1)] == [rule]
 
 
 def load_ledger_module():
