@@ -74,6 +74,15 @@ class LaneTests(unittest.TestCase):
                         latch('retired')
                     return unlink(path, dir_fd=dir_fd)
                 os.unlink = before_unlink
+            if os.environ.get('FIXTURE_LATCH') == 'inbox':
+                real_open = os.open
+                held = []
+                def open_inbox(path, flags, mode=0o777, *, dir_fd=None):
+                    if not held and dir_fd is None and os.fspath(path) == os.environ.get('GOLEMS_HEAVY_INBOX'):
+                        held.append(True)  # One latch: the first inbox delivery only.
+                        latch('inbox-latched')
+                    return real_open(path, flags, mode, dir_fd=dir_fd)
+                os.open = open_inbox
             if 'FIXTURE_FAIL_MKDIR' in os.environ:
                 mkdir = os.mkdir
                 def limited_mkdir(path, mode=0o777, *, dir_fd=None):
@@ -167,7 +176,7 @@ class LaneTests(unittest.TestCase):
         inbox.touch()
         other_inbox = self.home / 'unused-inbox.md'
         other_inbox.touch()
-        setting = self.home / '.config/golems/heavy-run-inbox'
+        setting = self.home / '.config/heavy-run/inbox'
         setting.parent.mkdir(parents=True)
         setting.write_text(f'{other_inbox}\n')
         self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
@@ -242,16 +251,21 @@ class LaneTests(unittest.TestCase):
         self.env['FIXTURE_CLOCK_OFFSET'] = '0'
         self.finish(self.launch(entry=True))
         self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        # The old location sits in a folder agents may not write; it is never read.
+        retired = self.home / '.config/golems/heavy-run-inbox'
+        retired.parent.mkdir(parents=True)
+        retired.write_text(f'{inbox}\n')
         _, _, error = self.finish(self.launch(entry=True))
         self.assertIn('no inbox configured', error)
         self.assertIn('DEAD SLOT:', error)
-        self.assertIn('~/.config/golems/heavy-run-inbox', error)
+        self.assertIn('~/.config/heavy-run/inbox', error)
+        self.assertEqual(inbox.read_text(), '')
 
-        inbox = self.home / 'inbox.md'
-        inbox.touch()
         target = self.home / 'fixture-setting'
         target.write_text(f'{inbox}\n')
-        setting = self.home / '.config/golems/heavy-run-inbox'
+        setting = self.home / '.config/heavy-run/inbox'
         setting.parent.mkdir(parents=True)
         setting.symlink_to(target)
         _, _, error = self.finish(self.launch(entry=True))
@@ -324,6 +338,94 @@ class LaneTests(unittest.TestCase):
             self.finish(child)
         del self.env['FIXTURE_LATCH']
         return slot
+
+    def aged_dead_slot(self):
+        """A dead holder first observed over an hour ago: (slot, queue directory, owner token)."""
+        slot = self.kill_before_gate()
+        owner = (slot / 'owner').read_text()
+        token = next(line.removeprefix('token=') for line in owner.splitlines() if line.startswith('token='))
+        self.env['FIXTURE_CLOCK_OFFSET'] = '0'
+        self.finish(self.launch(entry=True))
+        self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
+        return slot, self.home / (slot.name.split('-heavy')[0] + '-heavy.queue'), token
+
+    def test_alarm_delivery_runs_after_queue_lock(self):
+        slot, queue, token = self.aged_dead_slot()
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        resume = os.open(self.home / 'resume', os.O_RDWR | os.O_NONBLOCK)
+        self.env['FIXTURE_LATCH'] = 'inbox'
+        first = self.launch(entry=True, wait='5')
+        del self.env['FIXTURE_LATCH']
+        second = None
+        try:
+            # The first waiter is stopped inside its inbox open, as on a slow disk.
+            self.pipe_marker(self.home / 'inbox-latched', first)
+            with (queue / 'guard').open('rb') as guard:
+                try:
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    self.fail('the queue lock is held while the inbox is written')
+                fcntl.flock(guard, fcntl.LOCK_UN)
+            # A second waiter sweeps and delivers while the first is still stuck.
+            second = self.launch(entry=True, wait='5')
+            self.pipe_marker(queue / f'dead-{token}.sent', second)
+            self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1)
+            os.write(resume, b'1')
+            results = [self.finish(first), self.finish(second)]
+        finally:
+            os.close(resume)
+            for child in (first, second):
+                if child is not None and child.poll() is None:
+                    child.kill()
+                    self.finish(child)
+        # Exit statuses depend on the host: M1 has no free slot beside the dead one.
+        self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1, results)
+        for _, _, error in results:
+            self.assertNotIn('dead-slot alarm unavailable', error)
+
+    def test_missing_inbox_is_not_created_and_alarm_retries(self):
+        _, queue, token = self.aged_dead_slot()
+        inbox = self.home / 'inbox.md'  # Rotated away: the path is configured, the file is gone.
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        _, _, error = self.finish(self.launch(entry=True))
+        self.assertIn('WARNING dead-slot alarm unavailable', error)
+        self.assertIn('DEAD SLOT:', error)
+        self.assertFalse(inbox.exists())
+        self.assertFalse((queue / f'dead-{token}.sent').exists())
+        inbox.touch()
+        self.finish(self.launch(entry=True))
+        self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1)
+        self.assertTrue((queue / f'dead-{token}.sent').is_file())
+
+    def test_dead_entries_are_removed_once_the_owner_leaves(self):
+        slot, queue, token = self.aged_dead_slot()
+        inbox = self.home / 'inbox.md'
+        inbox.touch()
+        self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
+        self.finish(self.launch(entry=True))
+        entries = [f'dead-{token}', f'dead-{token}.sent']
+        self.assertEqual(sorted(p.name for p in queue.glob('dead-*')), entries)
+        # While the dead owner still holds the slot, its entries stay and the
+        # alarm does not repeat into a rotated inbox.
+        inbox.unlink()
+        inbox.touch()
+        self.finish(self.launch(entry=True))
+        self.assertEqual(inbox.read_text(), '')
+        self.assertEqual(sorted(p.name for p in queue.glob('dead-*')), entries)
+        # An unreadable owner might be the one that owns them: keep them.
+        owner = (slot / 'owner').read_bytes()
+        (slot / 'owner').write_text('unreadable\n')
+        self.finish(self.launch(entry=True))
+        self.assertEqual(sorted(p.name for p in queue.glob('dead-*')), entries)
+        (slot / 'owner').write_bytes(owner)
+        # Once the owner no longer holds the slot, the next sweep removes them.
+        (slot / 'owner').unlink()
+        slot.rmdir()
+        self.finish(self.launch(entry=True))
+        self.assertEqual(list(queue.glob('dead-*')), [])
+        self.assertEqual(inbox.read_text(), '')
 
     def test_release_accepts_reused_workload_group(self):
         slot = self.kill_before_gate()

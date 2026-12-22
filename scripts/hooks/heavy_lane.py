@@ -257,26 +257,29 @@ def release_dead(name, notice):
         return 75
 
 
+INBOX_SETTING = '.config/heavy-run/inbox'
+DEAD_ENTRY = re.compile(r'dead-([a-f0-9]{32})(\.sent)?')
+
+
 def configured_inbox(home):
     override = os.environ.get('GOLEMS_HEAVY_INBOX')
     if override:
         return Path(override)
     try:
-        lines = regular_read(None, home / '.config/golems/heavy-run-inbox', 4096).decode().splitlines()
+        lines = regular_read(None, home / INBOX_SETTING, 4096).decode().splitlines()
     except FileNotFoundError:
         return None
     if len(lines) != 1 or not Path(lines[0]).is_absolute():
-        raise ValueError('heavy-run-inbox must contain one absolute file path')
+        raise ValueError(f'~/{INBOX_SETTING} must contain one absolute file path')
     return Path(lines[0])
 
 
-def alarm_dead(path, owner, state, notice):
-    now = time.time()
+def alarm_due(owner, state):
+    """Under the queue lock: record first observation; True once an alarm is due."""
     first = 'dead-' + owner['token']
-    sent = first + '.sent'
     try:
-        os.stat(sent, dir_fd=state, follow_symlinks=False)
-        return
+        os.stat(first + '.sent', dir_fd=state, follow_symlinks=False)
+        return False
     except FileNotFoundError:
         pass
     try:
@@ -285,9 +288,37 @@ def alarm_dead(path, owner, state, notice):
         # Creation records first observation in one operation, even if the
         # waiter dies before it can write or flush any state.
         os.mkdir(first, mode=0o700, dir_fd=state)
+        return False
+    return time.time() - observed > 3600
+
+
+def forget_released(state, held, notice):
+    """Under the queue lock: drop dead-* entries of owners that hold no slot now."""
+    for name in os.listdir(state):
+        match = DEAD_ENTRY.fullmatch(name)
+        if match is None or match[1] in held:
+            continue
+        try:
+            if match[2]:
+                os.unlink(name, dir_fd=state)
+            else:
+                os.rmdir(name, dir_fd=state)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            notice(f'WARNING could not remove dead-slot state {name}: {error}')
+
+
+def alarm_dead(path, owner, state, notice):
+    """After the queue lock: post one alarm to the inbox, then mark it sent."""
+    now = time.time()
+    sent = 'dead-' + owner['token'] + '.sent'
+    try:
+        # Another waiter may have delivered since this one found the alarm due.
+        os.stat(sent, dir_fd=state, follow_symlinks=False)
         return
-    if now - observed <= 3600:
-        return
+    except FileNotFoundError:
+        pass
     command = f'heavy-run --release-dead {path.name}'
     try:
         verify_dead_workload(path.parent, path.name, owner)
@@ -305,14 +336,18 @@ def alarm_dead(path, owner, state, notice):
         inbox = configured_inbox(path.parent)
         if inbox is None:
             raise ValueError('no inbox configured')
+        # The inbox flock and alarm_id line keep two concurrent waiters to one post.
         append_regular(inbox, message + alarm_id + '\n', alarm_id=alarm_id.encode())
     except (OSError, ValueError) as error:
         notice(f'WARNING dead-slot alarm unavailable for inbox delivery: {error}\n'
-               'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/.config/golems/heavy-run-inbox.'
+               f'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/{INBOX_SETTING}.'
                + message)
         return
-    with heavy_queue.open_fd(sent, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=state):
-        pass
+    try:
+        with heavy_queue.open_fd(sent, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=state):
+            pass
+    except FileExistsError:
+        pass  # A concurrent waiter marked the same alarm sent.
 
 
 def keg_python():
@@ -394,12 +429,13 @@ class LaneSlot:
             while True:
                 now = time.monotonic()
                 detail = 'waiting for the FIFO guard'
+                due = []
                 if self.pressure_ok(gate, deadline):
                     with queue.locked(deadline=deadline) as locked:
                         if locked:
                             if now >= next_notice:
                                 try:
-                                    self.sweep(paths, queue.directory)
+                                    due = self.sweep(paths, queue.directory)
                                 except Cancelled:
                                     raise
                                 except Exception as error:
@@ -429,6 +465,8 @@ class LaneSlot:
                                     if now >= next_notice:
                                         holders = [f'{path.name}: {holder_status(path)}' for path in paths]
                                         detail = '; '.join([withheld, *holders] if withheld else holders)
+                    # A slow inbox must not hold the queue lock that every waiter needs.
+                    self.deliver(due, queue.directory)
                     if self.path is not None:
                         self.log_event('took')
                         return self.path.name
@@ -443,6 +481,8 @@ class LaneSlot:
                 time.sleep(min(poll, deadline-now))
 
     def sweep(self, paths, state):
+        """Under the queue lock: return the (path, owner) alarms due for delivery."""
+        due, held, complete = [], set(), True
         for path in paths:
             try:
                 try:
@@ -451,10 +491,29 @@ class LaneSlot:
                 except FileNotFoundError:
                     continue
                 except (OSError, ValueError) as error:
+                    complete = False  # An unreadable owner may still own dead-* entries.
                     self.notice(f'{path.name}: unknown owner ({error})')
                     continue
+                held.add(owner['token'])
                 if heavy_queue.identity_status(int(owner['pid']), owner.get('pid_start')) == 'stale':
-                    alarm_dead(path, owner, state, self.notice)
+                    if alarm_due(owner, state):
+                        due.append((path, owner))
+            except Cancelled:
+                raise
+            except Exception as error:
+                complete = False
+                self.notice(f'WARNING dead-slot alarm unavailable for {path.name}: {error}')
+        if complete:
+            try:
+                forget_released(state, held, self.notice)
+            except OSError as error:
+                self.notice(f'WARNING dead-slot state cleanup unavailable: {error}')
+        return due
+
+    def deliver(self, due, state):
+        for path, owner in due:
+            try:
+                alarm_dead(path, owner, state, self.notice)
             except Cancelled:
                 raise
             except Exception as error:

@@ -45,9 +45,13 @@ cleanup. A killed waiter leaves a ticket that subsequent admission can reap
 by PID and birth token. After the same dead holder has been observed for more
 than an hour, the slot sweep sends one alarm to the configured inbox.
 Set `GOLEMS_HEAVY_INBOX` or put one absolute path to an existing inbox file in
-`~/.config/golems/heavy-run-inbox`. The environment variable takes precedence.
+`~/.config/heavy-run/inbox`. The environment variable takes precedence.
 When delivery is unavailable, heavy-run prints the alarm on stderr and retries
-on a later sweep, with the job's exit status preserved.
+on a later sweep, with the job's exit status preserved. A missing inbox file is
+not created, so an inbox that was rotated away gets the alarm once it is back.
+Delivery happens after the queue lock is released, so other waiters can still
+sweep and take a turn. A waiter stuck on a slow inbox keeps its own place in the
+FIFO, so waiters queued behind it still wait for it.
 
 Use `heavy-run --release-dead .m4-heavy.lock` to release a dead local slot when
 the command can verify that its workload has exited. Release is always manual
