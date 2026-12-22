@@ -179,6 +179,8 @@ class Rules:
         data = text.encode()
         for start, end in cred_shapes(data):
             yield start, end, "cred-shapes"
+        for start, end in gate.attachment_spans(data):
+            yield start, end, "widened"
         for match in WIDENED.finditer(data):
             yield (*match.span(), "widened")
         for pattern in self.shapes.values():
