@@ -59,16 +59,48 @@ def approval_rule(ops):
         return 'other'
 
 
+def _record_in_child(guard, rule, payload, helper, hook_file):
+    """Record one refusal from a short-lived child (same text in all three guards).
+
+    The guard never waits for it and sets no alarm, handler or signal mask for it.
+    The child lets go of the caller's pipes first, ends itself after 5 s, and always
+    leaves through os._exit, so it never returns into guard code or flushes a buffer.
+    """
+    try:
+        if os.fork():
+            return
+    except BaseException:  # noqa: BLE001 - no child, no record; the refusal stands
+        return
+    try:
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        for name in os.listdir('/dev/fd'):
+            if int(name) > 2:
+                try:
+                    os.close(int(name))
+                except OSError:
+                    pass
+        import signal
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        signal.alarm(5)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('_refusal_ledger', helper)
+        ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger)
+        ledger.record(guard, rule, payload, hook_file)
+    finally:
+        os._exit(0)
+
+
 def record_refusal(rule, payload):
     """After the refusal is out: one line in this gate's own ledger (_shared/refusal_ledger.py)."""
     try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('_refusal_ledger', os.path.join(SHARED, 'refusal_ledger.py'))
-        ledger = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ledger)
-        ledger.record('human-confirm-gate', rule, payload, __file__)
+        helper = os.path.join(SHARED, 'refusal_ledger.py')
     except BaseException:  # noqa: BLE001 - a record never changes the refusal
-        pass
+        return
+    _record_in_child('human-confirm-gate', rule, payload, helper, __file__)
 
 
 def approval_reason(ops):

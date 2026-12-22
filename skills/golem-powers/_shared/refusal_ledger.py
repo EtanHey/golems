@@ -1,8 +1,11 @@
 """A guard's own refusal record: one appended line per refusal (guardcount2).
 
-git-guardian, human-confirm-gate and block-dangerous-commands call record()
-only after they have printed AND flushed their refusal, so nothing here can
-delay or change the decision; the caller also swallows every error.
+git-guardian, human-confirm-gate and block-dangerous-commands print and flush
+their refusal, then fork a short-lived child (each guard's _record_in_child)
+and return without waiting. Only that child loads this file and calls record(),
+with fds 0-2 on /dev/null, every other inherited fd closed and its own 5 s
+alarm. So nothing here can delay or change the decision, and the guard process
+sets no alarm, handler or signal mask for recording.
 
 The line: schema version, time, guard, rule id, harness, tool family. Every
 value comes from a fixed list (an unknown one becomes "other"). No command
@@ -11,29 +14,20 @@ text, path, reason text or hash of the input is ever written.
 Where it goes: $<GUARD>_LEDGER, else ~/.claude/logs/<guard>-ledger.jsonl (the
 naming secret-read-guard, heredoc-guard and antigravity-brief-gate already use).
 GOLEMS_GUARD_LEDGER_OFF=1 turns every guard's record off (the lead's probes set
-it). Without an explicit path, only an installed tree records: the owner's
-<repo>/.worktrees/hooks-live/ or a client's ~/.golems/releases/<version>/
-(reached through ~/.golems/current or a legacy hooks-live alias). A repo
-checkout, another worktree or a scratch copy never adds lines to the real ledgers.
-
-The whole write (folder creation included) has one limit, LIMIT_SECONDS, kept
-by a SIGALRM timer; the caller's earlier handler and timer are put back. A disk
-call the system will not interrupt cannot be cut by a timer.
+it). Without an explicit path, only an installed tree records (installed()):
+the owner's <repo>/.worktrees/hooks-live/, or a client release under any
+install prefix. A repo checkout, another worktree, a scratch copy or an
+unpacked release that was never installed adds no lines to the real ledgers.
 Counter: scripts/guards/refusal-count.mjs.
 """
 import json
 import os
-import re
-import signal
 import stat
-import time
 from datetime import datetime
 
 SCHEMA = 1
 OFF = "GOLEMS_GUARD_LEDGER_OFF"
-LIMIT_SECONDS = 1.0
-# Owner install (a hooks-live worktree) and client install (a versioned release folder).
-INSTALLED = re.compile(r"/\.worktrees/hooks-live/|/\.golems/releases/[^/]+/")
+OWNER = "/.worktrees/hooks-live/"
 
 # guard -> (path override variable, file name under ~/.claude/logs)
 LEDGERS = {
@@ -89,16 +83,27 @@ def entry(guard, rule, payload):
             "harness": harness(payload), "tool": tool_family(payload)}
 
 
+def _regular(path):
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def installed(hook_file):
-    return bool(INSTALLED.search(os.path.realpath(hook_file).replace(os.sep, "/")))
-
-
-class _Expired(Exception):
-    """The ledger write ran past LIMIT_SECONDS."""
-
-
-def _expire(_signum, _frame):
-    raise _Expired()
+    """The hook's real path is in an owner hooks-live worktree, or in a client release:
+    <prefix>/releases/<version>/ holding a regular MANIFEST.json, with a regular
+    <prefix>/release.json (scripts/release/install.sh, any --prefix)."""
+    real = os.path.realpath(hook_file)
+    if OWNER in real.replace(os.sep, "/"):
+        return True
+    parts = real.split(os.sep)
+    for i in range(1, len(parts) - 2):
+        if parts[i] == "releases":
+            prefix, version = os.sep.join(parts[:i]) or os.sep, os.sep.join(parts[:i + 2])
+            if _regular(os.path.join(version, "MANIFEST.json")) and _regular(os.path.join(prefix, "release.json")):
+                return True
+    return False
 
 
 def _append(path, line):
@@ -112,35 +117,8 @@ def _append(path, line):
         os.close(fd)
 
 
-def _within_limit(work):
-    """Run work() under one SIGALRM timer, then put back the caller's handler and timer.
-
-    A shorter earlier timer bounds the write instead; it is re-armed with whatever time it had left.
-    """
-    previous_handler = signal.getsignal(signal.SIGALRM)
-    if previous_handler is None:  # installed outside Python: it could not be put back, so no write
-        return
-    previous_delay, previous_interval = signal.getitimer(signal.ITIMER_REAL)
-    started = time.monotonic()
-    signal.signal(signal.SIGALRM, _expire)  # outside the main thread this raises: no write
-    try:
-        signal.setitimer(signal.ITIMER_REAL, min(LIMIT_SECONDS, previous_delay or LIMIT_SECONDS))
-        work()
-    finally:
-        while True:  # a timer that fires inside this block is disarmed on the next pass
-            try:
-                signal.setitimer(signal.ITIMER_REAL, 0)
-                break
-            except _Expired:
-                continue
-        signal.signal(signal.SIGALRM, previous_handler)
-        if previous_delay > 0:
-            remaining = previous_delay - (time.monotonic() - started)
-            signal.setitimer(signal.ITIMER_REAL, max(remaining, 1e-6), previous_interval)
-
-
 def record(guard, rule, payload, hook_file):
-    """Append one line within LIMIT_SECONDS; any failure leaves no line and raises nothing."""
+    """Append one line; any failure leaves no line and raises nothing. Runs in the recording child."""
     try:
         if os.environ.get(OFF) == "1" or guard not in LEDGERS:
             return
@@ -154,6 +132,6 @@ def record(guard, rule, payload, hook_file):
         # The leading newline ends any earlier line a crash cut short, so it
         # cannot swallow this one; the counter skips the blank lines.
         line = ("\n" + json.dumps(entry(guard, rule, payload), separators=(",", ":")) + "\n").encode()
-        _within_limit(lambda: _append(path, line))
+        _append(path, line)
     except BaseException:  # noqa: BLE001 - the refusal is already out; a record never changes it
         pass
