@@ -164,6 +164,7 @@ jobs:
           python -m pytest scripts/tests/test_git_guardian_trash_move.py -q
           python -m pytest scripts/tests/test_git_guardian_branch_moves.py -q
           python -m pytest scripts/tests/test_git_guardian_glob_move.py -q
+          python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q
           python -m pytest scripts/tests/test_guarded_remove.py -q
           python -m pytest scripts/tests/test_heavy_suite_lock.py -q
           python -m pytest scripts/tests/test_heavy_suite_nested_records.py -q
@@ -194,6 +195,7 @@ jobs:
       - name: bun suites
         run: |
           bun test ./scripts/tests/ratchet-codex-native.test.mjs
+          bun test ./scripts/tests/refusal-count.test.mjs
           bun test ./scripts/tests/ratchet-parity-expiry.test.mjs
           bun test ./scripts/tests/stalker-launchd-adoption.test.mjs
           bun test ./scripts/tests/t3-project-parity.test.mjs
