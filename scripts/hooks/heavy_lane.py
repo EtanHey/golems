@@ -75,10 +75,13 @@ def slot_paths(home, host):
     return (primary, home / '.m4-heavy-2.lock') if host == 'm4' else (primary,)
 
 
-def regular_read(directory, name, limit):
+def regular_read(directory, name, limit, *, since=None):
     with heavy_queue.open_fd(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError(f'{name} is not a regular file')
+        if info.st_size > limit or (since is not None and info.st_mtime < since):
+            raise ValueError('file is oversized or predates the owner')
         data = os.pread(fd, limit + 1, 0)
         if len(data) > limit:
             raise ValueError(f'{name} exceeds its read limit')
@@ -113,27 +116,36 @@ def receipt_birth(value):
 
 def matching_receipt(home, name, owner):
     path = home / '.local/state/golems/runs'
+    started = datetime.fromisoformat(owner.get('start', ''))
+    if started.tzinfo is None:
+        raise ValueError('owner start time is missing its timezone')
+    earliest = started.timestamp() - 5
     matches = []
+    skipped = 0
+    skipped_names = []
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
             for file in os.listdir(directory):
                 if not re.fullmatch(r'[a-f0-9]{32}\.json', file):
                     continue  # Cleanup and nested diagnostics are separate from the active receipt.
                 try:
-                    record = json.loads(regular_read(directory, file, 1024 * 1024))
+                    record = json.loads(regular_read(directory, file, 8 * 1024 * 1024, since=earliest))
                     if not isinstance(record, dict) or record.get('suite_id') != file[:-5]:
                         raise ValueError('invalid suite identity')
                     if record.get('wrapper_pid') == int(owner['pid']) and record.get('slot') == name:
                         if proc.birth_token(receipt_birth(record.get('wrapper_birth'))) == owner['pid_start']:
                             matches.append(record)
-                except FileNotFoundError:
-                    continue  # An unrelated active receipt can be removed on successful cleanup.
-                except (OSError, ValueError, TypeError) as error:
-                    raise ValueError(f'unreadable run receipt: {error}') from error
+                except (OSError, ValueError, TypeError, RecursionError):
+                    skipped += 1
+                    if len(skipped_names) < 5:
+                        skipped_names.append(file)
     except FileNotFoundError:
         pass
-    if len(matches) != 1:
-        raise ValueError('multiple matching run receipts' if matches else 'no matching run receipt')
+    if not matches:
+        details = f': {", ".join(skipped_names)}' if skipped_names else ''
+        raise ValueError(f'no matching run receipt ({skipped} skipped{details})')
+    if len(matches) > 1:
+        raise ValueError('multiple matching run receipts')
     receipt = matches[0]
     pgid = receipt.get('pgid')
     if pgid is None:
@@ -144,27 +156,31 @@ def matching_receipt(home, name, owner):
 
 
 def verify_dead_workload(home, name, owner):
-    wrapper = heavy_queue.identity_status(int(owner['pid']), owner.get('pid_start'), distinguish_reuse=True)
+    wrapper = heavy_queue.identity_status(int(owner['pid']), owner.get('pid_start'))
     if wrapper != 'stale':
         raise ValueError(f'wrapper identity is {wrapper}')
     receipt, birth = matching_receipt(home, name, owner)
     pgid = receipt['pgid']
-    leader = heavy_queue.identity_status(pgid, proc.birth_token(birth))
-    if leader != 'stale':
+    leader = heavy_queue.process_identity_status(pgid, proc.birth_token(birth))
+    if leader not in ('gone', 'reused'):
         raise ValueError(f'workload leader is {leader}')
 
     # SID and PGID were both set to the trampoline PID by start_new_session.
     # Check the whole session, including processes that started their own group.
     snapshot = proc.children_snapshot()
     for pid in sorted(set(snapshot) | set(snapshot.unavailable)):
-        try:
-            sid = os.getsid(pid)
-            group = os.getpgid(pid)
-        except ProcessLookupError:
-            continue
-        if sid == pgid or group == pgid:
-            raise ValueError(f'live workload process group or session (pid {pid})')
+        # The kernel cannot reuse a PID while its old group or session still exists.
+        if leader == 'gone':
+            try:
+                sid = os.getsid(pid)
+                group = os.getpgid(pid)
+            except ProcessLookupError:
+                continue
+            if sid == pgid or group == pgid:
+                raise ValueError(f'live workload process group or session (pid {pid})')
         if pid in snapshot.unavailable:
+            if snapshot.unavailable[pid].reason == 'gone':
+                continue
             raise ValueError(f'cannot verify process identity (pid {pid})')
         _, _, started, uid, _ = snapshot[pid]
         if uid != os.geteuid() or started < birth:
@@ -174,6 +190,8 @@ def verify_dead_workload(home, name, owner):
             raise ValueError(f'live workload marker (pid {pid})')
         if isinstance(marker, proc.Unknown) and marker.reason not in ('hidden', 'permission', 'other-uid'):
             raise ValueError(f'cannot verify workload marker (pid {pid}, {marker.reason})')
+    if leader == 'reused':
+        return
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -270,7 +288,8 @@ def alarm_dead(path, owner, state, notice):
     try:
         verify_dead_workload(path.parent, path.name, owner)
     except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:
-        command = f'unavailable ({error})'
+        command = (f'unavailable ({error}); ask the golems lead: '
+                   'no automatic release is possible for this slot')
     stamp = datetime.fromtimestamp(now, ZoneInfo('Asia/Jerusalem')).strftime('%H:%M IST %a %d %b')
     alarm_id = f'<!-- heavy-run alarm {hashlib.sha256(owner["token"].encode()).hexdigest()} -->'
     fields = [f'{key}: {owner.get(key, "unknown")}' for key in ('lane', 'worker', 'start', 'pid')]
@@ -373,7 +392,12 @@ class LaneSlot:
                     with queue.locked(deadline=deadline) as locked:
                         if locked:
                             if now >= next_notice:
-                                self.sweep(paths, queue.directory)
+                                try:
+                                    self.sweep(paths, queue.directory)
+                                except Cancelled:
+                                    raise
+                                except Exception as error:
+                                    self.notice(f'WARNING dead-slot sweep unavailable: {error}')
                             blocker = queue.blocking_ticket()
                             if blocker is not None:
                                 detail = str(blocker)
@@ -423,10 +447,7 @@ class LaneSlot:
                 self.notice(f'{path.name}: unknown owner ({error})')
                 continue
             if heavy_queue.identity_status(int(owner['pid']), owner.get('pid_start')) == 'stale':
-                try:
-                    alarm_dead(path, owner, state, self.notice)
-                except (OSError, ValueError, KeyError) as error:
-                    self.notice(f'WARNING dead-slot alarm unavailable for {path.name}: {error}')
+                alarm_dead(path, owner, state, self.notice)
 
     def pressure_ok(self, gate, deadline):
         if self.host != 'm4' or not gate.exists():

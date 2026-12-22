@@ -147,6 +147,13 @@ class LaneTests(unittest.TestCase):
                 break
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.01)
+        runs = self.home / '.local/state/golems/runs'
+        receipt, = (path for path in runs.glob('*.json') if len(path.stem) == 32)
+        record = json.loads(receipt.read_text())
+        receipt.write_text(json.dumps(dict(record, padding=' ' * (2 * 1024 * 1024))))
+        with (runs / ('a' * 32 + '.json')).open('wb') as stream:
+            stream.truncate(9 * 1024 * 1024)
+        (runs / ('b' * 32 + '.json')).write_text('[' * 200_000)
         freed = self.try_release(slot)
         self.assertEqual(freed.returncode, 0, freed.stderr)
         self.assertFalse((self.home / slot).exists())
@@ -188,19 +195,10 @@ class LaneTests(unittest.TestCase):
         self.finish(self.launch(entry=True))
         self.finish(self.launch(entry=True))
         self.assertEqual(inbox.read_text().count('DEAD SLOT:'), 1)
+        self.assertIn('ask the golems lead: no automatic release is possible for this slot', inbox.read_text())
 
     def test_killed_before_gate_and_receipt_failures(self):
-        self.install_latches()
-        os.mkfifo(self.home / 'resume')
-        self.env['FIXTURE_LATCH'] = 'receipt'
-        child = self.launch('from pathlib import Path; (Path.home()/"gate-opened").touch()', entry=True, wait='4')
-        try:
-            self.pipe_marker(self.home / 'latched', child)
-            slot = self.occupied_slot()
-        finally:
-            child.kill()
-            self.finish(child)
-        del self.env['FIXTURE_LATCH']
+        slot = self.kill_before_gate()
         self.assertFalse((self.home / 'gate-opened').exists())
         result = self.try_release(slot.name)
         self.assertIn('receipt has no workload process group', result.stderr)
@@ -212,15 +210,49 @@ class LaneTests(unittest.TestCase):
         self.assertIn('no matching run receipt', self.try_release(slot.name).stderr)
         record['slot'] = slot.name
         receipt.write_text(json.dumps(record))
-        duplicate = 'a' * 32
-        (runs / (duplicate + '.json')).write_text(json.dumps(dict(record, suite_id=duplicate)))
+        duplicate = runs / ('a' * 32 + '.json')
+        duplicate.write_text(json.dumps(dict(record, suite_id=duplicate.stem)))
         self.assertIn('multiple matching run receipts', self.try_release(slot.name).stderr)
-        receipt.write_text('corrupt')
-        self.assertIn('unreadable run receipt', self.try_release(slot.name).stderr)
-        receipt.unlink()
-        (runs / (duplicate + '.json')).unlink()
-        self.assertIn('no matching run receipt', self.try_release(slot.name).stderr)
+        duplicate.unlink()
+        with receipt.open('r+b') as stream:
+            stream.truncate(8 * 1024 * 1024 + 1)
+        refusal = self.try_release(slot.name)
+        self.assertIn('no matching run receipt', refusal.stderr)
+        self.assertIn('1 skipped', refusal.stderr)
+        self.assertIn(receipt.name, refusal.stderr)
         self.assertTrue(slot.exists())
+
+    def kill_before_gate(self):
+        self.install_latches()
+        os.mkfifo(self.home / 'resume')
+        self.env['FIXTURE_LATCH'] = 'receipt'
+        child = self.launch('from pathlib import Path; (Path.home()/"gate-opened").touch()', entry=True, wait='4')
+        try:
+            self.pipe_marker(self.home / 'latched', child)
+            slot = self.occupied_slot()
+        finally:
+            child.kill()
+            self.finish(child)
+        del self.env['FIXTURE_LATCH']
+        return slot
+
+    def test_release_accepts_reused_workload_group(self):
+        slot = self.kill_before_gate()
+        runs = self.home / '.local/state/golems/runs'
+        receipt, = runs.glob('*.json')
+        record = json.loads(receipt.read_text())
+        unrelated = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'],
+                                     env=self.env, start_new_session=True)
+        try:
+            record.update(leader_pid=unrelated.pid, pgid=unrelated.pid,
+                          leader_birth=record['wrapper_birth'])
+            receipt.write_text(json.dumps(record))
+            first = self.try_release(slot.name)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIsNone(unrelated.poll())
+        finally:
+            unrelated.kill()
+            unrelated.wait(timeout=5)
 
     def test_dead_release_rechecks_claim_after_new_holder(self):
         self.install_latches()
@@ -250,6 +282,10 @@ class LaneTests(unittest.TestCase):
             self.env['GOLEMS_HEAVY_INBOX'] = str(self.home)  # A directory cannot be appended to.
             self.env['FIXTURE_CLOCK_OFFSET'] = '0'
             self.assertEqual(self.finish(self.launch(entry=True))[0], 0)
+            self.env['FIXTURE_CLOCK_OFFSET'] = '1e20'
+            status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True))
+            self.assertEqual(status, 17, error)
+            self.assertIn('WARNING dead-slot sweep unavailable', error)
             self.env['FIXTURE_CLOCK_OFFSET'] = '3601'
             status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True))
             self.assertEqual(status, 17, error)
@@ -345,9 +381,10 @@ class LaneTests(unittest.TestCase):
         for birth, status in [('unreadable-birth', 'unverified'),
                               ('v2:darwin:1.000001' if sys.platform == 'darwin' else 'v2:linux:00:1', 'reused')]:
             with self.subTest(status=status):
-                raw = f'pid={os.getpid()}\npid_start={birth}\ntoken={"a" * 32}\n'
+                raw = f'pid={os.getpid()}\npid_start={birth}\ntoken={"a" * 32}\nstart=2000-01-01T00:00:00+00:00\n'
                 owner.write_text(raw)
-                self.assertIn(f'wrapper identity is {status}', self.try_release(slot.name).stderr)
+                reason = 'no matching run receipt' if status == 'reused' else 'wrapper identity is unverified'
+                self.assertIn(reason, self.try_release(slot.name).stderr)
                 self.assertEqual(raw, owner.read_text())
 
     def test_foreign_slot_never_removed(self):
