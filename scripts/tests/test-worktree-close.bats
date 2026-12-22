@@ -325,12 +325,12 @@ run_settle() {
         [ -f "$t3tree/node_modules/output" ]
         [ ! -e "$destination" ]
       fi
-      [[ "$output" == *"$reason"* ]]
+      [[ "$output" == *"$reason"* ]] || false
     done
     if [[ "$kind" == active ]]; then
       run "$REPO_ROOT/scripts/trim-builds" --dry-run "$t3tree"
       [ "$status" -eq 4 ]
-      [[ "$output" == *"would keep worktree: $reason"* && -f "$t3tree/node_modules/output" ]]
+      [[ "$output" == *"would keep worktree: $reason"* && -f "$t3tree/node_modules/output" ]] || false
     fi
     rm "$marker"
   done
