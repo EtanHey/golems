@@ -1,7 +1,9 @@
 """Run the gate as a CLI against isolated, synthetic scanner processes."""
 
 import base64
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
+import io
 import json
 import os
 import runpy
@@ -64,6 +66,20 @@ def wrap_controls():
     return ["/api/attachments/upload/" + "a" * 60 + "." + "b" * 20,
             "POST /api/attachments/upload/\n    def handler_name_long_enough(request):\n        return x",
             "| /api/attachments/upload/ |\n| uploads a file | yes |\n| other.route | no |"]
+
+
+def run_case(case):
+    log = io.StringIO()
+    result = unittest.TextTestRunner(log, verbosity=2).run(unittest.TestSuite([case]))
+    return result.testsRun == 1 and result.wasSuccessful() and not (result.skipped or result.expectedFailures), log.getvalue()
+
+
+def run_parallel(tests):
+    """Ratchet rows: four cases at a time. A crashed worker raises; a skipped or expected-failure case fails."""
+    with ProcessPoolExecutor(4) as pool:
+        done = list(pool.map(run_case, unittest.defaultTestLoader.loadTestsFromTestCase(tests)))
+    print("".join(log for _, log in done), f"{sum(ok for ok, _ in done)} of {len(done)} cases passed")
+    sys.exit(not done or not all(ok for ok, _ in done))
 
 
 class PrivacyGateTests(unittest.TestCase):
