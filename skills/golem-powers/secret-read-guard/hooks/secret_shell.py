@@ -18,6 +18,8 @@ import fnmatch
 import glob
 import os
 import re
+import time
+from collections import defaultdict, deque
 
 from secret_paths import canon as _canon
 
@@ -295,6 +297,12 @@ def _comment_delimiter(comments, start, token):
 
 REDIRECT_RE = re.compile(r"^\d*(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)$")
 HEREDOC_OPS = frozenset(("<<", "<<-"))
+# Only complete, standalone commands qualify. In particular the printf
+# arguments are single-quoted, and the output path has no shell expansions.
+_LITERAL_PRINTF_WRITE = re.compile(r"[ \t]*printf(?:[ \t]+'[^']*')+[ \t]*>>?[ \t]*[\w./-]+\s*")
+_PLAIN_RG_SEARCH = re.compile(r"[ \t]*rg[ \t]+[\w][\w.-]*[ \t]+(?:~/|/)?[\w./-]+\s*")
+_PLAIN_SEARCH_ENTRIES = 10000
+_PLAIN_SEARCH_SECONDS = 1.5
 
 
 class Context:
@@ -311,6 +319,8 @@ class Context:
         # exact aliases, and directories whose listed-name files are unvouched.
         self.aliases = set()
         self.alias_dirs = set()
+        self.generated_docs = defaultdict(list)
+        self.heredocs = {}
         # Patterns for words a wrapper fills in at run time (xargs -I %, find {}).
         self.runtime_marks = ()
         # The command names IFS, so variable word splitting is unknown.
@@ -1109,7 +1119,7 @@ def _entry_family(cmd):
     return {"nodejs": "node"}.get(cmd, cmd) if cmd in ("node", "nodejs", "bun", "deno", "ruby", "perl") else None
 
 
-def _entry_point(cmd, args):
+def _entry_point(cmd, args, *, default=None):
     """(kind, word) of what an interpreter runs, found before its script's own
     arguments: ("code", text), ("module", name), ("stdin", None),
     ("script", word), or (None, None) when it can't tell. `python3 -E x.py`,
@@ -1156,7 +1166,7 @@ def _entry_point(cmd, args):
             i += 1
             continue
         return "script", word
-    return None, None
+    return default, None
 
 
 def _module_files(name):
@@ -1196,17 +1206,49 @@ def _named_script_texts(ctx, cmd, args, cwds):
     return texts
 
 
-def _search_hits_root(ctx, path):
+def _search_hits_root(ctx, path, *, literal_parents=True):
     if not os.path.isdir(path):
         return False
     for candidate in (os.path.normpath(path), os.path.realpath(path)):
         candidate = _canon(candidate)
-        for root in ctx.secrets.roots():
+        for root in ctx.secrets.roots(literal_parents=literal_parents):
             root = _canon(root)
             if (root == candidate or root.startswith(candidate.rstrip("/") + "/")
                     or candidate.startswith(root + "/")):
                 return True
     return False
+
+
+def _plain_search_is_clear(ctx, path):
+    """Check a subtree beside a literal protected file (such as auth.json).
+
+    Check all entries, including hidden and ignored files. Directory
+    symlinks and traversal errors keep the original conservative refusal.
+    Keep a local budget so most oversized scans return the search refusal
+    before the hook-wide policy deadline.
+    """
+    if _search_hits_root(ctx, path, literal_parents=False):
+        return False
+    pending, count = [path], 0
+    deadline = time.monotonic() + _PLAIN_SEARCH_SECONDS
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > _PLAIN_SEARCH_ENTRIES or time.monotonic() >= deadline:
+                        return False
+                    if _first_protected_path(ctx, [entry.path], assume_exists=True):
+                        return False
+                    if ctx.secrets.private_dir(entry.path):
+                        return False
+                    if entry.is_dir():
+                        if entry.is_symlink():
+                            return False
+                        pending.append(entry.path)
+    except OSError:
+        return False
+    return True
 
 
 class _CodeToken(str):
@@ -1579,19 +1621,25 @@ def judge(ctx, command, cwds, depth=0):
     if depth == 0:
         ctx.vars = {}
         ctx.aliases, ctx.alias_dirs = set(), set()
+        ctx.generated_docs.clear()
         # Word splitting follows IFS; once the command names it anywhere
         # (IFS=:, read IFS, export IFS), a split variable's words are unknown.
         ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
     outer_raw, ctx.raw = getattr(ctx, "raw", None), command
+    outer_docs, ctx.heredocs = ctx.heredocs, defaultdict(deque)
     try:
         return _judge_command(ctx, command, cwds, depth)
     finally:
         ctx.raw = outer_raw
+        ctx.heredocs = outer_docs
 
 
 def _judge_command(ctx, command, cwds, depth):
     parser = ctx.parser
-    active = parser._strip_heredoc_bodies(command)
+    docs = []
+    active = parser._strip_heredoc_bodies(command, documents=docs)
+    for delimiter, _, text in docs:
+        ctx.heredocs[delimiter].append(text)
     tokens = parser._shell_tokens(active, _operator_origin=True)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)
     if reason:
@@ -1686,6 +1734,17 @@ def _judge_shell_code(ctx, cmd, args, redirects, cwds, depth):
     substitution's output, which only exists at run time: refused.
     """
     raw = getattr(ctx, "raw", "") or ""
+    if cmd == "ssh":
+        runner = _ssh_stdin_runner(ctx, args)
+        if runner is None:
+            return None
+        for op, target in redirects:
+            if op.lstrip("0123456789") in HEREDOC_OPS:
+                text = _heredoc_body(raw, target, cmd)
+                reason = _judge_program_text(ctx, text, runner, cwds, depth)
+                if reason:
+                    return reason
+        return None
     if cmd == "eval":
         text = " ".join(a for a in args if isinstance(a, str))
         return judge(ctx, text, cwds, depth + 1) if text else None
@@ -1751,21 +1810,26 @@ def _judge_piped_code(ctx, producer, consumer, cwds, depth):
     split = _split_segment(ctx, consumer)
     if split is None:
         return None
-    cmd, args, _ = split
+    cmd, args, redirects = split
     shell = cmd in SHELLS
     if not (shell or INTERPRETER_RE.fullmatch(cmd)):
         return None
-    if shell and any(a.startswith("-") and "c" in a[1:] and not a.startswith("--") for a in args):
-        return None  # sh -c CODE: the payload is judged as shell already; stdin is data
-    if not shell and _inline_mode(cmd, args):
-        return None  # -c/-e code is scanned already; stdin is data
-    positional = [a for a in args if not a.startswith("-")]
-    if positional and positional[0] != "-":
-        return None  # a script file reads stdin as data
     made = _split_segment(ctx, producer)
     if made is None:
         return None
     pcmd, pargs, predirects = made
+    if pcmd == "cat" and ctx.generated_docs and (pargs or _stdin_files(predirects)):
+        if _program_entry(cmd, args)[0] != "stdin" or _stdin_files(redirects):
+            return None
+        inputs = [a for a in pargs if not a.startswith("-")] + _stdin_files(predirects)
+        return _judge_generated(ctx, inputs, cmd, cwds, depth)
+    if shell and any(a.startswith("-") and "c" in a[1:] and not a.startswith("--") for a in args):
+        return None  # sh -c CODE: stdin is data
+    if not shell and _inline_mode(cmd, args):
+        return None  # inline code is scanned already
+    positional = [a for a in args if not a.startswith("-")]
+    if positional and positional[0] != "-":
+        return None  # a script file reads stdin as data
     if pcmd in ("echo", "printf", "print"):
         words = [a for a in pargs if not (pcmd == "echo" and re.fullmatch(r"-[neE]+", a))]
         if any(_expand_vars(ctx, w, cwds) is None or "`" in w for w in words):
@@ -1782,6 +1846,118 @@ def _judge_piped_code(ctx, producer, consumer, cwds, depth):
     return _code_reason(cmd, found) if found else None
 
 
+def _program_entry(cmd, args):
+    if _entry_family(cmd):
+        return _entry_point(cmd, args, default="stdin")
+    if cmd in SHELLS:
+        options = iter(args)
+        stdin = False
+        for word in options:
+            if word == "--":
+                return ("stdin", None) if stdin else _first_program_word(options)
+            if not isinstance(word, str) or not word.startswith(("-", "+")) or word == "-":
+                return ("stdin", None) if stdin else _first_program_word([word])
+            if re.fullmatch(r"-[A-Za-z]+", word):
+                if "c" in word:
+                    return "code", None
+                stdin |= "s" in word
+            if word in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+                next(options, None)
+        return "stdin", None
+    elif cmd not in ("source", ".") and _inline_mode(cmd, args):
+        return ("stdin", None) if args[:1] == ["-"] else ("code", None)
+    return _first_program_word(w for w in args if not isinstance(w, str) or w == "-" or not w.startswith("-"))
+
+
+def _first_program_word(words):
+    word = next(iter(words), "-")
+    return ("stdin", None) if word == "-" else ("script", word) if isinstance(word, str) else (None, None)
+
+
+def _stdin_files(redirects):
+    return [target for op, target in redirects if op in ("<", "0<", "<>", "0<>")]
+
+
+def _generated_programs(cmd, raw, args, redirects):
+    if cmd not in SHELLS and cmd not in ("source", ".") and not INTERPRETER_RE.fullmatch(cmd):
+        return ([raw], None) if "/" in raw else ([], None)
+    kind, word = _program_entry(cmd, args)
+    if kind == "stdin" or (kind == "script" and word in ("/dev/stdin", "/dev/fd/0")):
+        return _stdin_files(redirects), cmd
+    if kind == "script":
+        return [word], cmd
+    if kind == "module":
+        return _module_files(word), cmd
+    return [], cmd
+
+
+_SSH_OPTION_VALUES = frozenset("BbcDEeFIiJLlmOoPpQRSWw")
+
+
+def _ssh_stdin_runner(ctx, args):
+    """Identify a login shell or an explicit remote program that executes stdin."""
+    options, host, i = True, False, 0
+    while i < len(args):
+        word = args[i]
+        if not isinstance(word, str):
+            return None
+        i += 1
+        if options and word == "--":
+            options = False
+        elif options and word.startswith("-"):
+            for j, flag in enumerate(word[1:], 1):
+                if flag in _SSH_OPTION_VALUES:
+                    if j == len(word) - 1:
+                        i += 1
+                    break
+        elif not host:
+            host = True
+        else:
+            remote = " ".join(a for a in args[i - 1:] if isinstance(a, str))
+            tokens = ctx.parser._shell_tokens(remote, _operator_origin=True)
+            segments = _segments(ctx, tokens)
+            split = _split_segment(ctx, segments[0][0]) if segments else None
+            if split is None:
+                return "sh"
+            runner, argv, redirects = split
+            if runner not in SHELLS and not INTERPRETER_RE.fullmatch(runner):
+                return None
+            if any(op.lstrip("0123456789").startswith("<") for op, _ in redirects):
+                return None
+            entry = _program_entry(runner, argv)
+            return runner if entry[0] == "stdin" or entry == ("script", "/dev/stdin") else None
+    return "sh" if host else None
+
+
+_SHEBANG = re.compile(r"^#![ \t]*(?:\S*/env[ \t]+(?:-S[ \t]+)?)?([^\s]+)")
+
+
+def _judge_program_text(ctx, text, runner, cwds, depth):
+    if runner in SHELLS or runner in ("source", "."):
+        return judge(ctx, text, cwds, depth + 1)
+    found = code_mentions(ctx, _inline(text, runner), cwds, depth)
+    return _code_reason(runner, found) if found else None
+
+
+def _judge_generated(ctx, words, cmd, cwds, depth):
+    for word in words:
+        for path in resolve(ctx, word, cwds) or []:
+            docs = ctx.generated_docs.get(os.path.realpath(path), ())
+            texts, combined = [], ""
+            for append, text in docs:
+                combined = combined + "\n" + text if append and combined else text
+                texts.extend((text, combined))
+            # Judge each write and the resulting contents after each append.
+            # A later overwrite does not erase the earlier checks.
+            for text in dict.fromkeys(texts):
+                shebang = _SHEBANG.match(text)
+                runner = cmd or (os.path.basename(shebang[1]) if shebang else "sh")
+                reason = _judge_program_text(ctx, text, runner, cwds, depth)
+                if reason:
+                    return reason
+    return None
+
+
 def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
     parser = ctx.parser
     words, redirects = [], []
@@ -1795,6 +1971,10 @@ def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
             continue
         words.append(token)
         i += 1
+    documents = []
+    for op, target in redirects:
+        if op.lstrip("0123456789") in HEREDOC_OPS and ctx.heredocs.get(target):
+            documents.append(ctx.heredocs[target].popleft())
     if not words:
         # Commandless input: `$(< file)` substitutes the file's content, and
         # zsh runs a bare `< file` through its pager. Output-only redirects
@@ -1822,12 +2002,12 @@ def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
     ctx.runtime_marks = tuple(outer_marks) + tuple(marks)
     try:
         return _judge_command_words(ctx, words, redirects, positions, ci, dynamic or runtime_operand,
-                                    cwds, depth)
+                                    cwds, depth, documents)
     finally:
         ctx.runtime_marks = outer_marks
 
 
-def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, depth):
+def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, depth, documents):
     parser = ctx.parser
     for body, *_ in parser._shell_command_payloads(words, positions, [0] * len(words)):
         reason = judge(ctx, body, cwds, depth + 1)
@@ -1846,6 +2026,17 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
     if reason:
         return reason, cwds, interpreter
+    if ctx.generated_docs:
+        operands, runner = _generated_programs(cmd, raw, args, redirects)
+        reason = _judge_generated(ctx, operands, runner, cwds, depth)
+        if reason:
+            return reason, cwds, interpreter
+    if cmd == "cat" and not args and documents:
+        for op, target in redirects:
+            if op in (">", ">>", ">|", "1>", "1>>", "1>|", "&>", "&>>"):
+                for path in resolve(ctx, target, cwds) or []:
+                    ctx.generated_docs[os.path.realpath(path)].extend(
+                        (op.endswith(">>"), text) for text in documents)
     if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
         for script in _named_script_texts(ctx, cmd, args, cwds):
             reason = _private_code_reason(ctx, script, cwds)
@@ -1890,7 +2081,8 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         return None, list(dict.fromkeys(cwds + added)), False
 
     if cmd in ("echo", "printf", "print"):
-        var = _protected_var_name(ctx, args)
+        literal_write = depth == 0 and cmd == "printf" and _LITERAL_PRINTF_WRITE.fullmatch(ctx.raw)
+        var = None if literal_write else _protected_var_name(ctx, args)
         if var:
             return REASON_ENV.format(what=var), cwds, False
         return None, cwds, False
@@ -1941,7 +2133,9 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
                 return REASON_FILE.format(path=hit), cwds, False
             if recursive:
                 for path in paths:
-                    if _search_hits_root(ctx, path):
+                    if _search_hits_root(ctx, path) and not (
+                            depth == 0 and cmd == "rg" and _PLAIN_RG_SEARCH.fullmatch(ctx.raw)
+                            and _plain_search_is_clear(ctx, path)):
                         return REASON_SEARCH.format(path=path), cwds, False
         return None, cwds, False
     # Unknown command or interpreter: refuse only a resolved secret operand.
