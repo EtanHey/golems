@@ -102,6 +102,10 @@ install to measure a candidate. Two tiers:
 ```
 
 - **Values:** a value is a number, a boolean, or `{ value, detail }`.
+- **Could not start:** `{ "cannot_run": "<tool>", "detail": "<why; fix>" }` means the row was never
+  started because a tool it needs is missing. The table shows `CANNOT RUN HERE` with the tool
+  named. It is never a PASS: the verdict is FAIL and a schedule counts it as a failing row. A row
+  that ran and failed stays FAIL, and a `cannot_run` that is not a short tool name is MISSING.
 - **Bound to a SHA:** a results file bound to any SHA other than `--head` is stale, and every
   row is then MISSING. So is a file that is absent or unreadable.
 - **Published verbatim:** `detail` is published as written, so keep secrets out of it. Cells are
@@ -136,7 +140,7 @@ node scripts/ratchet/table.mjs --rows <rows.json> --results <results.json> --hea
   - FAILs a `bootstrap: true` verdict whenever the base branch has a row file.
 - **Exit codes:**
   - `0`: every selected row PASS, and nothing loosened without a ruling.
-  - `1`: any row FAIL or MISSING, no row selected, or an unruled loosening.
+  - `1`: any row FAIL, MISSING or CANNOT RUN HERE, no row selected, or an unruled loosening.
   - `2`: bad input (row file, arguments, base ref, a non-string SHA, PR body).
 - **Other repos:** call the script pinned to a golems SHA (fetch
   `scripts/ratchet/table.mjs` at that SHA, or vendor that exact file with the SHA in a comment).
@@ -150,6 +154,50 @@ The opt-in `.githooks/pre-push` runs the package suite, CI ratchet rows, then `s
   [--cwd <dir>]`: the generic producer. It runs each selected row's `command` (bash). A `pass` row
   is true only on exit 0. A numeric row must exit 0 and print its number on the last stdout line,
   or it is left out (MISSING).
+- **Python rows** (`scripts/ratchet/python-env.mjs`): a row whose command names `python3`,
+  `python` or `PYTHON_BIN` never runs on whichever `python3` comes first on PATH. The producer
+  resolves one interpreter per run. An explicit `PYTHON_BIN` comes first; CI sets it to the
+  setup-python interpreter. Otherwise it uses a uv-managed environment built from
+  `scripts/ratchet/python/.python-version` and `requirements.txt` (the one place pytest and
+  pyflakes are pinned) and kept in `~/.local/state/golems/ratchet-python/`. Every row of that run
+  gets the interpreter first on PATH and in `PYTHON_BIN`, as in CI, because a row can reach
+  `python3` indirectly. Row commands are unchanged. A row that reaches `python3` only through the
+  files it runs is listed in `INDIRECT_PYTHON_ROWS` (in `python-env.mjs`) and is a Python row too.
+  `scripts/ratchet/python-reach.mjs` follows each row's command through local imports and script
+  paths, transitively and through symlinks, and the test fails when a row reaches Python unlisted.
+  Two reviewed inventories sit beside it, and the test fails when an entry stops being reached:
+  `NOT_EXECUTED_EDGES` (a path that names a fixture's own copy, not this repo's file), and
+  `HOST_INTERPRETER_INSPECTION`. The status wrappers `hooks-status` and `live-hooks-status` are on
+  the second, not the first: `install-hooks.mjs --status` and `hook-interpreters.mjs` run host
+  interpreter candidates only to inspect them (their version, and with `-I` and the stdlib only, the
+  Codex config and the Firecrawl plan). That host interpreter is what those rows measure, and no
+  pinned package is needed; Python workloads run only under `--apply`, which no row passes.
+- **The managed environment's lock and layout.** `<name>.current` is a symlink to one tree under
+  `trees/`. A published tree is never changed or deleted: a repair builds a new tree and switches
+  the link with one rename, so a run reading the old tree is never cut off. Building, publishing and
+  revalidating happen under `<name>.current.lock`, a directory that appears atomically with its
+  owner record (pid, process start time, random token). Age never revokes it. It is taken over only
+  when its owner is provably gone (no such pid, or the pid now belongs to a process with another
+  start time), by renaming it to `.dead-<owner token>`. Those tombstones are never removed, so of
+  two runs that saw the same dead owner only one can take over. A run releases the lock only while
+  its record is still the run's own. Only the lock's disappearance is retried; any other error
+  reading it surfaces as CANNOT RUN HERE `python`, and a failed cleanup never skips the release. The interpreter must import every pin; when
+  none does (no uv, a failed build, a `PYTHON_BIN` without pytest), each Python row reads
+  `CANNOT RUN HERE <tool>` with the fix, and pre-push refuses the push. There is no fallback to a
+  bare `python3`.
+- **Python pins: trust boundary and hash policy.** The ratchet job runs on `pull_request`, never
+  `pull_request_target`. It already executes code the PR controls: every row command and every
+  test it runs. So the PR also controls what CI installs, and the setup-python inputs
+  (`.python-version`, `requirements.txt`) are part of that trust boundary, not outside it. The
+  job's token can read contents and write PR and issue comments, nothing more. Hashes are **not**
+  used: `requirements.txt` pins the two direct packages to exact versions, and their transitive
+  dependencies resolve from PyPI at install time, unpinned and unhashed. Hash-pinning would not
+  move the boundary, because a PR that can edit the pins can edit the hashes and the commands
+  beside them. What it would buy is protection from a replaced upload on PyPI; that risk is
+  accepted for a measurement job with no deploy or secret beyond its token. Two known limits:
+  a transitive release can change a CI result with no diff in this repo, and, because `PYTHON_BIN`
+  is set for the whole job, a PR that changes the pins has its base measured on the interpreter
+  installed from the PR's pins.
 - `scripts/ratchet/check-comment.mjs --repo --pr --marker --head --rows --runner --author <login>`
   exits 0 only when that producer's comment carries a fixed-line verdict for exactly `--head`
   with every real row of `--runner` PASS. The comment must be by an allowed author.

@@ -11,7 +11,7 @@ Two false positives, both with no secret file involved:
 """
 import pytest
 
-from test_secret_write_targets import hook, sandbox  # noqa: F401
+from test_secret_write_targets import UNCHECKED_TARGET, hook, sandbox  # noqa: F401
 
 
 SECRET_REFUSAL = 'changing secret files'
@@ -142,7 +142,7 @@ GLOB = 'docs.local/evals/run1/*.png'
 def test_inplace_backup_suffix_keeps_glob_refusal(sandbox, command):
     populate(sandbox[1])
     code, decision = hook(command, sandbox)
-    assert code == 2 and SECRET_REFUSAL in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('command', [
@@ -159,7 +159,7 @@ def test_inplace_backup_suffix_keeps_glob_refusal(sandbox, command):
 def test_backup_named_like_a_secret_stays_refused(sandbox, command):
     populate(sandbox[1])
     code, decision = hook(command, sandbox)
-    assert code == 2 and SECRET_REFUSAL in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 # The disk snapshot must be current: nothing earlier on the line may create or
@@ -175,7 +175,7 @@ def test_backup_named_like_a_secret_stays_refused(sandbox, command):
 def test_stale_or_uncertain_glob_snapshot_stays_refused(sandbox, command):
     populate(sandbox[1])
     code, decision = hook(command, sandbox)
-    assert code == 2 and SECRET_REFUSAL in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 # BSD sed spells in-place -I and inside clusters; those edits are in-place too.
@@ -244,7 +244,7 @@ def test_backup_free_inplace_glob_passes(sandbox, command):
 def test_inplace_glob_program_side_writes_stay_refused(sandbox, command):
     populate(sandbox[1])
     code, decision = hook(command, sandbox, {'W': '/w .env.local'})
-    assert code == 2 and SECRET_REFUSAL in decision['reason']
+    assert code == 2 and decision['reason'] == UNCHECKED_TARGET
 
 
 @pytest.mark.parametrize('command', [

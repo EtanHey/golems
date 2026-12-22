@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { preserveDocs, stackHold, loadPullRequests, latestPR, liveReferences } from './worktree-preservation.mjs';
+import { preserveDocs, stackHold, loadPullRequests, latestPR, liveReferences, worktreeKeep } from './worktree-preservation.mjs';
 import { worktreeStatus, inspect, latest, outputNames } from './worktree-state.mjs';
 export { worktreeStatus } from './worktree-state.mjs';
 const git = (cwd,...args) => execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
@@ -44,8 +44,12 @@ function branchDisposition(c,s) {
  return {branch:c.entry.branch,branchAction,reason};
 }
 export function closeWorktree(worktreePath, expectedHead, deleteBranch = true, {prs, now = Date.now()} = {}) {
- const c=context(worktreePath), kept=reason=>({path:c.p,reason,worktree:'kept'});
+ const c=context(worktreePath);
  if(c.p===fs.realpathSync(c.primary)||c.p===path.dirname(c.common)||c.entry.locked) throw Error('Root or locked worktree refused');
+ const marker = worktreeKeep(c.p, now);
+ const expiry = !marker.held && marker.detail ? { expiredKeep: marker.detail } : {};
+ const kept = reason => ({path:c.p,...expiry,reason,worktree:'kept'});
+ if (marker.held) return kept(marker.detail);
  // No network after this point: admission uses one complete PR snapshot.
  prs ??= loadPullRequests(c.p);
  const hold=stackHold(c.p,c.entry.branch,prs); if(hold)return kept(hold);
@@ -55,15 +59,19 @@ export function closeWorktree(worktreePath, expectedHead, deleteBranch = true, {
  if(now-latest(c.p)<12*3600000)return kept('kept: less than 12 quiet hours');
  const live=liveReferences(c.p); if(live)return kept(live);
  cleanOutputs(c.p,true); // Validate every output before moving any notes.
+ const beforeCleanup = worktreeKeep(c.p, now);
+ if (beforeCleanup.held) return kept(beforeCleanup.detail);
  const bytesFreed=cleanOutputs(c.p), remaining=bytes(c.p);
  const finalLive=liveReferences(c.p); if(finalLive)return kept(finalLive);
  const current=inspect(c.p,prs);
  if(current.dirty||!current.pushed||!current.merged||current.head!==before.head||current.branch!==before.branch)throw Error('Worktree changed before removal');
+ const beforeArchive = worktreeKeep(c.p, now);
+ if (beforeArchive.held) return kept(beforeArchive.detail);
  const docs=preserveDocs(c.p,c.primary,c.entry.branch,before.head,{pr:latestPR(prs,c.entry.branch)});
  git(c.primary,'worktree','remove',c.p);
  if(inventory(c.primary).some(w=>w.path===c.p))throw Error('Removal registration proof failed');
  try {fs.lstatSync(c.p);throw Error('Removed worktree path still present');}catch(e){if(e.code!=='ENOENT')throw e;}
- return {path:c.p,...(deleteBranch?branchDisposition(c,{unpushed:!before.pushed}):{branch:c.entry.branch,branchAction:'kept'}),bytesFreed:bytesFreed+remaining-docs.bytes,buildBytesFreed:bytesFreed,docs,worktree:'removed',
+ return {path:c.p,...expiry,...(deleteBranch?branchDisposition(c,{unpushed:!before.pushed}):{branch:c.entry.branch,branchAction:'kept'}),bytesFreed:bytesFreed+remaining-docs.bytes,buildBytesFreed:bytesFreed,docs,worktree:'removed',
   proof:'git worktree remove exit 0; git worktree list --porcelain path absent; filesystem path absent',
   receiptLine:`moved ${docs.files.length} files / ${docs.bytes} bytes to ${docs.destination||'(none)'}${docs.collision?' (collision: suffixed)':''}; worktree removed; proof: git worktree list --porcelain path absent`};
 }

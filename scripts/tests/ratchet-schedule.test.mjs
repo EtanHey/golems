@@ -98,6 +98,16 @@ test('one issue: new RED, repeat warning GREEN, recovery close, recurrence RED',
   assert.ok(api.writes.every(write => !write.path.includes('comments')));
 });
 
+test('a scheduled run whose rows CANNOT RUN HERE stays RED and opens the incident', () => {
+  const api = issueAPI();
+  const cannot = evaluation({ 'a-row': true, 'z-row': { cannot_run: 'pytest', detail: 'no pytest' } });
+  assert.deepEqual(Object.fromEntries(cannot.rows.map(row => [row.id, row.status])), { 'a-row': 'PASS', 'z-row': 'CANNOT RUN HERE' });
+  const decision = trackSchedule({ ...request, evaluation: cannot }, api.gh);
+  assert.equal(decision.exitCode, 1);
+  assert.equal(api.issues.length, 1);
+  assert.match(api.issues[0].body, /z-row/);
+});
+
 test('non-schedule and table errors return original status without any API access', () => {
   const noAPI = () => { throw new Error('API must not run'); };
   for (const event of ['push', 'pull_request', 'workflow_dispatch']) {

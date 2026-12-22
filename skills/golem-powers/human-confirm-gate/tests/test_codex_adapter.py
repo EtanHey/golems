@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 import test_gate
 from test_gate import ROOT
@@ -35,8 +36,8 @@ class CodexAdapter(unittest.TestCase):
         payload = dict(session_id=SESSION, turn_id='turn-1', cwd=str(self.repo), hook_event_name='PreToolUse',
                        model='fixture', permission_mode='default', tool_name=tool, tool_use_id='call-1',
                        transcript_path=None, tool_input=dict(command=command or self.command))
-        env = dict(os.environ, HOME=str(self.home))
-        run = subprocess.run(['python3', '-I', '-B', str(self.adapter), 'human-confirm'], input=json.dumps(payload),
+        env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}
+        run = subprocess.run([sys.executable, '-I', '-B', str(self.adapter), 'human-confirm'], input=json.dumps(payload),
                              text=True, capture_output=True, env=env, timeout=30)
         self.assertEqual((run.returncode, run.stderr), (0, ''))
         return json.loads(run.stdout).get('hookSpecificOutput', {})
@@ -63,6 +64,49 @@ class CodexAdapter(unittest.TestCase):
         self.token(session_id='worker')
         self.assertEqual(self.run_codex(), 'deny')
         self.assertEqual(self.run_codex(command='git push origin topic'), 'allow')
+
+    def test_dynamic_push_environment_names_the_literal_value_requirement(self):
+        out = self.decide(command='PATH=/opt/homebrew/bin:$PATH git push -u origin topic')
+        self.assertEqual(out.get('permissionDecision'), 'deny')
+        self.assertEqual(out.get('permissionDecisionReason'),
+                         "Blocked: an ordinary push's PATH or other Git environment value must be literal. "
+                         "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ... "
+                         "Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
+                         "Drop the prefix for those pushes.")
+
+    def test_expanded_git_prefix_requires_literal_value_on_both_adapters(self):
+        for name in ('PATH', 'GIT_EXEC_PATH', 'XDG_CONFIG_HOME'):
+            for value in ('$(printf /usr/bin)', '`printf /usr/bin`', '"$HOME/bin"'):
+                self.assert_git_prefix_refused_on_both_adapters(f'{name}={value} git push -u origin topic')
+
+    def test_wrapped_env_git_prefix_requires_literal_value_on_both_adapters(self):
+        for wrapper in ('timeout 60', 'gtimeout 60', 'timeout -k 5 60', 'builtin', 'xcrun'):
+            for name in ('PATH', 'GIT_EXEC_PATH', 'GIT_SSH_COMMAND'):
+                for value in ('$(printf /usr/bin)', '`printf /usr/bin`'):
+                    self.assert_git_prefix_refused_on_both_adapters(
+                        f'{wrapper} env {name}={value} git push -u origin topic')
+
+    def assert_git_prefix_refused_on_both_adapters(self, command):
+        reason = "Blocked: an ordinary push's PATH or other Git environment value must be literal."
+        with self.subTest(command=command, adapter='Codex'):
+            result = self.decide(command=command)
+            self.assertEqual(result.get('permissionDecision'), 'deny', result)
+            self.assertTrue(result['permissionDecisionReason'].startswith(reason), result)
+        with self.subTest(command=command, adapter='Claude'):
+            status, result = test_gate.Gate.run_hook(self, command)
+            self.assertEqual(status, 2, result)
+            self.assertTrue(result['hookSpecificOutput']['permissionDecisionReason'].startswith(reason), result)
+
+    def test_literal_path_push_controls_on_both_adapters(self):
+        prefix = 'PATH=/opt/homebrew/bin:/usr/bin:/bin'
+        for command, expected in (
+                (f'{prefix} git push -u origin topic', 'allow'),
+                (f'{prefix} git -C {self.repo} push -u origin topic', 'allow'),
+                (f'timeout 60 env {prefix} git push -u origin topic', 'allow'),
+                (f'{prefix} git push --force origin topic', 'deny')):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_codex(command=command), expected)
+                self.assertEqual(test_gate.Gate.run_hook(self, command)[0], 0 if expected == 'allow' else 2)
 
     def test_apply_patch_is_projected_never_parsed_as_shell(self):
         policy = self.home / '.config/golems/human-confirm/forged.json'

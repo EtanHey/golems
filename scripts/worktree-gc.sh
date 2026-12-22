@@ -106,7 +106,7 @@ emit_row() {
   printf '%s\n' "$row" >> "$LOG_FILE"
   printf '%s\n' "$row"
   case "$verdict" in
-    KEEP-dirty|KEEP-unmerged|KEEP-unpushed|KEEP-live|KEEP-detached|KEEP-reflog|KEEP-undetermined|KEEP-busy|KEEP-out-of-scope)
+    KEEP-dirty|KEEP-unmerged|KEEP-unpushed|KEEP-live|KEEP-detached|KEEP-reflog|KEEP-undetermined|KEEP-busy|KEEP-out-of-scope|KEEP-marker)
       # Only sibling exclusions join the owner queue; unrelated namespaces stay
       # outside this report. Filesystem discovery still cannot authorize removal.
       if [[ "$verdict" == KEEP-out-of-scope ]]; then
@@ -236,6 +236,23 @@ path_has_cwd_in() {
 
 source "$SCRIPT_DIR/lib/worktree-gc-prs.sh"
 source "$SCRIPT_DIR/lib/worktree-gc-t3.sh"
+
+check_keep_marker() {
+  local path="$1" branch="$2" report_expired="${3:-0}" admin detail rc=0
+  if ! admin="$(git -C "$path" rev-parse --absolute-git-dir)"; then
+    emit_row "$repo_name" "$path" "$branch" not-checked not-checked KEEP-undetermined "cannot locate KEEP marker"
+    return 1
+  fi
+  if [[ ! -e "$admin/golems-keep.json" && ! -L "$admin/golems-keep.json" ]]; then return 0; fi
+  detail="$(python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" keep-marker "$admin" 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    emit_row "$repo_name" "$path" "$branch" not-checked not-checked KEEP-marker "${detail:-WARNING: KEEP marker status unavailable}"
+    return 1
+  fi
+  if [[ "$report_expired" -eq 1 && -n "$detail" ]]; then
+    printf '%s · %s\n' "$path" "$detail" | tee -a "$LOG_FILE"
+  fi
+}
 
 check_owner_guards() {
   local path="$1" branch="$2" pins detail rc=0
@@ -432,6 +449,7 @@ close_selected() {
     if ! t3_settle_guard "$worktree_path" "$branch"; then return 1; fi
     mode=file
   fi
+  check_keep_marker "$worktree_path" "$branch" || return 1
   if ! detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" close "$worktree_path" "$repo_root" \
         "$head" "$branch" "${merged_pr_url:-}" "$base_ref" "$mode" 2>&1)"; then
     emit_row "$repo_name" "$worktree_path" "$branch" not-checked undetermined KEEP-undetermined "$detail"
@@ -450,6 +468,7 @@ archive_and_remove() {
     emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 KEEP-out-of-scope "sweep scope changed before archival"
     return 0
   fi
+  check_keep_marker "$worktree_path" "$branch_display" || return 0
   if ! archive_ignored "$worktree_path" "$head_sha"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
       "KEEP-undetermined" "${archive_detail:-ignored-data archive failed}"
@@ -472,6 +491,7 @@ archive_and_remove() {
     return 0
   fi
   # A durable intent must succeed before the destructive call (nightly crash evidence).
+  check_keep_marker "$worktree_path" "$branch_display" || return 0
   emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" "REMOVING" "$archive_detail"
   # Never --force: git itself refuses a tree that became unclean meanwhile.
   if ! git -C "$repo_root" worktree remove "$worktree_path"; then
@@ -628,6 +648,7 @@ process_worktree_block() {
       "not-checked" "KEEP-out-of-scope" "not under a managed .worktrees or same-repo sibling root"
     return 0
   fi
+  check_keep_marker "$worktree_path" "$branch_display" 1 || return 0
   check_owner_guards "$worktree_path" "$branch_display" || return 0
   if [[ "$is_t3" -eq 1 ]]; then
     if [[ "$ordinary_only" -eq 1 ]]; then
