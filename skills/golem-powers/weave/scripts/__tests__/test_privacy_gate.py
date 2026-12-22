@@ -70,12 +70,12 @@ def wrap_controls():
 
 def run_case(case):
     log = io.StringIO()
-    result = unittest.TextTestRunner(log, verbosity=2).run(case)
-    return result.testsRun == 1 and not result.skipped and result.wasSuccessful(), log.getvalue()
+    result = unittest.TextTestRunner(log, verbosity=2).run(unittest.TestSuite([case]))
+    return result.testsRun == 1 and result.wasSuccessful() and not (result.skipped or result.expectedFailures), log.getvalue()
 
 
 def run_parallel(tests):
-    """Ratchet rows: four cases at a time. A crashed worker raises; a skipped case fails."""
+    """Ratchet rows: four cases at a time. A crashed worker raises; a skipped or expected-failure case fails."""
     with ProcessPoolExecutor(4) as pool:
         done = list(pool.map(run_case, unittest.defaultTestLoader.loadTestsFromTestCase(tests)))
     print("".join(log for _, log in done), f"{sum(ok for ok, _ in done)} of {len(done)} cases passed")
