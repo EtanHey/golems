@@ -103,6 +103,16 @@ test('Grok Build is scoped to T3 children and has separate docs and core review 
   assert.match(workflow, /delegate_task/);
   assert.match(workflow, /fastMode:false/);
   assert.doesNotMatch(workflow, /Refuse Cursor dispatch|No Cursor in the fleet/);
+  // While cursor.grok.expires_at is in the past, the skill points at the expiry and sends no work to Grok:
+  // no authorized window, and no recon, gather or edit route (review only, and only if the owner renews it).
+  const roles = JSON.parse(read('standards/model-roles.json'));
+  if (Date.now() >= Date.parse(roles.roles['cursor.grok'].expires_at)) {
+    assert.match(workflow, /The `cursor\.grok` role expired on 4 Dec 2026.*so no work goes to Grok Build now/, 'cursor-workflows must say the role expired');
+    assert.match(workflow, /`\/agent-routing` § Grok Build/);
+    assert.match(workflow, /If the owner renews the role, Grok Build is review-only/);
+    assert.doesNotMatch(workflow, /authorized window|during its .*window/i);
+    assert.doesNotMatch(workflow, /It covers recon|bounded mechanical edits|worktree isolation for edits|brief for gathers/i);
+  }
 
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
   const cases = suite.evals.filter(item => item.category === 'grok-routing-window');
