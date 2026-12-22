@@ -41,6 +41,10 @@ class MissingWorkloadProof(ValueError):
     """The dead owner left no receipt identifying a workload process group."""
 
 
+class RetryLater(ValueError):
+    """The workload check refused for now; the same command may succeed later."""
+
+
 def interrupted(signum, frame):
     raise Cancelled(signum)
 
@@ -203,6 +207,23 @@ def verify_dead_workload(home, name, owner):
     raise ValueError('workload process group is live')
 
 
+def check_workload(home, name, owner):
+    """verify_dead_workload, classified for the operator.
+
+    MissingWorkloadProof stays permanent; every other refusal (a live, ambiguous
+    or unverifiable process) becomes RetryLater, as the alarm has always said."""
+    try:
+        verify_dead_workload(home, name, owner)
+    except MissingWorkloadProof:
+        raise
+    except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:
+        raise RetryLater(str(error)) from error
+
+
+def retry_hint(name):
+    return f'try again later: heavy-run --release-dead {name}'
+
+
 def append_regular(path, text, *, create=False, alarm_id=None):
     flags = os.O_NONBLOCK | (os.O_WRONLY | os.O_CREAT if create else os.O_RDWR)
     with heavy_queue.open_fd(path, flags | os.O_APPEND) as fd:
@@ -234,7 +255,7 @@ def release_dead(name, notice):
             confirmed, data = slot_owner(directory)
             if confirmed != owner or not os.path.samestat(path.lstat(), os.fstat(directory)):
                 raise ValueError('slot owner changed during claim')
-            verify_dead_workload(home, name, confirmed)
+            check_workload(home, name, confirmed)
             if os.listdir(directory) != ['owner']:
                 raise ValueError('slot contains unexpected files')
             append_regular(home / f'.{host}-heavy.log',
@@ -252,6 +273,9 @@ def release_dead(name, notice):
                 notice(f'WARNING could not clean up retired dead slot: {error}')
         notice(f'released dead slot {name}')
         return 0
+    except RetryLater as error:
+        notice(f'release refused: {error}; {retry_hint(name)}')
+        return 75
     except (OSError, ValueError, proc.ProcIdentityUnavailable, subprocess.SubprocessError) as error:
         notice(f'release refused: {error}')
         return 75
@@ -321,12 +345,12 @@ def alarm_dead(path, owner, state, notice):
         pass
     command = f'heavy-run --release-dead {path.name}'
     try:
-        verify_dead_workload(path.parent, path.name, owner)
+        check_workload(path.parent, path.name, owner)
     except MissingWorkloadProof as error:
         command = (f'unavailable ({error}); ask the golems lead: '
                    'no automatic release is possible for this slot')
-    except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:
-        command = f'not releasable now ({error}); try again later: {command}'
+    except RetryLater as error:
+        command = f'not releasable now ({error}); {retry_hint(path.name)}'
     stamp = datetime.fromtimestamp(now, ZoneInfo('Asia/Jerusalem')).strftime('%H:%M IST %a %d %b')
     alarm_id = f'<!-- heavy-run alarm {hashlib.sha256(owner["token"].encode()).hexdigest()} -->'
     fields = [f'{key}: {owner.get(key, "unknown")}' for key in ('lane', 'worker', 'start', 'pid')]

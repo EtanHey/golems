@@ -237,6 +237,34 @@ class LaneTests(unittest.TestCase):
         self.assertFalse((self.home / slot).exists())
         self.assertIn(owner, (self.home / (slot.split('-heavy')[0] + '-heavy.log')).read_bytes())
 
+    def test_release_refusal_says_whether_to_retry(self):
+        child = self.launch('import os; from pathlib import Path; '
+                            '(Path.home()/"child-ready").write_text(str(os.getpid())); '
+                            'import signal; signal.pause()', entry=True, wait='4')
+        self.addCleanup(lambda: child.kill() if child.poll() is None else None)
+        ready = self.home / 'child-ready'
+        deadline = time.monotonic() + 10
+        while not ready.exists() or not ready.read_text():
+            self.assertIsNone(child.poll())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+        workload = int(ready.read_text())
+        try:
+            slot = self.occupied_slot()
+            child.kill()  # The wrapper dies; its workload is still running.
+            child.wait(timeout=5)
+            temporary = self.try_release(slot.name)
+            self.assertEqual(temporary.returncode, 75, temporary.stderr)
+            self.assertIn(f'; try again later: heavy-run --release-dead {slot.name}', temporary.stderr)
+            self.assertTrue(slot.exists())
+        finally:
+            os.kill(workload, signal.SIGKILL)
+            child.communicate(timeout=10)
+        permanent = self.try_release('.m9-heavy.lock')
+        self.assertEqual(permanent.returncode, 75, permanent.stderr)
+        self.assertIn('release refused: expected a local slot name', permanent.stderr)
+        self.assertNotIn('try again later', permanent.stderr)
+
     def test_alarm_retries_until_settings_file_is_available(self):
         self.install_latches()
         os.mkfifo(self.home / 'resume')
@@ -285,6 +313,7 @@ class LaneTests(unittest.TestCase):
         self.assertFalse((self.home / 'gate-opened').exists())
         result = self.try_release(slot.name)
         self.assertIn('receipt has no workload process group', result.stderr)
+        self.assertNotIn('try again later', result.stderr)  # Missing proof will not clear by waiting.
         runs = self.home / '.local/state/golems/runs'
         receipt, = runs.glob('*.json')
         record = json.loads(receipt.read_text())

@@ -56,7 +56,12 @@ FIFO, so waiters queued behind it still wait for it.
 Use `heavy-run --release-dead .m4-heavy.lock` to release a dead local slot when
 the command can verify that its workload has exited. Release is always manual
 because a killed wrapper can leave children using memory. A missing owner or an
-unverifiable workload leaves the slot held. The command writes the full owner
+unverifiable workload leaves the slot held, with exit 75. A refusal that can
+clear on its own (a live, short-lived or unverifiable process) ends with
+`try again later: heavy-run --release-dead <slot>`: run that command again in a
+few minutes. A refusal without that hint (missing workload proof, a wrong slot
+name, or an owner that changed or cannot be read) will not clear by waiting; ask
+the golems lead. The alarm uses the same two kinds. The command writes the full owner
 record to the host's heavy log before it frees the slot.
 If the alarm cannot offer a release command, ask the golems lead to inspect it.
 
