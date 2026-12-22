@@ -15,6 +15,8 @@ receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
 SID = '11111111-2222-3333-4444-555555555555'
 IMAGE_ID = 'opaque_image_0001'
+# The checker expects the claude.subagent.cheap model, so the fixture follows the role file.
+READER = receipt.expected_model({'reader_provider': 'claudeAgent'})
 
 
 @pytest.fixture(autouse=True)
@@ -49,20 +51,20 @@ def fixture(tmp_path, answer=None):
         answer = json.dumps({'images': [{'id': IMAGE_ID, 'finding': 'blue rectangle'}]})
     activity = {'thread': {'threadId': 'child', 'relationshipToParent': 'subagent', 'link': 'child-link'},
         'recentRuns': [{'runId': 'r', 'requestedAt': '2099-01-01T00:00:00Z', 'completedAt': '2099-01-01T00:00:03Z',
-            'status': 'completed', 'model': 'claude-sonnet-5-5', 'executedModel': 'claude-sonnet-5-5', 'providerInstanceId': 'claudeAgent'}],
+            'status': 'completed', 'model': READER, 'executedModel': READER, 'providerInstanceId': 'claudeAgent'}],
         'items': [{'runId': 'r', 'messageId': 'm', 'type': 'user_message', 'text': prompt},
                   {'runId': 'r', 'type': 'assistant_message', 'text': answer}], 'hasMore': False}
     send = {'threadId': 'child', 'runId': 'r', 'messageId': 'm', 'attachments': [{
         'id': 't3-upload-id', 'image_id': IMAGE_ID, 'image': str(image), 'name': IMAGE_ID+'.png',
         'mimeType': 'image/png', 'sizeBytes': len(PNG), 'sha256': receipt.hashlib.sha256(PNG).hexdigest()}]}
     live = {'thread': {'threadId': 'child', 'parentThreadId': 'parent', 'relationshipToParent': 'subagent',
-        'latestRunId': 'r', 'status': 'completed', 'activeRunId': None, 'model': 'claude-sonnet-5-5',
+        'latestRunId': 'r', 'status': 'completed', 'activeRunId': None, 'model': READER,
         'providerInstanceId': 'claudeAgent', 'worktreePath': '/isolated-reader', 'link': 'child-link',
         'updatedAt': '2099-01-01T00:00:04Z', 'runCount': 1},
         'messages': [{'runId': 'r', 'role': 'user', 'text': prompt}, {'runId': 'r', 'role': 'assistant', 'text': answer}]}
     (tmp_path/'live.json').write_text(json.dumps(live))
     (tmp_path/'hub.json').write_text(json.dumps([{'ts': '2099-01-01 00:00:01.500',
-        'session_id': SID, 'model': 'claude-sonnet-5-5', 'auth_type': 'oauth',
+        'session_id': SID, 'model': READER, 'auth_type': 'oauth',
         'status_code': 200, 'request_id': 'hub-request-1'}]))
     source = session_path(tmp_path)
     source.parent.mkdir(parents=True)
@@ -71,7 +73,7 @@ def fixture(tmp_path, answer=None):
             {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': base64.b64encode(PNG).decode()}},
             {'type': 'text', 'text': prompt}]}},
         {'type': 'assistant', 'timestamp': '2099-01-01T00:00:02Z', 'sessionId': SID,
-            'message': {'model': 'claude-sonnet-5-5', 'content': [{'type': 'text', 'text': answer}]}}
+            'message': {'model': READER, 'content': [{'type': 'text', 'text': answer}]}}
     ])))
     return image, activity, send
 

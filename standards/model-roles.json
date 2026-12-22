@@ -15,10 +15,10 @@
       }
     },
     "claude.subagent.cheap": {
-      "model": "claude-sonnet-5-5",
+      "model": "claude-sonnet-5-6",
       "alias": "sonnet",
       "use_for": "single-fact brain-worker lookups, orc-helper pane mechanics, verifiers",
-      "evidence": "2026-09-29 subagent-routing: brain-worker recall parity at 0.46x; orc-helper 4/4 parity at 0.47x; verifiers 0 wrong at 0.55x",
+      "evidence": "2026-09-29 subagent-routing (measured on Sonnet 5.5): brain-worker recall parity at 0.46x; orc-helper 4/4 parity at 0.47x; verifiers 0 wrong at 0.55x; Sonnet 5.6 not benched for this role (2026-12-22 rerun void)",
       "never_for": "deletion decisions, PR-gating review, multi-source history",
       "t3_delegate": {
         "provider": "claudeAgent",
