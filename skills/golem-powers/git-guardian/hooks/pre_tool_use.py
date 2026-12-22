@@ -30,6 +30,64 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 
 
+_PAYLOAD = None  # the hook input, kept only to name the harness and tool family
+
+
+def _record_in_child(guard, rule, payload, helper, hook_file):
+    """Record one refusal from a short-lived child (same text in all three guards).
+
+    The guard never waits for it and sets no alarm, handler or signal mask for it. The
+    parent puts it in its own process group, so a caller that kills the hook's group as
+    soon as the hook answers (the Codex adapter) does not take the record with it.
+    The child lets go of the caller's pipes first, ends itself after 5 s, and always
+    leaves through os._exit, so it never returns into guard code or flushes a buffer.
+    """
+    try:
+        child = os.fork()
+        if child:
+            try:
+                os.setpgid(child, child)
+            except OSError:
+                pass
+            return
+    except BaseException:  # noqa: BLE001 - no child, no record; the refusal stands
+        return
+    try:
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        for name in os.listdir('/dev/fd'):
+            if int(name) > 2:
+                try:
+                    os.close(int(name))
+                except OSError:
+                    pass
+        import signal
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        signal.alarm(5)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('_refusal_ledger', helper)
+        ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger)
+        ledger.record(guard, rule, payload, hook_file)
+    finally:
+        os._exit(0)
+
+
+def _record_refusal(rule):
+    """After the refusal is out: one line in this guard's own ledger (_shared/refusal_ledger.py)."""
+    try:
+        sys.stdout.flush()
+    except BaseException:  # noqa: BLE001 - exit flushes again, exactly as before
+        pass
+    try:
+        helper = str(Path(__file__).resolve().parents[2] / "_shared" / "refusal_ledger.py")
+    except BaseException:  # noqa: BLE001 - a record never changes the refusal
+        return
+    _record_in_child("git-guardian", rule, _PAYLOAD, helper, __file__)
+
+
 def _deny_policy_import_failure():
     """Fail closed before git_safety's normal policy boundary exists (#411)."""
     json.dump(
@@ -39,6 +97,7 @@ def _deny_policy_import_failure():
         },
         sys.stdout,
     )
+    _record_refusal("gg.import-failure")
     sys.exit(2)
 
 # GO-5 PR-2b: git_safety comes from THIS hook's tree (hooks-live when installed
@@ -1119,7 +1178,18 @@ def classify_tool(tool_name, tool_input):
     return "YELLOW", None
 
 
-def block(reason):
+OPERATION_RULES = {
+    'a destructive operation': 'gg.destructive', 'deleting a local branch': 'gg.local-branch-delete',
+    'force-push': 'gg.force-push', 'reset --hard': 'gg.reset-hard',
+    'deleting a remote branch': 'gg.remote-branch-delete', 'clean': 'gg.clean',
+    'deleting a branch': 'gg.branch-delete', 'discarding changes': 'gg.discard-changes',
+    'deleting files': 'gg.delete-files', 'deleting database data': 'gg.sql-destructive',
+    'stopping a service': 'gg.service-stop', 'changing secret files': 'gg.secret-file-write',
+    'stopping processes': 'gg.kill',
+}
+
+
+def block(reason, rule=None):
     cancel_policy_evaluation_deadline()
     operation = 'a destructive operation'
     for needle, name in [('local branch', 'deleting a local branch'), ('push --force', 'force-push'), ('reset --hard', 'reset --hard'),
@@ -1134,14 +1204,22 @@ def block(reason):
         if needle in (reason or ''):
             operation = name
             break
+    given, rule = rule, OPERATION_RULES.get(operation, 'gg.destructive')
+    if (reason or '').startswith('command too large for the policy parser'):
+        rule = 'gg.size-limit'
+    # Parser refusals (git_safety_impl: "... cannot be parsed safely", the encoding check).
+    if 'cannot be parsed safely' in (reason or '') or (reason or '').startswith('command cannot be encoded safely'):
+        rule = 'gg.unparseable'
     subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
     result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
     if 'git worktree remove --force' in (reason or ''):
+        rule = 'gg.worktree-remove-force'
         result_reason = (
             'Blocked: forced worktree removal can destroy uncommitted work. '
             'Preserve the work and use git worktree remove without --force, or ask the lead.'
         )
     if (reason or '').startswith('Dangerous command: git symbolic-ref can repoint HEAD'):
+        rule = 'gg.symbolic-ref'
         result_reason = (
             'Blocked: git symbolic-ref can repoint HEAD or alias a checked-out branch without '
             'updating the index or working tree, so a later commit can record an unintended tree. '
@@ -1158,21 +1236,25 @@ def block(reason):
         result_reason += (' git update-ref --stdin reads its input from somewhere this command does not show, '
                           'so the guard cannot tell which branches it moves; put the lines in a heredoc or printf.')
     if 'protected root' in (reason or ''):
+        rule = 'gg.protected-root-move'
         result_reason = f"Blocked: protected root move rule ({reason}). Use a safe alternative, or ask the lead."
     if 'remote reference deletion' in (reason or ''):
         result_reason += (' To delete a fleet branch: run scripts/fleet/archive-and-delete-branch.sh, '
                           'then the command it prints.')
     if reason == "security policy could not evaluate command safely":
+        rule = 'gg.unparseable'
         result_reason = (
             "Blocked: the golems safety check couldn't parse this command, so it can't confirm it's safe. "
             "Simplify it (for example, put the script in a file), or ask the lead."
         )
     if reason == UNCHECKED_WRITE_TARGET:
+        rule = 'gg.unchecked-write-target'
         result_reason = (
             "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
             "Name the paths explicitly, or ask the lead."
         )
     json.dump({"decision": "block", "reason": result_reason}, sys.stdout)
+    _record_refusal(given or rule)
     sys.exit(2)
 
 
@@ -1183,10 +1265,12 @@ def allow():
 
 
 def _main_under_deadline():
+    global _PAYLOAD
     try:
         hook_input = json.load(sys.stdin)
     except json.JSONDecodeError:
         allow()
+    _PAYLOAD = hook_input
 
     tool_name = hook_input.get("tool_name", "")
     tool_input = hook_input.get("tool_input", {})
@@ -1228,7 +1312,7 @@ def main():
         with policy_evaluation_deadline():
             _main_under_deadline()
     except PolicyEvaluationDeadlineExceeded as exc:
-        block(str(exc))
+        block(str(exc), "gg.deadline")
 
 
 if __name__ == "__main__":
