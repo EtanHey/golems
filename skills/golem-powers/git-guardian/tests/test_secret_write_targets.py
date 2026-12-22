@@ -46,6 +46,55 @@ def hook(command, sandbox, variables=None):
     return result.returncode, decision
 
 
+UNCHECKED_TARGET = (
+    "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
+    "Name the paths explicitly, or ask the lead."
+)
+
+
+@pytest.mark.parametrize('command', [
+    'rm -f docs.local/2.4.20/*-small.png',
+    'rm -f author/cards/*.md',
+    'rm -f docs.local/2.4.20/*-small.png docs.local/2.4.20/notch-t0-top.png',
+    'rm -f "$UNKNOWN_DELETE_TARGET"; printf "%s" .env.local',
+])
+def test_unchecked_delete_targets_explain_the_hold(sandbox, command):
+    code, decision = hook(command, sandbox, {'UNKNOWN_DELETE_TARGET': None})
+    assert code == 2
+    assert decision == {'decision': 'block', 'reason': UNCHECKED_TARGET}
+
+
+@pytest.mark.parametrize('command', [
+    'rm -f .env.local',
+    'rm -f author/cards/*.md .env.local',
+    'printf x > .env.local',
+])
+def test_confirmed_delete_or_write_keeps_secret_warning(sandbox, command):
+    code, decision = hook(command, sandbox)
+    assert code == 2
+    assert 'changing secret files' in decision['reason']
+
+
+def test_glob_matching_a_real_secret_keeps_secret_warning(sandbox):
+    _, repo = sandbox
+    (repo / 'reports/.env.local.md').touch()
+    code, decision = hook('rm -f reports/*.md', sandbox)
+    assert code == 2
+    assert 'changing secret files' in decision['reason']
+
+
+@pytest.mark.parametrize('path', [
+    'docs.local/2.4.20/notch-t0-top.png',
+    'author/cards/example.md',
+])
+def test_literal_nonsecret_deletes_stay_allowed(sandbox, path):
+    _, repo = sandbox
+    target = repo / path
+    target.parent.mkdir(parents=True)
+    target.touch()
+    assert hook(f'rm -f {path}', sandbox) == (0, {})
+
+
 @pytest.mark.parametrize('command', [
     'cp -R packet dest; python3 tools/redact-secrets.py scan dest',
     'printf \'%s\\n\' "### seat -> @lead DONE: .env.local checked" >> reports/orc-inbox.md',

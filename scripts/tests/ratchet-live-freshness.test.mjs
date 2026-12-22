@@ -156,7 +156,7 @@ test('BASE workflow authenticates its consumer, preserves BASE identity and PR s
   ] };
   try {
     mkdirSync(bin); mkdirSync(join(baselineDir, 'scripts/ratchet'), { recursive: true });
-    for (const file of ['run-rows.mjs', 'live-freshness.mjs', 'table.mjs', 'check-comment.mjs', 'guarded-paths.sh', 'guarded-set.mjs']) {
+    for (const file of ['run-rows.mjs', 'python-env.mjs', 'live-freshness.mjs', 'table.mjs', 'check-comment.mjs', 'guarded-paths.sh', 'guarded-set.mjs']) {
       copyFileSync(resolve(import.meta.dir, '../ratchet', file), join(baselineDir, 'scripts/ratchet', file));
     }
     mkdirSync(join(baselineDir, 'scripts/hooks'), { recursive: true });

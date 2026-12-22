@@ -1,11 +1,11 @@
 ---
 name: github-research
-description: "Audit unfamiliar repos: architecture, features, config gaps. Triggers: unfamiliar repo audit. NOT catchup."
+description: "Audit unfamiliar repos: architecture, features, config gaps. Triggers: unfamiliar repo audit. NOT catch-up."
 ---
 
 # GitHub Research Skill
 
-Use when auditing an **unfamiliar** codebase for the first time — architecture mapping, undocumented features, configuration gaps. **NOT** for catching up on your own branch (use `catchup` for that). BrainLayer first — check memory before reading files.
+Use when auditing an **unfamiliar** codebase for the first time — architecture mapping, undocumented features, configuration gaps. **NOT** for catching up on your own branch (use `/catch-up` for that). BrainLayer first — check memory before reading files.
 
 ## Step 0: BrainLayer First
 

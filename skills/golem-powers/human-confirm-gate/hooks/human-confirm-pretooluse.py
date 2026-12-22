@@ -40,7 +40,74 @@ sys.path += [HERE, SHARED]
 
 
 class ConfirmationRequired(ValueError):
-    pass
+    def __init__(self, message, rule='hc.unchecked'):
+        super().__init__(message)
+        self.rule = rule  # the refusal's id in this gate's own ledger
+
+
+def approval_rule(ops):
+    """Never raises: a rule id must not change which refusal is given."""
+    try:
+        op = ops[0]
+        verb = op.get('stack_command')
+        if verb in ('push', 'sync', 'submit', 'rebase', 'modify', 'merge', 'feedback'):
+            return 'hc.stack-' + verb
+        if op.get('class') == 'delete':
+            return 'hc.delete-local' if op.get('local') else 'hc.delete-remote'
+        return 'hc.' + str(op.get('class'))
+    except Exception:
+        return 'other'
+
+
+def _record_in_child(guard, rule, payload, helper, hook_file):
+    """Record one refusal from a short-lived child (same text in all three guards).
+
+    The guard never waits for it and sets no alarm, handler or signal mask for it. The
+    parent puts it in its own process group, so a caller that kills the hook's group as
+    soon as the hook answers (the Codex adapter) does not take the record with it.
+    The child lets go of the caller's pipes first, ends itself after 5 s, and always
+    leaves through os._exit, so it never returns into guard code or flushes a buffer.
+    """
+    try:
+        child = os.fork()
+        if child:
+            try:
+                os.setpgid(child, child)
+            except OSError:
+                pass
+            return
+    except BaseException:  # noqa: BLE001 - no child, no record; the refusal stands
+        return
+    try:
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        for name in os.listdir('/dev/fd'):
+            if int(name) > 2:
+                try:
+                    os.close(int(name))
+                except OSError:
+                    pass
+        import signal
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        signal.alarm(5)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('_refusal_ledger', helper)
+        ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger)
+        ledger.record(guard, rule, payload, hook_file)
+    finally:
+        os._exit(0)
+
+
+def record_refusal(rule, payload):
+    """After the refusal is out: one line in this gate's own ledger (_shared/refusal_ledger.py)."""
+    try:
+        helper = os.path.join(SHARED, 'refusal_ledger.py')
+    except BaseException:  # noqa: BLE001 - a record never changes the refusal
+        return
+    _record_in_child('human-confirm-gate', rule, payload, helper, __file__)
 
 
 def approval_reason(ops):
@@ -82,14 +149,14 @@ def evaluate(payload, home, *, archive_check_only=False):
         from syntax import policy_path
         target = args.get('file_path', args.get('notebook_path', ''))
         if policy_path(target, payload.get('cwd', str(home)), home):
-            raise ConfirmationRequired("Blocked: changing approval settings can't be undone, so Etan has to approve it. Ask the lead to route it to him.")
+            raise ConfirmationRequired("Blocked: changing approval settings can't be undone, so Etan has to approve it. Ask the lead to route it to him.", 'hc.policy-file')
         from git_config import destructive_edit
         if destructive_edit(name, args, payload.get('cwd', str(home))):
-            raise ConfirmationRequired("Blocked: changing destructive push settings can't be undone, so Etan has to approve it. Ask the lead to route it to him.")
+            raise ConfirmationRequired("Blocked: changing destructive push settings can't be undone, so Etan has to approve it. Ask the lead to route it to him.", 'hc.push-config')
         return
     if not isinstance(args.get('command'), str):
         return
-    from commands import PolicyWriteRefused, operations, shell
+    from commands import PolicyWriteRefused, UnresolvedPushEnvironment, operations, shell
     from tokens import authorize, own_lease_scope
     with shell.policy_evaluation_deadline(8):
         from branch_cleanup import allowed as branch_cleanup_allowed
@@ -98,19 +165,32 @@ def evaluate(payload, home, *, archive_check_only=False):
         try:
             ops = operations(args['command'], payload['cwd'])
         except PolicyWriteRefused as exc:
-            raise ConfirmationRequired(str(exc)) from exc
+            raise ConfirmationRequired(str(exc), 'hc.policy-write') from exc
+        except UnresolvedPushEnvironment as exc:
+            drop_prefix = ("Force, lease, mirror, and delete pushes take no PATH or Git environment prefix. "
+                           "Drop the prefix for those pushes.")
+            if exc.protected_push:
+                raise ConfirmationRequired("Blocked: " + drop_prefix, 'hc.push-env-prefix') from exc
+            raise ConfirmationRequired(
+                "Blocked: an ordinary push's PATH or other Git environment value must be literal. "
+                "Example: PATH=/opt/homebrew/bin:/usr/bin:/bin git push ... "
+                + drop_prefix, 'hc.push-env-literal') from exc
         if ops and not authorize(payload, ops, home):
             allowed, reason = own_lease_scope(payload, ops)
+            rule = 'hc.lease-scope'
             if not allowed and not reason:
                 from archived_delete import scope
                 allowed, reason = scope(payload, ops, home, write_receipt=not archive_check_only)
+                rule = 'hc.delete-remote'  # archived_delete judges remote branch deletes only
             if not allowed:
-                raise ConfirmationRequired(reason or approval_reason(ops))
+                raise ConfirmationRequired(reason or approval_reason(ops),
+                                           rule if reason else approval_rule(ops))
 
 
 def main():
     denied = False
     reason = "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command."
+    rule, payload = 'hc.unchecked', None
     try:
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             if stray_importables():
@@ -121,10 +201,17 @@ def main():
     except ConfirmationRequired as exc:
         denied = True
         reason = str(exc)
+        rule = exc.rule
     except BaseException:
         denied = True
     if denied:
         json.dump(dict(hookSpecificOutput=dict(hookEventName='PreToolUse', permissionDecision='deny', permissionDecisionReason=reason)), sys.stdout)
+        try:
+            sys.stdout.flush()
+        except BaseException:  # noqa: BLE001 - exit flushes again, exactly as before
+            pass
+        if sys.argv[1:] != ['--archive-check-only']:  # git-guardian's sub-check, not a refusal of its own
+            record_refusal(rule, payload)
         return 2
     json.dump({}, sys.stdout)
     return 0

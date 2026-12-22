@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'no
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { machineHost } from '../hooks/machine-host.mjs';
-import { runRows } from './run-rows.mjs';
+import { pythonFor, runRows } from './run-rows.mjs';
 import { baseRowsAt, evaluate, parseRows, renderTable } from './table.mjs';
 
 const root = process.cwd();
@@ -38,14 +38,17 @@ function measure(cwd, head, base, pr) {
     const log = (line, r) => {
       console.log(line); if (r.status !== 0) process.stderr.write(`${r.stdout ?? ''}${r.stderr ?? ''}`);
     };
-    results = runRows({ rows: measured, head, cwd, runner: 'ci', log: (line, r) => {
+    // One interpreter for the first run and its retry: a retry subset must not resolve differently.
+    const python = pythonFor(measured, 'ci');
+    results = runRows({ rows: measured, head, cwd, runner: 'ci', python, log: (line, r) => {
       firstRuns.set(ciRows[index++].id, r); log(line, r);
     } });
     evaluation = assess(results);
-    const failed = blockingRows(evaluation);
+    // A row that could not start for want of a tool would not start on a retry either.
+    const failed = blockingRows(evaluation).filter(r => !r.missingTool);
     if (failed.length) {
       const retry = runRows({ rows: { ...measured, rows: measured.rows.filter(r => failed.some(f => f.id === r.id)) },
-        head, cwd, runner: 'ci', log });
+        head, cwd, runner: 'ci', python, log });
       // Missing measurements on retry must replace, never retain, the first measurement.
       for (const row of failed) delete results.results[row.id];
       Object.assign(results.results, retry.results);
@@ -69,7 +72,10 @@ function measure(cwd, head, base, pr) {
   console.log(renderTable(evaluation, { marker: 'golems-ratchet-prepush', title: 'Local CI rows (live-tier-freshness informational)' }));
   console.log(`ratchet: CI rows measured in ${((Date.now() - started) / 1000).toFixed(2)}s`);
   const failed = blockingRows(evaluation);
-  for (const row of failed) console.error(`ratchet: BLOCKED ${row.id} ${row.status}; local command: cd ${quote(cwd)} && ${row.command}`);
+  for (const row of failed) {
+    if (row.missingTool) console.error(`ratchet: BLOCKED ${row.id} ${row.status} ${row.missingTool}: ${row.detail}`);
+    else console.error(`ratchet: BLOCKED ${row.id} ${row.status}; local command: cd ${quote(cwd)} && ${row.command}`);
+  }
   if (failed.length || !evaluation.rows.length || evaluation.loosened.some(r => !r.ruled)) throw new Error('CI ratchet failed before push');
   console.log('ratchet: local CI gate PASS (live-tier-freshness informational)');
 }

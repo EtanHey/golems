@@ -19,7 +19,7 @@ for (const helper of [false, true]) {
         test: `bun test --no-env-file ${join(import.meta.dir, "llm-default-backend.test.ts")} --test-name-pattern 'eval children'`,
       } }));
       // The real hook also loads the ratchet entrypoint (empty stdin selects no refs here).
-      for (const file of ["ratchet/pre-push.mjs", "ratchet/run-rows.mjs", "ratchet/table.mjs", "hooks/machine-host.mjs"]) {
+      for (const file of ["ratchet/pre-push.mjs", "ratchet/run-rows.mjs", "ratchet/python-env.mjs", "ratchet/table.mjs", "hooks/machine-host.mjs"]) {
         const target = join(cwd, "scripts", file);
         mkdirSync(dirname(target), { recursive: true });
         copyFileSync(join(root, "scripts", file), target);

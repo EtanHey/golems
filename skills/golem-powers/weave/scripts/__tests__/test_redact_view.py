@@ -16,6 +16,7 @@ import privacy_gate
 import redact_projection
 import redact_view
 import view_pack
+from test_privacy_gate import attachment_cases, attachment_round2_cases, whole_link_wraps, wrap_controls
 
 CLI = SCRIPTS / "redact_view.py"
 LABEL = "U0001"
@@ -697,6 +698,76 @@ sys.exit(cli.main())
         values = [None, False, True, 1, -2, 0.0, 1e-7, 'א\n"\\', [], {}, {"z": [1, "漢"], "a": {}}]
         for value in [*values, values, {"items": values}]:
             self.assertEqual(redact_projection.encode(value), view_pack.encode(value))
+
+    def test_whole_link_wraps(self):
+        rules = redact_view.Rules({name: self.root / (redact_view.EXTRA if name == "shapes"
+                                  else redact_view.CORE) / (name + ".py")
+                                  for name in ("shapes", "redact-secrets", "redact-email")})
+        for kind, pos, text in whole_link_wraps():
+            with self.subTest(kind=kind, pos=pos):
+                masked = rules.mask(text, dict.fromkeys(redact_view.CLASSES, 0))
+                self.assertFalse("s" * 6 in masked)
+                self.assertTrue(masked.endswith("<redacted:widened>"))
+        for text in wrap_controls():
+            self.assertEqual(rules.mask(text, dict.fromkeys(redact_view.CLASSES, 0)), text)
+        _, link = next(attachment_cases())
+        self.assertFalse("s" * 6 in rules.mask(link.replace(".", "\n."),
+                                            dict.fromkeys(redact_view.CLASSES, 0)))
+
+    def test_attachment_round2_mask(self):
+        for label, text, suffix in attachment_round2_cases():
+            with self.subTest(case=label):
+                self.out = self.run_dir / ("round2-" + label)
+                self.out.mkdir(mode=0o700)
+                self.fixture("widened", text)
+                proof = self.invoke()
+                self.assertEqual(sum(proof["after"].values()), 0)
+                published = json.loads((self.out / LABEL / "view.json").read_text())
+                content = "".join(published["prefixes"])
+                self.assertFalse("Z" * 9 in content)
+                self.assertTrue(content.endswith(suffix))
+                if label == "second-link":
+                    self.assertEqual(proof["before"]["widened"], 2)
+
+    def test_attachment_review_cases_mask(self):
+        for label, text in attachment_cases():
+            with self.subTest(case=label):
+                self.out = self.run_dir / ("review-" + label)
+                self.out.mkdir(mode=0o700)
+                self.fixture("widened", text)
+                proof = self.invoke()
+                self.assertEqual(sum(proof["after"].values()), 0)
+                published = json.loads((self.out / LABEL / "view.json").read_text())
+                content = "".join(published["prefixes"])
+                self.assertFalse("s" * 43 in content)
+                if label == "next-line":
+                    self.assertIn("ordinary next line stays", content)
+
+    def test_attachment_links_publish_masked(self):
+        token = "a" * 256 + "." + "b" * 44
+        path = "/api/attachments/upload/"
+        cases = [path + token, "https://localhost" + path + token,
+                 (path + token).replace("/", "\\/"), path + token + "\n",
+                 path + token + " " + path + token,
+                 path + "a" * 100 + identifier() + "a" * 120 + "." + "b" * 44]
+        for number, text in enumerate(cases):
+            with self.subTest(case=number):
+                self.out = self.run_dir / f"private-{number}"
+                self.out.mkdir(mode=0o700)
+                self.fixture("widened", text)
+                proof = self.invoke()
+                self.assertGreater(proof["before"]["widened"], 0)
+                self.assertEqual(sum(proof["after"].values()), 0)
+                published = (self.out / LABEL / "view.json").read_text()
+                self.assertFalse("a" * 100 in published)
+                self.assertFalse("b" * 44 in published)
+
+    def test_plain_attachment_paths_unchanged(self):
+        text = "/api/attachments/upload/ userdata/attachments/example"
+        rules = redact_view.Rules({name: self.root / (redact_view.EXTRA if name == "shapes"
+                                  else redact_view.CORE) / (name + ".py")
+                                  for name in ("shapes", "redact-secrets", "redact-email")})
+        self.assertEqual(rules.mask(text, dict.fromkeys(redact_view.CLASSES, 0)), text)
 
     def test_dynamic(self):
         args = dict(q=secret())

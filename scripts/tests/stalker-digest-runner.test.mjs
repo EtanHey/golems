@@ -49,12 +49,17 @@ function options(root, workDir, timeoutMs = 30000) {
 
 test("persists bounded structural diagnostics when codex output contains prompt fragments", async () => {
   const fixtureData = await fixture("timeout", `
-import { writeFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 process.stderr.write("CLI_STDERR_STARTED\\n");
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 await new Promise((resolve) => process.stdout.write("x".repeat(70000) + input.slice(0, -2) + "y".repeat(70000), resolve));
-await writeFile("oversized-ready", "ready");
+// A file write creates the file before it fills it. Hold that empty moment open, so the reader
+// below must wait for the content and not only for the file (it read "" on CI at 821633ec).
+const marker = await open("oversized-ready", "w");
+await new Promise((resolve) => setTimeout(resolve, 200));
+await marker.writeFile("ready");
+await marker.close();
 process.stderr.write(input);
 setInterval(() => {}, 1000);`);
   const { root, workDir, executable } = fixtureData;
@@ -67,13 +72,16 @@ setInterval(() => {}, 1000);`);
     await Promise.all([timedOut, (async () => {
       const deadline = Date.now() + 30000;
       while (true) {
+        let content = null;
         try {
-          assert.equal(await readFile(join(root, "oversized-ready"), "utf8"), "ready");
-          break;
+          content = await readFile(join(root, "oversized-ready"), "utf8");
         } catch (error) {
-          if (error.code !== "ENOENT" || Date.now() >= deadline) throw error;
-          await delay(20);
+          if (error.code !== "ENOENT") throw error;
         }
+        if (content === "ready") break;
+        // Missing or not yet filled: wait. Anything else past the deadline is the failure.
+        if (Date.now() >= deadline) assert.fail(`oversized-ready never read "ready" (last read: ${JSON.stringify(content)})`);
+        await delay(20);
       }
     })()]);
   });

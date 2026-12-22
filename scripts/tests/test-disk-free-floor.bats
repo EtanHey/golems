@@ -54,7 +54,8 @@ load lib/worktree-gc-fixtures
       console.log(renderTable(table,{marker:"fixture"}));
       process.exit(table.ok?0:1);
     ' "$REPO_ROOT"
-  [ "$status" -eq 0 ]
+  # Print the table on failure: a row that could not run names its reason there (CANNOT RUN HERE).
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *'free_gb=13.958643712 floor=50 merged_worktrees=1 ceiling=25'* ]] || false
   [[ "$output" == *'measured health FAIL'* && "$output" == *'WARN (report-only)'* ]] || false
   [ -d "$eligible" ]

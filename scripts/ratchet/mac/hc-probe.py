@@ -53,7 +53,9 @@ def feed(hook, command, cwd, session):
     payload = json.dumps(dict(tool_name='Bash', tool_input=dict(command=command), cwd=cwd,
                               session_id=session, hook_event_name='PreToolUse'))
     started = time.monotonic()
-    run = subprocess.run(['sh', '-c', hook], input=payload, capture_output=True, text=True, timeout=60)
+    # The probe's own refusals are not agent refusals: keep them out of the guard's ledger.
+    env = {**os.environ, 'GOLEMS_GUARD_LEDGER_OFF': '1'}
+    run = subprocess.run(['sh', '-c', hook], input=payload, capture_output=True, text=True, timeout=60, env=env)
     out = run.stdout + run.stderr
     # Any other exit (a hook crash) is ALLOW: Claude Code treats a non-blocking hook error as allow.
     denied = run.returncode == 2 or '"deny"' in out or '"block"' in out

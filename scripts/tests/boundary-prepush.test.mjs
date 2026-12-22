@@ -6,7 +6,71 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { syncClones } from '../ci/boundary-clones.mjs';
 const checker = resolve('scripts/ci/boundary-prepush.mjs');
-const run = (cwd, cmd, args, input, env = process.env) => spawnSync(cmd, args, { cwd, input, env, encoding: 'utf8' });
+const run = (cwd, cmd, args, input, env = process.env, timeout) => spawnSync(cmd, args, { cwd, input, env, timeout, encoding: 'utf8' });
+
+const publicationCases = [
+  ['prose from #1656', '// Read the session' + ' transcript.', null],
+  ['Claude user record', JSON.stringify({
+    type: 'user', sessionId: 'fixture-session', message: { role: 'user', content: 'Synthetic message' },
+  }), 'push-raw-session'],
+  ['Codex record with reversed keys', JSON.stringify({
+    payload: { content: [], role: 'assistant', type: 'message' }, type: 'response_item', timestamp: '2026-01-01T00:00:00Z',
+  }), 'push-raw-session'],
+  ['Claude stream-json record', JSON.stringify({
+    type: 'assistant', session_id: 'fixture-session', message: { role: 'assistant', content: [] },
+  }), 'push-raw-session'],
+  ['trimmed Claude record with parent UUID', JSON.stringify({
+    type: 'user', parentUuid: 'fixture-parent', message: { role: 'user', content: 'Synthetic message' },
+  }), 'push-raw-session'],
+  ['Codex response item without a timestamp', JSON.stringify({
+    type: 'response_item', payload: { type: 'message', role: 'user', content: [] },
+  }), 'push-raw-session'],
+  ['metadata-free user wrapper', JSON.stringify({
+    type: 'user', message: { role: 'user', content: 'Synthetic message' },
+  }), null],
+  ['metadata-free tool result wrapper', JSON.stringify({
+    type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'Synthetic output' }] },
+  }), null],
+  ['grep-prefixed session record', 'fixture.jsonl:3:' + JSON.stringify({
+    type: 'user', sessionId: 'fixture-session', message: { role: 'user', content: 'Synthetic message' },
+  }), null],
+  ['reviewer Python dict', '{"role": "user", "content": prompt},', null],
+  ['existing Weave message example', '{"role": "user", "content": [{"type": "text", "text": "pick a garden"}]},', null],
+  ['existing model pin message example', '{"type": "assistant", "message": {"role": "assistant", "model": "claude-fable-5", "content": []}},', null],
+  ['one-megabyte line without a role', '{"sessionId":"fixture",' + '"content":[],'.repeat(80_000) + '"end":true}', null, 3000],
+  ['dash-encoded fixture path', 'const slug = "-' + 'Users-someowner-Gits-somerepo";', 'publication-operational-data'],
+  ['literal home path', '/' + 'Users/someowner/fixture', 'publication-operational-data'],
+  ['portable fixture path from #1655', 'const slug = "-Volumes-work-demo-repo";', null],
+];
+
+for (const [name, line, violation, timeout] of publicationCases) {
+  test('publication boundary vocabulary: ' + name, () => {
+    const root = mkdtempSync(join(tmpdir(), 'boundary-vocabulary-'));
+    const git = (...args) => {
+      const result = run(root, 'git', args);
+      assert.equal(result.status, 0);
+      return result.stdout.trim();
+    };
+    try {
+      git('init', '-q');
+      git('config', 'user.name', 'Fixture');
+      git('config', 'user.email', 'fixture@example.com');
+      git('commit', '--allow-empty', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD');
+      writeFileSync(join(root, 'candidate.txt'), line + '\n');
+      git('add', 'candidate.txt');
+      git('commit', '-qm', 'candidate');
+      const refs = `refs/heads/main ${git('rev-parse', 'HEAD')} refs/heads/main ${base}\n`;
+      const result = run(root, process.execPath, [checker], refs, process.env, timeout);
+      assert.ifError(result.error);
+      assert.equal(result.status, violation ? 1 : 0, result.stderr);
+      if (violation) assert.ok(result.stderr.includes(`publication violation (${violation}); content withheld`));
+      if (violation === 'publication-operational-data') assert.match(result.stderr, /use a portable fixture path/);
+      if (violation === 'push-raw-session') assert.match(result.stderr, /use a synthetic fixture without the session envelope/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
 test('real local push boundary, history, chain and drift', () => {
   const root = mkdtempSync(join(tmpdir(), 'boundary-test-'));
   const repo = join(root, 'clone'); mkdirSync(repo);

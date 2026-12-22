@@ -1,0 +1,5 @@
+# The ratchet's Python rows run on one interpreter with exactly these packages (python-env.mjs).
+# CI installs this file into the interpreter named by .python-version next to it, and locally the
+# ratchet builds a uv-managed environment from the same two files. Change a pin here only.
+pytest==9.2.0
+pyflakes==4.0.0
