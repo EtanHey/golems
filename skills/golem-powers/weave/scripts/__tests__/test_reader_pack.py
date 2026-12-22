@@ -244,6 +244,29 @@ class ReaderPackTests(unittest.TestCase):
         r = subprocess.run([sys.executable, str(SCRIPT), 'pack', str(self.chunk), str(self.root / 'new')], capture_output=True)
         self.assertEqual(r.returncode, 2)
 
+    def test_cli_unicode_quotes_stay_one_json_line(self):
+        for i, separator in enumerate(('\u2028', '\u2029', '\x85')):
+            self.data[0][2]['text'] = 'alpha' + separator + 'beta'
+            self.write()
+            out = self.root / f'unicode-{i}'
+            rp.pack(self.chunk, out)
+            findings = self.root / 'findings'
+            findings.write_text(json.dumps(self.finding(quote='alpha beta')))
+            result = subprocess.run([sys.executable, str(SCRIPT), 'expand', str(findings), str(out / 'row-map.json'), str(self.chunk)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            self.assertEqual(json.loads(result.stdout)['quote'], self.data[0][2]['text'])
+
+    def test_body_line_break_normalization(self):
+        for i, separator in enumerate(('\r\n', '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029')):
+            self.data[0][2]['text'] = 'alpha' + separator + 'beta'
+            self.write()
+            out = self.root / f'break-{i}'
+            rp.pack(self.chunk, out)
+            body = (out / 'body.txt').read_bytes().decode()
+            self.assertNotIn(separator, body)
+            self.assertIn('alpha\nbeta', body)
+
     def test_cli_counts_rejections_and_unknown_keys(self):
         rp.pack(self.chunk, self.out)
         findings = self.root / 'findings'

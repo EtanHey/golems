@@ -181,7 +181,6 @@ def expand_one(finding, source, rmap):
             for c in display(match.group()):
                 if c.isspace():
                     if chars and chars[-1] == ' ':
-                        spans[-1] = (spans[-1][0], match.end())
                         continue
                     c = ' '
                 chars.append(c)
@@ -235,7 +234,7 @@ def main():
         else:
             accepted, rejected = expand(args.findings, args.row_map, args.chunk)
             for finding in accepted:
-                print(json.dumps(finding, ensure_ascii=False))
+                print(json.dumps(finding))
             print(json.dumps({'accepted': len(accepted), 'rejected': rejected}), file=sys.stderr)
             return int(bool(rejected))
     except (ValueError, OSError, UnicodeError):

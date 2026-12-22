@@ -811,14 +811,16 @@ tool and the truncation flag, followed by raw text. Exact original timestamps
 are retained in the row map. Empty cut rows are omitted and counted unless
 their header carries the session date; row numbers remain stable. The default removes text from the closed transport
 tool list and repeated lines of at least 20 stripped characters; stdout reports
-all cut counts. Only lines bearing reserved markers are structure. In body text,
+all cut counts. Only U+27E6-marked row headers and the session block from `⟦sessions⟧`
+to its first blank line are structure. In body text,
 `⟦`/`⟧` display as `[[`/`]]`, and non-LF line breaks normalize to LF; stdout
-counts changed original characters (CRLF counts as two). Expansion compares the
+counts changed original characters (CRLF counts as one). Expansion compares the
 same display normalization on quotes and originals, then emits the exact original
 quote span for downstream checks. `--lossless` refuses text needing those changes;
 it preserves text, kind and truncation, and timestamps to the second in the body.
 An empty tool and a null tool share the same body representation; the map retains
 exact timestamps in both modes. A quote spanning a dedup cut can be rejected.
+A quote that drops or changes an invisible character is refused and counted.
 Quotes may be short substrings; no minimum length or word-boundary rule is added.
 Treat both outputs as private session material.
 
