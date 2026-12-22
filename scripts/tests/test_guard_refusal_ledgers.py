@@ -64,8 +64,8 @@ def home():
 
 
 def environment(home, **extra):
-    env = {k: v for k, v in os.environ.items() if k not in DROP}
-    return {**env, "HOME": str(home), **extra}
+    # A named allow-list: the hooks see only PATH, the scratch HOME and the case's own variables.
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), **extra}
 
 
 def payload(home, body, **extra):
