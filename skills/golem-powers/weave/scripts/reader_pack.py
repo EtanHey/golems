@@ -8,7 +8,14 @@ from pathlib import Path
 import re
 import sys
 
-MARK = re.compile(r'^⟦', re.M)
+BREAKS = re.compile(r'\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]')
+
+def display(text):
+    return BREAKS.sub('\n', text).replace('⟦', '[[').replace('⟧', ']]')
+
+def unsafe(value):
+    return any(c in '⟦⟧' or ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u2028\u2029' for c in value)
+
 KEYS = {'kind', 'tool', 'ts', 'text', 'raw_path', 'raw_line', 'unit_id', 'truncated'}
 TRANSPORT = {'wait', 'sleep', 'Monitor', 'mcp__t3-code__t3_attachment_prepare_upload',
              'mcp__t3-code__t3_thread_send_attachments', 'mcp__t3-code__t3_background_wait'}
@@ -28,12 +35,13 @@ def decode(value):
         return result
     try:
         return json.loads(value, object_pairs_hook=unique)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         raise Invalid('malformed_json') from None
 
 
 def rows(path):
     result = []
+    locations = set()
     for value in Path(path).read_text().split('\n'):
         if not value:
             continue
@@ -43,8 +51,11 @@ def rows(path):
             row = decode(raw)
             if not isinstance(row, dict) or set(row) != KEYS:
                 raise Invalid('row_keys')
-            if not sheet or any(c in sheet for c in ('\r', '⟦')) or int(line) < 1:
+            if not sheet or unsafe(sheet) or int(line) < 1:
                 raise Invalid('row_location')
+            if (sheet, int(line)) in locations:
+                raise Invalid('duplicate_location')
+            locations.add((sheet, int(line)))
             for key in ('kind', 'text', 'raw_path', 'unit_id'):
                 if not isinstance(row[key], str):
                     raise Invalid('row_type')
@@ -55,16 +66,12 @@ def rows(path):
                     raise Invalid('row_type')
             if type(row['raw_line']) is not int or row['raw_line'] < 1 or type(row['truncated']) is not bool:
                 raise Invalid('row_type')
-            if any(any(c in (row[k] or '') for c in ('\n', '\r', '›')) for k in ('kind', 'tool')):
+            if any(unsafe(row[k] or '') for k in ('tool', 'raw_path', 'unit_id')) or '›' in (row['tool'] or ''):
                 raise Invalid('header_injection')
             if not re.fullmatch(r'[a-z_]+', row['kind']):
                 raise Invalid('invalid_kind')
             if row['ts'] and not re.match(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', row['ts']):
                 raise Invalid('invalid_timestamp')
-            if any(c in row['raw_path'] for c in ('\n', '\r', '⟦')):
-                raise Invalid('session_header_injection')
-            if MARK.search(row['text']):
-                raise Invalid('row_marker')
             result.append((sheet, int(line), row))
         except (ValueError, TypeError, KeyError):
             raise Invalid('invalid_row') from None
@@ -80,11 +87,16 @@ def mapping(source):
 def pack(chunk, out, lossless=False):
     source = rows(chunk)  # validate everything before publishing any output
     sessions, seen, body, days = {}, set(), [], {}
-    cuts = collections.Counter(transport_rows=0, duplicate_lines=0, omitted_rows=0)
+    cuts = collections.Counter(transport_rows=0, duplicate_lines=0, omitted_rows=0, changed_characters=0)
     for i, (sheet, line, row) in enumerate(source, 1):
         identity = (sheet, row['raw_path'], row['unit_id'])
         session = sessions.setdefault(identity, f'S{len(sessions) + 1}')
         text = row['text']
+        changed = sum(1 for c in text if c in '⟦⟧' or BREAKS.fullmatch(c))
+        if lossless and changed:
+            raise Invalid('lossless_text_change')
+        cuts['changed_characters'] += changed
+        text = display(text)
         if not lossless:
             if row['kind'] in ('tool_call', 'tool_result') and row['tool'] in TRANSPORT:
                 if text:
@@ -119,8 +131,10 @@ def pack(chunk, out, lossless=False):
             body.append(header + '\n' + text)
         else:
             cuts['omitted_rows'] += 1
-    header = 'Sessions in this chunk:\n' + '\n'.join(
-        f'{v} = {k[0]} | {k[1]}' for k, v in sessions.items())
+    counts = collections.Counter((k[0], k[1]) for k in sessions)
+    header = '⟦sessions⟧ Sessions in this chunk:\n' + '\n'.join(
+        f'{v} = {k[0]} | {k[1]}' + (f' | {k[2]}' if counts[k[:2]] > 1 else '')
+        for k, v in sessions.items())
     output = Path(out)
     output.mkdir(mode=0o700, parents=False, exist_ok=False)
     artifacts = {'body.txt': header + '\n\n' + '\n'.join(body) + '\n',
@@ -157,13 +171,32 @@ def expand_one(finding, source, rmap):
             raise Invalid('sheet_gap')
     if any(not isinstance(finding[k], str) for k in ('question_id', 'claim', 'quote', 'confidence')):
         raise Invalid('finding_type')
-    quote = normal(finding['quote'])
-    if not quote or not any(quote in normal(source[i - 1][2]['text']) for i in range(a, b + 1)):
+    quote = normal(display(finding['quote']))
+    original_quote = None
+    for i in range(a, b + 1):
+        original = source[i - 1][2]['text']
+        # Map each normalized display character back to its original span.
+        chars, spans = [], []
+        for match in re.finditer(r'\r\n|.', original, re.S):
+            for c in display(match.group()):
+                if c.isspace():
+                    if chars and chars[-1] == ' ':
+                        spans[-1] = (spans[-1][0], match.end())
+                        continue
+                    c = ' '
+                chars.append(c)
+                spans.append((match.start(), match.end()))
+        at = ''.join(chars).find(quote) if quote else -1
+        if at >= 0:
+            original_quote = original[spans[at][0]:spans[at + len(quote) - 1][1]]
+            break
+    if original_quote is None:
         raise Invalid('quote_mismatch')
     result = {k: finding[k] for k in ('question_id', 'claim', 'quote', 'confidence')}
+    result['quote'] = original_quote
     result.update({k: v for k, v in x.items() if k != 'ts'})
     result.pop('line')
-    result.update(line_start=x['line'], line_end=selected[-1]['line'])
+    result.update(line_start=x['line'], line_end=selected[-1]['line'], raw_line_end=selected[-1]['raw_line'])
     return result
 
 

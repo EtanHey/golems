@@ -806,12 +806,20 @@ tree-wf-review-priorart.md:37-38; tree-wf-review-design.md:54-57,84-87]
 Use `scripts/reader_pack.py pack CHUNK OUT_DIR` when a reader needs condensed
 `sheet:line|JSON` rows with repeated source metadata factored out. It creates
 `body.txt` and `row-map.json` (0600) in a new directory (0700). Session headers
-identify sheet, raw path and unit; numbered headers carry date (only when changed), time to the second, kind,
+identify sheet and raw path (plus unit id when those paths are shared); numbered headers carry date (only when changed), time to the second, kind,
 tool and the truncation flag, followed by raw text. Exact original timestamps
 are retained in the row map. Empty cut rows are omitted and counted unless
 their header carries the session date; row numbers remain stable. The default removes text from the closed transport
 tool list and repeated lines of at least 20 stripped characters; stdout reports
-both cut counts. Use `--lossless` to preserve every text and timestamp value.
+all cut counts. Only lines bearing reserved markers are structure. In body text,
+`⟦`/`⟧` display as `[[`/`]]`, and non-LF line breaks normalize to LF; stdout
+counts changed original characters (CRLF counts as two). Expansion compares the
+same display normalization on quotes and originals, then emits the exact original
+quote span for downstream checks. `--lossless` refuses text needing those changes;
+it preserves text, kind and truncation, and timestamps to the second in the body.
+An empty tool and a null tool share the same body representation; the map retains
+exact timestamps in both modes. A quote spanning a dedup cut can be rejected.
+Quotes may be short substrings; no minimum length or word-boundary rule is added.
 Treat both outputs as private session material.
 
 Readers emit JSONL findings with `question_id`, `claim`, `quote`, `rows: [first,
@@ -823,5 +831,7 @@ sheet, raw path and unit; sheet gaps are rejected rather than implying evidence
 from omitted rows. Quotes must occur in one cited original row after whitespace
 normalization. stderr counts accepted findings and each rejection reason; any
 rejection exits 1. Invalid chunk/map/output exits 2 without printing row text.
-Unknown fields and line-start row markers fail closed. This is a manual input
+Unknown fields, duplicate sheet locations, and structural/control characters in
+source identifiers fail closed. `raw_line` denotes the first cited row and
+`raw_line_end` the last; intervening raw records need not be consecutive. This is a manual input
 adapter; it does not change dispatch or existing readers automatically.
