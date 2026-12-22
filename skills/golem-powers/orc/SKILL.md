@@ -131,9 +131,8 @@ Four standing lines — encode in every collab gate, succession brief, and opera
 3. **Consent-override path** — Every gate that protects operator attention MUST expose a clear override. Gates protect attention, not operator authority.
 4. **30-min stall sweep** — Maintain a periodic sweep on top of event monitors. **Recreate it on every generation succession** because session-local monitors die with the outgoing orc. The sweep and any inbox triage follow [/large-plan collab § Status and wakes](../large-plan/workflows/collab.md#status-and-wakes) item 7: a lead's terminal line wakes orc in the same run, whatever the digest slot; a lead awaiting verification is never snoozed or settled (orc is woken to verify), and that wins over the 2-hour snooze for any other thread whose worktree is still in use.
 
-**Approval/comms doctrine (gen-18 Track 1 #7):** visual gates use `SendUserFile` and explicit operator confirmation; a green, reviewed PR
-is merged under `/pr-loop`'s merge rule (§ Hard Gates) instead of parked for the operator, and a PR that rule does not yet allow
-waits for what it lacks; incident responses lead with operator framing before logs.
+**Approval/comms doctrine (gen-18 Track 1 #7):** visual gates use `SendUserFile` and explicit operator confirmation, CI-green in-policy PRs
+are admin-merged instead of parked for the operator, and incident responses lead with operator framing before logs.
 
 **Completion reporting:** report completed deliverables, hard blockers requiring
 operator action, and urgent errors in the lane's existing inline output and
