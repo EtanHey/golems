@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { execute, fleetDir } from './fleet-runtime.mjs';
 import { repositories, worktrees, inspect, latest, git } from './worktree-state.mjs';
 import { closeWorktree, cleanOutputs } from './worktree-closeout.mjs';
-import { stackHold, loadPullRequests, liveReferences } from './worktree-preservation.mjs';
+import { stackHold, loadPullRequests, liveReferences, worktreeKeep } from './worktree-preservation.mjs';
 export function sweep(roots, state = {}, now = Date.now(), log = () => {}) {
   const next = structuredClone(state); next.warned ??= {}; const posts = [];
   for (const repo of repositories(roots)) {
@@ -16,6 +16,9 @@ export function sweep(roots, state = {}, now = Date.now(), log = () => {}) {
     const path = tree.worktree;
     if (resolve(path) === resolve(repo) || tree.locked || tree.prunable) continue;
     try {
+      const marker = worktreeKeep(path, now);
+      if (marker.detail) log(`${marker.held ? 'kept: ' : ''}${path}: ${marker.detail}`);
+      if (marker.held) continue;
       const hold=stackHold(path, tree.branch?.replace('refs/heads/', ''), prs);
       const before = inspect(path, prs); const age = now - latest(path);
       if (before.dirty || !before.pushed) {
@@ -36,6 +39,8 @@ export function sweep(roots, state = {}, now = Date.now(), log = () => {}) {
       cleanOutputs(path,true);
       const final=inspect(path,prs);
       if(final.dirty||!final.pushed||final.head!==before.head||latest(path)>now-12*3600000)continue;
+      const beforeCleanup = worktreeKeep(path, now);
+      if (beforeCleanup.held) { log(`kept: ${path}: ${beforeCleanup.detail}`); continue; }
       const freed=cleanOutputs(path); if(freed)log('cleaned build bytes '+freed+' from '+path);
 
     } catch { log('retained (inspection/removal failed) ' + path); }

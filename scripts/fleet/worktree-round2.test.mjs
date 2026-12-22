@@ -31,6 +31,17 @@ function fixture(t) {
  return {dir,repo,wt,bin,data,run,merged};
 }
 for(const mode of ['closeout','sweeper']) {
+ test(`${mode}: KEEP marker retains a merged worktree and its build output`,t=>{
+  const f=fixture(t);f.merged();
+  const output=path.join(f.wt,'node_modules');fs.mkdirSync(output);ageTree(f.wt);
+  const admin=g(f.wt,'rev-parse','--absolute-git-dir');
+  const expires=new Date(Date.now()+86400000).toISOString().replace(/\.\d{3}Z$/,'Z');
+  fs.writeFileSync(path.join(admin,'golems-keep.json'),JSON.stringify({who:'fixture worker',why:'release handoff',expires}));
+  const r=f.run(mode);
+  assert.equal(r.status,0,r.stderr);
+  assert.ok(fs.existsSync(output),r.stdout);
+  assert.match(r.stdout,/KEEP marker.*fixture worker.*release handoff/);
+ });
  test(`${mode}: fresh origin/main tree with plan and no PR is kept`,t=>{const f=fixture(t),r=f.run(mode);assert.equal(r.status,0,r.stderr);assert.ok(fs.existsSync(path.join(f.wt,'docs.local/plan.md')));});
  for(const kind of ['merge','squash','rebase'])test(`${mode}: ${kind} PR with pruned remote branch closes`,t=>{const f=fixture(t);f.merged(kind);const r=f.run(mode);assert.equal(r.status,0,r.stderr);assert.ok(!fs.existsSync(f.wt),r.stdout);});
  test(`${mode}: fresh merged PR is kept`,t=>{const f=fixture(t);f.merged();fs.writeFileSync(path.join(f.wt,'docs.local/plan.md'),'recent');f.run(mode);assert.ok(fs.existsSync(f.wt));});
@@ -43,6 +54,28 @@ for(const mode of ['closeout','sweeper']) {
  });
 }
 test('no-PR origin/main ancestry is not merged PR evidence', async t=>{const f=fixture(t);const {inspect}=await import('./worktree-state.mjs');assert.equal(inspect(f.wt,[]).merged,false);});
+test('KEEP marker lookup fails closed on a filesystem error', async t=>{
+ const f=fixture(t);
+ const {worktreeKeep}=await import('./worktree-preservation.mjs');
+ const marker=path.join(g(f.wt,'rev-parse','--absolute-git-dir'),'golems-keep.json');
+ const lstat=fs.lstatSync;
+ t.mock.method(fs,'lstatSync',(target,...args)=>{
+  if(target===marker) throw Object.assign(new Error('fixture I/O error'),{code:'EIO'});
+  return lstat(target,...args);
+ });
+ assert.deepEqual(worktreeKeep(f.wt,Date.now()),{held:true,detail:'WARNING: KEEP marker status unavailable'});
+});
+test('closeout retains worktree when KEEP checker exits unexpectedly',t=>{
+ const f=fixture(t);f.merged();
+ const admin=g(f.wt,'rev-parse','--absolute-git-dir');
+ fs.writeFileSync(path.join(admin,'golems-keep.json'),'{}');
+ fs.writeFileSync(path.join(f.bin,'python3'),'#!/bin/sh\nexit 2\n',{mode:0o755});
+ const result=f.run('closeout');
+ assert.equal(result.status,0,result.stderr);
+ assert.deepEqual(JSON.parse(result.stdout),{
+  path:fs.realpathSync(f.wt),reason:'WARNING: KEEP marker status unavailable',worktree:'kept',
+ });
+});
 test('final full inspect catches private data written during output cleanup', async t=>{
  const f=fixture(t);f.merged();fs.mkdirSync(path.join(f.wt,'node_modules'));ageTree(f.wt);
  const {closeWorktree}=await import('./worktree-closeout.mjs');const head=g(f.wt,'rev-parse','HEAD'),rm=fs.rmSync,output=path.join(fs.realpathSync(f.wt),'node_modules');

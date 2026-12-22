@@ -16,7 +16,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 // Stdlib modules hooks import at top level or lazily (runpy, parsers, helpers).
 const SHADOWED = ["json", "re", "ast", "fnmatch", "hashlib", "shlex", "subprocess", "datetime", "pathlib", "glob",
-  "signal", "tempfile", "uuid", "traceback", "dataclasses", "argparse", "socket", "contextlib", "io", "typing",
+  "signal", "sqlite3", "tempfile", "uuid", "traceback", "dataclasses", "argparse", "socket", "contextlib", "io", "typing",
   "functools", "collections", "pkgutil", "warnings", "stat", "time", "base64", "urllib", "importlib", "textwrap"];
 
 // Deny inputs where the hook has one; otherwise an ordinary event (the planted code must still never run).
@@ -25,6 +25,8 @@ const PAYLOADS = {
   "heredoc-guard": { tool_name: "Bash", tool_input: { command: "echo ok" } },
   "antigravity-brief-gate": { tool_name: "mcp__t3-code__delegate_task", deny: true,
     tool_input: { task: "npm install", target: { providerInstanceId: "antigravity" } } },
+  "thread-group-gate": { tool_name: "mcp__t3-code__t3_thread_group", deny: true,
+    tool_input: { action: "group", group: { id: "domain-id", name: "Infrastructure" } } },
   "secret-read-guard": { tool_name: "Bash", tool_input: { command: "printenv" }, deny: true },
   "human-confirm-gate": { tool_name: "Bash", tool_input: { command: "git push -f origin main" }, deny: true },
   "block-dangerous-commands": { tool_name: "Bash", tool_input: { command: "open -a \"Google Chrome\"" }, deny: true },

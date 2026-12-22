@@ -124,37 +124,21 @@ Worktree bases and the single post-launch preparation read follow the canonical
   "Read and follow" into the old child: waking a cold child re-reads its whole context uncached
   (Claude 7.4M + Codex 0.4M tokens a week, cache audit 2026-10-19). A same-PR fix round inside the
   window may still reuse the child (SKILL.md § Lead Topology #5).
+- When a lane arms a `schedule_task`, record its `scheduledTaskId` in the plan
+  ([large-plan § At every turn end](../../large-plan/SKILL.md#at-every-turn-end-lead)). The close-out in § 4 uses
+  that record to check eligibility.
 
 ### Thread groups
 
-> "one group per domain, holding that domain's lead AND its threads" (orc, 2026-12-08 22:18 IST).
-> "no no orc needs to be first line, triage is snoozed when not working - no?" (Etan via orc, 2026-12-08 22:19 IST).
-> "you and coach that is" (Etan via orc, 2026-12-08 22:20 IST).
-> "The domain-group shape applies to what you add." (orc, 2026-12-08 22:22 IST, on Etan's "Leads" group).
-
-- Use one group named for the domain (for example, VoiceLayer, BrainLayer, T3 Code, skills/golems,
-  tokenlayer, madafbotim, audio dashboard or weave) for new workers, reviewers and delegate children
-  across projects and Macs. Orc and coach are pinned and ungrouped on the first line. Never group orc
-  or coach, or move, message or wake coach. Triage stays ungrouped. Do not create a "Fleet" group.
-- Find the domain group by name in `t3_thread_list` and reuse its `{id, name}` across Macs. If absent,
-  use a new UUID and the domain name. An ungrouped, agent-created lead joins its domain group
-  before dispatch. A lead already in a group, including "Leads", stays there. Never rename, empty or
-  delete a group you did not create.
-- At dispatch, change group membership only for new threads you dispatch, plus the ungrouped
-  agent-created lead joining its domain group as above. Never change a `createdBy: "user"` thread.
-  Same-Mac `delegate_task` and `t3_thread_launch` children inherit the caller's group:
-  - Already in the domain group: no group call.
-  - Inherited a different group: `t3_thread_group` with `action: "ungroup"` on the child, then
-    `action: "group"` on that child with the domain group's `{id, name}`. Each thread can belong to
-    one group, with no nesting.
-  - Arrived ungrouped: call `t3_thread_group {action: "group", threadId, environmentId, group: {id, name}}`.
-    An other-Mac child arrives ungrouped. Pass that Mac's `environmentId`.
-- An ungrouped caller's `t3_thread_launch` puts the new thread and the caller itself into a new group
-  named after the caller (orc, 2026-12-08 22:38 IST: orc had to ungroup itself). Right after such a
-  launch, move the new thread by the cases above, then ungroup the caller if it stays ungrouped (orc).
-  An ungrouped lead avoids this by joining its domain group before it dispatches.
-- Leave a group as is once all its threads are settled. Settled threads leave the sidebar and the
-  group tool has no delete action.
+- A lead stays ungrouped until it has a top-level worker running or awaiting review. Use one group
+  for the lead and those workers. Name it for the domain. Never use a thread title as the group name.
+- Grouping works only for threads on this Mac, so the gate refuses `group` with a linked
+  `environmentId` and a worker on the other Mac stays ungrouped.
+- Delegate children already nest under their parent and stay ungrouped. Agents never group orc,
+  triage, coach or any owner-created thread, including a lead with active workers.
+- Ungroup workers as they settle. When the last worker settles, the lead ungroups itself in the same
+  turn. If T3 creates a group at launch that breaks these rules, use `t3_thread_group` with
+  `action: "ungroup"` to remove the agent-managed memberships.
 
 ## 3. Wait
 
@@ -166,6 +150,15 @@ Worktree bases and the single post-launch preparation read follow the canonical
   background-watcher interval), keep the delay inside the seat's cache window: ≤50 min on a Claude
   seat, ≤25 min on a Codex seat. Never 3600 s: wakes past the window cost Claude 7.4M tokens a week
   (20 busts; 35 Monitor arms at 3600 s, cache audit 2026-10-19). Prefer the completion notification. A one-shot `schedule_task` for a duty at a set time is not a polling timer and is outside this delay cap.
+- Reading a finished child yourself uses up its wake. When its final result reaches you through
+  `task_status`, a `delegate_task` wait, or a `t3_thread_read` page that shows it, T3 marks the task
+  read (`acknowledged`) and sends no completion wake for it. A wake already queued drops that child,
+  and is cancelled once every child in it has been read. So a peek at a finished child before its
+  wake replaces the wake: act on what you read in that turn, because nothing wakes you for it later.
+  Reading a child that is still running, `t3_thread_wait` and `task_cancel` mark nothing.
+  Source: T3 upstream `ac042a2c86e`, `OrchestratorMcpService.ts:2397-2428,2518-2545,4236-4251`
+  (the reads that mark it), `:3566,4327-4391` (the ones that don't), `Orchestrator.ts:17491-17503`
+  (no wake once read) and `stories/DelegatedTasks.story.ts:80-122` (a queued wake rewritten, then cancelled).
 
 ## 4. On wake: verify, relay, settle
 
@@ -197,6 +190,20 @@ Worktree bases and the single post-launch preparation read follow the canonical
   receipt's removal proof that the path is absent from `git worktree list --porcelain`.
   Preserve dirty files or local-only commits; the receipt names the path, reason, and lead escalated to
   (`/pr-loop` § Cleanup Receipt). Neither proof nor an escalated exception = invalid receipt.
+- **Cancel the lane's scheduled runs.** Before a lane settles, whoever closes it (the worker as its
+  last step before DONE, else the lead before settle) runs `list_scheduled_tasks` on each Mac and
+  project the lane scheduled in. It calls `delete_scheduled_task` on each task the lane created
+  that has no purpose once the lane ends, such as an hourly re-check of a hunt that is over. The
+  list does not say who created a task: match it against the `scheduledTaskId`s the plan recorded
+  (§ 2). Leave these alone:
+  - a schedule the owner created;
+  - a schedule the lane did not record;
+  - one whose runs still have a purpose. A scheduled-task thread ending a run snoozes to its
+    next run and cancels nothing (SKILL.md § T3-native dispatch #10).
+
+  The DONE line names them: `schedules cancelled: <ids>` or `schedules cancelled: none`. Why: a
+  finished lane left its hourly runs going ("I should have stopped them when the hunt ended", a
+  captain thread's close-out, relayed by orc 2026-12-20).
 - Then `task_cancel` the `taskId`, `unwatch_pull_request` its PR, and `t3_thread_organize {action: "settle", threadId: <childThreadId>}`.
   Never omit threadId: an omitted threadId settles the calling lead thread.
   See /agent-routing § Goal Contract for provider release timing and the worktree caveat.
