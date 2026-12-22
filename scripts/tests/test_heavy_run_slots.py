@@ -94,6 +94,19 @@ class LaneTests(unittest.TestCase):
                 return record['pgid']
         self.fail('missing fixture workload receipt')
 
+    def wait_for_group_exit(self, group):
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                # macOS can still reserve the group for unreaped processes.
+                pass
+            self.assertLess(time.monotonic(), deadline, f'fixture process group {group} did not exit')
+            time.sleep(.01)
+
     def test_dead_slot_alarm_and_release(self):
         inbox = self.home / 'inbox.md'
         inbox.touch()
@@ -270,14 +283,7 @@ class LaneTests(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
             self.finish(child)
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                os.killpg(pgid, 0)
-            except ProcessLookupError:
-                break
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(.01)
+        self.wait_for_group_exit(pgid)
         if slot.name == '.m4-heavy.lock':
             self.env['GOLEMS_HEAVY_INBOX'] = str(self.home)  # A directory cannot be appended to.
             self.env['FIXTURE_CLOCK_OFFSET'] = '0'
@@ -346,14 +352,7 @@ class LaneTests(unittest.TestCase):
             child.kill()
             child.wait(timeout=5)
             os.killpg(group, signal.SIGKILL)
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    os.killpg(group, 0)
-                except ProcessLookupError:
-                    break
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(.01)
+            self.wait_for_group_exit(group)
             refusal = self.try_release(slot.name)
             self.assertIn('live workload marker', refusal.stderr)
             self.assertTrue(slot.exists())
