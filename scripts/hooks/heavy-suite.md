@@ -248,8 +248,18 @@ same cleanup. For direct heavy-suite flock callers, SIGKILL releases kernel
 descriptors. With a mkdir slot, waiters record the first time the owner is
 observed dead and send one alarm per owner after an hour, even when a different
 slot is free. The configured inbox comes from `GOLEMS_HEAVY_INBOX` or one
-absolute path in `~/.config/golems/heavy-run-inbox`. Without a writable inbox,
+absolute path in `~/.config/heavy-run/inbox`. Without a writable inbox,
 heavy-run prints the alarm on stderr and retries delivery on a later sweep.
+A missing inbox file is never created. Delivery runs after the FIFO lock is
+released, so a slow inbox does not hold the lock; the delivering waiter keeps
+its FIFO place, so waiters behind it still wait for its turn, and a slot it took
+in the same pass stays held until delivery returns or the waiter is killed.
+A delivering waiter holds the owner's `dead-<token>` directory flock and the inbox
+flock from its final `.sent` check through creating `.sent`, so concurrent
+waiters post one alarm per owner even across an inbox rotation; the per-owner
+marker line covers a waiter killed before it marked `.sent`. The sweep removes a
+`dead-*` record from the queue directory once its owner holds no slot, and
+keeps every record while any slot owner is unreadable.
 
 `heavy-run --release-dead SLOT` accepts a local slot name. It requires a dead
 wrapper, exactly one readable run receipt matching the owner and slot, an exited

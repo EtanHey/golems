@@ -41,6 +41,10 @@ class MissingWorkloadProof(ValueError):
     """The dead owner left no receipt identifying a workload process group."""
 
 
+class RetryLater(ValueError):
+    """The workload check refused for now; the same command may succeed later."""
+
+
 def interrupted(signum, frame):
     raise Cancelled(signum)
 
@@ -160,14 +164,29 @@ def matching_receipt(home, name, owner):
 
 
 def verify_dead_workload(home, name, owner):
-    wrapper = heavy_queue.identity_status(int(owner['pid']), owner.get('pid_start'))
+    """Refuse unless the owner's workload has exited.
+
+    RetryLater: a process is live or cannot be verified now, so waiting can help.
+    Any other ValueError or OSError: the owner or receipt record itself is wrong,
+    and waiting cannot change it."""
+    pid, start = int(owner['pid']), owner.get('pid_start')
+    if not 0 < pid <= 2**31 - 1 or not re.fullmatch(heavy_queue.START_TOKEN, start or ''):
+        raise ValueError('owner has an invalid PID or process birth token')
+    wrapper = heavy_queue.identity_status(pid, start)
     if wrapper != 'stale':
-        raise ValueError(f'wrapper identity is {wrapper}')
+        raise RetryLater(f'wrapper identity is {wrapper}')
     receipt, birth = matching_receipt(home, name, owner)
+    try:
+        workload_exited(receipt, birth)
+    except (OSError, proc.ProcIdentityUnavailable) as error:
+        raise RetryLater(f'cannot verify workload processes: {error}') from error
+
+
+def workload_exited(receipt, birth):
     pgid = receipt['pgid']
     leader = heavy_queue.process_identity_status(pgid, proc.birth_token(birth))
     if leader not in ('gone', 'reused'):
-        raise ValueError(f'workload leader is {leader}')
+        raise RetryLater(f'workload leader is {leader}')
 
     # SID and PGID were both set to the trampoline PID by start_new_session.
     # Check the whole session, including processes that started their own group.
@@ -181,42 +200,77 @@ def verify_dead_workload(home, name, owner):
             except ProcessLookupError:
                 continue
             if sid == pgid or group == pgid:
-                raise ValueError(f'live workload process group or session (pid {pid})')
+                raise RetryLater(f'live workload process group or session (pid {pid})')
         if pid in snapshot.unavailable:
             if snapshot.unavailable[pid].reason == 'gone':
                 continue
-            raise ValueError(f'cannot verify process identity (pid {pid})')
+            raise RetryLater(f'cannot verify process identity (pid {pid})')
         _, _, started, uid, _ = snapshot[pid]
         if uid != os.geteuid() or started < birth:
             continue
         marker = proc.owned(pid, b'GOLEMS_HEAVY_SUITE_ID', receipt['suite_id'].encode())
         if marker is True:
-            raise ValueError(f'live workload marker (pid {pid})')
+            raise RetryLater(f'live workload marker (pid {pid})')
         if isinstance(marker, proc.Unknown) and marker.reason not in ('hidden', 'permission', 'other-uid'):
-            raise ValueError(f'cannot verify workload marker (pid {pid}, {marker.reason})')
+            raise RetryLater(f'cannot verify workload marker (pid {pid}, {marker.reason})')
     if leader == 'reused':
         return
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return
-    raise ValueError('workload process group is live')
+    raise RetryLater('workload process group is live')
 
 
-def append_regular(path, text, *, create=False, alarm_id=None):
+def retry_hint(name):
+    return f'try again later: heavy-run --release-dead {name}'
+
+
+def write_synced(fd, text):
+    with os.fdopen(os.dup(fd), 'a') as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def append_regular(path, text, *, create=False):
     flags = os.O_NONBLOCK | (os.O_WRONLY | os.O_CREAT if create else os.O_RDWR)
     with heavy_queue.open_fd(path, flags | os.O_APPEND) as fd:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError('destination is not a regular file')
-        if alarm_id is not None:
+        write_synced(fd, text)
+
+
+def post_alarm(inbox, text, alarm_id, state, token):
+    """Post one owner's alarm at most once, even across an inbox rotation.
+
+    The owner's dead-* directory lock and the inbox flock are both held from the
+    .sent check through creating .sent. That check is the one that counts: a
+    waiter that found the alarm due earlier may find it posted by now."""
+    first = 'dead-' + token
+    try:
+        entry = os.open(first, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=state)
+    except FileNotFoundError:
+        return  # The owner left its slot and its records were removed: nothing to report.
+    try:
+        fcntl.flock(entry, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with heavy_queue.open_fd(inbox, os.O_RDWR | os.O_NONBLOCK | os.O_APPEND) as fd:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError('destination is not a regular file')
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with os.fdopen(os.dup(fd), 'rb') as inbox:
-                if any(alarm_id == line.strip() for line in inbox):
-                    return
-        with os.fdopen(os.dup(fd), 'a') as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
+            try:
+                os.stat(first + '.sent', dir_fd=state, follow_symlinks=False)
+                return
+            except FileNotFoundError:
+                pass
+            with os.fdopen(os.dup(fd), 'rb') as stream:
+                posted = any(alarm_id == line.strip() for line in stream)
+            if not posted:  # A waiter killed before marking .sent left its line here.
+                write_synced(fd, text)
+            with heavy_queue.open_fd(first + '.sent', os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=state):
+                pass
+    finally:
+        os.close(entry)
 
 
 def release_dead(name, notice):
@@ -230,7 +284,10 @@ def release_dead(name, notice):
             # Claim the inode. Once rename lets mkdir take a new slot, no cleanup
             # touches that pathname again. A second release holding an old fd
             # must also prove the name still refers to its claimed inode.
-            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RetryLater(f'another release is claiming this slot ({error})') from error
             confirmed, data = slot_owner(directory)
             if confirmed != owner or not os.path.samestat(path.lstat(), os.fstat(directory)):
                 raise ValueError('slot owner changed during claim')
@@ -252,9 +309,16 @@ def release_dead(name, notice):
                 notice(f'WARNING could not clean up retired dead slot: {error}')
         notice(f'released dead slot {name}')
         return 0
+    except RetryLater as error:
+        notice(f'release refused: {error}; {retry_hint(name)}')
+        return 75
     except (OSError, ValueError, proc.ProcIdentityUnavailable, subprocess.SubprocessError) as error:
         notice(f'release refused: {error}')
         return 75
+
+
+INBOX_SETTING = '.config/heavy-run/inbox'
+DEAD_ENTRY = re.compile(r'dead-([a-f0-9]{32})(\.sent)?')
 
 
 def configured_inbox(home):
@@ -262,21 +326,20 @@ def configured_inbox(home):
     if override:
         return Path(override)
     try:
-        lines = regular_read(None, home / '.config/golems/heavy-run-inbox', 4096).decode().splitlines()
+        lines = regular_read(None, home / INBOX_SETTING, 4096).decode().splitlines()
     except FileNotFoundError:
         return None
     if len(lines) != 1 or not Path(lines[0]).is_absolute():
-        raise ValueError('heavy-run-inbox must contain one absolute file path')
+        raise ValueError(f'~/{INBOX_SETTING} must contain one absolute file path')
     return Path(lines[0])
 
 
-def alarm_dead(path, owner, state, notice):
-    now = time.time()
+def alarm_due(owner, state):
+    """Under the queue lock: record first observation; True once an alarm is due."""
     first = 'dead-' + owner['token']
-    sent = first + '.sent'
     try:
-        os.stat(sent, dir_fd=state, follow_symlinks=False)
-        return
+        os.stat(first + '.sent', dir_fd=state, follow_symlinks=False)
+        return False
     except FileNotFoundError:
         pass
     try:
@@ -285,17 +348,44 @@ def alarm_dead(path, owner, state, notice):
         # Creation records first observation in one operation, even if the
         # waiter dies before it can write or flush any state.
         os.mkdir(first, mode=0o700, dir_fd=state)
+        return False
+    return time.time() - observed > 3600
+
+
+def forget_released(state, held, notice):
+    """Under the queue lock: drop dead-* entries of owners that hold no slot now."""
+    for name in os.listdir(state):
+        match = DEAD_ENTRY.fullmatch(name)
+        if match is None or match[1] in held:
+            continue
+        try:
+            if match[2]:
+                os.unlink(name, dir_fd=state)
+            else:
+                os.rmdir(name, dir_fd=state)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            notice(f'WARNING could not remove dead-slot state {name}: {error}')
+
+
+def alarm_dead(path, owner, state, notice):
+    """After the queue lock: post one alarm to the inbox, then mark it sent."""
+    now = time.time()
+    try:
+        # A cheap early skip before the process snapshot; post_alarm checks again under its locks.
+        os.stat('dead-' + owner['token'] + '.sent', dir_fd=state, follow_symlinks=False)
         return
-    if now - observed <= 3600:
-        return
+    except FileNotFoundError:
+        pass
     command = f'heavy-run --release-dead {path.name}'
     try:
         verify_dead_workload(path.parent, path.name, owner)
-    except MissingWorkloadProof as error:
+    except RetryLater as error:
+        command = f'not releasable now ({error}); {retry_hint(path.name)}'
+    except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:
         command = (f'unavailable ({error}); ask the golems lead: '
                    'no automatic release is possible for this slot')
-    except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:
-        command = f'not releasable now ({error}); try again later: {command}'
     stamp = datetime.fromtimestamp(now, ZoneInfo('Asia/Jerusalem')).strftime('%H:%M IST %a %d %b')
     alarm_id = f'<!-- heavy-run alarm {hashlib.sha256(owner["token"].encode()).hexdigest()} -->'
     fields = [f'{key}: {owner.get(key, "unknown")}' for key in ('lane', 'worker', 'start', 'pid')]
@@ -305,14 +395,11 @@ def alarm_dead(path, owner, state, notice):
         inbox = configured_inbox(path.parent)
         if inbox is None:
             raise ValueError('no inbox configured')
-        append_regular(inbox, message + alarm_id + '\n', alarm_id=alarm_id.encode())
+        post_alarm(inbox, message + alarm_id + '\n', alarm_id.encode(), state, owner['token'])
     except (OSError, ValueError) as error:
         notice(f'WARNING dead-slot alarm unavailable for inbox delivery: {error}\n'
-               'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/.config/golems/heavy-run-inbox.'
+               f'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/{INBOX_SETTING}.'
                + message)
-        return
-    with heavy_queue.open_fd(sent, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=state):
-        pass
 
 
 def keg_python():
@@ -394,12 +481,13 @@ class LaneSlot:
             while True:
                 now = time.monotonic()
                 detail = 'waiting for the FIFO guard'
+                due = []
                 if self.pressure_ok(gate, deadline):
                     with queue.locked(deadline=deadline) as locked:
                         if locked:
                             if now >= next_notice:
                                 try:
-                                    self.sweep(paths, queue.directory)
+                                    due = self.sweep(paths, queue.directory)
                                 except Cancelled:
                                     raise
                                 except Exception as error:
@@ -429,6 +517,8 @@ class LaneSlot:
                                     if now >= next_notice:
                                         holders = [f'{path.name}: {holder_status(path)}' for path in paths]
                                         detail = '; '.join([withheld, *holders] if withheld else holders)
+                    # A slow inbox must not hold the queue lock that every waiter needs.
+                    self.deliver(due, queue.directory)
                     if self.path is not None:
                         self.log_event('took')
                         return self.path.name
@@ -443,6 +533,8 @@ class LaneSlot:
                 time.sleep(min(poll, deadline-now))
 
     def sweep(self, paths, state):
+        """Under the queue lock: return the (path, owner) alarms due for delivery."""
+        due, held, complete = [], set(), True
         for path in paths:
             try:
                 try:
@@ -451,10 +543,29 @@ class LaneSlot:
                 except FileNotFoundError:
                     continue
                 except (OSError, ValueError) as error:
+                    complete = False  # An unreadable owner may still own dead-* entries.
                     self.notice(f'{path.name}: unknown owner ({error})')
                     continue
+                held.add(owner['token'])
                 if heavy_queue.identity_status(int(owner['pid']), owner.get('pid_start')) == 'stale':
-                    alarm_dead(path, owner, state, self.notice)
+                    if alarm_due(owner, state):
+                        due.append((path, owner))
+            except Cancelled:
+                raise
+            except Exception as error:
+                complete = False
+                self.notice(f'WARNING dead-slot alarm unavailable for {path.name}: {error}')
+        if complete:
+            try:
+                forget_released(state, held, self.notice)
+            except OSError as error:
+                self.notice(f'WARNING dead-slot state cleanup unavailable: {error}')
+        return due
+
+    def deliver(self, due, state):
+        for path, owner in due:
+            try:
+                alarm_dead(path, owner, state, self.notice)
             except Cancelled:
                 raise
             except Exception as error:
