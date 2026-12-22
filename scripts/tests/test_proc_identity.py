@@ -418,8 +418,10 @@ def test_near_argmax_native_response_is_complete(spawn, reserve):
     root.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root, prefix='proc-identity-') as directory:
         target = Path(directory)
-        for _ in range(8):
-            target /= 'path-padding-' + 'x' * 100
+        # Leave room for the interpreter's path discovery even in a nested checkout.
+        limit = os.pathconf(directory, 'PC_PATH_MAX') - 64
+        while (padding := limit - len(os.fsencode(target / 'python'))) > 1:
+            target /= 'x' * min(113, padding - 1)
             target.mkdir()
         executable = Path(sys.prefix) / 'Resources/Python.app/Contents/MacOS/Python'
         if not executable.exists():
