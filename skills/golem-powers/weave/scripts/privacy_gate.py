@@ -24,10 +24,21 @@ import sys
 AUDIENCES = ("lead", "reader", "judge", "council", "owner-page", "export", "local-test")
 GREP = Path("/usr/bin/grep")
 TIMEOUT = 60
-# 300 base64url characters plus the dot is the shortest specified signed token;
-# requiring two nonempty parts leaves bare upload and userdata paths alone.
-ATTACHMENT = re.compile(rb'(?:\\?/api\\?/attachments\\?/upload\\?/)'
-                        rb'(?P<token>(?=[A-Za-z0-9_.-]{301,})[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)')
+# The smallest T3 token is about 286 characters; 120 leaves schema headroom
+# while the upload route and dotted shape keep ordinary attachment paths safe.
+SEP = rb'(?:\\{0,7}(?:/|u002f)|%2f)'
+BREAK = re.compile(rb'\r?\n|\\{1,7}n|<redacted:[A-Za-z0-9_-]+>')
+ATTACHMENT = re.compile(SEP + rb'api' + SEP + rb'attachments' + SEP + rb'upload' + SEP
+                        + rb'(?P<token>[A-Za-z0-9_.-]+(?:' + rb'(?:' + BREAK.pattern
+                        + rb')[A-Za-z0-9_.-]{20,}){0,8})', re.I)
+
+
+def attachment_spans(data):
+    """Validate folded candidates without length-dependent regex backtracking."""
+    for match in ATTACHMENT.finditer(data):
+        token = BREAK.sub(b"", match["token"])
+        if len(token) >= 120 and re.fullmatch(rb'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', token):
+            yield match.span("token")
 
 
 def clean_reports(count):
@@ -151,7 +162,7 @@ def scan(args):
         groups[stage] = {"aiza": matches, "files": len(paths)}
 
         stage = "widened"
-        require(not any(ATTACHMENT.search(data) for data in files))
+        require(not any(any(attachment_spans(data)) for data in files))
         # A bare identifier also covers the same identifier with a vendor prefix.
         patterns = (
             "[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}",
