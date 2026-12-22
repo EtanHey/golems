@@ -83,11 +83,51 @@ class TrimBuildsTests(unittest.TestCase):
         import runpy
         from unittest.mock import patch
         check = runpy.run_path(str(SCRIPT))['keep_status']
-        failure = subprocess.CompletedProcess([], 7, '', 'fixture helper failed\n')
-        with patch('subprocess.check_output', return_value=b'/fixture/admin\n'), patch('subprocess.run', return_value=failure):
-            held, detail = check(self.tree)
-        self.assertTrue(held)
-        self.assertIn('fixture helper failed', detail)
+        failures = (
+            subprocess.CompletedProcess([], 7, '', 'fixture helper failed\n'),
+            subprocess.TimeoutExpired('fixture helper', 5),
+            FileNotFoundError('fixture helper cannot start'),
+        )
+        for failure in failures:
+            with self.subTest(failure=failure), patch('subprocess.check_output', return_value=b'/fixture/admin\n'):
+                side_effect = failure if isinstance(failure, Exception) else [failure]
+                with patch('subprocess.run', side_effect=side_effect):
+                    held, detail = check(self.tree)
+                self.assertTrue(held)
+                self.assertIn('KEEP marker status unavailable', detail)
+                self.assertIn('fixture helper', detail)
+
+    def assert_keep_refused(self, result, reason):
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertEqual(result.stderr.splitlines(), [f'REFUSED\t{self.tree}\t{reason}'])
+
+    def test_keep_marker_initial_check_and_settle_check_record_hold(self):
+        output = self.output()
+        marker, payload = self.active_marker()
+        marker.write_text(payload)
+        reason = f"KEEP marker: fixture worker: QA needs the build (expires {json.loads(payload)['expires']})"
+        dry = self.run_trim('--dry-run')
+        self.assert_keep_refused(dry, f'would keep worktree: {reason}')
+        self.assertFalse((self.main / 'docs.local').exists())
+        for count, args in enumerate(((), ('--settle-check',)), start=1):
+            with self.subTest(args=args):
+                self.assert_keep_refused(self.run_trim(*args), reason)
+                self.assertEqual(len(self.rows()), count)
+                path, size, mtime, who, outcome = self.rows()[-1]
+                self.assertEqual([path, size, mtime, outcome],
+                                 [str(self.tree), '', '', f'REFUSED worktree: {reason}'])
+                self.assertIn('manual ppid=', who)
+                self.assertTrue(output.is_dir())
+
+    def test_keep_marker_refuses_even_when_receipt_cannot_be_written(self):
+        output = self.output()
+        marker, payload = self.active_marker()
+        marker.write_text(payload)
+        (self.main / 'docs.local').write_text('fixture blocks receipt directory')
+        result = self.run_trim()
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn('receipt not written:', result.stderr)
+        self.assertTrue(output.is_dir())
 
     def test_keep_marker_appearing_during_final_open_file_check_stops_trim(self):
         output = self.output()
@@ -103,8 +143,11 @@ fi
 exit 1''')
         result = self.run_trim()
         self.assertTrue(marker.is_file(), result.stderr)
-        self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertIn('KEEP marker: fixture worker:', result.stdout + result.stderr)
+        reason = f"KEEP marker: fixture worker: QA needs the build (expires {json.loads(payload)['expires']})"
+        self.assert_keep_refused(result, reason)
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(self.rows()[0][:3], [str(self.tree), '', ''])
+        self.assertEqual(self.rows()[0][-1], f'REFUSED worktree: {reason}')
         self.assertTrue(output.is_dir())
 
     def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None, driver=None):

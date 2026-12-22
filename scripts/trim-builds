@@ -181,6 +181,10 @@ class BindingRefused(ValueError):
     """The worktree is refused because of T3 thread bindings."""
 
 
+class KeepRefused(ValueError):
+    """A KEEP hold discovered under the receipt lock."""
+
+
 # Worktree-wide holds stop settle-worktree before filing.
 KEPT = 4
 READ_ERRORS = (OSError, sqlite3.Error, T3.Unreadable)
@@ -307,10 +311,6 @@ def keep_status(root):
     return True, f'WARNING: KEEP marker status unavailable: {detail}'
 
 
-def report_keep(detail, prefix=''):
-    print(prefix + ' '.join(detail.splitlines()), file=sys.stderr)
-
-
 def receipt_file(owner):
     # O_NOFOLLOW protects the receipt file from a final alias.
     directory = owner / 'docs.local' / 'trim-builds'
@@ -341,6 +341,16 @@ def record(owner, *fields):
         return False
 
 
+def refuse_keep(owner, root, who, detail, dry_run=False):
+    reason = tsv_field(' '.join(detail.splitlines()))
+    if dry_run:
+        reason = 'would keep worktree: ' + reason
+    print(f'REFUSED\t{root}\t{reason}', file=sys.stderr)
+    if not dry_run:
+        record(owner, root, '', '', who, f'REFUSED worktree: {reason}')
+    return KEPT
+
+
 def remove(target):
     def stop(function, path, error):
         raise error
@@ -365,12 +375,11 @@ def main():
     root = args.worktree.absolute()
     owner = identity(root)
     held, marker_detail = keep_status(root)
-    if held:
-        report_keep(marker_detail, 'would keep worktree: ' if args.dry_run else 'REFUSED: ')
-        return KEPT
-    if marker_detail:
-        report_keep(marker_detail)
     who = trigger(root)
+    if held:
+        return refuse_keep(owner, root, who, marker_detail, args.dry_run)
+    if marker_detail:
+        print(marker_detail, file=sys.stderr)
     if args.settle_check:
         try:
             bound_elsewhere(root)
@@ -412,14 +421,16 @@ def main():
                     raise ValueError('path cannot be represented as TSV')
                 held, latest_detail = keep_status(root)
                 if held:
-                    report_keep(latest_detail, 'REFUSED: ')
-                    return KEPT
+                    raise KeepRefused(latest_detail)
                 if latest_detail and latest_detail != marker_detail:
-                    report_keep(latest_detail)
+                    print(latest_detail, file=sys.stderr)
                 marker_detail = latest_detail
                 remove(target)
                 write_row(out, target, size, mtime, who, 'TRIMMED')
             print(f'TRIMMED\t{target}\t{size}\t{mtime}')
+        except KeepRefused as error:
+            # The receipt lock has been released before record opens it.
+            return refuse_keep(owner, root, who, str(error))
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f'REFUSED\t{target}\t{error}', file=sys.stderr)
             if not args.dry_run and not any(c in str(target) for c in '\t\r\n'):
