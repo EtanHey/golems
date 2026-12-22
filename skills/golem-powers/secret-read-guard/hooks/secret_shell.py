@@ -18,6 +18,7 @@ import fnmatch
 import glob
 import os
 import re
+import time
 from collections import defaultdict, deque
 
 from secret_paths import canon as _canon
@@ -40,7 +41,6 @@ REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be chec
                "split it, or write long content to a file and pass it by path")
 REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
 REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
-REASON_GENERATED = "it executes heredoc text that only becomes known at run time ({word})"
 REASON_PRIVATE = ("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
                   "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
                   "for past sessions, ask BrainLayer or a brain-worker sub-agent")
@@ -301,6 +301,8 @@ HEREDOC_OPS = frozenset(("<<", "<<-"))
 # arguments are single-quoted, and the output path has no shell expansions.
 _LITERAL_PRINTF_WRITE = re.compile(r"[ \t]*printf(?:[ \t]+'[^']*')+[ \t]*>>?[ \t]*[\w./-]+\s*")
 _PLAIN_RG_SEARCH = re.compile(r"[ \t]*rg[ \t]+[\w][\w.-]*[ \t]+(?:~/|/)?[\w./-]+\s*")
+_PLAIN_SEARCH_ENTRIES = 10000
+_PLAIN_SEARCH_SECONDS = 1.5
 
 
 class Context:
@@ -1222,17 +1224,21 @@ def _plain_search_is_clear(ctx, path):
 
     Check all entries, including hidden and ignored files. Directory
     symlinks and traversal errors keep the original conservative refusal.
-    The hook's policy deadline also bounds slow filesystems.
+    Keep a local budget so most oversized scans return the search refusal
+    before the hook-wide policy deadline.
     """
     if _search_hits_root(ctx, path, literal_parents=False):
         return False
     pending, count = [path], 0
+    deadline = time.monotonic() + _PLAIN_SEARCH_SECONDS
     try:
         while pending:
             with os.scandir(pending.pop()) as entries:
                 for entry in entries:
                     count += 1
-                    if count > 40000 or _first_protected_path(ctx, [entry.path], assume_exists=True):
+                    if count > _PLAIN_SEARCH_ENTRIES or time.monotonic() >= deadline:
+                        return False
+                    if _first_protected_path(ctx, [entry.path], assume_exists=True):
                         return False
                     if ctx.secrets.private_dir(entry.path):
                         return False
@@ -1632,8 +1638,8 @@ def _judge_command(ctx, command, cwds, depth):
     parser = ctx.parser
     docs = []
     active = parser._strip_heredoc_bodies(command, documents=docs)
-    for delimiter, expands, text in docs:
-        ctx.heredocs[delimiter].append((expands, text))
+    for delimiter, _, text in docs:
+        ctx.heredocs[delimiter].append(text)
     tokens = parser._shell_tokens(active, _operator_origin=True)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)
     if reason:
@@ -1729,17 +1735,15 @@ def _judge_shell_code(ctx, cmd, args, redirects, cwds, depth):
     """
     raw = getattr(ctx, "raw", "") or ""
     if cmd == "ssh":
+        runner = _ssh_stdin_runner(ctx, args)
+        if runner is None:
+            return None
         for op, target in redirects:
             if op.lstrip("0123456789") in HEREDOC_OPS:
                 text = _heredoc_body(raw, target, cmd)
-                # With no remote command the login shell reads stdin. An
-                # explicit remote command may instead be an interpreter.
-                reason = judge(ctx, text, cwds, depth + 1)
+                reason = _judge_program_text(ctx, text, runner, cwds, depth)
                 if reason:
                     return reason
-                found = code_mentions(ctx, text, cwds, depth)
-                if found:
-                    return _code_reason(cmd, found)
         return None
     if cmd == "eval":
         text = " ".join(a for a in args if isinstance(a, str))
@@ -1887,8 +1891,52 @@ def _generated_programs(cmd, raw, args, redirects):
     return [], cmd
 
 
-_HEREDOC_EXPANSION = re.compile(r"\\([\\$`\n])|[$`]")
+_SSH_OPTION_VALUES = frozenset("BbcDEeFIiJLlmOoPpQRSWw")
+
+
+def _ssh_stdin_runner(ctx, args):
+    """Identify a login shell or an explicit remote program that executes stdin."""
+    options, host, i = True, False, 0
+    while i < len(args):
+        word = args[i]
+        if not isinstance(word, str):
+            return None
+        i += 1
+        if options and word == "--":
+            options = False
+        elif options and word.startswith("-"):
+            for j, flag in enumerate(word[1:], 1):
+                if flag in _SSH_OPTION_VALUES:
+                    if j == len(word) - 1:
+                        i += 1
+                    break
+        elif not host:
+            host = True
+        else:
+            remote = " ".join(a for a in args[i - 1:] if isinstance(a, str))
+            tokens = ctx.parser._shell_tokens(remote, _operator_origin=True)
+            segments = _segments(ctx, tokens)
+            split = _split_segment(ctx, segments[0][0]) if segments else None
+            if split is None:
+                return "sh"
+            runner, argv, redirects = split
+            if runner not in SHELLS and not INTERPRETER_RE.fullmatch(runner):
+                return None
+            if any(op.lstrip("0123456789").startswith("<") for op, _ in redirects):
+                return None
+            entry = _program_entry(runner, argv)
+            return runner if entry[0] == "stdin" or entry == ("script", "/dev/stdin") else None
+    return "sh" if host else None
+
+
 _SHEBANG = re.compile(r"^#![ \t]*(?:\S*/env[ \t]+(?:-S[ \t]+)?)?([^\s]+)")
+
+
+def _judge_program_text(ctx, text, runner, cwds, depth):
+    if runner in SHELLS or runner in ("source", "."):
+        return judge(ctx, text, cwds, depth + 1)
+    found = code_mentions(ctx, _inline(text, runner), cwds, depth)
+    return _code_reason(runner, found) if found else None
 
 
 def _judge_generated(ctx, words, cmd, cwds, depth):
@@ -1896,11 +1944,7 @@ def _judge_generated(ctx, words, cmd, cwds, depth):
         for path in resolve(ctx, word, cwds) or []:
             docs = ctx.generated_docs.get(os.path.realpath(path), ())
             texts, combined = [], ""
-            for append, expands, text in docs:
-                if expands:
-                    if any(m[1] is None for m in _HEREDOC_EXPANSION.finditer(text)):
-                        return REASON_GENERATED.format(word=word)
-                    text = _HEREDOC_EXPANSION.sub(lambda m: m[1].replace("\n", ""), text)
+            for append, text in docs:
                 combined = combined + "\n" + text if append and combined else text
                 texts.extend((text, combined))
             # Judge each write and the resulting contents after each append.
@@ -1908,11 +1952,7 @@ def _judge_generated(ctx, words, cmd, cwds, depth):
             for text in dict.fromkeys(texts):
                 shebang = _SHEBANG.match(text)
                 runner = cmd or (os.path.basename(shebang[1]) if shebang else "sh")
-                if runner in SHELLS or runner in ("source", "."):
-                    reason = judge(ctx, text, cwds, depth + 1)
-                else:
-                    found = code_mentions(ctx, _inline(text, runner), cwds, depth)
-                    reason = _code_reason(runner, found) if found else None
+                reason = _judge_program_text(ctx, text, runner, cwds, depth)
                 if reason:
                     return reason
     return None
@@ -1996,7 +2036,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
             if op in (">", ">>", ">|", "1>", "1>>", "1>|", "&>", "&>>"):
                 for path in resolve(ctx, target, cwds) or []:
                     ctx.generated_docs[os.path.realpath(path)].extend(
-                        (op.endswith(">>"), expands, text) for expands, text in documents)
+                        (op.endswith(">>"), text) for text in documents)
     if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
         for script in _named_script_texts(ctx, cmd, args, cwds):
             reason = _private_code_reason(ctx, script, cwds)
@@ -2041,7 +2081,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         return None, list(dict.fromkeys(cwds + added)), False
 
     if cmd in ("echo", "printf", "print"):
-        literal_write = cmd == "printf" and _LITERAL_PRINTF_WRITE.fullmatch(ctx.raw)
+        literal_write = depth == 0 and cmd == "printf" and _LITERAL_PRINTF_WRITE.fullmatch(ctx.raw)
         var = None if literal_write else _protected_var_name(ctx, args)
         if var:
             return REASON_ENV.format(what=var), cwds, False

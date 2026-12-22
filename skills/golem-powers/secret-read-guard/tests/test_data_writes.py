@@ -1,7 +1,7 @@
 """Regression cases sent as JSON to the real hook. The shell text never runs."""
 import pytest
 
-from test_private_dirs import payload, run, verdict, world  # noqa: F401
+from test_private_dirs import SKILL, payload, run, verdict, world  # noqa: F401
 
 
 @pytest.mark.parametrize("command", [
@@ -32,6 +32,10 @@ def test_search_below_the_parent_of_a_listed_file(world, entry):
 
 @pytest.mark.parametrize("command", [
     "printf '%s\\n' \"$DEMO_API_KEY\" > notes.txt",
+    "eval \"printf '$DEMO_API_KEY' > notes.txt\"",
+    "bash -c \"printf '$DEMO_API_KEY' > notes.txt\"",
+    "sh -c \"printf '%s' '$DEMO_API_KEY' > notes.txt\"",
+    "bash <<DOC\nprintf '$DEMO_API_KEY' > notes.txt\nDOC",
     "cat > notes.txt <<DOC\n$(cat .env)\nDOC",
     "sh <<'DOC'\ncat .env\nDOC",
     "python3 <<'DOC'\nprint(open('.env').read())\nDOC",
@@ -109,10 +113,48 @@ def test_generated_program_checks_each_heredoc(world, operator, first, second, e
 
 @pytest.mark.parametrize("body, expected", [
     ("echo hello", "allow"),
+    ("cd $PWD && echo done", "allow"),
     ("cat .env", "deny"),
-    ("$GENERATED_PROGRAM", "deny"),
+    ("$(cat .env)", "deny"),
+    ("$GENERATED_PROGRAM", "allow"),
 ])
 def test_generated_unquoted_program(world, body, expected):
-    command = f"cat > program <<DOC\n{body}\nDOC\nsh program"
+    for command in (f"cat > program <<DOC\n{body}\nDOC\nsh program", f"sh <<DOC\n{body}\nDOC"):
+        proc = run(payload(world, "Bash", {"command": command}))
+        assert verdict(proc) == expected, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("invocation, body, expected", [
+    ("ssh fixture.invalid 'cat > notes.md'", "cat .env # example text", "allow"),
+    ("ssh -p 2222 fixture.invalid cat", "print(open('.env').read())", "allow"),
+    ("ssh fixture.invalid python3 tool.py", "print(open('.env').read())", "allow"),
+    ("ssh fixture.invalid", "cat .env", "deny"),
+    ("ssh -o BatchMode=yes fixture.invalid", "cat .env", "deny"),
+    ("ssh fixture.invalid 'bash -s'", "cat .env", "deny"),
+    ("ssh fixture.invalid python3 -", "print(open('.env').read())", "deny"),
+])
+def test_ssh_heredoc_is_judged_only_for_program_input(world, invocation, body, expected):
+    command = f"{invocation} <<'DOC'\n{body}\nDOC"
     proc = run(payload(world, "Bash", {"command": command}))
     assert verdict(proc) == expected, proc.stdout + proc.stderr
+
+
+def test_docs_search_stops_at_its_entry_limit(world, monkeypatch):
+    monkeypatch.syspath_prepend(str(SKILL / "hooks"))
+    monkeypatch.syspath_prepend(str(SKILL.parent / "_shared"))
+    import secret_paths
+    import secret_shell
+    import shell_parse
+
+    monkeypatch.setattr(secret_shell, "_PLAIN_SEARCH_ENTRIES", 2, raising=False)
+    home = str(world["home"])
+    root = world["home"] / ".codex/skills/demo"
+    root.mkdir(parents=True)
+    secrets = secret_paths.load(home)
+    ctx = secret_shell.Context(shell_parse, secrets, home)
+    command = "rg token ~/.codex/skills/demo"
+    for name in ("a.md", "b.md"):
+        (root / name).touch()
+    assert secret_shell.judge(ctx, command, [str(world["repo"])]) is None
+    (root / "c.md").touch()
+    assert secret_shell.judge(ctx, command, [str(world["repo"])]) == secret_shell.REASON_SEARCH.format(path=root)
