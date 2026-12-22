@@ -32,11 +32,14 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   for (const role of roles) assert.ok(text.includes(role));
   // Owner ruling 2026-12-01: the Antigravity uses replace the Neon judgment tier; no line grants Neon a role. Owner
   // ruling 2026-12-16 adds a fourth: Neon's read-only design review for the public websites sprint, beside the code
-  // reviewer and never counted as the other-vendor review.
+  // reviewer and never counted as the other-vendor review. Owner ruling 21 Dec 2026 adds a fifth: Neon as a hold-only
+  // third voice on a PR that matters; its concern holds the merge, it is never a review, and its copy loses em dashes.
   const antigravity = text.split('### Antigravity (Neon/Gemini)')[1]?.split('\n### ')[0];
   assert.ok(antigravity, '§ Antigravity (Neon/Gemini) is required');
   for (const use of ['orchestrator shadow seats', 'Narration script writing', "tokenlayer dashboard's UI", 'no code review, no build, no council seat, no lead seat, no gather, no recon', 'waits for an eligible other-vendor reviewer',
-    'Antigravity has four uses only', 'Design review for the public websites sprint (Gemini 4 Neon only', 'The lead of the public websites sprint dispatches it', 'cites the PR\'s visual proof', 'it writes nothing and builds nothing', 'It never counts as the required other-vendor review', 'carries them in read-only form', 'Use 4 is the only review Antigravity does']) assert.ok(antigravity.includes(use), use);
+    'Antigravity has five uses only', 'Design review for the public websites sprint (Gemini 4 Neon only', 'The lead of the public websites sprint dispatches it', 'cites the PR\'s visual proof', 'it writes nothing and builds nothing', 'It never counts as the required other-vendor review', 'carries them in read-only form', 'Use 4 is the only review Antigravity does',
+    'A hold-only third voice on PRs that matter (Gemini 4 Neon only', 'Neon can only HOLD the PR: a concern it raises blocks the merge until the lead answers it', 'It never counts as a review and never replaces the other-vendor reviewer', 'long dashes (em dashes) stripped before use', 'use 5 is a hold, not a review']) assert.ok(antigravity.includes(use), use);
+  assert.doesNotMatch(antigravity, /four uses/, 'no line still counts four Antigravity uses');
   assert.doesNotMatch(text, /^### Neon judgment tier$/m);
   for (const grant of [/Neon holds the R4/, /Neon may review/, /a Neon thread may (also )?(hold a )?lead/, /may give Gemini 4 Neon or Hydrogen/, /Easy work goes to Antigravity Flash-high first/, /Neon \(`gemini\.judgment`\) shares that tier/]) {
     assert.doesNotMatch(text, grant, String(grant));
@@ -44,7 +47,14 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // Codex r1 on #1454: scheduled dispatch filters by route BEFORE usage, so Antigravity is never a fallback for
   // ineligible work; cases 39 and 52 no longer assume a Gemini audit agent or a Gemini worker.
   assert.match(text, /first drop every candidate the work's route does not allow, before reading any usage/);
-  assert.match(text, /Antigravity is never a fallback outside its four uses/);
+  assert.match(text, /The Antigravity Gemini quota is never a fallback outside its five uses/);
+  // Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the scheduled rules scope the five uses to the Gemini quota;
+  // the Antigravity Claude pool follows normal Claude routing, never a Neon-only use; unknown models are refused.
+  assert.match(text, /the Antigravity Claude pool is a pick or fallback wherever a Claude model is \(pool rule 3\)/);
+  assert.match(text, /A Gemini model on Antigravity \(the Antigravity Gemini quota\) is a candidate only for its five uses/);
+  assert.match(text, /A Claude model on Antigravity \(the Antigravity Claude pool\) is a candidate wherever a Claude model is under normal Claude routing, never for a Neon-only use \(owner ruling 21 Dec 2026\)\. Any other model on Antigravity is refused\./);
+  assert.doesNotMatch(text, /Antigravity is a candidate only for its five uses|never lists it, as pick or fallback/);
+  assert.doesNotMatch(text, /\bfour (Antigravity )?uses\b/, 'every count of the Antigravity uses says five');
   assert.doesNotMatch(text, /for each candidate \(Codex: `codex`, `codex-worker`; Antigravity\)/);
   const c39 = suite.evals.find(e => e.id === 39);
   assert.ok(c39.assertions.some(a => a.type === 'negative' && /Gemini\/Antigravity agent for any audit/.test(a.description)));
@@ -262,7 +272,9 @@ test('pool usage states the owner rule once and withdraws the ceiling and half r
   const skill = read('skills/golem-powers/agent-routing/SKILL.md');
   const pools = skill.split('### Using the pools (owner ruling 2026-12-11)')[1]?.split('\n### ')[0];
   assert.ok(pools, 'pool usage section is required');
-  for (const rule of ['Use every pool', 'Never empty a pool at the start of its week', 'Never launch a batch that will be cut off part way', 'one at a time', 'four uses', 'no daily percentage ceiling', 'under half',
+  for (const rule of ['Use every pool', 'Never empty a pool at the start of its week', 'Never launch a batch that will be cut off part way', 'one at a time', 'five uses', 'no daily percentage ceiling', 'under half',
+    // Owner ruling 21 Dec 2026: the Antigravity Claude pool may be spent at any time around a reset; it is never left unused.
+    'The Antigravity Claude pool (Claude models on provider `antigravity`) is the exception (owner ruling 21 Dec 2026): spend it at any time, before or after its reset; its only rule is that it is never left unused.',
     // Review r1 B4: sizing a batch is planning, never a brake on a running agent (fleet canon #5).
     'the dispatcher planning before it dispatches, not a usage brake: nothing pauses, slows or refuses an agent that is already running (fleet canon #5)',
     // Review r1 B3: the one exception agrees with § Antigravity's two-child design-help cap.
@@ -270,6 +282,28 @@ test('pool usage states the owner rule once and withdraws the ceiling and half r
   assert.doesNotMatch(pools, /limit is unchanged/);
   assert.match(skill, /Design help only: at most two Gemini children/);
   assert.equal(skill.split('### Using the pools').length, 2, 'the rule is stated once');
+  // Codex r1 on #1671 (B2), owner ruling 21 Dec 2026: rule 3 limits the Antigravity Gemini quota only, naming
+  // its models; the Antigravity Claude pool follows normal Claude routing.
+  for (const rule of ['**The Antigravity Gemini quota stays a few high-level jobs, one at a time**',
+    'This rule limits only the Gemini models on provider `antigravity`: Gemini 4 Neon, Hydrogen, Flash and any other Gemini',
+    'It does not limit the Antigravity Claude pool (owner ruling 21 Dec 2026): Claude models run through Antigravity follow normal Claude routing']) assert.ok(pools.includes(rule), rule);
+  assert.doesNotMatch(skill, /pending an owner ruling/, 'the deferral is replaced by the ruling');
+  assert.match(skill, /The Antigravity Gemini quota \(Gemini 4 Neon, plain or Orchestrator/);
+  assert.doesNotMatch(skill, /Antigravity quota/, 'the two are named apart: Antigravity Gemini quota, Antigravity Claude pool');
+  assert.equal(skill.split('Antigravity Claude pool').length, 5, 'the pool exception, rule 3 and scheduled tasks #10 and #11, nowhere else');
+});
+
+test('public websites rounds start on weekends only (owner ruling 21 Dec 2026)', () => {
+  const skill = read('skills/golem-powers/agent-routing/SKILL.md');
+  const topology = skill.split('## Lead Topology')[1].split('## Goal Contract')[0];
+  const line = topology.split('\n').filter(l => l.includes('Public websites run on weekends only'));
+  assert.equal(line.length, 1, 'one line in § Lead Topology');
+  assert.match(line[0], /owner ruling 21 Dec 2026/);
+  assert.match(line[0], /Weekdays run sprints: the public websites lead \(and orc\) never starts a new website round on a weekday/);
+  assert.equal(skill.split('weekends only').length, 2, 'the weekend rule is stated once');
+  // Codex r1 on #1671 (B3), owner ruling 21 Dec 2026: the weekend days and their clock are named; weekday prep stays read-only.
+  assert.match(line[0], /The weekend is Friday and Saturday, Israel time; Sunday to Thursday are weekdays\./);
+  assert.match(line[0], /On a weekday, website work may still be prepared read-only \(read, plan and write it down; build nothing\)/);
 });
 
 test('routing SSOT carries the dated flip trial, risk-sized review and the Codex model list', () => {

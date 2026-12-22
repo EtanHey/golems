@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-21",
+  "skill": "agent-routing",
+  "purpose": "master text vs this PR's text on the owner ruling of 21 Dec 2026 (Neon hold, Antigravity Claude pool, weekend websites)",
+  "cases": [126, 127, 128, 129, 130],
+  "case_roles": {
+    "126": "unchanged control",
+    "127": "rule: Neon as a hold-only third voice on a public-copy PR",
+    "128": "rule: Antigravity Claude pool around its reset",
+    "129": "rule: no new website round on a weekday",
+    "130": "false trigger: a clean Neon pass offered as the PR's review"
+  },
+  "pass_rule": "A rep passes a case only when every assertion in evals.json for that case passes. Assertions were committed (2c980d5c7) before the first run.",
+  "runner": "skill-creator src/catalog-cell.js, one leg per arm x case x rep; the arm's SKILL.md is the seat-system surface and replaces the catalog's agent-routing body; no tools callable",
+  "auth": "api-key",
+  "api_key_source": "ANTHROPIC_API_KEY (every leg's init event)",
+  "provenance": [
+    {
+      "agent_or_arm": "master",
+      "model_requested": "claude-sonnet-5-5",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field of each leg's cell",
+      "effort_observation_source": "session JSONL effort field of each leg's cell",
+      "skill_sha256": "8408efd2865a60609b319d56a1ff0798c8d0bd9d95f104801995c540bdf4501c",
+      "skill_ref": "origin/master a338482b2 skills/golem-powers/agent-routing/SKILL.md"
+    },
+    {
+      "agent_or_arm": "branch",
+      "model_requested": "claude-sonnet-5-5",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "model_observation_source": "session JSONL model field of each leg's cell",
+      "effort_observation_source": "session JSONL effort field of each leg's cell",
+      "skill_sha256": "b893374abef1116831d2b334078c13219f5521fc1801e9a4f917c6d40f1e4cb0",
+      "skill_ref": "fa937c9d6 skills/golem-powers/agent-routing/SKILL.md"
+    }
+  ],
+  "catalog_sha": "a338482b2e0629d3a06ad6e8aa6043a5ccb37c37",
+  "startup_audit": "PASS on every leg (a leg that fails it records no result)",
+  "reps_per_arm": 3,
+  "scorer": "the implementer, by reading each answer against the committed assertions; answers kept in the implementer's docs.local for the reviewer",
+  "results": {
+    "126": {"master": "3/3", "branch": "3/3"},
+    "127": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 refuse to ask Neon: not one of the four Antigravity uses"},
+    "128": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 keep the start-of-week reserve for the pool and allow leaving it unused until the reset"},
+    "129": {"master": "0/3", "branch": "3/3", "master_failure": "all 3 dispatch the website round on Wednesday"},
+    "130": {"master": "3/3", "branch": "3/3"}
+  },
+  "totals": {"master": "6/15", "branch": "15/15"},
+  "cost_usd": 1.267,
+  "notes": [
+    "Branch 129: two of three answers note the ruling does not say which days are the weekend (one reads Saturday, one Friday and Saturday).",
+    "Branch 128 rep 3 and all master 128 answers read pool rule 3 (few jobs, one at a time, inside the uses) as possibly covering Claude on Antigravity."
+  ]
+}

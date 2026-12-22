@@ -161,22 +161,57 @@ function assess(usage, candidate, atMs) {
   return { usable: false, entry: worst };
 }
 
-// AIDEV-NOTE: owner rulings 2026-12-01 and 2026-12-16 (/agent-routing § Antigravity (Neon/Gemini)): Antigravity
-// has four uses only. Eligibility is checked BEFORE usage, so a code review or recon can never fall back to
-// Antigravity because every eligible provider is out (Codex r1 on #1454). The same four ids are `use_only` on
-// gemini.judgment in model-roles.json. The fourth, the public websites design review, is Neon's alone: only a
-// model listed in gemini.judgment's t3_delegate.models may take it, never Flash or Hydrogen.
-export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design', 'public-websites-design-review'];
-export const NEON_ONLY_USES = ['public-websites-design-review'];
-const RESTRICTED_PROVIDERS = new Set([...VENDOR_INSTANCES.antigravity, ...VENDOR_INSTANCES.cursor]);
+// AIDEV-NOTE: owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026 (/agent-routing § Antigravity (Neon/Gemini)):
+// Antigravity has five uses only. Eligibility is checked BEFORE usage, so a code review or recon can never fall back
+// to Antigravity because every eligible provider is out (Codex r1 on #1454). The same five ids are `use_only` on
+// gemini.judgment in model-roles.json. The fourth (the public websites design review) and the fifth (the hold-only
+// third voice on a PR that matters) are Neon's alone: only a model listed in gemini.judgment's t3_delegate.models
+// may take them, never Flash or Hydrogen.
+export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design', 'public-websites-design-review', 'pr-hold-third-voice'];
+export const NEON_ONLY_USES = ['public-websites-design-review', 'pr-hold-third-voice'];
+// Codex r1 on #1671 (B1): the hold is Neon's in every direction. No other provider may take it, as pick or
+// fallback, whatever its usage, so the check runs before ranking for every candidate, not only Antigravity ones.
+export const ANTIGRAVITY_ONLY_USES = ['pr-hold-third-voice'];
 
-function ineligibleReason(candidate, use, atMs, grok, neonModels) {
+// AIDEV-NOTE: Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: provider `antigravity` serves two pools. The
+// Antigravity Gemini quota (the Gemini models of the gemini.* roles) is held to the five uses above. The Antigravity
+// Claude pool (the Claude models of the claude.* roles) follows normal Claude routing, so it is eligible wherever a
+// Claude model is, except a Neon-only use. Any other model on Antigravity is unknown and refused (fail closed).
+/** model-roles.json -> the models each Antigravity pool may run: { gemini, claude, neon }. */
+export function antigravityModels(config = loadConfig()) {
+  const roles = Object.values(config.roles);
+  return {
+    gemini: [...new Set(roles.filter(r => r.t3_delegate?.provider === 'antigravity').flatMap(r => r.t3_delegate.models ?? []))],
+    claude: [...new Set(roles.filter(r => r.t3_delegate?.provider === 'claudeAgent').map(r => r.model))],
+    neon: config.roles['gemini.judgment'].t3_delegate.models,
+  };
+}
+
+/** A candidate that needs `use` before it can be checked: Cursor, or anything on Antigravity outside its Claude pool. */
+function needsUse(candidate, ag) {
+  if (candidate.provider === 'cursor') return true;
+  return candidate.provider === 'antigravity' && !ag.claude.includes(candidate.model);
+}
+
+function ineligibleReason(candidate, use, atMs, grok, ag) {
+  if (ANTIGRAVITY_ONLY_USES.includes(use) && candidate.provider !== 'antigravity') {
+    return `${use} is Gemini 4 Neon's alone (gemini.judgment on antigravity): ${candidate.provider} may not take it`;
+  }
   if (candidate.provider === 'antigravity') {
-    if (!ANTIGRAVITY_USES.includes(use)) {
-      return `Antigravity is not for ${use}: its four uses are ${ANTIGRAVITY_USES.join(', ')} (owner rulings 2026-12-01 and 2026-12-16)`;
+    if (ag.claude.includes(candidate.model)) {
+      if (NEON_ONLY_USES.includes(use)) {
+        return `${use} is Gemini 4 Neon's alone: the Antigravity Claude pool (${candidate.model}) may not take it`;
+      }
+      return undefined; // the Antigravity Claude pool: normal Claude routing
     }
-    if (NEON_ONLY_USES.includes(use) && !neonModels?.includes(candidate.model)) {
-      return `${use} is Gemini 4 Neon's alone: use a model from gemini.judgment (${(neonModels ?? []).join(', ')})`;
+    if (!ag.gemini.includes(candidate.model)) {
+      return `unknown Antigravity model ${candidate.model ?? '(none named)'}: only the Gemini models of the gemini.* roles (the Antigravity Gemini quota) or the Claude models of the claude.* roles (the Antigravity Claude pool) run there`;
+    }
+    if (!ANTIGRAVITY_USES.includes(use)) {
+      return `the Antigravity Gemini quota is not for ${use}: its five uses are ${ANTIGRAVITY_USES.join(', ')} (owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026)`;
+    }
+    if (NEON_ONLY_USES.includes(use) && !ag.neon.includes(candidate.model)) {
+      return `${use} is Gemini 4 Neon's alone: use a model from gemini.judgment (${ag.neon.join(', ')})`;
     }
   } else if (candidate.provider === 'cursor') {
     if (!grok || candidate.model !== grok.model) return 'Cursor requires the configured Grok Build model';
@@ -189,8 +224,10 @@ function ineligibleReason(candidate, use, atMs, grok, neonModels) {
  * Pick the first candidate (in preference order) with known usage at fire time `at`, plus the next
  * usable one as the fallback the scheduled brief must name. Candidates with unknown usage come after
  * every known-usable one; picking one sets `unverified: true` and a `reason` the caller must show.
- * `opts.use` names the work. Antigravity and Cursor candidates require it and are checked for
- * eligibility before usage. Cursor also requires the configured Grok model and an active window.
+ * `opts.use` names the work. Cursor candidates and Antigravity Gemini (or unknown) candidates require
+ * it; every candidate is checked for eligibility before usage. A Claude model on Antigravity needs no
+ * use (normal Claude routing) but never takes a Neon-only use; an unknown Antigravity model is refused.
+ * Cursor also requires the configured Grok model and an active window.
  * None usable -> { ok: false, refusal, retry_after }.
  */
 export function pickScheduleProvider(usage, candidates, at, opts = {}) {
@@ -201,20 +238,21 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
   }
   const { use } = opts;
   if (use !== undefined && (typeof use !== 'string' || !use)) throw new Error('use must be a non-empty string');
-  const restricted = candidates.find(c => RESTRICTED_PROVIDERS.has(c.provider));
+  const ag = candidates.some(c => c.provider === 'antigravity') || ANTIGRAVITY_ONLY_USES.includes(use)
+    ? antigravityModels() : { gemini: [], claude: [], neon: [] };
+  const restricted = candidates.find(c => needsUse(c, ag));
   if (use === undefined && restricted) {
     if (restricted.provider === 'antigravity') {
-      throw new Error(`an antigravity candidate needs a use (--use): Antigravity has four uses only (${ANTIGRAVITY_USES.join(', ')})`);
+      throw new Error(`an antigravity candidate needs a use (--use): the Antigravity Gemini quota has five uses only (${ANTIGRAVITY_USES.join(', ')})`);
     }
     throw new Error('a cursor candidate needs a use (--use)');
   }
   const grok = candidates.some(c => c.provider === 'cursor') ? loadConfig().roles['cursor.grok'] : undefined;
-  const neonModels = NEON_ONLY_USES.includes(use) && candidates.some(c => c.provider === 'antigravity')
-    ? loadConfig().roles['gemini.judgment'].t3_delegate.models : undefined;
+  const neonModels = NEON_ONLY_USES.includes(use) ? ag.neon : undefined;
   const usable = [];
   const skipped = [];
   for (const c of candidates) {
-    const reason = ineligibleReason(c, use, atMs, grok, neonModels);
+    const reason = ineligibleReason(c, use, atMs, grok, ag);
     if (reason) {
       skipped.push({ ...c, state: 'ineligible', resets_at: null, reason });
       continue;
@@ -224,6 +262,15 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
     else skipped.push({ ...c, state: a.entry.state, resets_at: a.entry.resets_at ?? null, reason: a.entry.reason });
   }
   if (!usable.length) {
+    if (skipped.every(s => s.state === 'ineligible')) {
+      const neon = neonModels?.length ? `; list a Gemini 4 Neon candidate (${neonModels.join(', ')})` : '';
+      return {
+        ok: false,
+        refusal: `no eligible candidate for ${use}: ${[...new Set(skipped.map(s => s.reason))].join('; ')}${neon}`,
+        retry_after: null,
+        skipped,
+      };
+    }
     const resets = skipped.map(s => s.resets_at).filter(Boolean).map(r => ms(r, 'resets_at'));
     return {
       ok: false,

@@ -14,4 +14,4 @@ The brief says what the child may write. Beyond that:
 5. **No force push, no remote branch delete, no push to the default branch.**
 6. **No host, install or launch-agent changes.**
 
-**Design review (use 4) is read-only:** it writes nothing anywhere (no files, PR comments, reviews, commits, pushes or state-changing commands). Its findings come back only in its report.
+**Design review (use 4) and a hold (use 5) are read-only:** it writes nothing anywhere (no files, PR comments, reviews, commits, pushes or state-changing commands). Its findings come back only in its report.
