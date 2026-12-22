@@ -41,7 +41,7 @@ effort and review safeguards still apply to task-scoped model choices (§ Codex 
 
 ### Using the pools (owner ruling 2026-12-11)
 
-Use every pool: Claude, Codex, Antigravity and Grok, each only for the work its route in this file allows. Before you pick or size work, read the pool's room in `~/.config/tokenlayer/usage.json` (its 5-hour and weekly windows). Reading that room to size a batch is the dispatcher planning before it dispatches, not a usage brake: nothing pauses, slows or refuses an agent that is already running (fleet canon #5). Only these limits apply:
+Use every pool: Claude, Codex, Antigravity and Grok, each only for the work its route in this file allows (Grok's role is expired now: § Grok Build). Before you pick or size work, read the pool's room in `~/.config/tokenlayer/usage.json` (its 5-hour and weekly windows). Reading that room to size a batch is the dispatcher planning before it dispatches, not a usage brake: nothing pauses, slows or refuses an agent that is already running (fleet canon #5). Only these limits apply:
 
 1. **Never empty a pool at the start of its week.** A weekly window that has just reset keeps room for the days still ahead of it. The Antigravity Claude pool (Claude models on provider `antigravity`) is the exception (owner ruling 21 Dec 2026): spend it at any time, before or after its reset; its only rule is that it is never left unused.
 2. **Never launch a batch that will be cut off part way.** Estimate what the whole batch costs, compare it with the room left in the window it will run in, and make it fit: run fewer items now and the rest after the reset, or move it to a pool its route allows. A batch that stops halfway wastes everything it spent.
@@ -51,13 +51,13 @@ There is no daily percentage ceiling on any pool (the daily Antigravity cap of 1
 
 ### Grok Build
 
+**The `cursor.grok` role expired on 4 Dec 2026** (`expires_at` 2026-12-04T19:00Z in `standards/model-roles.json`), **so no work goes to Grok Build now.** The role resolver and the scheduled selector enforce that cutoff: past it they refuse the role, and the block is reported (below). The rules below apply only if the owner renews the role; whether to renew it is an owner decision this file does not make.
+
 **Grok is a review sub-agent only (owner ruling 2026-12-03, relayed by orc 08:42 IST; withdraws every Grok gather, recon and mechanical-edit permission in this file, including the scheduled-task selector's; the model pin and options below still apply to the review child):** Grok Build runs only as a review child for a non-core PR, and only when a review is really needed. No Grok builders, Grok main threads, recon, verification, e2e runs, test ports or capture scripts. Claude Opus builds and does the mechanical work, in the lead or in Claude children. A Grok worker already running when this ruling landed finishes its task; nothing new starts on Grok except a review.
 
 Grok Build is the only Cursor-provider route. Use it exclusively as a T3 `delegate_task` child. Resolve `cursor.grok` in `standards/model-roles.json` and check the target Mac's catalog. Use provider instance `cursor` with the resolved model and explicit `target.options: {fastMode:false, reasoning_effort:"high"}`. Fast mode defaults to on. If the model or required options are unavailable, report the block without substituting a different Cursor model. Bugbot, the Cursor diff pass and the Cursor CLI remain retired.
 
 A non-core PR is docs, tests or small tools. Every core-path PR (daemon, engine, release, installer and guards) is outside the Grok review route, whoever built it.
-
-The role resolver and the scheduled selector enforce the UTC cutoff in `cursor.grok.expires_at`: past it they refuse the role, and the block is reported as above. Whether that cutoff is renewed is an owner decision this file does not make.
 
 ### Gathering
 
@@ -112,7 +112,7 @@ Nothing else, for any lead: **no code review, no build, no council seat, no lead
 | Lead seat | Claude (§ Lead Topology) |
 | Deletion or test-edit decision | `claude.judgment` (decision rule 2) |
 
-**A Claude-built PR waits for an eligible other-vendor reviewer.** The standing route is Codex. Grok Build is eligible only for non-core review (§ Grok Build). Neon and Gemini are ineligible for it; Neon's design review (use 4) and its hold (use 5) run beside it and never fill it.
+**A Claude-built PR waits for an eligible other-vendor reviewer.** The standing route is Codex. Grok Build is eligible only for non-core review, and its role is expired now (§ Grok Build). Neon and Gemini are ineligible for it; Neon's design review (use 4) and its hold (use 5) run beside it and never fill it.
 
 **History:** a temporary exception (owner ruling 2026-12-03) let Gemini 4 Neon review Claude-built core-path PRs, on the diff only and read-only, while Codex was out. It ended when Codex answered again, about 10:08 IST on 2026-12-03, and routes nothing now.
 
@@ -148,7 +148,7 @@ Etan (2026-10-28, via orc/PHX): use Sol/Terra/Luna for more of the work so the C
 | Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump, tests, deletions) | Codex Astra at medium by default (high with one line of why), § Codex seats D, 2026-12-14 | `claude.judgment` | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
 | Ratchets and TLC/TLA+ specs (ratchet rows, budgets, runners and attestation; formal models and their invariants) | `claude.judgment` (Opus) designs and builds, 2026-10-29 (Etan, via orc: highest quality, thought through). Tiny exception: Codex may build a mechanical edit to an existing Opus-designed threshold or row (no new runner, attestation, model or invariant design) | Codex Astra (`codex.implement`) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance | this row wins over "CI script" above; any other Codex-built ratchet or model gets an Opus design-conformance review and rework before merge; a lead self-edit also stays inside the Lead Topology cap |
 
-The reviewer is always the other vendor. Claude and Codex are the standing review vendors. Grok Build is a third vendor, restricted to eligible non-core reviews (§ Grok Build). No Neon or Gemini model fills an Implements or Reviews cell (§ Antigravity (Neon/Gemini), owner ruling 2026-12-01); Neon's public websites design review is an extra read-only review beside the cell, never in it, and a Neon hold (use 5) is not a review at all.
+The reviewer is always the other vendor. Claude and Codex are the standing review vendors. Grok Build is a third vendor, restricted to eligible non-core reviews, and its role is expired now (§ Grok Build). No Neon or Gemini model fills an Implements or Reviews cell (§ Antigravity (Neon/Gemini), owner ruling 2026-12-01); Neon's public websites design review is an extra read-only review beside the cell, never in it, and a Neon hold (use 5) is not a review at all.
 
 Interim route (Etan 2026-09-30/10-01): Daybreak Blue requires a hardware security key from 2026-10-01. `codex.security` resolves to the interim model until Etan has keys; then one config line switches it back.
 

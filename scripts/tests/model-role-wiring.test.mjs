@@ -76,8 +76,17 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   assert.ok(grok, '§ Grok Build is required');
   assert.match(grok, /Every core-path PR \(daemon, engine, release, installer and guards\) is outside the Grok review route, whoever built it/);
   assert.match(grok, /A non-core PR is docs, tests or small tools/);
-  assert.match(grok, /The role resolver and the scheduled selector enforce the UTC cutoff in `cursor\.grok\.expires_at`/);
-  assert.match(text, /Grok Build is eligible only for non-core review \(§ Grok Build\)/);
+  // While cursor.grok.expires_at is in the past, § Grok Build opens by saying the role has expired and nothing goes
+  // to Grok now (the removed window section was the only place that said so; #1682 eval case 138 showed answers
+  // treating Grok as usable). The two present-tense eligibility lines carry the same fact.
+  if (Date.now() >= Date.parse(config.roles['cursor.grok'].expires_at)) {
+    const opening = grok.trim().split('\n\n')[0];
+    assert.match(opening, /The `cursor\.grok` role expired on 4 Dec 2026.*so no work goes to Grok Build now/s, '§ Grok Build must open with the expiry');
+    assert.match(opening, /apply only if the owner renews the role/);
+    assert.match(text, /Grok Build is eligible only for non-core review, and its role is expired now \(§ Grok Build\)/);
+    assert.match(text, /Grok Build is a third vendor, restricted to eligible non-core reviews, and its role is expired now/);
+  }
+  assert.match(grok, /The role resolver and the scheduled selector enforce that cutoff/);
   assert.match(text, /9\. \*\*Who and how many:\*\*.*go through each Mac's heavy slot \(§ Dispatch Boundaries › Two Macs\)/);
   assert.match(t3, /go through each Mac's heavy slot/);
   assert.doesNotMatch(t3, /M1 Pro runs one heavy step/);
