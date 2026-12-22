@@ -551,9 +551,18 @@ For example:
   of logical file and link bytes. Every symlink below it must resolve inside it. The
   common protected paths and deny lists apply, including nested Git metadata and
   secret names. A single-file target must be regular and have one hard link.
+- The same 100 MiB limit bounds the content check for both directory and single-file
+  targets. The remover reads each regular file in full without following symlinks,
+  including binary files. If a file exceeds the size limit, cannot be read in full,
+  or changes during the read, the entry is refused. The check looks for PEM private
+  key headers, JSON private key fields, and common provider token forms. Refusals
+  name the file and the kind of credential without including its contents.
 
 The remover closes its own target descriptors for the busy check and verifies the target's
 identity when reopening it. It repeats the scratch checks immediately before removal.
+For each regular file it checks the full file stat again just before unlinking. For a file
+already unlinked under another name in the same tree, it accounts for that unlink and
+compares the bytes to the earlier read. A changed file stops the removal at that file.
 Keep writers and Git operations stopped while applying a preview.
 
 After removing the scratch, run plain `git worktree remove <worktree>` without `--force`.
