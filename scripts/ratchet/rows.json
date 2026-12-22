@@ -2,6 +2,17 @@
   "schema": 1,
   "rows": [
     {
+      "id": "heavy-run-dead-slot-recovery",
+      "metric": "real heavy-run alarms once for a killed holder and verifies safe manual release across a forced slot takeover race",
+      "kind": "real",
+      "runner": "mac",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "113ab5130c5c40f2057678a62245cb925e5fbaca",
+      "fix_sha": "25d9ce55d742687f4b6aa25fad131af8ead4f710",
+      "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_dead_slot_alarm_and_release LaneTests.test_dead_release_rechecks_claim_after_new_holder LaneTests.test_alarm_retries_until_settings_file_is_available"
+    },
+    {
       "id": "publication-boundary-vocabulary",
       "metric": "added-line guard allows session prose and refuses structured records and private path shapes",
       "kind": "real",
