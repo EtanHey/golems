@@ -38,6 +38,18 @@ def attachment_cases():
     yield "next-line", path + token + "\nordinary next line stays"
 
 
+def attachment_round2_cases():
+    link = "/api/attachments/upload/" + "Q" * 243 + "." + "Z" * 43
+    for label, suffix in (("stop", "."), ("ellipsis", "..."), ("extension", ".png"),
+                          ("dotted-line", "\nsome_module.test_case_name_long"),
+                          ("plain-line", "\n" + "w" * 30)):
+        yield label, link + suffix, suffix
+    yield "short-tail", link[:-10] + "\n" + link[-10:], ""
+    token = link.rsplit("/", 1)[1]
+    yield "many-breaks", "/api/attachments/upload/" + "\n".join(token[i:i+28] for i in range(0, len(token), 28)), ""
+    yield "second-link", link + "\n" + link, ""
+
+
 class PrivacyGateTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -99,6 +111,12 @@ class PrivacyGateTests(unittest.TestCase):
         if blocked:
             self.assertEqual(data, {"admitted": False, "blocked": blocked})
         return data
+
+    def test_attachment_round2_block(self):
+        for label, text, _ in attachment_round2_cases():
+            with self.subTest(case=label):
+                self.first.write_text(text)
+                self.invoke("widened")
 
     def test_attachment_review_cases_block(self):
         for label, text in attachment_cases():

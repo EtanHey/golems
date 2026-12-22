@@ -16,7 +16,7 @@ import privacy_gate
 import redact_projection
 import redact_view
 import view_pack
-from test_privacy_gate import attachment_cases
+from test_privacy_gate import attachment_cases, attachment_round2_cases
 
 CLI = SCRIPTS / "redact_view.py"
 LABEL = "U0001"
@@ -698,6 +698,21 @@ sys.exit(cli.main())
         values = [None, False, True, 1, -2, 0.0, 1e-7, 'א\n"\\', [], {}, {"z": [1, "漢"], "a": {}}]
         for value in [*values, values, {"items": values}]:
             self.assertEqual(redact_projection.encode(value), view_pack.encode(value))
+
+    def test_attachment_round2_mask(self):
+        for label, text, suffix in attachment_round2_cases():
+            with self.subTest(case=label):
+                self.out = self.run_dir / ("round2-" + label)
+                self.out.mkdir(mode=0o700)
+                self.fixture("widened", text)
+                proof = self.invoke()
+                self.assertEqual(sum(proof["after"].values()), 0)
+                published = json.loads((self.out / LABEL / "view.json").read_text())
+                content = "".join(published["prefixes"])
+                self.assertFalse("Z" * 9 in content)
+                self.assertTrue(content.endswith(suffix))
+                if label == "second-link":
+                    self.assertEqual(proof["before"]["widened"], 2)
 
     def test_attachment_review_cases_mask(self):
         for label, text in attachment_cases():

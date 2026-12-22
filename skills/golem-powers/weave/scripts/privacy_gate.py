@@ -26,18 +26,20 @@ GREP = Path("/usr/bin/grep")
 TIMEOUT = 60
 # The smallest T3 token is about 286 characters; 120 leaves schema headroom
 # while the upload route and dotted shape keep ordinary attachment paths safe.
-SEP = rb'(?:\\{0,7}(?:/|u002f)|%2f)'
+SEP = rb'(?:\\{0,7}/|\\{1,7}u002f|%2f)'
 BREAK = re.compile(rb'\r?\n|\\{1,7}n|<redacted:[A-Za-z0-9_-]+>')
+# Match the payload and signature separately: punctuation cannot invalidate a
+# complete token, and a break after a complete 43-character signature ends it.
+CHAR = rb'(?:(?:' + BREAK.pattern + rb')?[A-Za-z0-9_-])'
 ATTACHMENT = re.compile(SEP + rb'api' + SEP + rb'attachments' + SEP + rb'upload' + SEP
-                        + rb'(?P<token>[A-Za-z0-9_.-]+(?:' + rb'(?:' + BREAK.pattern
-                        + rb')[A-Za-z0-9_.-]{20,}){0,8})', re.I)
+                        + rb'(?P<token>[A-Za-z0-9_-]' + CHAR + rb'{39,4000}(?:'
+                        + BREAK.pattern + rb')?\.' + CHAR + rb'{20,43}[A-Za-z0-9_-]*)', re.I)
 
 
 def attachment_spans(data):
-    """Validate folded candidates without length-dependent regex backtracking."""
+    """Yield the entire folded token, including short wrapped signature tails."""
     for match in ATTACHMENT.finditer(data):
-        token = BREAK.sub(b"", match["token"])
-        if len(token) >= 120 and re.fullmatch(rb'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', token):
+        if len(BREAK.sub(b"", match["token"])) >= 120:
             yield match.span("token")
 
 
