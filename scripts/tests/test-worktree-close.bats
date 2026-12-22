@@ -302,6 +302,41 @@ run_settle() {
   run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
 }
 
+@test "KEEP marker holds trim and settlement before filing, until it expires" {
+  prepare_settle
+  marker="$(git -C "$t3tree" rev-parse --absolute-git-dir)/golems-keep.json"
+  expires="$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+  for kind in active malformed unreadable expired; do
+    case "$kind" in
+      active) printf '{"who":"fixture","why":"QA build","expires":"%s"}\n' "$expires" > "$marker"; reason='KEEP marker: fixture: QA build' ;;
+      malformed) printf '{}\n' > "$marker"; reason='malformed KEEP marker (expected' ;;
+      unreadable) ln -s missing.json "$marker"; reason='malformed KEEP marker (cannot open' ;;
+      expired) printf '{"who":"fixture","why":"QA build","expires":"2000-01-01T00:00:00Z"}\n' > "$marker"; reason='expired KEEP marker: fixture: QA build' ;;
+    esac
+    for command in trim-builds settle-worktree; do
+      mkdir -p "$t3tree/node_modules"
+      printf 'rebuild\n' > "$t3tree/node_modules/output"
+      run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/$command"
+      if [[ "$kind" == expired ]]; then
+        [ "$status" -eq 0 ]
+        [ ! -e "$t3tree/node_modules" ]
+      else
+        [ "$status" -eq 4 ]
+        [ -f "$t3tree/node_modules/output" ]
+        [ ! -e "$destination" ]
+      fi
+      [[ "$output" == *"$reason"* ]]
+    done
+    if [[ "$kind" == active ]]; then
+      run "$REPO_ROOT/scripts/trim-builds" --dry-run "$t3tree"
+      [ "$status" -eq 4 ]
+      [[ "$output" == *"would keep worktree: $reason"* && -f "$t3tree/node_modules/output" ]]
+    fi
+    rm "$marker"
+  done
+  [ -f "$destination/files/docs.local/note" ]
+}
+
 # Refused before both steps: nothing trimmed, nothing filed, one receipt row.
 assert_settle_refused() {
   [ "$status" -ne 0 ]

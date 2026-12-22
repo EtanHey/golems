@@ -1,6 +1,8 @@
 """Scratch-only CLI tests; never invoke trimming on a real checkout."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
+import shlex
 import sqlite3
 import sys
 from pathlib import Path
@@ -68,6 +70,42 @@ class TrimBuildsTests(unittest.TestCase):
 
     def rows(self):
         return [row.split('\t') for row in (self.main / 'docs.local/trim-builds/receipts.tsv').read_text().splitlines()]
+
+    def active_marker(self):
+        admin = Path(os.fsdecode(self.git(self.tree, 'rev-parse', '--absolute-git-dir').stdout).strip())
+        marker = admin / 'golems-keep.json'
+        deadline = datetime.now(timezone.utc) + timedelta(days=1)
+        payload = json.dumps(dict(who='fixture worker', why='QA needs the build',
+                                  expires=deadline.strftime('%Y-%m-%dT%H:%M:%SZ')))
+        return marker, payload
+
+    def test_keep_marker_helper_error_holds_worktree(self):
+        import runpy
+        from unittest.mock import patch
+        check = runpy.run_path(str(SCRIPT))['keep_status']
+        failure = subprocess.CompletedProcess([], 7, '', 'fixture helper failed\n')
+        with patch('subprocess.check_output', return_value=b'/fixture/admin\n'), patch('subprocess.run', return_value=failure):
+            held, detail = check(self.tree)
+        self.assertTrue(held)
+        self.assertIn('fixture helper failed', detail)
+
+    def test_keep_marker_appearing_during_final_open_file_check_stops_trim(self):
+        output = self.output()
+        marker, payload = self.active_marker()
+        first = shlex.quote(str(self.base / 'first-open-file-check'))
+        self.lsof(f'''if [ "$2" = '+D' ]; then
+    if [ -f {first} ]; then
+        printf '%s\\n' {shlex.quote(payload)} > {shlex.quote(str(marker))}
+    else
+        touch {first}
+    fi
+fi
+exit 1''')
+        result = self.run_trim()
+        self.assertTrue(marker.is_file(), result.stderr)
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn('KEEP marker: fixture worker:', result.stdout + result.stderr)
+        self.assertTrue(output.is_dir())
 
     def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None, driver=None):
         env = {key: value for key, value in os.environ.items()

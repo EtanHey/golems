@@ -185,8 +185,9 @@ admin="$(git rev-parse --absolute-git-dir)" &&
 The marker lives in that worktree's private Git directory, outside Git's
 tracked files, and survives commits and branch switches. Nightly GC, the fleet
 sweeper, ordinary closeout and lifecycle retirement retain the checkout and
-its build output while the marker is active. T3's own worktree cleanup does
-not read the marker.
+its build output while the marker is active. The T3 settle action also skips
+trimming and filing while the marker holds. T3's built-in worktree cleanup
+has its own retention policy and does not read the marker.
 
 The collectors report the reason and deadline. An expired marker is reported
 and normal eligibility rules resume. A deadline more than 14 days away counts

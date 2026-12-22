@@ -178,12 +178,11 @@ def settle_env():
 
 
 class BindingRefused(ValueError):
-    """The worktree is refused because of T3 thread bindings; exit status BOUND."""
+    """The worktree is refused because of T3 thread bindings."""
 
 
-# trim-builds exits 4 when it refused the worktree over T3 bindings, so
-# settle-worktree files nothing (a thread bound after its pre-check).
-BOUND = 4
+# Worktree-wide holds stop settle-worktree before filing.
+KEPT = 4
 READ_ERRORS = (OSError, sqlite3.Error, T3.Unreadable)
 _read = {}
 
@@ -290,6 +289,28 @@ def in_use(root, fresh=False):
         bound_elsewhere(root)
 
 
+def keep_status(root):
+    """Return (held, diagnostic) from the shared marker checker."""
+    checker = Path(__file__).resolve().parent / 'lib/worktree-gc-state.py'
+    try:
+        admin = os.fsdecode(git(root, 'rev-parse', '--absolute-git-dir')).rstrip('\n')
+        result = subprocess.run([sys.executable, '-I', '-B', str(checker), 'keep-marker', admin],
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return True, f'WARNING: KEEP marker status unavailable: {error}'
+    detail = result.stdout.strip()
+    if result.returncode == 0:
+        return False, detail
+    if result.returncode == 3 and detail:
+        return True, detail
+    detail = result.stderr.strip() or detail or f'helper exited {result.returncode}'
+    return True, f'WARNING: KEEP marker status unavailable: {detail}'
+
+
+def report_keep(detail, prefix=''):
+    print(prefix + ' '.join(detail.splitlines()), file=sys.stderr)
+
+
 def receipt_file(owner):
     # O_NOFOLLOW protects the receipt file from a final alias.
     directory = owner / 'docs.local' / 'trim-builds'
@@ -339,10 +360,16 @@ def main():
     parser.add_argument('worktree', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--settle-check', action='store_true',
-                        help='only check T3 bindings for settle-worktree; trims nothing')
+                        help='only check KEEP marker and T3 bindings for settle-worktree; trims nothing')
     args = parser.parse_args()
     root = args.worktree.absolute()
     owner = identity(root)
+    held, marker_detail = keep_status(root)
+    if held:
+        report_keep(marker_detail, 'would keep worktree: ' if args.dry_run else 'REFUSED: ')
+        return KEPT
+    if marker_detail:
+        report_keep(marker_detail)
     who = trigger(root)
     if args.settle_check:
         try:
@@ -358,7 +385,7 @@ def main():
         print(f'REFUSED\t{root}\t{error}', file=sys.stderr)
         if not args.dry_run:
             record(owner, root, '', '', who, f'REFUSED worktree: {error}')
-        return BOUND if isinstance(error, BindingRefused) else 1
+        return KEPT if isinstance(error, BindingRefused) else 1
     failed = False
     seen = 0
     if args.dry_run:
@@ -383,6 +410,13 @@ def main():
                 unused(target)
                 if any(c in str(target) for c in '\t\r\n'):
                     raise ValueError('path cannot be represented as TSV')
+                held, latest_detail = keep_status(root)
+                if held:
+                    report_keep(latest_detail, 'REFUSED: ')
+                    return KEPT
+                if latest_detail and latest_detail != marker_detail:
+                    report_keep(latest_detail)
+                marker_detail = latest_detail
                 remove(target)
                 write_row(out, target, size, mtime, who, 'TRIMMED')
             print(f'TRIMMED\t{target}\t{size}\t{mtime}')
@@ -392,7 +426,7 @@ def main():
                 record(owner, target, '', '', who, f'REFUSED: {error}')
             failed = True
             if isinstance(error, BindingRefused):
-                return BOUND
+                return KEPT
     if not seen and not args.dry_run and not record(owner, root, 0, '', who, 'NOTHING: no build output found'):
         failed = True
     return int(failed)
