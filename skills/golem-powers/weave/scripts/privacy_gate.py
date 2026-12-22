@@ -24,6 +24,10 @@ import sys
 AUDIENCES = ("lead", "reader", "judge", "council", "owner-page", "export", "local-test")
 GREP = Path("/usr/bin/grep")
 TIMEOUT = 60
+# 300 base64url characters plus the dot is the shortest specified signed token;
+# requiring two nonempty parts leaves bare upload and userdata paths alone.
+ATTACHMENT = re.compile(rb'(?:\\?/api\\?/attachments\\?/upload\\?/)'
+                        rb'(?P<token>(?=[A-Za-z0-9_.-]{301,})[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)')
 
 
 def clean_reports(count):
@@ -147,6 +151,7 @@ def scan(args):
         groups[stage] = {"aiza": matches, "files": len(paths)}
 
         stage = "widened"
+        require(not any(ATTACHMENT.search(data) for data in files))
         # A bare identifier also covers the same identifier with a vendor prefix.
         patterns = (
             "[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}",

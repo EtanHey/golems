@@ -77,6 +77,21 @@ class PrivacyGateTests(unittest.TestCase):
             self.assertEqual(data, {"admitted": False, "blocked": blocked})
         return data
 
+    def test_attachment_links_block(self):
+        token = "a" * 256 + "." + "b" * 44
+        path = "/api/attachments/upload/"
+        cases = [path + token, "https://localhost" + path + token,
+                 (path + token).replace("/", "\\/"), path + token + "\n",
+                 path + token + " " + path + token]
+        for number, text in enumerate(cases):
+            with self.subTest(case=number):
+                self.first.write_text(text)
+                self.invoke("widened")
+
+    def test_plain_attachment_paths_admit(self):
+        self.first.write_text("/api/attachments/upload/ userdata/attachments/example")
+        self.invoke()
+
     def test_complete_clean_receipt(self):
         data = self.invoke()
         self.assertTrue(data["admitted"])

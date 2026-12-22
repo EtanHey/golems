@@ -698,6 +698,32 @@ sys.exit(cli.main())
         for value in [*values, values, {"items": values}]:
             self.assertEqual(redact_projection.encode(value), view_pack.encode(value))
 
+    def test_attachment_links_publish_masked(self):
+        token = "a" * 256 + "." + "b" * 44
+        path = "/api/attachments/upload/"
+        cases = [path + token, "https://localhost" + path + token,
+                 (path + token).replace("/", "\\/"), path + token + "\n",
+                 path + token + " " + path + token,
+                 path + "a" * 100 + identifier() + "a" * 120 + "." + "b" * 44]
+        for number, text in enumerate(cases):
+            with self.subTest(case=number):
+                self.out = self.run_dir / f"private-{number}"
+                self.out.mkdir(mode=0o700)
+                self.fixture("widened", text)
+                proof = self.invoke()
+                self.assertGreater(proof["before"]["widened"], 0)
+                self.assertEqual(sum(proof["after"].values()), 0)
+                published = (self.out / LABEL / "view.json").read_text()
+                self.assertFalse("a" * 100 in published)
+                self.assertFalse("b" * 44 in published)
+
+    def test_plain_attachment_paths_unchanged(self):
+        text = "/api/attachments/upload/ userdata/attachments/example"
+        rules = redact_view.Rules({name: self.root / (redact_view.EXTRA if name == "shapes"
+                                  else redact_view.CORE) / (name + ".py")
+                                  for name in ("shapes", "redact-secrets", "redact-email")})
+        self.assertEqual(rules.mask(text, dict.fromkeys(redact_view.CLASSES, 0)), text)
+
     def test_dynamic(self):
         args = dict(q=secret())
         self.paired(dict(type="DynamicToolCall", tool="lookup", arguments=args, status="completed",
