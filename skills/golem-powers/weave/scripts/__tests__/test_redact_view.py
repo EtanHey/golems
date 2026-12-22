@@ -707,6 +707,7 @@ sys.exit(cli.main())
             with self.subTest(kind=kind, pos=pos):
                 masked = rules.mask(text, dict.fromkeys(redact_view.CLASSES, 0))
                 self.assertFalse("s" * 6 in masked)
+                self.assertTrue(masked.endswith("<redacted:widened>"))
         for text in wrap_controls():
             self.assertEqual(rules.mask(text, dict.fromkeys(redact_view.CLASSES, 0)), text)
         _, link = next(attachment_cases())

@@ -54,7 +54,8 @@ def attachment_round2_cases():
 def whole_link_wraps():
     _, link = next(attachment_cases())
     for kind, brk in enumerate(("\n", "\r\n", "\\n", "\\r\\n", "\n    ",
-                               " \t|\n|\t ", " │\n│ ", " \\u2502\n\\u2502 ")):
+                               " \t|\n|\t ", " │\n│ ", " \\u2502\n\\u2502 ", "\n\n", "\\n\\n",
+                               "\n    \n    ", " |\n| |\n| ")):
         for pos in range(1, len(link)):
             yield kind, pos, link[:pos] + brk + link[pos:]
 
@@ -130,7 +131,9 @@ class PrivacyGateTests(unittest.TestCase):
     def test_long_space_runs(self):
         code = ("import runpy,sys; g=runpy.run_path(sys.argv[1]); "
                 "data=(b'/api'+b' '*200+b'X')*50000; "
-                "assert not list(g['attachment_spans'](data))")
+                "assert not list(g['attachment_spans'](data)); "
+                "unit=b'/api/attachments/upload/'+(b'a\\n'+b' '*200)*400; "
+                "assert not list(g['attachment_spans'](unit*25))")
         subprocess.run([sys.executable, "-c", code, str(CLI)], check=True,
                        capture_output=True, timeout=5)
 
@@ -138,7 +141,7 @@ class PrivacyGateTests(unittest.TestCase):
         spans = runpy.run_path(str(CLI))["attachment_spans"]
         for kind, pos, text in whole_link_wraps():
             with self.subTest(kind=kind, pos=pos):
-                self.assertTrue(list(spans(text.encode())))
+                self.assertEqual([b for _, b in spans(text.encode())], [len(text.encode())])
         for text in wrap_controls():
             self.assertFalse(list(spans(text.encode())))
 

@@ -26,12 +26,14 @@ GREP = Path("/usr/bin/grep")
 TIMEOUT = 60
 # The smallest T3 token is about 286 characters; 120 leaves schema headroom
 # while the upload route and dotted shape keep ordinary attachment paths safe.
-# Keep the second whitespace run inside the optional border group to avoid
-# ambiguous partitions of a long run of spaces.
-EDGE = rb'(?:[ \t]{0,200}(?:(?:\||\xe2\x94\x82|\\{1,7}u2502)[ \t]{0,200})?)'
-BREAK = re.compile(rb'(?:' + EDGE + rb'(?:\r?\n|(?:\\{1,7}r)?\\{1,7}n)' + EDGE
-                   + rb'|<redacted:[A-Za-z0-9_-]+>)')
-FOLD = rb'(?:' + BREAK.pattern + rb')?'
+# Borders and newlines separate whitespace runs, giving each byte one way
+# to match even when up to eight consecutive wraps occur at a join.
+BORDER = rb'(?:\||\xe2\x94\x82|\\{1,7}u2502)'
+EDGE = rb'[ \t]{0,200}(?:' + BORDER + rb'[ \t]{0,200}){0,2}'
+NEWLINE = rb'(?:\r?\n|(?:\\{1,7}r)?\\{1,7}n)'
+MARK = rb'(?:<redacted:[A-Za-z0-9_-]+>)?'
+FOLD = MARK + rb'(?:' + EDGE + rb'(?:' + NEWLINE + EDGE + rb'){1,8})?' + MARK
+
 SEP = rb'(?:\\{0,7}/|\\{1,7}u002f|%2f)'
 
 
@@ -50,7 +52,7 @@ ATTACHMENT = re.compile(ROUTE + FOLD + rb'(?P<token>[A-Za-z0-9_-]' + CHAR
 def attachment_spans(data):
     """Yield the entire folded token, including short wrapped signature tails."""
     for match in ATTACHMENT.finditer(data):
-        if len(BREAK.sub(b"", match["token"])) >= 120:
+        if len(re.sub(FOLD, b"", match["token"])) >= 120:
             yield match.span("token")
 
 
