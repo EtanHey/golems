@@ -505,7 +505,6 @@ os.read(control, 1)
 """
         if limit_gb is None:
             bootstrap = bootstrap.replace("signal.signal(signal.SIGTERM, lambda *_: None)", "").replace("signal.signal(signal.SIGINT, lambda *_: None)", "").replace("signal.signal(signal.SIGHUP, lambda *_: None)", "")
-        deadline = time.monotonic() + timeout
         if limit_gb is not None:
             previous_sigchld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         child = subprocess.Popen([sys.executable, "-c", bootstrap, str(gate_read), str(status_write), *command],
@@ -519,6 +518,7 @@ os.read(control, 1)
         tree = SuiteTree(leader, suite_id, nested)
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
         if path: outer_record(save_run, path, record)
+        deadline = time.monotonic() + timeout
         os.write(gate_write, b"1")
         next_memory = 0
         while True:
