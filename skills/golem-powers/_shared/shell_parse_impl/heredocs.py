@@ -29,7 +29,7 @@ def _blank_shell_comment(line):
     return line
 
 
-def _strip_heredoc_bodies(command, *, preserve_expansions=True):
+def _strip_heredoc_bodies(command, *, preserve_expansions=True, documents=None):
     """Drop literal heredoc text but preserve executable expansions.
 
     Set preserve_expansions=False for an outer command-position view;
@@ -37,6 +37,8 @@ def _strip_heredoc_bodies(command, *, preserve_expansions=True):
     Quoted delimiters make the whole body literal. Unquoted bodies execute
     command substitutions, so those expressions remain visible to the
     recursive scanner while prose-shaped redirects stay blanked.
+    When supplied, documents receives each complete body in source order
+    as (delimiter, expansions_enabled, text).
     """
     lines = command.split("\n")
     out = []
@@ -46,6 +48,9 @@ def _strip_heredoc_bodies(command, *, preserve_expansions=True):
             delim, expansions_enabled, strip_tabs, body_lines = pending[0]
             candidate = line.lstrip("\t") if strip_tabs else line
             if candidate == delim:
+                if documents is not None:
+                    body = "\n".join(s.lstrip("\t") if strip_tabs else s for s in body_lines)
+                    documents.append((delim, expansions_enabled, body))
                 if expansions_enabled and preserve_expansions:
                     out.append(
                         _heredoc_executable_text("\n".join(body_lines))
