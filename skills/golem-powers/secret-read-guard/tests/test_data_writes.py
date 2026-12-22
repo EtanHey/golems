@@ -29,6 +29,32 @@ def test_mixed_literal_note_words(world, command):
     assert verdict(proc) == "allow", proc.stdout + proc.stderr
 
 
+@pytest.mark.parametrize("command", [
+    "printf 'echo hi\\x0a' > x.sh; sh x.sh",
+    "printf 'count %d\\n' 3 >> notes.md",
+    "echo -n 'echo hi' > x.sh; sh x.sh",
+])
+def test_unmodeled_printer_output_allows_harmless_text(world, command):
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("command", [
+    "printf 'echo $DEMO_API_KEY\\x0a' > x.sh; sh x.sh",
+    "echo -n 'echo $DEMO_API_KEY' > x.sh; sh x.sh",
+    "echo 'echo $DEMO_API_KEY\\n' > x.sh; sh x.sh",
+    "printf 'echo $DEMO_API_KEY %d\\n' 1 > x.sh; sh x.sh",
+    "printf '%b' 'echo $DEMO_API_KEY' > x.sh; sh x.sh",
+    "printf 'echo $DEMO_API_KEY\\n' > >(sh)",
+    "exec 3> >(sh); printf 'echo $DEMO_API_KEY\\n' >&3",
+    'echo "$DEMO_API_KEY"\'\'',
+    "printf '$DEMO_API_KEY' > \"$OUT\"",
+])
+def test_literal_exemption_requires_tracked_output(world, command):
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+
+
 @pytest.mark.parametrize("entry", ["docs", "secret", "linked-secret"])
 def test_search_below_the_parent_of_a_listed_file(world, entry):
     codex_root = world["home"] / ".codex"

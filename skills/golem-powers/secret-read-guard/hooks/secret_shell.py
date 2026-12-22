@@ -18,6 +18,7 @@ import fnmatch
 import glob
 import os
 import re
+import stat
 import time
 from collections import defaultdict, deque
 
@@ -1892,6 +1893,17 @@ def _stdin_files(redirects):
     return [target for op, target in redirects if op in ("<", "0<", "<>", "0<>")]
 
 
+def _ordinary_output_file(path):
+    if STDOUT_TARGETS.fullmatch(path) or STDOUT_TARGETS.fullmatch(os.path.realpath(path)):
+        return False
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return True  # an ordinary redirection can create the file
+    except OSError:
+        return False
+
+
 def _printer_output(ctx, cmd, args):
     """Render known printer text, keeping shell expansions for the program judge.
 
@@ -2148,15 +2160,21 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         return None, list(dict.fromkeys(cwds + added)), False
 
     if cmd in ("echo", "printf", "print"):
-        outputs = [(op, resolve(ctx, target, cwds)) for op, target in redirects if op in _STDOUT_WRITES]
+        outputs = [
+            (op, resolve(ctx, target, cwds)
+             if op in _STDOUT_WRITES and target and not isinstance(target, ctx.operator) else None)
+            for op, target in redirects
+        ]
+        text = _printer_output(ctx, cmd, args) if cmd in ("printf", "echo") and outputs else None
+        recorded = not outputs or (text is not None and all(
+            paths and all(_ordinary_output_file(path) for path in paths) for _, paths in outputs))
         literal = parser._tokens._SingleQuotedWord
         plain = (depth == 0 and ci == 0 and raw in ("printf", "echo") and not dynamic and not piped
-                 and not (cmd == "printf" and args[:1] == ["-v"]) and all(paths for _, paths in outputs))
+                 and not (cmd == "printf" and args[:1] == ["-v"]) and recorded)
         var = _protected_var_name(ctx, [a for a in args if not (plain and isinstance(a, literal))])
         if var:
             return REASON_ENV.format(what=var), cwds, False
         if cmd in ("printf", "echo") and outputs:
-            text = _printer_output(ctx, cmd, args)
             for op, paths in outputs:
                 for path in paths or []:
                     ctx.generated_docs[os.path.realpath(path)].append((op.endswith(">>"), text))
