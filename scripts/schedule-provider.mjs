@@ -162,16 +162,13 @@ function assess(usage, candidate, atMs) {
 }
 
 // AIDEV-NOTE: owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026 (/agent-routing § Antigravity (Neon/Gemini)):
-// Antigravity has five uses only. Eligibility is checked BEFORE usage, so a code review or recon can never fall back
-// to Antigravity because every eligible provider is out (Codex r1 on #1454). The same five ids are `use_only` on
+// The Antigravity Gemini quota has five uses only. Eligibility is checked before usage, so a code review or recon
+// cannot fall back to that quota if other providers are out (Codex r1 on #1454). The same five ids are `use_only` on
 // gemini.judgment in model-roles.json. The fourth (the public websites design review) and the fifth (the hold-only
 // third voice on a PR that matters) are Neon's alone: only a model listed in gemini.judgment's t3_delegate.models
-// may take them, never Flash or Hydrogen.
+// on Antigravity may take them, as pick or fallback, regardless of candidate order or usage.
 export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design', 'public-websites-design-review', 'pr-hold-third-voice'];
 export const NEON_ONLY_USES = ['public-websites-design-review', 'pr-hold-third-voice'];
-// Codex r1 on #1671 (B1): the hold is Neon's in every direction. No other provider may take it, as pick or
-// fallback, whatever its usage, so the check runs before ranking for every candidate, not only Antigravity ones.
-export const ANTIGRAVITY_ONLY_USES = ['pr-hold-third-voice'];
 
 // AIDEV-NOTE: Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: provider `antigravity` serves two pools. The
 // Antigravity Gemini quota (the Gemini models of the gemini.* roles) is held to the five uses above. The Antigravity
@@ -194,7 +191,7 @@ function needsUse(candidate, ag) {
 }
 
 function ineligibleReason(candidate, use, atMs, grok, ag) {
-  if (ANTIGRAVITY_ONLY_USES.includes(use) && candidate.provider !== 'antigravity') {
+  if (NEON_ONLY_USES.includes(use) && candidate.provider !== 'antigravity') {
     return `${use} is Gemini 4 Neon's alone (gemini.judgment on antigravity): ${candidate.provider} may not take it`;
   }
   if (candidate.provider === 'antigravity') {
@@ -238,7 +235,7 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
   }
   const { use } = opts;
   if (use !== undefined && (typeof use !== 'string' || !use)) throw new Error('use must be a non-empty string');
-  const ag = candidates.some(c => c.provider === 'antigravity') || ANTIGRAVITY_ONLY_USES.includes(use)
+  const ag = candidates.some(c => c.provider === 'antigravity') || NEON_ONLY_USES.includes(use)
     ? antigravityModels() : { gemini: [], claude: [], neon: [] };
   const restricted = candidates.find(c => needsUse(c, ag));
   if (use === undefined && restricted) {
