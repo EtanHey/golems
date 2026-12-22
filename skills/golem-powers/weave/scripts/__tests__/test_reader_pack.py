@@ -14,6 +14,10 @@ rp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rp)
 
 
+def run_cli(args, **kwargs):
+    return subprocess.run(args, env={"PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"}, **kwargs)
+
+
 class ReaderPackTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -155,7 +159,7 @@ class ReaderPackTests(unittest.TestCase):
                      base.replace('"raw_line": 11', '"raw_line": true', 1),
                      base.replace('"kind": "owner"', '"kind": "owner", "kind": "owner"', 1)):
             self.chunk.write_text(text)
-            result = subprocess.run([sys.executable, str(SCRIPT), 'pack', str(self.chunk), str(self.out)], capture_output=True, text=True)
+            result = run_cli([sys.executable, str(SCRIPT), 'pack', str(self.chunk), str(self.out)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertNotIn('private text', result.stderr)
             self.assertNotIn('injected', result.stderr)
@@ -241,7 +245,7 @@ class ReaderPackTests(unittest.TestCase):
         accepted, rejected = rp.expand(f, self.out / 'row-map.json', self.chunk)
         self.assertEqual(len(accepted), 1); self.assertEqual(rejected, {'malformed_json': 1})
         self.chunk.write_text('sheet-a:1|' + '[' * 200000)
-        r = subprocess.run([sys.executable, str(SCRIPT), 'pack', str(self.chunk), str(self.root / 'new')], capture_output=True)
+        r = run_cli([sys.executable, str(SCRIPT), 'pack', str(self.chunk), str(self.root / 'new')], capture_output=True)
         self.assertEqual(r.returncode, 2)
 
     def test_cli_unicode_quotes_stay_one_json_line(self):
@@ -252,7 +256,7 @@ class ReaderPackTests(unittest.TestCase):
             rp.pack(self.chunk, out)
             findings = self.root / 'findings'
             findings.write_text(json.dumps(self.finding(quote='alpha beta')))
-            result = subprocess.run([sys.executable, str(SCRIPT), 'expand', str(findings), str(out / 'row-map.json'), str(self.chunk)], capture_output=True, text=True)
+            result = run_cli([sys.executable, str(SCRIPT), 'expand', str(findings), str(out / 'row-map.json'), str(self.chunk)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0)
             self.assertEqual(len(result.stdout.splitlines()), 1)
             self.assertEqual(json.loads(result.stdout)['quote'], self.data[0][2]['text'])
@@ -272,7 +276,7 @@ class ReaderPackTests(unittest.TestCase):
         findings = self.root / 'findings'
         unknown = dict(self.finding(), unknown='value')
         findings.write_text('\n'.join(map(json.dumps, [self.finding(), self.finding(quote='absent'), unknown])) + '\nmalformed')
-        result = subprocess.run([sys.executable, str(SCRIPT), 'expand', str(findings), str(self.out / 'row-map.json'), str(self.chunk)], capture_output=True, text=True)
+        result = run_cli([sys.executable, str(SCRIPT), 'expand', str(findings), str(self.out / 'row-map.json'), str(self.chunk)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(len(result.stdout.splitlines()), 1)
         self.assertEqual(json.loads(result.stderr)['rejected'], dict(quote_mismatch=1, finding_keys=1, malformed_json=1))
