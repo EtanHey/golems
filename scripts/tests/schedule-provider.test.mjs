@@ -213,7 +213,7 @@ test('eligibility: each of the five uses may pick Antigravity; any other use or 
   const design = pickScheduleProvider(usage, [codex, flash, neon], FIRE, { use: 'public-websites-design-review' });
   assert.deepEqual(design.pick, neon);
   assert.equal(design.fallback, null, 'Flash is never the fallback for the design review');
-  assert.deepEqual(design.skipped.map(s => [s.model, s.state]), [['gpt-6.1-sol', 'exhausted'], ['gemini-3.8-flash', 'ineligible']]);
+  assert.deepEqual(design.skipped.map(s => [s.model, s.state]), [['gpt-6.1-sol', 'ineligible'], ['gemini-3.8-flash', 'ineligible']]);
   assert.match(design.skipped[1].reason, /Neon's alone/);
   assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use: 'public-websites-design-review' }).ok, false);
   // Owner ruling 21 Dec 2026: the hold-only third voice is Neon's alone too.
@@ -232,45 +232,48 @@ test('eligibility: each of the five uses may pick Antigravity; any other use or 
   assert.deepEqual(sp.ANTIGRAVITY_USES, JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles['gemini.judgment'].use_only);
 });
 
-// AIDEV-NOTE: Codex r1 on #1671 (B1): the hold was gated only inside the Antigravity branch, so a healthy Codex or
-// Claude candidate could take it, win first place, or become Neon's fallback. Only a Neon model may take the hold.
-test('eligibility: only a Neon model can take the hold, whatever the other candidates\' usage or order', () => {
-  const HOLD = { use: 'pr-hold-third-voice' };
-  const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+// Check each Neon-only use before ranking, regardless of candidate usage or order.
+for (const use of sp.NEON_ONLY_USES) {
+  test(`eligibility: only a Neon model can take ${use}`, () => {
+    const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+    const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
+    for (const alone of [codex, opus]) {
+      const r = pickScheduleProvider(healthy, [alone], FIRE, { use });
+      assert.equal(r.ok, false, `${alone.provider} alone, healthy, must be refused`);
+      assert.equal(r.pick, undefined);
+      assert.deepEqual(r.skipped.map(s => s.state), ['ineligible']);
+      assert.match(r.refusal, new RegExp(`no eligible candidate for ${use}`));
+      assert.match(r.refusal, /Gemini 4 Neon/);
+    }
+    for (const order of [[neon, codex], [codex, neon], [opus, neon, codex]]) {
+      const r = pickScheduleProvider(healthy, order, FIRE, { use });
+      assert.deepEqual(r.pick, neon, 'only Neon can win');
+      assert.equal(r.fallback, null, 'Codex or Claude is never the fallback for a Neon-only use');
+      assert.ok(r.skipped.every(s => s.state === 'ineligible' && s.provider !== 'antigravity'));
+    }
+    // Unknown usage: a non-Neon candidate stays ineligible, and a Neon pick with unknown usage says so.
+    const unknown = { antigravity: { state: 'unknown', reason: 'stale' } };
+    const u = pickScheduleProvider(unknown, [codex, neon], FIRE, { use });
+    assert.deepEqual(u.pick, neon);
+    assert.equal(u.unverified, true);
+    assert.equal(u.fallback, null);
+    assert.equal(pickScheduleProvider(unknown, [codex, opus], FIRE, { use }).ok, false);
+    // No Neon in the list: refused, naming why, even when every candidate has room.
+    const none = pickScheduleProvider(healthy, [codex, opus, flash], FIRE, { use });
+    assert.equal(none.ok, false);
+    assert.equal(none.retry_after, null);
+    assert.match(none.refusal, new RegExp(`no eligible candidate for ${use}`));
+  });
+}
+
+test('Codex remains eligible for other work', () => {
   const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
-  for (const alone of [codex, opus]) {
-    const r = pickScheduleProvider(healthy, [alone], FIRE, HOLD);
-    assert.equal(r.ok, false, `${alone.provider} alone, healthy, must be refused`);
-    assert.equal(r.pick, undefined);
-    assert.deepEqual(r.skipped.map(s => s.state), ['ineligible']);
-    assert.match(r.refusal, /no eligible candidate for pr-hold-third-voice/);
-    assert.match(r.refusal, /Gemini 4 Neon/);
-  }
-  for (const order of [[neon, codex], [codex, neon], [opus, neon, codex]]) {
-    const r = pickScheduleProvider(healthy, order, FIRE, HOLD);
-    assert.deepEqual(r.pick, neon, 'only Neon can win');
-    assert.equal(r.fallback, null, 'Codex or Claude is never the fallback for the hold');
-    assert.ok(r.skipped.every(s => s.state === 'ineligible' && s.provider !== 'antigravity'));
-  }
-  // Unknown usage: a non-Neon candidate stays ineligible, and a Neon pick with unknown usage says so.
-  const unknown = { antigravity: { state: 'unknown', reason: 'stale' } };
-  const u = pickScheduleProvider(unknown, [codex, neon], FIRE, HOLD);
-  assert.deepEqual(u.pick, neon);
-  assert.equal(u.unverified, true);
-  assert.equal(u.fallback, null);
-  assert.equal(pickScheduleProvider(unknown, [codex, opus], FIRE, HOLD).ok, false);
-  // No Neon in the list: refused, naming why, even when every candidate has room.
-  const none = pickScheduleProvider(healthy, [codex, opus, flash], FIRE, HOLD);
-  assert.equal(none.ok, false);
-  assert.equal(none.retry_after, null);
-  assert.match(none.refusal, /no eligible candidate for pr-hold-third-voice/);
-  // Other work is unchanged: Codex stays eligible for every other route.
   assert.deepEqual(pickScheduleProvider(healthy, [codex, opus], FIRE, { use: 'review' }).pick, codex);
   assert.deepEqual(pickScheduleProvider(healthy, [codex], FIRE).pick, codex);
 });
 
-// AIDEV-NOTE: Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the five-use and Neon-only gates bind the Antigravity
-// Gemini quota only. The Antigravity Claude pool follows normal Claude routing, never takes a Neon-only use, and an
+// AIDEV-NOTE: Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the five-use gate applies to the Antigravity
+// Gemini quota. The Antigravity Claude pool follows normal Claude routing, never takes a Neon-only use, and an
 // Antigravity model that is neither a known Gemini nor a known Claude model is refused (fail closed).
 test('eligibility: the Antigravity Claude pool follows normal Claude routing; unknown Antigravity models fail closed', () => {
   const agOpus = { provider: 'antigravity', model: 'claude-opus-5-5' };
