@@ -1893,10 +1893,12 @@ def _stdin_files(redirects):
 
 
 def _printer_output(ctx, cmd, args):
-    """Exact bytes for simple echo/printf; None for output that depends on shell behavior."""
-    literal = ctx.parser._tokens._SingleQuotedWord
-    if any(not isinstance(a, literal) and not (isinstance(a, str) and re.fullmatch(r"[\w%.,/:+-]+", a))
-           for a in args):
+    """Render known printer text, keeping shell expansions for the program judge.
+
+    Like unquoted heredocs, this is a source view rather than a shell run.
+    The outer command judge independently checks executable substitutions.
+    """
+    if any(not isinstance(a, str) for a in args):
         return None
     args = [_unmark_braces(ctx, a) for a in args]
     if cmd == "echo":
@@ -2003,7 +2005,9 @@ def _judge_generated(ctx, words, cmd, cwds, depth):
             texts, combined = [], ""
             for append, text in docs:
                 if text is None:
-                    return REASON_DYNAMIC.format(word="generated program " + word)
+                    # An unmodeled write breaks adjacency between known writes.
+                    combined = ""
+                    continue
                 combined = combined + text if append else text
                 texts.extend((text, combined))
             # Judge each write and the resulting contents after each append.

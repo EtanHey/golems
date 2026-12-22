@@ -62,6 +62,9 @@ def test_search_below_the_parent_of_a_listed_file(world, entry):
     "cat > program.sh <<'DOC'\ncat .env\nDOC\nsh program.sh",
     "cat <<'DOC' | python3\nprint(open('.env').read())\nDOC",
     "printf '%s' 'print(open(\".env\").read())' | python3",
+    "printf 'echo %s; cat .env\\n' \"$N\" > a.sh; bash a.sh",
+    'echo "cd $PWD && cat .env" > run.sh && bash run.sh',
+    'echo \'echo a\' > a.sh; echo "echo $N; cat .env" >> a.sh; bash a.sh',
     "python3 -c \"print(open('.env').read())\"",
     "python3 -c \"from pathlib import Path; print(list((Path.home() / '.claude' / 'projects').iterdir()))\"",
     "python3 scripts/read-session.py",
@@ -257,7 +260,18 @@ def test_generated_printer_checks_exact_output(world, detector, monkeypatch, com
     assert checked == expected
 
 
-def test_runtime_generated_program_requires_known_output(world):
-    command = "printf '%s' \"$(date)\" > program; sh program"
+@pytest.mark.parametrize("command", [
+    "printf 'echo %s\\n' \"$N\" > a.sh; bash a.sh",
+    "printf '#!/bin/sh\\necho %s\\n' \"$(date)\" > a.sh; chmod +x a.sh; ./a.sh",
+    'echo "cd $PWD && ls" > run.sh && bash run.sh',
+    'echo "print(\'hi\')" > a.py && python3 a.py',
+    'echo \'echo a\' > a.sh; echo "echo $N" >> a.sh; bash a.sh',
+    "sed 's/a/b/' x.sh > y.sh; bash y.sh",
+    "git show HEAD:x.sh > y.sh; bash y.sh",
+    'echo "$N" | bash scripts/x.sh',
+    "printf '%s' \"$J\" | python3 tool.py",
+    'bash x.sh > r.log 2>&1; echo "EXIT=$?" >> r.log',
+])
+def test_generated_program_accepts_ordinary_runtime_values(world, command):
     proc = run(payload(world, "Bash", {"command": command}))
-    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
