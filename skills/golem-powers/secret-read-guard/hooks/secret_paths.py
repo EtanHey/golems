@@ -249,14 +249,17 @@ class SecretList:
                     return True
         return False
 
-    def roots(self) -> list[str]:
+    def roots(self, *, literal_parents=True) -> list[str]:
         """Fixed directory prefixes of the absolute patterns (for recursive searches)."""
         out = []
         for pattern in self.paths:
             if not pattern.startswith("/"):
                 continue
             fixed = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
-            root = fixed if fixed.endswith("/") else os.path.dirname(fixed)
+            if fixed.endswith("/") or (not literal_parents and fixed == pattern):
+                root = fixed
+            else:
+                root = os.path.dirname(fixed)
             root = os.path.normpath(root)
             if root not in out and root != "/":
                 out.append(root)

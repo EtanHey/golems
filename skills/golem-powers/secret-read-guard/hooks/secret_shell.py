@@ -39,6 +39,7 @@ REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be chec
                "split it, or write long content to a file and pass it by path")
 REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
 REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
+REASON_GENERATED = "it may execute a file written by a heredoc in the same command ({word})"
 REASON_PRIVATE = ("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
                   "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
                   "for past sessions, ask BrainLayer or a brain-worker sub-agent")
@@ -295,6 +296,10 @@ def _comment_delimiter(comments, start, token):
 
 REDIRECT_RE = re.compile(r"^\d*(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)$")
 HEREDOC_OPS = frozenset(("<<", "<<-"))
+# Only complete, standalone commands qualify. In particular the printf
+# arguments are single-quoted, and the output path has no shell expansions.
+_LITERAL_PRINTF_WRITE = re.compile(r"[ \t]*printf(?:[ \t]+'[^']*')+[ \t]*>>?[ \t]*[\w./-]+\s*")
+_PLAIN_RG_SEARCH = re.compile(r"[ \t]*rg[ \t]+[\w][\w.-]*[ \t]+(?:~/|/)?[\w./-]+\s*")
 
 
 class Context:
@@ -311,6 +316,7 @@ class Context:
         # exact aliases, and directories whose listed-name files are unvouched.
         self.aliases = set()
         self.alias_dirs = set()
+        self.generated_docs = set()
         # Patterns for words a wrapper fills in at run time (xargs -I %, find {}).
         self.runtime_marks = ()
         # The command names IFS, so variable word splitting is unknown.
@@ -1196,17 +1202,45 @@ def _named_script_texts(ctx, cmd, args, cwds):
     return texts
 
 
-def _search_hits_root(ctx, path):
+def _search_hits_root(ctx, path, *, literal_parents=True):
     if not os.path.isdir(path):
         return False
     for candidate in (os.path.normpath(path), os.path.realpath(path)):
         candidate = _canon(candidate)
-        for root in ctx.secrets.roots():
+        for root in ctx.secrets.roots(literal_parents=literal_parents):
             root = _canon(root)
             if (root == candidate or root.startswith(candidate.rstrip("/") + "/")
                     or candidate.startswith(root + "/")):
                 return True
     return False
+
+
+def _plain_search_is_clear(ctx, path):
+    """Check a subtree beside a literal protected file (such as auth.json).
+
+    Check all entries, including hidden and ignored files. Directory
+    symlinks and traversal errors keep the original conservative refusal.
+    The hook's policy deadline also bounds slow filesystems.
+    """
+    if _search_hits_root(ctx, path, literal_parents=False):
+        return False
+    pending, count = [path], 0
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > 40000 or _first_protected_path(ctx, [entry.path], assume_exists=True):
+                        return False
+                    if ctx.secrets.private_dir(entry.path):
+                        return False
+                    if entry.is_dir():
+                        if entry.is_symlink():
+                            return False
+                        pending.append(entry.path)
+    except OSError:
+        return False
+    return True
 
 
 class _CodeToken(str):
@@ -1579,6 +1613,7 @@ def judge(ctx, command, cwds, depth=0):
     if depth == 0:
         ctx.vars = {}
         ctx.aliases, ctx.alias_dirs = set(), set()
+        ctx.generated_docs = set()
         # Word splitting follows IFS; once the command names it anywhere
         # (IFS=:, read IFS, export IFS), a split variable's words are unknown.
         ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
@@ -1686,6 +1721,19 @@ def _judge_shell_code(ctx, cmd, args, redirects, cwds, depth):
     substitution's output, which only exists at run time: refused.
     """
     raw = getattr(ctx, "raw", "") or ""
+    if cmd == "ssh":
+        for op, target in redirects:
+            if op.lstrip("0123456789") in HEREDOC_OPS:
+                text = _heredoc_body(raw, target, cmd)
+                # With no remote command the login shell reads stdin. An
+                # explicit remote command may instead be an interpreter.
+                reason = judge(ctx, text, cwds, depth + 1)
+                if reason:
+                    return reason
+                found = code_mentions(ctx, text, cwds, depth)
+                if found:
+                    return _code_reason(cmd, found)
+        return None
     if cmd == "eval":
         text = " ".join(a for a in args if isinstance(a, str))
         return judge(ctx, text, cwds, depth + 1) if text else None
@@ -1774,12 +1822,21 @@ def _judge_piped_code(ctx, producer, consumer, cwds, depth):
     elif pcmd == "cat" and not pargs and any(op.lstrip("0123456789") in HEREDOC_OPS for op, _ in predirects):
         target = next(t for op, t in predirects if op.lstrip("0123456789") in HEREDOC_OPS)
         text = _heredoc_body(getattr(ctx, "raw", "") or "", target, "cat")
+    elif pcmd == "cat" and ctx.generated_docs:
+        inputs = [*pargs, *(target for op, target in predirects if op.lstrip("0123456789") == "<")]
+        return next((REASON_GENERATED.format(word=w) for w in inputs if _could_run_generated(ctx, w, cwds)), None)
     else:
         return None
     if shell:
         return judge(ctx, text, cwds, depth + 1)
     found = code_mentions(ctx, _inline(text, cmd), cwds, depth)
     return _code_reason(cmd, found) if found else None
+
+
+def _could_run_generated(ctx, word, cwds):
+    paths = resolve(ctx, word, cwds)
+    return (paths is None or None in ctx.generated_docs
+            or bool(ctx.generated_docs.intersection(os.path.realpath(path) for path in paths)))
 
 
 def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False):
@@ -1846,6 +1903,23 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
     if reason:
         return reason, cwds, interpreter
+    if ctx.generated_docs:
+        executable = cmd in SHELLS or is_interp or cmd in ("source", ".", "ssh")
+        operands = [raw]
+        if executable:
+            operands.extend(args)
+            operands.extend(target for op, target in redirects if op.lstrip("0123456789") in ("<", "<&", "<>"))
+        for word in operands:
+            if (executable or "/" in raw) and _could_run_generated(ctx, word, cwds):
+                return REASON_GENERATED.format(word=word), cwds, interpreter
+    if any(op.lstrip("0123456789") in HEREDOC_OPS for op, _ in redirects):
+        for op, target in redirects:
+            if op.lstrip("0123456789") in (">", ">>", ">|", "&>", "&>>"):
+                paths = resolve(ctx, target, cwds)
+                if paths is None:
+                    ctx.generated_docs.add(None)
+                else:
+                    ctx.generated_docs.update(os.path.realpath(path) for path in paths)
     if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
         for script in _named_script_texts(ctx, cmd, args, cwds):
             reason = _private_code_reason(ctx, script, cwds)
@@ -1890,7 +1964,8 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         return None, list(dict.fromkeys(cwds + added)), False
 
     if cmd in ("echo", "printf", "print"):
-        var = _protected_var_name(ctx, args)
+        literal_write = cmd == "printf" and _LITERAL_PRINTF_WRITE.fullmatch(ctx.raw)
+        var = None if literal_write else _protected_var_name(ctx, args)
         if var:
             return REASON_ENV.format(what=var), cwds, False
         return None, cwds, False
@@ -1941,7 +2016,9 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
                 return REASON_FILE.format(path=hit), cwds, False
             if recursive:
                 for path in paths:
-                    if _search_hits_root(ctx, path):
+                    if _search_hits_root(ctx, path) and not (
+                            depth == 0 and cmd == "rg" and _PLAIN_RG_SEARCH.fullmatch(ctx.raw)
+                            and _plain_search_is_clear(ctx, path)):
                         return REASON_SEARCH.format(path=path), cwds, False
         return None, cwds, False
     # Unknown command or interpreter: refuse only a resolved secret operand.
