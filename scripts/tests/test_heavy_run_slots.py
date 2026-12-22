@@ -20,8 +20,12 @@ class LaneTests(unittest.TestCase):
         self.fixture = tempfile.TemporaryDirectory(dir=ROOT/'docs.local')
         self.addCleanup(self.fixture.cleanup)
         self.home = Path(self.fixture.name)
-        self.env = {k:v for k,v in os.environ.items() if not k.startswith('GOLEMS_HEAVY_')}
-        self.env['HOME'] = str(self.home)
+        self.env = {
+            'PATH': os.defpath,
+            'TMPDIR': str(self.home),
+            'LANG': 'C',
+            'HOME': str(self.home),
+        }
 
     def launch(self, source='pass', host='m1', wait='.3', limit='8', entry=False):
         bootstrap = (f'import sys,runpy; sys.path.insert(0,{str(HOOKS)!r}); '
@@ -327,7 +331,7 @@ class LaneTests(unittest.TestCase):
     def test_unverifiable_and_reused_owners_are_preserved(self):
         slot = self.home / ('.m1-heavy.lock' if sys.platform != 'darwin' else
                             ('.m4-heavy.lock' if 'M4' in subprocess.check_output(
-                                ['/usr/sbin/sysctl', '-n', 'machdep.cpu.brand_string'], text=True)
+                                ['/usr/sbin/sysctl', '-n', 'machdep.cpu.brand_string'], text=True, env=self.env)
                              else '.m1-heavy.lock'))
         slot.mkdir()
         owner = slot / 'owner'
