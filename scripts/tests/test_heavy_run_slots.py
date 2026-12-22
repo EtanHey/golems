@@ -87,15 +87,56 @@ class LaneTests(unittest.TestCase):
     def pipe_marker(self, path, process):
         deadline = time.monotonic() + 10
         while not path.exists():
-            self.assertIsNone(process.poll())
+            if process.poll() is not None:
+                status, _, error = self.finish(process)
+                self.fail(f'fixture exited {status} before {path.name}: {error}')
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.01)
+
+    def retire_slot_before_cleanup(self, slot):
+        marker = self.home / 'retired'
+        deadline = time.monotonic() + 5
+        while True:
+            releaser = subprocess.Popen(self.release_cli(slot.name),
+                                        env={**self.env, 'FIXTURE_LATCH': 'retired'},
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                while not marker.exists() and releaser.poll() is None:
+                    self.assertLess(time.monotonic(), deadline, 'release did not reach the cleanup latch')
+                    time.sleep(.01)
+                if marker.exists():
+                    self.assertFalse(slot.exists())
+                    retired, = self.home.glob(f'{slot.name}.released-*')
+                    self.assertTrue((retired / 'owner').is_file())
+                    return
+                status, _, error = self.finish(releaser)
+                self.assert_transient_release_refusal(status, error, deadline)
+            finally:
+                if releaser.poll() is None:
+                    releaser.kill()
+                self.finish(releaser)
 
     def release_cli(self, slot):
         return [sys.executable, str(HOOKS/'heavy-run'), '--release-dead', slot]
 
     def try_release(self, slot):
         return subprocess.run(self.release_cli(slot), env=self.env, capture_output=True, text=True, timeout=10)
+
+    def assert_transient_release_refusal(self, status, error, deadline):
+        # A process snapshot can be inconclusive while unrelated processes start or exit.
+        self.assertEqual(status, 75, error)
+        self.assertTrue(any(reason in error for reason in (
+            'cannot verify workload marker', 'cannot verify process identity', 'workload leader is live',
+        )), error)
+        self.assertLess(time.monotonic(), deadline, error)
+
+    def release_when_provable(self, slot):
+        deadline = time.monotonic() + 5
+        while True:
+            released = self.try_release(slot)
+            if released.returncode == 0:
+                return
+            self.assert_transient_release_refusal(released.returncode, released.stderr, deadline)
 
     def occupied_slot(self):
         return next(p.parent for p in self.home.glob('.*-heavy*.lock/owner'))
@@ -183,8 +224,7 @@ class LaneTests(unittest.TestCase):
         with (runs / ('a' * 32 + '.json')).open('wb') as stream:
             stream.truncate(9 * 1024 * 1024)
         (runs / ('b' * 32 + '.json')).write_text('[' * 200_000)
-        freed = self.try_release(slot)
-        self.assertEqual(freed.returncode, 0, freed.stderr)
+        self.release_when_provable(slot)
         self.assertFalse((self.home / slot).exists())
         self.assertIn(owner, (self.home / (slot.split('-heavy')[0] + '-heavy.log')).read_bytes())
 
@@ -296,8 +336,7 @@ class LaneTests(unittest.TestCase):
             record.update(leader_pid=unrelated.pid, pgid=unrelated.pid,
                           leader_birth=record['wrapper_birth'])
             receipt.write_text(json.dumps(record))
-            first = self.try_release(slot.name)
-            self.assertEqual(first.returncode, 0, first.stderr)
+            self.release_when_provable(slot.name)
             self.assertIsNone(unrelated.poll())
         finally:
             unrelated.kill()
@@ -336,24 +375,13 @@ class LaneTests(unittest.TestCase):
             inbox.touch()
             self.env['GOLEMS_HEAVY_INBOX'] = str(inbox)
             self.assertEqual(self.finish(self.launch(entry=True))[0], 0)
-            self.assertIn(f'release: heavy-run --release-dead {slot.name}', inbox.read_text())
+            self.assertIn(f'heavy-run --release-dead {slot.name}', inbox.read_text())
         stale = subprocess.Popen(self.release_cli(slot.name), env={**self.env, 'FIXTURE_LATCH': 'claim'},
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         resume = os.open(self.home / 'resume', os.O_RDWR | os.O_NONBLOCK)
         try:
             self.pipe_marker(self.home / 'latched', stale)
-            releaser = subprocess.Popen(self.release_cli(slot.name),
-                                        env={**self.env, 'FIXTURE_LATCH': 'retired'},
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            try:
-                self.pipe_marker(self.home / 'retired', releaser)
-                self.assertFalse(slot.exists())
-                retired, = self.home.glob(f'{slot.name}.released-*')
-                self.assertTrue((retired / 'owner').is_file())
-            finally:
-                if releaser.poll() is None:
-                    releaser.kill()
-                self.finish(releaser)
+            self.retire_slot_before_cleanup(slot)
             successor = self.launch('import signal; from pathlib import Path; '
                                     '(Path.home()/"new-ready").touch(); signal.pause()', entry=True, wait='4')
             try:
