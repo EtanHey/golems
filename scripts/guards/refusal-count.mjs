@@ -14,8 +14,12 @@
 // {v, ts, guard, rule, harness, tool}. Three older ones write {ts, rule,
 // <hash>} with no version. The day is the record's own time (local date).
 // Blank lines are skipped; any other line that is not a refusal record is
-// counted as bad and reported. A missing ledger prints "no record", never 0.
-import { existsSync, readFileSync } from "node:fs";
+// counted as bad and reported. A missing ledger prints "no record" and the path
+// it looked for, never 0. A ledger is opened without following a link and must
+// be a regular file; a linked, unreadable or odd one is reported as unavailable
+// and the rest is still counted. Whenever a ledger is missing or unavailable,
+// the table and --total say "incomplete" on stdout.
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,12 +53,13 @@ export const LEDGERS = [
     rules: ["fail-closed", "error"], pattern: /^checks-[1-5]{1,5}$/ },
 ];
 
-// Refusing hooks golems installs that keep no refusal ledger: their refusals are not in the total.
+// Tool-policy hooks golems installs that keep no refusal ledger: their refusals are not in the total.
+// (Stop and prompt hooks are not tool refusals and are not listed.)
 export const NOT_COUNTED = [
   "tmp-block", "m1-window-gate", "collab-guard", "daemon-gate-precheck", "thread-group-gate", "model-pin-gate",
   "reviewer-order-gate", "agent-routing-reload-gate (its ledger records fail-open allows, not refusals)",
   "worker-permission (PermissionRequest)", "the launcher's own denials (hook missing, broken or timed out)",
-  "the Codex adapter's own denials (codex-policy-hook.py: check couldn't run, timeout, patch transport, missing cwd, PermissionRequest)",
+  "the Codex adapter's own denials (codex-policy-hook.py: check couldn't run, timeout, patch transport, config patch, missing cwd, PermissionRequest)",
 ];
 
 export function parseArgs(argv) {
@@ -93,15 +98,36 @@ export function parseLine(ledger, line) {
   return { day: r.ts.slice(0, 10), guard: ledger.guard, rule: ruleOf(ledger, r.rule) };
 }
 
+// The ledger's text, or { missing } / { unavailable: why }. Never follows a final link.
+export function openLedger(file) {
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    if (e.code === "ENOENT") return { missing: true };
+    return { unavailable: e.code === "ELOOP" ? "a link" : e.code || "unreadable" };
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return { unavailable: "not a regular file" };
+    return { text: readFileSync(fd, "utf8") };
+  } catch (e) {
+    return { unavailable: e.code || "unreadable" };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function readLedgers({ dir, env = process.env }) {
   const rows = [];
   const status = [];
   let bad = 0;
   for (const ledger of LEDGERS) {
     const file = dir ? path.join(dir, ledger.file) : (env[ledger.env] || path.join(homedir(), ".claude/logs", ledger.file));
-    if (!existsSync(file)) { status.push({ guard: ledger.guard, count: null }); continue; }
+    const opened = openLedger(file);
+    if (opened.missing) { status.push({ guard: ledger.guard, count: null, note: `no record (looked for ${file})` }); continue; }
+    if (opened.unavailable) { status.push({ guard: ledger.guard, count: null, note: `unavailable: ${opened.unavailable} (${file})` }); continue; }
     let count = 0;
-    for (const line of readFileSync(file, "utf8").split("\n")) {
+    for (const line of opened.text.split("\n")) {
       const row = parseLine(ledger, line);
       if (row === "skip") continue;
       if (!row) { bad++; continue; }
@@ -160,12 +186,15 @@ export function formatTable(days, status) {
     out.push(line("total", "", total), "");
   }
   if (days.length > 1) out.push(`all days total ${grand}`, "");
+  const gaps = status?.filter(s => s.count === null).length ?? 0;
+  if (gaps) out.push(`incomplete: ${gaps} of ${status.length} ledgers missing or unavailable (listed below)`, "");
+  out.push("One tool call can be refused by more than one guard: these count refusals, not calls.", "");
   if (status) {
     out.push("ledgers (refusal lines, all days)");
-    for (const s of status) out.push(`${s.guard.padEnd(gw)}  ${s.count === null ? "no record" : s.count}`);
+    for (const s of status) out.push(`${s.guard.padEnd(gw)}  ${s.count === null ? s.note : s.count}`);
     out.push("");
   }
-  out.push("not counted (these keep no refusal record):");
+  out.push("not counted (tool-policy guards that keep no refusal record):");
   for (const name of NOT_COUNTED) out.push(`  ${name}`);
   return `${out.join("\n")}\n`;
 }
@@ -175,11 +204,12 @@ function main() {
   const { rows, bad, status } = o.fixture ? readFixture(o.fixture) : readLedgers({ dir: o.dir });
   const days = countRows(rows, o.day);
   if (bad) process.stderr.write(`refusal-count: skipped ${bad} bad line(s)\n`);
-  const missing = status?.filter(s => s.count === null).map(s => s.guard) ?? [];
+  const gaps = status?.filter(s => s.count === null) ?? [];
   if (o.total) {
-    if (status && missing.length === status.length) process.stdout.write("no record\n");
-    else process.stdout.write(`${days.reduce((s, d) => s + d.rows.reduce((t, r) => t + r.count, 0), 0)}\n`);
-    if (missing.length && missing.length < status.length) process.stderr.write(`refusal-count: no record for ${missing.join(", ")}\n`);
+    const total = status && gaps.length === status.length ? "no record"
+      : `${days.reduce((s, d) => s + d.rows.reduce((t, r) => t + r.count, 0), 0)}`;
+    process.stdout.write(gaps.length ? `${total} incomplete\n` : `${total}\n`);
+    for (const g of gaps) process.stderr.write(`refusal-count: ${g.guard} ${g.note}\n`);
   } else process.stdout.write(formatTable(days, status));
 }
 

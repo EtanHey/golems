@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LEDGERS } from "../guards/refusal-count.mjs";
@@ -10,14 +10,23 @@ const script = path.join(repo, "scripts/guards/refusal-count.mjs");
 const fixture = path.join(repo, "scripts/guards/fixtures/reported-2026-12-22.jsonl");
 const scratch = path.join(repo, "docs.local", "refusal-count-tests");
 const dirs = [];
-afterEach(() => dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force: true })));
+afterEach(() => dirs.splice(0).forEach(d => {
+  try { chmodSync(path.join(d, "git-guardian-ledger.jsonl"), 0o600); } catch { /* not there */ }
+  rmSync(d, { recursive: true, force: true });
+}));
 
 const ledgerEnv = Object.fromEntries(LEDGERS.map(l => [l.env, path.join(scratch, "no-such-ledger")]));
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, ...ledgerEnv } });
 const dir = () => { mkdirSync(scratch, { recursive: true }); const d = mkdtempSync(path.join(scratch, "logs-")); dirs.push(d); return d; };
+const v1 = (guard, rule, ts = "2026-12-22T09:00:00+02:00", extra = {}) =>
+  `\n${JSON.stringify({ v: 1, ts, guard, rule, harness: "claude", tool: "shell", ...extra })}\n`;
 
+const TAIL = [
+  "One tool call can be refused by more than one guard: these count refusals, not calls.",
+  "",
+];
 const NOT_COUNTED = [
-  "not counted (these keep no refusal record):",
+  "not counted (tool-policy guards that keep no refusal record):",
   "  tmp-block",
   "  m1-window-gate",
   "  collab-guard",
@@ -28,7 +37,7 @@ const NOT_COUNTED = [
   "  agent-routing-reload-gate (its ledger records fail-open allows, not refusals)",
   "  worker-permission (PermissionRequest)",
   "  the launcher's own denials (hook missing, broken or timed out)",
-  "  the Codex adapter's own denials (codex-policy-hook.py: check couldn't run, timeout, patch transport, missing cwd, PermissionRequest)",
+  "  the Codex adapter's own denials (codex-policy-hook.py: check couldn't run, timeout, patch transport, config patch, missing cwd, PermissionRequest)",
 ];
 
 test("the committed fixture counts the 12 reported refusals by guard and rule, and names what is not counted", () => {
@@ -47,6 +56,7 @@ test("the committed fixture counts the 12 reported refusals by guard and rule, a
     "secret-read-guard         secret-read                  1",
     "total                                                 12",
     "",
+    ...TAIL,
     ...NOT_COUNTED,
     "",
   ].join("\n"));
@@ -66,8 +76,6 @@ test("fixture rows use rule ids their guard can write, and carry no paths or com
 
 test("the six ledgers: both schemas, per day from the record's own time, bad lines skipped and counted", () => {
   const d = dir();
-  const v1 = (guard, rule, ts = "2026-12-22T09:00:00+02:00", extra = {}) =>
-    `\n${JSON.stringify({ v: 1, ts, guard, rule, harness: "claude", tool: "shell", ...extra })}\n`;
   writeFileSync(path.join(d, "git-guardian-ledger.jsonl"),
     v1("git-guardian", "gg.reset-hard") + v1("git-guardian", "gg.reset-hard", "2026-12-21T23:59:00+02:00")
     + v1("git-guardian", "gg.made-up") + v1("git-guardian", "gg.reset-hard", undefined, { v: 2 })
@@ -90,29 +98,53 @@ test("the six ledgers: both schemas, per day from the record's own time, bad lin
   expect(r.stdout).toContain("antigravity-brief-gate    checks-24          1\n");
   expect(r.stdout).toContain("git-guardian              other              1\n");
   expect(r.stdout).toContain("secret-read-guard         secret-read        1\n");
-  expect(r.stdout).toContain("all days total 6\n");
+  expect(r.stdout).toContain("all days total 6\n\nincomplete: 2 of 6 ledgers missing or unavailable (listed below)\n");
   expect(r.stdout).toContain([
     "ledgers (refusal lines, all days)",
     "git-guardian              4",
-    "human-confirm-gate        no record",
+    `human-confirm-gate        no record (looked for ${path.join(d, "human-confirm-gate-ledger.jsonl")})`,
     "block-dangerous-commands  0",
     "secret-read-guard         1",
-    "heredoc-guard             no record",
+    `heredoc-guard             no record (looked for ${path.join(d, "heredoc-guard-ledger.jsonl")})`,
     "antigravity-brief-gate    1",
   ].join("\n"));
-  expect(run("--dir", d, "--day", "2026-12-22", "--total").stdout).toBe("5\n");
+  const total = run("--dir", d, "--day", "2026-12-22", "--total");
+  expect(total.stdout).toBe("5 incomplete\n");
+  expect(total.stderr).toContain("refusal-count: heredoc-guard no record (looked for ");
 });
 
-test("a missing ledger prints no record, never 0", () => {
+test("a missing ledger prints no record and its path, never 0, and the total says incomplete", () => {
   const d = dir();
   const none = run("--dir", d);
-  expect(none.stdout.startsWith("no refusals in the ledgers that exist\n")).toBe(true);
-  expect(none.stdout).toContain("git-guardian              no record\n");
+  expect(none.stdout.startsWith("no refusals in the ledgers that exist\n\nincomplete: 6 of 6 ledgers")).toBe(true);
+  expect(none.stdout).toContain(`git-guardian              no record (looked for ${path.join(d, "git-guardian-ledger.jsonl")})\n`);
   expect(none.stdout).not.toMatch(/ 0\n/);
-  expect(run("--dir", d, "--total").stdout).toBe("no record\n");
-  writeFileSync(path.join(d, "heredoc-guard-ledger.jsonl"), "");
-  const one = run("--dir", d, "--total");
-  expect(one.stdout).toBe("0\n");
-  expect(one.stderr).toContain("no record for git-guardian, human-confirm-gate, block-dangerous-commands, secret-read-guard, antigravity-brief-gate");
+  expect(run("--dir", d, "--total").stdout).toBe("no record incomplete\n");
+  for (const l of LEDGERS) writeFileSync(path.join(d, l.file), "");
+  expect(run("--dir", d, "--total").stdout).toBe("0\n");
+  expect(run("--dir", d).stdout).not.toContain("incomplete");
   expect(run("--day", "yesterday").status).toBe(2);
+});
+
+test("a linked, unreadable or odd ledger is reported by name as unavailable and the rest is still counted", () => {
+  const d = dir();
+  for (const l of LEDGERS) writeFileSync(path.join(d, l.file), "");
+  const elsewhere = path.join(d, "elsewhere.jsonl");
+  writeFileSync(elsewhere, v1("block-dangerous-commands", "bdc.browser"));
+  rmSync(path.join(d, "block-dangerous-commands-ledger.jsonl"));
+  symlinkSync(elsewhere, path.join(d, "block-dangerous-commands-ledger.jsonl"));
+  writeFileSync(path.join(d, "git-guardian-ledger.jsonl"), v1("git-guardian", "gg.reset-hard"));
+  chmodSync(path.join(d, "git-guardian-ledger.jsonl"), 0o000);
+  rmSync(path.join(d, "heredoc-guard-ledger.jsonl"));
+  mkdirSync(path.join(d, "heredoc-guard-ledger.jsonl"));
+  writeFileSync(path.join(d, "human-confirm-gate-ledger.jsonl"), v1("human-confirm-gate", "hc.force"));
+  const r = run("--dir", d);
+  expect(r.status).toBe(0);
+  expect(r.stdout).toContain("human-confirm-gate        hc.force      1\n");
+  expect(r.stdout).toContain("incomplete: 3 of 6 ledgers missing or unavailable");
+  expect(r.stdout).toContain(`block-dangerous-commands  unavailable: a link (${path.join(d, "block-dangerous-commands-ledger.jsonl")})`);
+  expect(r.stdout).toContain(`git-guardian              unavailable: EACCES (${path.join(d, "git-guardian-ledger.jsonl")})`);
+  expect(r.stdout).toContain(`heredoc-guard             unavailable: not a regular file (${path.join(d, "heredoc-guard-ledger.jsonl")})`);
+  expect(r.stdout).not.toContain("bdc.browser");
+  expect(run("--dir", d, "--total").stdout).toBe("1 incomplete\n");
 });

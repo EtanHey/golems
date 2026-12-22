@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -165,13 +166,40 @@ def test_codex_adapter_refusals_are_recorded_once_as_codex(gate, guard, body, ru
     assert [(r["guard"], r["rule"], r["harness"], r["tool"]) for r in records] == [(guard, rule, "codex", "shell")]
 
 
+def registered(guard):
+    # The owner install's launcher arguments: manifest timeout 10 s -> --budget 9 for the
+    # fail-closed gates; block-dangerous-commands (timeout 12 s) runs plain.
+    return ["--fail-closed", "--budget", "9"] if GUARDS[guard]["closed"] else []
+
+
+@pytest.mark.parametrize("guard", sorted(GUARDS))
+def test_a_hanging_ledger_write_is_cut_at_the_limit_and_the_refusal_stands(guard, home):
+    g = GUARDS[guard]
+    ledger = home / "logs" / "ledger.jsonl"
+    body = json.dumps(payload(home, g["deny"](home)))
+    argv = [sys.executable, "-I", "-B", str(LAUNCHER), *registered(guard), str(g["hook"])]
+    off = subprocess.run(argv, input=body, capture_output=True, text=True, cwd=home, timeout=60,
+                         env=environment(home, **{g["env"]: str(ledger)}, GOLEMS_GUARD_LEDGER_OFF="1"))
+    started = time.monotonic()
+    hung = subprocess.run([sys.executable, "-I", "-B", str(SHIM), "slow:5", *argv[3:]], input=body,
+                          capture_output=True, text=True, cwd=home, timeout=60,
+                          env=environment(home, **{g["env"]: str(ledger)}))
+    took = time.monotonic() - started
+    # Its own refusal text and exit code (not the launcher's repair denial), long before
+    # the 5 s write, the 9 s watchdog or the harness timeout; the cut write leaves no line.
+    assert (hung.stdout, hung.stderr, hung.returncode) == (off.stdout, off.stderr, 2)
+    assert "reinstall the hooks" not in hung.stdout
+    assert took < 2.5, took
+    assert lines(ledger) == []
+
+
 def test_refusal_reaches_the_reader_before_a_slow_ledger_write_ends(home):
     # block-dangerous-commands runs without --fail-closed, so the launcher passes
     # stdout straight through. (Under --fail-closed the launcher holds a hook's
-    # output until the hook exits; see the PR body.)
+    # output until the hook exits; the write's 1 s limit bounds that wait.)
     g = GUARDS["block-dangerous-commands"]
     env = environment(home, **{g["env"]: str(home / "ledger.jsonl")})
-    argv = [sys.executable, "-I", "-B", str(SHIM), "slow:2", str(LAUNCHER), str(g["hook"])]
+    argv = [sys.executable, "-I", "-B", str(SHIM), "slow:5", str(LAUNCHER), str(g["hook"])]
     started = time.monotonic()
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             cwd=home, env=env)
@@ -191,8 +219,8 @@ def test_refusal_reaches_the_reader_before_a_slow_ledger_write_ends(home):
     reader.join(timeout=5)
     assert proc.returncode == 2
     assert first["byte"] == b"{" and b'"block"' in first["byte"] + first["rest"]
-    assert ended >= 2.0 and first["at"] < ended - 1.5, (first["at"], ended)
-    assert len(lines(home / "ledger.jsonl")) == 1
+    assert 1.0 <= ended < 2.5 and first["at"] < ended - 0.8, (first["at"], ended)
+    assert lines(home / "ledger.jsonl") == []
 
 
 def load_ledger_module():
@@ -203,21 +231,164 @@ def load_ledger_module():
     return module
 
 
-def test_only_the_installed_tree_writes_without_an_explicit_path(home, monkeypatch):
+RELEASE = ".golems/releases/2026.12.21-abc1234"
+TREE_FILES = ("skills/golem-powers/git-guardian", "skills/golem-powers/human-confirm-gate",
+              "skills/golem-powers/_shared", ".claude/hooks/block-dangerous-commands.py")
+
+
+def copy_tree(dest):
+    """A release-shaped copy of the three guards (regular files, no tests)."""
+    for part in TREE_FILES:
+        source, target = ROOT / part, dest / part
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target, ignore=shutil.ignore_patterns("tests", "evals", "__pycache__"))
+        else:
+            shutil.copy2(source, target)
+
+
+def link(at, to):
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.symlink_to(to)
+
+
+def hook_paths(home, tree):
+    """Where the registered commands point: ~/.claude/hooks links into the tree."""
+    hooks = home / ".claude/hooks"
+    link(hooks / "pre_tool_use.py", tree / "skills/golem-powers/git-guardian/hooks/pre_tool_use.py")
+    link(hooks / "human-confirm-gate", tree / "skills/golem-powers/human-confirm-gate")
+    link(hooks / "block-dangerous-commands.py", tree / ".claude/hooks/block-dangerous-commands.py")
+    return {"git-guardian": hooks / "pre_tool_use.py",
+            "human-confirm-gate": hooks / "human-confirm-gate/hooks/human-confirm-pretooluse.py",
+            "block-dangerous-commands": hooks / "block-dangerous-commands.py"}
+
+
+def owner(home):
+    tree = home / "Gits/golems/.worktrees/hooks-live"
+    copy_tree(tree)
+    return hook_paths(home, tree)
+
+
+def client_current(home):
+    copy_tree(home / RELEASE)
+    link(home / ".golems/current", home / RELEASE)
+    return hook_paths(home, home / ".golems/current")
+
+
+def client_alias(home):
+    copy_tree(home / RELEASE)
+    link(home / ".golems/current", home / RELEASE)
+    link(home / "Gits/golems/.worktrees/hooks-live", home / ".golems/current")
+    return hook_paths(home, home / "Gits/golems/.worktrees/hooks-live")
+
+
+def checkout(home):
+    copy_tree(home / "Gits/golems")
+    return hook_paths(home, home / "Gits/golems")
+
+
+def other_worktree(home):
+    copy_tree(home / "Gits/golems/.worktrees/feature-x")
+    return hook_paths(home, home / "Gits/golems/.worktrees/feature-x")
+
+
+def scratch_copy(home):
+    copy_tree(home / "scratch/golems-copy")
+    return {g: home / "scratch/golems-copy" / str(GUARDS[g]["hook"].relative_to(ROOT)) for g in GUARDS}
+
+
+@pytest.mark.parametrize("layout,records", [
+    (owner, True), (client_current, True), (client_alias, True),
+    (checkout, False), (other_worktree, False), (scratch_copy, False),
+])
+def test_both_installed_layouts_record_and_other_copies_stay_silent(layout, records, home):
+    paths = layout(home)
+    for guard, hook in sorted(paths.items()):
+        argv = [sys.executable, "-I", "-B", str(LAUNCHER), *registered(guard), str(hook)]
+        run = subprocess.run(argv, input=json.dumps(payload(home, GUARDS[guard]["deny"](home))),
+                             capture_output=True, text=True, cwd=home, env=environment(home), timeout=60)
+        assert run.returncode == 2 and "reinstall the hooks" not in run.stdout, (guard, run.stdout, run.stderr)
+        written = home / ".claude/logs" / f"{guard}-ledger.jsonl"
+        got = [json.loads(line)["rule"] for line in lines(written)]
+        assert got == ([GUARDS[guard]["rule"]] if records else []), (guard, layout.__name__)
+
+
+def test_the_off_switch_silences_an_installed_tree(home, monkeypatch):
     ledger = load_ledger_module()
     for variable in DROP:
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("HOME", str(home))
+    hook = client_current(home)["git-guardian"]
     deny = payload(home, GUARDS["git-guardian"]["deny"](home))
-    ledger.record("git-guardian", "gg.reset-hard", deny, str(ROOT / "skills/golem-powers/git-guardian/hooks/x.py"))
-    assert not (home / ".claude").exists()
-    installed = home / "golems/.worktrees/hooks-live/skills/golem-powers/git-guardian/hooks/pre_tool_use.py"
-    ledger.record("git-guardian", "gg.reset-hard", deny, str(installed))
+    ledger.record("git-guardian", "gg.reset-hard", deny, str(hook))
     written = home / ".claude/logs/git-guardian-ledger.jsonl"
-    assert [json.loads(line)["rule"] for line in lines(written)] == ["gg.reset-hard"]
-    monkeypatch.setenv("GOLEMS_GUARD_LEDGER_OFF", "1")
-    ledger.record("git-guardian", "gg.reset-hard", deny, str(installed))
     assert len(lines(written)) == 1
+    monkeypatch.setenv("GOLEMS_GUARD_LEDGER_OFF", "1")
+    ledger.record("git-guardian", "gg.reset-hard", deny, str(hook))
+    assert len(lines(written)) == 1
+
+
+def test_the_limit_puts_back_the_callers_handler_and_timer(home, monkeypatch):
+    ledger = load_ledger_module()
+    monkeypatch.delenv("GOLEMS_GUARD_LEDGER_OFF", raising=False)
+    monkeypatch.setenv("GIT_GUARDIAN_LEDGER", str(home / "ledger.jsonl"))
+    monkeypatch.setattr(ledger, "_append", lambda path, line: time.sleep(5))
+    fired = []
+
+    def caller(_signum, _frame):
+        fired.append(time.monotonic())
+
+    previous = signal.signal(signal.SIGALRM, caller)
+    try:
+        # A longer caller timer: the write is cut at LIMIT_SECONDS, the timer keeps its time left.
+        signal.setitimer(signal.ITIMER_REAL, 30)
+        started = time.monotonic()
+        ledger.record("git-guardian", "gg.reset-hard", None, "")
+        took = time.monotonic() - started
+        assert 0.9 <= took < 1.5, took
+        assert signal.getsignal(signal.SIGALRM) is caller
+        assert 28 < signal.getitimer(signal.ITIMER_REAL)[0] <= 29.1
+        assert fired == []
+        # A shorter caller timer bounds the write instead and still reaches the caller.
+        signal.setitimer(signal.ITIMER_REAL, 0.3)
+        started = time.monotonic()
+        ledger.record("git-guardian", "gg.reset-hard", None, "")
+        time.sleep(0.05)
+        assert time.monotonic() - started < 0.8 and len(fired) == 1
+        assert signal.getsignal(signal.SIGALRM) is caller
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert not (home / "ledger.jsonl").exists()
+
+
+LEASE_SHA = "90a038f736e9134c7c93bc938a8e8a1eda0f15d4"
+
+
+@pytest.mark.parametrize("guard,command,rule", [
+    # Parser refusals keep their displayed text; only the recorded rule says why.
+    ("git-guardian", "env -S 'rm -rf x", "gg.unparseable"),
+    ("git-guardian", "rm -rf 'unterminated", "gg.unparseable"),
+    # Shared branch names refuse before any GitHub read, so these run offline.
+    ("human-confirm-gate", f"git push --force-with-lease=refs/heads/main:{LEASE_SHA} fork HEAD:refs/heads/main",
+     "hc.lease-scope"),
+    ("human-confirm-gate", f"git push --force-with-lease=refs/heads/main:{LEASE_SHA} fork :refs/heads/main",
+     "hc.delete-remote"),
+])
+def test_parser_lease_and_archived_delete_refusals_get_their_own_rule(guard, command, rule, home):
+    repo = home / "repo"
+    git_env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    subprocess.run(["git", "init", "-q", "-b", "topic", str(repo)], check=True, env=environment(home, **git_env))
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "fork", "https://github.com/EtanHey/t3code.git"],
+                   check=True, env=environment(home, **git_env))
+    g, ledger = GUARDS[guard], home / "ledger.jsonl"
+    body = json.dumps({**payload(home, {"tool_name": "Bash", "tool_input": {"command": command}}), "cwd": str(repo)})
+    argv = [sys.executable, "-I", "-B", str(LAUNCHER), *registered(guard), str(g["hook"])]
+    on, off = (subprocess.run(argv, input=body, capture_output=True, text=True, cwd=repo, timeout=60,
+                              env=environment(home, **git_env, **{g["env"]: str(ledger)}, **extra))
+               for extra in ({}, {"GOLEMS_GUARD_LEDGER_OFF": "1"}))
+    assert on.returncode == 2 and (on.stdout, on.stderr) == (off.stdout, off.stderr)
+    assert [json.loads(line)["rule"] for line in lines(ledger)] == [rule]
 
 
 def test_fixed_values_only(home, monkeypatch):

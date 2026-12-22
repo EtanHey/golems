@@ -11,18 +11,29 @@ text, path, reason text or hash of the input is ever written.
 Where it goes: $<GUARD>_LEDGER, else ~/.claude/logs/<guard>-ledger.jsonl (the
 naming secret-read-guard, heredoc-guard and antigravity-brief-gate already use).
 GOLEMS_GUARD_LEDGER_OFF=1 turns every guard's record off (the lead's probes set
-it). Without an explicit path, only the installed tree (.worktrees/hooks-live)
-records, so repo test runs never add lines to the real ledgers.
+it). Without an explicit path, only an installed tree records: the owner's
+<repo>/.worktrees/hooks-live/ or a client's ~/.golems/releases/<version>/
+(reached through ~/.golems/current or a legacy hooks-live alias). A repo
+checkout, another worktree or a scratch copy never adds lines to the real ledgers.
+
+The whole write (folder creation included) has one limit, LIMIT_SECONDS, kept
+by a SIGALRM timer; the caller's earlier handler and timer are put back. A disk
+call the system will not interrupt cannot be cut by a timer.
 Counter: scripts/guards/refusal-count.mjs.
 """
 import json
 import os
+import re
+import signal
 import stat
+import time
 from datetime import datetime
 
 SCHEMA = 1
 OFF = "GOLEMS_GUARD_LEDGER_OFF"
-INSTALLED = f"{os.sep}.worktrees{os.sep}hooks-live{os.sep}"
+LIMIT_SECONDS = 1.0
+# Owner install (a hooks-live worktree) and client install (a versioned release folder).
+INSTALLED = re.compile(r"/\.worktrees/hooks-live/|/\.golems/releases/[^/]+/")
 
 # guard -> (path override variable, file name under ~/.claude/logs)
 LEDGERS = {
@@ -78,28 +89,71 @@ def entry(guard, rule, payload):
             "harness": harness(payload), "tool": tool_family(payload)}
 
 
+def installed(hook_file):
+    return bool(INSTALLED.search(os.path.realpath(hook_file).replace(os.sep, "/")))
+
+
+class _Expired(Exception):
+    """The ledger write ran past LIMIT_SECONDS."""
+
+
+def _expire(_signum, _frame):
+    raise _Expired()
+
+
+def _append(path, line):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+                 | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            os.write(fd, line)
+    finally:
+        os.close(fd)
+
+
+def _within_limit(work):
+    """Run work() under one SIGALRM timer, then put back the caller's handler and timer.
+
+    A shorter earlier timer bounds the write instead; it is re-armed with whatever time it had left.
+    """
+    previous_handler = signal.getsignal(signal.SIGALRM)
+    if previous_handler is None:  # installed outside Python: it could not be put back, so no write
+        return
+    previous_delay, previous_interval = signal.getitimer(signal.ITIMER_REAL)
+    started = time.monotonic()
+    signal.signal(signal.SIGALRM, _expire)  # outside the main thread this raises: no write
+    try:
+        signal.setitimer(signal.ITIMER_REAL, min(LIMIT_SECONDS, previous_delay or LIMIT_SECONDS))
+        work()
+    finally:
+        while True:  # a timer that fires inside this block is disarmed on the next pass
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                break
+            except _Expired:
+                continue
+        signal.signal(signal.SIGALRM, previous_handler)
+        if previous_delay > 0:
+            remaining = previous_delay - (time.monotonic() - started)
+            signal.setitimer(signal.ITIMER_REAL, max(remaining, 1e-6), previous_interval)
+
+
 def record(guard, rule, payload, hook_file):
-    """Append one line; any failure leaves no line and raises nothing."""
+    """Append one line within LIMIT_SECONDS; any failure leaves no line and raises nothing."""
     try:
         if os.environ.get(OFF) == "1" or guard not in LEDGERS:
             return
         variable, name = LEDGERS[guard]
         path = os.environ.get(variable)
         if not path:
-            if INSTALLED not in os.path.realpath(hook_file):
+            if not installed(hook_file):
                 return
             path = os.path.join("~", ".claude", "logs", name)
         path = os.path.expanduser(path)
         # The leading newline ends any earlier line a crash cut short, so it
         # cannot swallow this one; the counter skips the blank lines.
         line = ("\n" + json.dumps(entry(guard, rule, payload), separators=(",", ":")) + "\n").encode()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
-                     | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
-        try:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
-                os.write(fd, line)
-        finally:
-            os.close(fd)
+        _within_limit(lambda: _append(path, line))
     except BaseException:  # noqa: BLE001 - the refusal is already out; a record never changes it
         pass

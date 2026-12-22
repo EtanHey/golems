@@ -138,12 +138,14 @@ def evaluate(payload, home, *, archive_check_only=False):
                 + drop_prefix, 'hc.push-env-literal') from exc
         if ops and not authorize(payload, ops, home):
             allowed, reason = own_lease_scope(payload, ops)
+            rule = 'hc.lease-scope'
             if not allowed and not reason:
                 from archived_delete import scope
                 allowed, reason = scope(payload, ops, home, write_receipt=not archive_check_only)
+                rule = 'hc.delete-remote'  # archived_delete judges remote branch deletes only
             if not allowed:
                 raise ConfirmationRequired(reason or approval_reason(ops),
-                                           'hc.lease-scope' if reason else approval_rule(ops))
+                                           rule if reason else approval_rule(ops))
 
 
 def main():

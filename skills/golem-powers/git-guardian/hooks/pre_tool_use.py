@@ -1167,8 +1167,11 @@ def block(reason, rule=None):
             operation = name
             break
     given, rule = rule, OPERATION_RULES.get(operation, 'gg.destructive')
-    if (reason or '').startswith(('command too large for the policy parser', 'command cannot be encoded safely')):
+    if (reason or '').startswith('command too large for the policy parser'):
         rule = 'gg.size-limit'
+    # Parser refusals (git_safety_impl: "... cannot be parsed safely", the encoding check).
+    if 'cannot be parsed safely' in (reason or '') or (reason or '').startswith('command cannot be encoded safely'):
+        rule = 'gg.unparseable'
     subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
     result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
     if 'git worktree remove --force' in (reason or ''):
