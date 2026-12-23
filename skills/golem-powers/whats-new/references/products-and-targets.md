@@ -151,7 +151,8 @@ Cross-reference against:
 ```bash
 # Global MCP config
 # Server names only: the file can hold keys, so never print it whole
-jq -r '(.mcpServers // {}) | keys[]' ~/.claude/.mcp.json 2>/dev/null || echo "No global .mcp.json"
+test -f ~/.claude/.mcp.json || echo "No global .mcp.json"
+jq -r '.mcpServers | keys[]' ~/.claude/.mcp.json 2>/dev/null   # a file with no mcpServers prints nothing
 
 # Find all repo-level MCP configs
 find ~/Gits -maxdepth 2 -name ".mcp.json" -type f 2>/dev/null
