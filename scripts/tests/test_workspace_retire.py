@@ -169,6 +169,29 @@ def test_keep_marker_controls_retirement(tree, marker_kind):
         assert receipt["registered_after"] is True and target.is_dir()
 
 
+@pytest.mark.parametrize("failure", [
+    subprocess.CompletedProcess([], 7, "", "fixture helper failed"),
+    subprocess.TimeoutExpired("keep-marker", 5),
+    FileNotFoundError("fixture helper cannot start"),
+], ids=["exit", "timeout", "cannot-start"])
+def test_keep_marker_helper_failure_retains_worktree(tree, monkeypatch, failure):
+    module = load_retire()
+    original = subprocess.run
+    def run_helper(args, *positional, **kwargs):
+        if "keep-marker" not in args:
+            return original(args, *positional, **kwargs)
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(module.subprocess, "run", run_helper)
+    receipt, code = module.retire(retire_args(tree))
+    assert code != 0 and receipt["disposition"] == "RETAINED"
+    assert "WARNING: KEEP marker status unavailable" in receipt["reason"]
+    assert receipt["quarantine_path"] is None and receipt["move_rc"] is None
+    assert receipt["registered_after"] is True and tree[1].is_dir()
+
+
 def test_dirty_tracked_content_is_retained_by_git(tree):
     _, target, _ = tree
     (target / "tracked").write_text("preserve me\n")
