@@ -129,7 +129,7 @@ See [workflows/live-eval.md](workflows/live-eval.md) for the full live eval work
 
 ### 6. SHIP — Package and Document
 
-- Evals ship with the skill: run golems `scripts/ci/check-skill-evals.mjs` (rule 2 below)
+- Evals ship with the skill: golems `node scripts/ci/check-skill-evals.mjs --skill <name>` passes
 - Before trimming text, inventory trigger fixtures, contract assertions, generated
   copies and lint exemptions. Rerun semantic invariant cases and stale-exemption
   lint; remove obsolete markers only while their rule stays covered elsewhere.
@@ -342,7 +342,7 @@ For when to choose sub-agent vs skill: see [references/subagent-vs-skill.md](ref
 ## Critical Rules
 
 1. **Never claim "tests pass" without running them.** Read actual output.
-2. **Every skill ships `evals/evals.json` with at least 5 usable cases.** Golems CI enforces it: `scripts/ci/check-skill-evals.mjs`.
+2. **Every skill ships with evals.** Golems `scripts/ci/check-skill-evals.mjs` owns the minimum and runs in CI.
 3. **brain_search BEFORE starting work** — someone may have already evaluated it.
 4. **brain_store AFTER completing work** — results, delta scores, decisions.
 5. **Max 3 iterations** per skill before flagging for human review.

@@ -147,7 +147,7 @@ the skill directory and runs `bun run src/index.ts "$@"`.
 
 ### 5. Design Evals (BEFORE writing content)
 
-Write `evals/evals.json`; `node scripts/ci/check-skill-evals.mjs` enforces the 5-case minimum:
+Write `evals/evals.json`, `git add` the skill, and pass `node scripts/ci/check-skill-evals.mjs --skill <name>`. Cover:
 - 2 happy path (core use cases)
 - 1 edge case
 - 1 failure mode
@@ -194,7 +194,7 @@ drift, and registration expectations.
 | Too many rules | Keep to 5-7 core rules, not 20 |
 | Vague triggers | Use specific, greppable trigger words |
 | No anti-triggers | Always define what the skill is NOT for |
-| Shipping without evals | `scripts/ci/check-skill-evals.mjs` fails CI; see step 5 |
+| Shipping without evals | `scripts/ci/check-skill-evals.mjs` fails; see step 5 |
 | Baseline not measured | Can't prove value without baseline |
 | User-invoked-only skill with no `openai.yaml` | Silently inert on Codex seats — ship both declarations |
 | Capability uplift with no sunset condition | Name the deletion trigger, or it never gets retired |

@@ -20,7 +20,7 @@ ls -la "$SKILL_PATH"
 
 Check:
 - [ ] `SKILL.md` exists
-- [ ] `node scripts/ci/check-skill-evals.mjs` passes (evals shipped)
+- [ ] `node scripts/ci/check-skill-evals.mjs --skill YOUR_SKILL_NAME` passes (without `--skill` it excuses known short skills)
 - [ ] `scripts/` exists when the skill has `execute:` frontmatter
 - [ ] `workflows/`, `references/`, and adapters are referenced from `SKILL.md`
       when present
