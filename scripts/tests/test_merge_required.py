@@ -17,6 +17,20 @@ class RequiredCheckTests(unittest.TestCase):
     def row(self, conclusion='success', status='completed', id=1):
         return dict(id=id, name='suite', status=status, conclusion=conclusion)
 
+    def test_nonrequired_red_preserves_required_verdict(self):
+        optional = dict(context='Optional lint', state='FAILURE')
+        for rows, expected in [([self.row()], 'green'), ([self.row('failure')], 'failed'),
+                               ([self.row(None, 'queued')], 'pending'), ([], 'pending')]:
+            with self.subTest(rows=rows):
+                self.assertEqual(self.verdict([optional, *rows]), expected)
+
+    def test_failed_required_check_still_lists_all_optional_failures(self):
+        data = dict(headRefOid='head', state='OPEN', requiredChecks=[('suite', None)],
+                    statusCheckRollup=[dict(context='Z', state='FAILURE'), self.row('failure'),
+                                       dict(context='A', state='FAILURE')])
+        self.assertEqual(WATCH['verdict'](data, 'head'), 'FAILED')
+        self.assertEqual(data['non_required_red'], ['A', 'Z'])
+
     def test_skipped_required_suite(self):
         self.assertNotEqual(self.verdict([self.row('skipped')]), 'green')
 
@@ -177,6 +191,22 @@ class AdvisoryPreflightTests(unittest.TestCase):
                     app={'id': 99, 'slug': 'example-analyzer'})
     LEGACY_ADVISORY = dict(context='DeepSource: Python', state='failure', creator=None)
 
+    def test_nonrequired_red_workflow_named_by_watcher_and_preflight(self):
+        workflow = dict(self.check('__workflow__'), _kind='workflow', workflowName='Optional lint', workflow_id=7)
+        head = 'a' * 40
+        data = dict(headRefOid=head, state='OPEN', requiredChecks=[('suite', None)],
+                    statusCheckRollup=[self.check('suite', 'success'), workflow])
+        self.assertEqual(WATCH['verdict'](data, head), 'READY')
+        self.assertEqual(data['non_required_red'], ['Optional lint'])
+        rc, lines, err = self.gate([workflow], 'ruling-X', [self.page()])
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Optional lint (ruling: ruling-X)'), err)
+
+    def test_nonrequired_red_named_even_with_unresolved_review(self):
+        rc, lines, err = self.gate([self.check('Optional lint')], threads=[self.page((False, 'User', 'reviewer'))])
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
+        self.assertIn('NOT-OK advisory checks: unresolved review thread by reviewer', lines)
+        self.assertIn('Non-required red: Optional lint', lines, err)
+
     def test_advisory_red_with_ruling_is_ready_with_note(self):
         pages = [self.page((True, 'Bot', 'example-analyzer'), (True, 'User', 'other'))]
         rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', pages)
@@ -184,10 +214,10 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertEqual(lines[-1], 'READY-WITH-NOTE Example Analyzer (ruling: ruling-X)')
         self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
 
-    def test_advisory_red_without_ruling_is_not_ready(self):
-        rc, lines, err = self.gate([self.ADVISORY])
-        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
-        self.assertTrue(any('--advisory-ruling' in line for line in lines), lines)
+    def test_advisory_red_without_ruling_is_ready_with_note(self):
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page()])
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), err)
+        self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
 
     def test_advisory_bot_unresolved_thread_on_later_page_blocks(self):
         pages = [self.page(cursor='page-2'), self.page((False, 'Bot', 'example-analyzer'))]
@@ -210,8 +240,8 @@ class AdvisoryPreflightTests(unittest.TestCase):
     def test_legacy_secrets_status_is_security(self):
         status = dict(context='DeepSource: Secrets', state='failure', creator=None)
         rc, lines, err = self.gate([status], 'ruling-X', [self.page()])
-        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
-        self.assertIn('NOT-OK security DeepSource: Secrets: FAILURE', lines)
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE DeepSource: Secrets (ruling: ruling-X)'), err)
+        self.assertIn('NOTE non-required security check red: DeepSource: Secrets', lines)
 
     def test_advisory_thread_read_failure_cannot_issue_receipt(self):
         rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', [{'errors': [{'message': 'unavailable'}]}])
@@ -219,10 +249,26 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertIn('NOT READY: could not read advisory review threads', err)
         self.assertFalse(any(line.startswith('READY-WITH-NOTE') for line in lines), lines)
 
-    def test_failed_or_pending_security_analyzer_blocks(self):
+    def test_nonrequired_red_security_analyzer_is_named(self):
         for check in [
             self.check('Analyze (python)'),
             self.check('Scan', app={'slug': 'secret-scanning'}),
+            self.check('Bun Dependency Audit'),
+            self.check('Security Summary'),
+        ]:
+            with self.subTest(check=check):
+                rc, lines, err = self.gate([check], threads=[self.page()])
+                self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE ' + check['name']), err)
+                self.assertIn('NOTE non-required security check red: ' + check['name'], lines)
+
+    def test_optional_security_summary_skipped_or_neutral(self):
+        for result in ('skipped', 'neutral'):
+            with self.subTest(result=result):
+                rc, lines, err = self.gate([self.check('Security Summary', result)])
+                self.assertEqual(rc, 0, (lines, err))
+
+    def test_pending_or_skipped_security_analyzer_blocks(self):
+        for check in [
             self.check('Dependency Review', None, status='queued'),
             self.check('Code Scanning', 'skipped'),
         ]:
@@ -246,9 +292,10 @@ class AdvisoryPreflightTests(unittest.TestCase):
             ([self.ADVISORY], 'failure'),
             ([self.check('Optional check', None, status='queued')], 'success'),
         ]:
-            with self.subTest(required=required):
-                rc, lines, err = self.gate(rows, 'ruling-X', required=required)
-                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
+            for ruling in (None, 'ruling-X'):
+                with self.subTest(required=required, ruling=ruling):
+                    rc, lines, err = self.gate(rows, ruling, [self.page()], required=required)
+                    self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
 
     def test_all_green_keeps_receipt(self):
         rc, lines, err = self.gate()

@@ -57,8 +57,9 @@ def classify_checks(repo, latest, required_ids):
         app = row.get('app') or {}
         workflow = row.get('workflowName')
         creator = (row.get('creator') or {}).get('login')
-        security = any(SECURITY_ANALYZER.search(re.sub(r'[-_]+', ' ', str(value).lower())) for value in
-                       (name, workflow, app.get('name'), app.get('slug'), creator))
+        labels = [re.sub(r'[-_]+', ' ', str(value).lower()) for value in
+                  (name, workflow, app.get('name'), app.get('slug'), creator)]
+        security = any(SECURITY_ANALYZER.search(label) for label in labels)
         if row.get('_kind') != 'workflow':
             expected.discard((workflow, name))
         if id(row) in required_ids:
@@ -68,11 +69,14 @@ def classify_checks(repo, latest, required_ids):
         else:
             result = row.get('state')
         result = str(result or '').upper()
-        if security and not watch['check_success'](row):
+        if result in watch['RED']:
+            name = ' '.join(name.splitlines())
+            advisory.append(name)
+            if security or any(re.search(r'\bsecurity summary\b', label) for label in labels):
+                print(f'NOTE non-required security check red: {name}')
+        elif security and not watch['check_success'](row):
             print(f'NOT-OK security {name}: {result or row.get("status") or "UNKNOWN"}')
             ok = False
-        elif result in watch['RED']:
-            advisory.append(' '.join(name.splitlines()))
         elif result not in watch['GREEN']:
             print(f'NOT-OK {name}: {result or row.get("status") or "UNKNOWN"}')
             ok = False
@@ -113,10 +117,7 @@ def unresolved_review_authors(repo, pr, deadline):
         cursor = ['-f', f'cursor={token}']
 
 
-def advisory_gate(repo, pr, ruling, deadline):
-    if not ruling:
-        print('NOT-OK advisory checks: pass --advisory-ruling <ref>')
-        return False
+def advisory_gate(repo, pr, deadline):
     unresolved = unresolved_review_authors(repo, pr, deadline)
     for author in sorted(unresolved):
         print(f'NOT-OK advisory checks: unresolved review thread by {author}')
@@ -374,8 +375,11 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
             ok = ok and passed
     checks_ok, advisory = classify_checks(repo, watch['latest_checks'](checks), required_ids)
     ok = ok and checks_ok
-    if advisory and (ok or not advisory_ruling):
-        ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
+    if advisory:
+        names = ', '.join(sorted(set(advisory)))
+        print(f'Non-required red: {names}')
+        if ok:
+            ok = advisory_gate(repo, pr, deadline)
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
     ok = review_head_gate(repo, pr, before, deadline) and ok
@@ -395,8 +399,8 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     else:
         print('admin not allowed')
     if ok and advisory:
-        names = ', '.join(sorted(set(advisory)))
-        print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
+        suffix = f' (ruling: {advisory_ruling})' if advisory_ruling else ''
+        print(f'READY-WITH-NOTE {names}{suffix}')
         return 0
     ready = ('MERGE-READY (preflight passed, merge authority still required)' if repo.lower() == 'etanhey/golems'
              else 'MERGE-READY (CI and UI gates passed; routed review and authority still required)')

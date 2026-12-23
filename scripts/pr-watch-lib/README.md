@@ -21,8 +21,8 @@ Each invocation emits exactly one terminal JSON line with `event`, pinned `sha`,
 
 | Code | Event | Meaning |
 |---|---|---|
-| 0 | READY | Open PR on the pinned head with required contexts present and all latest checks green for the settle window |
-| 10 | FAILED | A latest failed check on an open PR, or PR closed without merging |
+| 0 | READY | Open PR on the pinned head, all required checks successful and no pending checks throughout the settle window |
+| 10 | FAILED | A required check failed on an open PR, or the PR closed without merging |
 | 11 | HEAD_MOVED | Head differs; re-arm with the new head |
 | 12 | MERGED | PR already merged on the pinned head; `checks` reports its CI verdict |
 | 20 | DEADLINE | Deadline reached, including while gh is blocked |
@@ -41,12 +41,13 @@ App bindings (`integration_id` or `app_id`) are honored when present. A missing
 required context stays pending until DEADLINE. Merged PRs report their observed
 check verdict without applying today's branch requirements retroactively.
 
-An empty rollup is never READY. The quiet window starts at the first all-green
-snapshot. New checks, jobs, workflow runs or run attempts reset it, as do a
+The watcher lists red optional checks in `non_required_red` without triggering FAILED.
+An empty rollup is never READY. The quiet window starts when required checks
+pass and all checks settle. New checks, jobs, workflow runs or run attempts reset it, as do a
 pending poll or an API error. The required manifest is fetched
-once per unchanged green settle window; window resets and base changes discard
+once per unchanged settle window; window resets and base changes discard
 the cache. Requirement changes during that window are observed on the next fetch.
-Consecutive pending polls also share a manifest, refreshed when checks turn green.
+Consecutive pending polls also share a manifest, refreshed when checks settle.
 Completion alone does not register a new check. Restarting the watcher starts
 a fresh quiet window. This bounds
 readiness to observed registrations; a check can still register after READY.
