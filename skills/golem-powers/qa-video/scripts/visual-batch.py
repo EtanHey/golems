@@ -273,6 +273,12 @@ def validate_citations(item, tile_count):
                 offending_intervals=offending_intervals, cause=cause)
 
 
+def bounded_question(question, tile_count):
+    # Readers may echo this range. Use the validator's "tiles 0..N" syntax
+    # on every attempt, without a colon between the label and the indexes.
+    return question + f' Use zero-based tiles 0..{tile_count-1}.' if tile_count else question
+
+
 def retry_read(read, question, tile_count, deadline, timeout, *, clock=None,
                sleep=time.sleep, jitter=random.random, previous=None):
     clock = clock or time.monotonic
@@ -287,9 +293,8 @@ def retry_read(read, question, tile_count, deadline, timeout, *, clock=None,
         remaining = deadline - clock()
         if remaining <= 0:
             break
-        bound = f' Tile indexes are zero-based; valid range 0..{tile_count-1}.' if tile_count else ''
         try:
-            item = validate(read(question + bound, min(timeout, remaining)), tile_count)
+            item = validate(read(bounded_question(question, tile_count), min(timeout, remaining)), tile_count)
         except OSError as error:
             item = failed(previous['sheet'] if previous else '', visual.safe_cause(str(error), '.'))
         history.append({'attempt': attempt, 'state': item['state'], 'cause': item.get('cause', '')})
@@ -401,7 +406,8 @@ def run(args, sheets):
                         break
                     sheet = sheets[launched]
                     timeout = min(args.timeout, deadline - time.monotonic())
-                    active[pool.submit(read_sheet, args.helper, args.question + (f' Valid zero-based tiles: 0..{counts[sheet]-1}.' if sheet in counts else ''), timeout, sheet, model, work, **({'transcript_window': windows[sheet]} if windows else {}), **({'admission': admission_path} if builtin else {}))] = sheet
+                    question = bounded_question(args.question, counts.get(sheet))
+                    active[pool.submit(read_sheet, args.helper, question, timeout, sheet, model, work, **({'transcript_window': windows[sheet]} if windows else {}), **({'admission': admission_path} if builtin else {}))] = sheet
                     launched += 1
                 if not active:
                     break
