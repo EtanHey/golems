@@ -42,11 +42,11 @@ ls ~/.claude/skills/
 **MCPs loaded:** Check which MCP servers are configured:
 ```bash
 # Project MCPs (server names only: these files can hold keys, so never print them whole)
-jq -r '.mcpServers | keys[]' .mcp.json 2>/dev/null
+jq -r '(.mcpServers // {}) | keys[]' .mcp.json 2>/dev/null
 # Parent dir MCPs (Claude Code walks up)
-jq -r '.mcpServers | keys[]' ../../../.mcp.json 2>/dev/null  # adjust depth for $HOME/Gits/.mcp.json
-# Global MCPs
-python3 -c "import json; d=json.load(open('$HOME/.claude/settings.json')); print(json.dumps(d.get('mcpServers',{}), indent=2))" 2>/dev/null
+jq -r '(.mcpServers // {}) | keys[]' ../../../.mcp.json 2>/dev/null  # adjust depth for $HOME/Gits/.mcp.json
+# Global MCPs (names only)
+python3 -c "import json; d=json.load(open('$HOME/.claude/settings.json')); print('\n'.join(d.get('mcpServers',{})))" 2>/dev/null
 ```
 
 **Hooks loaded:** Check global settings for hooks:

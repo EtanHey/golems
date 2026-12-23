@@ -68,7 +68,8 @@ Required evidence:
 
 Acceptable checks:
 - `pgrep -f <process-pattern>` (PIDs only: a whole command line can carry a key passed as an argument)
-- `ps -p <pid> -o pid=,ppid=,etime=,lstart=,comm=`
+- `ps -p <pid> -o pid=,ppid=,etime=,lstart=,comm=` (for an interpreter such as python, bun or node, `comm` is the interpreter, not the script)
+- `lsof -a -p <pid> -d cwd -Fn`: the process's working folder, which shows which copy of the code runs; a stale copy shows as an `n` line under a worktree (`.worktrees/<name>`, `.t3/worktrees/…`) or a dev checkout instead of the installed path
 - path checks against known stale-process patterns from the canonical deploy registry
 
 Failure examples:
@@ -237,7 +238,8 @@ Recommended commands include:
 : "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
 pgrep -f '<pattern>'                                # PIDs only
 ps -p <pid> -o pid=,ppid=,lstart=,comm=             # start time and binary name, no arguments
-launchctl list <service-label>                      # PID and last exit status (print would also dump the job's environment)
+lsof -a -p <pid> -d cwd -Fn                         # working folder: a worktree or dev checkout here means a stale copy
+launchctl list | grep '<service-label>'             # PID, last exit status and label only
 python3 "$ORCHESTRATOR_REPO/scripts/post-merge-deploy-check.py" <repo> <pr-number>
 <canonical-binary> --version
 <real socket, MCP, or endpoint probe>

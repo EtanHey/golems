@@ -13,6 +13,17 @@
 // the real guard hooks as a Bash PreToolUse event on stdin. It runs none of the
 // commands. A hook refuses with exit 2 or a block/deny decision on stdout.
 //
+// Fences are read the way Markdown reads them: a fence inside a blockquote
+// counts, and a fence shown inside a longer fence (an example of Markdown) is
+// part of that outer block, not a shell block of its own.
+//
+// A guard that is broken must never look like a guard that allows. Before the
+// real run each guard is asked one command it must refuse and one it must
+// allow; a wrong answer stops the run. During the run, a crash, a timeout, an
+// exit other than 0 or 2, an unreadable answer or a "hook error" advisory is a
+// hook error: it is reported, the allow list never exempts it, and the run
+// exits 2.
+//
 // Each hook gets a small explicit environment: PATH, the caller's TMPDIR (the
 // temp guard judges against the live value), and a scratch HOME plus every
 // guard ledger variable pointing inside <tree>/docs.local, so the real refusal
@@ -22,7 +33,10 @@
 // are meant: a deliberate bad example, or an owner-only step. Each entry is
 // {file, command, guard, reason}; the command must match exactly, so an edited
 // recipe has to be judged again. An entry that no longer matches is reported as
-// stale and makes the run fail, so the list cannot rot.
+// stale and makes the run exit 1, so the list cannot rot.
+//
+// Exit: 0 = measured, 1 = stale allow entry, 2 = a guard failed its self-check,
+// a hook errored, or the run could not start.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { cpus } from "node:os";
@@ -30,15 +44,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SHELL_FENCE = /^(\s*)(`{3,}|~{3,})\s*(bash|sh|shell|zsh|console)\b/;
+const FENCE = /^(\s*)(`{3,}|~{3,})(.*)$/;
+const SHELL_INFO = /^\s*(bash|sh|shell|zsh|console)\b/;
+const BLOCKQUOTE = /^(?:[ \t]{0,3}>[ \t]?)+/;
 const SKIP_DIRS = new Set(["evals", "tests", "test", "fixtures", "archive", "node_modules"]);
 const HOOK_TIMEOUT_MS = 20000;
 
 export const GUARDS = [
-  { guard: "secret-read-guard", hook: "skills/golem-powers/secret-read-guard/hooks/secret-read-guard-pretooluse.py" },
-  { guard: "tmp-block", hook: "skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py" },
-  { guard: "git-guardian", hook: "skills/golem-powers/git-guardian/hooks/pre_tool_use.py" },
-  { guard: "human-confirm-gate", hook: "skills/golem-powers/human-confirm-gate/hooks/human-confirm-pretooluse.py" },
+  { guard: "secret-read-guard", hook: "skills/golem-powers/secret-read-guard/hooks/secret-read-guard-pretooluse.py",
+    refuse: "pgrep -fl skill-recipes-probe", allow: "ls" },
+  { guard: "tmp-block", hook: "skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py",
+    refuse: "echo probe > /tmp/skill-recipes-probe.txt", allow: "ls" },
+  { guard: "git-guardian", hook: "skills/golem-powers/git-guardian/hooks/pre_tool_use.py",
+    refuse: "git reset --hard HEAD~1", allow: "git status" },
+  { guard: "human-confirm-gate", hook: "skills/golem-powers/human-confirm-gate/hooks/human-confirm-pretooluse.py",
+    refuse: "git push --force origin skill-recipes-probe", allow: "git status" },
 ];
 
 function markdownFiles(dir, out = []) {
@@ -53,77 +73,85 @@ function markdownFiles(dir, out = []) {
 }
 
 // Fenced shell blocks: [{line, lines: [{n, text}]}], line numbers 1-based.
+// A fence closes on the same character, at least as long, with nothing after it.
 export function shellBlocks(text) {
   const blocks = [];
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const open = SHELL_FENCE.exec(lines[i]);
-    if (!open) continue;
-    const [, indent, fence] = open;
-    const body = [];
-    let j = i + 1;
-    for (; j < lines.length; j++) {
-      const trimmed = lines[j].trim();
-      if (trimmed.startsWith(fence[0].repeat(fence.length)) && trimmed.replace(/[`~]/g, "") === "") break;
-      body.push({ n: j + 1, text: lines[j].startsWith(indent) ? lines[j].slice(indent.length) : lines[j] });
+  let open = null;
+  text.split("\n").forEach((raw, i) => {
+    const line = raw.replace(BLOCKQUOTE, "");
+    const fence = FENCE.exec(line);
+    if (open) {
+      const closes = fence && fence[2][0] === open.char && fence[2].length >= open.len && fence[3].trim() === "";
+      if (closes) { if (open.block) blocks.push(open.block); open = null; return; }
+      if (open.block) {
+        const body = line.startsWith(open.indent) ? line.slice(open.indent.length) : line.trimStart();
+        open.block.lines.push({ n: i + 1, text: body });
+      }
+      return;
     }
-    blocks.push({ line: i + 1, lines: body });
-    i = j;
-  }
+    if (!fence || (fence[2][0] === "`" && fence[3].includes("`"))) return;
+    open = { char: fence[2][0], len: fence[2].length, indent: fence[1],
+      block: SHELL_INFO.test(fence[3]) ? { line: i + 1, lines: [] } : null };
+  });
+  if (open?.block) blocks.push(open.block);
   return blocks;
 }
 
-// Is a shell line still open: an unclosed quote, a heredoc, a trailing
-// operator or continuation, or an unclosed compound (if/for/while/case/{/( )?
+// Is a shell command still open after these lines: an unclosed quote, a
+// heredoc whose body has not ended, a trailing operator or continuation, or an
+// unclosed compound (if/for/while/case/{/( )? Heredoc bodies are data and
+// comments are not code, so neither is scanned for quotes or operators.
 function openState(text) {
-  let single = false, double = false, depth = 0;
-  const words = [];
-  let word = "";
-  const heredocs = [];
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (single) { if (c === "'") single = false; else word += c; continue; }
-    if (double) {
-      if (c === "\\") { i++; continue; }
-      if (c === '"') double = false;
+  let single = false, double = false, depth = 0, compound = 0;
+  const pending = [];
+  let body = null;
+  let lastCode = "";
+  for (const line of text.split("\n")) {
+    if (body) {
+      if ((body.strip ? line.replace(/^\t+/, "") : line) === body.word) body = pending.shift() ?? null;
       continue;
     }
-    if (c === "\\") { i++; continue; }
-    if (c === "'") { single = true; continue; }
-    if (c === '"') { double = true; continue; }
-    if (c === "#" && (i === 0 || /\s/.test(text[i - 1]))) {
-      while (i < text.length && text[i] !== "\n") i++;
-      if (word) { words.push(word); word = ""; }
-      continue;
+    let code = "";
+    let word = "";
+    const words = [];
+    const flush = () => { if (word) { words.push(word); word = ""; } };
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (single) { code += c; if (c === "'") single = false; continue; }
+      if (double) {
+        code += c;
+        if (c === "\\") { code += line[i + 1] ?? ""; i++; continue; }
+        if (c === '"') double = false;
+        continue;
+      }
+      if (c === "\\") { code += c + (line[i + 1] ?? ""); word += line[i + 1] ?? ""; i++; continue; }
+      if (c === "#" && (i === 0 || /[\s;&|(]/.test(line[i - 1]))) break;
+      code += c;
+      if (c === "'") { single = true; word += "\0"; continue; }
+      if (c === '"') { double = true; word += "\0"; continue; }
+      if (c === "<" && line[i + 1] === "<" && line[i + 2] !== "<") {
+        const m = /^<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/.exec(line.slice(i));
+        if (m) { pending.push({ strip: m[1] === "-", word: m[3] }); code += m[0].slice(1); i += m[0].length - 1; continue; }
+      }
+      if (c === "(") depth++;
+      if (c === ")") depth--;
+      if (/\s|;|&|\|/.test(c)) { flush(); if (c === ";") words.push(";"); continue; }
+      word += c;
     }
-    if (c === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
-      const m = /^<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(text.slice(i));
-      if (m) { heredocs.push({ word: m[2], from: i }); i += m[0].length - 1; continue; }
+    flush();
+    let start = true;
+    for (const w of words) {
+      if (start && /^(if|for|while|until|case|select)$/.test(w)) compound++;
+      if (start && /^(fi|done|esac)$/.test(w)) compound--;
+      if (w === "{") compound++;
+      if (w === "}") compound--;
+      start = /^(then|do|else|elif|\{|!|time|;)$/.test(w) || /[;&|]$/.test(w);
     }
-    if (c === "(" ) depth++;
-    if (c === ")" ) depth--;
-    if (/\s|;|&|\|/.test(c)) { if (word) { words.push(word); word = ""; } if (c === "\n") words.push("\n"); continue; }
-    word += c;
+    if (code.trim()) lastCode = code.trimEnd();
+    if (!single && !double && pending.length) body = pending.shift();
   }
-  if (word) words.push(word);
-  let compound = 0;
-  let start = true;
-  for (const w of words) {
-    if (w === "\n") { start = true; continue; }
-    if (start && /^(if|for|while|until|case|select)$/.test(w)) compound++;
-    if (start && /^(fi|done|esac)$/.test(w)) compound--;
-    if (w === "{") compound++;
-    if (w === "}") compound--;
-    start = /^(then|do|else|elif|\{|!|time)$/.test(w) || /[;&|]$/.test(w);
-  }
-  // A heredoc is closed when a later line is exactly its word.
-  const unclosedHeredoc = heredocs.some(h => {
-    const after = text.slice(h.from).split("\n").slice(1);
-    return !after.some(l => l.replace(/^\t+/, "") === h.word);
-  });
-  const tail = text.replace(/\s+$/, "");
-  const trailing = /(\\|\||&&|\|\||\(|\bthen|\bdo|\belse)$/.test(tail);
-  return single || double || unclosedHeredoc || trailing || depth > 0 || compound > 0;
+  const trailing = /(\\|\||&&|\(|\bthen|\bdo|\belse)$/.test(lastCode);
+  return single || double || body !== null || pending.length > 0 || trailing || depth > 0 || compound > 0;
 }
 
 // `NAME='literal'`: an assignment the guard can resolve. A later command in the
@@ -156,10 +184,26 @@ export function blockCommands(block) {
 
 // `<pid>`, `<owner/repo>`, `<transcript.jsonl|->`: a word the agent fills in
 // before running. Left in, the shell reads it as a redirection and the guard
-// refuses the syntax, not the recipe. Each one becomes the literal word
-// PLACEHOLDER. A real redirection has a space or a second `<` after `<`.
-const PLACEHOLDER = /<([A-Za-z](?:[A-Za-z0-9 _./|:@#,'-]*[A-Za-z0-9_.)|-])?)>/g;
-export const fillPlaceholders = command => command.replace(PLACEHOLDER, "PLACEHOLDER");
+// refuses the syntax, not the recipe. Each one outside quotes becomes the
+// literal word PLACEHOLDER; inside quotes it is already a literal string and is
+// left alone. A real redirection has a space or a second `<` after `<`.
+const PLACEHOLDER = /<([A-Za-z](?:[A-Za-z0-9 _./|:@#,-]*[A-Za-z0-9_.)|-])?)>/g;
+export function fillPlaceholders(command) {
+  let out = "";
+  let plain = "";
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "\\") { plain += c + (command[i + 1] ?? ""); i++; continue; }
+    if (c !== "'" && c !== '"') { plain += c; continue; }
+    out += plain.replace(PLACEHOLDER, "PLACEHOLDER");
+    plain = "";
+    let j = i + 1;
+    while (j < command.length && command[j] !== c) j += c === '"' && command[j] === "\\" ? 2 : 1;
+    out += command.slice(i, j + 1);
+    i = j;
+  }
+  return out + plain.replace(PLACEHOLDER, "PLACEHOLDER");
+}
 
 export function collect(skillsDir) {
   const recipes = [];
@@ -175,15 +219,21 @@ export function collect(skillsDir) {
   return recipes;
 }
 
-function verdict(code, stdout) {
+// One hook answer: {verdict: "refused" | "allowed" | "error", reason}.
+export function verdict(code, stdout) {
+  const text = stdout.trim();
   let parsed = null;
-  try { parsed = JSON.parse(stdout.trim().split("\n").pop() || "{}"); } catch { parsed = null; }
-  const hso = parsed?.hookSpecificOutput ?? {};
-  const denied = code === 2 || parsed?.decision === "block" || hso.permissionDecision === "deny";
-  const reason = parsed?.reason || hso.permissionDecisionReason || "";
-  if (denied) return { refused: true, reason: reason || `exit ${code}` };
-  if (code !== 0 || parsed === null) return { refused: true, reason: `hook error: exit ${code}, unreadable output` };
-  return { refused: false };
+  try { parsed = JSON.parse(text.split("\n").pop()); } catch { parsed = null; }
+  if (code !== 0 && code !== 2) return { verdict: "error", reason: `hook error: exit ${code}` };
+  if (parsed === null || typeof parsed !== "object") {
+    return code === 2 ? { verdict: "refused", reason: "exit 2" } : { verdict: "error", reason: "hook error: unreadable answer" };
+  }
+  const hso = parsed.hookSpecificOutput ?? {};
+  const reason = parsed.reason || hso.permissionDecisionReason || "";
+  if (code === 2 || parsed.decision === "block" || hso.permissionDecision === "deny") return { verdict: "refused", reason: reason || `exit ${code}` };
+  const advisory = [hso.additionalContext, parsed.systemMessage].filter(Boolean).join(" ");
+  if (/hook error|could not (run|check)|couldn't (run|check)/i.test(advisory)) return { verdict: "error", reason: `hook error advisory: ${advisory}` };
+  return { verdict: "allowed" };
 }
 
 function askHook(tree, guard, env, cwd, command) {
@@ -197,10 +247,10 @@ function askHook(tree, guard, env, cwd, command) {
     const timer = setTimeout(() => child.kill("SIGKILL"), HOOK_TIMEOUT_MS);
     child.stdout.on("data", d => { stdout += d; });
     child.stderr.on("data", () => {});
-    child.on("error", err => { clearTimeout(timer); resolve({ refused: true, reason: `hook error: ${err.message}` }); });
+    child.on("error", err => { clearTimeout(timer); resolve({ verdict: "error", reason: `hook error: ${err.message}` }); });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      resolve(signal ? { refused: true, reason: `hook error: killed (${signal})` } : verdict(code, stdout));
+      resolve(signal ? { verdict: "error", reason: `hook error: killed (${signal})` } : verdict(code, stdout));
     });
     child.stdin.on("error", () => {});
     child.stdin.end(payload);
@@ -236,6 +286,14 @@ export async function measure({ tree, skillsDir, allowFile, jobs }) {
   };
   if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
   try {
+    const selfCheck = [];
+    for (const guard of GUARDS) {
+      const [refuse, allow] = await Promise.all([guard.refuse, guard.allow].map(c => askHook(tree, guard, env, work, c)));
+      if (refuse.verdict !== "refused") selfCheck.push(`${guard.guard} did not refuse \`${guard.refuse}\` (${refuse.verdict}${refuse.reason ? `: ${refuse.reason}` : ""})`);
+      if (allow.verdict !== "allowed") selfCheck.push(`${guard.guard} did not allow \`${guard.allow}\` (${allow.verdict}${allow.reason ? `: ${allow.reason}` : ""})`);
+    }
+    if (selfCheck.length) return { selfCheck, commands: 0, unique: 0, refusals: [], errors: [], stale: [] };
+
     const recipes = collect(skillsDir);
     const unique = [...new Set(recipes.map(r => r.asked))];
     const tasks = [];
@@ -244,20 +302,23 @@ export async function measure({ tree, skillsDir, allowFile, jobs }) {
     }
     const answers = await pool(tasks, jobs);
     const byCommand = new Map();
-    for (const a of answers) if (a.refused) {
+    for (const a of answers) if (a.verdict !== "allowed") {
       if (!byCommand.has(a.command)) byCommand.set(a.command, []);
-      byCommand.get(a.command).push({ guard: a.guard, reason: a.reason });
+      byCommand.get(a.command).push(a);
     }
     const allow = existsSync(allowFile) ? JSON.parse(readFileSync(allowFile, "utf8")).entries : [];
     const used = new Set();
     const refusals = [];
-    for (const r of recipes) for (const ref of byCommand.get(r.asked) ?? []) {
-      const hit = allow.findIndex(e => e.file === r.file && e.command === r.command && e.guard === ref.guard);
+    const errors = [];
+    for (const r of recipes) for (const a of byCommand.get(r.asked) ?? []) {
+      const row = { file: r.file, line: r.line, command: r.command, guard: a.guard, reason: a.reason };
+      if (a.verdict === "error") { errors.push(row); continue; }
+      const hit = allow.findIndex(e => e.file === r.file && e.command === r.command && e.guard === a.guard);
       if (hit >= 0) used.add(hit);
-      refusals.push({ ...r, ...ref, allowed: hit >= 0 ? allow[hit].reason : null });
+      refusals.push({ ...row, allowed: hit >= 0 ? allow[hit].reason : null });
     }
     const stale = allow.filter((_, i) => !used.has(i));
-    return { commands: recipes.length, unique: unique.length, refusals, stale };
+    return { selfCheck, commands: recipes.length, unique: unique.length, refusals, errors, stale };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -278,6 +339,10 @@ async function main(argv) {
   const allowFile = opt.allow ?? path.join(HERE, "skill-recipes-allow.json");
   for (const g of GUARDS) if (!existsSync(path.join(opt.tree, g.hook))) throw new Error(`missing hook ${g.hook} in ${opt.tree}`);
   const result = await measure({ tree: opt.tree, skillsDir, allowFile, jobs: opt.jobs });
+  if (result.selfCheck.length) {
+    for (const s of result.selfCheck) process.stderr.write(`guard self-check failed: ${s}\n`);
+    return 2;
+  }
   const counted = result.refusals.filter(r => !r.allowed);
   if (opt.json) process.stdout.write(JSON.stringify(result, null, 2) + "\n");
   else if (opt.total) process.stdout.write(`${counted.length}\n`);
@@ -288,7 +353,9 @@ async function main(argv) {
     }
     process.stdout.write(`commands: ${result.commands} (${result.unique} unique), refused: ${counted.length}, allowed: ${result.refusals.length - counted.length}\n`);
   }
+  for (const e of result.errors) process.stderr.write(`hook error: ${e.file}:${e.line} [${e.guard}] ${e.reason}\n`);
   for (const s of result.stale) process.stderr.write(`stale allow entry (no longer refused or changed): ${s.file} [${s.guard}] ${s.command}\n`);
+  if (result.errors.length) return 2;
   return result.stale.length ? 1 : 0;
 }
 

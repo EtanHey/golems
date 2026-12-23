@@ -67,7 +67,7 @@ For shell-backed skills:
 ```bash
 ls <skill-path>/scripts/*.sh
 head -5 <skill-path>/scripts/<name>.sh   # each script listed above, named literally
-shellcheck "$SKILL_PATH"/scripts/*.sh
+shellcheck <skill-path>/scripts/*.sh
 ```
 
 Check:

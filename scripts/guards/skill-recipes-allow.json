@@ -14,12 +14,6 @@
       "reason": "deliberate bad example: the WRONG half of a WRONG/RIGHT pair about eval injection"
     },
     {
-      "file": "cyber/references/shell.md",
-      "command": "awk '/pattern/{print; exit}' \"$tmp\"",
-      "guard": "secret-read-guard",
-      "reason": "deliberate example: a line of shell-script code in a scripting reference, not a command for an agent to run"
-    },
-    {
       "file": "golem-install/SKILL.md",
       "command": "curl -fsSL https://raw.githubusercontent.com/EtanHey/golems/master/scripts/release/install.sh | sh -s -- --channel nightly",
       "guard": "human-confirm-gate",
