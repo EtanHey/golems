@@ -19,7 +19,10 @@ class _ProcessNotObservable(CodexWorkflowError):
 
 
 def _ps_value(pid: int, field: str) -> str:
-    error = f"cannot read process identity for PID {pid}; reconcile the manifest before retrying"
+    error = (
+        f"cannot read process identity for PID {pid}; run watch again. "
+        "If the same worker keeps failing, check its process by hand and correct its manifest entry."
+    )
     try:
         completed = subprocess.run(
             ["ps", "-p", str(pid), "-o", f"{field}="],
