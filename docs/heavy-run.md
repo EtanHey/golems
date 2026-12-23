@@ -2,8 +2,9 @@
 
 On macOS, `bun run test` queues the package suite through the same pinned
 `heavy-suite.py` as pre-push. The helper verifies and reuses a push's slot.
-If Python 3 or the hooks-live helper is missing, the command exits 75 to
-avoid starting an unqueued suite. Check the pin with
+If Python 3 or the hooks-live helper is missing, the command warns on
+stderr and runs unqueued, like pre-push. A refusal from an available
+helper still stops the suite. Check the pin with
 `node scripts/hooks/install-hooks.mjs --status`. CI and non-Mac hosts run
 the suite directly. Extra arguments pass through, e.g. `bun run test -t "case name"`.
 

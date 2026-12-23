@@ -16,7 +16,8 @@ HOOK = ROOT / ".githooks/pre-push"
 def bun_binary():
     # Resolve version-manager shims before switching to an empty HOME.
     return subprocess.check_output(["bun", "--no-env-file", "--print", "process.execPath"],
-                                   cwd=ROOT, text=True, timeout=10).strip()
+                                   cwd=ROOT, text=True, timeout=10,
+                                   env={"HOME": str(Path.home()), "PATH": os.environ["PATH"]}).strip()
 
 
 @pytest.mark.parametrize("system,variables,route,status", [
@@ -28,7 +29,7 @@ def bun_binary():
     pytest.param("Darwin", {"GOLEMS_HEAVY_SUITE_HELD": "123", "GOLEMS_HEAVY_SUITE_ID": "a" * 32,
                             "GOLEMS_HEAVY_PRE_PUSH": "1"}, ["verify", "suite"], 7, id="push"),
     pytest.param("Darwin", {"GOLEMS_HEAVY_SUITE_HELD": "123"}, ["verify"], 75, id="stale"),
-    pytest.param("Darwin", {}, [], 75, id="missing"),
+    pytest.param("Darwin", {}, None, 7, id="missing"),
 ])
 def test_package_script(tmp_path, bun_binary, system, variables, route, status):
     # Exercise the actual Bun script dispatcher, but give it no packages to run.
@@ -46,7 +47,7 @@ def test_package_script(tmp_path, bun_binary, system, variables, route, status):
         (bin_dir / name).write_text("#!/bin/sh\n" + script + "\n")
         (bin_dir / name).chmod(0o755)
 
-    if route:
+    if route is not None:
         helper = tmp_path / "Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
         helper.parent.mkdir(parents=True)
         # Use the real admission decision with fake slots, ownership and supervision.
@@ -60,7 +61,8 @@ def verify():
     print('verify', flush=True)
     return os.environ.get('GOLEMS_HEAVY_SUITE_ID') == 'a' * 32
 main.__globals__.update(acquire_slot=acquire, verified_nested_admission=verify,
-                        run_command=lambda command, *args: subprocess.call(command))
+                        run_command=lambda command, *args: subprocess.call(
+                            command, env={{'PATH': os.environ['PATH'], 'HOME': os.environ['HOME']}}))
 raise SystemExit(main())
 """)
 
@@ -69,13 +71,16 @@ raise SystemExit(main())
                             cwd=tmp_path, input="", capture_output=True, text=True, timeout=10,
                             env={"HOME": str(tmp_path), "PATH": f"{bin_dir}:{os.environ['PATH']}",
                                  **variables})
+    if route is None:
+        assert "running unqueued" in result.stderr, result.stderr
+        route = ["suite"]
+    else:
+        assert "running unqueued" not in result.stderr
     assert result.stdout.splitlines() == route, result.stderr
     assert result.returncode == status, result.stderr
     if "suite" in route:
         assert (tmp_path / "args").read_text().splitlines() == [
             "test", "--no-env-file", "./packages", *args]
-    if not route:
-        assert "heavy-suite.py" in result.stderr and "refusing" in result.stderr
 
 
 def install_helper(home):

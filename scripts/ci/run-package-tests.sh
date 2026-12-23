@@ -10,8 +10,8 @@ fi
 # GOLEMS_HEAVY_SUITE_HELD marker belongs to a live ancestor and reuse its slot.
 helper="$HOME/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
 if [ ! -f "$helper" ] || ! command -v python3 >/dev/null; then
-  echo "bun run test: refusing unqueued Mac suite. Need python3 and $helper" >&2
-  exit 75
+  echo "bun run test: WARNING: python3 or pinned heavy-suite.py missing, running unqueued" >&2
+  exec "$@"
 fi
 
 # Only the outer push hook should consume Git's ref updates on stdin.
