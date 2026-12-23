@@ -3,7 +3,7 @@
 git-guardian denies `rm -r` outside the few cleanups it can prove safe, and moving a folder
 to the Trash or deleting it from an interpreter one-liner is a workaround. When a ruling says a directory
 goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
-directories, verified archive members and eligible worktree scratch under your home after checks,
+directories, verified archive members, Drive-verified recordings and eligible worktree scratch under your home after checks,
 and logs every verdict.
 
 ## Which copy to run
@@ -51,7 +51,7 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 
 ## Manifest
 
-A JSON list. Each entry names one directory, except for `verified-archive` (one file) and
+A JSON list. Each entry names one directory, except for `verified-archive` and `drive-verified-raw` (one file each) and
 `worktree-scratch` and `ignored-eval-run` (one directory or one regular file each).
 
 ```json
@@ -76,7 +76,8 @@ names (case-folded, NFC), so a parent folder can never sweep the entries below i
 
 A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's bundles and
 patches, a `verified-archive` row's six receipt files and its `receipt_dir`, an
-`unreleased-bundle` row's `authority_file`, and a `ruled-folder`, `ignored-eval-run` or `hub-model` row's `ruling_file`.
+`unreleased-bundle` row's `authority_file`, and the `ruling_file` of any `ruled-folder`, `ignored-eval-run`,
+`drive-verified-raw` or `hub-model` row.
 Before any row's own checks, one pass over the whole
 manifest compares every target with every other row's proofs: a target that is another row's
 proof file (the same device and inode, so a hard link counts), contains one or that row's
@@ -98,6 +99,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
+| `drive-verified-raw` | One owner-approved recording outside Git with matching local hashes and fresh Drive metadata. See [raw recordings](#raw-recordings). |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -198,7 +200,7 @@ A hard-linked group with a name the proof did not hash (outside `files/` and `li
 Hard links in general: no directory kind refuses a file with more than one link. The remover
 unlinks the names inside the tree. A file also linked from outside the tree keeps its other name
 and its data. The preview counts its bytes only when every one of its links is inside the tree.
-Only `verified-archive` requires a link count of one.
+Single-file targets must have a link count of one.
 
 ### Projects that use the store
 
@@ -321,6 +323,43 @@ For example, this folder holds `VoiceBar.zip`.
   "release": {"repo": "EtanHey/voicelayer", "tag": "v2.4.18"}
 }]
 ```
+
+## Raw recordings
+
+Use `drive-verified-raw` for a recording uploaded unchanged. This invented example uses
+the three fixture bytes `abc`. Use the actual byte count and lowercase digests of the recording.
+
+```json
+[{
+  "kind": "drive-verified-raw",
+  "path": "/fixture/home/qa-inbox/session/clip.mov",
+  "reason": "Recording uploaded unchanged",
+  "authority": "owner ruling, 23 Dec 2026",
+  "ruling_file": "/fixture/home/decisions/recordings.txt",
+  "drive_id": "example_file_1",
+  "parent_id": "example_folder_2",
+  "size": 3,
+  "md5": "900150983cd24fb0d6963f7d28e17f72",
+  "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}]
+```
+
+The ruling file must contain the exact absolute path on its own line. Its entire SHA-256
+is bound to the preview. Keep it outside all removal targets. The recording must be a
+regular file owned by the current user, outside every Git repository, below a top-level
+home folder listed in `scripts/lib/drive-raw-roots.txt` (currently `qa-inbox`). Allowed
+extensions are .mov, .mp4, .m4v, .m4a, .wav and .mp3, ignoring case. No symlink in the
+path, extra hard link, mount crossing or open file is allowed.
+
+Preview, apply's initial check and the final check before unlink each stream the file
+to verify its positive size, MD5 and SHA-256. Each makes a fresh GET by ID through the
+ledger verifier's OAuth client. Node and the existing OAuth guard must be available.
+Drive must return that ID, the exact filename, size, MD5, exactly the listed parent and
+`trashed: false`. Missing fields, errors and timeouts refuse the file. No cached ledger
+entry can substitute for this check. The tool closes its read handle before running
+`lsof`, then reopens the path without following links and checks the ruling, device,
+inode, size, mode, modification and change times and link count again. The [limits](#limits)
+on concurrent changes still apply. Drive is read only.
 
 ## `verified-archive` files
 
@@ -989,7 +1028,7 @@ its root or tree identity moved, nothing is removed. Entries refused at preview 
 (and the run exits 1).
 
 Directory removals then run in this order, with nothing slow between the checks and the removal.
-Verified archive members follow [their own sequence](#verified-archive-files). A
+Verified archive members and [raw recordings](#raw-recordings) each have their own sequence. A
 worktree scratch file gets the same scratch and identity checks as a scratch directory,
 then the bound file's identity is verified again before it is unlinked through its
 parent descriptor.
@@ -1033,7 +1072,8 @@ repository or Git metadata at or above the directory. One JSON row per entry per
 previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set, the user and
 parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why;
 `unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,
-`authority_sha256` and `checks` (each of the five checks and its result). A
+`authority_sha256` and `checks` (each of the five checks and its result).
+`drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`. A
 refused manifest, preview or run, including an unexpected error, is logged as a row with no
 path and exits 2.
 

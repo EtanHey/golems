@@ -17,10 +17,8 @@ function driveParts(target) {
   if (!parts || parts[0] !== 'Brain Drive' || parts.length < 2 || parts.some(p => !p || p === '.' || p === '..' || /[\\\x00-\x1f]/.test(p))) throw Error('invalid Drive path');
   return parts;
 }
-export function createDriveReader({ tokenImpl = driveAccessToken, fetchImpl = fetch } = {}) {
-  const cache = new Map();
-  let account, rootId;
-  async function get(url) {
+function createGet({ tokenImpl = driveAccessToken, fetchImpl = fetch } = {}) {
+  return async function get(url) {
     let token;
     try { token = await tokenImpl(); } catch { throw Error('Drive authentication unavailable'); }
     let response;
@@ -28,7 +26,22 @@ export function createDriveReader({ tokenImpl = driveAccessToken, fetchImpl = fe
     catch { throw Error('Drive network/timeout failure'); }
     if (!response.ok) throw Error(`Drive HTTP ${response.status}`);
     return response;
-  }
+  };
+}
+
+// A removal proof must never consult the ledger reader's path cache.
+export async function readDriveMetadata(id, options) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) throw Error('invalid Drive id');
+  const fields = 'id,name,size,md5Checksum,parents,trashed';
+  const response = await createGet(options)(`${API}/${id}?fields=${fields}`);
+  if (response.status !== 200) throw Error('incomplete Drive response');
+  return response.text();
+}
+
+export function createDriveReader(options) {
+  const get = createGet(options);
+  const cache = new Map();
+  let account, rootId;
   return async (target, recordedAccount) => {
     const parts = driveParts(target);
     const mountAccount = /\/GoogleDrive-([^/]+)\/My Drive\//.exec(target)?.[1];
