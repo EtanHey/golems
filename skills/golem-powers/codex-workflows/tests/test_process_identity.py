@@ -1,6 +1,8 @@
 """Real-process identity regressions; shims never change the host clock."""
 
 import importlib.util
+import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -94,6 +96,31 @@ def test_linux_comm_with_spaces_and_parentheses(workflow, tmp_path, monkeypatch)
     stat.write_text("123 (a (nested) worker) S " + "0 " * 18 + "987654 0\n")
     monkeypatch.setattr(workflow._process, "Path", lambda _: stat)
     assert workflow._process._linux_start_ticks(123) == "987654"
+
+
+@pytest.mark.parametrize("error_number, expected_error, message", [
+    (errno.ESRCH, "_ProcessNotObservable", "process is not observable"),
+    (errno.EACCES, "CodexWorkflowError", "cannot read process identity"),
+])
+def test_linux_stat_read_error_after_open(workflow, monkeypatch, error_number, expected_error, message):
+    read_error = OSError(error_number, os.strerror(error_number))
+
+    class StatFile(io.StringIO):
+        def read(self, size=-1):
+            raise read_error
+
+    original_open = Path.open
+
+    def open_stat(path, *args, **kwargs):
+        if path == Path("/proc/123/stat"):
+            return StatFile()
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_stat)
+    with pytest.raises(getattr(workflow._process, expected_error), match=message) as caught:
+        workflow._process._linux_start_ticks(123)
+    assert type(caught.value) is getattr(workflow._process, expected_error)
+    assert caught.value.__cause__ is read_error
 
 
 def test_unreadable_linux_identity_is_uncertain_not_dead(workflow, live_pid, tmp_path, monkeypatch):
