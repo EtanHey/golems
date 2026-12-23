@@ -1,13 +1,21 @@
-# Restated routes: every line below must fail, with the rule after the bar
+# Restated routes: every line below must fail, with the rule after the bar ("\n" is a real line break)
 
-Codex builds the narrow parser fixes. | builder or gatherer
-Codex gathers the read-only recon for the lead. | builder or gatherer
+| Build | Codex | | work paired with a vendor
+Builder: Codex | work paired with a vendor
+- **Reviewer:** Claude, on every PR. | work paired with a vendor
+Hand the plumbing to codex.implement and the taste pass to claude.judgment. | role given work
+Claude gathers the git history. | vendor does work
+Codex builds all fixes per /agent-routing. | vendor does work
+Use Codex to build the parser. | vendor does work
+Grok reviews the non-core pull requests. | vendor does work
+Codex reviews every Claude-built PR. | vendor does work
+The release notes are written first, then Claude\nbuilds the changelog from them. | vendor does work
+Send all fixes\nto Codex. | work sent to a vendor
+- Assign all fixes to Codex. | work sent to a vendor
 Delegate the release chores to Codex. | work sent to a vendor
 DELEGATE TO CODEX + OWN MONITOR GUARDS | work sent to a vendor
+Route visual QA of menu-bar apps to Codex computer use. | work sent to a vendor
+Parser fixes are delegated to Codex, and the reviews routed to Claude. | work sent to a vendor
 Run at most four Codex workers per lead. | worker cap
-Keep 4 Codex children at once per lead. | worker cap
-Never empty a Codex pool at the start of its week. | pool use
-Every Codex dispatch runs at medium. | effort per vendor
-| 1. Build the UI | `claude.judgment` for visual slices; `codex.implement` for plumbing | | role given work
-Grok reviews the non-core pull requests. | builder or reviewer
-Every `Codex` dispatch runs at `xhigh`. | effort per vendor
+- At most 2 verifier children run at once. | worker cap
+Keep up to 3 concurrent Codex children. | worker cap

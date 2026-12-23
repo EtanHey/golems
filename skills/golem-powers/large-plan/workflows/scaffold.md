@@ -283,7 +283,7 @@ Your phase docs: <plan-dir>/phase-N-name/README.md
 
 [Prepend any read restrictions, then “Read and follow <absolute assignment path>. Workflow <absolute path to implementer.md or reviewer.md>.” Select one for a PR worker.] Report to <assigned collab path>, not to the lead thread, then end your task. Use the assignment’s exact output paths in place of template defaults. In T3 the completion notification wakes the lead, who owns `watch_pull_request`.
 
-More than two BrainLayer lookups: don't run them inline; send brain-worker sub-agents in one message, routed and capped per `/agent-routing` § Cheap sub-agents and fleet canon #5, with the questions split between them. Resolve the model first with `node scripts/model-roles.mjs claude.subagent.cheap --field alias` in the golems checkout as its own Bash call, not chained with other commands [or, for a worker that cannot run it, replace this step with the alias you resolved], and pass that output as each one's Agent `model`.
+More than two BrainLayer lookups: don't run them inline; send brain-worker sub-agents in one message, routed and capped per `/agent-routing` § Cheap sub-agents and fleet canon #5, with the questions split between them. Resolve the model first with `node scripts/model-roles.mjs claude.subagent.cheap --field alias` in the golems checkout as its own Bash call, not chained with other commands [or, for a worker that cannot run it, replace this step with the alias you resolved], and for single-fact questions pass that output as each one's Agent `model`.
 
 Start now.
 ```

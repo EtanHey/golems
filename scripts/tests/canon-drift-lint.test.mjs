@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 import { CANON_END, CANON_START, lintCanonDrift, scanRouting } from "../ci/canon-drift-lint.mjs";
 
@@ -74,6 +75,17 @@ test("routing allowlist validates reasons, classes, counts, tags and duplicate r
   }
   allow([row, row]);
   expect(() => lintCanonDrift(options)).toThrow(/duplicate/);
+  // A row may name its line by digest instead of text, never by both and never by a malformed digest.
+  const { marker, ...bare } = row;
+  const digest = `sha256:${createHash("sha256").update(marker).digest("hex")}`;
+  for (const invalid of [{ ...row, digest }, { ...bare, digest: digest.slice(7) }, { ...bare, digest: `${digest}0` }, bare]) {
+    allow([invalid]);
+    expect(() => lintCanonDrift(options)).toThrow(/routing allowlist/);
+  }
+  allow([{ ...bare, digest }]);
+  expect(lintCanonDrift(options).exitCode).toBe(0);
+  allow([{ ...bare, digest }, { ...row, count: 1 }]);
+  expect(lintCanonDrift(options).routing.stale).toHaveLength(1);
   for (const classification of ["DATA", "FUNCTIONAL", "FALSE POSITIVE"]) {
     allow([{ ...row, class: classification, tag: undefined }]);
     expect(lintCanonDrift(options).exitCode).toBe(0);
@@ -422,32 +434,37 @@ test("routing check covers model names, assignments, clause boundaries and gener
   }
 });
 
-// Owner ruling, 23 Dec 2026: routing lives only in /agent-routing. Skill files get wider rules.
+// Owner ruling, 23 Dec 2026: routing lives only in /agent-routing. Skill files get the skill rules;
+// lead ruling on #1753 round 1: no false alarms first, misses second.
 const fixtureDir = path.join(here, "fixtures", "routing-restatement");
 const skillScan = (text, file = "/repo/skills/sample/SKILL.md") => scanRouting(text, file, 0, { skill: true });
 
-test("wider skill rules name each restated route, one fixture line at a time", () => {
+test("skill rules name each restated route, one fixture line at a time", () => {
   const lines = readFileSync(path.join(fixtureDir, "restated.md"), "utf8").split("\n").filter(line => line.includes(" | ") && !line.startsWith("#"));
-  expect(lines.length).toBe(11);
+  expect(lines.length).toBe(19);
   for (const line of lines) {
     const cut = line.lastIndexOf(" | ");
-    const [text, rule] = [line.slice(0, cut), line.slice(cut + 3)];
+    const [text, rule] = [line.slice(0, cut).replaceAll("\\n", "\n"), line.slice(cut + 3)];
     const hits = skillScan(`# Skill\n\n${text}\n`);
     expect(hits.length, text).toBe(1);
     expect(hits[0].rules ?? [], text).toContain(rule);
     expect(hits[0].message, text).toContain(`restated route (`);
-    // The canon block keeps the base rules only, so the wider rules never reach it.
-    if (!/review/i.test(text)) expect(scanRouting(`# Skill\n\n${text}\n`, "/repo/skills/sample/SKILL.md"), text).toHaveLength(0);
+    // The canon block keeps the base rules only, so the skill rules never reach it.
+    if (!/review|implement/i.test(text)) expect(scanRouting(`# Skill\n\n${text}\n`, "/repo/skills/sample/SKILL.md"), text).toHaveLength(0);
   }
 });
 
-test("pointers, run-time text, dated history and look-alike words stay legal", () => {
+test("pointers, run-time text, dated history, review probes and look-alike words stay legal", () => {
   expect(skillScan(readFileSync(path.join(fixtureDir, "legal.md"), "utf8"))).toEqual([]);
-  // A pointer only covers its own sentence; recorded data paths skip the wider rules.
-  expect(skillScan("Routing: see `/agent-routing`. Codex builds the parsers.\n")).toHaveLength(1);
+  // A citation does not excuse an assignment in the same sentence; data paths skip the skill rules.
+  expect(skillScan("Codex builds all fixes per `/agent-routing` § Implementation and review.\n")).toHaveLength(1);
   expect(skillScan("Codex builds the parsers.\n", "/repo/skills/sample/evals/RESULTS.md")).toEqual([]);
-  // History marks only its own line or the quote right under it, not the next live line.
-  expect(skillScan("Historical: Codex built it.\n\nCodex builds the parsers.\n")).toHaveLength(1);
+  // ...and the base rules too: a model name in a results table routes nothing.
+  expect(skillScan("| branch | claude-sonnet-5-5 | Codex implements |\n", "/repo/skills/sample/fixtures/run.md")).toEqual([]);
+  expect(skillScan("| branch | claude-sonnet-5-5 | Codex implements |\n")).not.toEqual([]);
+  // History counts only when the line opens as history, or for the quote right under it.
+  expect(skillScan("Historical: Codex builds it.\n\nCodex builds the parsers.\n")).toHaveLength(1);
+  expect(skillScan("See the history first: Claude gathers the git log.\n")).toHaveLength(1);
 });
 
 test("CLI fails a skill file that restates a route and passes its pointer rewrite", () => {
