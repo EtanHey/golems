@@ -56,6 +56,7 @@ class CodexHookPreflightTests(unittest.TestCase):
             latest_checks=lambda checks: checks)
         self.target['classify_checks'] = lambda *a: (True, [])
         self.target['ui_skills_gate'] = lambda *a: True
+        self.target['review_head_gate'] = lambda *a: True
 
     def pair(self, change):
         before, after = self.files.copy(), self.files.copy()
