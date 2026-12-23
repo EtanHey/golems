@@ -603,8 +603,10 @@ for `ignored-eval-run`. Put the exact absolute target path on its own line. Each
 accept e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 assets/stream-tokenizer.js
 ```
 
-Only `.js`, `.js.map`, `.mjs` and `.css` files can be accepted, for token, secret, credential
-or session names and provider-token content matches. All other deny checks apply, including
+Only `.js`, `.js.map`, `.mjs` and `.css` files can be accepted for names containing token, secret,
+credential, password or session, or for provider-token content matches. A script and its source
+map each need their own path and hash. An `accept` line cannot lift a name containing `.env.`
+such as `.env.js` or `prod.env.mjs`. All other deny checks apply, including
 private keys, environment files, certificates, databases, backups and denied directory
 names. A missing, changed or unnecessary acceptance refuses the folder.
 
