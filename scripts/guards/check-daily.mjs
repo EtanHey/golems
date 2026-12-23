@@ -18,10 +18,13 @@ const baseline = [
 const root = "docs.local/refusal-replay";
 mkdirSync(root, { recursive: true });
 const dir = mkdtempSync(join(root, "day-"));
-const run = (...args) => execFileSync(process.execPath, [cli, "--dir", dir, "--day", day, ...args],
+const runIn = (folder, ...args) => execFileSync(process.execPath, [cli, "--dir", folder, "--day", day, ...args],
   { encoding: "utf8" }).trim();
+const run = (...args) => runIn(dir, ...args);
 const report = (...args) => JSON.parse(run("--account", "replay", ...args));
 const check = result => {
+  assert.equal(result.incomplete, true);
+  assert.deepEqual(result.missing, ["block-dangerous-commands"]);
   assert.equal(result.totals.count, 92);
   assert.equal(result.decisions.length, 92);
   assert.equal(result.groups.length, baseline.length);
@@ -35,6 +38,42 @@ const check = result => {
     }
   }
 };
+
+function checkAmbiguity() {
+  const folder = join(dir, "separate");
+  mkdirSync(folder);
+  const ledger = join(folder, "heredoc-guard-ledger.jsonl");
+  const line = JSON.stringify({ ts: day + "T15:30:00", rule: "parse-error" });
+  writeFileSync(ledger, line);
+  const read = (...args) => JSON.parse(runIn(folder, "--account", "controls", ...args));
+  const [{ id }] = read().decisions;
+  const score = (...expectations) => {
+    const file = join(folder, "controls.json");
+    writeFileSync(file, JSON.stringify(expectations.map(expected => ({ id, expected }))));
+    const result = read("--rulings", file);
+    assert.equal(result.missing.length, 5);
+    assert.equal(result.incomplete, true);
+    assert.deepEqual(result.unmatched, []);
+    return result;
+  };
+  // Even a fully scored selection cannot cover the five missing ledgers.
+  assert.deepEqual(score("allow").totals, { count: 1, right: 0, wrong: 1, unresolved: 0 });
+  const ambiguous = (result, count) => {
+    const totals = { count, right: 0, wrong: 0, unresolved: count };
+    assert.deepEqual(result.totals, totals);
+    assert.deepEqual(result.groups, [{ day, guard: "heredoc-guard", rule: "parse-error", ...totals }]);
+    assert.equal(result.decisions.length, count);
+    for (const row of result.decisions) {
+      assert.equal(row.id, id);
+      assert.equal(row.verdict, "unresolved");
+      assert.equal(row.reason, "ambiguous");
+    }
+  };
+  ambiguous(score("allow", "refuse"), 1);
+  writeFileSync(ledger, line + "\n" + line);
+  ambiguous(score("refuse"), 2);
+}
+
 try {
   const lines = new Map([["git-guardian", []], ["human-confirm-gate", []]]);
   for (const [guard, rule, count] of baseline) {
@@ -49,9 +88,9 @@ try {
   };
   write();
   assert.equal(run("--total"), "92 incomplete");
+  console.log("Daily total verified: 92 incomplete.");
   const first = report();
   check(first);
-  assert.deepEqual(first.missing, ["block-dangerous-commands"]);
   assert.equal(first.totals.unresolved, 92);
   const file = join(dir, "rulings.json");
   const a = first.decisions[0];
@@ -67,6 +106,7 @@ try {
   const short = report();
   assert.equal(short.totals.count, 91);
   assert.throws(() => check(short), assert.AssertionError);
+  checkAmbiguity();
   console.log("Replayed 92 decisions. Rejected a 91-decision undercount.");
 } finally {
   rmSync(dir, { recursive: true });
