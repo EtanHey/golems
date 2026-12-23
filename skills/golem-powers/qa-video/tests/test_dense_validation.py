@@ -1,5 +1,6 @@
 """Exercise real dense sheets with deterministic citations and no reader calls."""
 import importlib.util
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,12 +14,13 @@ spec.loader.exec_module(batch)
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg'), reason='synthetic recording requires ffmpeg')
-def test_dense_sheet_citations(tmp_path, monkeypatch):
+def test_dense_sheet_citations(tmp_path):
     video = tmp_path / 'motion.mp4'
     cues = tmp_path / 'cues.tsv'
     out = tmp_path / 'dense'
-    monkeypatch.setenv('QA_RUN_DIR', str(out))
-    monkeypatch.setenv('DENSE_LOCK_DIR', str(tmp_path / 'slots'))
+    env = {'PATH': os.environ.get('PATH', os.defpath),
+           'HOME': str(tmp_path), 'TMPDIR': str(tmp_path),
+           'QA_RUN_DIR': str(out), 'DENSE_LOCK_DIR': str(tmp_path / 'slots')}
     # testsrc includes a clock even on ffmpeg builds without drawtext.
     subprocess.run([
         'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
@@ -26,10 +28,10 @@ def test_dense_sheet_citations(tmp_path, monkeypatch):
         '-f', 'lavfi', '-i', 'color=white:size=12x12:rate=10',
         '-filter_complex', 'overlay=x=mod(12*t\\,148):y=10:shortest=1',
         '-pix_fmt', 'yuv420p', str(video),
-    ], check=True, timeout=30)
+    ], env=env, check=True, timeout=30)
     cues.write_text('0\t39\tmotion\n')
     subprocess.run(['sh', str(SCRIPTS / 'dense-windows.sh'), str(video), str(cues),
-                    str(out), '10', '0', '0'], check=True, timeout=60)
+                    str(out), '10', '0', '0'], env=env, check=True, timeout=60)
 
     sheets = sorted(out.glob('sheet_*.jpg'))
     counts = batch.tile_counts(out / 'index.tsv', sheets)
