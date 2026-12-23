@@ -23,6 +23,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 
 const DAY = /^\d{4}-\d{2}-\d{2}/;
 const HARNESSES = new Set(["claude", "codex", "other"]);
@@ -67,7 +68,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--total") o.total = true;
-    else if (a === "--day" || a === "--dir" || a === "--fixture") {
+    else if (["--day", "--dir", "--fixture", "--account", "--rulings"].includes(a)) {
       const v = argv[++i];
       if (!v) throw new Error(`${a} needs a value`);
       o[a.slice(2)] = v;
@@ -75,7 +76,17 @@ export function parseArgs(argv) {
   }
   if (o.day && !/^\d{4}-\d{2}-\d{2}$/.test(o.day)) throw new Error("--day must be YYYY-MM-DD");
   if (o.dir && o.fixture) throw new Error("use --dir or --fixture, not both");
+  if (o.account && (!/^[a-zA-Z0-9_-]{1,32}$/.test(o.account) || o.total))
+    throw new Error("--account needs a short source label and cannot use --total");
+  if (o.rulings && !o.account) throw new Error("--rulings requires --account");
   return o;
+}
+
+// Bind owner evidence to an exact source record. Repeated identical lines have
+// no distinguishing evidence, even when their positions in the file differ.
+function identify(row, source, line) {
+  if (source) row.id = createHash("sha256").update(JSON.stringify([source, row.guard, line])).digest("hex");
+  return row;
 }
 
 const ruleOf = (ledger, rule) =>
@@ -117,7 +128,7 @@ export function openLedger(file) {
   }
 }
 
-export function readLedgers({ dir, env = process.env }) {
+export function readLedgers({ dir, env = process.env, account }) {
   const rows = [];
   const status = [];
   let bad = 0;
@@ -131,7 +142,7 @@ export function readLedgers({ dir, env = process.env }) {
       const row = parseLine(ledger, line);
       if (row === "skip") continue;
       if (!row) { bad++; continue; }
-      rows.push(row);
+      rows.push(identify(row, account && "ledger:" + account, line));
       count++;
     }
     status.push({ guard: ledger.guard, count });
@@ -139,7 +150,7 @@ export function readLedgers({ dir, env = process.env }) {
   return { rows, bad, status };
 }
 
-export function readFixture(file) {
+export function readFixture(file, account) {
   const rows = [];
   let bad = 0;
   for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -148,7 +159,8 @@ export function readFixture(file) {
     try { r = JSON.parse(line); } catch { bad++; continue; }
     const ledger = LEDGERS.find(l => l.guard === r?.guard);
     if (!ledger || typeof r.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(r.day) || typeof r.rule !== "string") { bad++; continue; }
-    rows.push({ day: r.day, guard: r.guard, rule: ruleOf(ledger, r.rule) });
+    rows.push(identify({ day: r.day, guard: r.guard, rule: ruleOf(ledger, r.rule) },
+      account && "fixture:" + account, line));
   }
   return { rows, bad, status: null };
 }
@@ -199,9 +211,59 @@ export function formatTable(days, status) {
   return `${out.join("\n")}\n`;
 }
 
+function readRulings(file) {
+  if (!file) return [];
+  const opened = openLedger(file);
+  let entries;
+  try { entries = JSON.parse(opened.text); } catch { throw new Error("unreadable or invalid rulings"); }
+  if (!Array.isArray(entries) || entries.some(r => typeof r?.id !== "string"
+      || !/^[a-f0-9]{64}$/.test(r.id) || !["allow", "refuse"].includes(r.expected)
+      || Object.keys(r).length !== 2)) throw new Error("invalid ruling, expected {id, expected: allow|refuse}");
+  return entries;
+}
+
+function accountRows({ rows, status, bad }, options) {
+  const decisions = rows.filter(r => !options.day || r.day === options.day);
+  const occurrences = new Map();
+  for (const { id } of decisions) occurrences.set(id, (occurrences.get(id) ?? 0) + 1);
+  const rulings = new Map();
+  for (const { id, expected } of readRulings(options.rulings)) {
+    rulings.set(id, rulings.has(id) ? "ambiguous" : expected);
+  }
+  const unmatched = [...rulings.keys()].filter(id => !occurrences.has(id));
+  const empty = () => ({ count: 0, right: 0, wrong: 0, unresolved: 0 });
+  const totals = empty();
+  const groups = new Map();
+  for (const row of decisions) {
+    const { day, guard, rule, id } = row;
+    const expected = rulings.get(id);
+    if (occurrences.get(id) > 1 || expected === "ambiguous") row.reason = "ambiguous";
+    else if (!expected) row.reason = "unmatched";
+    row.verdict = row.reason ? "unresolved" : expected === "allow" ? "wrong" : "right";
+    const key = [day, guard, rule].join("\t");
+    if (!groups.has(key)) groups.set(key, { day, guard, rule, ...empty() });
+    for (const bucket of [groups.get(key), totals]) {
+      bucket.count++;
+      bucket[row.verdict]++;
+    }
+  }
+  const missing = status?.filter(s => s.count === null).map(s => s.guard) ?? [];
+  return {
+    source: status ? "ledger" : "fixture", label: options.account, day: options.day,
+    missing, bad, excluded: NOT_COUNTED, unmatched,
+    incomplete: !status || !!(missing.length || bad || unmatched.length || totals.unresolved || !totals.count),
+    totals, groups: [...groups.values()], decisions,
+  };
+}
+
 function main() {
   const o = parseArgs(process.argv.slice(2));
-  const { rows, bad, status } = o.fixture ? readFixture(o.fixture) : readLedgers({ dir: o.dir });
+  const input = o.fixture ? readFixture(o.fixture, o.account) : readLedgers(o);
+  if (o.account) {
+    process.stdout.write(JSON.stringify(accountRows(input, o)) + "\n");
+    return;
+  }
+  const { rows, bad, status } = input;
   const days = countRows(rows, o.day);
   if (bad) process.stderr.write(`refusal-count: skipped ${bad} bad line(s)\n`);
   const gaps = status?.filter(s => s.count === null) ?? [];
