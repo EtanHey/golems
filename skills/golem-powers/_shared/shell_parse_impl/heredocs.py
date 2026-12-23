@@ -38,7 +38,7 @@ def _strip_heredoc_bodies(command, *, preserve_expansions=True, documents=None):
     command substitutions, so those expressions remain visible to the
     recursive scanner while prose-shaped redirects stay blanked.
     When supplied, documents receives each complete body in source order
-    as (delimiter, expansions_enabled, text).
+    as (delimiter, expansions_enabled, text), including its line endings.
     """
     lines = command.split("\n")
     out = []
@@ -49,7 +49,7 @@ def _strip_heredoc_bodies(command, *, preserve_expansions=True, documents=None):
             candidate = line.lstrip("\t") if strip_tabs else line
             if candidate == delim:
                 if documents is not None:
-                    body = "\n".join(s.lstrip("\t") if strip_tabs else s for s in body_lines)
+                    body = "".join((s.lstrip("\t") if strip_tabs else s) + "\n" for s in body_lines)
                     documents.append((delim, expansions_enabled, body))
                 if expansions_enabled and preserve_expansions:
                     out.append(
