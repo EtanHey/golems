@@ -13,6 +13,21 @@ from argparse import Namespace
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 
+# Publishes its pid by rename, and holds that write open until the test has looked.
+PAUSED_PID_WRITER = '''
+import os, signal, sys, time
+from pathlib import Path
+pidfile = Path(sys.argv[1])
+partial = pidfile.with_name(pidfile.name + '.tmp')
+with partial.open('w') as stream:
+    (pidfile.parent / 'write.open').touch()
+    while not (pidfile.parent / 'write.release').exists():
+        time.sleep(.01)
+    stream.write(str(os.getpid()))
+partial.replace(pidfile)
+signal.pause()
+'''
+
 
 def wait_until(predicate):
     deadline = time.monotonic() + 3
@@ -29,12 +44,14 @@ def test_killed_wrapper_blocks_retry_until_group_dies(tmp_path):
     child = None
     wrapper = None
     try:
-        subprocess.run(command + [sys.executable, '-c',
-                       'import os, signal, pathlib; pathlib.Path(' + repr(str(childfile)) +
-                       ').write_text(str(os.getpid())); signal.pause()'], check=True)
+        subprocess.run(command + [sys.executable, '-c', PAUSED_PID_WRITER, str(childfile)], check=True)
+        # Complete already: run-step returns only after the group file, written after this one.
+        wrapper = int((tmp_path / 'logs/probe.pid').read_text())
+        wait_until((tmp_path / 'write.open').exists)
+        assert not childfile.exists(), 'child.pid is visible before it is complete'
+        (tmp_path / 'write.release').touch()
         wait_until(childfile.exists)
         child = int(childfile.read_text())
-        wrapper = int((tmp_path / 'logs/probe.pid').read_text())
         os.kill(wrapper, signal.SIGKILL)
         def dead(pid):
             state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
@@ -50,6 +67,12 @@ def test_killed_wrapper_blocks_retry_until_group_dies(tmp_path):
             return subprocess.run(command + ['true'], capture_output=True).returncode == 0
         wait_until(restarted)
     finally:
+        if wrapper:
+            # The group too: a failure before child.pid is read must not leave the child behind.
+            try:
+                os.killpg(wrapper, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
         for pid in (child, wrapper):
             if pid:
                 try:
