@@ -34,8 +34,8 @@ It needs Python 3.11 or newer (the removal goes through directory file descripto
 refuses to run on anything older. The shebang is `/usr/bin/env python3`, which is Homebrew's
 3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
 
-The release ships the two lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`
-and `scripts/lib/retired-checkouts.txt` (`scripts/release/shipped-paths.json`). It finds them
+The release ships the lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`,
+`scripts/lib/retired-checkouts.txt` and `scripts/lib/ruled-folders.txt` (`scripts/release/shipped-paths.json`). It finds them
 through its resolved path, so `~/.golems/current/scripts/guarded-remove` reads them from the
 release directory `current` points at.
 
@@ -76,7 +76,7 @@ names (case-folded, NFC), so a parent folder can never sweep the entries below i
 
 A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's bundles and
 patches, a `verified-archive` row's six receipt files and its `receipt_dir`, an
-`unreleased-bundle` row's `authority_file`, and an `ignored-eval-run` row's `ruling_file`.
+`unreleased-bundle` row's `authority_file`, and a `ruled-folder` or `ignored-eval-run` row's `ruling_file`.
 Before any row's own checks, one pass over the whole
 manifest compares every target with every other row's proofs: a target that is another row's
 proof file (the same device and inode, so a hard link counts), contains one or that row's
@@ -94,6 +94,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
+| `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
@@ -590,6 +591,29 @@ The file must be at most 16 MiB, reached without symlinks, and contain the exact
 target path on a line by itself. The preview record and receipt store its SHA-256 as
 `ruling_sha256`. Apply refuses if the ruling bytes change. Reports omit the ruling's
 contents.
+
+## `ruled-folder`
+
+Set `ruling_file` to the absolute path of a regular file outside all removal targets, as
+for `ignored-eval-run`. Put the exact absolute target path on its own line. Each optional
+`accept` line gives a lowercase SHA-256 followed by the exact path relative to that target.
+
+```text
+/Users/<you>/.cache/t3speak/proof-v0.1.15-nightly.20261206.5799
+accept e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 assets/stream-tokenizer.js
+```
+
+Only `.js`, `.js.map`, `.mjs` and `.css` files can be accepted, for token, secret, credential
+or session names and provider-token content matches. All other deny checks apply, including
+private keys, environment files, certificates, databases, backups and denied directory
+names. A missing, changed or unnecessary acceptance refuses the folder.
+
+The directory must be unused and outside all Git checkouts and worktrees. It may hold
+only directories and single-link regular files owned by the current user on the same
+device. Nested Git metadata is refused. The caps are 512 MiB of file data and 10,000
+entries including the root. Preview reports the accepted file count and records the ruling
+hash in the preview and receipt. Apply repeats the checks before deletion and requires the
+same ruling bytes and tree as preview.
 
 ## `unreleased-bundle`: five checks
 
