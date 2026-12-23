@@ -1,5 +1,12 @@
 # Run tests and proofs with a memory watchdog
 
+On macOS, `bun run test` queues the package suite through the same pinned
+`heavy-suite.py` as pre-push. The helper verifies and reuses a push's slot.
+If Python 3 or the hooks-live helper is missing, the command exits 75 to
+avoid starting an unqueued suite. Check the pin with
+`node scripts/hooks/install-hooks.mjs --status`. CI and non-Mac hosts run
+the suite directly. Extra arguments pass through, e.g. `bun run test -t "case name"`.
+
 Update the pinned hooks-live tree, then run `python3 scripts/hooks/install-heavy-run.py`.
 Use `heavy-run --lane my-proof -- bun test`, `heavy-run -- bun run check`, or
 `heavy-run --limit-gb 8 -- your-proof-command`.

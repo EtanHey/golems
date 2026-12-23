@@ -12,6 +12,72 @@ ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / ".githooks/pre-push"
 
 
+@pytest.fixture(scope="module")
+def bun_binary():
+    # Resolve version-manager shims before switching to an empty HOME.
+    return subprocess.check_output(["bun", "--no-env-file", "--print", "process.execPath"],
+                                   cwd=ROOT, text=True, timeout=10).strip()
+
+
+@pytest.mark.parametrize("system,variables,route,status", [
+    pytest.param("Darwin", {}, ["acquire", "suite"], 7, id="mac"),
+    pytest.param("Darwin", {"CI": "false"}, ["acquire", "suite"], 7, id="ci-false"),
+    pytest.param("Darwin", {"CI": "true"}, ["suite"], 7, id="ci"),
+    pytest.param("Darwin", {"GITHUB_ACTIONS": "true"}, ["suite"], 7, id="actions"),
+    pytest.param("Linux", {}, ["suite"], 7, id="linux"),
+    pytest.param("Darwin", {"GOLEMS_HEAVY_SUITE_HELD": "123", "GOLEMS_HEAVY_SUITE_ID": "a" * 32,
+                            "GOLEMS_HEAVY_PRE_PUSH": "1"}, ["verify", "suite"], 7, id="push"),
+    pytest.param("Darwin", {"GOLEMS_HEAVY_SUITE_HELD": "123"}, ["verify"], 75, id="stale"),
+    pytest.param("Darwin", {}, [], 75, id="missing"),
+])
+def test_package_script(tmp_path, bun_binary, system, variables, route, status):
+    # Exercise the actual Bun script dispatcher, but give it no packages to run.
+    shutil.copyfile(ROOT / "package.json", tmp_path / "package.json")
+    wrapper = Path("scripts/ci/run-package-tests.sh")
+    if (ROOT / wrapper).exists():
+        (tmp_path / wrapper.parent).mkdir(parents=True)
+        shutil.copyfile(ROOT / wrapper, tmp_path / wrapper)
+    bin_dir = tmp_path / "node_modules/.bin"
+    bin_dir.mkdir(parents=True)
+    for name, script in {
+        "uname": f"echo {system}",
+        "bun": 'echo suite\nprintf "%s\\n" "$@" > args\nexit 7',
+    }.items():
+        (bin_dir / name).write_text("#!/bin/sh\n" + script + "\n")
+        (bin_dir / name).chmod(0o755)
+
+    if route:
+        helper = tmp_path / "Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
+        helper.parent.mkdir(parents=True)
+        # Use the real admission decision with fake slots, ownership and supervision.
+        helper.write_text(f"""
+import contextlib, os, runpy, subprocess
+main = runpy.run_path({str(ROOT / 'scripts/hooks/heavy-suite.py')!r})['main']
+def acquire(*args, **kwargs):
+    print('acquire', flush=True)
+    return contextlib.nullcontext((None, 0, {{}}))
+def verify():
+    print('verify', flush=True)
+    return os.environ.get('GOLEMS_HEAVY_SUITE_ID') == 'a' * 32
+main.__globals__.update(acquire_slot=acquire, verified_nested_admission=verify,
+                        run_command=lambda command, *args: subprocess.call(command))
+raise SystemExit(main())
+""")
+
+    args = ["-t", "filter with spaces", "--bail"]
+    result = subprocess.run([bun_binary, "--no-env-file", "run", "test", *args],
+                            cwd=tmp_path, input="", capture_output=True, text=True, timeout=10,
+                            env={"HOME": str(tmp_path), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                                 **variables})
+    assert result.stdout.splitlines() == route, result.stderr
+    assert result.returncode == status, result.stderr
+    if "suite" in route:
+        assert (tmp_path / "args").read_text().splitlines() == [
+            "test", "--no-env-file", "./packages", *args]
+    if not route:
+        assert "heavy-suite.py" in result.stderr and "refusing" in result.stderr
+
+
 def install_helper(home):
     directory = home / "Gits/golems/.worktrees/hooks-live/scripts/hooks"
     directory.mkdir(parents=True)
