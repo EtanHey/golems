@@ -35,6 +35,18 @@
       "command": "out=$(node --test --test-reporter=tap --test-name-pattern='publication boundary vocabulary' scripts/tests/boundary-prepush.test.mjs) && printf '%s\\n' \"$out\" | grep -qx '# pass 16'"
     },
     {
+      "id": "git-guardian-sql-search",
+      "metric": "Source hook accepts literal Git and ripgrep search patterns and refuses destructive SQL outside patterns",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "69e4443b0142c401ebe9cfbdf9f86c156c18aa55",
+      "fix_sha": "c6e08bc7f5f66d2f1389261108dc55867cba3f70",
+      "command": "python3 -B -m pytest -q --tb=no -p no:cacheprovider skills/golem-powers/git-guardian/hooks/tests/test_pre_tool_use.py -k sql_search",
+      "timeout_s": 60
+    },
+    {
       "id": "git-guardian-secret-write-targets",
       "metric": "real hook separates report data from secret write targets and names forced worktree removal",
       "kind": "unit",
