@@ -152,6 +152,67 @@ def test_sweep_does_not_finalize_live_worker_after_lstart_step(workflow, live_pi
     assert workflow.verify_launch(pid=live_pid, log_path=tmp_path / "log", initial_size=0, timeout=0)["state"] == "running"
 
 
+def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path, monkeypatch):
+    manifest = tmp_path / "manifest.json"
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    log = tmp_path / "worker.log"
+    log.write_text('{"type":"item.completed","item":{"id":"final","type":"agent_message","text":"TASK_DONE"}}\n'
+                   '{"type":"turn.completed"}\n')
+    workflow.create_manifest(manifest, "fixture", str(tmp_path), "lead")
+    watch = [sys.executable, workflow.__file__, "watch", "--manifest", str(manifest), "--timeout", "0"]
+    child = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        workflow.update_worker(manifest, "exited", {"status": "running", "log": str(log)})
+        workflow.update_worker(manifest, "worker", {
+            "status": "running", "process": workflow.capture_process_identity(child.pid),
+            "log": str(log), "worktree": str(worktree), "lease_id": "fixture-lease",
+        })
+        before = manifest.read_bytes()
+        shim = tmp_path / "ps"
+        shim.write_text("#!/bin/sh\nprintf 'ps: fixture failure\\n' >&2\nexit 1\n")
+        shim.chmod(0o755)
+        with monkeypatch.context() as broken_ps:
+            broken_ps.setenv("PATH", str(tmp_path))
+            result = subprocess.run(watch, capture_output=True, text=True, timeout=5)
+
+        worker = workflow.load_manifest(manifest)["workers"]["worker"]
+        print(f"watch exit={result.returncode}; worker={worker['status']}; child_alive={child.poll() is None}")
+        print(result.stderr.strip())
+        assert child.poll() is None
+        assert worker["status"] == "running"
+        assert result.returncode == 1
+        assert f"cannot read process identity for PID {child.pid}" in result.stderr
+        assert manifest.read_bytes() == before
+        assert worktree.is_dir()
+
+        assert subprocess.run(watch, capture_output=True, timeout=5).returncode == 124
+        assert workflow.load_manifest(manifest)["workers"]["worker"]["status"] == "running"
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+
+    assert subprocess.run(watch, capture_output=True, timeout=5).returncode == 0
+    assert workflow.load_manifest(manifest)["workers"]["worker"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("script", [
+    "#!/bin/sh\nexit 1\n",  # Same exit tuple as a missing PID, but the child is alive.
+    "#!/bin/sh\nprintf 'partial output\\n'\nexit 1\n",
+    "#!/bin/sh\nkill -TERM $$\n",
+    "#!/bin/sh\nexit 0\n",
+    None,  # No ps executable on PATH.
+])
+def test_ps_failure_is_a_process_identity_error(workflow, live_pid, tmp_path, monkeypatch, script):
+    if script is not None:
+        shim = tmp_path / "ps"
+        shim.write_text(script)
+        shim.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(workflow.CodexWorkflowError, match=f"cannot read process identity for PID {live_pid}"):
+        workflow._ps_value(live_pid, "stat")
+
+
 def legacy_identity(workflow, pid):
     identity = workflow.capture_process_identity(pid)
     identity.pop("start_kind", None)
