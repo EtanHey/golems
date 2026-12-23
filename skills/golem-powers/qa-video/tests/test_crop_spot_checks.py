@@ -15,9 +15,10 @@ from test_t3_read_receipt import FakeT3, PNG, SCRIPTS, fixture, record, t3_home
 ROOT = SCRIPTS.parent
 
 
-def call(name, *args, env=None):
-    return subprocess.run(['bash' if name.endswith('.sh') else 'python3', str(SCRIPTS/name), *map(str, args)],
-                          capture_output=True, text=True, env={**os.environ, **(env or {})})
+def tool_path():
+    """PATH without version-manager shims: under a scratch HOME they download node and bun on every run."""
+    return os.pathsep.join(folder for folder in os.environ['PATH'].split(os.pathsep)
+                           if all((Path(folder)/tool).resolve().name == tool for tool in ('node', 'bun')))
 
 
 class Run:
@@ -34,24 +35,29 @@ class Run:
             (stub/f'{thread}.json').write_text(json.dumps(t3.thread(thread)))
         (stub/'t3').write_text(f'#!/bin/sh\nexec cat "{stub}/$3.json"\n')
         (stub/'t3').chmod(0o755)
-        self.env = {'PATH': f'{stub}:{os.environ["PATH"]}', 'T3CODE_HOME': str(t3_home(self.work)),
-                    'T3CODE_THREAD_ID': 'parent'}
+        # A minimal allow-listed environment; never the parent's (CONTRIBUTING: Python tests).
+        self.env = {'PATH': f'{stub}:{tool_path()}', 'HOME': str(tmp_path/'home'), 'LANG': 'C.UTF-8',
+                    'TMPDIR': str(tmp_path), 'T3CODE_HOME': str(t3_home(self.work)), 'T3CODE_THREAD_ID': 'parent'}
         video = tmp_path/'synthetic.mp4'
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=10', '-t', '31',
-                        '-pix_fmt', 'yuv420p', str(video)], check=True)
-        assert call('coverage.sh', video, self.work).returncode == 0
+                        '-pix_fmt', 'yuv420p', str(video)], check=True, env=self.env)
+        assert self.call('coverage.sh', video, self.work).returncode == 0
         self.frames = [self.work/f'frames/interval-{t}s.png' for t in (0, 30)]
         self.crops = [self.crop(frame, self.work/f'{side}.png')
                       for frame, side in zip(self.frames, ('before', 'after'))]
 
+    def call(self, name, *args):
+        return subprocess.run(['bash' if name.endswith('.sh') else 'python3', str(SCRIPTS/name), *map(str, args)],
+                              capture_output=True, text=True, env=self.env)
+
     def crop(self, frame, out):
-        result = call('crop.sh', frame, 10, 10, 40, 30, out)
+        result = self.call('crop.sh', frame, 10, 10, 40, 30, out)
         assert result.returncode == 0, result.stderr
         return out
 
     def spot(self, *images, why='spot: cited state'):
         for image in images:
-            result = call('inspected.sh', self.work, image, why, 'F1')
+            result = self.call('inspected.sh', self.work, image, why, 'F1')
             assert result.returncode == 0, result.stderr
 
     def opened(self):
@@ -63,7 +69,7 @@ class Run:
         text = ('## Checklist\n- [x] F1 FAIL: the badge is gone after the click\n- [x] F2 PASS: the page loads\n'
                 f'## Findings\nFINDING\tF1\titem-1\tmissing badge\t{cited}\t{pts}\tThe badge is absent after the click.\n')
         report.write_text(text)
-        rows = call('fail-evidence.sh', self.work).stdout
+        rows = self.call('fail-evidence.sh', self.work).stdout
         turn = [{'type': 'user', 'message': {'role': 'user', 'content': 'QA this recording'}},
                 {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
                     {'type': 'tool_use', 'id': 'w', 'name': 'Write', 'input': {'file_path': str(report), 'content': text}},
@@ -74,7 +80,7 @@ class Run:
                     {'type': 'text', 'text': 'Verdict: FAIL. F1 FAIL, seen in the recording.'}]}}]
         session = self.work/'judge.jsonl'
         session.write_text('\n'.join(map(json.dumps, turn))+'\n')
-        return call('default.sh', 'finalize', self.work, report, '--transcript', session, env=self.env)
+        return self.call('default.sh', 'finalize', self.work, report, '--transcript', session)
 
 
 @pytest.fixture
@@ -114,7 +120,7 @@ def test_only_a_judge_log_line_on_the_cited_image_counts(run):
 
 def test_a_crop_is_only_as_good_as_its_registered_frame(run):
     nested = run.work/'nested.png'
-    assert call('crop.sh', run.crops[1], 0, 0, 20, 20, nested).returncode == 0
+    assert run.call('crop.sh', run.crops[1], 0, 0, 20, 20, nested).returncode == 0
     run.spot(run.crops[1], nested)
     assert run.finalize(nested).returncode == 0, 'a crop of a crop still leads to a full-size frame'
     assert 'PTS differs' in run.finalize(run.crops[1], pts='0.000').stderr
@@ -144,14 +150,14 @@ def test_mandatory_reads_still_need_a_judge_logged_full_size_frame(run, kind):
     claim = f'GATHER_CLAIM\tb1\thidden\t{image}\t30.000\tconfirmed-hidden\n'
     level = f'LEVEL\t1:0\t{image}\t30.000\n'
     report.write_text(level)
-    assert call('narration-evidence.py', 'check-levels', run.work, report).returncode == 3
+    assert run.call('narration-evidence.py', 'check-levels', run.work, report).returncode == 3
     run.spot(run.frames[1], why='judge: zoom badge')
     level = level.replace(str(image), str(run.frames[1]))
     report.write_text(level)
-    assert call('narration-evidence.py', 'check-levels', run.work, report).returncode == 0
+    assert run.call('narration-evidence.py', 'check-levels', run.work, report).returncode == 0
     if kind == 'crop':
         report.write_text(level+claim)
-        assert call('narration-evidence.py', 'check-levels', run.work, report).returncode == 3
+        assert run.call('narration-evidence.py', 'check-levels', run.work, report).returncode == 3
 
 
 def test_every_copy_of_the_cap_says_a_crop_counts():
