@@ -111,7 +111,9 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
      provider, model and executed model. The ID's form is not checked: T3 names
      the send `message:mcp:attachments:<sha256>` with a `clientRequestId` and
      `mcp:<uuid>` without one, and other messages carry `mcp:<uuid>` too. A
-     mismatch is refused with both IDs.
+     blank `threadId`, `runId` or `messageId` is refused. A mismatch is refused
+     without printing either ID: compare `messageId` in the window's `send.json`
+     with the attachment message's ID in T3's state.
    - *The delivery, from T3's stored attachments:* the attachments T3 stored for
      that message, in order, are images whose bytes (hashed from T3's
      attachments folder) equal the admitted upload's digest, with its size and
