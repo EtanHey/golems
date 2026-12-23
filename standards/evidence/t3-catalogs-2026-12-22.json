@@ -1,0 +1,47 @@
+{
+  "captured": "2026-12-22",
+  "source": "T3 orchestrator_capabilities on each Mac (T3 nightly 0.1.18-nightly.20261221.6559 on both). Ids and option names only; refresh by re-running it and editing this file.",
+  "scope": "claudeAgent is the full Claude catalog of each Mac and is what the Claude-role checks read. antigravity is recorded as observed but the Antigravity checks still read t3-catalogs-2026-11-19.json: gemini-3.8-flash, the first model of both gemini.gather.* roles, is in neither Mac's antigravity catalog on this date. The M1 claudeAgent listing reported omittedModels 1 (one Claude model the tool did not print); every model here was printed with its options.",
+  "macs": {
+    "M1": {
+      "claudeAgent": {
+        "claude-opus-5-5": ["effort", "ultracode", "fastMode"],
+        "claude-sonnet-5-5": ["effort", "ultracode"],
+        "claude-haiku-5-5": ["effort", "ultracode"],
+        "claude-opus-5-6": ["effort", "ultracode"],
+        "claude-sonnet-5-6": ["effort", "ultracode"],
+        "claude-fable-5-2": ["effort", "ultracode", "fastMode"]
+      },
+      "antigravity": {
+        "gemini-4-neon": ["thought_level"],
+        "gemini-4-carbon": ["thought_level"],
+        "gemini-helium": ["thought_level"],
+        "gemini-4-hydrogen": ["thought_level"],
+        "gemini-pro-orchestrator-neon": [],
+        "gemini-pro-orchestrator": [],
+        "claude-opus-5-5": ["thought_level"],
+        "claude-sonnet-5-5": ["thought_level"]
+      }
+    },
+    "M4": {
+      "claudeAgent": {
+        "claude-opus-5-5": ["effort", "ultracode", "fastMode"],
+        "claude-sonnet-5-5": ["effort", "ultracode"],
+        "claude-haiku-5-5": ["effort", "ultracode"],
+        "claude-opus-5-6": ["effort", "ultracode"],
+        "claude-sonnet-5-6": ["effort", "ultracode"],
+        "claude-fable-5-2": ["effort", "ultracode", "fastMode"]
+      },
+      "antigravity": {
+        "gemini-4-neon": ["thought_level"],
+        "gemini-4-carbon": ["thought_level"],
+        "gemini-helium": ["thought_level"],
+        "gemini-4-hydrogen": ["thought_level"],
+        "gemini-pro-orchestrator-neon": [],
+        "gemini-pro-orchestrator": [],
+        "claude-opus-5-5": ["thought_level"],
+        "claude-sonnet-5-5": ["thought_level"]
+      }
+    }
+  }
+}
