@@ -25,7 +25,9 @@ test('guarded-remove ships with every repository file it reads at run time', () 
   const repo = new URL('../../', import.meta.url);
   const source = readFileSync(new URL('scripts/guarded-remove', repo), 'utf8');
   const reads = scriptReferences('scripts/guarded-remove', source).filter(file => existsSync(new URL(file, repo))).sort();
-  expect(reads).toEqual(['scripts/lib/retired-checkouts.txt', 'scripts/lib/trim-build-output-names.txt']);
+  expect(reads).toEqual([
+    'scripts/lib/retired-checkouts.txt', 'scripts/lib/ruled-folders.txt', 'scripts/lib/trim-build-output-names.txt',
+  ]);
   expect(['scripts/guarded-remove', ...reads].filter(file => !shipped(file))).toEqual([]);
 });
 

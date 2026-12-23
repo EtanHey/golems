@@ -2,6 +2,17 @@
   "schema": 1,
   "rows": [
     {
+      "id": "guards-daily-refusal-accounting",
+      "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "22cea5ec113ffc63519c12e5df13ad40bdf86ea9",
+      "fix_sha": "1428b3d6ff8425b67fc66c5fb948cee510509071",
+      "command": "node scripts/guards/check-daily.mjs"
+    },
+    {
       "id": "heavy-run-dead-slot-recovery",
       "metric": "real heavy-run alarms once for a killed holder and verifies safe manual release across a forced slot takeover race",
       "kind": "real",
