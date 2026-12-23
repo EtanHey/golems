@@ -37,6 +37,81 @@ for (const [name, args, reason] of [
 });
 
 const plist = file => JSON.parse(spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' }).stdout);
+function publicationFixture() {
+  const home = mkdtempSync(path.join(root, 'home-'));
+  const out = path.join(home, 'jobs');
+  const app = path.join(out, 'Test & Job.app');
+  const icon = path.join(home, 'test.icns');
+  writeFileSync(icon, 'icon');
+  const args = ['--import', path.join(here, 'fixtures/job-app-tools.mjs'), cli,
+    ...base, '--out', out, '--icon', icon, '--sign', 'test-only'];
+  function build(fault = '', extra = []) {
+    writeFileSync(path.join(home, 'fault'), fault);
+    writeFileSync(path.join(home, 'calls'), '');
+    const result = spawnSync(process.execPath, [...args, ...extra], { cwd: home, env: { HOME: home }, encoding: 'utf8' });
+    assert.ifError(result.error);
+    return { ...result, calls: readFileSync(path.join(home, 'calls'), 'utf8') };
+  }
+  return { home, out, app, build };
+}
+
+for (const step of ['sign', 'verify', 'publish']) {
+  test(`publication retries identical arguments after failed ${step}`, () => {
+    const { out, app, build } = publicationFixture();
+    const failed = build(step);
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, new RegExp('injected ' + step));
+    assert.equal(failed.calls, step === 'sign' ? 'sign\n' : 'sign\nverify\n');
+    const leftovers = readdirSync(out);
+    const retry = build();
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.deepEqual(leftovers, []);
+    assert.deepEqual(readdirSync(out), [path.basename(app)]);
+    assert.equal(retry.calls, 'sign\nverify\n');
+    assert.equal(readFileSync(path.join(app, 'Contents/seal'), 'utf8'), 'signed');
+    assert.ok(retry.stdout.includes(JSON.stringify(path.join(app, 'Contents/MacOS/JobLauncher'))));
+  });
+}
+
+test('publication refuses existing valid, differing and invalid destinations before signing', () => {
+  const { app, build } = publicationFixture();
+  const built = build();
+  assert.equal(built.status, 0, built.stderr);
+  const inode = lstatSync(app).ino;
+  const info = path.join(app, 'Contents/Info.plist');
+  const original = readFileSync(info);
+  for (const extra of [[], ['--label', 'com.example.other']]) {
+    const attempt = build('sign', extra);
+    assert.equal(attempt.status, 1);
+    assert.equal(attempt.calls, '');
+    assert.equal(lstatSync(app).ino, inode);
+    assert.deepEqual(readFileSync(info), original);
+    assert.equal(readFileSync(path.join(app, 'Contents/seal'), 'utf8'), 'signed');
+  }
+  const invalid = path.join(path.dirname(app), 'Empty.app');
+  mkdirSync(invalid);
+  const attempt = build('', ['--name', 'Empty']);
+  assert.equal(attempt.status, 1);
+  assert.equal(attempt.calls, '');
+  assert.deepEqual(readdirSync(invalid), []);
+  const link = path.join(path.dirname(app), 'Broken.app');
+  symlinkSync('missing', link);
+  const broken = build('', ['--name', 'Broken']);
+  assert.equal(broken.status, 1);
+  assert.equal(broken.calls, '');
+  assert.ok(lstatSync(link).isSymbolicLink());
+});
+
+test('publication loses a rename race without replacing the winning bundle', () => {
+  const { home, out, app, build } = publicationFixture();
+  const result = build('race');
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.calls, 'sign\nverify\n');
+  assert.equal(String(lstatSync(app).ino), readFileSync(path.join(home, 'winner'), 'utf8'));
+  assert.equal(readFileSync(path.join(app, 'Contents/seal'), 'utf8'), 'signed');
+  assert.deepEqual(readdirSync(out), [path.basename(app)]);
+});
+
 test('native sealed bundle, execution, signals and print-only adoption', { skip: nativeReason, timeout: 30000 }, async () => {
   const dir = path.join(root, 'native'); mkdirSync(dir);
   const fake = path.join(dir, 'fake program');
