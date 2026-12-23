@@ -171,7 +171,8 @@ def test_safe_git_and_report_controls(sandbox, command):
     assert hook(command, sandbox) == (0, {})
 
 
-def test_nested_worktree_hook(sandbox):
+@pytest.fixture
+def worktree_repo(sandbox):
     home, repo = sandbox
     env = {'HOME': str(home), 'PATH': os.defpath, 'GIT_CONFIG_NOSYSTEM': '1'}
 
@@ -182,6 +183,40 @@ def test_nested_worktree_hook(sandbox):
     (repo / '.gitignore').write_text('.worktrees/\n')
     git('add', '.gitignore')
     git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base')
+    return home, repo, git, lambda command: hook(command, sandbox, env=env)
+
+
+def test_missing_locked_worktree(worktree_repo):
+    home, repo, git, check = worktree_repo
+    for name in ('locked', 'other'):
+        git('worktree', 'add', '-q', '--detach', name)
+    git('worktree', 'lock', '--reason', 'disk', 'locked')
+    (repo / 'locked').rename(home / 'offline')
+    assert check('git worktree remove other') == (0, {})
+
+
+def test_sibling_cleanup_loop(worktree_repo):
+    _, _, git, check = worktree_repo
+    for name in ('x', 'y'):
+        git('worktree', 'add', '-q', '--detach', '.worktrees/' + name)
+    loop = 'for w in .worktrees/*; do git worktree remove "$w"; done'
+    assert check(loop) == (0, {})
+    assert check('git worktree remove .') == (0, {})
+    git('worktree', 'add', '-q', '--detach', '.worktrees/x/.worktrees/child')
+    assert check(loop)[0] == 2
+
+
+def test_separate_branch_format(worktree_repo):
+    _, _, git, check = worktree_repo
+    git('branch', '-m', 'current')
+    assert check("git branch --format '[x]'") == (0, {})
+    assert check("git branch --format '[%(refname)]'") == (0, {})
+    for args in ("'[x]' -M other current", "'[x]' -f current", '"$(echo x)"', '*'):
+        assert check('git branch --format ' + args)[0] == 2, args
+
+
+def test_nested_worktree_hook(worktree_repo):
+    home, _, git, check = worktree_repo
     parent = home / 'wt-a'
     child = parent / '.worktrees' / 'child'
     for path in (parent, home / 'wt-a2', child, child.parent / 'second'):
@@ -189,8 +224,6 @@ def test_nested_worktree_hook(sandbox):
     note = child / 'unfinished'
     note.write_text('work')
     (home / 'alias').symlink_to(parent)
-    def check(command):
-        return hook(command, sandbox, env=env)
 
     code, decision = check('git worktree remove ../../wt-a')
     if code == 0:

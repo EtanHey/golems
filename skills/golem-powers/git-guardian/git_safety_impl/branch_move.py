@@ -226,23 +226,24 @@ def _removal_reason(directory, arguments, variables):
         if result.returncode or not result.stdout.endswith(b"\0\0"):
             return failure
         roots = {}
-        for record in result.stdout[:-2].split(b"\0\0"):
-            name, *fields = record.split(b"\0")
+        for index, record in enumerate(result.stdout[:-2].split(b"\0\0")):
+            name = record.partition(b"\0")[0]
             if not name.startswith(b"worktree /"):
                 return failure
             path = Path(os.fsdecode(name[9:]))
+            if index == 0:
+                main = path  # Git cannot remove the main checkout or bare root.
             try:
                 physical = path.resolve(strict=True)
             except FileNotFoundError:
-                if any(f.split(b" ", 1)[0] == b"prunable" for f in fields):
-                    continue
-                return failure
+                continue  # A missing locked checkout is not marked prunable.
             roots[path] = physical
 
         def identity(path):
             info = path.stat()
             return info.st_dev, info.st_ino
 
+        linked = {name: p for name, p in roots.items() if name != main}
         operands = arguments[1:] if arguments[:1] == ["--"] else arguments
         target = operands[0] if len(operands) == 1 else ""
         target, complete = _expand_tilde(target, variables)
@@ -251,10 +252,10 @@ def _removal_reason(directory, arguments, variables):
             # Git accepts a unique trailing path as well as a physical path.
             suffix = Path(target).parts
             wanted = identity(candidate) if candidate.exists() else None
-            parents = [p for name, p in roots.items()
+            parents = [p for name, p in linked.items()
                        if name.parts[-len(suffix):] == suffix or identity(p) == wanted]
         else:
-            parents = roots.values()
+            parents = linked.values()
         identities = {identity(p) for p in parents}
         nested = [str(name) for name, p in roots.items()
                   if any(identity(ancestor) in identities for ancestor in p.parents)]
@@ -343,8 +344,12 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
             if word == "--":
                 resolved.extend(arguments[index:])
                 break
-            if family == "branch" and word.startswith("--format=") and not re.search(r"[$`]", word):
-                # A literal attached format (including brackets) is always data.
+            if (family == "branch" and not re.search(r"[$`]", word)
+                    and (word.startswith("--format=") or
+                         (index and arguments[index - 1] == "--format"
+                          and not re.search(r"[{}\\]", word)
+                          and literal_listing_patterns(api)))):
+                # Separate formats must not expand into extra option words.
                 resolved.append(word)
                 continue
             if any(char in word for char in "$`*?[]{}\\"):
