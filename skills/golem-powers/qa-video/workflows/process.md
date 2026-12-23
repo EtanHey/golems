@@ -145,16 +145,19 @@ for sustained motion. Comparing only adjacent frames missed every frame of a
 synthetic 60 fps swipe (peak FFmpeg scene score 0.001353) and a four-second
 scroll (0.012258), both below the default 0.02. The script still scores every
 frame for cuts. In the same decode it compares small grayscale samples about
-50 ms apart, including cut candidates at their original timestamps. Three
-changes at most 0.3 s apart form a motion window. The threshold applies to
-both the cut score and the mean change after noise filtering (capped at 1).
-Compression can make fine text pulse on a keyframe. For isolated cuts, the
-change after averaging roughly 11×11 pixels per cell and filtering noise must
-reach one third of the scene score scaled to luma units. Keyframes remain
-eligible, including for a real cut or popup. Small cursor blinks and clock
-ticks are intentionally ignored. Short, faint or widely spaced changes can
-escape detection, especially if only fine detail changes. Severe compression
-that shifts local brightness can still resemble a real change.
+50 ms apart, including cut candidates at their original timestamps. The
+threshold applies to the native cut score and the noise-filtered mean change.
+Three confirmed changes in a run with gaps up to 0.3 s form a motion window.
+
+Compression can make fine text pulse on a keyframe while leaving the layout
+intact. FFmpeg's `corr` filter compares the structure of consecutive samples
+after averaging roughly 11×11 pixels per cell. Correlation below 0.98 confirms
+a change even on dark, low-contrast pages. A brightness shift across at least
+90% of cells also counts, so flat screens can still produce cuts. Strong
+local changes such as badges can trigger a cue at the sample time even below
+the native cut threshold. Small cursor blinks and clock ticks are intentionally
+ignored. Short, faint or widely spaced changes can escape detection. Severe
+compression that changes the layout or brightness can still mimic movement.
 
 On success with no rows, carry the `#` notice from the log into the report:
 **No visual change was detected. This does not prove nothing happened.**

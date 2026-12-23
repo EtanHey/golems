@@ -103,16 +103,52 @@ def test_static_has_no_rows(tmp_path, graph):
     assert detect(video, empty=True) == []
 
 
-@pytest.fixture(scope='module')
-def text_page(tmp_path_factory):
+def draw_page(page, size, ink, paper):
     # Fine strokes and varying line lengths make keyframe quantization visible.
-    page = tmp_path_factory.mktemp('page') / 'text.png'
-    graph = ("color=white:s=720x450,format=gray,"
+    graph = (f"color=white:s={size},format=gray,"
              "geq=lum='if(lt(mod(Y,36),12)*lt(mod(X*7+floor(Y/36)*131,97),70)"
-             "*lt(X,300+mod(floor(Y/36)*211,800)),90,245)'")
+             f"*lt(X,300+mod(floor(Y/36)*211,800)),{ink},{paper})'")
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', graph,
                     '-frames:v', '1', str(page)], check=True)
     return page
+
+
+@pytest.fixture(scope='module')
+def text_page(tmp_path_factory):
+    return draw_page(tmp_path_factory.mktemp('page') / 'text.png', '720x450', 90, 245)
+
+
+@pytest.mark.parametrize('ink', [45, 52, 70])
+def test_cut_between_similar_dark_pages(tmp_path, ink):
+    page = draw_page(tmp_path / 'dark.png', '720x2250', ink, 30)
+    video = tmp_path / 'dark-cut.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(page),
+                    '-t', '3', '-vf', "crop=720:450:0:'1800*gte(n,45)',format=yuv420p",
+                    '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', '-crf', '23',
+                    str(video)], check=True)
+    assert scores(video)[45] > 0.02
+    assert detect(video) == [(1.5, 1.5)]
+
+
+@pytest.mark.parametrize('size,rate,bitrate,ink,paper', [
+    ('720x450', 30, '60k', 52, 30),
+    ('1080x2340', 60, '300k', 90, 245),
+])
+def test_low_bitrate_still(tmp_path, size, rate, bitrate, ink, paper):
+    page = draw_page(tmp_path / 'still.png', size, ink, paper)
+    video = tmp_path / 'still.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', str(rate), '-i', str(page),
+                    '-t', '2', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'veryfast',
+                    '-threads', '2', '-g', str(rate), '-b:v', bitrate, str(video)], check=True)
+    assert detect(video, empty=True) == []
+
+
+def test_badge_on_a_busy_page(tmp_path, text_page):
+    video = tmp_path / 'badge.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(text_page),
+                    '-t', '3', '-vf', "format=yuv420p,drawbox=x=640:y=20:w=30:h=30:c=red:t=fill:enable='gte(n,45)'",
+                    '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', str(video)], check=True)
+    assert detect(video) == [(1.5, 1.5)]
 
 
 @pytest.mark.parametrize('codec,crf,gop,preset', [
