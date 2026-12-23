@@ -17,7 +17,7 @@ class ShellScan(NamedTuple):
     hits: object
 
 
-def _durable_mktemp_redirect(command, anchor):
+def _durable_mktemp_redirect(command, anchor, classify_prefix):
     """Prove a single redirect without changing hints for other targets."""
     if not anchor or "mktemp" not in command or "TMPDIR" in command:
         return False
@@ -45,7 +45,7 @@ def _durable_mktemp_redirect(command, anchor):
         return False
     # Use the same lexical and realpath checks as a dynamic filename.
     parent = os.path.dirname(path)
-    return _literal_prefix_class(os.path.join(parent, "$$"), anchor) in ("repo", "outside")
+    return classify_prefix(os.path.join(parent, "$$"), anchor) in ("repo", "outside")
 
 
 def scan_redirect_targets(scan):
@@ -142,7 +142,8 @@ def scan_redirect_targets(scan):
                         if temp_target is not None:
                             hits.append(("output redirect", temp_target, seg_of[idx]))
                         continue
-                    prefix_class = _literal_prefix_class(
+                    classify_prefix = _literal_prefix_class
+                    prefix_class = classify_prefix(
                         target,
                         anchor,
                         variables=variables,
@@ -156,7 +157,7 @@ def scan_redirect_targets(scan):
                         continue
                     if prefix_class in ("repo", "outside", "scratchpad"):
                         continue
-                    if _durable_mktemp_redirect(command, anchor):
+                    if _durable_mktemp_redirect(command, anchor, classify_prefix):
                         continue
                     # The substitution may rewrite an apparently durable
                     # prefix into the temp class (`/repo$(printf
