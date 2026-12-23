@@ -3,9 +3,11 @@
 Fail-first: on the gate before use 6, check 3 refuses every brief in PASSES.
 """
 import json
+import shutil
 
 import pytest
 
+import test_antigravity_brief_gate as gate
 from test_antigravity_brief_gate import DELEGATE, HARD_RULES, MARKER, ROOT, agy, allowed, denied, env, run, write  # noqa: F401
 
 NEON = "gemini-4-neon"
@@ -69,6 +71,71 @@ def test_a_build_without_the_use_line_is_refused_with_text_that_passes(env, use)
 @pytest.mark.parametrize("command", ["git push -u origin HEAD", "gh pr create --draft", "rm -rf target", "rm -f -R target"])
 def test_a_command_a_proof_never_runs_is_refused(env, command):  # noqa: F811
     denied(run(env, DELEGATE, neon(f"{FORM}\nThen `{command}`.")), "6 is a throwaway proof", command[:5])
+
+
+def test_a_line_that_only_forbids_a_command_is_refused_and_told_to_go(env):  # noqa: F811
+    denied(run(env, DELEGATE, neon(f"{FORM}\nNever git push.")), "even one that only forbids it")
+
+
+# ---- Codex round 1: an example or a mentioned file never opens the build check ----
+
+REVIEW = f"{RULES}\nReview how this gate reads a brief.\n{BUILD}"
+EXAMPLES = {
+    "fence": f"```text\n{USE}\n{BASELINE}\n```",
+    "tildes": f"~~~\n{USE}\n```\n{BASELINE}\n~~~",
+    "unclosed": f"```\n{USE}\n{BASELINE}",
+    "longer-fence": f"````md\n```\n{USE}\n```\n{BASELINE}\n````",
+    "in-a-list": f"- the form:\n  ```\n  {USE}\n  {BASELINE}\n  ```",
+    "list-mark-inside": f"```\n- ```\n{USE}\n{BASELINE}\n```",
+    "in-a-quote": f"> ```\n> {USE}\n> {BASELINE}\n> ```",
+}
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_a_fenced_example_is_not_a_proof(env, name):  # noqa: F811
+    reason = denied(run(env, DELEGATE, neon(f"{REVIEW}\n{EXAMPLES[name]}")), "3 asks for a build")
+    assert "6 is a" not in reason
+
+
+def test_a_file_that_is_only_mentioned_gives_neither_line(env):  # noqa: F811
+    path = write(env["cwd"] / "form.md", f"{USE}\n{BASELINE}\n")
+    denied(run(env, DELEGATE, neon(f"{REVIEW}\nReference only: {path}")), "3 asks for a build")
+    denied(run(env, DELEGATE, neon(f"{REVIEW}\n{USE}\nReference only: {path}")), NO_BASELINE)
+    denied(run(env, DELEGATE, neon(f"{REVIEW}\n```\nRead and follow {path}\n```")), "3 asks for a build")
+    allowed(run(env, DELEGATE, neon(f"{REVIEW}\nRead and follow {path}")))
+
+
+def test_the_form_counts_after_a_closed_fence(env):  # noqa: F811
+    allowed(run(env, DELEGATE, neon(f"{RULES}\n```sh\ncargo build\n```\n- run:\n  ```sh\n  cargo bench\n  ```\n{USE}\n{BASELINE}")))
+
+
+# ---- Codex round 1: only the Neon ids in standards/model-roles.json ----
+
+ROLES = json.loads((ROOT / "standards/model-roles.json").read_text())
+NEON_IDS = ROLES["roles"]["gemini.judgment"]["t3_delegate"]["models"]
+
+
+@pytest.mark.parametrize("model", NEON_IDS)
+def test_each_listed_neon_id_passes(env, model):  # noqa: F811
+    allowed(run(env, DELEGATE, agy(FORM, model=model)))
+
+
+@pytest.mark.parametrize("model", ["nonneon", "gemini-4-neon-x", "GEMINI-4-NEON", ["gemini-4-neon"]])
+def test_an_id_that_is_not_listed_is_refused(env, model):  # noqa: F811
+    denied(run(env, DELEGATE, agy(FORM, model=model)), NO_NEON)
+
+
+@pytest.mark.parametrize("roles", [None, "not json", "{}", "[]"])
+def test_without_a_readable_role_file_only_a_proof_is_refused(env, tmp_path, monkeypatch, roles):  # noqa: F811
+    tree = tmp_path / "tree"
+    for name in ("antigravity-brief-gate/hooks", "secret-read-guard", "agent-routing/references"):
+        shutil.copytree(gate.HOOK.parents[2] / name, tree / "skills/golem-powers" / name)
+    if roles is not None:
+        write(tree / "standards/model-roles.json", roles)
+    monkeypatch.setattr(gate, "HOOK", tree / "skills/golem-powers/antigravity-brief-gate/hooks" / gate.HOOK.name)
+    denied(run(env, DELEGATE, neon(FORM)), "6 is a throwaway proof", "missing or unreadable")
+    allowed(run(env, DELEGATE, neon(f"{RULES}\nDesign help: review the spacing. Write nothing.")))
+    denied(run(env, DELEGATE, neon(f"{RULES}\n{BUILD}")), "3 asks for a build")
 
 
 @pytest.mark.parametrize("line, check", [

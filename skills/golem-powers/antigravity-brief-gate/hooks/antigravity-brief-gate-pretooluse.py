@@ -112,10 +112,12 @@ CHECKS = {
 USE_LINE = "This is a throwaway proof of a speed-up (Antigravity use 6)."
 BASELINE = "Baseline, measured"
 PROOF_FORM = (f" Only Neon's throwaway proof of a speed-up may build. Its brief passes with a Neon model on the dispatch "
-              f"(gemini-4-neon) and these three lines:\nRead and follow {HARD_RULES}\n{USE_LINE}\n{BASELINE} today: 840 ms.")
+              f"(gemini-4-neon) and these three lines, outside any code block:\nRead and follow {HARD_RULES}\n{USE_LINE}\n{BASELINE} today: 840 ms.")
 PROOF_COMMANDS = [re.compile(p) for p in (
     r"\bgit\s+push\b", r"\bgh\s+pr\s+create\b", r"\brm\s+(?:-\S+\s+)*(?:-\w*[rR]\w*|--recursive)\b")]
 LINE_MARKS = re.compile(r"^\s*(?:(?:[-+*>]|\d+[.)])\s+)*")
+FENCE = re.compile(r">*(`{3,}(?=[^`]*$)|~{3,})")
+MODEL_ROLES = os.path.join(os.path.dirname(os.path.dirname(SKILLS_DIR)), "standards", "model-roles.json")
 
 
 class Refusal(Exception):
@@ -275,6 +277,19 @@ def is_antigravity(ids):
     return any(isinstance(value, str) and ANTIGRAVITY.match(value.strip()) for value in ids)
 
 
+def followed_briefs(text, cwd, home):
+    """The path after each `Read and follow` in `text`."""
+    for word in dict.fromkeys(path_at(text, match.end()) for match in READ_AND_FOLLOW.finditer(text)):
+        if not word:
+            continue  # `Read and follow <path to this file>` is a placeholder, not a path
+        path = expand(word, home)
+        if not os.path.isabs(path):
+            if not cwd:
+                raise Refusal(f"named brief {word!r} is relative and the dispatch has no cwd")
+            path = os.path.join(cwd, path)
+        yield path
+
+
 def named_briefs(text, cwd, home):
     """Brief paths the dispatch text names: `Read and follow <path>` (must be
     readable) and any absolute `.md` path that exists. A `Report to <path>`
@@ -289,14 +304,7 @@ def named_briefs(text, cwd, home):
             if len(out) > MAX_BRIEFS:  # stop before more lookups: the cap refuses anyway
                 raise Refusal(f"the dispatch names more than {MAX_BRIEFS} brief files; the cap is {MAX_BRIEFS}")
 
-    for word in dict.fromkeys(path_at(text, match.end()) for match in READ_AND_FOLLOW.finditer(text)):
-        if not word:
-            continue  # `Read and follow <path to this file>` is a placeholder, not a path
-        path = expand(word, home)
-        if not os.path.isabs(path):
-            if not cwd:
-                raise Refusal(f"named brief {word!r} is relative and the dispatch has no cwd")
-            path = os.path.join(cwd, path)
+    for path in followed_briefs(text, cwd, home):
         add(path)
     checked = set()
     for start, word in words(text):
@@ -312,12 +320,12 @@ def named_briefs(text, cwd, home):
 
 
 def read_briefs(paths, secrets):
-    """(brief texts, check-1 hit or None). A brief whose spelling or resolved
+    """({path: brief text}, check-1 hit or None). A brief whose spelling or resolved
     path (a symlink, a relative path) is a secrets file is never opened: it
     fails check 1 on that resolved match, named by its basename only."""
     if len(paths) > MAX_BRIEFS:
         raise Refusal(f"the dispatch names {len(paths)} brief files; the cap is {MAX_BRIEFS}")
-    texts, total, protected = [], 0, None
+    texts, total, protected = {}, 0, None
     for path in paths:
         if secrets.is_secret(path):
             protected = protected or f"{os.path.basename(path)} resolves to a secrets file"
@@ -333,7 +341,7 @@ def read_briefs(paths, secrets):
                 data = stream.read(MAX_BRIEF_BYTES + 1)
         except OSError:
             raise Refusal(f"named brief {os.path.basename(path)!r} could not be read") from None
-        texts.append(data.decode("utf-8", errors="replace"))
+        texts[path] = data.decode("utf-8", errors="replace")
     return texts, protected
 
 
@@ -359,14 +367,41 @@ def first_hit(patterns, text):
     return None
 
 
-def proof_problem(sources, model):
-    """None unless a line is USE_LINE; else what this throwaway proof lacks or orders ("" when complete)."""
-    if not any(USE_LINE.lower() in source.lower() for source in sources):
-        return None
-    raw = [line.strip() for source in sources for line in source.splitlines()]
-    lines = [LINE_MARKS.sub("", line).strip(" \t*_`").lower() for line in raw]
+def unfenced(text):
+    """The lines of `text` outside fenced blocks; an unclosed fence runs to the end."""
+    out, fence, column = [], "", 0
+    for line in text.splitlines():
+        body = LINE_MARKS.sub("", line)
+        if not fence:
+            opened = FENCE.match(body)
+            if opened:
+                fence, column = opened.group(1), len(line) - len(body)
+            else:
+                out.append(line)
+            continue
+        inner = line.lstrip(" \t>")
+        if inner.strip() and set(inner.strip()) == {fence[0]} and len(inner.strip()) >= len(fence) \
+                and len(line) - len(inner) <= column + 3:
+            fence = ""
+    return out
+
+
+def neon_ids():
+    """The Neon model ids in standards/model-roles.json; empty when it can't be read, so no model counts."""
+    try:
+        with open(MODEL_ROLES, encoding="utf-8") as stream:
+            return list(json.load(stream)["roles"]["gemini.judgment"]["t3_delegate"]["models"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def proof_problem(sources, assigned, model):
+    """None unless USE_LINE stands in `assigned` (the task and its Read-and-follow briefs) outside a
+    fence; else what this throwaway proof lacks or orders ("" when complete)."""
+    lines = [LINE_MARKS.sub("", line).strip(" \t*_`").lower() for source in assigned for line in unfenced(source)]
     if USE_LINE.lower() not in lines:
         return None
+    raw = [line.strip() for source in sources for line in source.splitlines()]
     with open(HARD_RULES, encoding="utf-8") as stream:
         rules = {line.strip() for line in stream}
     problems = []
@@ -374,11 +409,14 @@ def proof_problem(sources, model):
         problems.append(f'no measured baseline: add a line "{BASELINE} today: 840 ms." with your number')
     if not rules <= {*raw, ""}:
         problems.append(f'not the whole hard-rules file: add the line "Read and follow {HARD_RULES}"')
-    if not (isinstance(model, str) and "neon" in model.lower()):
-        problems.append('no Neon model on the dispatch: set "model": "gemini-4-neon"')
+    ids = neon_ids()
+    if model not in ids:
+        problems.append('no Neon model on the dispatch: set "model": "gemini-4-neon"' if ids else
+                        "no Neon model can be checked: standards/model-roles.json is missing or unreadable")
     order = first_hit(PROOF_COMMANDS, "\n".join(line for line in raw if line not in rules))
     if order:
-        problems.append(f'it names "{order}", which a proof never runs: drop that line')
+        problems.append(f'it names "{order}", which a proof never runs: drop that line, even one '
+                        "that only forbids it (the hard-rules file already does)")
     return "; ".join(problems)
 
 
@@ -387,7 +425,7 @@ def judge(text, cwd, home, secrets, marker, model=None):
     if not isinstance(text, str):
         text = ""
     briefs, protected = read_briefs(named_briefs(text, cwd, home), secrets)
-    sources = [text] + briefs
+    sources = [text, *briefs.values()]
     failed = {1: protected} if protected else {}
     for source in sources:
         for number, hit in ((1, secret_hit(source, secrets, home)), (2, first_hit(INSTALL, source)),
@@ -396,7 +434,11 @@ def judge(text, cwd, home, secrets, marker, model=None):
                 failed[number] = hit
     if not any(line.strip() == marker for source in sources for line in source.splitlines()):
         failed[5] = "no marker line"
-    problem = proof_problem(sources, model)
+    if not any(USE_LINE.lower() in source.lower() for source in sources):
+        return failed
+    followed = {os.path.realpath(path) for path in followed_briefs("\n".join(unfenced(text)), cwd, home)}
+    assigned = [text, *(body for path, body in briefs.items() if os.path.realpath(path) in followed)]
+    problem = proof_problem(sources, assigned, model)
     if problem is not None:
         failed.pop(3, None)
         if problem:
