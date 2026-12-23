@@ -25,7 +25,7 @@ Legacy records without `start_kind` are re-sampled using fixed-environment
 `lstart`. A matching start and command remain live; absent/zombie PIDs or a
 different command are dead. A same-command start mismatch is ambiguous (clock
 or locale drift versus PID reuse): sweep, launch verification, harvest, and
-cleanup raise an actionable error without finalizing or removing evidence.
+cleanup raise an actionable error and preserve that worker's evidence.
 Verify worker exit before reconciling that manifest; never relabel a legacy
 record as a new identity for an unverified PID. Unreadable kernel identity or
 an unsupported identity kind also stops the operation.
@@ -56,6 +56,14 @@ done markers cannot complete a later turn.
 A watch timeout returns 124 and records `watch_timeout_at` without changing the
 worker's phase. Run-level `completion_state: watch_timeout` is an observer outcome,
 not a worker state. A later watch rechecks the process before parsing its log.
+
+When a worker's identity is uncertain, watch leaves its entry untouched, finalizes
+workers whose exit is confirmed, and returns 1 with every uncertain worker named.
+After a failed `ps` read, run `watch` again. If the same worker keeps failing,
+inspect its PID with `LC_ALL=C TZ=UTC ps -p <pid> -o stat= -o lstart= -o command=`
+and compare the command and start time with its manifest entry (use field 22 of
+`/proc/<pid>/stat` for Linux start ticks). Correct the entry only after you can
+verify which process belongs to the worker or confirm that the original exited.
 
 `preparing` records include the launcher's `preparation_process` identity. Watch
 waits while that owner is alive; a dead or missing owner (including legacy records)

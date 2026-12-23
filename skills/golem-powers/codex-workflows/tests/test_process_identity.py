@@ -25,7 +25,7 @@ def workflow():
 
 @pytest.fixture
 def live_pid():
-    process = subprocess.Popen(["/bin/sleep", "30"])
+    process = subprocess.Popen(["/bin/sleep", "30"], env={})
     try:
         yield process.pid
     finally:
@@ -152,7 +152,11 @@ def test_sweep_does_not_finalize_live_worker_after_lstart_step(workflow, live_pi
     assert workflow.verify_launch(pid=live_pid, log_path=tmp_path / "log", initial_size=0, timeout=0)["state"] == "running"
 
 
-def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path):
+@pytest.mark.parametrize("finished_name, live_name", [
+    ("a-finished", "b-live"),
+    ("b-finished", "a-live"),
+], ids=["finished-first", "uncertain-first"])
+def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path, finished_name, live_name):
     manifest = tmp_path / "manifest.json"
     worktree = tmp_path / "worktree"
     worktree.mkdir()
@@ -164,12 +168,12 @@ def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path):
     watch_env = {"PATH": os.defpath, "HOME": str(tmp_path)}
     child = subprocess.Popen(["/bin/sleep", "30"], env={})
     try:
-        workflow.update_worker(manifest, "exited", {"status": "running", "log": str(log)})
-        workflow.update_worker(manifest, "worker", {
+        workflow.update_worker(manifest, finished_name, {"status": "running", "log": str(log)})
+        workflow.update_worker(manifest, live_name, {
             "status": "running", "process": workflow.capture_process_identity(child.pid),
             "log": str(log), "worktree": str(worktree), "lease_id": "fixture-lease",
         })
-        before = manifest.read_bytes()
+        before = workflow.load_manifest(manifest)["workers"][live_name]
         shim = tmp_path / "ps"
         shim.write_text("#!/bin/sh\nprintf 'ps: fixture failure\\n' >&2\nexit 1\n")
         shim.chmod(0o755)
@@ -178,24 +182,51 @@ def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path):
             env={**watch_env, "PATH": str(tmp_path)},
         )
 
-        worker = workflow.load_manifest(manifest)["workers"]["worker"]
-        print(f"watch exit={result.returncode}; worker={worker['status']}; child_alive={child.poll() is None}")
+        workers = workflow.load_manifest(manifest)["workers"]
+        print(f"watch exit={result.returncode}; {finished_name}={workers[finished_name]['status']}; "
+              f"{live_name}={workers[live_name]['status']}; child_alive={child.poll() is None}")
         print(result.stderr.strip())
         assert child.poll() is None
-        assert worker["status"] == "running"
+        assert workers[live_name] == before
         assert result.returncode == 1
         assert f"cannot read process identity for PID {child.pid}" in result.stderr
-        assert manifest.read_bytes() == before
+        assert workers[finished_name]["status"] == "completed"
+        assert live_name in result.stderr
+        assert "run watch again" in result.stderr
         assert worktree.is_dir()
 
         assert subprocess.run(watch, capture_output=True, timeout=5, env=watch_env).returncode == 124
-        assert workflow.load_manifest(manifest)["workers"]["worker"]["status"] == "running"
+        assert workflow.load_manifest(manifest)["workers"][live_name]["status"] == "running"
     finally:
         child.terminate()
         child.wait(timeout=5)
 
     assert subprocess.run(watch, capture_output=True, timeout=5, env=watch_env).returncode == 0
-    assert workflow.load_manifest(manifest)["workers"]["worker"]["status"] == "completed"
+    assert workflow.load_manifest(manifest)["workers"][live_name]["status"] == "completed"
+
+
+def test_watch_reports_every_uncertain_worker_after_finalizing(workflow, live_pid, tmp_path):
+    manifest = tmp_path / "manifest.json"
+    log = tmp_path / "worker.log"
+    log.write_text('{"type":"item.completed","item":{"id":"final","type":"agent_message","text":"TASK_DONE"}}\n'
+                   '{"type":"turn.completed"}\n')
+    workflow.create_manifest(manifest, "fixture", str(tmp_path), "lead")
+    workflow.update_worker(manifest, "a-preparing", {"status": "preparing"})
+    workflow.update_worker(manifest, "b-unobserved", {
+        "status": "running", "process": {"pid": live_pid, "start_kind": "unobserved"},
+    })
+    workflow.update_worker(manifest, "c-finished", {"status": "running", "log": str(log)})
+    before = workflow.load_manifest(manifest)["workers"]
+
+    with pytest.raises(workflow.CodexWorkflowError) as caught:
+        workflow.watch_manifest(manifest, timeout=0)
+
+    workers = workflow.load_manifest(manifest)["workers"]
+    assert workers["c-finished"]["status"] == "completed"
+    assert workers["a-preparing"] == before["a-preparing"]
+    assert workers["b-unobserved"] == before["b-unobserved"]
+    for detail in ("a-preparing", "preparation owner missing or exited", "b-unobserved", "unsupported process identity kind"):
+        assert detail in str(caught.value)
 
 
 @pytest.mark.parametrize("script", [
@@ -231,6 +262,26 @@ def test_legacy_matching_identity_live_and_exited_identity_dead(workflow, live_p
     child.terminate()
     child.wait(timeout=5)
     assert not workflow.process_identity_alive(exited)
+
+
+def test_legacy_worker_reaped_between_identity_samples_counts_as_gone(workflow, monkeypatch):
+    with subprocess.Popen(["/bin/sleep", "30"], env={}) as child:
+        try:
+            identity = legacy_identity(workflow, child.pid)
+            capture = workflow._process.capture_process_identity
+
+            def capture_before_exit(pid):
+                current = capture(pid)
+                assert not current["stat"].upper().startswith("Z")
+                child.terminate()
+                child.wait(timeout=5)
+                return current
+
+            monkeypatch.setattr(workflow._process, "capture_process_identity", capture_before_exit)
+            assert not workflow.process_identity_alive(identity)
+        finally:
+            if child.poll() is None:
+                child.terminate()
 
 
 @pytest.mark.parametrize("consumer", ["predicate", "sweep", "cleanup", "harvest", "launch"])
