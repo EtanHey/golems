@@ -39,6 +39,8 @@ def normalize(value, sandbox):
 
 
 def invoke(entry, cwd, state, *args):
+    if args[0] in ("run", "start"):
+        args = (args[0], "--owner-pid", str(os.getpid()), *args[1:])
     env = os.environ.copy()
     env.update(MONITOR_STATE_DIR=str(state), POLL_SECONDS="0.1", LC_ALL="C")
     proc = subprocess.run(["/bin/bash", str(entry), *args], cwd=cwd, env=env,

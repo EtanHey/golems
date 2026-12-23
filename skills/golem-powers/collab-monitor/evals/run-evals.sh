@@ -14,6 +14,12 @@ LARGE_PLAN_COLLAB_WORKFLOW="$REPO_ROOT/skills/golem-powers/large-plan/workflows/
 LARGE_PLAN_EXECUTE_PHASE="$REPO_ROOT/skills/golem-powers/large-plan/workflows/execute-phase.md"
 MODE="${1:-candidate}"
 
+# Give the positive lifecycle fixtures a stable agent ancestor even in a Codex
+# checkout. The refusal tests put a nearer Codex process inside this fixture.
+if [[ "$MODE" == candidate ]]; then
+  exec -a claude /bin/bash "$0" fixture-candidate
+fi
+
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT INT TERM
 
@@ -165,6 +171,11 @@ run_baseline() {
 
 run_candidate() {
   local part_status
+  /bin/bash "$SCRIPT_DIR/codex-owner.sh"
+  python3 "$SCRIPT_DIR/monitor-howto.py"
+  python3 "$SCRIPT_DIR/owner-exit.py"
+  python3 "$SCRIPT_DIR/route-contract.py"
+  /bin/bash "$SCRIPT_DIR/live-two-file-smoke.sh"
   python3 "$SCRIPT_DIR/episode-dedup.py"
   source "$SCRIPT_DIR/run-evals-parts/candidate-01.bash"
   part_status=$?
@@ -178,7 +189,7 @@ case "$MODE" in
   baseline)
     run_baseline
     ;;
-  candidate)
+  fixture-candidate)
     run_candidate
     ;;
   *)
