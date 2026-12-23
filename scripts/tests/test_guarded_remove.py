@@ -1252,40 +1252,45 @@ class GuardedRemoveTests(unittest.TestCase):
         for name, label in (('public.txt', b'PUBLIC KEY'), ('cert.txt', b'CERTIFICATE')):
             (self.scratch / name).write_bytes(b'-----BEGIN ' + label + b'-----\nfixture\n-----END ' +
                                              label + b'-----')
-        header = '-----BEGIN ' + 'RSA PRIVATE' + ' KEY-----'
-        for name, content in (
-            ('example.py', f'# A private key starts with {header}\n'),
-            ('site.css', '.' + 's' + 'k-grid-horizontal-three-column-layout { display: grid; }'),
-        ):
-            with self.subTest(name=name):
-                child = self.scratch / name
-                child.write_text(content)
-                try:
-                    code, output, _ = self.scratch_preview(self.scratch)
-                    self.assertEqual(code, 0, output)
-                finally:
-                    child.unlink()
+        (self.scratch / 'example.py').write_text('# A private key belongs outside the checkout.\n')
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
 
     def test_scratch_single_file_refuses_private_key_formats(self):
         self.scratch_worktree()
         target = self.scratch / 'note'
         material = b'AbC01234' * 8
-        for label, line_break, kind in (
-            (b'RSA ' + b'PRIVATE KEY', b'\n', 'PEM private key'),
-            (b'ENCRYPTED ' + b'PRIVATE KEY', b'\r\n', 'PEM private key'),
-            (b'OPENSSH ' + b'PRIVATE KEY', b'\\n', 'PEM private key'),
-            (b'EC ' + b'PRIVATE KEY', b' \t\n \t', 'PEM private key'),
-            (b'PGP ' + b'PRIVATE KEY BLOCK', b'\n\n', 'PEM private key'),
-            (None, b'\n', 'PuTTY private key'),
+        header = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY-----'
+        footer = b'-----END ' + b'RSA PRIVATE' + b' KEY-----'
+        pgp = b'-----BEGIN ' + b'PGP PRIVATE' + b' KEY BLOCK-----'
+        putty = b'PuTTY-User-' + b'Key-File-3: ssh-ed25519'
+        for name, data, kind in (
+            ('bare header', header, 'PEM private key'),
+            ('space-joined PEM', b' '.join((header, material, footer)), 'PEM private key'),
+            ('commented PEM', b'# ' + b'\n# '.join((header, material, footer)), 'PEM private key'),
+            ('split string PEM', b'"' + b'\\n" +\n  "'.join((header, material, footer)) + b'"',
+             'PEM private key'),
+            ('twice-escaped PEM', b'\\\\n'.join((header, material, footer)), 'PEM private key'),
+            ('PGP block', pgp + b'\n\n' + material, 'PEM private key'),
+            ('PuTTY escaped lines', putty + b'\\nEncryption: none\\n' + material, 'PuTTY private key'),
         ):
-            with self.subTest(kind=kind, line_break=line_break):
-                header = (b'-----BEGIN ' + label + b'-----' if label else
-                          b'PuTTY-User-' + b'Key-File-3: ssh-ed25519\nEncryption: none')
-                target.write_bytes(b'padding\n' * 10_000 + header + line_break + material + line_break)
+            with self.subTest(name=name):
+                target.write_bytes(b'padding\n' * 10_000 + data)
                 code, output, _ = self.scratch_preview(target)
                 self.assertTrue(material.decode() not in output, 'private key bytes leaked')
                 self.assertIn(f'contains {kind} (note)', output)
                 self.assertEqual(code, 1)
+
+    def test_scratch_preview_scans_repeated_near_headers_quickly(self):
+        self.scratch_worktree()
+        target = self.scratch / 'note'
+        unit = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY----\nX: '
+        size = 1024 * 1024
+        target.write_bytes((unit * (size // len(unit) + 1))[:size])
+        started = time.monotonic()
+        code, output, _ = self.scratch_preview(target)
+        self.assertEqual(code, 0, output)
+        self.assertLess(time.monotonic() - started, 3.0)
 
     def test_scratch_single_file_refuses_provider_token_families_and_escapes(self):
         self.scratch_worktree()
@@ -1295,15 +1300,18 @@ class GuardedRemoveTests(unittest.TestCase):
         prefixes += [b'xox' + suffix + b'-' for suffix in (b'b', b'a', b'p', b'r', b's')]
         prefixes += [b'github_' + b'pat_', b'sb' + b'p_', b'AK' + b'IA', b'AS' + b'IA',
                      b's' + b'k-']
-        prefixes += [b'sk-' + family for family in (b'ant-', b'proj-', b'svcacct-', b'admin-', b'or-v1-')]
-        cases = [(b'=', prefix) for prefix in prefixes]
-        cases += [(delimiter, prefixes[0]) for delimiter in (b'\\n', b'\\t', b'\\"', b'\\u0022', b'%22')]
-        for index, (delimiter, prefix) in enumerate(cases):
+        sk = prefixes[-1]
+        prefixes += [sk + family for family in (b'ant-', b'proj-', b'svcacct-', b'admin-', b'or-v1-')]
+        cases = [(b'=', prefix + material) for prefix in prefixes]
+        cases += [(delimiter, prefixes[0] + material) for delimiter in (b'\\n', b'\\t', b'\\u0022', b'%22')]
+        cases += [(b'=', credential) for credential in (
+            sk + b'None-' + material, sk + material[:16], sk + material + b'-',
+        )]
+        for index, (delimiter, credential) in enumerate(cases):
             with self.subTest(case=index):
-                credential = prefix + material
                 target.write_bytes(b'log' + delimiter + credential)
                 code, output, _ = self.scratch_preview(target)
-                self.assertTrue(material.decode() not in output, 'provider token bytes leaked')
+                self.assertTrue(credential.decode() not in output, 'provider token bytes leaked')
                 self.assertIn('contains provider token (note)', output)
                 self.assertEqual(code, 1)
 

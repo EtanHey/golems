@@ -186,20 +186,13 @@ LARGE_BIN = 100 * 1024 * 1024
 MAX_SCRATCH_BYTES = 100 * 1024 * 1024
 MAX_SCRATCH_ENTRIES = 10_000
 # Byte patterns adapt the credential forms in the publication-boundary policy.
-SCRATCH_KEY_BREAK = rb'(?:\r\n|\r(?!\n)|\n|\\[rn])'
 SCRATCH_CREDENTIALS = (
     ('JSON private key', re.compile(rb'"private_key"\s*:\s*"[^"\s]')),
-    ('PEM private key', re.compile(
-        rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[ \t]*' + SCRATCH_KEY_BREAK
-        + rb'(?:[ \t]*[A-Za-z-]+: [^\r\n\\]*' + SCRATCH_KEY_BREAK + rb')*'
-        + rb'(?:[ \t]*' + SCRATCH_KEY_BREAK + rb')*[ \t]*[A-Za-z0-9+/]{16,}={0,2}[ \t]*(?='
-        + SCRATCH_KEY_BREAK + rb'|$)'
-    )),
-    ('PuTTY private key', re.compile(rb'PuTTY-User-Key-File-[1-3]: [\w@.-]+\r?\nEncryption: ')),
+    ('PEM private key', re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----')),
+    ('PuTTY private key', re.compile(rb'PuTTY-User-Key-File-[1-3]: ')),
     ('provider token', re.compile(
         rb'(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=%[0-9a-fA-F]{2}))'
-        rb'(?:sk-(?:ant-|proj-|svcacct-|admin-|or-v1-)[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{32,}(?![A-Za-z0-9_-])'
-        rb'|(?:gh[pousr]_|github_pat_|sbp_|xox[baprs]-|AKIA|ASIA)[A-Za-z0-9_./+\-]{16,})'
+        rb'(?:sk-|gh[pousr]_|github_pat_|sbp_|xox[baprs]-|AKIA|ASIA)[A-Za-z0-9_./+\-]{16,}'
     )),
 )
 MAX_ZIP_BYTES = 4 * 1024 ** 3

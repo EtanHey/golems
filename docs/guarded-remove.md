@@ -554,14 +554,15 @@ For example:
 - The same 100 MiB limit bounds the content check for both directory and single-file
   targets. The remover reads each regular file in full without following symlinks,
   including binary files. If a file exceeds the size limit, cannot be read in full,
-  or changes during the read, the entry is refused. The check looks for armored
-  PEM or PGP private keys with a base64 body, PuTTY private keys, and JSON
-  `private_key` fields. It also checks token forms for OpenAI and Anthropic
-  (`sk-` with at least 32 alphanumeric characters, `sk-proj-`, `sk-ant-`,
-  `sk-svcacct-`, and `sk-admin-`) and OpenRouter (`sk-or-v1-`),
+  or changes during the read, the entry is refused. Any PEM, PGP or PuTTY private
+  key header or key-shaped `sk-` text triggers a refusal, even in source code,
+  documentation or CSS. The `sk-` check requires at least 16 letters, digits,
+  underscores, periods, slashes, plus signs or hyphens after the prefix. The
+  check also looks for JSON `private_key` fields and token forms for
   GitHub (`gh[pousr]_`, `github_pat_`), Supabase (`sbp_`), Slack (`xox[baprs]-`),
-  and AWS (`AKIA`, `ASIA`), including after JSON and percent escapes. Refusals name
-  the file and the kind of credential without including its contents.
+  and AWS (`AKIA`, `ASIA`), including after JSON and percent escapes. Refusals
+  name the file and the kind of credential so a person can inspect the named
+  file. The remover omits its contents from the report.
 
 The remover closes its own target descriptors for the busy check and verifies the target's
 identity when reopening it. It repeats the scratch checks immediately before removal.
