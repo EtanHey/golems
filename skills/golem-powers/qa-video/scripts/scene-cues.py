@@ -7,15 +7,15 @@ def samples(video, threshold):
     # Score every decoded frame for cuts. Also take the first frame of each
     # 50 ms PTS bucket, so even an unpadded 0.2 s swipe gives four samples
     # at 30 fps. Using elapsed time avoids depending on a fixed frame rate.
-    # Average at least 4x4 pixels per cell, including on small recordings.
-    # Subtract a two-level luma noise floor (less at sensitive thresholds)
-    # and cap outliers so a few bright pixels can't dominate the mean.
+    # Average across roughly 11x11 pixels or more before differencing. This
+    # smooths changes to fine strokes at keyframes. Keep the full residual
+    # above the noise floor so a small high-contrast popup still registers.
     floor = min(2, float(threshold) * 100)
     filters = (
         f"select='gt(scene,{threshold})+isnan(prev_selected_t)+gt(floor(t*20),floor(prev_selected_t*20))',"
-        "scale='max(2,min(192,iw/4))':'max(2,min(192,ih/4))':flags=area,"
+        "scale='max(2,min(192,iw/11))':'max(2,min(192,ih/11))':flags=area,"
         "format=yuv420p,tblend=all_mode=difference,"
-        f"lut=y='clip(val-{floor},0,32)',signalstats,"
+        f"lut=y='max(val-{floor},0)',signalstats,"
         "metadata=print:key=lavfi.scene_score:file=-:direct=1,"
         "metadata=print:key=lavfi.signalstats.YAVG:file=-:direct=1"
     )
@@ -47,8 +47,14 @@ def cues(frames, threshold):
             yield from summarize(changes)
             changes = []
         if min(1, motion) > threshold:
+            # For an isolated cut, require a change that survives averaging.
+            # Put FFmpeg's normalized score back on the luma scale. Require
+            # a third of it after filtering: even a uniform three-level cut
+            # retains one level above the default noise floor. Sustained
+            # motion still uses the samples alone.
+            cut = scene > threshold and motion >= (100 * scene) / 3
             # Don't extend a window through a long VFR freeze.
-            changes.append((max(previous, t - 0.1), t, scene > threshold))
+            changes.append((max(previous, t - 0.1), t, cut))
         previous = t
     yield from summarize(changes)
 

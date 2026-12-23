@@ -103,7 +103,48 @@ def test_static_has_no_rows(tmp_path, graph):
     assert detect(video, empty=True) == []
 
 
-@pytest.mark.parametrize('color', ['gray', '0xfbfbfb'])
+@pytest.fixture(scope='module')
+def text_page(tmp_path_factory):
+    # Fine strokes and varying line lengths make keyframe quantization visible.
+    page = tmp_path_factory.mktemp('page') / 'text.png'
+    graph = ("color=white:s=720x450,format=gray,"
+             "geq=lum='if(lt(mod(Y,36),12)*lt(mod(X*7+floor(Y/36)*131,97),70)"
+             "*lt(X,300+mod(floor(Y/36)*211,800)),90,245)'")
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', graph,
+                    '-frames:v', '1', str(page)], check=True)
+    return page
+
+
+@pytest.mark.parametrize('codec,crf,gop,preset', [
+    ('libx264', 38, 15, 'veryfast'), ('libx264', 38, 60, 'veryfast'),
+    ('libx264', 42, 15, 'veryfast'), ('libx264', 42, 60, 'veryfast'),
+    ('libx264', 48, 15, 'veryfast'),
+    ('libx265', 42, 60, 'veryfast'), ('libx264', 42, 15, 'medium'),
+])
+def test_compression_pulses_on_still_text(tmp_path, text_page, codec, crf, gop, preset):
+    video = tmp_path / 'pulse.mp4'
+    options = (['-keyint_min', '15', '-sc_threshold', '0'] if preset == 'medium'
+               else ['-threads', '2'])
+    if codec == 'libx265':
+        options += ['-x265-params', 'pools=2:log-level=error']
+    subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(text_page),
+                    '-t', '6' if preset == 'medium' else '4', '-pix_fmt', 'yuv420p', '-c:v', codec,
+                    '-preset', preset, '-crf', str(crf), '-g', str(gop), *options, str(video)], check=True)
+    assert max(scores(video)[gop::gop]) > 0
+    assert detect(video, empty=True) == []
+
+
+def test_small_real_cut_on_a_keyframe(tmp_path, text_page):
+    video = tmp_path / 'popup.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(text_page),
+                    '-t', '2', '-vf', "drawbox=x=50:y=200:w=96:h=80:c=black:t=fill:enable='gte(n,30)'",
+                    '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-g', '30', '-sc_threshold', '0',
+                    '-crf', '28', str(video)], check=True)
+    assert scores(video)[30] > 0.02
+    assert detect(video) == [(1.0, 1.0)]
+
+
+@pytest.mark.parametrize('color', ['gray', '0xfbfbfb', '0xfcfcfc'])
 def test_cut_keeps_native_pts_and_threshold(tmp_path, color):
     video = clip(tmp_path, STILL + f",drawbox=w=iw:h=ih:c={color}:t=fill:enable='gte(n,31)'")
     assert detect(video) == [(1.033, 1.033)]

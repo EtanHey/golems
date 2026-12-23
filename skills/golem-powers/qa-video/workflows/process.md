@@ -148,8 +148,13 @@ frame for cuts. In the same decode it compares small grayscale samples about
 50 ms apart, including cut candidates at their original timestamps. Three
 changes at most 0.3 s apart form a motion window. The threshold applies to
 both the cut score and the mean change after noise filtering (capped at 1).
-Small cursor blinks and clock ticks are intentionally ignored. Short, faint
-or widely spaced changes can escape detection.
+Compression can make fine text pulse on a keyframe. For isolated cuts, the
+change after averaging roughly 11×11 pixels per cell and filtering noise must
+reach one third of the scene score scaled to luma units. Keyframes remain
+eligible, including for a real cut or popup. Small cursor blinks and clock
+ticks are intentionally ignored. Short, faint or widely spaced changes can
+escape detection, especially if only fine detail changes. Severe compression
+that shifts local brightness can still resemble a real change.
 
 On success with no rows, carry the `#` notice from the log into the report:
 **No visual change was detected. This does not prove nothing happened.**
