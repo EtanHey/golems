@@ -22,21 +22,27 @@ command -v ffmpeg >/dev/null 2>&1 || { echo "scene-cues: ffmpeg not found on PAT
 # A steady pan can have almost constant frame differences, so the scene
 # score falls to zero. Keep every frame's score and scdet's mean absolute
 # frame difference (percent of full scale). Check ffmpeg before parsing.
-log="$(ffmpeg -v error -nostdin -i "$VIDEO" -an \
+# run-step merges stderr into the cue log. Suppress recoverable decoder
+# errors there, but still fail the step if ffmpeg exits unsuccessfully.
+log="$(ffmpeg -v fatal -nostdin -i "$VIDEO" -an \
   -vf "select='gte(scene,0)',scdet,metadata=print:file=-" -f null -)" \
   || { echo "scene-cues: ffmpeg failed on $VIDEO" >&2; exit 1; }
 
 printf '%s\n' "$log" | awk -F= -v threshold="$THRESHOLD" '
   function cue() {
-    # Require two moving frames above a small noise floor. One motion cue
-    # per second keeps overlapping dense windows without one row per frame.
+    # Repeated frames (e.g. 30 fps captured at 60 fps) can separate two
+    # changes. Expire the first after 200 ms so isolated changes stay isolated.
     moving = (delta >= 0.25)
-    if (t >= 0 && (score > threshold || (moving && previous && (!seen || t-last >= 1)))) {
+    sustained = moving && previous && t - previousTime <= 0.2
+    if (t >= 0 && (score > threshold || (sustained && (!seen || t-last >= 1)))) {
       printf "%.3f\t%.3f\tscene\n", t, t
       last = t
       seen = 1
     }
-    previous = moving
+    if (delta > 0) {
+      previous = moving
+      previousTime = t
+    }
   }
   /^frame:/ {
     if (started) cue()
