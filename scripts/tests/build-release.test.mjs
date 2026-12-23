@@ -77,6 +77,8 @@ test.each([
   ['scripts/run.mjs', "readFileSync(new URL('./lib/helper.py', import.meta.url))"],
   ['scripts/run.mjs', "const here = dirname(fileURLToPath(import.meta.url)); readFileSync(join(here, 'lib', 'helper.py'))"],
   ['scripts/lib/run.py', "Path(__file__).with_name('helper.py')"],
+  ['scripts/run.py', "Path(__file__).with_name('lib') / 'helper.py'"],
+  ['scripts/run.py', "CHECK = Path(__file__).with_name('lib') / 'check.mjs'\nrun(CHECK.with_name('helper.py'))"],
   ['scripts/run.py', "Path(__file__).resolve().parent / 'lib' / 'helper.py'"],
   ['scripts/nested/run.py', "Path(__file__).parents[1] / 'lib/helper.py'"],
   ['scripts/run.py', "HERE = Path(__file__).resolve().parent\nhelper = HERE / 'lib/helper.py'"],
