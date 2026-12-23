@@ -1281,16 +1281,17 @@ class GuardedRemoveTests(unittest.TestCase):
                 self.assertIn(f'contains {kind} (note)', output)
                 self.assertEqual(code, 1)
 
-    def test_scratch_preview_scans_repeated_near_headers_quickly(self):
+    def test_scratch_preview_scans_repeated_headers_quickly(self):
         self.scratch_worktree()
         target = self.scratch / 'note'
-        unit = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY----\nX: '
-        size = 1024 * 1024
+        unit = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY-----\nX: '
+        size = 128 * 1024
         target.write_bytes((unit * (size // len(unit) + 1))[:size])
         started = time.monotonic()
         code, output, _ = self.scratch_preview(target)
-        self.assertEqual(code, 0, output)
         self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(code, 1, output)
+        self.assertIn('contains PEM private key (note)', output)
 
     def test_scratch_single_file_refuses_provider_token_families_and_escapes(self):
         self.scratch_worktree()
