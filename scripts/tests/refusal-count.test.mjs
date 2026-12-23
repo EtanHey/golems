@@ -40,6 +40,53 @@ const NOT_COUNTED = [
   "  the Codex adapter's own denials (codex-policy-hook.py: check couldn't run, timeout, patch transport, config patch, missing cwd, PermissionRequest)",
 ];
 
+test("account binds rulings to source records and conserves partial daily totals", () => {
+  const d = dir();
+  const file = path.join(d, "git-guardian-ledger.jsonl");
+  const rules = path.join(d, "rulings.json");
+  const a = v1("git-guardian", "gg.clean");
+  const b = v1("git-guardian", "gg.clean", "2026-12-22T09:01:00+02:00");
+  writeFileSync(file, a + b + "broken\n");
+  const account = (label, ...args) => JSON.parse(run("--dir", d, "--account", label, ...args).stdout);
+  const initial = account("one");
+  expect(initial.bad).toBe(1);
+  expect(initial.missing.length).toBe(5);
+  expect(initial.incomplete).toBe(true);
+  expect(initial.decisions[0].reason).toBe("unmatched");
+  const [first, second] = initial.decisions;
+  const allow = { id: first.id, expected: "allow" };
+  const refuse = { id: second.id, expected: "refuse" };
+  const score = (entries, label = "one") => {
+    writeFileSync(rules, JSON.stringify(entries));
+    return account(label, "--rulings", rules);
+  };
+  const scored = score([allow, refuse]);
+  expect(scored.groups).toEqual([{ day: "2026-12-22", guard: "git-guardian", rule: "gg.clean",
+    count: 2, right: 1, wrong: 1, unresolved: 0 }]);
+  expect(scored.incomplete).toBe(true);
+  expect(score([allow], "two").unmatched).toEqual([first.id]);
+  expect(score([allow, { ...allow, expected: "refuse" }]).decisions[0].reason).toBe("ambiguous");
+  writeFileSync(file, b + b);
+  const duplicate = score([allow, refuse]);
+  expect(duplicate.unmatched).toEqual([first.id]);
+  expect(duplicate.totals).toEqual({ count: 2, right: 0, wrong: 0, unresolved: 2 });
+  expect(duplicate.decisions.map(r => r.reason)).toEqual(["ambiguous", "ambiguous"]);
+  writeFileSync(rules, JSON.stringify([{ ...allow, expected: "unknown" }]));
+  expect(run("--dir", d, "--account", "one", "--rulings", rules).status).toBe(2);
+  expect(run("--dir", d, "--rulings", rules).status).toBe(2);
+});
+
+test("reports and absent ledgers never imply complete measurement", () => {
+  const report = JSON.parse(run("--fixture", fixture, "--account", "reports").stdout);
+  expect(report.source).toBe("fixture");
+  expect(report.incomplete).toBe(true);
+  expect(report.totals.unresolved).toBe(12);
+  const empty = JSON.parse(run("--dir", dir(), "--account", "empty").stdout);
+  expect(empty.missing.length).toBe(6);
+  expect(empty.incomplete).toBe(true);
+  expect(empty.decisions).toEqual([]);
+});
+
 test("the committed fixture counts the 12 reported refusals by guard and rule, and names what is not counted", () => {
   const r = run("--fixture", fixture);
   expect(r.status).toBe(0);
