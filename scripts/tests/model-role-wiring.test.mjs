@@ -756,3 +756,46 @@ function assertVisualEval(evaluation) {
     assert.ok(output.includes(required), `eval ${evaluation.id}: ${required}`);
   assert.doesNotMatch(JSON.stringify(evaluation), /Exactly one fresh|Codex reviewer only in|does NOT require a Codex reviewer|Does NOT add a second \(Codex\) reviewer/i);
 }
+
+// AIDEV-NOTE: owner ruling, 23 Dec 2026: a dated override in /agent-routing carries a machine-readable marker
+// <!-- dated-override start=<ISO> expires=<ISO> --> and this check fails once now is past `expires`, so the override
+// cannot outlive its window (the 2 Dec temporary window sat in the file for weeks after it ended). An ENDED section
+// with no marker is history, not an override, and is not checked.
+const OVERRIDE_RE = /<!-- dated-override start=(\S+) expires=(\S+) -->/g;
+function expiredOverrides(text, nowMs) {
+  const found = [];
+  for (const [marker, start, expires] of text.matchAll(OVERRIDE_RE)) {
+    const s = Date.parse(start); const e = Date.parse(expires);
+    if (!/[+-]\d\d:\d\d$|Z$/.test(start) || !/[+-]\d\d:\d\d$|Z$/.test(expires) || Number.isNaN(s) || Number.isNaN(e) || s >= e) {
+      found.push(`${marker}: start and expires must be ISO times with an offset, start before expires`);
+    } else if (nowMs >= e) found.push(`${marker}: expired at ${expires}; remove the override (its rule has reverted)`);
+  }
+  return found;
+}
+
+test('no dated override in /agent-routing is past its expiry', () => {
+  const text = read('skills/golem-powers/agent-routing/SKILL.md');
+  assert.deepEqual(expiredOverrides(text, Date.now()), []);
+  // The checker can fail: the same text a minute past the Claude worker override's expiry is refused.
+  assert.equal(expiredOverrides(text, Date.parse('2027-01-04T02:01:00+02:00')).length, 1);
+  assert.match(expiredOverrides('<!-- dated-override start=2027-01-02T00:00:00+02:00 expires=2027-01-01T00:00:00+02:00 -->', 0)[0], /start before expires/);
+  assert.match(expiredOverrides('<!-- dated-override start=2026-12-23 expires=2027-01-04 -->', 0)[0], /with an offset/);
+});
+
+test('the Claude Opus worker override is dated, scoped and points back from every Claude-cap mention', () => {
+  const text = read('skills/golem-powers/agent-routing/SKILL.md');
+  const markers = [...text.matchAll(OVERRIDE_RE)];
+  assert.equal(markers.length, 1, 'one dated override marker');
+  assert.deepEqual(markers[0].slice(1), ['2026-12-23T21:35:00+02:00', '2027-01-04T02:00:00+02:00']);
+  const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
+  const line = topology.split('\n').find(l => l.includes('<!-- dated-override'));
+  assert.ok(line?.includes('**Claude Opus workers, dated override (owner ruling, 23 Dec 2026).**'), 'the override sits in § Lead Topology #5');
+  for (const part of ['*Authority:* the owner.', "*Affects:* fleet canon #5's Claude worker caps.", '*Scope:* every Claude lead.',
+    '*Start:* Wed 23 Dec 2026 21:35 Jerusalem time.', '*Expiry:* Mon 4 Jan 2027 02:00 Jerusalem time.',
+    'no limit of two or four Claude Opus workers and no shared ceiling of seven', 'as many Opus workers as its queue can use properly and its Mac can carry',
+    'the heavy-job rules on each Mac', 'one fresh builder per PR', 'the other-vendor reviewer', 'never fast or priority', 'the four-Codex-workers-per-lead cap',
+    '*Reverts to:* at the expiry the numbers in fleet canon #5 apply again by themselves']) assert.ok(line.includes(part), part);
+  const pins = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
+  assert.match(pins, /fleet canon #5 owns the numbers\. Until Mon 4 Jan 2027 02:00 Jerusalem time a dated override lifts its Claude Opus worker caps \(§ Lead Topology #5\)/);
+  assert.match(topology, /Until Mon 4 Jan 2027 02:00 Jerusalem time that cap is lifted by the dated override in #5/);
+});
