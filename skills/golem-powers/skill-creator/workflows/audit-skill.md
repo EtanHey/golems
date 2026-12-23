@@ -42,23 +42,7 @@ Check:
       skill
 - [ ] invocation mode is deliberate: either model-invoked (no
       `disable-model-invocation`) or user-invoked-only (`disable-model-invocation: true`)
-- [ ] **user-invoked-only skills carry the Codex sidecar** — `openai.yaml` with
-      `allow-implicit-invocation: false` in the same skill dir
-
-```bash
-# user-invoked-only skills are SILENTLY inert on Codex without the sidecar
-if grep -q 'disable-model-invocation:[[:space:]]*true' "$SKILL_PATH/SKILL.md" 2>/dev/null; then
-  test -f "$SKILL_PATH/openai.yaml" \
-    && grep -q 'allow-implicit-invocation:[[:space:]]*false' "$SKILL_PATH/openai.yaml" \
-    && printf 'OK_INVOCATION_PARITY %s\n' "$SKILL_PATH" \
-    || printf 'MISSING_CODEX_SIDECAR %s\n' "$SKILL_PATH"
-fi
-```
-
-`MISSING_CODEX_SIDECAR` means the skill declares its invocation mode for Claude
-seats only, leaving Codex behavior undeclared. The divergence is silent — it
-looks correct in review on either seat. See [create-skill.md](create-skill.md)
-"Declare the invocation mode" for the two-file contract and its source.
+- [ ] the Codex half of that mode: enforced by `scripts/ci/check-skill-library.mjs`
 
 ## 3. Shell Script Safety
 

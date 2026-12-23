@@ -86,42 +86,16 @@ disable-model-invocation: true   # ONLY for user-invoked-only skills; see below
 Use `execute:` only when loading the skill should immediately run a script. When
 present, the script path is relative to the skill directory.
 
-#### Declare the invocation mode — and mirror it for Codex
+#### Declare the invocation mode
 
 Decide explicitly which of the two a skill is:
 
 | Mode | Meaning | Declaration |
 |---|---|---|
 | **Model-invoked** (default) | The agent may load it on its own when the description matches | omit `disable-model-invocation` |
-| **User-invoked only** | Hidden from the agent's context until the user calls it | `disable-model-invocation: true` **plus** an `openai.yaml` sidecar |
+| **User-invoked only** | Hidden from the agent's context until the user calls it | `disable-model-invocation: true` |
 
-**The user-invoked-only mode does not port across adapters by itself, and the
-divergence is silent — no error, no warning.** Matt Pocock hit this in his own
-repo and shipped a per-skill `openai.yaml` sidecar in v1.2.0 to fix it
-(`https://youtu.be/gaDdrDdczO4` @1:56 — *"[these skills] are hidden from the
-agent's context window until you invoke them. That works for Claude Code, it
-works for Pi, works for a couple of other harnesses, but it doesn't work for
-Codex. I didn't quite realize that."*).
-
-What he states is that the **hidden-until-invoked** behavior is the part Codex
-does not honor. The precise runtime consequence on Codex is not stated in the
-video and has not been verified in this fleet — do not assert a direction you
-have not tested. What is certain is that the Claude-side declaration alone
-leaves Codex behavior undeclared, which is reason enough to ship both.
-
-So for any user-invoked-only skill, ship both:
-
-```yaml
-# SKILL.md frontmatter — Claude Code side
-disable-model-invocation: true
-```
-
-```yaml
-# openai.yaml — Codex side, same skill directory
-allow-implicit-invocation: false
-```
-
-Routing: see `/agent-routing` § Routing rules (SSOT). A user-invoked-only skill needs declarations for both adapters.
+That line hides the skill from Claude only; the Codex sidecar it also needs is enforced by `scripts/ci/check-skill-library.mjs`, which names the file and key.
 
 ### 4. Write the SKILL.md
 
@@ -196,6 +170,5 @@ drift, and registration expectations.
 | No anti-triggers | Always define what the skill is NOT for |
 | Shipping without evals | No eval = no ship. Period. |
 | Baseline not measured | Can't prove value without baseline |
-| User-invoked-only skill with no `openai.yaml` | Silently inert on Codex seats — ship both declarations |
 | Capability uplift with no sunset condition | Name the deletion trigger, or it never gets retired |
 | Routing a human-only flow to an agent | Emit a deterministic script instead — see references/subagent-vs-skill.md Example 0 |

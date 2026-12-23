@@ -17,12 +17,17 @@ afterEach(() => {
   }
 });
 
-function runChecker(frontmatter, skillName = "fixture-skill") {
+function runChecker(frontmatter, skillName = "fixture-skill", files = {}) {
   const skillsRoot = mkdtempSync(join(tmpdir(), "check-skill-library-"));
   temporaryRoots.push(skillsRoot);
 
   const skillMd = join(skillsRoot, skillName, "SKILL.md");
   mkdirSync(dirname(skillMd), { recursive: true });
+  for (const [file, content] of Object.entries(files)) {
+    const target = join(skillsRoot, skillName, file);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
   writeFileSync(
     skillMd,
     [
@@ -342,6 +347,77 @@ test("continues validating a block requires list after a blank line", () => {
   assertOrdinaryRejection(result, value);
 });
 
+const USER_INVOKED = "disable-model-invocation: true";
+const SIDECAR = "agents/openai.yaml";
+const HIDDEN = "policy:\n  allow_implicit_invocation: false\n";
+
+for (const { name, frontmatter, files } of [
+  { name: "a minimal sidecar", frontmatter: USER_INVOKED, files: { [SIDECAR]: HIDDEN } },
+  {
+    name: "a sidecar with an interface block, comments and CRLF",
+    frontmatter: `${USER_INVOKED} # hook-only skill`,
+    files: {
+      [SIDECAR]:
+        'interface:\r\n  display_name: "Fixture"\r\npolicy: # Codex\r\n\r\n  # hidden\r\n  allow_implicit_invocation: false # not true\r\n',
+    },
+  },
+  { name: "a model-invoked skill with no sidecar", frontmatter: null, files: {} },
+  { name: "an explicit false with no sidecar", frontmatter: "disable-model-invocation: false", files: {} },
+]) {
+  test(`accepts invocation mode: ${name}`, () => {
+    const result = runChecker(frontmatter, "fixture-skill", files);
+
+    assert.equal(result.status, 0, combinedOutput(result));
+    assert.match(result.stdout, /^OK skills=1\b/);
+  });
+}
+
+for (const { name, frontmatter = USER_INVOKED, files, reason } of [
+  { name: "no sidecar", files: {}, reason: /is missing/ },
+  { name: "a quoted true with no sidecar", frontmatter: 'disable-model-invocation: "true"', files: {}, reason: /is missing/ },
+  {
+    // What the skill docs taught until this check existed. Codex reads neither.
+    name: "the old documented file and key",
+    files: { "openai.yaml": "allow-implicit-invocation: false\n" },
+    reason: /is missing/,
+  },
+  {
+    name: "the hyphenated key",
+    files: { [SIDECAR]: "policy:\n  allow-implicit-invocation: false\n" },
+    reason: /does not set/,
+  },
+  {
+    name: "the key outside policy",
+    files: { [SIDECAR]: "allow_implicit_invocation: false\n" },
+    reason: /does not set/,
+  },
+  {
+    name: "the key under another block",
+    files: { [SIDECAR]: "policy:\n  other: 1\ninterface:\n  allow_implicit_invocation: false\n" },
+    reason: /does not set/,
+  },
+  {
+    name: "implicit invocation left on",
+    files: { [SIDECAR]: "policy:\n  allow_implicit_invocation: true\n" },
+    reason: /does not set/,
+  },
+  {
+    name: "a commented-out key",
+    files: { [SIDECAR]: "policy:\n  # allow_implicit_invocation: false\n" },
+    reason: /does not set/,
+  },
+]) {
+  test(`rejects a user-invoked-only skill Codex can still load: ${name}`, () => {
+    const result = runChecker(frontmatter, "hidden-skill", files);
+
+    assert.equal(result.status, 1, combinedOutput(result));
+    assert.match(result.stderr, /ERROR hidden-skill:/);
+    assert.match(result.stderr, reason);
+    // The message is the instruction: it names the file and the key to write.
+    assert.match(result.stderr, /agents\/openai\.yaml/);
+    assert.match(result.stderr, /policy\.allow_implicit_invocation: false/);
+  });
+}
 
 test("every golem-powers eval JSON file parses", () => {
   const skillsRoot = fileURLToPath(new URL("../../skills/golem-powers/", import.meta.url));

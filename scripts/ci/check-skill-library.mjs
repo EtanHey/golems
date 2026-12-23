@@ -252,6 +252,46 @@ function requiresFromFrontmatter(skillMdPath) {
   return null;
 }
 
+const CODEX_SIDECAR = "agents/openai.yaml";
+
+function isUserInvokedOnly(skillMdPath) {
+  const lines = readFileSync(skillMdPath, "utf8").split(/\r?\n/);
+  if (lines[0] !== "---") return false;
+
+  for (const line of lines.slice(1)) {
+    if (line === "---") return false;
+    const match = line.match(/^disable-model-invocation:\s*(.*)$/);
+    if (match) {
+      return unquote(stripTrailingComment(match[1].trim())).toLowerCase() === "true";
+    }
+  }
+
+  return false;
+}
+
+// `disable-model-invocation: true` hides a skill from Claude only. Codex reads
+// policy.allow_implicit_invocation from agents/openai.yaml and defaults to true,
+// so without the sidecar the same skill stays model-invoked there.
+// Block-style YAML only: this script runs in CI before any dependency install.
+function codexSidecarProblem(skillDir) {
+  let text;
+  try {
+    text = readFileSync(join(skillDir, CODEX_SIDECAR), "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return "is missing";
+  }
+
+  let inPolicy = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) inPolicy = /^policy:\s*(#.*)?$/.test(line);
+    else if (inPolicy && /^\s+allow_implicit_invocation:\s*false\s*(#.*)?$/.test(line)) return null;
+  }
+
+  return "does not set it";
+}
+
 const skillEntries = readdirSync(skillsRoot)
   .filter((name) => !name.startsWith(".") && !name.startsWith("_"))
   .map((name) => ({ name, dir: join(skillsRoot, name) }))
@@ -318,6 +358,13 @@ for (const { name, dir } of skillEntries) {
         );
       }
     }
+  }
+
+  const sidecarProblem = isUserInvokedOnly(skillMd) ? codexSidecarProblem(dir) : null;
+  if (sidecarProblem) {
+    fail(
+      `ERROR ${name}: disable-model-invocation: true hides this skill from Claude only; Codex needs policy.allow_implicit_invocation: false in ${CODEX_SIDECAR}, which ${sidecarProblem}`,
+    );
   }
 
   if (enforceRetired && retired.has(name)) {
