@@ -20,7 +20,8 @@ Before changing a package, read its `CLAUDE.md` if it has one.
 
 ```bash
 bun install              # Install all workspace deps
-bun run test             # Package suite (bun test ./packages), as CI runs it
+bun run test             # Package suite (bun test ./packages), as CI runs it; on a Mac it queues for a heavy slot
+bun test --no-env-file ./packages/<package>/<file>   # One file or folder, no slot
 ```
 
 CI runs on PRs into any base branch, so a stacked PR gets the full suite (semantic mutants: input-changing PRs + nightly).
