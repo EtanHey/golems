@@ -225,14 +225,15 @@ def read_pr(args, remaining, checks=True, required_cache=None):
                 raise GhCommandError('missing or invalid PR base branch from gh\n')
             if required_cache is None:
                 required_cache = {}
-            green = checks_verdict(data) == 'green'
             cached = required_cache.get(branch)
             # Pending polls share a manifest; refresh when checks turn green
             # so a new settle window starts with current requirements.
-            if cached is None or (green and not cached[1]):
+            if cached:
+                data['requiredChecks'] = cached[0]
+            if not cached or (not cached[1] and checks_verdict(data) == 'green'):
                 required_cache.clear()
-                required_cache[branch] = (read_required_checks(args, branch, deadline), green)
-            data['requiredChecks'] = required_cache[branch][0]
+                data['requiredChecks'] = read_required_checks(args, branch, deadline)
+                required_cache[branch] = (data['requiredChecks'], checks_verdict(data) == 'green')
     return data
 
 
@@ -278,23 +279,50 @@ def required_sources(checks, context, app_id):
             and (app_id is None or (check.get('app') or {}).get('id') == app_id)]
 
 
-def checks_verdict(data):
+def check_name(row):
+    if row.get('_kind') == 'workflow':
+        return row.get('workflowName') or row['name']
+    return row.get('context', row.get('name'))
+
+
+def check_result(row):
+    if 'status' in row:
+        result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
+    else:
+        result = row.get('state')
+    return str(result or '').upper()
+
+
+def checks_verdict(data, non_required_red=None):
     checks = data.get('statusCheckRollup')
     if not isinstance(checks, list):
         raise GhCommandError('missing or invalid check rollup from gh\n')
-    results = []
     latest = latest_checks(checks)
-    for check in latest:
-        result = check.get('conclusion') if str(check.get('status')).upper() == 'COMPLETED' else check.get('state')
-        results.append(str(result or '').upper())
-    if any(result in RED for result in results):
-        return 'failed'
-    for context, app_id in data.get('requiredChecks', []):
+    required = data.get('requiredChecks', [])
+    required_ids = set()
+    pending = not latest
+    for context, app_id in required:
         matching = required_sources(checks, context, app_id)
         # Different apps/workflows and status contexts are independent evidence.
+        required_ids.update(map(id, matching))
         if not matching or not all(check_success(check) for check in matching):
-            return 'pending'
-    return 'green' if results and all(result in GREEN for result in results) else 'pending'
+            pending = True
+    failed = False
+    for row in latest:
+        result = check_result(row)
+        if result in RED:
+            if id(row) in required_ids:
+                failed = True
+            else:
+                if non_required_red is not None:
+                    non_required_red.add(check_name(row))
+                if not required:
+                    failed = True
+        elif result not in GREEN:
+            pending = True
+    if failed:
+        return 'failed'
+    return 'pending' if pending else 'green'
 
 
 def registrations(data):
@@ -312,7 +340,10 @@ def verdict(data, head):
         return 'HEAD_MOVED'
     if data['state'] == 'CLOSED':
         return 'FAILED'
-    data['checks'] = checks_verdict(data)
+    reds = set()
+    data['checks'] = checks_verdict(data, reds)
+    if reds and data['state'] == 'OPEN':
+        data['non_required_red'] = sorted(reds)
     if data['state'] == 'MERGED':
         return 'MERGED'
     if data['checks'] == 'failed':
@@ -328,6 +359,10 @@ def emit(event, args, data=None):
         payload.update(observed_sha=data['headRefOid'], pr_state=data['state'],
                        review_decision=data.get('reviewDecision') or '',
                        checks=data.get('checks', 'unknown'))
+        if data.get('non_required_red'):
+            payload['non_required_red'] = data['non_required_red']
+            if not data.get('requiredChecks'):
+                payload['reason'] = 'no required checks configured, red checks block'
     print(json.dumps(payload, sort_keys=True), flush=True)
     return CODES[event]
 

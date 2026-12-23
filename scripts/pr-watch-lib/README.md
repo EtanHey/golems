@@ -21,8 +21,8 @@ Each invocation emits exactly one terminal JSON line with `event`, pinned `sha`,
 
 | Code | Event | Meaning |
 |---|---|---|
-| 0 | READY | Open PR on the pinned head with required contexts present and all latest checks green for the settle window |
-| 10 | FAILED | A latest failed check on an open PR, or PR closed without merging |
+| 0 | READY | Open PR on the pinned head with required checks successful and no pending checks for the settle window |
+| 10 | FAILED | A required failure, any failure without configured requirements, or PR closed without merging |
 | 11 | HEAD_MOVED | Head differs; re-arm with the new head |
 | 12 | MERGED | PR already merged on the pinned head; `checks` reports its CI verdict |
 | 20 | DEADLINE | Deadline reached, including while gh is blocked |
@@ -41,7 +41,7 @@ App bindings (`integration_id` or `app_id`) are honored when present. A missing
 required context stays pending until DEADLINE. Merged PRs report their observed
 check verdict without applying today's branch requirements retroactively.
 
-An empty rollup is never READY. The quiet window starts at the first all-green
+An empty rollup is never READY. The quiet window starts at the first ready
 snapshot. New checks, jobs, workflow runs or run attempts reset it, as do a
 pending poll or an API error. The required manifest is fetched
 once per unchanged green settle window; window resets and base changes discard
@@ -65,6 +65,9 @@ An uncached required-manifest read adds branch-rules pages and classic protectio
 when needed.
 Terminal PR observations include `checks`: `green`, `failed`, `pending`, or
 `unknown` when no check snapshot was read (e.g. HEAD_MOVED or CLOSED).
+On an open PR, `non_required_red` lists failed optional checks by name when present.
+They allow READY once required checks pass. With no required checks configured,
+any red still produces FAILED with a `reason`.
 MERGED is distinct from READY, even when checks are green. Null review decisions
 are emitted as an empty string. A second PR read confirms the head and state
 before READY, FAILED, or MERGED is emitted.

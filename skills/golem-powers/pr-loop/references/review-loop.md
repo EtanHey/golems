@@ -165,7 +165,7 @@ A documented stop is distinct: close/merge, User Stop, settle/archive, repeated 
 comment-only wake limit can stop monitoring. A new monitoring request after a documented stop can
 rearm an eligible parent; never automatically undo User Stop or settle/archive. A normal wake is not a stop.
 
-**Act on both PR-watch outcomes.** Red checks or conflicts mean fix now or route the fix now.
+**Act on both PR-watch outcomes.** Fix blocking failures or conflicts now, or route the fix. Report optional failures named in `non_required_red`.
 For green, verify current required checks and the routed review at the exact latest head before an
 authorized merge; a completed notification is not approval. If blocked, report BLOCKED with a named blocker
 and next owner, mark the PR held (above), then hand off when appropriate. For [full stop](full-stop.md), report BLOCKED to the owner instead; never convert an upstream PR to draft or post hold comments. Always unwatch before handback or terminal completion.

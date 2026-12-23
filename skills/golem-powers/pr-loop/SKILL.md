@@ -90,6 +90,7 @@ The risk-sized rulings (Etan 2026-10-18, via orc collab), with the bot clarifica
 
 Who reviews, how many, and the panel: `/agent-routing` § Routing rules (SSOT), which wins on conflict. Every size keeps the Hard Gates below: never zero reviews, exact-head green, no unreplied CRITICAL/MAJOR/HIGH finding, never a draft.
 
+- Preflight names non-required failures, including security checks, in `READY-WITH-NOTE`. With no required checks configured, any failure blocks.
 - **Fast CI** is the repo's required PR checks. Any heavy/e2e suite configured as a required check remains a per-PR gate. Other heavy/e2e suites, daemon real-client runs, visual self-QA and the release gate run at the [feature-batch gate](references/merge-and-verification.md#feature-batch-gate): before the batch is released, installed or declared done. A PR that alone ships to users is a single-PR batch and runs that gate itself.
 - **Bots** run after the inner loop and are advisory. No Cursor or Bugbot; never dispatch or request them. Answer already-posted findings; a real finding after merge gets fixed in a NEW PR (canon #9).
 - **Parallel-safe:** tests and builds take their own ports and temp dirs per run; no global one-at-a-time locks.

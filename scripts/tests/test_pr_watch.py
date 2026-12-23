@@ -270,6 +270,41 @@ print(json.dumps(step))
         self.assertEqual((result.returncode, event['event']), (30, 'GH_ERROR'))
         self.assertEqual(result.stderr, error)
 
+    def test_optional_red_waits_for_required_then_reports_names(self):
+        (self.home / 'api').write_text(json.dumps({
+            'repos/owner/repo/rules/branches/master': [dict(type='required_status_checks',
+                parameters=dict(required_status_checks=[dict(context='required')]))]}))
+        reds = [dict(context='DeepSource: Python', state='ERROR'),
+                dict(name='Bun Dependency Audit', status='COMPLETED', conclusion='FAILURE')]
+        result, event = self.run_watch([snapshot([dict(context='required', state=state), *reds])
+                                        for state in ('PENDING', 'SUCCESS')], deadline='3s')
+        self.assertEqual((result.returncode, event['event'], event['checks']), (0, 'READY', 'green'))
+        self.assertEqual(event['non_required_red'], ['Bun Dependency Audit', 'DeepSource: Python'])
+        self.assertEqual((self.home / 'argv').read_text().count('/rules/branches/master?'), 2)
+
+    def test_optional_red_cannot_hide_required_failure_or_missing_source(self):
+        watch = runpy.run_path(str(SCRIPT))
+        for state, expected in [('FAILURE', 'FAILED'), ('PENDING', None), (None, None)]:
+            rows = [dict(context='extra', state='FAILURE')]
+            if state:
+                rows.append(dict(context='required', state=state))
+            data = dict(snapshot(rows), requiredChecks=[('required', None)])
+            self.assertEqual(watch['verdict'](data, HEAD), expected)
+
+    def test_app_binding_and_workflow_name_in_optional_failures(self):
+        watch = runpy.run_path(str(SCRIPT))
+        data = dict(snapshot([
+            dict(name='suite', app={'id': 7}, status='completed', conclusion='success'),
+            dict(name='suite', app={'id': 8}, status='completed', conclusion='failure'),
+            dict(name='__workflow__', _kind='workflow', workflowName='Security Checks',
+                 workflow_id=1, status='completed', conclusion='failure'),
+        ]), requiredChecks=[('suite', 7)])
+        self.assertEqual(watch['verdict'](data, HEAD), 'READY')
+        self.assertEqual(data['non_required_red'], ['Security Checks', 'suite'])
+        data['requiredChecks'] = [('suite', None)]
+        self.assertEqual(watch['verdict'](data, HEAD), 'FAILED')
+        self.assertEqual(data['non_required_red'], ['Security Checks'])
+
     def test_required_context_present_is_ready(self):
         (self.home / 'api').write_text(json.dumps({
             'repos/owner/repo/rules/branches/master': [dict(type='required_status_checks',
@@ -469,6 +504,7 @@ print(json.dumps(step))
         result, event = self.run_watch([snapshot([dict(status='COMPLETED', conclusion='FAILURE'),
                                                   dict(status='IN_PROGRESS')])])
         self.assertEqual((result.returncode, event['event']), (10, 'FAILED'))
+        self.assertIn('no required checks', event['reason'])
 
     def test_green_checks_ready(self):
         result, event = self.run_watch([snapshot([dict(status='COMPLETED', conclusion='SUCCESS')])])
