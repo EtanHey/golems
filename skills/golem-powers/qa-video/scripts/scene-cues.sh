@@ -1,7 +1,7 @@
 #!/bin/sh
 # scene-cues.sh — visual-change cues for dense-windows.sh (#276).
 #
-# Catches silent clicks and UI changes the narrator never mentions.
+# Suggests windows for cuts and sustained visual change, including silent UI motion.
 #
 # usage: scene-cues.sh <video> [threshold=0.02]
 # Prints t<TAB>t<TAB>scene rows (cues.tsv format) on stdout.
@@ -9,6 +9,7 @@
 # Exit codes: 0 ok, 1 runtime failure, 2 usage error.
 
 set -eu
+export LC_ALL=C
 
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: scene-cues.sh <video> [threshold=0.02]" >&2; exit 2; }
 VIDEO="$1"
@@ -19,12 +20,47 @@ printf '%s' "$THRESHOLD" | grep -Eq '^[0-9]+([.][0-9]+)?$' \
 command -v ffmpeg >/dev/null 2>&1 || { echo "scene-cues: ffmpeg not found on PATH" >&2; exit 1; }
 [ -f "$VIDEO" ] || { echo "scene-cues: video not found: $VIDEO" >&2; exit 1; }
 
-# showinfo logs one line per selected frame; capture it before parsing so an
-# ffmpeg failure is not masked by the pipeline.
-log="$(ffmpeg -hide_banner -nostdin -i "$VIDEO" -an \
-  -vf "select='gt(scene,$THRESHOLD)',showinfo" -f null - 2>&1)" \
-  || { printf '%s\n' "$log" | tail -5 >&2; echo "scene-cues: ffmpeg failed on $VIDEO" >&2; exit 1; }
+# Keep select's cut score, but also measure mean absolute frame difference
+# (scdet MAFD, percent). At constant speed the score can fall to zero while
+# pixels keep changing. Use integer microsecond PTS, even on long recordings.
+# Stream the measurements and publish only the cue rows after a clean decode.
+rows="$(
+  {
+    ffmpeg -v error -nostdin -xerror -i "$VIDEO" -an \
+      -vf "metadata=delete,select='gte(scene,0)',scdet=100,settb=AVTB,metadata=print:file=-" \
+      -f null - && echo complete
+  } | awk -F '[ =:]+' -v threshold="$THRESHOLD" '
+    /^frame:/ { t = $4 / 1000000; frames++ }
+    /^lavfi.scene_score=/ { score = $2 + 0; scores++ }
+    /^lavfi.scd.mafd=/ {
+      measures++
+      if (t < 0) next
+      # Accumulate at most half a second of changes. Require more than
+      # one changed frame, so an isolated sub-threshold edit stays quiet.
+      if (t - first > 0.5) { total = 0; changes = 0 }
+      if ($2 > 0) {
+        if (!changes) first = t
+        changes++
+        total += $2 / 100
+      }
+      # Dense windows already have 1 s pre-roll and 2 s post-roll.
+      # Thin motion cues only; a nearby cut still gets its exact PTS.
+      cut = score > threshold
+      motion = $2 > 0 && changes >= 2 && threshold < 1 && total > threshold
+      if (cut || (motion && (!emitted || t - last >= 1))) {
+        printf "%.3f\t%.3f\tscene\n", t, t
+        emitted = 1; last = t
+        total = 0; changes = 0
+      }
+    }
+    /^complete$/ { ok = 1 }
+    END { if (!ok || !frames || frames != scores || frames != measures) exit 1 }
+  '
+)" || { echo "scene-cues: ffmpeg failed or missing frame measurements: $VIDEO" >&2; exit 1; }
 
-printf '%s\n' "$log" \
-  | sed -n 's/.*Parsed_showinfo.*pts_time:[[:space:]]*\([0-9.][0-9.]*\).*/\1/p' \
-  | awk '{ printf "%.3f\t%.3f\tscene\n", $1, $1 }'
+if [ -n "$rows" ]; then
+  printf '%s\n' "$rows"
+else
+  # run-step.sh merges stderr with the TSV. Consumers skip comment lines.
+  echo "# scene-cues: no cues detected. Inconclusive: interactions may still have occurred. Check coverage and other evidence." >&2
+fi
