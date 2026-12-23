@@ -112,11 +112,10 @@ CHECKS = {
 USE_LINE = "This is a throwaway proof of a speed-up (Antigravity use 6)."
 BASELINE = "Baseline, measured"
 PROOF_FORM = (f" Only Neon's throwaway proof of a speed-up may build. Its brief passes with a Neon model on the dispatch "
-              f"(gemini-4-neon) and these three lines, outside any code block:\nRead and follow {HARD_RULES}\n{USE_LINE}\n{BASELINE} today: 840 ms.")
+              f"(gemini-4-neon); put these three lines at the top, at the left edge, before any code block:\nRead and follow {HARD_RULES}\n{USE_LINE}\n{BASELINE} today: 840 ms.")
 PROOF_COMMANDS = [re.compile(p) for p in (
     r"\bgit\s+push\b", r"\bgh\s+pr\s+create\b", r"\brm\s+(?:-\S+\s+)*(?:-\w*[rR]\w*|--recursive)\b")]
-LINE_MARKS = re.compile(r"^\s*(?:(?:[-+*>]|\d+[.)])\s+)*")
-FENCE = re.compile(r">*(`{3,}(?=[^`]*$)|~{3,})")
+LIST_MARK = re.compile(r"^(?:[-+*]|\d+[.)])(?: {1,4}|\t)")  # five spaces would make it an indented example
 MODEL_ROLES = os.path.join(os.path.dirname(os.path.dirname(SKILLS_DIR)), "standards", "model-roles.json")
 
 
@@ -367,38 +366,32 @@ def first_hit(patterns, text):
     return None
 
 
-def unfenced(text):
-    """The lines of `text` outside fenced blocks; an unclosed fence runs to the end."""
-    out, fence, column = [], "", 0
+def top_lines(text):
+    """The lines where a proof's form counts: at the left edge, before the first ``` or ~~~ anywhere in a
+    line. No Markdown is parsed, so a quoted, indented or fenced example can never count."""
+    out = []
     for line in text.splitlines():
-        body = LINE_MARKS.sub("", line)
-        if not fence:
-            opened = FENCE.match(body)
-            if opened:
-                fence, column = opened.group(1), len(line) - len(body)
-            else:
-                out.append(line)
-            continue
-        inner = line.lstrip(" \t>")
-        if inner.strip() and set(inner.strip()) == {fence[0]} and len(inner.strip()) >= len(fence) \
-                and len(line) - len(inner) <= column + 3:
-            fence = ""
+        if "```" in line or "~~~" in line:
+            break
+        if line and not line[0].isspace() and line[0] != ">":
+            out.append(line)
     return out
 
 
 def neon_ids():
-    """The Neon model ids in standards/model-roles.json; empty when it can't be read, so no model counts."""
+    """The Neon model ids in standards/model-roles.json; empty on any other shape, so no model counts."""
     try:
         with open(MODEL_ROLES, encoding="utf-8") as stream:
-            return list(json.load(stream)["roles"]["gemini.judgment"]["t3_delegate"]["models"])
+            ids = json.load(stream)["roles"]["gemini.judgment"]["t3_delegate"]["models"]
     except (OSError, ValueError, KeyError, TypeError):
         return []
+    return ids if isinstance(ids, list) and all(isinstance(name, str) and name for name in ids) else []
 
 
 def proof_problem(sources, assigned, model):
-    """None unless USE_LINE stands in `assigned` (the task and its Read-and-follow briefs) outside a
-    fence; else what this throwaway proof lacks or orders ("" when complete)."""
-    lines = [LINE_MARKS.sub("", line).strip(" \t*_`").lower() for source in assigned for line in unfenced(source)]
+    """None unless USE_LINE is a top line of `assigned` (the task and its Read-and-follow briefs);
+    else what this throwaway proof lacks or orders ("" when complete)."""
+    lines = [LIST_MARK.sub("", line).rstrip().strip("*_`").lower() for source in assigned for line in top_lines(source)]
     if USE_LINE.lower() not in lines:
         return None
     raw = [line.strip() for source in sources for line in source.splitlines()]
@@ -412,7 +405,7 @@ def proof_problem(sources, assigned, model):
     ids = neon_ids()
     if model not in ids:
         problems.append('no Neon model on the dispatch: set "model": "gemini-4-neon"' if ids else
-                        "no Neon model can be checked: standards/model-roles.json is missing or unreadable")
+                        "no Neon model can be checked: standards/model-roles.json is missing, unreadable or malformed")
     order = first_hit(PROOF_COMMANDS, "\n".join(line for line in raw if line not in rules))
     if order:
         problems.append(f'it names "{order}", which a proof never runs: drop that line, even one '
@@ -436,7 +429,7 @@ def judge(text, cwd, home, secrets, marker, model=None):
         failed[5] = "no marker line"
     if not any(USE_LINE.lower() in source.lower() for source in sources):
         return failed
-    followed = {os.path.realpath(path) for path in followed_briefs("\n".join(unfenced(text)), cwd, home)}
+    followed = {os.path.realpath(path) for path in followed_briefs("\n".join(top_lines(text)), cwd, home)}
     assigned = [text, *(body for path, body in briefs.items() if os.path.realpath(path) in followed)]
     problem = proof_problem(sources, assigned, model)
     if problem is not None:

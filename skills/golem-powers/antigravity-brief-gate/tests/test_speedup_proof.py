@@ -88,6 +88,15 @@ EXAMPLES = {
     "in-a-list": f"- the form:\n  ```\n  {USE}\n  {BASELINE}\n  ```",
     "list-mark-inside": f"```\n- ```\n{USE}\n{BASELINE}\n```",
     "in-a-quote": f"> ```\n> {USE}\n> {BASELINE}\n> ```",
+    # Codex round 2
+    "quoted-fence-inside": f"```md\n> ```\n{USE}\n{BASELINE}\n```",
+    "quoted-fence-inside-two": f"~~~~text\n```md\n> ```\n{USE}\n{BASELINE}\n```\n~~~~",
+    "quoted-lines": f"> {USE}\n> {BASELINE}",
+    "indented": f"\n    {USE}\n    {BASELINE}",
+    "tab-indented": f"\n\t{USE}\n\t{BASELINE}",
+    "indented-in-a-list": f"-     {USE}\n-     {BASELINE}",
+    "after-a-closed-fence": f"```\nx\n```\n{USE}\n{BASELINE}",
+    "after-a-fence-mid-line": f"The form is fenced (```text).\n{USE}\n{BASELINE}",
 }
 
 
@@ -101,12 +110,42 @@ def test_a_file_that_is_only_mentioned_gives_neither_line(env):  # noqa: F811
     path = write(env["cwd"] / "form.md", f"{USE}\n{BASELINE}\n")
     denied(run(env, DELEGATE, neon(f"{REVIEW}\nReference only: {path}")), "3 asks for a build")
     denied(run(env, DELEGATE, neon(f"{REVIEW}\n{USE}\nReference only: {path}")), NO_BASELINE)
-    denied(run(env, DELEGATE, neon(f"{REVIEW}\n```\nRead and follow {path}\n```")), "3 asks for a build")
     allowed(run(env, DELEGATE, neon(f"{REVIEW}\nRead and follow {path}")))
 
 
-def test_the_form_counts_after_a_closed_fence(env):  # noqa: F811
-    allowed(run(env, DELEGATE, neon(f"{RULES}\n```sh\ncargo build\n```\n- run:\n  ```sh\n  cargo bench\n  ```\n{USE}\n{BASELINE}")))
+@pytest.mark.parametrize("example", ["```\nRead and follow {}\n```", "> Read and follow {}", "\n    Read and follow {}",
+                                     "```\nx\n```\nRead and follow {}"])
+def test_an_example_assigns_no_form_file(env, example):  # noqa: F811
+    path = write(env["cwd"] / "form.md", f"{USE}\n{BASELINE}\n")
+    denied(run(env, DELEGATE, neon(f"{REVIEW}\n{example.format(path)}")), "3 asks for a build")
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_an_example_in_an_assigned_file_is_not_a_proof(env, name):  # noqa: F811
+    path = write(env["cwd"] / "review.md", f"# Review\n{EXAMPLES[name]}\n")
+    denied(run(env, DELEGATE, neon(f"{REVIEW}\nRead and follow {path}")), "3 asks for a build")
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_a_quoted_baseline_does_not_complete_a_proof(env, name):  # noqa: F811
+    example = EXAMPLES[name].replace(USE, "x")
+    denied(run(env, DELEGATE, neon(f"{RULES}\n{USE}\n{BUILD}\n{example}")), "6 is a throwaway proof", NO_BASELINE)
+
+
+def test_a_form_after_a_code_block_is_refused_with_text_that_passes_at_the_top(env):  # noqa: F811
+    task = f"```sh\ncargo build\n```\n{RULES}\n{USE}\n{BASELINE}"
+    reason = denied(run(env, DELEGATE, neon(task)), "3 asks for a build", "at the top, at the left edge, before any code block")
+    allowed(run(env, DELEGATE, neon("\n".join([*reason.splitlines()[-3:], task]))))
+
+
+@pytest.mark.parametrize("task", [
+    f"{RULES}\n{USE}\n{BASELINE}\n```sh\ncargo build\n```",
+    f"# Task\n\n{RULES}\n\n{USE}\n\n{BASELINE} Median of 20 runs.\n\n- run:\n  ```sh\n  cargo build\n  ```",
+    f"* {USE}\n+ {BASELINE}\n2) {RULES}\n{BUILD}",
+    FORM.replace("\n", "\r\n"),
+])
+def test_the_form_at_the_top_passes(env, task):  # noqa: F811
+    allowed(run(env, DELEGATE, neon(task)))
 
 
 # ---- Codex round 1: only the Neon ids in standards/model-roles.json ----
@@ -125,7 +164,12 @@ def test_an_id_that_is_not_listed_is_refused(env, model):  # noqa: F811
     denied(run(env, DELEGATE, agy(FORM, model=model)), NO_NEON)
 
 
-@pytest.mark.parametrize("roles", [None, "not json", "{}", "[]"])
+def catalog(models):
+    return json.dumps({"roles": {"gemini.judgment": {"t3_delegate": {"models": models}}}})
+
+
+@pytest.mark.parametrize("roles", [None, "not json", "{}", "[]", catalog({NEON: False}), catalog([NEON, None]),
+                                   catalog([NEON, ""]), catalog([]), catalog(NEON)])
 def test_without_a_readable_role_file_only_a_proof_is_refused(env, tmp_path, monkeypatch, roles):  # noqa: F811
     tree = tmp_path / "tree"
     for name in ("antigravity-brief-gate/hooks", "secret-read-guard", "agent-routing/references"):
@@ -133,7 +177,7 @@ def test_without_a_readable_role_file_only_a_proof_is_refused(env, tmp_path, mon
     if roles is not None:
         write(tree / "standards/model-roles.json", roles)
     monkeypatch.setattr(gate, "HOOK", tree / "skills/golem-powers/antigravity-brief-gate/hooks" / gate.HOOK.name)
-    denied(run(env, DELEGATE, neon(FORM)), "6 is a throwaway proof", "missing or unreadable")
+    denied(run(env, DELEGATE, neon(FORM)), "6 is a throwaway proof", "missing, unreadable or malformed")
     allowed(run(env, DELEGATE, neon(f"{RULES}\nDesign help: review the spacing. Write nothing.")))
     denied(run(env, DELEGATE, neon(f"{RULES}\n{BUILD}")), "3 asks for a build")
 

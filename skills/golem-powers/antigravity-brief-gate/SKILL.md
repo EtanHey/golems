@@ -38,7 +38,7 @@ Check 5 proves only that the marker line is present in the task or a named brief
 
 ### The one use that may build
 
-Neon's throwaway proof of a speed-up (use 6 in `/agent-routing`) may name a build command. The dispatch names a Neon model, and the brief holds these lines:
+Neon's throwaway proof of a speed-up (use 6 in `/agent-routing`) may name a build command. The dispatch names a Neon model. Put these three lines at the top, at the left edge, before any code block:
 
 ```text
 Read and follow <absolute path of agent-routing/references/antigravity-hard-rules.md>
@@ -46,7 +46,14 @@ This is a throwaway proof of a speed-up (Antigravity use 6).
 Baseline, measured today: 840 ms.
 ```
 
-The second line, on a line of its own, is what makes a brief a proof: check 6 then takes the place of check 3. It and the baseline line count only outside a fenced block, in the task itself or in a file it assigns with `Read and follow`; a file it only mentions gives neither. Case, spaces and list or emphasis marks don't matter. Check 6 refuses a proof without a `Baseline, measured` line that holds a number, without the whole hard-rules file (named or pasted), without one of `gemini.judgment`'s model ids in `standards/model-roles.json`, or that names `git push`, `gh pr create` or `rm -r`. A sentence that only forbids one of those three is refused too: the hard-rules file already forbids them, so drop it. A build without the use line is refused as before, and the refusal ends with this form.
+The second line, on a line of its own, is what makes a brief a proof: check 6 then takes the place of check 3. It and the baseline line count only in the task itself or in a file the task assigns with `Read and follow`, and only there:
+
+- before the first line that holds three backticks or three tildes, wherever they stand in it;
+- at the left edge: no leading space or tab, no `>`. One list mark or emphasis marks may wrap the line, in any case.
+
+A `Read and follow` that assigns a file with the form follows the same two rules. So a quoted, indented or fenced example never opens the build check, and a form placed after a code block is refused.
+
+Check 6 refuses a proof without a `Baseline, measured` line that holds a number, without the whole hard-rules file (named or pasted), without one of `gemini.judgment`'s model ids in `standards/model-roles.json`, or that names `git push`, `gh pr create` or `rm -r`. A sentence that only forbids one of those three is refused too: the hard-rules file already forbids them, so drop it. A build without the use line is refused as before, and the refusal ends with this form.
 
 A parsed dispatch with no Antigravity child is never refused, whatever its size. The gate always parses hook input up to 32 MiB, about twice the largest batch the T3 schema allows (20 `create_threads` entries × 120,000 characters, each at most six JSON characters), and checks only the Antigravity children. Hook input past 32 MiB, or input that doesn't parse, can't be read for provider ids, so the gate decides from the raw text: it scans all of it for any JSON spelling of `antigravity`, each letter as itself in either case or as a `\uXXXX` escape (`\u0061ntigravity`). With none, no string in the input can name an Antigravity provider, so it allows. With one, it denies under fail closed.
 
