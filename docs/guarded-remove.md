@@ -92,7 +92,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). |
-| `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, read with no token. Its shared files in the hub's `blobs/` go with it when nothing else links them. |
+| `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
@@ -704,6 +704,23 @@ The row is eligible only when all of these hold. Anything the tool cannot judge 
    the snapshot must be a row of that listing that names the same blob (`lfs.oid` for a large file, else
    `oid`), the same size and, for a shared file, the same `xetHash`. A file that is not in the listing (a
    local fine-tune, an edit) refuses. A blob that no snapshot reaches must fit a row of a listed commit.
+
+   Listed is not downloadable: a gated model answers its listing with 200 and no token, while its files
+   need a login that accepted its terms. So, also with no login, the tool reads
+   `https://huggingface.co/api/models/<org>/<name>/revision/<commit>` for each commit and requires
+   `private`, `gated` and `disabled` to be exactly `false` (missing, `"auto"`, `"manual"` or anything else
+   refuses), and sends one HEAD for each file's `https://huggingface.co/<org>/<name>/resolve/<commit>/<path>`
+   without following redirects. 200 and 302 (the CDN for a large file) count; a 307 or 308 counts only when it
+   points back to `huggingface.co` (the hub's own resolve cache, for a small file); 401, 403, 404 and anything
+   else refuse. A copy that only a login can fetch again stays.
+
+   The client's own small files are read before they go. `trees/<commit>.json` must parse as
+   `{"format_version": 1, "files": {...}}` and hold only rows that match the public listing for that
+   commit: `size` and `blob_id` (the `oid`), plus `lfs_sha256`, `lfs_size` and `xet_hash` for a large file,
+   and no other field. A tree cache for a commit with no snapshot is checked against that commit's
+   listing. A shared file's `.lock` must be empty, and every line of its `.refs` must be
+   `<models|datasets|spaces>--<name>/blobs/<blob name>`, each ending in a newline. Anything else refuses the
+   row and names the file.
 5. **Shared files.** A shared file is `<hub>/blobs/<2 hex>/<64 hex>`, named by its Xet hash (not a
    sha256), with an empty `<hash>.lock` and a `<hash>.refs` beside it. The tool scans every link in every
    other `models--*`, `datasets--*` and `spaces--*` folder under the hub and asks the kernel where each one
@@ -712,6 +729,9 @@ The row is eligible only when all of these hold. Anything the tool cannot judge 
    STAYS and the row is still eligible; the reason says how many shared files and bytes stay and for whom.
    When two rows in one manifest share a file, it goes with the last of them, and only when every one of
    them is eligible (and, at apply, removed first). Its `.lock` and `.refs` go with it.
+   The same scan follows each link from another folder one hop at a time: a link whose chain passes
+   through this model's own `blobs/` refuses the row (`... links into this model's blobs/ and would
+   dangle`), because that folder would break when this one goes.
    - What `.refs` means: one line per link that uses the file, as `<folder>/blobs/<name>`. It is not
      trusted alone: on the M4, three `.refs` files name folders that no longer exist (their shared files are
      gone too), so it can be stale in both directions.
@@ -735,9 +755,10 @@ Bytes: the preview counts the folder's allocated blocks plus every shared file t
 its `.lock` and `.refs`, so the number can be compared with `df` after apply. A shared file that stays, or
 that goes with a later row, is not counted on this row.
 
-Apply reruns everything in its own preview pass (the listings are read again and every file is hashed
-again), and refuses the whole apply if any row's proof, or the set of shared files that go with it,
-changed: a new user of a shared file that appeared after the preview keeps it. Then, per row: the busy
+Apply reruns everything in its own preview pass (the listings, the revision and the download HEADs are read
+again and every file is hashed again), and refuses the whole apply if any row is no longer eligible (a
+model that turned gated or private after the preview) or its proof, or the set of shared files that go with
+it, changed: a new user of a shared file that appeared after the preview keeps it. Then, per row: the busy
 check, the bound folder against the preview (root, ruling hash, the hub folder's identity, the tree
 identity), the folder's removal with each regular file unlinked only while its stat still equals the one
 the proof hashed, then one more scan for users. A shared file that a folder started to link, that has a new
@@ -1096,8 +1117,10 @@ file contents at preview and again in apply's checks; the removal itself compare
 inode, size and mtime, so a rewrite that keeps the size and restores the mtime in between is not
 seen.
 
-`hub-model` needs network access to `huggingface.co`. Its listing shows what the hub serves for that commit,
-not who can download it: a gated model (for example one that asks you to accept its terms) answers the
-listing with 200 and no token, but its files need a login that accepted the terms. A link to a shared file
-from outside the hub's `models--*`, `datasets--*` and `spaces--*` folders is not scanned. A folder that
+`hub-model` needs network access to `huggingface.co` and a Python that can verify its certificate. A
+python.org framework build with no CA file installed cannot; the refusal then names the interpreter
+(`cannot verify the TLS certificate ... with the Python at <path>`). Homebrew's
+`/opt/homebrew/bin/python3` can. A link to a shared file or into a model's `blobs/` from outside the hub's
+`models--*`, `datasets--*` and `spaces--*` folders (for example an old `local_dir` download that linked into
+the cache) is not scanned. A folder that
 starts to link a shared file in the instant between the last scan and the unlink is not seen.

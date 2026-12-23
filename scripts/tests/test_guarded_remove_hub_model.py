@@ -51,11 +51,16 @@ def xet_hash(data):
 
 
 class Listing(http.server.BaseHTTPRequestHandler):
-    """Serves server.routes[path] = (status, headers, body) or a callable(handler); 404 otherwise."""
+    """Serves server.routes[path] (GET) or server.routes['HEAD', path] = (status, headers, body) or a
+    callable(handler); 404 otherwise."""
 
-    def do_GET(self):  # noqa: N802 (http.server API)
+    def do_HEAD(self):  # noqa: N802 (http.server API)
+        self.do_GET(head=True)
+
+    def do_GET(self, head=False):  # noqa: N802 (http.server API)
         self.server.seen.append((self.path, dict(self.headers)))
-        route = self.server.routes.get(self.path)
+        self.server.methods.append(('HEAD' if head else 'GET', self.path))
+        route = self.server.routes.get(('HEAD', self.path) if head else self.path)
         if callable(route):
             route = route(self)
             if route is None:
@@ -66,7 +71,8 @@ class Listing(http.server.BaseHTTPRequestHandler):
             self.send_header(key, value)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if not head:
+            self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -89,7 +95,7 @@ class HubModelTests(unittest.TestCase):
         for name in ('rm', 'trash', 'mv', 'rmdir'):
             self.stub(name, f'echo {name} >> "{self.marker}"; exit 99')
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Listing)
-        self.server.routes, self.server.seen = {}, []
+        self.server.routes, self.server.seen, self.server.methods = {}, [], []
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
@@ -203,9 +209,39 @@ class HubModelTests(unittest.TestCase):
                              'path': '/'.join(path.split('/')[:depth])})
         if serve:
             self.serve(org, name, commit, rows)
+        self.downloadable(org, name, commit, rows)
         (self.hub / '.locks' / folder.name).mkdir(exist_ok=True)
         (self.hub / '.locks' / folder.name / 'fixture.lock').write_text('')
         return folder, rows
+
+    def revision_path(self, org, name, commit):
+        return f'/api/models/{org}/{name}/revision/{commit}'
+
+    def resolve_path(self, org, name, commit, path):
+        return f'/{org}/{name}/resolve/{commit}/{path}'
+
+    def downloadable(self, org, name, commit, rows, **flags):
+        """Answer like the real hub for a public model: the revision says private, gated and disabled are
+        false, a small file's resolve answers 307 back to the hub, a large one's 302 to a CDN."""
+        info = {'id': f'{org}/{name}', 'sha': commit, 'private': False, 'gated': False, 'disabled': False, **flags}
+        self.server.routes[self.revision_path(org, name, commit)] = (200, {}, json.dumps(info).encode())
+        for row in rows:
+            if row['type'] == 'file':
+                where = (f'https://cdn.example/xet/{row["xetHash"]}' if 'lfs' in row else
+                         f'/api/resolve-cache/models/{org}/{name}/{commit}/{row["path"]}')
+                self.server.routes['HEAD', self.resolve_path(org, name, commit, row['path'])] = (
+                    302 if 'lfs' in row else 307, {'Location': where}, b'')
+
+    def tree_cache(self, rows):
+        """trees/<commit>.json as the hub client writes it, from listing rows."""
+        files = {}
+        for row in rows:
+            if row['type'] == 'file':
+                held = {'size': row['size'], 'blob_id': row['oid']}
+                if 'lfs' in row:
+                    held.update(lfs_sha256=row['lfs']['oid'], lfs_size=row['size'], xet_hash=row['xetHash'])
+                files[row['path']] = held
+        return {'format_version': 1, 'files': files}
 
     def shared_path(self, data):
         return self.hub / 'blobs' / xet_hash(data)[:2] / xet_hash(data)
@@ -266,8 +302,13 @@ class HubModelTests(unittest.TestCase):
                 self.assertFalse(os.path.lexists(str(path) + suffix), f'{path.name}{suffix} should be gone')
         self.assertTrue((self.hub / '.locks' / folder.name).is_dir(), '.locks is left alone')
         self.assertFalse(self.marker.exists(), 'the tool must never shell out to rm, trash, mv or rmdir')
-        # Exactly the snapshot's commit was asked for, and no token, cookie or login header was sent.
-        self.assertEqual({path for path, _ in self.server.seen}, {self.listing_path('acme', 'speech', COMMIT)})
+        # Exactly the snapshot's commit was asked for (listing, revision, one HEAD per file), at preview and again at
+        # apply, and no token, cookie or login header was sent.
+        expected = {('GET', self.listing_path('acme', 'speech', COMMIT)),
+                    ('GET', self.revision_path('acme', 'speech', COMMIT))}
+        expected |= {('HEAD', self.resolve_path('acme', 'speech', COMMIT, path)) for path in files}
+        self.assertEqual(set(self.server.methods), expected)
+        self.assertEqual(len(self.server.methods), 2 * len(expected))
         for _, headers in self.server.seen:
             self.assertFalse({key.lower() for key in headers} & {'authorization', 'cookie', 'x-hf-token'})
         receipts = [json.loads(line) for line in
@@ -283,9 +324,10 @@ class HubModelTests(unittest.TestCase):
         self.assertFalse(folder.exists())
 
     def test_hub_client_metadata_is_accepted(self):
-        folder, _ = self.model()
+        folder, rows = self.model(shared=('model.safetensors',), extra_rows=[
+            {'type': 'file', 'oid': git_oid(b'not downloaded'), 'size': 14, 'path': 'README.md'}])
         (folder / 'trees').mkdir()
-        (folder / 'trees' / f'{COMMIT}.json').write_text('{"format_version": 1, "files": {}}')
+        (folder / 'trees' / f'{COMMIT}.json').write_text(json.dumps(self.tree_cache(rows), indent=1))
         no_exist = folder / '.no_exist' / COMMIT
         no_exist.mkdir(parents=True)
         (no_exist / 'added_tokens.json').write_text('')  # a token name, but an empty marker holds nothing
@@ -311,8 +353,10 @@ class HubModelTests(unittest.TestCase):
         (folder / 'blobs' / git_oid(old)).write_bytes(old)
         self.serve('acme', 'speech', COMMIT, rows)
         self.assert_refused(self.entry(folder), f'blobs/{git_oid(old)} is reached by no snapshot and fits no row')
-        self.serve('acme', 'speech', COMMIT, rows + [{'type': 'file', 'oid': git_oid(old), 'size': len(old),
-                                                      'path': 'old/config.json'}])
+        old_row = {'type': 'file', 'oid': git_oid(old), 'size': len(old), 'path': 'old/config.json'}
+        self.serve('acme', 'speech', COMMIT, rows + [old_row])
+        self.assert_refused(self.entry(folder), 'the download of old/config.json at c0ffee000000 answered HTTP 404')
+        self.downloadable('acme', 'speech', COMMIT, [old_row])
         _, applied = self.apply([self.entry(folder)])
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
 
@@ -341,6 +385,143 @@ class HubModelTests(unittest.TestCase):
         (folder / 'snapshots' / COMMIT / 'adapter.bin').symlink_to('../../blobs/' + git_oid(tuned))
         self.serve('acme', 'speech', COMMIT, rows)
         self.assert_refused(self.entry(folder), 'adapter.bin is not in the public listing of acme/speech')
+
+    def test_a_readable_listing_with_restricted_downloads_refuses(self):
+        # The real gated case: the listing answers 200 with no token, but the files need a login.
+        folder, rows = self.model(shared=('model.safetensors',))
+        for flags, needle in (({'gated': 'auto'}, 'not downloadable by anyone (gated is "auto", not false)'),
+                              ({'gated': 'manual'}, 'gated is "manual"'),
+                              ({'private': True}, 'private is true'),
+                              ({'disabled': True}, 'disabled is true'),
+                              ({'gated': None}, 'gated is null')):
+            with self.subTest(flags=flags):
+                self.downloadable('acme', 'speech', COMMIT, rows, **flags)
+                self.assert_refused(self.entry(folder), needle)
+        with self.subTest('a missing flag'):
+            self.server.routes[self.revision_path('acme', 'speech', COMMIT)] = (
+                200, {}, json.dumps({'sha': COMMIT, 'private': False, 'gated': False}).encode())
+            self.assert_refused(self.entry(folder), 'disabled is null')
+        with self.subTest('the revision answers 401'):
+            self.server.routes[self.revision_path('acme', 'speech', COMMIT)] = (401, {}, b'')
+            self.assert_refused(self.entry(folder), 'answered HTTP 401: the model is gated')
+        for status, location, needle in ((401, None, 'answered HTTP 401 with no login'),
+                                         (403, None, 'answered HTTP 403 with no login'),
+                                         (404, None, 'answered HTTP 404 with no login'),
+                                         (500, None, 'answered HTTP 500 with no login'),
+                                         (307, 'https://elsewhere.example/x', 'redirects (307) away from the hub'),
+                                         (308, 'https://elsewhere.example/x', 'redirects (308) away from the hub')):
+            with self.subTest(status=status):
+                self.downloadable('acme', 'speech', COMMIT, rows)
+                self.server.routes['HEAD', self.resolve_path('acme', 'speech', COMMIT, 'config.json')] = (
+                    status, {'Location': location} if location else {}, b'')
+                self.assert_refused(self.entry(folder), f'the download of config.json at c0ffee000000 {needle}')
+
+    def test_a_gated_listing_that_hides_hashes_says_gated(self):
+        # A gated listing answers 200 but masks a large file's sha256 and xet hash with '*'.
+        folder, rows = self.model(serve=False)
+        masked = [dict(row, lfs=dict(row['lfs'], oid='*' * 64), xetHash='*' * 64) if 'lfs' in row else row
+                  for row in rows]
+        self.serve('acme', 'speech', COMMIT, masked)
+        self.assert_refused(self.entry(folder), 'hides the hash of model.safetensors, as it does for a gated model')
+        with self.subTest('the gated revision is reported first'):
+            self.downloadable('acme', 'speech', COMMIT, rows, gated='manual')
+            self.assert_refused(self.entry(folder), 'acme/speech is not downloadable by anyone (gated is "manual"')
+            self.assertNotIn(('GET', self.listing_path('acme', 'speech', COMMIT)), self.server.methods[-1:])
+
+    def test_a_certificate_failure_names_the_interpreter(self):
+        folder, _ = self.model()
+        error = self.module.urllib.error.URLError(self.module.ssl.SSLCertVerificationError(
+            1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed'))
+        with mock.patch.object(self.module.urllib.request.OpenerDirector, 'open', side_effect=error):
+            result = self.assert_refused(self.entry(folder), 'cannot verify the TLS certificate')
+        self.assertIn(sys.executable, self.rows(result)[0][4])
+        self.assertIn('/opt/homebrew/bin/python3', self.rows(result)[0][4])
+
+    def test_a_link_from_another_folder_into_this_models_blobs_refuses(self):
+        folder, _ = self.model()
+        project = self.hub / 'models--other--alias' / 'snapshots' / OTHER_COMMIT
+        project.mkdir(parents=True)
+        (project / 'model.safetensors').symlink_to(f'../../../{folder.name}/blobs/{sha256(WEIGHTS)}')
+        self.assert_refused(self.entry(folder), "models--other--alias/snapshots/" + OTHER_COMMIT +
+                            "/model.safetensors links into this model's blobs/ and would dangle")
+        with self.subTest('through another link first'):
+            (project / 'model.safetensors').unlink()
+            (project / 'hop').symlink_to(f'../../../{folder.name}/blobs/{git_oid(b"{}")}')
+            (project / 'via-hop').symlink_to('hop')
+            (project / 'hop').unlink()
+            (project / 'hop').symlink_to(f'../../../{folder.name}/blobs/{sha256(WEIGHTS)}')
+            self.assert_refused(self.entry(folder), 'would dangle')
+        with self.subTest("the model's own links are fine"):
+            shutil.rmtree(self.hub / 'models--other--alias')
+            _, applied = self.apply([self.entry(folder)])
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+
+    def test_a_model_that_turns_gated_after_the_preview_is_kept(self):
+        folder, rows = self.model(shared=('model.safetensors',))
+        manifest = [self.entry(folder)]
+        preview = self.run_tool(manifest)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.downloadable('acme', 'speech', COMMIT, rows, gated='auto')
+        applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertIn('tree or verdict changed since preview', applied.stderr)
+        self.assertTrue(folder.is_dir())
+        self.assertTrue(self.shared_path(WEIGHTS).is_file())
+
+    def test_the_tree_cache_must_match_the_listing(self):
+        folder, rows = self.model(shared=('model.safetensors',))
+        (folder / 'trees').mkdir()
+        cache = folder / 'trees' / f'{COMMIT}.json'
+        good = self.tree_cache(rows)
+        local = {'size': 3, 'blob_id': git_oid(b'abc')}
+        for name, data, needle in (
+                ('an extra row', {**good, 'files': {**good['files'], 'local.bin': local}},
+                 'holds a row that does not match the public listing (local.bin)'),
+                ('a changed row', {**good, 'files': {**good['files'], 'config.json': local}},
+                 'holds a row that does not match the public listing (config.json)'),
+                ('an extra field', {**good, 'files': {**good['files'], 'config.json': dict(
+                    good['files']['config.json'], note='x')}},
+                 'holds a row that does not match the public listing (config.json)'),
+                ('an extra key', {**good, 'note': 'x'}, 'is not a format_version 1 tree cache'),
+                ('another format', {**good, 'format_version': 2}, 'is not a format_version 1 tree cache')):
+            with self.subTest(name):
+                cache.write_text(json.dumps(data))
+                self.assert_refused(self.entry(folder), f'trees/{COMMIT}.json ' + needle.split(' (')[0])
+        with self.subTest('extra text'):
+            cache.write_text(json.dumps(good) + '\nlocal notes')
+            self.assert_refused(self.entry(folder), f'trees/{COMMIT}.json is not JSON')
+        with self.subTest('a tree cache for a commit with no snapshot is checked against its own listing'):
+            cache.write_text(json.dumps(good))
+            other = folder / 'trees' / f'{OTHER_COMMIT}.json'
+            other.write_text(json.dumps(good))
+            self.serve('acme', 'speech', OTHER_COMMIT, [])
+            self.downloadable('acme', 'speech', OTHER_COMMIT, [])
+            self.assert_refused(self.entry(folder), f'trees/{OTHER_COMMIT}.json holds a row that does not match')
+            other.unlink()
+        _, applied = self.apply([self.entry(folder)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+
+    def test_shared_lock_and_refs_are_read_before_they_go(self):
+        folder, _ = self.model(shared=('model.safetensors',))
+        path = self.shared_path(WEIGHTS)
+        lock, refs = path.parent / (path.name + '.lock'), path.parent / (path.name + '.refs')
+        real_refs = refs.read_bytes()
+        with self.subTest('a lock that is not empty'):
+            lock.write_text('pid 123')
+            self.assert_refused(self.entry(folder), f'{path.name[:12]}.lock is not empty')
+            lock.write_text('')
+        for name, data in (('extra text', real_refs + b'kept for later\n'),
+                           ('no final newline', real_refs[:-1]),
+                           ('a blank line', real_refs + b'\n'),
+                           ('a path out of the hub', b'../../elsewhere/blobs/' + b'a' * 64 + b'\n'),
+                           ('another folder kind', b'notes--a--b/blobs/' + b'a' * 64 + b'\n')):
+            with self.subTest(name):
+                refs.write_bytes(data)
+                self.assert_refused(self.entry(folder), f'{path.name[:12]}.refs holds a line that is not')
+        refs.write_bytes(real_refs + f'datasets--x--y/blobs/{"b" * 40}\n'.encode())
+        _, applied = self.apply([self.entry(folder)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(os.path.lexists(refs) or os.path.lexists(lock))
 
     def test_a_listing_row_that_disagrees_refuses(self):
         folder, rows = self.model(serve=False, shared=('model.safetensors',))
@@ -399,7 +580,8 @@ class HubModelTests(unittest.TestCase):
         self.serve('acme', 'speech', COMMIT, public)
         self.serve('acme', 'speech', OTHER_COMMIT, [])
         self.assert_refused(self.entry(folder), 'config.json differs from the public listing')
-        self.assertEqual([p for p, _ in self.server.seen], [self.listing_path('acme', 'speech', COMMIT)])
+        self.assertEqual([p for p, _ in self.server.seen], [self.revision_path('acme', 'speech', COMMIT),
+                                                            self.listing_path('acme', 'speech', COMMIT)])
 
     def test_a_kept_model_refuses(self):
         for name in ('models--BAAI--bge-large-en-v1.5', 'models--baai--BGE-Large-EN-v1.5'):
