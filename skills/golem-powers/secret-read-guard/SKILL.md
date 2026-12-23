@@ -217,17 +217,33 @@ Owner ruling, 23 Dec 2026: a secret lives outside every repo folder, under
 `~/.config/<tool>/`, never in one, git-ignored or not. `hooks/secret_write.py`
 refuses a write whose target lies in a Git working tree (linked worktrees and
 ignored folders included) when the target is a listed secret name (except
-`.mcp.json`, judged by content), or the new text holds a real-looking
-credential: a provider format, a Stripe/GitLab/Supabase/Google key, a private
-key, a URL password, or a credential-named key with a mixed letters-and-digits
-value. Covered: Write, Edit/MultiEdit (new text), NotebookEdit, Codex
-`apply_patch` (added lines; it reaches the guard through tmp-block's existing
-Codex registration), and shell redirects, heredocs, `tee`, `cp`/`mv`/`ln`/
-`install`, `sed -i`. Not credentials: `$VAR`, `<your-key>`, `process.env.X`,
-empty names, hex hashes and commit ids, and invented keys (the placeholder
-form above, marker words, a `...` cut, repeated or ascending characters, or a
-key assembled at run time). Read rules run first; deleting or emptying a
-secret file already there stays allowed. Measure with
+`.mcp.json`, judged by content, and any name ending in `.example`, `.sample`
+or `.template`, such as `.env.dev.example`, whose content is still judged), or
+the new text holds a real-looking credential: a provider format, a
+Stripe/GitLab/Supabase/Google key, a private key, a URL password, or a
+credential-named key with a mixed letters-and-digits value. Covered: Write,
+Edit/MultiEdit (new text), NotebookEdit, Codex `apply_patch` (added lines),
+and shell redirects, heredocs, `tee`, `cp`/`mv`/`ln`/`install`, `sed -i`.
+A Codex patch reaches the guard through tmp-block's existing Codex
+registration, checked inside the adapter once per patch (no extra process),
+and it also gets the provider-value scan from "What it refuses" over its whole
+input, context and removed lines included, wherever it writes.
+
+The credential-named rule (only that rule) skips a value that is a number
+(floats and exponents too), a hostname, or a scheme name after
+`Authorization` (`AWS4-HMAC-SHA256`), and a key whose credential word is
+followed by `_id`, `_name`, `_domain`, `_url`, `_uri`, `_type`, `_hint`,
+`_count` or a `_per_` (`clientId`, `CookieName` too). `token` counts only as a
+whole word of the key name, so `tokenizer` does not. A provider format, a
+private key or a URL password is refused under every key name.
+
+Not credentials: `$VAR`, `<your-key>`, `process.env.X`, empty names, hex
+hashes and commit ids, and invented keys: the placeholder form above, a body
+holding one of the words example, fake, dummy, placeholder, redacted, your,
+here, changeme, replace, sample, mock, invalid, xxxx or test (any case), a
+`...` cut, few distinct characters (a short unit repeated), a run of six
+ascending characters, or a key assembled at run time. Read rules run first;
+deleting or emptying a secret file already there stays allowed. Measure with
 `python3 scripts/measure-repo-writes.py [repo]` (paths and rules only).
 
 ## Session folders are off limits

@@ -142,6 +142,12 @@ REFUSED = {
     "bash-cd-then-write": ("claude", "Bash", lambda w: {"command": "cd config && echo DEMO=1 > .env.production"}),
     # `sed` on a secret NAME is refused by the read rule first (unchanged).
     "bash-sed-in-place": ("claude", "Bash", lambda w: {"command": f"sed -i '' 's/x = 1/token = \"{KEY}\"/' src/app.ts"}),
+    "subscript-assignment": ("claude", "Write", lambda w: {"file_path": str(w["repo"] / "src/cfg.py"),
+                                                           "content": f"cfg['api_key'] = '{KEY}'\n"}),
+    "bash-var-set-in-command": ("claude", "Bash", lambda w: {
+        "command": f'K={KEY}; echo "SERVICE_TOKEN=$K" > src/a.sh'}),
+    "bash-printf-argument": ("claude", "Bash", lambda w: {
+        "command": f"printf 'SERVICE_TOKEN=%s\\n' {KEY} > src/b.sh"}),
     "codex-bash-env": ("codex", "Bash", lambda w: {"command": "echo DEMO=1 > .env"}),
     "codex-bash-credential": ("codex", "Bash", lambda w: {
         "command": f"cat > src/settings.py <<'EOF'\napi_key: {KEY}\nEOF"}),
@@ -241,6 +247,10 @@ UNCHANGED = {
         "file_path": str(w["repo"] / ".mcp.json"),
         "content": '{"mcpServers": {"demo": {"command": "demo-mcp", "env": {"DEMO_TOKEN": "${DEMO_TOKEN}"}}}}\n'}),
     "ordinary-write": ("claude", "Bash", lambda w: {"command": "echo hello > notes.txt"}),
+    # Single quotes keep `$K` as typed, so the file gets the reference, not the value.
+    "single-quoted-reference": ("claude", "Bash", lambda w: {
+        "command": f"K={KEY}; echo 'SERVICE_TOKEN=$K' > src/c.sh"}),
+    "printf-format-only": ("claude", "Bash", lambda w: {"command": "printf 'count=%s\\n' 42 > src/d.txt"}),
 }
 
 
@@ -270,3 +280,71 @@ def test_a_link_out_of_the_repo_is_judged_by_where_it_lands(world):
     (world["repo"] / "outside").symlink_to(world["home"] / "notes")
     target = str(world["repo"] / "outside/z.env")
     assert decide(world, "Write", {"file_path": target, "content": "DEMO=1\n"})[0] == "allow"
+
+
+# --- Review round 1: templates, name-rule skips, refusal text -------------------
+
+@pytest.mark.parametrize("name", [".env.dev.example", ".env.local.example", ".env.test.sample",
+                                  "config/.env.prod.template"])
+def test_a_template_is_no_secret_by_name_but_its_content_is_judged(world, name):
+    target = str(world["repo"] / name)
+    assert decide(world, "Write", {"file_path": target, "content": "OPENAI_API_KEY=\nDEMO_FLAG=1\n"})[0] == "allow"
+    assert decide(world, "Write", {"file_path": target, "content": f"OPENAI_API_KEY={KEY}\n"})[0] == "deny"
+
+
+# Each key and value was refused by the name rule before (real corpus shapes,
+# values invented). The skip is for the name rule only.
+NAME_RULE_SKIPS = {
+    "float": ("token_price", "3.7516429850000002e-06"),
+    "scheme-name": ("Authorization", "AWS4-HMAC-SHA256"),
+    "hostname": ("auth_host", "tenant7k2.eu1.authhost9.io"),
+    "tokenizer-word": ("tokenizer", "gpt-4.1-turbo-2024"),
+    "id": ("auth_user_id", KEY),
+    "camel-id": ("oauthClientId", KEY),
+    "name": ("secret_name", KEY),
+    "camel-name": ("CookieName", KEY),
+    "domain": ("auth.domain", KEY),
+    "url": ("token_url", KEY),
+    "camel-url": ("tokenUrl", KEY),
+    "uri": ("auth_uri", KEY),
+    "type": ("token_type", KEY),
+    "camel-type": ("apiKeyType", KEY),
+    "hint": ("id_token_hint", KEY),
+    "count": ("api_key_count", KEY),
+    "per": ("cost_per_token", KEY),
+}
+STRIPE_SHAPE = "sk_" + "live_" + KEY
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+@pytest.mark.parametrize("case", sorted(NAME_RULE_SKIPS))
+def test_name_rule_skip_allows(world, case, host):
+    name, value = NAME_RULE_SKIPS[case]
+    text = f'{name}: "{value}"'
+    if host == "claude":
+        result = decide(world, "Write", {"file_path": str(world["repo"] / "src/settings.yaml"), "content": text + "\n"})
+    else:
+        result = decide(world, "apply_patch", {"command": patch(add_file("src/settings.yaml", text))}, "codex")
+    assert result[0] == "allow", (case, host)
+
+
+@pytest.mark.parametrize("shape", ["provider", "private-key", "url-password"])
+@pytest.mark.parametrize("case", sorted(NAME_RULE_SKIPS))
+def test_name_rule_skip_still_refuses_real_shapes(world, case, shape):
+    name, _ = NAME_RULE_SKIPS[case]
+    if shape == "provider":
+        text = f'{name}: "{STRIPE_SHAPE}"\n'
+    elif shape == "url-password":
+        text = f'{name}: "https://svc:{KEY}@db.internal/app"\n'
+    else:
+        text = f"{name}: |\n  -----BEGIN " + "PRIVATE KEY-----\n" + "".join(f"  {invented(64)}\n" for _ in range(3))
+    result = decide(world, "Write", {"file_path": str(world["repo"] / "src/settings.yaml"), "content": text})
+    assert result[0] == "deny", (case, shape)
+
+
+def test_refusal_text_by_rule(world):
+    _, by_name = decide(world, "Write", {"file_path": str(world["repo"] / ".env"), "content": "DEMO=1\n"})
+    _, by_content = decide(world, "Write", {"file_path": str(world["repo"] / "src/k.py"), "content": f"token={KEY}"})
+    assert "Invented keys" not in by_name and "inside a Git working tree" in by_name
+    assert "wrong refusal: report it to the lead" in by_content
+    assert "rename" not in (by_name + by_content).lower()

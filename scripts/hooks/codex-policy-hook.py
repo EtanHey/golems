@@ -494,6 +494,32 @@ def guardian_batch():
     return result
 
 
+def secret_patch_denial(items):
+    """secret-read-guard's value scan and secret-in-repo write check for a patch.
+
+    Codex registers secret-read-guard on Bash only, and a new codex_hosts entry
+    needs the owner's trust on each Mac, so a patch reaches the guard through
+    tmp-block, which is registered on apply_patch. It runs here, in the adapter
+    process, once per patch: no extra Python start per call
+    (test_patch_policy_process_count_is_bounded).
+    """
+    patch = next((item for item in items if item["tool_name"] == "apply_patch"), None)
+    if patch is None:
+        return None
+    raw = json.dumps(patch)
+    module = load_parser(TARGETS["secret-read-guard"], "codex_secret_patch")
+    values = load_parser("skills/golem-powers/_shared/secret_values.py", "codex_patch_value_kinds")
+    output = StringIO()
+    with redirect_stdout(output):
+        reason = values.input_value_reason(patch["tool_input"])
+        if reason:
+            module.deny(reason, raw, "secret-value", include_reader_hint=False)
+        else:
+            module.allow_unless_secret_write(patch, raw)
+    result = json.loads(output.getvalue())
+    return result if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" else None
+
+
 def evaluate():
     started = time.monotonic()
     args = sys.argv[1:]
@@ -551,15 +577,12 @@ def evaluate():
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
-    jobs = [(TARGETS[gate], item) for item in items]
     if gate == "tmp-block":
-        # Codex registers secret-read-guard on Bash only, and a new codex_hosts
-        # entry needs the owner's trust on each Mac. A patch reaches it through
-        # this gate, which is already registered on apply_patch: its value scan
-        # and its secret-in-repo write check (secret_write.py).
-        jobs += [(TARGETS["secret-read-guard"], item) for item in items if item["tool_name"] == "apply_patch"]
-    for target, item in jobs:
-        command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / target), *mode]
+        refused = secret_patch_denial(items)
+        if refused:
+            return refused
+    for item in items:
+        command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / TARGETS[gate]), *mode]
         data = item
         if gate == "git-guardian" and item["tool_name"] == "apply_patch":
             data = guardian_inputs(item)

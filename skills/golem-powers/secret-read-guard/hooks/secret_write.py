@@ -35,13 +35,17 @@ RULE = "secret-in-repo"
 ADVICE = (
     "a secret never lives inside a repo folder, not even in a git-ignored file. "
     "Keep it outside, in ~/.config/<tool>/<name>.env, and load it per command in a subshell: "
-    "( set -a; . ~/.config/<tool>/<name>.env; set +a; <cmd> ). "
+    "( set -a; . ~/.config/<tool>/<name>.env; set +a; <cmd> )"
+)
+INVENTED_ADVICE = (
     "Invented keys for tests stay writable in the form the guard already treats as fake: "
     "a key body made only of EXAMPLE, FAKE, DUMMY, PLACEHOLDER or REDACTED words and one "
     "repeated filler character (the sk-ant- prefix, then EXAMPLE, then AAAA...), or a key assembled at run time "
     "('ghp_' + 'z' * 36)"
 )
-REASON = "it writes {what} to {path}, inside a Git working tree; " + ADVICE
+WRONG_REFUSAL = "A value that is no credential is a wrong refusal: report it to the lead"
+NAME_REASON = "it writes {what} to {path}, inside a Git working tree; " + ADVICE
+CONTENT_REASON = NAME_REASON + ". " + INVENTED_ADVICE + ". " + WRONG_REFUSAL
 
 # --- Credential shapes -------------------------------------------------------
 
@@ -126,9 +130,48 @@ def real_looking(value: str) -> bool:
     return words < 0.6 * sum(len(p) for p in pieces)
 
 
+_NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+# Any word of the key name holding one of these (token is matched as a whole
+# word below, so `tokenizer` and `max_tokens_x` do not count).
+_OTHER_WORD = re.compile(r"secret|passw(?:or)?d|pwd|apikey|credential|auth(?!or(?!i[sz]))|bearer|cookie", re.I)
+_PAIR_WORDS = {("api", "key"), ("access", "key"), ("private", "key")}
+# A credential word followed by one of these names something about the key,
+# not the key: client_id, CookieName, auth.domain, id_token_hint.
+_ABOUT_WORDS = frozenset("id ids name names domain domains url urls uri uris type types hint hints "
+                         "count counts".split())
+_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+_SCHEME_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+")  # AWS4-HMAC-SHA256
+_HOSTNAME = re.compile(r"(?=[^.]*[a-z])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}")
+
+
+def _credential_name(name: str) -> bool:
+    """A key name whose value is a credential: one of its words is a credential
+    word, and no word after it says the value is an id, name, url, count..."""
+    words = [w.lower() for w in _NAME_WORDS.findall(name)]
+    if "per" in words:
+        return False  # cost_per_token, requests_per_token
+    for i, word in enumerate(words):
+        span = 1
+        if word in ("token", "tokens") or _OTHER_WORD.search(word):
+            pass
+        elif (word, words[i + 1] if i + 1 < len(words) else "") in _PAIR_WORDS:
+            span = 2
+        else:
+            continue
+        return not any(later in _ABOUT_WORDS for later in words[i + span:])
+    return False
+
+
+def _named_value_skip(name: str, value: str) -> bool:
+    """Values that are no credential under any name (name rule only)."""
+    if _NUMBER.fullmatch(value) or _HOSTNAME.fullmatch(value):
+        return True
+    return "authoriz" in name.lower() and bool(_SCHEME_NAME.fullmatch(value))
+
+
 def _assigned_values(text: str):
-    """Values given to a credential-named key: NAME=value, "name": "value",
-    name: value, --name=value. Linear: each name is read once."""
+    """(name, value) pairs for a credential-looking key: NAME=value,
+    "name": "value", name: value, --name=value. Linear: each name is read once."""
     done = 0
     for match in _SECRET_WORD.finditer(text):
         if match.start() < done:
@@ -140,6 +183,8 @@ def _assigned_values(text: str):
             end += 1
         done = end
         j = end + 1 if end < len(text) and text[end] in "\"'" else end
+        if j < len(text) and text[j] == "]":
+            j += 1  # cfg['api_key'] = ...
         sep = _ASSIGN.match(text, j)
         if not sep:
             continue
@@ -158,7 +203,7 @@ def _assigned_values(text: str):
             value = text[j:stop]
             done = stop
         # Names inside a value already read are not read again (linear time).
-        yield value
+        yield text[start:end], value
 
 
 def credential_kind(text: str) -> str | None:
@@ -175,8 +220,10 @@ def credential_kind(text: str) -> str | None:
     for value in _url_passwords(text):
         if real_looking(value):
             return "password in a URL"
-    for value in _assigned_values(text):
-        if real_looking(value):
+    # Provider shapes, private keys and URL passwords above count under every
+    # key name; the skips below belong to the name-based rule only.
+    for name, value in _assigned_values(text):
+        if _credential_name(name) and not _named_value_skip(name, value) and real_looking(value):
             return "credential-named value"
     for match in re.finditer(r"(?i)\bbearer\s+([A-Za-z0-9+/=_.~-]{16,})", text):
         if real_looking(match.group(1)):
@@ -212,9 +259,16 @@ def repo_root(path: str, home: str) -> str | None:
 _COMMITTED_CONFIGS = frozenset((".mcp.json",))
 
 
+# Templates meant to be committed (.env.dev.example, .env.local.sample): not a
+# secret by name; their content is still judged.
+_TEMPLATE_ENDINGS = (".example", ".sample", ".template")
+
+
 def _secret_name(secrets, path: str) -> bool:
     spellings = (path, os.path.realpath(path))
     if all(os.path.basename(p).casefold() in _COMMITTED_CONFIGS for p in spellings):
+        return False
+    if all(os.path.basename(p).casefold().endswith(_TEMPLATE_ENDINGS) for p in spellings):
         return False
     return any(secrets.name_mentioned(p) for p in spellings)
 
@@ -227,10 +281,10 @@ def judge_target(secrets, home: str, path: str, text: str | None, *, emptying_ok
     if _secret_name(secrets, path):
         if emptying_ok and text is not None and not text.strip() and os.path.isfile(path):
             return None  # emptying a secret file that is already there
-        return REASON.format(what=f"a secret file by name ({os.path.basename(path)})", path=path)
+        return NAME_REASON.format(what=f"a secret file by name ({os.path.basename(path)})", path=path)
     kind = credential_kind(text) if text else None
     if kind:
-        return REASON.format(what=f"a real-looking credential ({kind})", path=path)
+        return CONTENT_REASON.format(what=f"a real-looking credential ({kind})", path=path)
     return None
 
 
@@ -339,13 +393,34 @@ _COPIER_VALUES = frozenset(("-t", "--target-directory", "-S", "--suffix", "-m", 
 _EMPTY_WRITERS = frozenset((":", "true"))
 
 
-def _echo_text(cmd, args):
-    words = [a for a in args if isinstance(a, str)]
+def _filled(ctx, word):
+    """`$NAME` filled from a literal this command assigned itself (K=v; echo $K).
+    Single-quoted words stay as typed; the environment is never read."""
+    import secret_shell
+    if "$" not in word or isinstance(word, ctx.parser._tokens._SingleQuotedWord):
+        return word
+
+    def known(match):
+        values = ctx.vars.get(match.group(1) or match.group(2))
+        if not values or not all(isinstance(v, str) and "$" not in v and "`" not in v for v in values):
+            return match.group(0)
+        return " ".join(values)
+    return secret_shell._VAR_RE.sub(known, word)
+
+
+def _echo_text(ctx, cmd, args):
+    words = [_filled(ctx, a) for a in args if isinstance(a, str)]
     if cmd == "echo":
         while words and re.fullmatch(r"-[neE]+", words[0]):
             words = words[1:]
         return " ".join(words)
-    return "\n".join(words)  # printf: the format and its arguments
+    # printf: the format with each %s filled in turn, then the format and its
+    # arguments one per line (as before).
+    text = ""
+    if words:
+        rest = iter(words[1:])
+        text = re.sub(r"%s", lambda _: next(rest, ""), words[0].replace("\\n", "\n").replace("\\t", "\t"))
+    return "\n".join([text, *words])
 
 
 def judge_shell(secrets, home: str, cwd: str, command: str) -> str | None:
@@ -395,7 +470,7 @@ def judge_shell(secrets, home: str, cwd: str, command: str) -> str | None:
         # bodies, piped echo text; "" for `> f`, `: > f`, `cat /dev/null > f`;
         # None when a program's output is unknown (`curl ... > f`, `cat a > f`).
         if cmd in ("echo", "printf"):
-            content = "\n".join([_echo_text(cmd, args)] + texts)
+            content = "\n".join([_echo_text(ctx, cmd, args)] + texts)
         elif texts or not cmd or cmd in _EMPTY_WRITERS or (cmd == "cat" and args == ["/dev/null"]):
             content = "\n".join(texts)
         else:
