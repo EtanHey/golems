@@ -46,12 +46,15 @@ function signingFixture() {
   const launcher = path.join(app, 'Contents/MacOS/JobLauncher');
   const preload = path.join(here, '../scripts/tests/lib/fake-job-signing.mjs');
   const args = ['--label', 'com.example.job', '--name', path.basename(app, '.app'), '--program', '/bin/echo',
-    '--out', out, '--icon', icon, '--sign', 'synthetic'];
+    '--out', out, '--icon', icon];
   const build = (version, failure = '', extra = []) => spawnSync(process.execPath,
-    ['--import', preload, cli, ...args, ...extra], {
+    ['--import', preload, cli, ...args, ...extra,
+      ...(extra.includes('--adhoc-for-test') || extra.includes('--sign') ? [] : ['--sign', 'synthetic'])], {
       encoding: 'utf8', env: { ...process.env, HOME: dir, TEST_BUILD: version, TEST_FAIL: failure },
     });
-  return { out, app, launcher, build };
+  const snapshot = () => readdirSync(app, { recursive: true }).sort()
+    .map(name => [name, lstatSync(path.join(app, name)).isFile() ? readFileSync(path.join(app, name)) : null]);
+  return { out, app, launcher, build, snapshot };
 }
 
 test('job signing failure leaves a clean output and identical arguments can retry', { skip: nativeReason }, () => {
@@ -69,11 +72,9 @@ test('job signing failure leaves a clean output and identical arguments can retr
 });
 
 test('job signing and verification failures preserve the old app until a successful rebuild', { skip: nativeReason }, () => {
-  const { out, app, launcher, build } = signingFixture();
+  const { out, app, launcher, build, snapshot } = signingFixture();
   const first = build('original');
   assert.equal(first.status, 0, first.stderr);
-  const snapshot = () => readdirSync(app, { recursive: true }).sort()
-    .map(name => [name, lstatSync(path.join(app, name)).isFile() ? readFileSync(path.join(app, name)) : null]);
   const before = snapshot();
   for (const failure of ['sign', 'verify']) {
     const result = build('replacement', failure);
@@ -87,6 +88,37 @@ test('job signing and verification failures preserve the old app until a success
   assert.equal(readFileSync(launcher, 'utf8'), 'replacement');
   assert.equal(readFileSync(path.join(app, 'Contents/test-signature'), 'utf8'), 'replacement');
   assert.deepEqual(readdirSync(out), [path.basename(app)]);
+});
+
+test('job signing preserves a Developer ID app on signer changes and accepts the same signer', { skip: nativeReason }, () => {
+  const { out, app, launcher, build, snapshot } = signingFixture();
+  const first = build('original');
+  assert.equal(first.status, 0, first.stderr);
+  const before = snapshot();
+  for (const extra of [['--adhoc-for-test'], ['--sign', 'other-team'], ['--sign', 'other-authority'], ['--sign', 'unknown']]) {
+    const result = build('replacement', '', extra);
+    assert.equal(result.status, 1, `expected refusal for ${extra.join(' ')}`);
+    assert.match(result.stderr, /signing identity/);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(readdirSync(out), [path.basename(app)]);
+  }
+  // Another selector for the same signer should work.
+  const replacement = build('replacement', '', ['--sign', 'alias']);
+  assert.equal(replacement.status, 0, replacement.stderr);
+  assert.equal(readFileSync(launcher, 'utf8'), 'replacement');
+  assert.deepEqual(readdirSync(out), [path.basename(app)]);
+});
+
+test('job signing refuses a rebuild when neither signature identifies its signer', { skip: nativeReason }, () => {
+  const { build, snapshot } = signingFixture();
+  const args = ['--sign', 'unknown'];
+  const first = build('original', '', args);
+  assert.equal(first.status, 0, first.stderr);
+  const before = snapshot();
+  const result = build('replacement', '', args);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot determine signing identity/);
+  assert.deepEqual(snapshot(), before);
 });
 
 test('job signing refuses to replace a different job or a symlink', { skip: nativeReason }, () => {
@@ -138,6 +170,8 @@ test('native sealed bundle, execution, signals and print-only adoption', { skip:
   const icon = readFileSync(path.join(app, 'Contents/Resources', info.CFBundleIconFile));
   assert.equal(icon.subarray(0, 4).toString(), 'icns');
   assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
+  const rebuilt = run(args);
+  assert.equal(rebuilt.status, 0, rebuilt.stderr);
   const executed = spawnSync(launcher, ['one space', '$(no shell)', ''], { cwd: dir, env: { ...process.env, JOB_TEST: 'kept' }, input: 'stdin survives\n', encoding: 'utf8' });
   assert.equal(executed.status, 37, executed.stderr);
   assert.equal(executed.stdout, `one space\n$(no shell)\n\nkept\n${dir}\nstdin survives\n`);

@@ -101,6 +101,21 @@ function verifiedInfo(app) {
   command('/usr/bin/codesign', ['--verify', '--strict', app]);
   return JSON.parse(command('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', path.join(app, 'Contents/Info.plist')]));
 }
+// Compare verified signatures, since --sign can select the same identity by different names.
+function signingIdentity(app) {
+  const result = spawnSync('/usr/bin/codesign', ['--display', '--verbose=4', app], { encoding: 'utf8' });
+  if (result.status === 0) {
+    // codesign writes display details to stderr, with the leaf authority first.
+    const team = /^TeamIdentifier=(.+)$/m.exec(result.stderr)?.[1];
+    const authority = /^Authority=(.+)$/m.exec(result.stderr)?.[1];
+    if (/^Signature=adhoc$/m.test(result.stderr)) {
+      if (!authority && team === 'not set') return 'adhoc';
+    } else if (authority && team && team !== 'not set') {
+      return `${team}\n${authority}`;
+    }
+  }
+  throw Error(`cannot determine signing identity of ${app}, refusing replacement`);
+}
 function checkRebuild(destination, id, options) {
   const previous = lstatSync(destination, { throwIfNoEntry: false, bigint: true });
   if (!previous) return;
@@ -109,7 +124,7 @@ function checkRebuild(destination, id, options) {
   if (info.CFBundleIdentifier !== id || info.CFBundleName !== options['--name'] ||
       info.CFBundleExecutable !== 'JobLauncher' || info.JobLauncherProgram !== options['--program'] ||
       info.JobLauncherTargetHost !== options['--for-host']) throw Error('existing app metadata differs');
-  return previous;
+  return { dev: previous.dev, ino: previous.ino, signer: signingIdentity(destination) };
 }
 
 export function buildJobApp(args) {
@@ -151,6 +166,7 @@ export function buildJobApp(args) {
     }
     command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], app]);
     command('/usr/bin/codesign', ['--verify', '--strict', app]);
+    if (previous && previous.signer !== signingIdentity(app)) throw Error('existing app signing identity differs, refusing replacement');
     // Node's rename cannot atomically replace a nonempty directory. After a swap
     // the old bundle is inside build, so normal scratch cleanup owns it.
     const publish = path.join(build, 'publish');

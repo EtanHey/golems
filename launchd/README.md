@@ -95,9 +95,11 @@ icon (default: plain blue placeholder), LSUIElement=true and bundle id
 inside a unique `.job-build-*` directory under `--out`. If signing or verification
 fails, retry the same command. The previous app stays in place. A successful
 rebuild atomically exchanges the verified bundle with the old one only when the
-old signature verifies and the identifier, name, launcher, program and target
-host match. It refuses symlinks and unrelated apps. Use a fresh output directory
-to review a build before replacing an installed artifact. The builder removes
+old signature verifies and the signing identity, identifier, name, launcher,
+program and target host match. It refuses symlinks and unrelated apps.
+If an older builder left a half-built bundle, confirm it is incomplete and
+remove it by hand once before retrying. Use a fresh output directory to
+review a build before replacing an installed artifact. The builder removes
 the staging directory and compiler scratch on success or failure.
 If cleanup also fails, both errors are reported and the original build error
 is preserved.
