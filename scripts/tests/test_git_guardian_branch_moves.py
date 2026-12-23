@@ -449,3 +449,14 @@ def test_r1_unknown_listing_options_do_not_get_the_pattern_waiver(repo):
     command = "git branch --list --no-lis --forc main HEAD~1 --format '*'"
     code, decision = hook(command, root, home)
     assert code == 2 and decision['decision'] == 'block'
+
+
+@pytest.mark.parametrize('args', [
+    "--list --no-lis --forc main HEAD~1 --format='*'",
+    "--forc main HEAD~1 --format='*'",
+    "--forc main HEAD~1 --format '*'",
+])
+def test_unknown_options_prevent_format_waiver(repo, args):
+    home, root = repo
+    code, decision = hook('git branch ' + args, root, home)
+    assert code == 2 and decision['decision'] == 'block'
