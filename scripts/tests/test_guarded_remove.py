@@ -160,6 +160,146 @@ class GuardedRemoveTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
 
+    def raw_fixture(self):
+        target = self.home / 'qa-inbox/session/clip.mov'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'abc')
+        ruling = self.home / 'approved.txt'
+        ruling.write_text(f'{target}\n')
+        entry = self.entry(target, 'drive-verified-raw', drive_id='file_1', parent_id='folder-2',
+                           size=3, md5=hashlib.md5(b'abc').hexdigest(), sha256=hashlib.sha256(b'abc').hexdigest(),
+                           ruling_file=str(ruling))
+        self.remote = dict(id='file_1', name='clip.mov', size='3', md5Checksum=entry['md5'],
+                           parents=['folder-2'], trashed=False)
+        self.original_reader = getattr(self.module, 'drive_metadata', None)
+        reader = mock.patch.object(self.module, 'drive_metadata', return_value=self.remote, create=True)
+        self.reader = reader.start()
+        self.addCleanup(reader.stop)
+        return target, ruling, entry
+
+    def test_drive_raw_preview_and_removal(self):
+        target, ruling, entry = self.raw_fixture()
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.reader.call_args_list, [mock.call('file_1')] * 3)
+        receipt = self.receipts()[-1]
+        self.assertEqual(receipt['verdict'], 'REMOVED')
+        self.assertEqual(receipt['drive_id'], 'file_1')
+        self.assertEqual(receipt['md5'], entry['md5'])
+        self.assertEqual(receipt['ruling_sha256'], hashlib.sha256(ruling.read_bytes()).hexdigest())
+
+    def test_drive_raw_remote_refusals(self):
+        target, _, entry = self.raw_fixture()
+        for key, wrong in [('id', 'other'), ('name', 'Clip.mov'), ('size', '4'), ('md5Checksum', '0' * 32),
+                           ('trashed', True), ('trashed', 0), ('parents', ['wrong']),
+                           ('parents', ['folder-2', 'other'])]:
+            with self.subTest(key=key, wrong=wrong):
+                self.reader.return_value = dict(self.remote, **{key: wrong})
+                self.assert_refused(entry, key)
+        for key in self.remote:
+            with self.subTest(missing=key):
+                self.reader.return_value = {k: v for k, v in self.remote.items() if k != key}
+                self.assert_refused(entry, key)
+        self.reader.return_value = None
+        self.assert_refused(entry, 'Drive')
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_transport_refusals(self):
+        _, _, entry = self.raw_fixture()
+        with mock.patch.object(self.module, 'drive_metadata', self.original_reader):
+            for body in ('exit 1', 'exit 0', 'echo invalid'):
+                self.stub('node', body)
+                self.assert_refused(entry, 'Drive')
+            with mock.patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('node', 45)):
+                with self.assertRaisesRegex(self.module.Refused, 'Drive'):
+                    self.module.drive_metadata('file_1')
+
+    def test_drive_raw_local_refusals(self):
+        target, ruling, entry = self.raw_fixture()
+        for key, value in [('size', 4), ('size', True), ('md5', '0' * 32), ('sha256', '0' * 64),
+                           ('parent_id', '../x'), ('drive_id', 'a?query')]:
+            with self.subTest(field=key):
+                self.assert_refused(dict(entry, **{key: value}), key)
+        for path, why in [(self.home / 'qa-inbox2/clip.mov', 'roots'), (target.with_suffix('.txt'), 'extension'),
+                          (target.parent / 'folder.mp4', 'regular file'), (target.parent / 'alias.mov', 'symlink'),
+                          (self.home / 'qa-inbox/link/clip.mov', 'symlink')]:
+            with self.subTest(path=path):
+                if why == 'regular file':
+                    path.mkdir()
+                elif why == 'symlink':
+                    if path.name == 'alias.mov':
+                        path.symlink_to(target)
+                    else:
+                        path.parent.symlink_to(target.parent)
+                self.assert_refused(dict(entry, path=str(path)), why)
+        with mock.patch.object(os, 'getuid', return_value=target.stat().st_uid + 1), \
+                mock.patch.object(self.module, 'caller', return_value='fixture'):
+            self.assert_refused(entry, 'owner')
+        self.stub('lsof', 'exit 0')
+        self.assert_refused(entry, 'busy')
+        self.stub('lsof', 'exit 1')
+        ruling.write_text(f'{target}.other\n')
+        self.assert_refused(entry, 'exact target')
+        ruling.write_text(f'{target}\n')
+        os.link(target, self.home / 'other')
+        self.assert_refused(entry, 'link count')
+
+    def test_drive_raw_inside_checkout(self):
+        target, _, entry = self.raw_fixture()
+        subprocess.run(['git', 'init', '-q', str(target.parent)], check=True)
+        self.assert_refused(entry, 'inside a Git')
+
+    def test_drive_raw_changed_after_preview(self):
+        target, ruling, entry = self.raw_fixture()
+        for path in (ruling, target):
+            preview = self.run_tool([entry])
+            path.write_bytes(path.read_bytes() + b'\n')
+            result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertTrue(target.exists())
+
+    def test_drive_raw_final_drive_check(self):
+        target, _, entry = self.raw_fixture()
+        self.reader.side_effect = [self.remote, self.remote, dict(self.remote, trashed=True)]
+        result = self.apply_with([entry])
+        self.assertIn('trashed', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_write_during_final_get(self):
+        target, _, entry = self.raw_fixture()
+        def read(_):
+            if self.reader.call_count == 3:
+                target.write_bytes(b'xyz')
+            return self.remote
+        self.reader.side_effect = read
+        result = self.apply_with([entry])
+        self.assertIn('changed', result.stderr)
+        self.assertEqual(target.read_bytes(), b'xyz')
+
+    def test_drive_raw_final_busy_check(self):
+        target, ruling, entry = self.raw_fixture()
+        def busy(args):
+            self.assertEqual(args, ['--', str(target)])
+            if self.reader.call_count == 3:
+                ruling.write_text(f'{target}\nchanged\n')
+        with mock.patch.object(self.module, 'check_lsof', busy):
+            result = self.apply_with([entry])
+        self.assertIn('ruling_file changed', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_final_stat(self):
+        target, _, entry = self.raw_fixture()
+        confirm = self.module.confirm_root
+        def change(bound):
+            confirm(bound)
+            if self.reader.call_count == 3:
+                os.link(target, self.home / 'late-link')
+        with mock.patch.object(self.module, 'confirm_root', change):
+            result = self.apply_with([entry])
+        self.assertIn('changed', result.stderr)
+        self.assertTrue(target.exists())
+
     def archive_fixture(self, relative='notes/page.txt', *, ignored=True, repository='sample'):
         repo = self.home / repository
         subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
