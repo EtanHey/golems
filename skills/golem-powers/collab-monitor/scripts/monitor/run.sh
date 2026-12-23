@@ -40,6 +40,7 @@ run_monitor() {
   validate_poll_seconds
   while [[ "$#" -gt 0 ]]; do
     case "${1:-}" in
+      --legacy-cmux) LEGACY_CMUX=1; shift ;;
       --owner-pid)
         [[ "$#" -ge 2 ]] || die 'missing --owner-pid value'
         set_owner_pid "$2"
