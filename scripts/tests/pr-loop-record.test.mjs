@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 const record = 'Loop-record: implementer=openai/gpt-6.1-sol/medium reviewer=anthropic/claude-opus-4.8 rounds=1/0 defects=0 role=worker';
 function check(body, login = 'EtanHey') {
   return spawnSync(process.execPath, ['scripts/ci/pr-loop-record.mjs'], {
-    encoding: 'utf8', env: { ...process.env, PR_BODY: body, PR_AUTHOR: login },
+    encoding: 'utf8', env: { PR_BODY: body, PR_AUTHOR: login },
   });
 }
 
@@ -45,11 +45,15 @@ test('CRLF body is accepted', () => assert.equal(check(`${record}\r\n`).status, 
 test('workflow validates edited bodies through env and preserves default PR events', async () => {
   const { readFileSync } = await import('node:fs');
   const workflow = readFileSync('.github/workflows/ratchet.yml', 'utf8');
-  assert.match(workflow, /pull_request:\n    types: \[opened, synchronize, reopened, edited, labeled, unlabeled\]/);
+  assert.match(workflow, /pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled\]/);
   assert.match(workflow, /^  ratchet:/m);
   const job = workflow.slice(workflow.indexOf('  loop-record:'), workflow.indexOf('  ratchet:'));
   assert.match(job, /if: github.event_name == 'pull_request'/);
   assert.match(job, /permissions:\n      contents: read/);
+  assert.match(job, /pull-requests: read/);
+  assert.match(job, /if: github.event.pull_request.draft == false/);
+  assert.match(job, /gh api --paginate --slurp/);
+  assert.match(job, /node scripts\/ci\/review-head.mjs/);
   assert.match(job, /PR_BODY: \$\{\{ github.event.pull_request.body \}\}/);
   assert.match(job, /PR_AUTHOR: \$\{\{ github.event.pull_request.user.login \}\}/);
   assert.match(job, /run: node scripts\/ci\/pr-loop-record.mjs/);
