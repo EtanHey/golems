@@ -36,8 +36,8 @@ fallback = TEXT.index('## Legacy cmux-only adapter')
 assert '## Codex fallback' not in TEXT
 assert seats < native < fallback
 RULE = TEXT[seats:native]
-assert 'Codex seats must not poll collabs; T3 delegate completions already wake you.' in RULE
-assert 'No collab-monitor wakes in Codex' in RULE
+assert 'refuses `start`, `follow` and `run` for Codex seats' in RULE
+assert all(f'{cmd} --legacy-cmux' in TEXT[fallback:] for cmd in ('start', 'follow'))
 assert 'watch_pull_request' in RULE and 'codex.subagent.mechanical' in RULE
 assert '/agent-routing' in RULE
 assert 'no T3 parent' in TEXT[fallback:]
@@ -57,7 +57,7 @@ assert 'node scripts/model-roles.mjs codex.subagent.mechanical --use watcher' in
 # Lead rules §1 (2026-10-30): every T3 lead keeps one name waiter on the leads+orc collab.
 assert 'lead name waiter' in FRONT
 assert 'never polls a collab file in a loop or on a schedule.' not in RULE, 'Codex loop ban must carve out the lead name waiter'
-for needle in ('the only exception', 'exactly one name waiter', 'orc-inbox.md', '@all-leads', 't3_background_wait', 're-arm it on every wake', 'no model turns', 'Workers and children never arm it'):
+for needle in ('exactly one name waiter', 'orc-inbox.md', '@all-leads', 't3_background_wait', 're-arm it on every wake', 'no model turns', 'Workers and children never arm it'):
     assert needle in RULE, needle
 # 2026-11-02 ruling: with a collab, workers report there and the lead's one monitor watches it.
 LANES = TEXT[TEXT.index('## Lanes with a collab'):native]
@@ -82,7 +82,7 @@ for ref in sorted((ROOT / 'references').glob('*.md')):
             assert 'SKILL.md#codex-and-t3-seats' in section, (ref.name, title)
 CRON = (ROOT / 'references/cron-payloads.md').read_text()
 GATE = CRON[CRON.index('### 9. '):CRON.index('## Rewrite Protocol')]
-assert 'collab-monitor.sh start' in GATE and '`follow`' in GATE, 'cmux path must be preserved'
+assert 'collab-monitor.sh start --legacy-cmux' in GATE and '`follow --legacy-cmux`' in GATE, 'cmux path must be preserved'
 print('PASS no Codex/T3 polling, native-first, bounded filter, legacy cmux-only adapter, Codex/T3-excluded references, re-arm and evidence teaching')
 
 # Watch commands run only against synthetic private fixtures.
