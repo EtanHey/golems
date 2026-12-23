@@ -1,16 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import fs, { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import path, { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const cli = resolve('scripts/docker/container-teardown.mjs');
 const compose = 'com.docker.compose.project=fixture';
 const supabase = 'com.supabase.cli.project=fixture';
+// The stub `docker ps` parses state/ while other processes write it, so every writer publishes a
+// whole file: written beside state/, where no listing sees it, then renamed into place. The stub
+// and child scripts embed this function; it may use only `fs`, `path` and `process`.
+function publish(root, id, container) {
+  const temporary = path.join(root, `publish-${process.pid}`);
+  fs.writeFileSync(temporary, JSON.stringify(container));
+  fs.renameSync(temporary, path.join(root, 'state', id));
+}
 const stub = String.raw`
 const fs = require('node:fs'), path = require('node:path');
 const root = process.env.FIXTURE, args = process.argv.slice(2);
+${publish}
 const log = value => fs.appendFileSync(path.join(root, 'calls'), JSON.stringify([Date.now(), ...value]) + '\n');
 const tool = path.basename(process.argv[1]);
 log([tool, ...args]);
@@ -62,7 +72,7 @@ if (process.env.HANG_COMMAND === kind) {
     const label = (tool === 'supabase' ? 'com.supabase.cli.project=' : 'com.docker.compose.project=') + 'fixture';
     for (const file of fs.readdirSync(path.join(root, 'state'))) {
       const p = path.join(root, 'state', file), c = JSON.parse(fs.readFileSync(p));
-      if (c.label === label && !process.env.SURVIVORS) fs.writeFileSync(p, JSON.stringify({...c, running: false}));
+      if (c.label === label && !process.env.SURVIVORS) publish(root, file, {...c, running: false});
     }
     log(['stub', 'stopped']);
   };
@@ -77,11 +87,12 @@ const childSource = String.raw`
 import fs from 'node:fs';
 import path from 'node:path';
 const root = process.env.FIXTURE;
+${publish}
 const log = value => fs.appendFileSync(path.join(root, 'calls'), JSON.stringify([Date.now(), ...value]) + '\n');
 log(['child', 'start']);
 const mode = process.argv[2];
 const create = id => {
-  fs.writeFileSync(path.join(root, 'state', id), JSON.stringify({ label: process.env.SELECTOR, name: id, running: true }));
+  publish(root, id, { label: process.env.SELECTOR, name: id, running: true });
   log(['child', 'create', id]);
 };
 if (mode === 'hook' || mode === 'hook-vanish') {
@@ -93,7 +104,7 @@ if (mode === 'hook' || mode === 'hook-vanish') {
   if (mode === 'vanish') create('vanishing');
   if (mode === 'removing') {
     const id = 'd'.repeat(12);
-    fs.writeFileSync(path.join(root, 'state', id), JSON.stringify({ label: process.env.SELECTOR, name: id, running: false }));
+    publish(root, id, { label: process.env.SELECTOR, name: id, running: false });
   }
   await new Promise(done => setTimeout(done, mode === 'create' ? 3200 : 1900));
 } else if (mode === 'signal' || mode === 'stubborn') {
@@ -116,7 +127,7 @@ async function fixture(fn, { selector = compose, ...env } = {}) {
   for (const tool of ['docker', 'supabase']) symlinkSync('../stub.cjs', join(root, 'bin', tool));
   writeFileSync(join(root, 'child.mjs'), childSource);
   const calls = () => readFileSync(join(root, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
-  const seed = (id, label = selector, running = true) => writeFileSync(join(root, 'state', id), JSON.stringify({ label, name: id, running }));
+  const seed = (id, label = selector, running = true) => publish(root, id, { label, name: id, running });
   const environment = { ...process.env, CI: 'false', FAIL_UPDATE: '', FAIL_STOP: '', SURVIVORS: '', CHILD_EXIT: '',
     VANISH_ON_UPDATE: '', RACE_VANISH_ON_UPDATE: '', MIXED_ERROR: '', MISSING_BUT_PRESENT: '', GROUP_INTERRUPT: '',
     MARKED_REMOVAL: '', HANG_COMMAND: '', ESCALATE_SIGNALS: '', GOLEMS_DOCKER_TEARDOWN_TIMEOUT_MS: '',
@@ -153,6 +164,40 @@ async function fixture(fn, { selector = compose, ...env } = {}) {
   }
 }
 const index = (calls, tool, command) => calls.findIndex(c => c[1] === tool && c[2] === command);
+
+// Forces the writer/reader race: every whole-file write under the fixture is held open (created,
+// not yet filled) while the stub's `docker ps` runs. `calls` is only appended to, and only read
+// after its writers exit. Stringified into a preload for the stub and child processes.
+function holdWritesOpen({ fs, path, spawnSync, syncBuiltinESMExports }, env) {
+  const write = fs.writeFileSync;
+  fs.writeFileSync = (file, data, options) => {
+    const name = String(file);
+    if (name.startsWith(env.FIXTURE + path.sep) && path.basename(name) !== 'calls') {
+      write(name, '');
+      const read = spawnSync(path.join(env.FIXTURE, 'bin', 'docker'),
+        ['ps', '--all', '--filter', `label=${env.SELECTOR}`, '--format', '{{.Names}}'], { env, encoding: 'utf8' });
+      if (read.status !== 0) throw new Error(`docker ps failed during a state write:\n${read.stderr}`);
+      fs.appendFileSync(path.join(env.FIXTURE, 'calls'), JSON.stringify([Date.now(), 'stub', 'read-during-write', process.pid]) + '\n');
+    }
+    return write(file, data, options);
+  };
+  syncBuiltinESMExports();
+  return () => { fs.writeFileSync = write; syncBuiltinESMExports(); };
+}
+
+test('docker ps never reads half-written state, whichever process is writing it', () => fixture(async ({ root, run, seed, calls, environment }) => {
+  const preload = join(root, 'gap.cjs');
+  writeFileSync(preload, `(${holdWritesOpen})({ fs: require('node:fs'), path: require('node:path'),
+    spawnSync: require('node:child_process').spawnSync,
+    syncBuiltinESMExports: require('node:module').syncBuiltinESMExports }, process.env);`);
+  const restore = holdWritesOpen({ fs, path, spawnSync, syncBuiltinESMExports }, environment);
+  try { seed('stale'); } finally { restore(); }
+  const result = await run('run', 'removing', { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` });
+  assert.equal(result.code, 0, result.stderr);
+  // The seed helper, the preflight stop, the child and the final stop each had a read land mid-write.
+  const writers = calls().filter(c => c[2] === 'read-during-write').map(c => c[3]);
+  assert.equal(new Set(writers).size, 4, `writers read mid-write: ${writers.join(', ')}`);
+}));
 
 test('preflight protects all stale containers and stops before starting the child', () => fixture(async ({ run, seed, calls }) => {
   seed('stale'); seed('stopped', compose, false); seed('unrelated', 'com.docker.compose.project=other');
