@@ -24,6 +24,18 @@
       "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_dead_slot_alarm_and_release LaneTests.test_dead_release_rechecks_claim_after_new_holder LaneTests.test_alarm_retries_until_settings_file_is_available"
     },
     {
+      "id": "heavy-run-slow-memory-reading",
+      "metric": "real heavy-run with a ps that never answers: a healthy job keeps its own exit code; readings failing for good stop it after the window with the exception logged; a runaway is still stopped while readings flap",
+      "kind": "real",
+      "runner": "mac",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "e2192458a81b04d7225ef845e6c0a11ab0a990d4",
+      "fix_sha": "482f909c7cc246680c0010e36670a463d85d9924",
+      "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_slow_ps_does_not_stop_healthy_job && python3 -B scripts/tests/test_heavy_watchdog.py WatchdogTests.test_readings_failing_for_good_stop_after_window WatchdogTests.test_runaway_stopped_while_readings_flap",
+      "timeout_s": 120
+    },
+    {
       "id": "publication-boundary-vocabulary",
       "metric": "added-line guard allows session prose and refuses structured records and private path shapes",
       "kind": "real",
