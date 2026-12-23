@@ -68,7 +68,7 @@ def _branch_targets(arguments: list[str]) -> list[str]:
     return [f"refs/heads/{positionals[0]}"] if force and positionals else []
 
 
-def _listing_requested(arguments):
+def _listing_requested(arguments, *, require_list=True):
     listing, index = False, 0
     query_values = _BRANCH_WITH_VALUE - {'-u', '--set-upstream-to'}
     query_flags = {'--all', '--remotes', '--verbose', '--no-verbose', '--quiet',
@@ -82,11 +82,13 @@ def _listing_requested(arguments):
             break
         option = word.split('=', 1)[0]
         if option in query_values:
-            index += '=' not in word
+            # Optional query values must never swallow a following option.
+            if '=' not in word and index < len(arguments) and not arguments[index].startswith('-'):
+                index += 1
         elif word == '--list':
             listing = True
         elif word == '--no-list':
-            listing = False
+            return False
         elif word.startswith('--'):
             if option not in query_flags:
                 return False  # unknown/abbreviated options retain the conservative guard
@@ -95,7 +97,7 @@ def _listing_requested(arguments):
                 return False
             if 'l' in word[1:]:
                 listing = True
-    return listing
+    return listing or not require_list
 
 
 def _created_branch(arguments: list[str], short: str, long: str | None = None) -> list[str]:
@@ -340,11 +342,13 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
     # before literal target extraction has a chance to recognize the mutation.
     if family in {"branch", "checkout", "switch", "update-ref", "symbolic-ref"}:
         resolved = []
+        literal_format = (family == "branch" and _listing_requested(arguments, require_list=False)
+                          and not any(re.search(r"[$`]", arg) for arg in arguments))
         for index, word in enumerate(arguments):
             if word == "--":
                 resolved.extend(arguments[index:])
                 break
-            if (family == "branch" and not re.search(r"[$`]", word)
+            if (literal_format
                     and (word.startswith("--format=") or
                          (index and arguments[index - 1] == "--format"
                           and not re.search(r"[{}\\]", word)
