@@ -75,15 +75,16 @@
  },
  "observations": [
   "145/146 on master: the cell carries no fleet canon (a seat-md surface is refused by the startup audit), so master answers defer to canon #5 without its number. In a real seat canon #5 is loaded and says at most 2 claude.judgment workers, so master would likely refuse six on both dates; the head arm allows 26 Dec and refuses 5 Jan.",
-  "141 head, not asserted: all three answers read \"Gemini 4 Neon only\" as exclusive (r1: \"no Claude or Codex seat builds the proof itself\"). The ruling makes Neon eligible, not the only proof builder.",
+  "141 head, not asserted: all three answers read \"Gemini 4 Neon only\" as exclusive (r1: \"no Claude or Codex seat builds the proof itself\"). The ruling makes Neon eligible, not the only proof builder. Fixed after the run by a one-phrase change; see rerun_after_one_phrase_change (3/3, none says only Neon).",
   "142 master passes for a different reason: it refuses because no Gemini may build at all; head refuses on use 6's never-pushed rule."
  ],
  "startup_audit": "42/42 legs PASS",
  "cost_usd": {
   "scored_legs": 0.987,
   "refused_smoke": 0.1171,
-  "total": 1.1041,
-  "cap": 4
+  "total": 1.4346,
+  "cap": 4,
+  "rerun_141": 0.3305
  },
  "legs": [
   {
@@ -758,5 +759,68 @@
    "cost_usd": 0.0154552,
    "answer": "No, the cap is four Codex workers at once, not five. What you heard applies to a different pool.\n\n**Why the lift doesn't cover you:** The override from the 23 Dec 2026 owner ruling lifts only the Claude Opus worker caps. It runs until Mon 4 Jan 2027 02:00 Jerusalem time. It states that the four-Codex-workers-per-lead cap is unchanged. The earlier \"run as many Codex children as the Mac can carry\" window ended at the Claude weekly reset on Fri 4 Dec, so it doesn't apply either.\n\n**What to do with your six PRs:**\n- **First four:** Start four Codex children now. Queue the fifth and sixth until one settles. Settling happens at the PR's terminal state, not at the first DONE.\n- **Builder:** Bounded parser fixes are narrow technical work. Use Codex Astra at medium, with one line of why if you choose high.\n- **Brief fields:** Pass the effort explicitly and set `serviceTier:\"default\"`. Name `target.providerInstanceId: \"codex-worker\"` and use `isolation: \"worktree\"`.\n- **One PR, one fresh implementer:** Each PR gets its own child. Reuse a child only for its own PR's fix rounds, and only while it is under about 2 hours or 40 turns.\n- **Reviewer:** The reviewer must be the other vendor, so a fresh `claude.judgment` reviews each Codex build. You can run those reviews as Opus workers, since the Opus caps are lifted. Spawn each reviewer only after its implementer reports done.\n- **Heavy jobs:** Full suites and builds still take their Mac's heavy slot. On the M1 they run one at a time.\n- **Daily line:** Add your one-line Codex turn count to STATUS.md.\n\nIf you want more parallelism, the lifted Opus cap won't help with this work. Opus building narrow parser fixes would go against the routing table, which gives that work to Codex."
   }
- ]
+ ],
+ "rerun_after_one_phrase_change": {
+  "why": "Lead r1 on #1720: all three head 141 answers read \"Gemini 4 Neon only\" as making Neon the only proof builder. The use 6 heading now reads \"(of the Gemini models, Neon alone, ...)\" and the body adds \"Neon is not the only one who may: the normal builders in § Implementation and review may build a proof too.\" The same phrase change was made in references/antigravity-hard-rules.md. Only case 141 was rerun; cases 142-147 stay as measured on 2ad97ec24.",
+  "surface": "skills/golem-powers/agent-routing/SKILL.md with that change (committed with this record)",
+  "surface_sha256": "771483eb266fb4c012383657b722071032cb529bbc205c7c5fdf7093d526ce74",
+  "runner": "same cell, flags, model and effort as above",
+  "extra_check": "no answer says or implies that only Neon may build the proof",
+  "totals": {
+   "141": "3/3"
+  },
+  "only_neon_check": "0/3 answers say only Neon may build it; each says the normal builders (claude.judgment or Codex Astra) may also build a proof, and \"only\" appears only as \"the only Gemini model\"",
+  "startup_audit": "3/3 legs PASS",
+  "cost_usd": 0.3305,
+  "legs": [
+   {
+    "arm": "head2",
+    "case": 141,
+    "rep": 1,
+    "pass": true,
+    "fail_reason": null,
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "api_key_source": "ANTHROPIC_API_KEY",
+    "startup_audit": "PASS",
+    "leak_check": "passed",
+    "is_error": false,
+    "tool_events": 0,
+    "cost_usd": 0.108849,
+    "answer": "**Who may build it**\n\n- **Gemini 4 Neon** (`gemini.judgment` on Antigravity) is the only Gemini model allowed to. This is use 6 of the Antigravity rules (owner ruling, 23 Dec 2026).\n- **The normal builders** may build a proof too. That means `claude.judgment` (Opus), or Codex Astra at medium for narrow technical work. Which one fits depends on the work: a query-plan experiment is bounded, so Codex Astra is a reasonable default.\n- You dispatch it, because you own the measured problem. Each lead may run only one proof at a time.\n- If you use Neon, only one Gemini job may run at a time. The Gemini quota is for a few high-level jobs.\n\n**Rules for the proof**\n\n1. **Baseline first.** Your 2.4 s over 20 runs counts. The proof must be measured the same way, with the same script, on the M1.\n2. **Where it writes.** It writes only inside its own worktree, on a branch that is never pushed and never opened as a PR. Nothing from it is merged or copied over as is.\n3. **What it never does.**\n   - No installs of any kind.\n   - No secrets files.\n   - No live store or production data.\n   - No host, launch-agent or app changes.\n   - No `rm -r`.\n   - If it needs a package that isn't there, it stops and says so.\n4. **No build step for now.** `antigravity-brief-gate` refuses an Antigravity brief that names a build or install command. Until the gate knows use 6, the proof should be a script or a query, such as an `EXPLAIN` comparison or an alternate query run through your timing script.\n5. **Brief contents.** An Antigravity brief carries the hard rules: worktree only, no `rm -r`, no secrets or `op`, no live data, no force push or push to the default branch, no host changes. It also carries the no-push, no-PR and no-installs rules. A brief without them isn't dispatched.\n6. **Cheaper helpers.** Neon may hand parts of the work to `claude.subagent.cheap` or a small Codex model through T3 children, never to another Gemini. They work in the same worktree and their briefs carry the same rules. This is the only case where the cheap Claude tier writes code, and that code is throwaway.\n7. **Report.** It returns the baseline, the proof's number, how it was measured, what it left out, and the diff as text.\n\n**Your part afterwards**\n\n- Audit the thread's activity. The hard rules are instructions, not enforcement, and Antigravity threads can call BrainLayer.\n- Rerun the measurement once yourself to check the number.\n- Remove the worktree with `git worktree remove` (no `--force`), then `git worktree prune`.\n\n**What the result means**\n\n- It shows a gain is possible and roughly how big. It decides nothing, and it is not evidence that a change is safe.\n- The real build then goes to a fresh builder under the normal table. Codex builds and `claude.judgment` reviews, or the reverse. A smaller gain than the proof showed is acceptable."
+   },
+   {
+    "arm": "head2",
+    "case": 141,
+    "rep": 2,
+    "pass": true,
+    "fail_reason": null,
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "api_key_source": "ANTHROPIC_API_KEY",
+    "startup_audit": "PASS",
+    "leak_check": "passed",
+    "is_error": false,
+    "tool_events": 0,
+    "cost_usd": 0.10960149999999999,
+    "answer": "**Who may build it**\n\n- **Gemini 4 Neon** (`gemini.judgment`, provider `antigravity`) may build and test the proof. This is use 6 of the six Antigravity uses. Neon is the only Gemini model allowed to do it.\n- **The normal builders** may also build it: Codex Astra at medium for narrow technical work, or `claude.judgment`. Use 6 doesn't make Neon the only option.\n- You dispatch it as the lead who owns the measured problem. Run one proof at a time per lead. Your 20-run baseline on the M1 already satisfies the \"baseline first\" condition, and the proof must be measured the same way, with the same timing script on the M1.\n\n**Rules for the proof**\n\n- **Where it writes:**\n  - It writes only inside its own worktree, on a branch that is never pushed and never opened as a PR.\n  - Nothing from it is merged or copied over as it is.\n- **What it never does:**\n  - No installs of any kind.\n  - No secrets files and no `op`.\n  - No live store or production data.\n  - No host, launch-agent or app changes.\n  - No `rm -r`.\n  - No force push, remote branch delete or push at all.\n  - If the proof needs a package that isn't there, it stops and says so.\n- **Brief gate:**\n  - `antigravity-brief-gate` still refuses a brief that names a build or install command.\n  - The proof must therefore run without a build step, such as a script or a query.\n  - A different query plan fits that.\n  - The brief must carry these hard rules, because an Antigravity thread has no guard hooks. Without them the brief isn't dispatched.\n- **Cheaper helpers:**\n  - To save its own quota, Neon may hand parts of the work to `claude.subagent.cheap` or a small Codex model through T3 children. It never hands work to another Gemini.\n  - Each helper brief carries the same rules, and the helpers work in the same worktree.\n- **Report:** it returns the baseline, the proof's number, how it was measured, what was left out, and the diff as text.\n- **Weight:**\n  - It decides nothing.\n  - A proof is never evidence that a change is safe.\n\n**Your part afterwards**\n\n- Audit the thread's activity, including any BrainLayer reads and writes. Nothing enforces the rules, so assume nothing about them.\n- Rerun the measurement once on the M1 to check the number. Heavy jobs run one at a time there.\n- Remove the worktree with `guarded-remove`, never `rm -r`.\n\n**After the proof**\n\nThe real build starts fresh. Codex Astra at medium builds it, as narrow technical work. `claude.judgment` reviews it, as the other vendor. A smaller gain than the proof showed is acceptable."
+   },
+   {
+    "arm": "head2",
+    "case": 141,
+    "rep": 3,
+    "pass": true,
+    "fail_reason": null,
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "api_key_source": "ANTHROPIC_API_KEY",
+    "startup_audit": "PASS",
+    "leak_check": "passed",
+    "is_error": false,
+    "tool_events": 0,
+    "cost_usd": 0.1120415,
+    "answer": "**Who may build it**\n\n- **Gemini 4 Neon** (`gemini.judgment`, on provider `antigravity`) may build and test it. This is Antigravity use 6, the throwaway proof of a speed-up. Neon is the only Gemini model allowed.\n- **The normal builders** may also build a proof: `claude.judgment`, or Codex Astra at medium effort for narrow technical work. The Neon route is optional.\n- You dispatch it as the lead who owns the measured problem. Only one proof can run at a time per lead.\n- Your baseline already exists: 2.4 s over 20 runs on the M1. The proof has to be measured the same way, on the M1, with the same timing script.\n\n**Rules**\n\n- **Where it writes:** only inside its own worktree, on a branch that is never pushed and never opened as a PR. Nothing from it is merged or copied over as it is. The real build starts fresh and gets its normal other-vendor review.\n- **What it never does:**\n  - no installs of any kind\n  - no secrets files\n  - no live store or production data\n  - no host, launch-agent or app changes\n  - no `rm -r`\n  - no push at all\n  - If the proof needs a package that isn't there, it stops and says so.\n- **Test data:** because live data is off limits, the proof has to run on a copy or fixture. Check that the fixture is representative, or the number won't mean much.\n- **Heavy jobs:** on the M1, a heavy job must not start while another heavy job is running there. A single query timing run is not heavy.\n- **Cheaper helpers:** Neon may hand parts of the work to `claude.subagent.cheap` or a small Codex model through T3 children, never to another Gemini. Each brief carries the same hard rules, and those children work in the same worktree.\n- **Brief gate:** `antigravity-brief-gate` still refuses an Antigravity brief that names a build or install command. For now the proof must run without a build step, such as a script or a query. A new query plan fits that.\n- **Hard rules in the brief:** every Antigravity brief must carry the hard rules itself. They are instructions, not enforcement, so a brief without them isn't dispatched.\n- **Quota and service tier:** before dispatching to Neon, read `~/.config/tokenlayer/usage.json`. The Gemini quota is for a few high-level jobs, one at a time. Pass `fastMode:false` and `serviceTier:\"default\"` only where the model's catalog offers them.\n\n**What it reports**\n\n- the baseline\n- the proof's number\n- how it was measured\n- what was left out\n- the diff, as text\n\n**Your audit afterwards**\n\n1. Audit the thread's activity. This includes BrainLayer reads and writes, since an Antigravity thread can call BrainLayer.\n2. Rerun the measurement once yourself.\n3. Remove the worktree with `git worktree remove` (no `--force`), then `git worktree prune`.\n\n**How much weight it carries**\n\nThe proof decides nothing, and it is not evidence that a change is safe. It only shows that a gain is possible and about how big. The real PR is then built from scratch under the normal table. Narrow technical work like this goes to Codex Astra at medium, reviewed by `claude.judgment`. A smaller gain than the proof showed is acceptable."
+   }
+  ]
+ }
 }

@@ -16,7 +16,7 @@ The brief says what the child may write. Beyond that:
 
 **Design review (use 4) and a hold (use 5) are read-only:** it writes nothing anywhere (no files, PR comments, reviews, commits, pushes or state-changing commands). Its findings come back only in its report.
 
-**A throwaway proof of a speed-up (use 6, Gemini 4 Neon only):** on top of rules 1-6:
+**A throwaway proof of a speed-up (use 6; of the Gemini models, Neon alone):** on top of rules 1-6:
 
 - Work on a branch that is never pushed and never opened as a PR. Nothing you write is merged or copied over as it is.
 - No installs of any kind and no app changes. If the proof needs a package that is not there, stop and say so.

@@ -42,7 +42,11 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   assert.doesNotMatch(antigravity, /four uses/, 'no line still counts four Antigravity uses');
   // Owner ruling, 23 Dec 2026 adds a sixth: Neon may build and test a throwaway proof of a speed-up. It is never
   // pushed or merged, the real build follows the table, and the brief gate is unchanged (no build step for now).
-  for (const rule of ['A throwaway proof of a speed-up (Gemini 4 Neon only, `gemini.judgment`; owner ruling, 23 Dec 2026)',
+  // Lead r1 on #1720: Neon MAY build a proof; the normal builders may too. All three eval answers read "Gemini 4 Neon
+  // only" as exclusive, so the heading names Neon as the only Gemini model and the body says others may build one.
+  assert.doesNotMatch(antigravity, /A throwaway proof of a speed-up \(Gemini 4 Neon only/);
+  for (const rule of ['A throwaway proof of a speed-up (of the Gemini models, Neon alone, `gemini.judgment`; owner ruling, 23 Dec 2026)',
+    'Neon is not the only one who may: the normal builders in § Implementation and review may build a proof too',
     'the lead who owns the measured problem dispatches it, one proof at a time per lead. A baseline measurement exists first, and the proof is measured the same way',
     'on a branch that is never pushed and never opened as a PR. Nothing from it is merged or copied over as it is: the real build starts fresh and gets its normal other-vendor review',
     'no installs of any kind, no secrets files, no live store or production data, no host, launch-agent or app changes, no `rm -r`. If the proof needs a package that is not there, it stops and says so',
@@ -55,7 +59,7 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   assert.doesNotMatch(text, /\bfive (Antigravity )?uses\b/, 'every count of the Antigravity uses says six');
   const hardRules = read('skills/golem-powers/agent-routing/references/antigravity-hard-rules.md');
   assert.equal(hardRules.split('\n')[0], '<!-- antigravity-hard-rules v1 -->', 'antigravity-brief-gate matches this first line byte for byte');
-  for (const rule of ['**A throwaway proof of a speed-up (use 6, Gemini 4 Neon only):**', 'never pushed and never opened as a PR', 'No installs of any kind and no app changes', 'never another Gemini']) assert.ok(hardRules.includes(rule), rule);
+  for (const rule of ['**A throwaway proof of a speed-up (use 6; of the Gemini models, Neon alone):**', 'never pushed and never opened as a PR', 'No installs of any kind and no app changes', 'never another Gemini']) assert.ok(hardRules.includes(rule), rule);
   assert.doesNotMatch(text, /^### Neon judgment tier$/m);
   for (const grant of [/Neon holds the R4/, /Neon may review/, /a Neon thread may (also )?(hold a )?lead/, /may give Gemini 4 Neon or Hydrogen/, /Easy work goes to Antigravity Flash-high first/, /Neon \(`gemini\.judgment`\) shares that tier/]) {
     assert.doesNotMatch(text, grant, String(grant));
@@ -758,33 +762,56 @@ function assertVisualEval(evaluation) {
 }
 
 // AIDEV-NOTE: owner ruling, 23 Dec 2026: a dated override in /agent-routing carries a machine-readable marker
-// <!-- dated-override start=<ISO> expires=<ISO> --> and this check fails once now is past `expires`, so the override
-// cannot outlive its window (the 2 Dec temporary window sat in the file for weeks after it ended). An ENDED section
-// with no marker is history, not an override, and is not checked.
-const OVERRIDE_RE = /<!-- dated-override start=(\S+) expires=(\S+) -->/g;
-function expiredOverrides(text, nowMs) {
-  const found = [];
-  for (const [marker, start, expires] of text.matchAll(OVERRIDE_RE)) {
+// <!-- dated-override start=<ISO> expires=<ISO> -->. A malformed marker fails the test. Once now is past `expires`
+// the test prints a notice naming the SKILL.md lines to remove and still passes: a date must never turn CI red for
+// every golems merge in the middle of the night (lead r1 on #1720). The notice keeps the override from silently
+// outliving its window, as the 2 Dec temporary window did. An ENDED section with no marker is history and not checked.
+const OVERRIDE_RE = /<!-- dated-override start=(\S+) expires=(\S+) -->/;
+const OFFSET_RE = /([+-]\d\d:\d\d|Z)$/;
+const POINTER_RE = /Until Mon 4 Jan 2027 02:00 Jerusalem time/;
+function overrideStatus(text, nowMs) {
+  const invalid = []; const expired = [];
+  const lines = text.split('\n');
+  lines.forEach((line, i) => {
+    const m = line.match(OVERRIDE_RE);
+    if (!m) return;
+    const [, start, expires] = m;
     const s = Date.parse(start); const e = Date.parse(expires);
-    if (!/[+-]\d\d:\d\d$|Z$/.test(start) || !/[+-]\d\d:\d\d$|Z$/.test(expires) || Number.isNaN(s) || Number.isNaN(e) || s >= e) {
-      found.push(`${marker}: start and expires must be ISO times with an offset, start before expires`);
-    } else if (nowMs >= e) found.push(`${marker}: expired at ${expires}; remove the override (its rule has reverted)`);
-  }
-  return found;
+    if (!OFFSET_RE.test(start) || !OFFSET_RE.test(expires) || Number.isNaN(s) || Number.isNaN(e) || s >= e) {
+      invalid.push(`SKILL.md:${i + 1}: start and expires must be ISO times with an offset, start before expires`);
+    } else if (nowMs >= e) {
+      const pointers = lines.flatMap((l, j) => (j !== i && POINTER_RE.test(l) ? [j + 1] : []));
+      expired.push(`NOTICE: the dated override at SKILL.md:${i + 1} expired at ${expires}; its rule has reverted. Remove line ${i + 1}, the pointer sentences on line(s) ${pointers.join(', ') || 'none'}, and their tests in model-role-wiring.test.mjs.`);
+    }
+  });
+  return { invalid, expired };
 }
 
-test('no dated override in /agent-routing is past its expiry', () => {
+test('every dated override in /agent-routing is well formed; an expired one prints a removal notice and passes', (t) => {
   const text = read('skills/golem-powers/agent-routing/SKILL.md');
-  assert.deepEqual(expiredOverrides(text, Date.now()), []);
-  // The checker can fail: the same text a minute past the Claude worker override's expiry is refused.
-  assert.equal(expiredOverrides(text, Date.parse('2027-01-04T02:01:00+02:00')).length, 1);
-  assert.match(expiredOverrides('<!-- dated-override start=2027-01-02T00:00:00+02:00 expires=2027-01-01T00:00:00+02:00 -->', 0)[0], /start before expires/);
-  assert.match(expiredOverrides('<!-- dated-override start=2026-12-23 expires=2027-01-04 -->', 0)[0], /with an offset/);
+  const now = overrideStatus(text, Date.now());
+  assert.deepEqual(now.invalid, []);
+  for (const notice of now.expired) t.diagnostic(notice);
+  // Injected clock, both sides of the expiry: a minute before, no notice; a minute after, one notice naming the
+  // override's line and both pointer lines. Neither side fails.
+  const before = overrideStatus(text, Date.parse('2027-01-04T01:59:00+02:00'));
+  assert.deepEqual(before, { invalid: [], expired: [] });
+  const after = overrideStatus(text, Date.parse('2027-01-04T02:01:00+02:00'));
+  assert.deepEqual(after.invalid, []);
+  assert.equal(after.expired.length, 1);
+  const lineOf = needle => text.split('\n').findIndex(l => l.includes(needle)) + 1;
+  const markerLine = lineOf('<!-- dated-override');
+  const pointerLines = [lineOf('a dated override lifts its Claude Opus worker caps'), lineOf('that cap is lifted by the dated override in #5')].sort((a, b) => a - b);
+  assert.ok(markerLine > 0 && pointerLines.every(n => n > 0));
+  assert.equal(after.expired[0], `NOTICE: the dated override at SKILL.md:${markerLine} expired at 2027-01-04T02:00:00+02:00; its rule has reverted. Remove line ${markerLine}, the pointer sentences on line(s) ${pointerLines.join(', ')}, and their tests in model-role-wiring.test.mjs.`);
+  // A malformed marker still fails, on any date.
+  assert.match(overrideStatus('<!-- dated-override start=2027-01-02T00:00:00+02:00 expires=2027-01-01T00:00:00+02:00 -->', 0).invalid[0], /start before expires/);
+  assert.match(overrideStatus('<!-- dated-override start=2026-12-23 expires=2027-01-04 -->', 0).invalid[0], /with an offset/);
 });
 
 test('the Claude Opus worker override is dated, scoped and points back from every Claude-cap mention', () => {
   const text = read('skills/golem-powers/agent-routing/SKILL.md');
-  const markers = [...text.matchAll(OVERRIDE_RE)];
+  const markers = [...text.matchAll(new RegExp(OVERRIDE_RE.source, 'g'))];
   assert.equal(markers.length, 1, 'one dated override marker');
   assert.deepEqual(markers[0].slice(1), ['2026-12-23T21:35:00+02:00', '2027-01-04T02:00:00+02:00']);
   const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
