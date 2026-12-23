@@ -75,16 +75,16 @@ function compareTrees(base, head, checked, reviewed) {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
   for (const sha of new Set([reviewed, checked])) git('cat-file', '-e', sha + '^{commit}');
-  const common = git('merge-base', base, head);
-  const tree = git('rev-parse', '--verify', head + '^{tree}');
-  if (tree === git('rev-parse', '--verify', common + '^{tree}'))
-    return 'The PR change is empty, so add the intended change before review.';
-  // Replay the checked change on the current merge base, including its edits to shared files.
+  // Compare what each commit would land on the current base, even if their histories differ.
+  const baseTree = git('rev-parse', '--verify', base + '^{tree}');
   try {
-    const expected = git('merge-tree', '--write-tree', common, checked);
-    return tree === expected ? null : 'The PR diff changed after verification, so request review of the current head.';
+    const landed = git('merge-tree', '--write-tree', base, head);
+    if (landed === baseTree)
+      return 'The PR change is empty, so add the intended change before review.';
+    const expected = git('merge-tree', '--write-tree', base, checked);
+    return landed === expected ? null : 'The PR diff changed after verification, so request review of the current head.';
   } catch (error) {
-    if (error.status === 1) return 'The reviewed change conflicts with the base, so resolve it and obtain a fresh verdict.';
+    if (error.status === 1) return 'The checked commit or PR head conflicts with the base, so resolve it and obtain a fresh verdict.';
     throw error;
   }
 }

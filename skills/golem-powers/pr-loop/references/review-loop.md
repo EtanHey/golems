@@ -326,8 +326,9 @@ On golems, put exactly one verdict on the first line of an owner or collaborator
 
 Use the recorded other-vendor reviewer and inner round (1 or 2). The newest verdict wins.
 Only after round 2 CHANGES may the lead post LEAD-CHECK for the final fixes. The newest
-lead check counts. A clean master merge keeps both an approval and a lead check when
-the resulting tree has no additional edits. Post the verdict, then update
+lead check counts. An approval or lead check survives a clean master merge when the
+checked commit and PR head merge cleanly into the current base and produce the same
+tree with a nonempty change. Post the verdict, then update
 the Loop-record line to rerun CI. Comments alone do not trigger it. Drafts need only the record format.
 Agents share one GitHub account, so this catches missing, stale or same-vendor reviews
 but cannot prove who wrote the comment.

@@ -94,6 +94,48 @@ class ReviewHead(unittest.TestCase):
     def test_approval(self):
         self.check(self.verdict(), association='COLLABORATOR')
 
+    def test_flattened_head_restores_reverted_base_change(self):
+        self.git('switch', '-q', 'main')
+        upstream = self.commit('upstream')
+        self.git('switch', '-q', 'topic')
+        self.git('merge', '--no-edit', 'main')
+        self.head = self.commit('reviewed')
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        self.git('revert', '--no-edit', upstream)
+        self.git('switch', '-qc', 'flat', self.base)
+        self.git('merge', '--squash', 'topic')
+        self.git('commit', '-qm', 'flatten onto original base')
+        self.base = self.git('rev-parse', 'main')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.git('rev-parse', 'topic^{tree}'), self.git('rev-parse', 'HEAD^{tree}'))
+        self.check(approval, error='diff changed')
+
+    def test_head_repeats_base_change_without_merge(self):
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        self.base = self.commit('upstream')
+        self.git('switch', '-q', 'topic')
+        self.head = self.commit('upstream')
+        self.check(approval)
+
+    def test_head_already_landed(self):
+        self.git('switch', '-q', 'main')
+        self.commit('other')
+        self.base = self.commit('feature')
+        self.check(self.verdict(), error='empty')
+
+    def test_head_conflicts_with_base(self):
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        self.base = self.commit('upstream')
+        self.git('switch', '-q', 'topic')
+        (self.repo / 'upstream').write_text('different')
+        self.git('add', 'upstream')
+        self.git('commit', '-qm', 'conflicting edit')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(approval, error='conflicts')
+
     def test_base_merge(self):
         approval = self.verdict()
         self.git('switch', '-q', 'main')
