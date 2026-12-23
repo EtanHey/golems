@@ -82,6 +82,41 @@ def _detached(tmp_path):
     return repo
 
 
+def test_detached_push_to_named_feature(tmp_path):
+    repo = _detached(tmp_path)
+    for destination in ("refs/heads/topic/sample", "topic/sample"):
+        result = _run(repo, "Bash", {"command": f"git push origin HEAD:{destination}"})
+        assert result.returncode == 0, result.stdout
+        assert json.loads(result.stdout) == {}
+
+
+def test_detached_push_requires_one_literal_feature_destination(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    detached = _detached(tmp_path / "detached")
+    main = _repo(tmp_path / "main", "main")
+    master = _repo(tmp_path / "master", "master")
+    for repo in (detached, main, master):
+        for target in ("main", "master", "refs/heads/main", "refs/heads/master"):
+            result = _run(repo, "Bash", {"command": f"git push origin HEAD:{target}"})
+            assert result.returncode == 2
+            assert json.loads(result.stdout)["decision"] == "block"
+
+    for ref in ("HEAD", "HEAD:", "HEAD:refs/heads/", "HEAD:refs/tags/sample",
+                "HEAD:topic/../sample", "HEAD:topic/sample HEAD:main", 'HEAD:topic/sample ""',
+                "HEAD:topic/sample && echo done", "HEAD:topic/sample\necho done"):
+        result = _run(detached, "Bash", {"command": f"git push origin {ref}"})
+        assert result.returncode == 2
+        assert json.loads(result.stdout)["decision"] == "block"
+
+    # A failed branch lookup also produces empty stdout. Only a successful
+    # lookup can establish that the checkout is detached.
+    for repo in (main, master, tmp_path):
+        result = _run(repo, "Bash", {"command": "git push origin HEAD:refs/heads/topic/sample"})
+        assert result.returncode == 2
+        assert json.loads(result.stdout)["decision"] == "block"
+    assert _run(detached, "Bash", {"command": "git commit -m sample"}).returncode == 2
+
+
 def _detached_at_b(tmp_path):
     # The reviewers' fixture: branch `feature` at A, detach, commit B, and a
     # lightweight tag `feature` at B, so the short name `feature` is ambiguous.
