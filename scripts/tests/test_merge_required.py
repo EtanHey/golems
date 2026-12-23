@@ -24,6 +24,13 @@ class RequiredCheckTests(unittest.TestCase):
             with self.subTest(rows=rows):
                 self.assertEqual(self.verdict([optional, *rows]), expected)
 
+    def test_failed_required_check_still_lists_all_optional_failures(self):
+        data = dict(headRefOid='head', state='OPEN', requiredChecks=[('suite', None)],
+                    statusCheckRollup=[dict(context='Z', state='FAILURE'), self.row('failure'),
+                                       dict(context='A', state='FAILURE')])
+        self.assertEqual(WATCH['verdict'](data, 'head'), 'FAILED')
+        self.assertEqual(data['non_required_red'], ['A', 'Z'])
+
     def test_skipped_required_suite(self):
         self.assertNotEqual(self.verdict([self.row('skipped')]), 'green')
 
@@ -254,6 +261,12 @@ class AdvisoryPreflightTests(unittest.TestCase):
                 self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE ' + check['name']), err)
                 self.assertIn('NOTE non-required security check red: ' + check['name'], lines)
 
+    def test_optional_security_summary_skipped_or_neutral(self):
+        for result in ('skipped', 'neutral'):
+            with self.subTest(result=result):
+                rc, lines, err = self.gate([self.check('Security Summary', result)])
+                self.assertEqual(rc, 0, (lines, err))
+
     def test_pending_or_skipped_security_analyzer_blocks(self):
         for check in [
             self.check('Dependency Review', None, status='queued'),
@@ -279,9 +292,10 @@ class AdvisoryPreflightTests(unittest.TestCase):
             ([self.ADVISORY], 'failure'),
             ([self.check('Optional check', None, status='queued')], 'success'),
         ]:
-            with self.subTest(required=required):
-                rc, lines, err = self.gate(rows, 'ruling-X', required=required)
-                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
+            for ruling in (None, 'ruling-X'):
+                with self.subTest(required=required, ruling=ruling):
+                    rc, lines, err = self.gate(rows, ruling, [self.page()], required=required)
+                    self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
 
     def test_all_green_keeps_receipt(self):
         rc, lines, err = self.gate()

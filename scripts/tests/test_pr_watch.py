@@ -270,6 +270,12 @@ print(json.dumps(step))
         self.assertEqual((result.returncode, event['event']), (30, 'GH_ERROR'))
         self.assertEqual(result.stderr, error)
 
+    def test_empty_required_policy_names_optional_failure(self):
+        result, event = self.run_watch([snapshot([dict(context='suite', state='SUCCESS'),
+                                                 dict(context='Optional lint', state='FAILURE')])])
+        self.assertEqual((result.returncode, event['event']), (0, 'READY'))
+        self.assertEqual(event['non_required_red'], ['Optional lint'])
+
     def test_nonrequired_red_is_named_when_required_passes(self):
         (self.home / 'api').write_text(json.dumps({
             'repos/owner/repo/rules/branches/master': [dict(type='required_status_checks',
@@ -362,7 +368,7 @@ print(json.dumps(step))
         result, event = self.run_watch([snapshot(state='MERGED')], deadline='2s')
         self.assertEqual((result.returncode, event['event'], event['checks']), (12, 'MERGED', 'pending'))
 
-    def test_newer_startup_failure_without_jobs_is_failed(self):
+    def test_newer_optional_startup_failure_without_jobs_is_named(self):
         check = dict(id=101, app={'id': 15368}, check_suite={'id': 10}, name='A',
                      status='completed', conclusion='success')
         runs = [dict(id=rid, head_sha=HEAD, check_suite_id=suite, workflow_id=1,
@@ -370,12 +376,14 @@ print(json.dumps(step))
                 for rid, suite, conclusion in [(10, 10, 'success'), (20, 20, 'startup_failure')]]
         self.rest_fixture([check], runs, {20: []})
         result, event = self.run_watch([snapshot()])
-        self.assertEqual((result.returncode, event['event'], event['checks']), (10, 'FAILED', 'failed'))
+        self.assertEqual((result.returncode, event['event'], event['checks']), (0, 'READY', 'green'))
+        self.assertEqual(event['non_required_red'], ['ci'])
 
     def test_same_named_checks_from_different_apps_do_not_hide_failure(self):
-        self.rest_fixture([dict(id=i, app={'id': app}, name='shared', status='completed', conclusion=result)
-                           for i, app, result in [(101, 1, 'failure'), (102, 2, 'success')]])
-        result, event = self.run_watch([snapshot()])
+        self.require_context('shared')
+        rows = [dict(id=i, app={'id': app}, name='shared', status='completed', conclusion=result)
+                for i, app, result in [(101, 1, 'failure'), (102, 2, 'success')]]
+        result, event = self.run_watch([snapshot(rows)])
         self.assertEqual((result.returncode, event['event']), (10, 'FAILED'))
 
     def test_latest_checks_keep_workflows_and_pending_reruns_separate(self):
@@ -446,7 +454,7 @@ print(json.dumps(step))
                        f'{base}/actions/runs': {'workflow_runs': wr},
                        f'{base}/commits/{HEAD}/statuses': statuses}
                 api.update({f'{base}/actions/runs/{run["id"]}/jobs': {'jobs': jr if run['id'] == 101 else []} for run in wr})
-                (self.home / 'api').write_text(json.dumps(api))
+                self.require_context('late', api)
                 result, event = self.run_watch([snapshot()], deadline='4s')
                 self.assertEqual((result.returncode, event['event']), (10, 'FAILED'))
                 calls = (self.home / 'argv').read_text()
@@ -477,7 +485,14 @@ print(json.dumps(step))
         self.assertEqual(event['event'], 'DEADLINE')
         self.assertGreater(int((self.home / 'calls').read_text()), 1)
 
+    def require_context(self, name, api=None):
+        fixtures = dict(api or {})
+        fixtures['repos/owner/repo/rules/branches/master'] = [dict(type='required_status_checks',
+            parameters=dict(required_status_checks=[dict(context=name)]))]
+        (self.home / 'api').write_text(json.dumps(fixtures))
+
     def test_failed_is_not_ready_even_with_pending(self):
+        self.require_context('check-0')
         result, event = self.run_watch([snapshot([dict(status='COMPLETED', conclusion='FAILURE'),
                                                   dict(status='IN_PROGRESS')])])
         self.assertEqual((result.returncode, event['event']), (10, 'FAILED'))

@@ -20,7 +20,7 @@ watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
 UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
 SECURITY_ANALYZER = re.compile(
     r'\banalyze\s*\(|\b(?:codeql|(?:code|secret|dependency|security|vulnerability) scan(?:ning|ner)?|'
-    r'secrets?|dependency review|dependency audit|security checks?|security analysis|security summary|advanced security|'
+    r'secrets?|dependency review|dependency audit|security checks?|security analysis|advanced security|'
     r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep)\b'
 )
 # These jobs run on every public Golems PR. Some are not required status
@@ -57,8 +57,9 @@ def classify_checks(repo, latest, required_ids):
         app = row.get('app') or {}
         workflow = row.get('workflowName')
         creator = (row.get('creator') or {}).get('login')
-        security = any(SECURITY_ANALYZER.search(re.sub(r'[-_]+', ' ', str(value).lower())) for value in
-                       (name, workflow, app.get('name'), app.get('slug'), creator))
+        labels = [re.sub(r'[-_]+', ' ', str(value).lower()) for value in
+                  (name, workflow, app.get('name'), app.get('slug'), creator)]
+        security = any(SECURITY_ANALYZER.search(label) for label in labels)
         if row.get('_kind') != 'workflow':
             expected.discard((workflow, name))
         if id(row) in required_ids:
@@ -71,7 +72,7 @@ def classify_checks(repo, latest, required_ids):
         if result in watch['RED']:
             name = ' '.join(name.splitlines())
             advisory.append(name)
-            if security:
+            if security or any(re.search(r'\bsecurity summary\b', label) for label in labels):
                 print(f'NOTE non-required security check red: {name}')
         elif security and not watch['check_success'](row):
             print(f'NOT-OK security {name}: {result or row.get("status") or "UNKNOWN"}')

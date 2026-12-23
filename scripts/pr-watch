@@ -292,6 +292,7 @@ def checks_verdict(data, non_required_red=None):
     latest = latest_checks(checks)
     required = data.get('requiredChecks')
     required_ids = set()
+    failed = False
     pending = not latest
     for context, app_id in required or ():
         matching = required_sources(latest, context, app_id)
@@ -302,15 +303,16 @@ def checks_verdict(data, non_required_red=None):
     for check in latest:
         result = check_result(check)
         if result in RED:
-            # Without a required manifest retain the all-checks diagnostic,
-            # including for merged PRs where no policy was read.
-            if not required or id(check) in required_ids:
-                return 'failed'
-            if non_required_red is not None:
+            # Merged PRs skip the policy read. An empty policy requires nothing.
+            if required is None or id(check) in required_ids:
+                failed = True
+            elif non_required_red is not None:
                 name = check['workflowName'] if check.get('_kind') == 'workflow' else check.get('context', check.get('name'))
                 non_required_red.add(name)
         elif result not in GREEN:
             pending = True
+    if failed:
+        return 'failed'
     return 'pending' if pending else 'green'
 
 
