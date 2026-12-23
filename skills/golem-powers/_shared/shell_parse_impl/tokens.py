@@ -234,7 +234,8 @@ def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False, _quo
             closed = False
             while i < n:
                 if quote == '"' and command[i] == "\\" and i + 1 < n:
-                    buf += command[i + 1]
+                    if command[i + 1] != "\n":  # inside double quotes too
+                        buf += command[i + 1]
                     i += 2
                     continue
                 if command[i] == quote:
@@ -277,7 +278,9 @@ def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False, _quo
             cur += buf
             continue
         if c == "\\":
-            if i + 1 < n:
+            # Backslash-newline is a line continuation: Bash deletes both, so
+            # continued lines read as one command, words joined across them.
+            if i + 1 < n and command[i + 1] != "\n":
                 cur += command[i + 1]
             i += 2
             continue

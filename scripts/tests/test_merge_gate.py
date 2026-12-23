@@ -53,8 +53,14 @@ if args[:2] == ['pr', 'view']:
         sys.stderr.write('no pull requests found\n'); sys.exit(1)
     print(json.dumps({'number': number, 'url': 'https://github.com/%s/pull/%d' % (repo, number),
                       'baseRefName': pr['base'], 'headRefOid': pr['head']}))
+elif args[:2] == ['repo', 'view']:
+    print(state['cwd_repo'])
 elif args[:1] == ['api'] and args[1] == 'graphql':
     node_id = [a[3:] for a in args if a.startswith('id=')][0]
+    if node_id in state.get('repo_nodes', {}):
+        repo = state['repo_nodes'][node_id]
+        print(json.dumps({'data': {'node': {'nameWithOwner': repo, 'defaultBranchRef': {'name': state['default'][repo]}}}}))
+        sys.exit(0)
     key = state['nodes'].get(node_id)
     if key is None:
         print(json.dumps({'data': {'node': None}})); sys.exit(0)
@@ -62,6 +68,8 @@ elif args[:1] == ['api'] and args[1] == 'graphql':
     print(json.dumps({'data': {'node': {'number': int(number), 'baseRefName': pr['base'], 'headRefOid': pr['head'],
         'repository': {'nameWithOwner': repo, 'defaultBranchRef': {'name': state['default'][repo]}}}}}))
 elif args[:1] == ['api'] and args[1].startswith('repos/'):
+    if state.get('fail_default'):  # half outage: the PR reads, the repo lookup does not
+        sys.stderr.write('HTTP 502: Bad Gateway\n'); sys.exit(1)
     print(state['default'][args[1][len('repos/'):]])
 else:
     sys.stderr.write('fake gh: unexpected call\n'); sys.exit(1)
@@ -105,8 +113,11 @@ class Fixture:
                       'default': {'EtanHey/golems': 'master', 'EtanHey/brainlayer': 'main'},
                       'prs': {'EtanHey/golems#5': {'base': 'master', 'head': HEAD},
                               'EtanHey/golems#6': {'base': 'feat/parent', 'head': HEAD},
-                              'EtanHey/brainlayer#7': {'base': 'main', 'head': HEAD}},
-                      'nodes': {'PR_kw5': 'EtanHey/golems#5', 'PR_kw6': 'EtanHey/golems#6'}}
+                              'EtanHey/brainlayer#7': {'base': 'main', 'head': HEAD},
+                              'octo/widgets#3': {'base': 'main', 'head': HEAD}},
+                      'nodes': {'PR_kw5': 'EtanHey/golems#5', 'PR_kw6': 'EtanHey/golems#6'},
+                      'repo_nodes': {'R_golems': 'EtanHey/golems'}}
+        self.state['default']['octo/widgets'] = 'main'
         self.preflight = {'log': str(self.pf_log), 'rc': 0, 'out': READY}
 
     def env(self):
@@ -255,7 +266,7 @@ class GhPrMerge(Base):
         self.assertInstalledPreflight('EtanHey/golems', '5', '--head', OTHER)
 
     def test_non_literal_pr_or_sha_is_refused(self):
-        self.assertDenied(self.claude(command='gh pr merge $PR --merge'), 'cannot tell which PR')
+        self.assertDenied(self.claude(command='gh pr merge $PR --merge'), 'never let through')
         self.assertDenied(self.claude(command='gh pr merge 5 --merge --match-head-commit "$(git rev-parse HEAD)"'),
                           'not a literal SHA')
         # A literal binding earlier in the same command is resolved, as the shell would.
@@ -418,13 +429,238 @@ class CannotAnswer(Base):
             for k, v in saved.items():
                 os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
         self.assertIn('did not finish', str(caught.exception))
+        self.assertIn('busy machine', str(caught.exception))
+        self.assertNotIn('reinstall', str(caught.exception))
 
     def test_unreadable_command_refuses_only_a_plausible_merge(self):
         self.assertDenied(self.claude(command='gh pr merge 5 --merge "unterminated'), 'could not read it')
         self.assertAllowed(self.claude(command='echo "it merged" "unterminated'))
 
 
+class OtherOwnerFirst(Base):
+    """Item 1: a repo of another owner, named literally, passes before the PR number is read."""
+
+    def test_variable_number_in_another_owners_repo_passes_without_github(self):
+        for command in ('gh pr merge $PR -R octo/widgets --auto -d',
+                        'gh pr merge "$(cat n.txt)" --repo=octo/widgets --merge',
+                        'gh pr merge https://github.com/octo/widgets/pull/$N --auto',
+                        'while read n; do gh pr merge "$n" -R octo/widgets --auto; done < prs.txt',
+                        'GH_REPO=octo/widgets gh pr merge $PR --auto',
+                        'gh pr merge 3 4 -R octo/widgets --merge'):
+            with self.subTest(command=command):
+                self.assertAllowed(self.claude(command=command))
+        self.assertEqual(self.fx.gh_calls(), [])
+
+    def test_another_owners_t3_merge_passes_even_with_an_environment(self):
+        self.assertAllowed(self.claude(T3Tool.TOOL, {'repository': 'octo/widgets', 'environmentId': 'env-2',
+                                                     'expectedHeadSha': 'x', 'auto': True}))
+
+    def test_clone_of_another_owners_repo_passes_after_the_lookup(self):  # N4: owner check after the lookup
+        self.fx.state['cwd_repo'] = 'octo/widgets'
+        self.fx.state['branch_pr'] = 3
+        self.assertAllowed(self.claude(command='gh pr merge 3 --auto -d'))
+        self.assertAllowed(self.claude(command='gh pr merge --auto -d'))
+        self.assertIn(['pr', 'view'], [c['argv'][:2] for c in self.fx.gh_calls()])
+        self.assertNoPreflight()
+
+
+class LiteralLoops(Base):
+    """Item 2: a loop over literal numbers is checked once per number, each by its own base."""
+
+    def test_each_value_is_checked_by_its_own_base(self):
+        for command in ('for n in 6 5; do gh pr merge "$n" --merge; done',
+                        'for n in 6 5\ndo\n  gh pr merge $n --squash\ndone',
+                        "bash -c 'for n in 6 5; do gh pr merge \"$n\" --merge; done'"):
+            with self.subTest(command=command):
+                self.assertDenied(self.claude(command=command), 'pin the commit', 'EtanHey/golems 5')
+        self.assertDenied(self.claude(command='for n in 6 5; do gh pr merge ${n} --merge -d; done'), 'drop --delete-branch')
+
+    def test_a_loop_over_side_branch_prs_passes(self):
+        self.assertAllowed(self.claude(command='for n in 6; do gh pr merge "$n" --merge -d; done'))
+        self.assertIn(['pr', 'view', '6'], [c['argv'][:3] for c in self.fx.gh_calls()])
+
+    def test_a_pinned_loop_runs_preflight_for_the_default_branch_pr(self):
+        self.assertAllowed(self.claude(command=f'for n in 5 6; do gh pr merge "$n" --merge --match-head-commit {HEAD}; done'))
+        self.assertInstalledPreflight('EtanHey/golems', '5', '--head', HEAD)
+
+
+class UnknownNumber(Base):
+    """Item 3: a PR number nobody can know is refused in our repos, with the safe form."""
+
+    def test_unknown_numbers_are_refused_with_the_written_out_form(self):
+        for command in ('while read n; do gh pr merge "$n" --merge; done < prs.txt',
+                        'gh pr merge $PR --merge --match-head-commit ' + HEAD,
+                        'for n in $(cat prs.txt); do gh pr merge "$n" --merge; done',
+                        'xargs -n1 gh pr merge --merge < prs.txt',
+                        'cat prs.txt | xargs -I{} gh pr merge {} --squash',
+                        'gh pr merge $PR -R EtanHey/golems --merge'):
+            with self.subTest(command=command):
+                self.assertDenied(self.claude(command=command), 'for n in 10 11; do gh pr merge "$n"')
+        self.assertNoPreflight()
+
+    def test_unknown_number_in_another_owners_folder_passes(self):
+        self.fx.state['cwd_repo'] = 'octo/widgets'
+        self.assertAllowed(self.claude(command='while read n; do gh pr merge "$n" --auto; done < prs.txt'))
+
+
+class HalfOutage(Base):
+    """Item 4: the PR reads but the default-branch lookup fails."""
+
+    def setUp(self):
+        super().setUp()
+        self.fx.state['fail_default'] = True
+
+    def test_side_branch_merges_still_pass(self):
+        self.assertAllowed(self.claude(command='gh pr merge 6 --merge -d'))
+        self.assertAllowed(self.claude(command='gh pr merge 6 --auto'))
+
+    def test_usual_default_names_are_still_refused(self):
+        self.assertDenied(self.claude(command='gh pr merge 5 --merge'), 'pin the commit')
+        self.assertDenied(self.claude(command='gh pr merge 7 -R EtanHey/brainlayer --auto'), 'Auto-merge')
+
+    def test_a_pr_that_cannot_be_read_is_still_refused(self):
+        self.fx.state['fail'] = True
+        self.assertDenied(self.claude(command='gh pr merge 6 --merge'), 'retry once GitHub answers')
+
+
+class IncompleteAnswer(Base):
+    """A base or default branch missing from a successful answer is unknown, not a side branch."""
+
+    def test_missing_base_is_refused(self):
+        self.fx.state['prs']['EtanHey/golems#9'] = {'base': None, 'head': HEAD}
+        self.assertDenied(self.claude(command='gh pr merge 9 --merge --auto'), 'no base branch')
+        self.assertDenied(self.claude(T3Tool.TOOL, {'repository': 'EtanHey/golems', 'number': 9, 'expectedHeadSha': HEAD}),
+                          'no base branch')
+
+    def test_empty_default_counts_as_unknown(self):
+        self.fx.state['default']['EtanHey/golems'] = ''
+        self.assertDenied(self.claude(command='gh pr merge 5 --merge'), 'pin the commit')
+        self.assertAllowed(self.claude(command='gh pr merge 6 --merge -d'))
+
+    def test_missing_default_in_a_graphql_answer_counts_as_unknown(self):
+        self.fx.state['default']['EtanHey/golems'] = None
+        doc = 'mutation { mergePullRequest(input: {pullRequestId: "PR_kw5"}) { clientMutationId } }'
+        self.assertDenied(self.claude(command=ApiMerges.graphql(None, doc)), 'expectedHeadOid')
+
+
+class ContinuedLines(Base):
+    """G1: continued lines are one command; a merge whose words cannot be read is refused."""
+
+    def test_continued_merges_are_read_as_one_command(self):
+        self.assertDenied(self.claude(command='gh pr \\\nmerge 5 --merge --auto'), 'Auto-merge')
+        self.assertDenied(self.claude(command='gh \\\n  pr merge 5 --merge'), 'pin the commit')
+        self.assertDenied(self.claude(command='gh pr merge 5 --mer\\\nge -\\\nd --match-head-commit ' + HEAD), 'drop --delete-branch')
+        self.assertAllowed(self.claude(command=f'gh pr merge 5 --merge \\\n  --match-head-commit {HEAD}'))
+        self.assertInstalledPreflight('EtanHey/golems', '5', '--head', HEAD)
+
+    def test_unreadable_merge_words_are_refused(self):
+        self.assertDenied(self.claude(command='gh pr merge 5 6 --merge'), 'more than one PR')
+        self.assertDenied(self.claude(command='gh pr merge 5 --merge --match-head-commit'), 'has no value')
+        self.assertNoPreflight()
+
+
+class OtherSpellings(Base):
+    def test_repo_flag_between_pr_and_merge(self):  # G2
+        self.assertDenied(self.claude(command='gh pr --repo EtanHey/golems merge 5 --auto'), 'Auto-merge')
+        self.assertDenied(self.claude(command='gh pr -R EtanHey/golems merge 5 --merge'), 'pin the commit')
+        self.assertAllowed(self.claude(command='gh pr -R octo/widgets merge 3 --auto'))
+
+    def test_owner_repo_placeholders_resolve_from_the_folder(self):  # G3
+        self.assertDenied(self.claude(command='gh api -X PUT repos/{owner}/{repo}/pulls/5/merge'),
+                          'pin the commit you checked (sha)')
+
+    def test_gh_repo_and_gh_host(self):  # G4
+        self.fx.state['cwd_repo'] = 'octo/widgets'
+        self.assertDenied(self.claude(command='GH_REPO=EtanHey/golems gh pr merge 5 --auto'), 'Auto-merge')
+        self.assertDenied(self.claude(command='export GH_REPO=EtanHey/golems; gh pr merge 5 --merge'), 'pin the commit')
+        self.fx.state['cwd_repo'] = 'EtanHey/golems'
+        self.assertAllowed(self.claude(command='GH_HOST=ghe.example.com gh pr merge 5 --auto'))
+
+    def test_changing_the_base_and_merging_together_is_refused(self):  # G5
+        for command in ('gh pr edit 6 --base master && gh pr merge 6 --merge',
+                        'gh pr edit 6 -B master; gh pr merge 6 --merge -d',
+                        'gh api -X PATCH repos/EtanHey/golems/pulls/6 -f base=master && gh pr merge 6 --merge',
+                        "gh api graphql -f query='mutation { updatePullRequest(input: {pullRequestId: \"PR_kw6\", "
+                        "baseRefName: \"master\"}) { clientMutationId } }' && gh pr merge 6 --merge"):
+            with self.subTest(command=command):
+                self.assertDenied(self.claude(command=command), 'separate call')
+        self.assertAllowed(self.claude(command='gh pr edit 6 --base master'))
+        # A base change after the merge cannot move it (a fleet corpus spelling).
+        self.assertAllowed(self.claude(command='gh pr merge 6 --merge; gh pr view 6; gh pr edit 6 --base feat/next'))
+
+    def test_branch_merges_into_the_default_branch(self):  # G9
+        self.assertDenied(self.claude(command='gh api -X POST repos/EtanHey/golems/merges -f base=master -f head=feat/x'),
+                          'branch merge')
+        self.assertDenied(self.claude(command='gh api repos/{owner}/{repo}/merges -f base=master -f head=feat/x'),
+                          'branch merge')
+        doc = 'mutation { mergeBranch(input: {repositoryId: "R_golems", base: "master", head: "feat/x"}) { clientMutationId } }'
+        self.assertDenied(self.claude(command=ApiMerges.graphql(None, doc)), 'branch merge')
+        self.assertAllowed(self.claude(command='gh api -X POST repos/EtanHey/golems/merges -f base=feat/parent -f head=feat/x'))
+        self.assertAllowed(self.claude(command='gh api -X POST repos/octo/widgets/merges -f base=main -f head=x'))
+        self.fx.state['fail_default'] = True
+        self.assertDenied(self.claude(command='gh api -X POST repos/EtanHey/golems/merges -f base=master -f head=x'),
+                          'branch merge')
+        self.assertAllowed(self.claude(command='gh api -X POST repos/EtanHey/golems/merges -f base=feat/parent -f head=x'))
+
+    def test_t3_merge_on_another_machine_needs_repository_and_number(self):  # G10
+        self.assertDenied(self.claude(T3Tool.TOOL, {'environmentId': 'env-2', 'expectedHeadSha': HEAD}), 'another machine')
+        self.assertDenied(self.claude(T3Tool.TOOL, {'environmentId': 'env-2', 'number': 5, 'expectedHeadSha': HEAD}),
+                          'another machine')
+        self.assertAllowed(self.claude(T3Tool.TOOL, {'environmentId': 'env-2', 'repository': 'EtanHey/golems', 'number': 5,
+                                                     'expectedHeadSha': HEAD}))
+
+
+class MissingFolder(Base):
+    """N1: a folder the command creates does not exist when the check runs."""
+
+    def test_named_repo_is_looked_up_from_the_event_folder(self):
+        result = self.claude(command='mkdir -p fresh && cd fresh && gh pr merge 5 -R EtanHey/golems --merge')
+        self.assertDenied(result, 'pin the commit')
+        self.assertEqual({c['cwd'] for c in self.fx.gh_calls()}, {os.path.realpath(self.fx.work)})
+
+    def test_unnamed_repo_says_the_folder_does_not_exist_yet(self):
+        self.assertDenied(self.claude(command='mkdir -p fresh && cd fresh && gh pr merge 5 --merge'), 'does not exist yet')
+
+
+class BakeSeats(Base):
+    """Three bake seats merge into bake/<seat>-main all night: none of their spellings is touched,
+    healthy or with the default-branch lookup failing."""
+    SEATS = ('a', 'b', 'c')
+
+    def spellings(self, n):
+        return [f'gh pr merge {n} --squash', f'gh pr merge {n} --merge --delete-branch', f'gh pr merge {n} --auto --squash',
+                f'gh pr merge {n} -R EtanHey/golems -s -d', f'gh pr merge https://github.com/EtanHey/golems/pull/{n} --merge',
+                f'cd {self.fx.work} && gh pr merge {n} --rebase', f'for n in {n}; do gh pr merge "$n" --squash; done',
+                f'gh api -X PUT repos/EtanHey/golems/pulls/{n}/merge -f merge_method=squash',
+                f'gh api -X PUT repos/{{owner}}/{{repo}}/pulls/{n}/merge']
+
+    def test_every_bake_seat_spelling_passes_healthy_and_in_a_half_outage(self):
+        for index, seat in enumerate(self.SEATS):
+            self.fx.state['prs'][f'EtanHey/golems#{80 + index}'] = {'base': f'bake/{seat}-main', 'head': HEAD}
+        for fail in (False, True):
+            self.fx.state['fail_default'] = fail
+            for index, seat in enumerate(self.SEATS):
+                n = 80 + index
+                for command in self.spellings(n):
+                    with self.subTest(seat=seat, outage=fail, command=command):
+                        self.assertAllowed(self.claude(command=command))
+                with self.subTest(seat=seat, outage=fail, tool='t3'):
+                    self.assertAllowed(self.claude(T3Tool.TOOL, {'repository': 'EtanHey/golems', 'number': n,
+                                                                 'expectedHeadSha': HEAD, 'auto': True}))
+                with self.subTest(seat=seat, outage=fail, codex=True):
+                    self.assertAllowed(self.codex(f'gh pr merge {n} --squash --delete-branch'))
+        self.assertNoPreflight()
+
+
 class Codex(Base):
+    def test_fix_round_rules_hold_for_codex(self):
+        self.assertDenied(self.codex('for n in 6 5; do gh pr merge "$n" --merge; done'), 'pin the commit')
+        self.assertDenied(self.codex('while read n; do gh pr merge "$n" --merge; done < prs.txt'), 'never let through')
+        self.assertAllowed(self.codex('gh pr merge $PR -R octo/widgets --auto'))
+        self.assertDenied(self.codex('gh pr \\\nmerge 5 --auto'), 'Auto-merge')
+        self.fx.state['fail_default'] = True
+        self.assertAllowed(self.codex('gh pr merge 6 --merge -d'))
+
     def test_unpinned_merge_is_refused_for_codex(self):
         self.assertDenied(self.codex('gh pr merge 5 --merge'), 'pin the commit',
                           f'--match-head-commit {HEAD}')
