@@ -64,7 +64,14 @@ They make no provider calls. Evidence rows are plain TAB-separated lines in qa-r
 
 5. Put **all findings** under exactly one `## Findings` section, as rows:
    `FINDING<TAB>id<TAB>item-id<TAB>defect-class<TAB>frame<TAB>pts_s<TAB>judge's observed description`.
-   Every finding needs a current judge inspection of that full-size frame. A
+   Every finding needs a current judge inspection of that cited image: a full-size frame
+   or a crop.sh crop, logged `spot:` or `judge:`. It is one of the finding's two
+   spot-checks (a crop counts as one of the two), so this row never needs a third read.
+   A cited crop must lead back through `crop_of` to a registered full-size frame with
+   unchanged bytes and the same PTS. This applies to FINDING rows only: LEVEL,
+   GATHER_CLAIM and INDICATOR rows still need a full-size frame logged `judge:`,
+   outside the cap, because a crop cannot show what the rest of the screen held.
+   No script counts spot-checks; the cap is the judge's own limit. A
    gatherer-only class may appear only under `## Unverified gatherer claims`;
    never call it a finding or "low confidence". The canonical Findings section
    allows rows or empty content, no unsupported prose. The checker validates

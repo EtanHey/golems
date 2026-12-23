@@ -207,8 +207,11 @@ at deadline permit only PARTIAL with coverage gaps. Late evidence is a dated add
 (gatherers never form a verdict): the judge joins it with `frames.tsv` and the transcript, connects
 it over time (what changed across a cue, whether an element's state carries across windows) and
 decides each finding. **Spot-check:** for each finding it reports, the judge Reads at most 2 full-size
-frames — the cited before and after — one image per call, and logs each with
-`scripts/inspected.sh <workdir> <frame> 'spot: before' F4`. Why 2: a spot-check can catch a wrong frame reference
+frames or `crop.sh` crops — the cited before and after — one image per call, and logs each with
+`scripts/inspected.sh <workdir> <frame> 'spot: before' F4`. **Crops:** a crop counts as one of the two, because it
+is the frame's own pixels at original size, registered with its parent and PTS. Finalize accepts the finding's
+`FINDING` row when it cites an image logged `spot:` or `judge:`, so never open the full frame as a third read just to
+finalize. Opening a crop and its frame is two reads. Why 2: a spot-check can catch a wrong frame reference
 or a misread; Flash-high's 44/44 visual bench (0 fabrications) supports trying this bounded policy, not a
 guarantee of reader accuracy. **Mandatory pointer exception:** the judge opens every must-read
 full-size cue-time frame itself (±0.5s optional), logs `inspected.sh ... 'judge: pointer ...' <srt_index>`,

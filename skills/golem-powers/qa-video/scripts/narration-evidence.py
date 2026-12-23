@@ -86,7 +86,7 @@ def plan(work):
         old.append(f'{min(s["start_s"] for s in segments):.3f}\t{max(s["end_s"] for s in segments):.3f}\tnarrated-span')
         cues.write_text('\n'.join(old)+'\n')
 
-def judged(work, frame, pts=None, full=False):
+def registered(work, frame, pts=None, full=False):
     frame = str(Path(frame).resolve())
     rec = next((r for r in p.rows(work) if r['frame'] == frame), None)
     if not rec or (full and rec['source'] == 'crop') or rec['sheet_file'] == frame:
@@ -96,14 +96,33 @@ def judged(work, frame, pts=None, full=False):
     digest = hashlib.sha256(Path(frame).read_bytes()).hexdigest()
     if digest != rec['sha256']:
         raise ValueError('cited frame bytes changed')
+    return rec
+
+def judged(work, frame, pts=None, full=False, reasons=('judge:',)):
+    rec = registered(work, frame, pts, full)
     ledger = work/'inspected.tsv'
     inspected = []
     if ledger.exists():
         with ledger.open() as stream:
             inspected = list(csv.reader(stream, delimiter='\t'))
-    if not any(len(r) == 5 and r[1] == frame and r[2].startswith('judge:') and r[4] == digest for r in inspected):
-        raise ValueError('judge inspection missing: '+frame)
+    if not any(len(r) == 5 and r[1] == rec['frame'] and r[2].startswith(reasons) and r[4] == rec['sha256'] for r in inspected):
+        raise ValueError('judge inspection missing: '+rec['frame'])
     return rec
+
+def spot_checked(work, frame, pts):
+    """A finding's evidence: a full-size frame, or a crop that leads back to one.
+
+    A crop counts as one of the two spot-checks, so finalize never forces a third
+    read. Only the cited image needs the judge's log line; its parents need intact
+    registered bytes and the same PTS.
+    """
+    rec = judged(work, frame, pts, reasons=('judge:', 'spot:'))
+    seen = set()
+    while rec['source'] == 'crop':
+        if rec['frame'] in seen:
+            raise ValueError('crop must lead back to a registered full-size frame: '+rec['frame'])
+        seen.add(rec['frame'])
+        rec = registered(work, rec['crop_of'], pts)
 
 def first_pointer(work, item):
     text, _, items, _ = source(work)
@@ -223,7 +242,7 @@ def check_findings(work, report):
     for r in lines(report, 'FINDING'):
         if len(r) != 7 or not all(r[1:]) or 'low confidence' in '\t'.join(r).lower():
             raise ValueError('invalid finding or low-confidence gatherer speculation')
-        judged(work, r[4], r[5], full=True)
+        spot_checked(work, r[4], r[5])
         if len(r[6].strip()) < 15:
             raise ValueError('judge must describe observed defect in the cited frame')
 
