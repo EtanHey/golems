@@ -152,7 +152,7 @@ def test_sweep_does_not_finalize_live_worker_after_lstart_step(workflow, live_pi
     assert workflow.verify_launch(pid=live_pid, log_path=tmp_path / "log", initial_size=0, timeout=0)["state"] == "running"
 
 
-def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path, monkeypatch):
+def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path):
     manifest = tmp_path / "manifest.json"
     worktree = tmp_path / "worktree"
     worktree.mkdir()
@@ -161,7 +161,8 @@ def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path, monkeypat
                    '{"type":"turn.completed"}\n')
     workflow.create_manifest(manifest, "fixture", str(tmp_path), "lead")
     watch = [sys.executable, workflow.__file__, "watch", "--manifest", str(manifest), "--timeout", "0"]
-    child = subprocess.Popen(["/bin/sleep", "30"])
+    watch_env = {"PATH": os.defpath, "HOME": str(tmp_path)}
+    child = subprocess.Popen(["/bin/sleep", "30"], env={})
     try:
         workflow.update_worker(manifest, "exited", {"status": "running", "log": str(log)})
         workflow.update_worker(manifest, "worker", {
@@ -172,9 +173,10 @@ def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path, monkeypat
         shim = tmp_path / "ps"
         shim.write_text("#!/bin/sh\nprintf 'ps: fixture failure\\n' >&2\nexit 1\n")
         shim.chmod(0o755)
-        with monkeypatch.context() as broken_ps:
-            broken_ps.setenv("PATH", str(tmp_path))
-            result = subprocess.run(watch, capture_output=True, text=True, timeout=5)
+        result = subprocess.run(
+            watch, capture_output=True, text=True, timeout=5,
+            env={**watch_env, "PATH": str(tmp_path)},
+        )
 
         worker = workflow.load_manifest(manifest)["workers"]["worker"]
         print(f"watch exit={result.returncode}; worker={worker['status']}; child_alive={child.poll() is None}")
@@ -186,13 +188,13 @@ def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path, monkeypat
         assert manifest.read_bytes() == before
         assert worktree.is_dir()
 
-        assert subprocess.run(watch, capture_output=True, timeout=5).returncode == 124
+        assert subprocess.run(watch, capture_output=True, timeout=5, env=watch_env).returncode == 124
         assert workflow.load_manifest(manifest)["workers"]["worker"]["status"] == "running"
     finally:
         child.terminate()
         child.wait(timeout=5)
 
-    assert subprocess.run(watch, capture_output=True, timeout=5).returncode == 0
+    assert subprocess.run(watch, capture_output=True, timeout=5, env=watch_env).returncode == 0
     assert workflow.load_manifest(manifest)["workers"]["worker"]["status"] == "completed"
 
 

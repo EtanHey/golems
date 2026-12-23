@@ -2,7 +2,7 @@ from .common import *  # noqa: F403
 
 
 def reaped_pid():
-    with subprocess.Popen(["/bin/sh", "-c", "exit 0"]) as child:
+    with subprocess.Popen(["/bin/sh", "-c", "exit 0"], env={}) as child:
         child.wait(timeout=5)
         return child.pid
 
