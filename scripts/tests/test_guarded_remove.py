@@ -1102,6 +1102,197 @@ class GuardedRemoveTests(unittest.TestCase):
         self.scratch.mkdir()
         (self.scratch / 'note').write_text('synthetic scratch')
 
+    def ruled_folder(self, relative='.cache/t3speak/proof-v0.1.15-nightly.20261206.5799'):
+        target = self.home / relative
+        target.mkdir(parents=True, exist_ok=True)
+        ruling = self.base / 'ruling.txt'
+        ruling.write_text(f'{target}\n')
+        return target, ruling, self.entry(target, 'ruled-folder', ruling_file=str(ruling))
+
+    def accept_ruled_file(self, target, ruling, name, data):
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if data is None:
+            path.mkdir()
+        else:
+            path.write_bytes(data)
+        with ruling.open('a') as handle:
+            handle.write(f'accept {hashlib.sha256(data or b"").hexdigest()} {name}\n')
+        return path
+
+    def test_ruled_folder_preview_and_apply(self):
+        target, ruling, entry = self.ruled_folder()
+        self.accept_ruled_file(target, ruling, 'assets/stream-tokenizer chunk.js', b'const x = 1;')
+        self.accept_ruled_file(target, ruling, 'assets/grammar.mjs', b'gh' + b'p_' + b'a' * 24)
+        (target / 'index.html').write_text('<h1>Fixture</h1>')
+        sibling = target.with_name(target.name + '.prev')
+        sibling.mkdir()
+        (sibling / 'index.html').write_text('keep')
+
+        preview = self.run_tool([entry])
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.assertIn('2 files accepted', preview.stdout)
+        preview_id = self.preview_id(preview)
+        record = json.loads((self.receipts_path().parent / 'previews' / f'{preview_id}.json').read_text())
+        ruling_sha256 = hashlib.sha256(ruling.read_bytes()).hexdigest()
+        self.assertEqual(record['entries'][0]['ruling_sha256'], ruling_sha256)
+        applied = self.run_tool([entry], '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertIn('REMOVED', applied.stdout)
+        self.assertFalse(target.exists())
+        self.assertEqual((sibling / 'index.html').read_text(), 'keep')
+        self.assertEqual([item['ruling_sha256'] for item in self.receipts()], [ruling_sha256] * 2)
+
+    def test_ruled_folder_requires_exact_allowlisted_directory(self):
+        for relative, needle in (('.cache/t3speak', 'not on scripts/lib/ruled-folders.txt'),
+                                 ('.cache/t3speak/unlisted', 'not on scripts/lib/ruled-folders.txt'),
+                                 ('.cache', 'top-level'), ('.ssh/fixture', 'protected root')):
+            with self.subTest(relative=relative):
+                _, _, entry = self.ruled_folder(relative)
+                self.assert_refused(entry, needle)
+        target, _, entry = self.ruled_folder()
+        target.rmdir()
+        target.touch()
+        self.assert_refused(entry, 'not a directory')
+
+    def test_ruled_folder_requires_external_exact_ruling(self):
+        target, ruling, entry = self.ruled_folder()
+        self.assert_refused(self.entry(target, 'ruled-folder'), 'ruling_file')
+        ruling.write_text(f'target: {target}\n')
+        self.assert_refused(entry, 'exact target on its own line')
+        inside = target / 'ruling.txt'
+        inside.write_text(f'{target}\n')
+        self.assert_refused(dict(entry, ruling_file=str(inside)), 'inside or is the target')
+
+    def test_ruled_folder_refuses_if_another_target_contains_its_ruling(self):
+        target, _, entry = self.ruled_folder()
+        output = self.build_output()
+        ruling = output / 'ruling.txt'
+        ruling.write_text(f'{target}\n')
+        preview = self.run_tool([dict(entry, ruling_file=str(ruling)), self.entry(output)])
+        self.assertEqual(self.verdicts(preview), ['REFUSED', 'REFUSED'], preview.stdout)
+        self.assertIn('manifest conflict', preview.stdout)
+
+    def test_ruled_folder_refuses_links_special_files_and_git_metadata(self):
+        target, _, entry = self.ruled_folder()
+        outside = self.base / 'outside.txt'
+        outside.touch()
+        child = target / 'entry'
+        child.symlink_to(outside)
+        self.assert_refused(entry, 'symlink (entry)')
+        child.unlink()
+        os.link(outside, child)
+        self.assert_refused(entry, 'hard link (entry)')
+        child.unlink()
+        os.mkfifo(child)
+        self.assert_refused(entry, 'special file: entry')
+        child.unlink()
+        child.mkdir()
+        (child / '.git').touch()
+        self.assert_refused(entry, 'Git metadata: entry/.git')
+
+    def test_ruled_folder_refuses_inside_git(self):
+        target, _, entry = self.ruled_folder()
+        subprocess.run(['git', 'init', '-q', str(target.parent)], check=True, env=self.child_env(stubs=False))
+        self.assert_refused(entry, 'inside a Git work tree')
+
+    def test_ruled_folder_refuses_other_owner_and_device(self):
+        target, _, entry = self.ruled_folder()
+        info = target.stat()
+        for uid, device, why in ((info.st_uid + 1, info.st_dev, 'other owner (asset.js)'),
+                                 (info.st_uid, info.st_dev + 1, 'mount point: asset.js')):
+            fixture = types.SimpleNamespace(st_uid=uid, st_dev=device, st_size=0, st_mode=stat.S_IFREG)
+            with mock.patch.object(self.module, 'walk_fd', return_value=[('asset.js', fixture, None, 'asset.js')]):
+                self.assert_refused(entry, why)
+
+    def test_ruled_folder_has_separate_size_and_entry_caps(self):
+        target, _, entry = self.ruled_folder()
+        child = target / 'large.bin'
+        with child.open('wb') as handle:
+            handle.truncate(512 * 1024 * 1024 + 1)
+        self.assert_refused(entry, 'size limit exceeded')
+        child.unlink()
+        for index in range(10_000):
+            (target / str(index)).touch()
+        self.assert_refused(entry, 'entry limit exceeded')
+
+    def test_ruled_folder_requires_acceptance_for_name_and_content_hits(self):
+        target, _, entry = self.ruled_folder()
+        child = target / 'session-data.js'
+        child.touch()
+        self.assert_refused(entry, 'session history (session-data.js)')
+        child.unlink()
+        material = b'gh' + b'p_' + b'a' * 24
+        (target / 'grammar.js').write_bytes(material)
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout)
+        self.assertIn('provider token (grammar.js)', result.stdout)
+        self.assertNotIn(material.decode(), result.stdout + result.stderr)
+
+    def test_ruled_folder_acceptance_does_not_lift_other_denials(self):
+        material = b'-----BEGIN ' + b'PRIVATE KEY-----'
+        for name, data, needle in (('.env.js', b'', 'secret'), ('certificate.crt', b'', 'certificate'),
+                                   ('secret.js', material, 'PEM private key'), ('secret-dir.js', None, 'secret'),
+                                   ('backup-token.js', b'', 'backup'), ('credential.db', b'', 'database'),
+                                   ('token.txt', b'', 'secret'), ('id_example-token.js', b'', 'secret')):
+            with self.subTest(name=name):
+                target, ruling, entry = self.ruled_folder()
+                child = self.accept_ruled_file(target, ruling, name, data)
+                self.assert_refused(entry, f'{needle} ({name})')
+                child.rmdir() if data is None else child.unlink()
+
+    def test_ruled_folder_refuses_stale_acceptance(self):
+        target, ruling, entry = self.ruled_folder()
+        child = self.accept_ruled_file(target, ruling, 'token.js', b'before')
+        child.write_bytes(b'after')
+        self.assert_refused(entry, 'accept hash differs (token.js)')
+        child.unlink()
+        self.assert_refused(entry, 'accept file is missing (token.js)')
+        ruling.write_text(f'{target}\n')
+        self.accept_ruled_file(target, ruling, 'clean.js', b'')
+        self.assert_refused(entry, 'accept was not needed (clean.js)')
+
+    def test_ruled_folder_apply_refuses_changes_since_preview(self):
+        target, ruling, entry = self.ruled_folder()
+        for changed in ('ruling', 'tree'):
+            with self.subTest(changed=changed):
+                preview = self.run_tool([entry])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                if changed == 'ruling':
+                    ruling.write_text(f'{target}\n# changed\n')
+                else:
+                    (target / 'added.js').touch()
+                applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+                self.assertIn('changed since preview', applied.stderr)
+                self.assertTrue(target.is_dir())
+
+    def test_ruled_folder_rechecks_busy_and_ruling_at_removal(self):
+        target, ruling, entry = self.ruled_folder()
+        for change in ('busy', 'ruling', 'tree'):
+            with self.subTest(change=change):
+                preview = self.run_tool([entry])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                calls = []
+
+                def unused(path):
+                    calls.append(path)
+                    if len(calls) == 2:
+                        if change == 'busy':
+                            raise self.module.Busy('busy: fixture')
+                        if change == 'ruling':
+                            ruling.write_text(f'{target}\n# changed\n')
+                        if change == 'tree':
+                            (target / 'added.js').touch()
+
+                applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview),
+                                        patches=[mock.patch.object(self.module, 'unused', unused)])
+                self.assertEqual(calls, [target, target])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn('busy: fixture' if change == 'busy' else 'changed', applied.stderr)
+                self.assertTrue(target.is_dir())
+
     def scratch_preview(self, path, kind='worktree-scratch', patches=()):
         entries = [self.entry(path, kind)]
         # Keep receipt files outside Git as usual. Only the scratch targets live in the test checkout.

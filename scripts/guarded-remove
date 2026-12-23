@@ -43,8 +43,9 @@ except ImportError:
     pyc_source_hash = None
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
-         'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run')
+         'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
+RULING_KINDS = {'ignored-eval-run', 'ruled-folder'}
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
@@ -52,7 +53,7 @@ UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'author
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
              'retired-checkout': {'bundles', 'patches'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
-             'ignored-eval-run': {'ruling_file'}}
+             **dict.fromkeys(RULING_KINDS, {'ruling_file'})}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
 # Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
@@ -187,6 +188,11 @@ PYC_NAME = re.compile(r'([^.]+)\.[^.]+(?:\.opt-[12])?\.pyc')
 LARGE_BIN = 100 * 1024 * 1024
 MAX_SCRATCH_BYTES = 100 * 1024 * 1024
 MAX_SCRATCH_ENTRIES = 10_000
+MAX_RULED_BYTES = 512 * 1024 * 1024
+MAX_RULED_ENTRIES = 10_000
+RULED_WEB_SUFFIXES = ('.js', '.js.map', '.mjs', '.css')
+RULED_NAME_LIFTS = frozenset(('*token*', '*secret*', '*credential*'))
+RULED_CERT_SUFFIXES = ('.cer', '.crt', '.cert', '.der', '.p7b', '.p7c', '.p7s')
 # Byte patterns adapt the credential forms in the publication-boundary policy.
 SCRATCH_CREDENTIALS = (
     ('JSON private key', re.compile(rb'"private_key"\s*:\s*"[^"\s]')),
@@ -596,6 +602,11 @@ def t3_scratch_checkout(home, relative):
     return None
 
 
+def require_listed_path(kind, relative, listed):
+    if relative not in {line.partition('#')[0].strip() for line in listed.read_text().splitlines()}:
+        raise Refused(f'{kind}: path is not on scripts/lib/{listed.name}')
+
+
 def validate_entry(entry, home):
     """Return the normalized entry or raise Refused. No filesystem access."""
     if not isinstance(entry, dict):
@@ -637,13 +648,13 @@ def validate_entry(entry, home):
     if kind == 'ignored-eval-run':
         if target.parts[-4:-2] != ('docs.local', 'evals'):
             raise Refused('ignored-eval-run: expected docs.local/evals/<set>/<name> inside a linked worktree')
-        if not clean_absolute(entry['ruling_file']):
-            raise Refused('ignored-eval-run: ruling_file must be an absolute, normalized path')
+    if kind in RULING_KINDS and not clean_absolute(entry['ruling_file']):
+        raise Refused(f'{kind}: ruling_file must be an absolute, normalized path')
     rel_posix = rel.as_posix()
+    if kind == 'ruled-folder':
+        require_listed_path(kind, rel_posix, Path(__file__).resolve().parent / 'lib/ruled-folders.txt')
     if kind == 'retired-checkout':
-        allow = Path(__file__).resolve().parent / 'lib/retired-checkouts.txt'
-        if rel_posix not in {line.partition('#')[0].strip() for line in allow.read_text().splitlines()}:
-            raise Refused('retired-checkout: path is not on scripts/lib/retired-checkouts.txt')
+        require_listed_path(kind, rel_posix, Path(__file__).resolve().parent / 'lib/retired-checkouts.txt')
         for key in ('bundles', 'patches'):
             files = entry.get(key)
             if not isinstance(files, list) or (key == 'bundles' and not files) or any(
@@ -842,12 +853,12 @@ def open_parent(target, *, mount_root=None):
         raise
 
 
-def check_path(target, home, *, archive_file=False, retired=False, scratch=False):
+def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds."""
     if archive_file and retired:
         raise Refused('archive_file and retired cannot both be set')
-    parent_fd = open_parent(target, mount_root=home if archive_file or scratch else None)
+    parent_fd = open_parent(target, mount_root=home if archive_file or scratch or ruled else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
@@ -871,6 +882,8 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
+        if ruled and bound.info.st_uid != os.getuid():
+            raise Refused('ruled-folder: other owner (.)')
         if is_file:
             if bound.info.st_nlink != 1:
                 kind = 'worktree-scratch' if scratch else 'verified-archive'
@@ -886,9 +899,13 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
                 if retired:
                     raise Refused('retired-checkout: missing .git directory') from None
         label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, is_file)
-        if scratch:
+        if scratch or ruled:
             label = never_exempt(target.name, is_file) or label
+        if ruled and not label:
+            label = ruled_extra_name(target.name)
         if label:
+            if ruled:
+                raise Refused(f'ruled-folder: contains {label} (.)')
             raise Refused(f'path name matches the {label} deny list')
     except BaseException:
         bound.close()
@@ -1214,17 +1231,27 @@ def pnpm_store_dependents(bound, home):
         raise Refused(f'in use: {total} link{"s" if total != 1 else ""} from {", ".join(names[:2])}{more} into the store')
 
 
-def check_scratch_file(fd, name, info, rel):
-    # The tree walk has already charged the file's entire size to the scratch cap.
+def read_scanned_file(fd, name, info, rel, kind):
+    # The tree walk has already charged the file's entire size to the kind's cap.
     try:
-        data = read_regular(fd, name, info, info.st_size, stable=True)
+        return read_regular(fd, name, info, info.st_size, stable=True)
     except Refused:
-        raise Refused(f'worktree-scratch: file changed while it was read ({rel})') from None
+        raise Refused(f'{kind}: file changed while it was read ({rel})') from None
     except OSError:
-        raise Refused(f'worktree-scratch: cannot read file ({rel})') from None
+        raise Refused(f'{kind}: cannot read file ({rel})') from None
+
+
+def credential_hit(data):
     for kind, pattern in SCRATCH_CREDENTIALS:
         if pattern.search(data):
-            raise Refused(f'worktree-scratch: contains {kind} ({rel})')
+            return kind
+    return None
+
+
+def check_scratch_file(fd, name, info, rel):
+    data = read_scanned_file(fd, name, info, rel, 'worktree-scratch')
+    if hit := credential_hit(data):
+        raise Refused(f'worktree-scratch: contains {hit} ({rel})')
     digest = hashlib.sha512(data).hexdigest() if info.st_nlink > 1 else None
     return (*entry_id(info), (unlink_key(info), digest))
 
@@ -1233,9 +1260,57 @@ def scratch_digest(fd, name, info):
     return hashlib.sha512(read_regular(fd, name, info, info.st_size, stable=True)).hexdigest()
 
 
+def ruled_extra_name(name):
+    folded = name.casefold()
+    if folded.endswith(RULED_CERT_SUFFIXES):
+        return 'certificate'
+    if 'session' in folded:
+        return 'session history'
+    return None
+
+
+def check_ruled_member(fd, name, info, rel, ancestors, accepts):
+    """Consume a ruling only for a regular web asset with at least one permitted hit."""
+    kind = 'ruled-folder'
+    if info.st_uid != os.getuid():
+        raise Refused(f'{kind}: other owner ({rel})')
+    if stat.S_ISLNK(info.st_mode):
+        raise Refused(f'{kind}: symlink ({rel})')
+    is_file = stat.S_ISREG(info.st_mode)
+    if is_file and info.st_nlink != 1:
+        raise Refused(f'{kind}: hard link ({rel})')
+    may_lift = is_file and name.casefold().endswith(RULED_WEB_SUFFIXES) and rel in accepts
+    name_hit = deny_class(name, ancestors, info.st_size, is_file)
+    extra_hit = ruled_extra_name(name)
+    denied = never_exempt(name, is_file)
+    if may_lift:
+        denied = denied or deny_class(name, ancestors, info.st_size, is_file, skip=RULED_NAME_LIFTS)
+        if extra_hit == 'certificate':
+            denied = denied or extra_hit
+    else:
+        denied = denied or name_hit or extra_hit
+    if denied:
+        raise Refused(f'{kind}: contains {denied} ({rel})')
+    if not is_file:
+        if rel in accepts:
+            raise Refused(f'{kind}: accept names a directory ({rel})')
+        return entry_id(info)
+    data = read_scanned_file(fd, name, info, rel, kind)
+    hit = credential_hit(data)
+    if hit and (hit != 'provider token' or not may_lift):
+        raise Refused(f'{kind}: contains {hit} ({rel})')
+    if rel in accepts:
+        if sha256_bytes(data) != accepts[rel]:
+            raise Refused(f'{kind}: accept hash differs ({rel})')
+        if not (name_hit or extra_hit or hit):
+            raise Refused(f'{kind}: accept was not needed ({rel})')
+        del accepts[rel]
+    return (*entry_id(info), (unlink_key(info), None))
+
+
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
-                 scratch_ids=None):
+                 scratch_ids=None, ruled_accepts=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -1245,19 +1320,26 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     symlinks. cache (kind cache) lets a uv cache's package RECORD rows clear the files they prove
     of the name deny classes. Asset copies keep the full deny lists and are hashed in the same
     walk that records their identity. For worktree scratch, collect checked entry IDs in
-    scratch_ids and check the scratch caps, credentials and link destinations in that same walk."""
+    scratch_ids and check the scratch caps, credentials and link destinations in that same walk.
+    A ruled-folder uses the same walk and checked IDs, with its own caps and exact-file rulings."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
     packages = PackageRecords(bound.root_fd, depth) if depth else None
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
+    ruled = ruled_accepts is not None
+    if ruled:
+        identity[0].append(unlink_key(root_info))
+    max_bytes = MAX_RULED_BYTES if ruled else MAX_SCRATCH_BYTES
+    max_entries = MAX_RULED_ENTRIES if ruled else MAX_SCRATCH_ENTRIES
+    cap_prefix = 'ruled-folder:' if ruled else 'worktree-scratch: scratch'
     seen = {}
     size = root_info.st_blocks * 512
     observed = {}
     proven = set()
     is_directory = stat.S_ISDIR(root_info.st_mode)
     logical_size = 0 if is_directory else root_info.st_size
-    if scratch_ids is not None and logical_size > MAX_SCRATCH_BYTES:
+    if scratch_ids is not None and logical_size > max_bytes:
         raise Refused('worktree-scratch: scratch size limit exceeded')
     if scratch_ids is not None and not is_directory:
         check_scratch_file(bound.parent_fd, bound.name, root_info, bound.name)
@@ -1271,21 +1353,25 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
         if scratch_ids is not None:
-            if len(identity) >= MAX_SCRATCH_ENTRIES:
-                raise Refused('worktree-scratch: scratch entry limit exceeded')
+            if len(identity) >= max_entries:
+                raise Refused(f'{cap_prefix} entry limit exceeded')
             if not stat.S_ISDIR(mode):
                 logical_size += info.st_size
-                if logical_size > MAX_SCRATCH_BYTES:
-                    raise Refused('worktree-scratch: scratch size limit exceeded')
-            if label := never_exempt(name, stat.S_ISREG(mode)):
-                raise Refused(f'contains {label} ({rel})')
-            if stat.S_ISLNK(mode):
-                check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd))
-            scratch_ids[rel] = (check_scratch_file(fd, name, info, rel) if stat.S_ISREG(mode)
-                                else entry_id(info))
+                if logical_size > max_bytes:
+                    raise Refused(f'{cap_prefix} size limit exceeded')
+            if ruled:
+                scratch_ids[rel] = check_ruled_member(fd, name, info, rel, ancestors + tuple(parts[:-1]),
+                                                      ruled_accepts)
+            else:
+                if label := never_exempt(name, stat.S_ISREG(mode)):
+                    raise Refused(f'contains {label} ({rel})')
+                if stat.S_ISLNK(mode):
+                    check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd))
+                scratch_ids[rel] = (check_scratch_file(fd, name, info, rel) if stat.S_ISREG(mode)
+                                    else entry_id(info))
         if store_proof is not None and parts[0] == 'projects' and len(parts) > 1 and not stat.S_ISLNK(mode):
             raise Refused(f'contains more than symlinks in the pnpm store projects folder ({rel})')
-        if release_tree is None:
+        if release_tree is None and not ruled:
             skip, folders = deny_skip, parts[:-1]
             if store_proof is not None and store_proof.get(rel) == stat_key(info):
                 proven.add(rel)
@@ -1306,6 +1392,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         if release_tree is not None or asset_release is not None:
             observed[rel] = describe(fd, name, info)
         identity.append(identity_row(rel, info))
+        if ruled:
+            identity[-1].append(unlink_key(info))
         key = (info.st_dev, info.st_ino)
         previous = seen.get(key, (info, 0))
         seen[key] = (info, previous[1] + 1)
@@ -1318,6 +1406,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         compare_trees(observed, release_tree)
     if asset_release is not None:
         check_asset_copies(observed, asset_release)
+    if ruled_accepts:
+        raise Refused(f'ruled-folder: accept file is missing ({next(iter(ruled_accepts))})')
     return size, sha256_bytes(canonical_json(identity))
 
 
@@ -2700,19 +2790,20 @@ def inspect_worktree_scratch(bound, home, *, ignored_eval=False):
     return size, digest, ids, ref, ignored_count
 
 
-def bind_unused_scratch(target, home):
+def bind_unused_scratch(target, home, *, ruled=False):
     """Check the path, then prove it unused without holding our own descriptors open."""
-    with check_path(target, home, scratch=True) as initial:
+    with check_path(target, home, scratch=not ruled, ruled=ruled) as initial:
         before = unlink_key(initial.info)
         is_file = stat.S_ISREG(initial.info.st_mode)
     if is_file:
         check_lsof(['--', str(target)])
     else:
         unused(target)
-    bound = check_path(target, home, scratch=True)
+    bound = check_path(target, home, scratch=not ruled, ruled=ruled)
     if unlink_key(bound.info) != before:
         bound.close()
-        raise Refused('worktree-scratch: target changed during the busy check')
+        kind = 'ruled-folder' if ruled else 'worktree-scratch'
+        raise Refused(f'{kind}: target changed during the busy check')
     return bound
 
 
@@ -2726,19 +2817,62 @@ def recheck_worktree_scratch(bound, home, plan, *, ignored_eval=False):
     return ids
 
 
-def check_eval_ruling(entry, bound):
-    """Bind the exact target line and hash the proof bytes without printing them."""
+def read_ruling(entry, bound):
+    """Bind the exact target line and return the proof bytes without printing them."""
+    kind = entry['kind']
     path = entry['ruling_file']
     try:
         data = read_bound_file(path, limit=MAX_AUTHORITY_BYTES, stable=True)
         if os.path.samestat(os.stat(path, follow_symlinks=False), bound.info) or inside_by_identity(path, bound.info):
-            raise Refused('ignored-eval-run: ruling_file is inside or is the target')
+            raise Refused(f'{kind}: ruling_file is inside or is the target')
     except (OSError, ValueError):
-        raise Refused('ignored-eval-run: ruling_file must be a readable regular file without symlinks and within the '
+        raise Refused(f'{kind}: ruling_file must be a readable regular file without symlinks and within the '
                       'size cap') from None
     if not any(line.removesuffix(b'\r') == os.fsencode(bound.target) for line in data.split(b'\n')):
-        raise Refused('ignored-eval-run: ruling_file must name the exact target on its own line')
-    return sha256_bytes(data)
+        raise Refused(f'{kind}: ruling_file must name the exact target on its own line')
+    return data
+
+
+def check_eval_ruling(entry, bound):
+    return sha256_bytes(read_ruling(entry, bound))
+
+
+def ruled_acceptances(data):
+    accepts = {}
+    for number, raw in enumerate(data.split(b'\n'), 1):
+        line = raw.removesuffix(b'\r')
+        if not (line == b'accept' or line.startswith((b'accept ', b'accept\t'))):
+            continue
+        match = re.fullmatch(rb'accept ([0-9a-f]{64}) (.+)', line)
+        if match is None:
+            raise Refused(f'ruled-folder: malformed accept on ruling line {number}')
+        digest, relative = match.groups()
+        path = os.fsdecode(relative)
+        parts = path.split('/')
+        if any(part in ('', '.', '..') for part in parts) or any(c in path for c in '\0\n\r\t'):
+            raise Refused(f'ruled-folder: invalid accept path on ruling line {number}')
+        if path in accepts:
+            raise Refused(f'ruled-folder: duplicate accept ({path})')
+        accepts[path] = digest.decode('ascii')
+    return accepts
+
+
+def inspect_ruled_folder(bound, home, entry, plan=None):
+    data = read_ruling(entry, bound)
+    ruling_sha = sha256_bytes(data)
+    if plan is not None and ruling_sha != plan.get('ruling_sha256'):
+        raise Refused('ruled-folder: ruling_file changed since the preview')
+    accepts = ruled_acceptances(data)
+    count = len(accepts)
+    ids = {}
+    size, digest = inspect_tree(bound, home, None, scratch_ids=ids, ruled_accepts=accepts)
+    outside_every_repo(bound.target, role='ruled-folder target')
+    if check_eval_ruling(entry, bound) != ruling_sha:
+        raise Refused('ruled-folder: ruling_file changed during verification')
+    confirm_root(bound)
+    if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
+        raise Refused('ruled-folder: target changed during verification')
+    return size, digest, ids, ruling_sha, count
 
 
 def archive_stamp(path, bound):
@@ -2972,7 +3106,7 @@ def manifest_proofs(entries, targets):
                 blind.append((index, folder))
         elif entry['kind'] == 'unreleased-bundle':
             proofs.append((index, 'authority file', entry['authority_file']))
-        elif entry['kind'] == 'ignored-eval-run':
+        elif entry['kind'] in RULING_KINDS:
             proofs.append((index, 'ruling file', entry['ruling_file']))
     return proofs, folders, blind
 
@@ -3182,6 +3316,14 @@ def evaluate(entries, home, releases):
                     result['root'] = bound.root_id()
                 result.update(verdict='ELIGIBLE', why='all checks passed')
                 files.append(result)
+                continue
+            if entry['kind'] == 'ruled-folder':
+                with bind_unused_scratch(target, home, ruled=True) as bound:
+                    require_bound_as_checked(bound, idents, index)
+                    size, digest, _, ruling_sha, count = inspect_ruled_folder(bound, home, entry)
+                    result.update(bytes=size, tree_sha256=digest, ruling_sha256=ruling_sha, root=bound.root_id())
+                accepted = count_of(count, 'file', 'files')
+                result.update(verdict='ELIGIBLE', why=f'all checks passed, {accepted} accepted')
                 continue
             if entry['kind'] in SCRATCH_KINDS:
                 ignored_eval = entry['kind'] == 'ignored-eval-run'
@@ -3413,6 +3555,16 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
                     raise Refused('worktree-scratch: file changed before unlink')
                 os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
+    if entry['kind'] == 'ruled-folder':
+        target = validate_entry(entry, home)
+        with bind_unused_scratch(target, home, ruled=True) as bound:
+            if bound.root_id() != plan.get('root'):
+                raise Refused('ruled-folder: target replaced since preview')
+            _, digest, ids, _, _ = inspect_ruled_folder(bound, home, entry, plan)
+            if digest != plan['tree_sha256']:
+                raise Refused('ruled-folder: tree changed right before deletion')
+            remove_bound(bound, ids)
+        return
     unused(Path(entry['path']))
     target = validate_entry(entry, home)
     unreleased = entry['kind'] == 'unreleased-bundle'
@@ -3456,17 +3608,17 @@ def git_env():
     return env
 
 
-def outside_every_repo(directory):
+def outside_every_repo(directory, *, role='receipt directory'):
     """Only git's own 'not a git repository' answer proves it; anything else refuses."""
     try:
         result = subprocess.run(['git', '-C', str(directory), 'rev-parse', '--is-inside-work-tree'],
                                 capture_output=True, text=True, timeout=30, env=git_env())
     except (OSError, subprocess.SubprocessError):
-        raise Refused('cannot run git to prove the receipt directory is outside every repo') from None
+        raise Refused(f'cannot run git to prove the {role} is outside every repo') from None
     if result.returncode == 0:
-        raise Refused('receipt directory is inside a Git work tree, a bare repository or Git metadata')
+        raise Refused(f'{role} is inside a Git work tree, a bare repository or Git metadata')
     if result.returncode != 128 or result.stdout.strip() or not result.stderr.startswith(NOT_A_REPO):
-        raise Refused('git could not prove the receipt directory is outside every repo '
+        raise Refused(f'git could not prove the {role} is outside every repo '
                       f'(exit {result.returncode})')
 
 
@@ -3509,7 +3661,7 @@ def caller():
 def row(mode, entry, result, preview_id):
     entry = entry if isinstance(entry, dict) else {}
     ruling = ({'ruling_file': entry.get('ruling_file'), 'ruling_sha256': result.get('ruling_sha256')}
-              if result.get('kind') == 'ignored-eval-run' else {})
+              if result.get('kind') in RULING_KINDS else {})
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
@@ -3554,7 +3706,7 @@ def preview(raw, entries, home, state):
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256'),
                            'proof_sha256': r.get('proof_sha256'),
-                           **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] == 'ignored-eval-run' else {})}
+                           **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] in RULING_KINDS else {})}
                           for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
     receipts = Receipts(state)
@@ -3616,12 +3768,23 @@ def apply(raw, entries, home, state, preview_id):
     status = 0
     with receipts.open() as log:
         if drift:
+            ruled_reasons = []
             for entry, result, plan in zip(entries, results, planned):
                 if plan.get('verdict') == 'ELIGIBLE':
-                    result = dict(result, verdict='REFUSED', why='tree or verdict changed since preview; nothing removed')
+                    why = 'tree or verdict changed since preview; nothing removed'
+                    if result['kind'] == 'ruled-folder' and result['path'] in drift:
+                        if result['verdict'] == 'REFUSED':
+                            ruled_reasons.append(result['why'])
+                        elif result.get('ruling_sha256') != plan.get('ruling_sha256'):
+                            ruled_reasons.append('ruled-folder: ruling_file changed since the preview')
+                        else:
+                            ruled_reasons.append('ruled-folder: tree changed since the preview')
+                        why = f'{why}; {ruled_reasons[-1]}'
+                    result = dict(result, verdict='REFUSED', why=why)
                 Receipts.write(log, row('apply', entry, result, preview_id))
+            details = f'; {"; ".join(ruled_reasons[:3])}' if ruled_reasons else ''
             raise Refused(f'tree or verdict changed since preview for {len(drift)} entr(y/ies): {", ".join(drift[:3])}; '
-                          'nothing removed')
+                          f'nothing removed{details}')
         for entry, result, plan in zip(entries, results, planned):
             if plan.get('verdict') != 'ELIGIBLE':
                 result = dict(result, verdict='SKIPPED', why='refused at preview')

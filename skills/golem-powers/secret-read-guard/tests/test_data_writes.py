@@ -14,6 +14,47 @@ def test_literal_data_write(world, command):
     assert verdict(proc) == "allow", proc.stdout + proc.stderr
 
 
+_NOTE = "printf '### note names $DEMO_API_KEY - %s\\n' \"$(date)\" >> notes.md"
+
+
+@pytest.mark.parametrize("command", [
+    _NOTE,
+    f"git status; {_NOTE}",
+    f"cd docs && {_NOTE}",
+    f"{_NOTE}\n{_NOTE}",
+    "echo '### note names $DEMO_API_KEY' \"$(date)\" >> notes.md",
+])
+def test_mixed_literal_note_words(world, command):
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("command", [
+    "printf 'echo hi\\x0a' > x.sh; sh x.sh",
+    "printf 'count %d\\n' 3 >> notes.md",
+    "echo -n 'echo hi' > x.sh; sh x.sh",
+])
+def test_unmodeled_printer_output_allows_harmless_text(world, command):
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("command", [
+    "printf 'echo $DEMO_API_KEY\\x0a' > x.sh; sh x.sh",
+    "echo -n 'echo $DEMO_API_KEY' > x.sh; sh x.sh",
+    "echo 'echo $DEMO_API_KEY\\n' > x.sh; sh x.sh",
+    "printf 'echo $DEMO_API_KEY %d\\n' 1 > x.sh; sh x.sh",
+    "printf '%b' 'echo $DEMO_API_KEY' > x.sh; sh x.sh",
+    "printf 'echo $DEMO_API_KEY\\n' > >(sh)",
+    "exec 3> >(sh); printf 'echo $DEMO_API_KEY\\n' >&3",
+    'echo "$DEMO_API_KEY"\'\'',
+    "printf '$DEMO_API_KEY' > \"$OUT\"",
+])
+def test_literal_exemption_requires_tracked_output(world, command):
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+
+
 @pytest.mark.parametrize("entry", ["docs", "secret", "linked-secret"])
 def test_search_below_the_parent_of_a_listed_file(world, entry):
     codex_root = world["home"] / ".codex"
@@ -32,6 +73,10 @@ def test_search_below_the_parent_of_a_listed_file(world, entry):
 
 @pytest.mark.parametrize("command", [
     "printf '%s\\n' \"$DEMO_API_KEY\" > notes.txt",
+    "printf 'note - %s\\n' $DEMO_API_KEY >> notes.txt",
+    "printf 'note - %s\\n' 'text '\"$DEMO_API_KEY\" >> notes.txt",
+    "echo $'note - $DEMO_API_KEY' >> notes.txt",
+    "echo 'note - $DEMO_API_KEY' | cat",
     "eval \"printf '$DEMO_API_KEY' > notes.txt\"",
     "bash -c \"printf '$DEMO_API_KEY' > notes.txt\"",
     "sh -c \"printf '%s' '$DEMO_API_KEY' > notes.txt\"",
@@ -43,6 +88,9 @@ def test_search_below_the_parent_of_a_listed_file(world, entry):
     "cat > program.sh <<'DOC'\ncat .env\nDOC\nsh program.sh",
     "cat <<'DOC' | python3\nprint(open('.env').read())\nDOC",
     "printf '%s' 'print(open(\".env\").read())' | python3",
+    "printf 'echo %s; cat .env\\n' \"$N\" > a.sh; bash a.sh",
+    'echo "cd $PWD && cat .env" > run.sh && bash run.sh',
+    'echo \'echo a\' > a.sh; echo "echo $N; cat .env" >> a.sh; bash a.sh',
     "python3 -c \"print(open('.env').read())\"",
     "python3 -c \"from pathlib import Path; print(list((Path.home() / '.claude' / 'projects').iterdir()))\"",
     "python3 scripts/read-session.py",
@@ -132,6 +180,8 @@ def test_generated_unquoted_program(world, body, expected):
     ("ssh -o BatchMode=yes fixture.invalid", "cat .env", "deny"),
     ("ssh fixture.invalid 'bash -s'", "cat .env", "deny"),
     ("ssh fixture.invalid python3 -", "print(open('.env').read())", "deny"),
+    ("ssh fixture.invalid 'cd /srv && bash'", "echo hello", "allow"),
+    ("ssh fixture.invalid 'mkdir -p docs; tee docs/notes.md'", "echo hello", "allow"),
 ])
 def test_ssh_heredoc_is_judged_only_for_program_input(world, invocation, body, expected):
     command = f"{invocation} <<'DOC'\n{body}\nDOC"
@@ -158,3 +208,96 @@ def test_docs_search_stops_at_its_entry_limit(world, monkeypatch):
     assert secret_shell.judge(ctx, command, [str(world["repo"])]) is None
     (root / "c.md").touch()
     assert secret_shell.judge(ctx, command, [str(world["repo"])]) == secret_shell.REASON_SEARCH.format(path=root)
+
+
+@pytest.fixture
+def detector(world, monkeypatch):
+    monkeypatch.syspath_prepend(str(SKILL / "hooks"))
+    monkeypatch.syspath_prepend(str(SKILL.parent / "_shared"))
+    import secret_paths
+    import secret_shell
+    import shell_parse
+
+    home = str(world["home"])
+    return secret_shell, secret_shell.Context(shell_parse, secret_paths.load(home), home)
+
+
+@pytest.mark.parametrize("writer, pipe, invocation", [
+    ("tee program", "", "sh program"),
+    ("tee -a program", "", "sh program"),
+    ("cat", " | tee program", "sh program"),
+    ("ssh fixture.invalid 'cd /srv && bash'", "", ""),
+    ("ssh fixture.invalid 'cd /srv; python3 -'", "", ""),
+    *[("cat > program", "", f"{copier} program renamed; ./renamed")
+      for copier in ("cp", "mv", "install", "ln")],
+])
+def test_dispatched_program_text(world, detector, monkeypatch, writer, pipe, invocation):
+    shell, ctx = detector
+    body = "echo fixture"
+    command = f"{writer} <<'DOC'{pipe}\n{body}\nDOC\n{invocation}"
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+    checked = []
+    monkeypatch.setattr(shell, "_judge_program_text", lambda _, text, *args: checked.append(text))
+    assert shell.judge(ctx, command, [str(world["repo"])]) is None
+    assert checked == [body if writer.startswith("ssh ") else body + "\n"]
+
+
+def test_plain_search_compares_file_identity(world, detector):
+    shell, ctx = detector
+    listed = world["repo"] / "listed.txt"
+    listed.touch()
+    ctx.secrets.paths.append(str(listed))
+    docs = world["repo"] / "docs"
+    docs.mkdir()
+    entry = docs / "notes.txt"
+    entry.touch()
+    assert shell._plain_search_is_clear(ctx, str(docs))
+    entry.unlink()
+    entry.hardlink_to(listed)
+    assert not shell._plain_search_is_clear(ctx, str(docs))
+
+
+def test_rg_follow_flags_have_the_same_policy(detector):
+    shell, _ = detector
+    long_form = shell._option_parse(shell._RG, ["--follow", "needle", "docs"])
+    assert long_form == (["docs"], False, True)
+    assert shell._option_parse(shell._RG, ["-L", "needle", "docs"]) == long_form
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("printf 'echo %s\\n' 'fixture' > program; sh program", ["echo fixture\n"]),
+    ("printf '%s' 'echo ' > program; printf '%s' 'fixture' >> program; sh program",
+     ["echo ", "fixture", "echo fixture"]),
+    ("printf '%s' 'echo fixture' > program; cp program renamed; sh renamed", ["echo fixture"]),
+    ("printf '%s' 'echo fixture' | tee program; sh program", ["echo fixture"]),
+    ("printf 'echo %s\\n' 'fixture' > program; cat program | sh", ["echo fixture\n"]),
+    ("echo 'echo fixture' > program; sh program", ["echo fixture\n"]),
+    ("printf '%s%s\\n' '' 'fixture' > program; sh program", ["fixture\n"]),
+    ("printf 'echo fixture' > program; cat >> program <<'DOC'\n\nDOC\nsh program",
+     ["echo fixture", "\n", "echo fixture\n"]),
+])
+def test_generated_printer_checks_exact_output(world, detector, monkeypatch, command, expected):
+    shell, ctx = detector
+    checked = []
+    monkeypatch.setattr(shell, "_judge_program_text", lambda _, text, *args: checked.append(text))
+    assert shell.judge(ctx, command, [str(world["repo"])]) is None
+    assert checked == expected
+
+
+@pytest.mark.parametrize("command", [
+    "printf 'echo %s\\n' \"$N\" > a.sh; bash a.sh",
+    "printf '#!/bin/sh\\necho %s\\n' \"$(date)\" > a.sh; chmod +x a.sh; ./a.sh",
+    'echo "cd $PWD && ls" > run.sh && bash run.sh',
+    'echo "print(\'hi\')" > a.py && python3 a.py',
+    'echo \'echo a\' > a.sh; echo "echo $N" >> a.sh; bash a.sh',
+    "sed 's/a/b/' x.sh > y.sh; bash y.sh",
+    "git show HEAD:x.sh > y.sh; bash y.sh",
+    'echo "$N" | bash scripts/x.sh',
+    "printf '%s' \"$J\" | python3 tool.py",
+    'bash x.sh > r.log 2>&1; echo "EXIT=$?" >> r.log',
+])
+def test_generated_program_accepts_ordinary_runtime_values(world, command):
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr

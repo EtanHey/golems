@@ -1,0 +1,8 @@
+.cache/t3speak/proof-v0.1.15-nightly.20261206.5799
+.cache/t3speak/proof-v0.1.15-nightly.20261206.5799.prev
+.cache/t3speak/proof-v0.1.16-nightly.20261208.5927
+.cache/t3speak/proof-v0.1.16-nightly.20261208.5927.prev
+.cache/t3speak/w3-proof-v0.1.16-nightly.20261208.5927
+.cache/t3speak/w4-proof-v0.1.15-nightly.20261206.5799
+.cache/t3speak/w4-proof-v0.1.16-nightly.20261208.5927
+.cache/t3speak/w5-proof-v0.1.16-nightly.20261208.5927
