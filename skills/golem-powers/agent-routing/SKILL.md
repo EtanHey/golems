@@ -75,6 +75,8 @@ The window reverts automatically at that reset. The standing implementation and 
 
 Use Codex Terra at low or medium for gathers, recons and audits; use a Haiku child for pure file lookups (2026-11-27 21:09 ruling). Keep gatherers read-only: no implementation, review or decisions. A deletion/test-edit decision still follows decision rule 2. Pin the explicitly ruled model; do not substitute an old gather role's model.
 
+**The one exception: the weekly weave's readers** use the role `claude.weave.reader`, not Codex Terra (owner ruling, 23 Dec 2026). That role lands in `standards/model-roles.json` with PR #1715; until then, it is not resolvable on a checkout without that PR.
+
 The `gemini.gather.text` and `gemini.gather.visual` roles in `standards/model-roles.json` are not gather routes: their `use_only` limits them to the first three Antigravity uses (§ Antigravity (Neon/Gemini)), and none of the six is gathering. A dedicated role for this gather ruling is still a follow-up; until then, this dated ruling owns gather selection.
 
 **Historical gathering guidance below is superseded for gather selection by the 2026-11-27 21:09 ruling.** Retain its quotes and measured evidence as provenance, not current dispatch instructions.
