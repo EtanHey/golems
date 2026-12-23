@@ -530,10 +530,13 @@ def validate_api_request(row):
 
 SHAPE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,63}")
 SHAPE_TEXT = re.compile(r"[A-Za-z0-9_.:/+-]{0,64}")
-# Master's limits; structure text needs no coverage. Bytes: compact JSON, ASCII escapes.
-SHAPE_MAX_DEPTH = 8
+# Count containers from the root object and charge compact JSON with ASCII escapes.
+SHAPE_MAX_DEPTH = 32
 SHAPE_MAX_LIST = 4096
-SHAPE_MAX_BYTES = 65536
+SHAPE_MAX_BYTES = 1_048_576
+# Key names and structure strings get no coverage check. Bound their combined
+# volume separately per record. Both patterns are ASCII, so len counts UTF-8 bytes.
+SHAPE_MAX_STRUCTURE_BYTES = 65_536
 
 
 def valid_shape(shape, texts=None):
@@ -545,10 +548,10 @@ def valid_shape(shape, texts=None):
     if not isinstance(shape, dict):
         return "not_object"
     texts = set() if texts is None else texts
-    used = 0
+    used = structure_bytes = 0
 
     def visit(value, depth):
-        nonlocal used
+        nonlocal used, structure_bytes
         if isinstance(value, (dict, list)):
             if depth > SHAPE_MAX_DEPTH:
                 return "depth"
@@ -564,7 +567,8 @@ def valid_shape(shape, texts=None):
             for key, child in value.items() if isinstance(value, dict) else enumerate(value):
                 if isinstance(value, dict):
                     used += len(json.dumps(key)) + 1
-                    if used > SHAPE_MAX_BYTES:
+                    structure_bytes += len(key)
+                    if used > SHAPE_MAX_BYTES or structure_bytes > SHAPE_MAX_STRUCTURE_BYTES:
                         return "size"
                 failure = visit(child, depth + 1)
                 if failure:
@@ -579,8 +583,13 @@ def valid_shape(shape, texts=None):
         used += len(json.dumps(value))
         if used > SHAPE_MAX_BYTES:
             return "size"
-        if isinstance(value, str) and not SHAPE_TEXT.fullmatch(value):
-            texts.add(value)
+        if isinstance(value, str):
+            if SHAPE_TEXT.fullmatch(value):
+                structure_bytes += len(value)
+                if structure_bytes > SHAPE_MAX_STRUCTURE_BYTES:
+                    return "size"
+            else:
+                texts.add(value)
         return None
 
     return visit(shape, 1)
