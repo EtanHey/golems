@@ -17,10 +17,37 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 def wait_until(predicate):
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
-        if predicate():
-            return
+        if result := predicate():
+            return result
         time.sleep(.01)
     raise AssertionError('condition did not become true')
+
+
+def wait_for_pid(childfile):
+    def read_pid():
+        try:
+            pid = int(childfile.read_text())
+        except (FileNotFoundError, ValueError):
+            return None
+        return pid if pid > 0 else None
+
+    return wait_until(read_pid)
+
+
+def test_wait_for_pid_retries_empty_file(tmp_path, monkeypatch):
+    childfile = tmp_path / 'child.pid'
+    childfile.touch()
+    read_text = Path.read_text
+
+    def finish_write_after_read(path):
+        snapshot = read_text(path)
+        if path == childfile and not snapshot:
+            childfile.write_text('12345')
+        return snapshot
+
+    # Hold the write until the reader has captured the empty file.
+    monkeypatch.setattr(Path, 'read_text', finish_write_after_read)
+    assert wait_for_pid(childfile) == 12345
 
 
 def test_killed_wrapper_blocks_retry_until_group_dies(tmp_path):
@@ -30,11 +57,13 @@ def test_killed_wrapper_blocks_retry_until_group_dies(tmp_path):
     wrapper = None
     try:
         subprocess.run(command + [sys.executable, '-c',
-                       'import os, signal, pathlib; pathlib.Path(' + repr(str(childfile)) +
-                       ').write_text(str(os.getpid())); signal.pause()'], check=True)
-        wait_until(childfile.exists)
-        child = int(childfile.read_text())
+                       'import os, pathlib, signal, sys; '
+                       'target = pathlib.Path(sys.argv[1]); '
+                       'pending = target.with_suffix(".tmp"); '
+                       'pending.write_text(str(os.getpid())); '
+                       'pending.replace(target); signal.pause()', str(childfile)], check=True)
         wrapper = int((tmp_path / 'logs/probe.pid').read_text())
+        child = wait_for_pid(childfile)
         os.kill(wrapper, signal.SIGKILL)
         def dead(pid):
             state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
