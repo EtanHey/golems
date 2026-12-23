@@ -105,10 +105,13 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
      every item completed and allowlisted (messages, checkpoints, the run's own
      workspace-preparation item, and `reasoning` or `system_notice`; any tool or
      unknown item is refused), the same roles and runs as the thread read, no
-     streaming message, attachments only on the attachment message, whose ID is
-     the send's and carries T3's `message:mcp:attachments:` prefix, and runs
-     that cover exactly the two turns, in order, non-overlapping, after the
-     mint, completed on the pinned provider, model and executed model.
+     streaming message, attachments only on the attachment message, whose ID
+     equals the send's `messageId`, and runs that cover exactly the two turns,
+     in order, non-overlapping, after the mint, completed on the pinned
+     provider, model and executed model. The ID's form is not checked: T3 names
+     the send `message:mcp:attachments:<sha256>` with a `clientRequestId` and
+     `mcp:<uuid>` without one, and other messages carry `mcp:<uuid>` too. A
+     mismatch is refused with both IDs.
    - *The delivery, from T3's stored attachments:* the attachments T3 stored for
      that message, in order, are images whose bytes (hashed from T3's
      attachments folder) equal the admitted upload's digest, with its size and

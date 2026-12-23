@@ -42,8 +42,6 @@ spec.loader.exec_module(policy)
 REMOVED_FLAG = ('REMOVED: --provider-session is gone; receipts come from T3 state only. '
                 'Run t3-read-receipt.py <workdir> <window> <send.json> <findings.json> '
                 '(see references/t3-image-reader.md step 6).')
-# T3 names a message sent through t3_thread_send_attachments with this prefix.
-ATTACHMENT_MESSAGE = 'message:mcp:attachments:'
 READY = 'READY FOR ATTACHMENT'
 MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}
 # Only these activity kinds supply read evidence. Unknown kinds fail closed.
@@ -398,8 +396,10 @@ def check_activity(activity, child, send, window, model, row):
         raise ValueError('T3_SCHEMA_CHANGED: message attachments are not a list')
     if [m['attachments'] for m in messages] != [0, 0, len(window['images']), 0]:
         raise ValueError('attachments must arrive only in the attachment message')
-    if messages[2]['messageId'] != send['messageId'] or not str(send['messageId']).startswith(ATTACHMENT_MESSAGE):
-        raise ValueError('attachment message is not the T3 attachment send')
+    # Equality is the proof, never the id's form: T3 uses several and gives them to other messages too.
+    if messages[2]['messageId'] != send['messageId']:
+        raise ValueError('attachment message is not the T3 attachment send '
+                         f'(T3 has {messages[2]["messageId"]!r}, the send names {send["messageId"]!r})')
     runs = activity['runs']
     if not runs:
         raise ValueError('child run windows required')
