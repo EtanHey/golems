@@ -64,7 +64,12 @@ They make no provider calls. Evidence rows are plain TAB-separated lines in qa-r
 
 5. Put **all findings** under exactly one `## Findings` section, as rows:
    `FINDING<TAB>id<TAB>item-id<TAB>defect-class<TAB>frame<TAB>pts_s<TAB>judge's observed description`.
-   Every finding needs a current judge inspection of that full-size frame. A
+   Every finding needs a current judge inspection of the cited image: a full-size
+   frame, or a crop.sh crop whose recorded full-size parent is unchanged and has the
+   same PTS. It counts when logged `judge: ...`, or `spot: ...` with this finding's id,
+   so the two spot-checks are enough and no third read is needed. The cap is your
+   budget: finalize does not count reads, coverage-count.sh reports them. Mandatory pointer,
+   LEVEL, GATHER_CLAIM and INDICATOR reads still need the full-size frame, logged `judge: ...`. A
    gatherer-only class may appear only under `## Unverified gatherer claims`;
    never call it a finding or "low confidence". The canonical Findings section
    allows rows or empty content, no unsupported prose. The checker validates
