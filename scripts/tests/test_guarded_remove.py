@@ -1221,11 +1221,21 @@ class GuardedRemoveTests(unittest.TestCase):
         alias.symlink_to(ruling)
         self.assert_refused(dict(entry, ruling_file=str(alias)), 'readable regular file without symlinks')
 
+    def test_ignored_eval_run_refuses_file_as_its_own_ruling(self):
+        target, _, _ = self.eval_run_fixture()
+        file = target.with_name('run.txt')
+        file.write_text(f'{file}\n')
+        entry = self.entry(file, 'ignored-eval-run', ruling_file=str(file))
+        self.assert_refused(entry, 'ruling_file is inside or is the target')
+        self.assertTrue(file.is_file())
+
     def test_ignored_eval_run_refuses_ruling_inside_target(self):
         target, ruling, entry = self.eval_run_fixture()
         inside = target / ruling.name
         ruling.rename(inside)
         self.assert_refused(dict(entry, ruling_file=str(inside)), 'ruling_file is inside or is the target')
+        self.assertTrue(inside.is_file())
+        self.assertTrue(target.is_dir())
 
     def test_ignored_eval_run_refuses_ruling_for_parent(self):
         target, ruling, entry = self.eval_run_fixture()
