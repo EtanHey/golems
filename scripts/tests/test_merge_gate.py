@@ -68,6 +68,8 @@ elif args[:1] == ['api'] and args[1] == 'graphql':
     print(json.dumps({'data': {'node': {'number': int(number), 'baseRefName': pr['base'], 'headRefOid': pr['head'],
         'repository': {'nameWithOwner': repo, 'defaultBranchRef': {'name': state['default'][repo]}}}}}))
 elif args[:1] == ['api'] and args[1].startswith('repos/'):
+    import time
+    time.sleep(state.get('default_delay', 0))  # a slow repository endpoint
     if state.get('fail_default'):  # half outage: the PR reads, the repo lookup does not
         sys.stderr.write('HTTP 502: Bad Gateway\n'); sys.exit(1)
     print(state['default'][args[1][len('repos/'):]])
@@ -470,7 +472,7 @@ class LiteralLoops(Base):
     def test_each_value_is_checked_by_its_own_base(self):
         for command in ('for n in 6 5; do gh pr merge "$n" --merge; done',
                         'for n in 6 5\ndo\n  gh pr merge $n --squash\ndone',
-                        "bash -c 'for n in 6 5; do gh pr merge \"$n\" --merge; done'"):
+                        'for n in {5..6}; do gh pr merge $n --merge; done'):
             with self.subTest(command=command):
                 self.assertDenied(self.claude(command=command), 'pin the commit', 'EtanHey/golems 5')
         self.assertDenied(self.claude(command='for n in 6 5; do gh pr merge ${n} --merge -d; done'), 'drop --delete-branch')
@@ -482,6 +484,98 @@ class LiteralLoops(Base):
     def test_a_pinned_loop_runs_preflight_for_the_default_branch_pr(self):
         self.assertAllowed(self.claude(command=f'for n in 5 6; do gh pr merge "$n" --merge --match-head-commit {HEAD}; done'))
         self.assertInstalledPreflight('EtanHey/golems', '5', '--head', HEAD)
+
+
+class LoopScope(Base):
+    """A loop's values count only inside its own do ... done, for a `for` at command position,
+    when nothing else in the command binds the name. Otherwise the number is unknown."""
+    UNSCOPED = [
+        'for n in 6 7; do gh pr merge $n --squash; done; gh pr list --base master | while read n; do gh pr merge $n --squash; done',
+        'for n in 6; do gh pr merge $n -R EtanHey/golems --squash; done; gh pr list | while read n; do '
+        'gh pr merge $n -R EtanHey/golems --squash; done',
+        'for n in 6; do echo $n; done; while read n; do gh pr merge "$n" --squash; done < prs.txt',
+        'for n in 6; do :; done; read n < pr.txt; gh pr merge $n --squash',
+        'for n in 6; do :; done; n=5; gh pr merge $n --squash',
+        'for n in 6 7; do n=5; gh pr merge $n --squash; done',
+        'for n in 10 11; do n=$((n-5)); gh pr merge $n --squash; done',
+        'for n in 10 11; do let n=n-5; gh pr merge $n --squash; done',
+        'for n in 10 11; do ((n-=5)); gh pr merge $n --squash; done',
+        'for n in 6 7; do read n < pr.txt; gh pr merge $n --squash; done',
+        'for n in 6 7; do n=$(cat pr.txt); gh pr merge $n --squash; done',
+        'for n in 6 7; do mapfile -t n < pr.txt; gh pr merge $n --squash; done',
+        'for n in 6 7; do printf -v n %s 5; gh pr merge $n --squash; done',
+        'for n in 6; do gh pr merge $n --squash; done; gh pr merge $n --squash',
+        'echo for n in 6 7; gh pr list | while read n; do gh pr merge $n --squash; done',
+        "git commit -m 'loop for n in 6 7' && cat prs.txt | while read n; do gh pr merge $n --squash; done",
+        "bash -c 'for n in 6 7; do gh pr merge $n --squash; done'",
+        'for n in 6 7; do bash <<EOF\ngh pr merge $n --squash\nEOF\ndone',
+        'for n in {1..60}; do gh pr merge $n --squash; done',
+        # `for` as an argument, then the do ... done of a while: not a for loop
+        'cat prs.txt | while echo for n in 6; do gh pr merge $n --squash; done',
+        # a second, non-literal loop binds the same name
+        'for n in $(cat prs.txt); do :; done; for n in 6; do gh pr merge $n --squash; done',
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.fx.state['prs']['EtanHey/golems#7'] = {'base': 'feat/other', 'head': HEAD}
+
+    def test_a_name_bound_outside_its_loop_is_unknown(self):
+        for command in self.UNSCOPED:
+            with self.subTest(command=command):
+                self.assertDenied(self.claude(command=command), 'never let through')
+        self.assertNoPreflight()
+
+    def test_the_same_holds_for_codex(self):
+        for command in self.UNSCOPED[:6] + self.UNSCOPED[14:16]:
+            with self.subTest(command=command):
+                self.assertDenied(self.codex(command), 'never let through')
+
+    def test_scoped_literal_loops_still_pass(self):
+        for command in ('for n in 6 7; do gh pr merge "$n" --squash; done',
+                        'for n in {6..7}; do gh pr merge $n --squash; done | tail -1',
+                        'for n in 6; do gh pr merge $n -d; done; for n in 7; do gh pr merge $n -d; done',
+                        'for r in EtanHey/golems; do for n in 6 7; do gh pr merge $n -R $r --squash; done; done',
+                        "for n in 6 7; do gh pr merge $n --squash --body 'merged $n'; done",
+                        'for pr in 6 7; do gh pr view $pr --json number | head -n 1; gh pr merge "$pr" --squash; done'):
+            with self.subTest(command=command):
+                self.assertAllowed(self.claude(command=command))
+                self.assertAllowed(self.codex(command))
+
+    def test_a_brace_range_checks_each_number(self):
+        self.assertDenied(self.claude(command='for n in {6..5}; do gh pr merge $n --squash; done'), 'pin the commit')
+
+
+class SlowLookup(Base):
+    """A slow default-branch lookup is made once per repository, under its own limit, so the PR
+    reads keep their time; side-branch PRs pass even when that lookup never answers."""
+    LOOP = 'for n in 80 81 82; do gh pr merge "$n" --merge; done'
+
+    def setUp(self):
+        super().setUp()
+        for index, seat in enumerate(('a', 'b', 'c')):
+            self.fx.state['prs'][f'EtanHey/golems#{80 + index}'] = {'base': f'bake/{seat}-main', 'head': HEAD}
+        self.fx.state['fail_default'] = True
+
+    def lookups(self):
+        return [c for c in self.fx.gh_calls() if c['argv'][:2] == ['api', 'repos/EtanHey/golems']]
+
+    def test_three_bake_prs_pass_with_a_slow_failing_lookup(self):
+        for delay in (2.4, 6):
+            self.fx.state['default_delay'] = delay
+            for path in ('claude', 'codex'):
+                with self.subTest(delay=delay, path=path):
+                    self.fx.gh_log.write_text('')
+                    verdict = self.claude(command=self.LOOP) if path == 'claude' else self.codex(self.LOOP)
+                    self.assertAllowed(verdict)
+                    self.assertEqual(len(self.lookups()), 1)  # once per repository and event
+                    self.assertEqual(sum(c['argv'][:2] == ['pr', 'view'] for c in self.fx.gh_calls()), 3)
+
+    def test_master_is_still_refused_and_an_unreadable_pr_too(self):
+        self.fx.state['default_delay'] = 6
+        self.assertDenied(self.codex('for n in 80 5; do gh pr merge "$n" --merge; done'), 'pin the commit')
+        self.fx.state['fail'] = True
+        self.assertDenied(self.codex(self.LOOP), 'retry once GitHub answers')
 
 
 class UnknownNumber(Base):
@@ -650,6 +744,18 @@ class BakeSeats(Base):
                 with self.subTest(seat=seat, outage=fail, codex=True):
                     self.assertAllowed(self.codex(f'gh pr merge {n} --squash --delete-branch'))
         self.assertNoPreflight()
+
+    def test_bake_seat_spellings_pass_with_a_slow_lookup(self):
+        for index, seat in enumerate(self.SEATS):
+            self.fx.state['prs'][f'EtanHey/golems#{80 + index}'] = {'base': f'bake/{seat}-main', 'head': HEAD}
+        self.fx.state.update(fail_default=True, default_delay=6)
+        for command in ('for n in 80 81 82; do gh pr merge "$n" --squash --delete-branch; done',
+                        'gh pr merge 81 -R EtanHey/golems --auto --squash',
+                        'gh api -X PUT repos/{owner}/{repo}/pulls/82/merge -f merge_method=squash'):
+            with self.subTest(command=command):
+                self.assertAllowed(self.claude(command=command))
+                self.assertAllowed(self.codex(command))
+        self.assertAllowed(self.claude(T3Tool.TOOL, {'repository': 'EtanHey/golems', 'number': 80, 'expectedHeadSha': HEAD}))
 
 
 class Codex(Base):

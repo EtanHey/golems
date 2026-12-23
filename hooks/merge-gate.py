@@ -30,7 +30,6 @@ sys.dont_write_bytecode = True
 sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) not in _DROP]
 
 import importlib.util  # noqa: E402
-import itertools  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
@@ -45,6 +44,10 @@ OWNER = 'etanhey'
 BUDGET_SECONDS = 40.0
 # Codex: the adapter shares 7 s (minus 1 s margin) between human-confirm and this check.
 STATIC_BUDGET_SECONDS = 4.5
+# The default-branch lookup gets its own limit and always leaves the PR reads a reserve.
+LOOKUP_SECONDS, RESERVE_SECONDS = 4.0, 20.0  # Claude: preflight (12-17 s) needs the rest
+STATIC_LOOKUP_SECONDS, STATIC_RESERVE_SECONDS = 1.5, 2.0
+EVENT = {'defaults': {}, 'lookup_seconds': LOOKUP_SECONDS, 'reserve_seconds': RESERVE_SECONDS}
 # With the default-branch lookup failing, these names are still treated as the default.
 USUAL_DEFAULTS = ('master', 'main')
 T3_MERGE = re.compile(r'^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge$')
@@ -54,7 +57,6 @@ MERGEISH = re.compile(r'merge|enqueue', re.IGNORECASE)
 STRICT = re.compile(r'\bgh\b(?:[^\n]|\\\n)*\b(?:merge|api)\b|mergePullRequest|mergeBranch|'
                     r'enablePullRequestAutoMerge|enqueuePullRequest')
 SHA = re.compile(r'[0-9a-f]{40}')
-VAR = re.compile(r'\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))')
 MERGE_MUTATIONS = {'mergePullRequest': None, 'enablePullRequestAutoMerge': 'auto', 'enqueuePullRequest': 'queue'}
 # Self-attested preflight flags, exactly as an agent would pass them to preflight by hand.
 RULING_VAR = 'MERGE_PREFLIGHT_ADVISORY_RULING'
@@ -123,49 +125,296 @@ def gh_invocations(command, cwd):
     commands.assigned_bindings, gh_policy.operations = bindings, record
     with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
         with commands.shell.policy_evaluation_deadline(5):
-            commands.operations(command, cwd)
-        loops = literal_loops(command, commands.shell)
-    return seen, gh_policy, loops
+            commands.operations(unroll_loops(command), cwd)
+    return seen, gh_policy
 
 
-def literal_loops(command, shell, depth=0):
-    """{name: [values] or None} for every `for NAME in WORDS` in the command.
-    None: the loop's values are not all literal words (unknown)."""
-    loops = {}
-    tokens = [unbrace(str(t)) for t in shell._shell_tokens(command)]
-    for i, token in enumerate(tokens):
-        if token == 'for' and i + 1 < len(tokens) and re.fullmatch(r'[A-Za-z_]\w*', tokens[i + 1]):
-            name, j, words = tokens[i + 1], i + 2, None
-            if j < len(tokens) and tokens[j] == 'in':
-                words, j = [], j + 1
-                while j < len(tokens) and tokens[j] not in (';', 'do', '\n'):
-                    words.append(tokens[j])
-                    j += 1
-                if not words or any(re.search(r'[$`*?\[{}\\]', w) for w in words):
-                    words = None
-            known = loops.get(name, [])
-            loops[name] = None if words is None or known is None else known + [w for w in words if w not in known]
-        elif depth < 2 and ' ' in token and 'for' in token:
-            for name, values in literal_loops(token, shell, depth + 1).items():
-                known = loops.get(name, [])
-                loops[name] = None if values is None or known is None else known + values
+# ---- literal loops ---------------------------------------------------------
+# AIDEV-NOTE: a `for NAME in <literal words>` loop is unrolled into a brace group, one copy
+# of its body per value with $NAME / ${NAME} written in, BEFORE the shell reader runs. Only
+# when: `for` is at command position of the top-level shell (not in an argument, a quoted
+# body, $(...) or a heredoc); the use is inside that loop's own do ... done; and nothing
+# else in the command binds NAME. Anything else leaves $NAME as written: unknown, refused.
+
+KEEPS_POSITION = {'do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'time'}
+# Commands that bind a bare NAME argument ("for" covers a second loop header).
+BINDERS = {'read', 'select', 'for', 'export', 'local', 'declare', 'typeset', 'readonly', 'mapfile', 'readarray',
+           'unset', 'getopts', 'printf', 'let', 'eval', 'source', '.', 'wait'}
+LOOP_COPIES = 64
+RANGE_LIMIT = 50
+
+
+def shell_words(command):
+    """Top-level words as dicts {text, start, end, cmd, plain}, separators as {sep}.
+    Quoted parts, $(...), backticks, comments and heredoc bodies are never split into
+    words; `plain` is False for a word that has any of them."""
+    out, i, n, cmd, heredocs, head = [], 0, len(command), True, [], None
+    while i < n:
+        c = command[i]
+        if c == '\\' and command[i + 1:i + 2] == '\n':
+            i += 2
+            continue
+        if c in ' \t\r':
+            i += 1
+            continue
+        if c == '\n':
+            out.append({'sep': '\n'})
+            i, cmd = i + 1, True
+            for strip, delimiter in heredocs:  # skip each pending heredoc body
+                while i < n:
+                    line_end = command.find('\n', i)
+                    line_end = n if line_end < 0 else line_end
+                    line = command[i:line_end]
+                    i = line_end + 1
+                    if (line.lstrip('\t') if strip else line) == delimiter:
+                        break
+            heredocs = []
+            continue
+        if c == '#':  # a word that starts with # is a comment
+            end = command.find('\n', i)
+            i = n if end < 0 else end
+            continue
+        two = command[i:i + 2]
+        if two in ('&&', '||', ';;'):
+            out.append({'sep': two})
+            i, cmd = i + 2, True
+            continue
+        if c in ';&|()':
+            out.append({'sep': c})
+            i, cmd = i + 1, True
+            continue
+        if c in '<>':
+            j = i
+            while j < n and command[j] in '<>&-|':
+                j += 1
+            op = command[i:j]
+            i = j
+            if op.startswith('<<') and not op.startswith('<<<'):
+                while i < n and command[i] in ' \t':
+                    i += 1
+                word, i = read_word(command, i)
+                heredocs.append((op.startswith('<<-'), re.sub(r'[\'"\\]', '', word['text'])))
+            else:
+                while i < n and command[i] in ' \t':
+                    i += 1
+                if i < n and command[i] not in '\n;&|()<>':
+                    _, i = read_word(command, i)  # a redirection target is never a command
+            continue
+        word, i = read_word(command, i)
+        word['cmd'] = cmd
+        if cmd and not (word['text'] in KEEPS_POSITION or re.match(r'[A-Za-z_]\w*\+?=', word['text'])):
+            head = word['text']  # the command this word starts; later words belong to it
+        word['head'] = head if not cmd or word['text'] not in KEEPS_POSITION else None
+        out.append(word)
+        if not (cmd and (word['text'] in KEEPS_POSITION or re.match(r'[A-Za-z_]\w*\+?=', word['text']))):
+            cmd = False
+    return out
+
+
+def read_word(command, i):
+    """One shell word from i: (word dict, next index)."""
+    start, n, plain = i, len(command), True
+    while i < n:
+        c = command[i]
+        if c in ' \t\r\n;&|()<>':
+            break
+        if c == '\\':
+            i, plain = i + 2, False
+            continue
+        if c == "'":
+            end = command.find("'", i + 1)
+            i, plain = (n if end < 0 else end + 1), False
+            continue
+        if c == '"' or c == '`':
+            i, plain = skip_quoted(command, i, c), False
+            continue
+        if c == '$' and command[i + 1:i + 2] in ('(', '{'):
+            i, plain = skip_group(command, i + 1), False
+            continue
+        if c == '$':
+            plain = False
+        i += 1
+    return {'text': command[start:i], 'start': start, 'end': i, 'plain': plain}, i
+
+
+def skip_quoted(command, i, quote):
+    i += 1
+    while i < len(command) and command[i] != quote:
+        if command[i] == '\\':
+            i += 1
+        elif quote == '"' and command[i] == '$' and command[i + 1:i + 2] in ('(', '{'):
+            i = skip_group(command, i + 1)
+            continue
+        i += 1
+    return i + 1
+
+
+def skip_group(command, i):
+    """From an opening ( or {, the index after its match (quotes respected)."""
+    opening = command[i]
+    closing = ')' if opening == '(' else '}'
+    depth, i = 0, i
+    while i < len(command):
+        c = command[i]
+        if c == '\\':
+            i += 2
+            continue
+        if c == "'" and opening == '(':
+            end = command.find("'", i + 1)
+            i = len(command) if end < 0 else end + 1
+            continue
+        if c in '"`':
+            i = skip_quoted(command, i, c)
+            continue
+        if c == opening:
+            depth += 1
+        elif c == closing:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return i
+
+
+def loop_values(words):
+    """The loop's values, or None when any word is not a plain literal."""
+    values = []
+    for word in words:
+        text = word['text']
+        quoted = re.fullmatch(r'([\'"])([\w./@:+-]+)\1', text)
+        span = re.fullmatch(r'\{(\d+)\.\.(\d+)\}', text)
+        if quoted:
+            values.append(quoted[2])
+        elif span and word['plain']:
+            low, high = int(span[1]), int(span[2])
+            step = 1 if high >= low else -1
+            if abs(high - low) + 1 > RANGE_LIMIT:
+                return None
+            values += [str(v) for v in range(low, high + step, step)]
+        elif word['plain'] and re.fullmatch(r'[\w./@:+-]+', text):
+            values.append(text)
+        else:
+            return None
+    return values or None
+
+
+def find_loops(stream):
+    """Top-level `for` loops as dicts: name, values (None: not literal), name_start (where the
+    header's NAME word starts), start, body_start, body_end, end (None: no matching done)."""
+    loops = []
+    for k, item in enumerate(stream):
+        if item.get('text') != 'for' or not item.get('cmd') or not item.get('plain'):
+            continue
+        name = stream[k + 1] if k + 1 < len(stream) else {}
+        if not re.fullmatch(r'[A-Za-z_]\w*', name.get('text') or ''):
+            continue  # for ((...)): binds through its own arithmetic, which binds() reads
+        loop = {'name': name['text'], 'values': None, 'name_start': name['start'], 'start': item['start'],
+                'body_start': None, 'body_end': None, 'end': None}
+        loops.append(loop)
+        j, values = k + 2, None
+        if j < len(stream) and stream[j].get('text') == 'in':
+            j += 1
+            header = []
+            while j < len(stream) and 'sep' not in stream[j]:
+                header.append(stream[j])
+                j += 1
+            values = loop_values(header)
+        while j < len(stream) and stream[j].get('sep') in (';', '\n'):
+            j += 1
+        if j >= len(stream) or stream[j].get('text') != 'do' or not stream[j].get('cmd'):
+            continue
+        body_start, depth, m = stream[j]['end'], 1, j + 1
+        while m < len(stream):
+            word = stream[m]
+            if word.get('cmd') and word.get('text') == 'do':
+                depth += 1
+            elif word.get('cmd') and word.get('text') == 'done':
+                depth -= 1
+                if depth == 0:
+                    break
+            m += 1
+        if m < len(stream):
+            loop.update(values=values, body_start=body_start, body_end=stream[m]['start'], end=stream[m]['end'])
     return loops
 
 
-def expand(args, loops):
-    """Every argv the loops can produce (one per literal value), or [args] when no loop
-    variable is used. A variable from an unknown loop stays as written (unknown)."""
-    used = sorted({m[1] or m[2] for a in args for m in VAR.finditer(a)} & {k for k, v in loops.items() if v})
-    if not used:
-        return [args]
-    combos = list(itertools.product(*(loops[name] for name in used)))
-    if len(combos) > 64:
-        return [args]
-    out = []
-    for combo in combos:
-        values = dict(zip(used, combo))
-        out.append([VAR.sub(lambda m: values.get(m[1] or m[2], m[0]), a) for a in args])
-    return out
+def binds(name, stream, headers):
+    """Does any top-level word other than these loop headers bind NAME?"""
+    for word in stream:
+        text = word.get('text')
+        if text is None or word['start'] in headers:
+            continue
+        if text == name and (word.get('head') or '').rsplit('/', 1)[-1] in BINDERS:
+            return True  # read n, select n, export n, local n, mapfile n, printf -v n, for n, ...
+        if re.match(re.escape(name) + r'(\[[^\]]*\])?\+?=', text):
+            return True  # n=, n+=, n[0]= (also after export/declare/local)
+        if re.search(r'(?<![\w$])' + re.escape(name) + r'\s*((<<|>>|[-+*/%&|^])?=(?!=)|\+\+|--)', text) or \
+                re.search(r'(\+\+|--)' + re.escape(name) + r'\b', text):
+            return True  # let n=n-5, ((n-=5)), $((n++))
+    return False
+
+
+def substitute(body, name, value):
+    """$NAME and ${NAME} written in, outside single quotes and escapes."""
+    out, i, n, double = [], 0, len(body), False
+    pattern = re.compile(r'\$(?:\{' + re.escape(name) + r'\}|' + re.escape(name) + r'(?!\w))')
+    while i < n:
+        c = body[i]
+        if c == '\\':
+            out.append(body[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not double:
+            end = body.find("'", i + 1)
+            end = n if end < 0 else end + 1
+            out.append(body[i:end])
+            i = end
+            continue
+        if c == '"':
+            double = not double
+        match = pattern.match(body, i) if c == '$' else None
+        if match:
+            out.append(value)
+            i = match.end()
+            continue
+        out.append(c)
+        i += 1
+    return ''.join(out)
+
+
+def unroll_loops(command):
+    """The command with every scoped literal `for` loop unrolled (see the note above)."""
+    for _ in range(8):  # one loop per pass, outermost first; nested loops on later passes
+        stream = shell_words(command)
+        loops = find_loops(stream)
+        target = None
+        for loop in loops:
+            name, values = loop['name'], loop['values']
+            if not values or len(values) > LOOP_COPIES:
+                continue
+            same = [o for o in loops if o['name'] == name]
+            if any(not o['values'] for o in same):
+                continue  # a non-literal loop binds the same name
+            if any(o is not loop and (o['start'] < loop['start'] < o['end'] or loop['start'] < o['start'] < loop['end'])
+                   for o in same):
+                continue  # the same name nested in itself
+            if binds(name, stream, {o['name_start'] for o in same}):
+                continue
+            body = command[loop['body_start']:loop['body_end']]
+            if '<<' in body:
+                continue  # a heredoc may feed a child shell that never sees NAME
+            if any(o['values'] and o['end'] and o['start'] < loop['start'] and loop['end'] <= o['end'] for o in loops):
+                continue  # inside another literal loop: unrolled with it first
+            target = (loop, body)
+            break
+        if target is None:
+            break
+        loop, body = target
+        copies = '\n'.join(substitute(body, loop['name'], value) for value in loop['values'])
+        command = command[:loop['start']] + '{ ' + copies + '\n}' + command[loop['end']:]
+        if len(command) > 200_000:
+            break
+    return command
 
 
 def truthy(value):
@@ -377,35 +626,34 @@ def is_retarget(rest):
 
 
 def bash_merges(command, cwd):
-    invocations, gh_policy, loops = gh_invocations(command, cwd)
+    invocations, gh_policy = gh_invocations(command, cwd)
     merges, retarget = [], False  # retarget: a base change seen BEFORE the merge, in shell order
     for args, where, env in invocations:
-        for argv in expand(args, loops):
-            repo, rest = strip_repo_flags(list(argv))
-            if rest[:1] == ['pr']:  # gh pr -R <repo> merge ...
-                inner, tail = strip_repo_flags(rest[1:])
-                repo, rest = inner or repo, ['pr', *tail]
-            if 'GH_HOST' in env and (env['GH_HOST'] is None or env['GH_HOST'] not in ('github.com', 'api.github.com')):
-                if env['GH_HOST'] is None and rest[:2] in (['pr', 'merge'], ['api']):
-                    merges.append(Merge('pr', where, problem='GH_HOST is not literal', env=env))
-                continue  # another GitHub host: not ours to gate
-            if repo is None and 'GH_REPO' in env:
-                repo = env['GH_REPO'] if env['GH_REPO'] is not None else '$GH_REPO'
-            if is_retarget(rest):
+        repo, rest = strip_repo_flags(list(args))
+        if rest[:1] == ['pr']:  # gh pr -R <repo> merge ...
+            inner, tail = strip_repo_flags(rest[1:])
+            repo, rest = inner or repo, ['pr', *tail]
+        if 'GH_HOST' in env and (env['GH_HOST'] is None or env['GH_HOST'] not in ('github.com', 'api.github.com')):
+            if env['GH_HOST'] is None and rest[:2] in (['pr', 'merge'], ['api']):
+                merges.append(Merge('pr', where, problem='GH_HOST is not literal', env=env))
+            continue  # another GitHub host: not ours to gate
+        if repo is None and 'GH_REPO' in env:
+            repo = env['GH_REPO'] if env['GH_REPO'] is not None else '$GH_REPO'
+        if is_retarget(rest):
+            retarget = True
+            continue
+        if rest[:2] == ['pr', 'merge']:
+            merge = pr_merge(rest[2:], repo, where, env)
+        elif rest[:1] == ['api']:
+            merge = api_call(rest[1:], where, gh_policy)
+            if merge == 'retarget':
                 retarget = True
                 continue
-            if rest[:2] == ['pr', 'merge']:
-                merge = pr_merge(rest[2:], repo, where, env)
-            elif rest[:1] == ['api']:
-                merge = api_call(rest[1:], where, gh_policy)
-                if merge == 'retarget':
-                    retarget = True
-                    continue
-            else:
-                merge = None
-            if merge:
-                merge.retarget = retarget
-                merges.append(merge)
+        else:
+            merge = None
+        if merge:
+            merge.retarget = retarget
+            merges.append(merge)
     return merges
 
 
@@ -459,12 +707,18 @@ def repo_owner(repo):
 
 
 def default_branch(repo, cwd, deadline):
-    """The repo's default branch, or None when GitHub cannot say."""
-    try:
-        name = gh(['api', f'repos/{repo}', '--jq', '.default_branch'], cwd, deadline).strip()
-    except Unavailable:
-        return None
-    return name if name and name != 'null' else None
+    """The repo's default branch, or None when GitHub cannot say. One lookup per repository
+    per event, under its own limit, so a slow answer cannot use up the time the PR reads need
+    (a side-branch PR passes without it; master/main is still treated as the default)."""
+    key = repo.casefold()
+    if key not in EVENT['defaults']:
+        limit = min(time.monotonic() + EVENT['lookup_seconds'], deadline - EVENT['reserve_seconds'])
+        try:
+            name = gh(['api', f'repos/{repo}', '--jq', '.default_branch'], cwd, limit).strip()
+        except Unavailable:
+            name = ''
+        EVENT['defaults'][key] = name if name and name != 'null' else None
+    return EVENT['defaults'][key]
 
 
 def into_default(base, default):
@@ -698,6 +952,8 @@ def decide(merge, deadline, static, event_cwd):
 def evaluate(payload, static=False):
     started = time.monotonic()
     deadline = started + (STATIC_BUDGET_SECONDS if static else BUDGET_SECONDS)
+    EVENT.update(defaults={}, lookup_seconds=STATIC_LOOKUP_SECONDS if static else LOOKUP_SECONDS,
+                 reserve_seconds=STATIC_RESERVE_SECONDS if static else RESERVE_SECONDS)
     name = payload.get('tool_name')
     cwd = payload.get('cwd') or os.getcwd()
     tool_input = payload.get('tool_input')

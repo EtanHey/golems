@@ -26,3 +26,11 @@ def test_a_command_name_split_over_lines_is_still_that_command(tmp_path):
         assert verdict(plain, work, home) == 'deny', plain
         assert verdict(continued, work, home) == 'deny', continued
     assert verdict('ec\\\nho hello', work, home) == 'allow'
+
+
+def test_continued_lines_inside_double_quotes(tmp_path):
+    home, work = tmp_path / 'home', tmp_path / 'work'
+    home.mkdir()
+    work.mkdir()
+    for command in ('bash -c "print\\\nenv"', 'sh -c "en\\\nv | sort"'):
+        assert verdict(command, work, home) == 'deny', command

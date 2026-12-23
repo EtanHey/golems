@@ -39,6 +39,11 @@ class ContinuedLines(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertEqual(verdict(command, self.work, self.home), 'deny')
 
+    def test_continued_lines_inside_double_quotes(self):
+        for command in ('bash -c "git \\\n  push -f origin master"', 'sh -c "gh repo \\\n  delete octo/x --yes"'):
+            with self.subTest(command=command):
+                self.assertEqual(verdict(command, self.work, self.home), 'deny')
+
     def test_a_continued_harmless_command_still_passes(self):
         self.assertEqual(verdict('git status' + C + '--short', self.work, self.home), 'allow')
 

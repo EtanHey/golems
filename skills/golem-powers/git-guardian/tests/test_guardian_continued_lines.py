@@ -27,3 +27,11 @@ def test_continued_clean_is_denied_like_the_plain_command(tmp_path):
     for command in ('git' + C + 'clean -fdx', 'git clean' + C + '-fdx'):
         assert verdict(command, work, home) == 'deny', command
     assert verdict('git' + C + 'status --short', work, home) == 'allow'
+
+
+def test_continued_lines_inside_double_quotes(tmp_path):
+    home, work = tmp_path / 'home', tmp_path / 'work'
+    home.mkdir()
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(work)], check=True)
+    for command in ('bash -c "git clean' + C + '-fdx"', 'bash -c "git' + C + 'clean -fdx"'):
+        assert verdict(command, work, home) == 'deny', command
