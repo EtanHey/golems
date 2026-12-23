@@ -19,7 +19,7 @@ and verified change is not convergence.
 ## First step: choose the reader engine
 
 Before any reader starts, the lead picks one of the two engines below and writes it in the
-run plan with one line of why, for example `Engine: lead-led readers - <why>`. Neither is the
+run plan with one line of why: `Engine: <workflow | lead-led readers> - <why>`. Neither is the
 default; a plan with no engine line is not ready to start readers.
 
 | | Inner-looping dynamic workflow | Readers led by the lead, with the runner |
