@@ -29,8 +29,8 @@ usage() {
 Usage: drive-grounding-gate.sh [--json] <prompt-file | ->
 
 Scans an emitted deep-research prompt for forbidden attach/upload/drag
-language. PASS means the prompt text does not tell Etan to attach or upload
-files. It does not check that the documents reach the researcher.
+language. PASS means no prohibited attach/upload/drag instruction was detected.
+It does not check other wordings, or that the documents reach the researcher.
 
 Exit: 0 PASS · 1 FAIL (violations printed) · 2 usage error
 EOF
@@ -169,8 +169,8 @@ if JSON:
     print(json.dumps({"gate": "drive-grounding", "pass": count == 0,
                       "violation_count": count, "violations": viols}))
 elif count == 0:
-    print("✅ drive-grounding-gate PASS — no attach/upload/drag instruction; "
-          "prompt text asks for no files (prohibitions like 'do not attach' are fine).")
+    print("✅ drive-grounding-gate PASS — no prohibited attach/upload/drag instruction detected "
+          "(prohibitions like 'do not attach' are fine).")
 else:
     sys.stderr.write(f"❌ drive-grounding-gate FAIL — {count} clause(s) instruct attach/upload/drag.\n")
     sys.stderr.write("   Take the request out of the prompt. Claude research: reference the doc(s) by NAME.\n")
