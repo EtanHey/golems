@@ -23,6 +23,7 @@ each cue's containing transcript segment plus its preceding three, <=24 initial
 stills. Full-pass/full-coverage/rigorous/exhaustive, visual catalogs or silent
 video select ../workflows/gems.md's exhaustive override. Never reduce coverage
 because dispatch is missing. State every unread window NOT DETERMINED.
+For an empty scene list report “no cues detected (not evidence of no interaction)”.
 Run ../scripts/default.sh plan first; admit the whole index/all targeted stills
 with reader-policy.py before any reader dispatch. The gate gets the reader route and
 rates from `tokenlayer read-cost`. On subscription, report stills, estimated tokens and

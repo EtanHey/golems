@@ -194,7 +194,7 @@ sort -t "$TAB" -k1,1n -k2,2n "$WINDOWS.raw" | awk -F'\t' '
   END { flush() }
 ' > "$WINDOWS"
 
-[ -s "$WINDOWS" ] || die "no usable cues in $CUES"
+[ -s "$WINDOWS" ] || die "no usable cues in $CUES (not evidence of no interaction)"
 
 INDEX="$OUTDIR/index.tsv"
 FRAMES="$OUTDIR/frames.tsv"

@@ -19,12 +19,36 @@ printf '%s' "$THRESHOLD" | grep -Eq '^[0-9]+([.][0-9]+)?$' \
 command -v ffmpeg >/dev/null 2>&1 || { echo "scene-cues: ffmpeg not found on PATH" >&2; exit 1; }
 [ -f "$VIDEO" ] || { echo "scene-cues: video not found: $VIDEO" >&2; exit 1; }
 
-# showinfo logs one line per selected frame; capture it before parsing so an
-# ffmpeg failure is not masked by the pipeline.
-log="$(ffmpeg -hide_banner -nostdin -i "$VIDEO" -an \
-  -vf "select='gt(scene,$THRESHOLD)',showinfo" -f null - 2>&1)" \
-  || { printf '%s\n' "$log" | tail -5 >&2; echo "scene-cues: ffmpeg failed on $VIDEO" >&2; exit 1; }
+# A steady pan can have almost constant frame differences, so the scene
+# score falls to zero. Keep every frame's score and scdet's mean absolute
+# frame difference (percent of full scale). Check ffmpeg before parsing.
+log="$(ffmpeg -v error -nostdin -i "$VIDEO" -an \
+  -vf "select='gte(scene,0)',scdet,metadata=print:file=-" -f null -)" \
+  || { echo "scene-cues: ffmpeg failed on $VIDEO" >&2; exit 1; }
 
-printf '%s\n' "$log" \
-  | sed -n 's/.*Parsed_showinfo.*pts_time:[[:space:]]*\([0-9.][0-9.]*\).*/\1/p' \
-  | awk '{ printf "%.3f\t%.3f\tscene\n", $1, $1 }'
+printf '%s\n' "$log" | awk -F= -v threshold="$THRESHOLD" '
+  function cue() {
+    # Require two moving frames above a small noise floor. One motion cue
+    # per second keeps overlapping dense windows without one row per frame.
+    moving = (delta >= 0.25)
+    if (t >= 0 && (score > threshold || (moving && previous && (!seen || t-last >= 1)))) {
+      printf "%.3f\t%.3f\tscene\n", t, t
+      last = t
+      seen = 1
+    }
+    previous = moving
+  }
+  /^frame:/ {
+    if (started) cue()
+    started = 1
+    sub(/^.*pts_time:/, "")
+    t = $0 + 0
+    score = delta = 0
+  }
+  $1 == "lavfi.scene_score" { score = $2 + 0 }
+  $1 == "lavfi.scd.mafd" { delta = $2 + 0 }
+  END {
+    if (started) cue()
+    # run-step merges stderr into the log. Dense windows skips comments.
+    if (!seen) print "# no cues detected (not evidence of no interaction)" > "/dev/stderr"
+  }'
