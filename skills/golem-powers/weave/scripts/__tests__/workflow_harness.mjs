@@ -37,6 +37,7 @@ function runReader(prompt) {
   const name = item.kind === "mine" || item.kind === "widen" ? item.target : item.kind;
   const dies = (spec) => spec === "always" || seen <= (spec ?? 0);
   if (dies(scenario.die?.[name])) return null; // died before writing anything
+  readFileSync(item.session.ctx, "utf8"); // a reader opens the context it is given; a missing path throws
   const rows = scenario.rows?.[`${item.kind}:${item.target}`] ?? scenario.rows?.[item.kind] ?? [];
   writeFileSync(item.out, rows.map((row) => JSON.stringify(row) + "\n").join(""));
   if (dies(scenario.partial?.[name])) return null; // died after the findings file only

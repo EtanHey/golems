@@ -29,11 +29,11 @@ default; a plan with no engine line is not ready to start readers.
 | Worked example | [scripts/weave_workflow.js](scripts/weave_workflow.js) | [§2a](references/run-lifecycle.md#2a-phase-recursion-loop--no-fixed-round-cap-2026-07-10) and the `weave-run.py run` paragraph after it |
 | Brief and report | The static reader brief plus its ITEM. Readers write their item's files only; the lead writes the collab lines, not the children (an exception to "each reports to the collab" below) | One pointer brief per child; each reports to the collab |
 
-Both engines keep the same loop and limits: finds are checked by a request that did not write them,
-and a claim not yet confirmed (`verified: false`) is read again next round; the loop stops only after
-two non-empty dry rounds (`DRY_STOP` in `weave_loop.py`); every spawn pins its model; never fast or
-priority. A run that stops by another rule writes that rule and its reason in the plan. `weave_loop.py`
-sets no round limit; `init --max-rounds N` is the optional stop against a run that never dries.
+Both engines keep the same loop and limits: finds are checked by a request that did not write them, and
+a claim not yet confirmed (`verified: false`) is read again next round; every spawn pins its model; never
+fast or priority. The work counts as finished, and synthesis starts, only after two non-empty dry rounds
+(`DRY_STOP` in `weave_loop.py`). A plan may set an early HALT (time, budget, the owner), reported as halted,
+not finished; `weave_loop.py init --max-rounds N` is one (`BACKSTOP_HIT`); no round limit is set by default.
 
 ## Non-negotiable law
 

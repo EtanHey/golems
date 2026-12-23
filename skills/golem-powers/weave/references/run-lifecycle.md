@@ -741,8 +741,8 @@ or concurrency cap. Regroup its `batch-manifest.json` explicitly:
 `weave-cursor-run.py` and AutoCursor are retired. No Cursor miners; use supported roles under `/agent-routing`.
 
 - **Workflow (the workflow engine; worked example `scripts/weave_workflow.js`):** a `pipeline`/`parallel` of `agent()`
-  calls, each given the miner prompt below + a findings JSON schema; the workflow
-  writes each result to its manifest `out` path. **Schema-return is fine only
+  calls, each given the miner prompt below, whose findings JSON schema describes the rows
+  on disk; the readers write their four round files themselves, with no return schema. **Schema-return is fine only
   for ANALYSIS agents**, wrapped in `parallel` `.catch(()=>null)` — never for the
   file-writing miners (see the write-gap below). [g1:67 → 2026-05-31.md:105-106]
 - **`session-miner` sub-agent / Task calls** from a skillCreator session (the

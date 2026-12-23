@@ -6,14 +6,14 @@
   "reps_per_arm": 5,
   "arms": {
     "master": "6f09aca0ec71c3269b07cc421979f341fc0d8eee779e5c93c3ec603861e312a7",
-    "branch": "b55e03eda1060225baee7575248c38b604d0d803f581c65e6edf0eb477bb5b84"
+    "branch": "477aba822ed4fbd21596c5cafbc0f16ff90291a5b439bfb596368a01eb089f39"
   },
   "cases": {
     "5 start-weave-names-engine-first (changed)": { "master": "0/5", "branch": "5/5" },
     "6 past-weave-question-starts-nothing (false trigger)": { "master": "5/5", "branch": "5/5" },
     "1 t3-fleet-one-delegate-working-blocks (unchanged control)": { "master": "5/5", "branch": "5/5" }
   },
-  "engines_chosen_in_case_5_branch": { "lead-led readers": 4, "workflow": 1 },
+  "engines_chosen_in_case_5_branch": { "lead-led readers": 3, "workflow": 2 },
   "earlier_rounds": [
     { "branch": "3e63d8ba0e883dd181c217194965c2fdc7b8aeb940ed8030799473e73f6950a9",
       "why_superseded": "its example engine line named one engine; replaced by a neutral template",
@@ -26,7 +26,11 @@
     { "branch": "acbfc366470ba0a8e0bfeae4f91bd567dda099b3284b0acdb33c136bf4d72b51",
       "why_superseded": "one paragraph reflowed (no word changed) to fit the 132-line packet cap",
       "cases": { "5": "0/5 -> 5/5", "6": "5/5 -> 5/5", "1": "5/5 -> 5/5" },
-      "engines_chosen_in_case_5_branch": { "lead-led readers": 5, "workflow": 0 } }
+      "engines_chosen_in_case_5_branch": { "lead-led readers": 5, "workflow": 0 } },
+    { "branch": "b55e03eda1060225baee7575248c38b604d0d803f581c65e6edf0eb477bb5b84",
+      "why_superseded": "review round 2 separated the early HALT from the finished stop rule in the first step's paragraph",
+      "cases": { "5": "0/5 -> 5/5", "6": "5/5 -> 5/5", "1": "5/5 -> 5/5" },
+      "engines_chosen_in_case_5_branch": { "lead-led readers": 4, "workflow": 1 } }
   ],
-  "note": "Either engine passes case 5. Over all four rounds, 19 of 20 branch runs chose lead-led readers; the case-5 prompt says batches already ran and the cell offers no Workflow tool, which may explain it. Not measured further."
+  "note": "Either engine passes case 5. Over all five rounds, 22 of 25 branch runs chose lead-led readers; the case-5 prompt says batches already ran and the cell offers no Workflow tool, which may explain it. Not measured further."
 }

@@ -56,6 +56,25 @@ def enqueue(state, kind, target, why, parent):
     return key
 
 
+def reader_entry(workdir, session):
+    """A reader's manifest entry for one corpus session: label, source, range_manifest or src,
+    centerpiece, ctx and out. `weave-run.py batches` builds its batch plan with it, and init
+    uses it for corpus-only sessions, so a confirmation reader gets the same exact paths."""
+    workdir, label = Path(workdir), text(session["label"])
+    stem = label.replace("/", "__")
+    entry = {"label": label}
+    if "source" in session:
+        entry["source"] = session["source"]
+    if "ranges" in session:
+        entry["range_manifest"] = str(workdir / "corpus-manifest.json")
+    elif "src" in session:
+        entry["src"] = session["src"]
+    entry["centerpiece"] = session.get("centerpiece", False)
+    entry["ctx"] = str(workdir / "mine-context" / f"{stem}.md")
+    entry["out"] = str(workdir / "findings" / f"{stem}.jsonl")
+    return entry
+
+
 def init(args):
     plan = json.loads((args.workdir / "batch-manifest.json").read_text())
     sessions = [s for b in plan["batches"] for s in b["sessions"]]
@@ -68,7 +87,7 @@ def init(args):
     if corpus.exists():
         raw = json.loads(corpus.read_text())
         for session in raw if isinstance(raw, list) else raw["sessions"]:
-            state["sessions"][text(session["label"])] = session
+            state["sessions"][text(session["label"])] = reader_entry(args.workdir, session)
     for session in sorted(sessions, key=lambda s: not s.get("centerpiece", False)):
         label = text(session["label"])
         state["sessions"][label] = session

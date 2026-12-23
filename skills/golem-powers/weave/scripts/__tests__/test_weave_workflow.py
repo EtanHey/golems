@@ -26,7 +26,11 @@ class WeaveWorkflow(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.wd = Path(self.temp.name)
-        sessions = [dict(label=label, centerpiece=label == "center", ctx=f"mine-context/{label}.md",
+        (self.wd / "mine-context").mkdir()
+        for label in ["worker-a", "center", "worker-b"]:
+            (self.wd / "mine-context" / f"{label}.md").write_text(f"# {label}\nuser_messages: 3\n")
+        sessions = [dict(label=label, centerpiece=label == "center",
+                         ctx=str(self.wd / "mine-context" / f"{label}.md"),
                          src=f"corpus/{label}.jsonl", out=f"findings/{label}.jsonl")
                     for label in ["worker-a", "center", "worker-b"]]
         (self.wd / "batch-manifest.json").write_text(json.dumps({"batches": [{"sessions": sessions}]}))
@@ -179,7 +183,7 @@ class WeaveWorkflow(unittest.TestCase):
         base = item["out"][:-len(".jsonl")]
         self.assertEqual([item[k] for k in ("answers", "denominator", "children")],
                          [f"{base}.answers.json", f"{base}.denominator.json", f"{base}.children.json"])
-        self.assertEqual(item["session"]["ctx"], "mine-context/center.md")
+        self.assertEqual(item["session"]["ctx"], str(self.wd / "mine-context/center.md"))
         self.assertEqual(item["session"]["src"], "corpus/center.jsonl")
         self.assertNotIn("out", item["session"])  # the round item's out wins over the batch plan's
 
@@ -218,8 +222,41 @@ class WeaveWorkflow(unittest.TestCase):
         self.assertFalse(any(c["schema"] for c in reads))
         self.assertTrue(all(c["schema"] for c in out["calls"] if c["label"].startswith("loop:")))
         mine = next(i for i in out["items"] if i["kind"] == "mine" and i["target"] == "center")
-        self.assertEqual(mine["session"]["ctx"], "mine-context/center.md")
+        self.assertEqual(mine["session"]["ctx"], str(self.wd / "mine-context/center.md"))
         self.assertTrue(mine["denominator"].endswith(".denominator.json"))
+
+    def test_corpus_only_session_widened_by_the_sweep_gets_its_exact_context(self):
+        """Reviewer's mixed case: two sessions with prepared contexts, one already has findings,
+        so only the fresh one enters the batch; the sweep widens the other."""
+        (self.wd / "mixed").mkdir()
+        wd = (self.wd / "mixed").resolve()  # weave_loop resolves its workdir; compare like for like
+        (wd / "mine-context").mkdir()
+        (wd / "findings").mkdir()
+        corpus = [dict(label="proj/fresh", source="claude", src=str(wd / "fresh.jsonl"), centerpiece=False, size=2),
+                  dict(label="proj/mined", source="claude", src=str(wd / "mined.jsonl"), centerpiece=False, size=1)]
+        (wd / "corpus-manifest.json").write_text(json.dumps({"sessions": corpus}))
+        for stem in ("proj__fresh", "proj__mined"):
+            (wd / "mine-context" / f"{stem}.md").write_text(f"# {stem}\nuser_messages: 4\n")
+        (wd / "findings" / "proj__mined.jsonl").write_text(json.dumps(dict(id="old#1", claim="earlier find")) + "\n")
+        batches = subprocess.run([sys.executable, "-B", str(SCRIPTS / "weave-run.py"), "batches", "--workdir", str(wd),
+                                  "--size", "8"], capture_output=True, text=True)
+        self.assertEqual(batches.returncode, 0, batches.stderr)
+        planned = json.loads((wd / "batch-manifest.json").read_text())["batches"][0]["sessions"]
+        self.assertEqual([s["label"] for s in planned], ["proj/fresh"])
+        self.wd = wd
+        self.bank = wd / "questions.md"
+        self.bank.write_text("# Synthetic bank\n\nA1. What worked?\n")
+        self.loop("init")
+        out = self.run_workflow()
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["result"]["status"], "DRY_STOP")
+        widened = [i for i in out["items"] if i["kind"] == "widen" and i["target"] == "proj/mined"]
+        self.assertTrue(widened)
+        self.assertEqual(widened[0]["session"]["ctx"], str(wd / "mine-context" / "proj__mined.md"))
+        self.assertEqual(widened[0]["session"]["src"], str(wd / "mined.jsonl"))
+        self.assertEqual(widened[0]["session"], {k: v for k, v in planned[0].items() if k != "out"}
+                         | dict(label="proj/mined", src=str(wd / "mined.jsonl"),
+                                ctx=str(wd / "mine-context" / "proj__mined.md")))
 
     def test_restart_after_ingest_runs_pending_questions_before_next(self):
         (self.wd / "condensed-index.jsonl").write_text("".join(
