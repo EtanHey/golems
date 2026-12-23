@@ -25,6 +25,7 @@
     "scripts/ci/pr-loop-record.mjs",
     ".claude/hooks/block-dangerous-commands.py",
     "hooks/daemon-gate-precheck.py",
+    "hooks/merge-gate.py",
     "scripts/model-roles.mjs",
     "scripts/ci/check-model-role-drift.mjs",
     "standards/vercel-deploys.md",

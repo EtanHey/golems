@@ -57,7 +57,7 @@ export const LEDGERS = [
 // Tool-policy hooks golems installs that keep no refusal ledger: their refusals are not in the total.
 // (Stop and prompt hooks are not tool refusals and are not listed.)
 export const NOT_COUNTED = [
-  "tmp-block", "m1-window-gate", "collab-guard", "daemon-gate-precheck", "thread-group-gate", "model-pin-gate",
+  "tmp-block", "m1-window-gate", "collab-guard", "daemon-gate-precheck", "merge-gate", "thread-group-gate", "model-pin-gate",
   "reviewer-order-gate", "agent-routing-reload-gate (its ledger records fail-open allows, not refusals)",
   "worker-permission (PermissionRequest)", "the launcher's own denials (hook missing, broken or timed out)",
   "the Codex adapter's own denials (codex-policy-hook.py: check couldn't run, timeout, patch transport, config patch, missing cwd, PermissionRequest)",
