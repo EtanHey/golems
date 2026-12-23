@@ -1,4 +1,6 @@
 """Definitions moved byte-faithfully from the executable hook."""
+import os
+import re
 from typing import NamedTuple
 
 
@@ -13,6 +15,37 @@ class ShellScan(NamedTuple):
     initial_cwd: object
     budget: object
     hits: object
+
+
+def _durable_mktemp_redirect(command, anchor):
+    """Prove a single redirect without changing hints for other targets."""
+    if not anchor or "mktemp" not in command or "TMPDIR" in command:
+        return False
+    # Only a literal command and an optional immediately preceding binding.
+    # No intervening mutations, shell expansions or uncertain cwd changes.
+    call = (r'\$\(mktemp[ \t]+(?P<directory>-d[ \t]+)?'
+            r"""(?P<quote>["']?)(?P<path>(?!-)[\w./-]*/[\w.-]*X{3,})(?P=quote)\)""")
+    writer = r"""[\w./:% '"\t-]*>>?[ \t]*"""
+    end = r'(?:[ \t]+2>&1)?[ \t]*'
+    direct = re.fullmatch(writer + r'(?P<q>"?)' + call + r'(?P=q)' + end, command.strip())
+    if direct:
+        match = direct
+    else:
+        match = re.fullmatch(
+            r'(?P<name>[A-Za-z_]\w*)=(?P<outer>"?)' + call + r'(?P=outer)[ \t]*(?:;|&&|\n)'
+            + writer + r'(?P<q>"?)\$(?:(?P=name)|\{(?P=name)\})'
+            r'(?P<child>/[\w.-]+)?(?P=q)' + end, command.strip()
+        )
+        if not match or bool(match["child"]) != bool(match["directory"]):
+            return False
+        if match["child"] in ("/.", "/.."):
+            return False
+    path = match["path"]
+    if ".." in path.split("/"):
+        return False
+    # Use the same lexical and realpath checks as a dynamic filename.
+    parent = os.path.dirname(path)
+    return _literal_prefix_class(os.path.join(parent, "$$"), anchor) in ("repo", "outside")
 
 
 def scan_redirect_targets(scan):
@@ -122,6 +155,8 @@ def scan_redirect_targets(scan):
                         hits.append(("output redirect", target, seg_of[idx]))
                         continue
                     if prefix_class in ("repo", "outside", "scratchpad"):
+                        continue
+                    if _durable_mktemp_redirect(command, anchor):
                         continue
                     # The substitution may rewrite an apparently durable
                     # prefix into the temp class (`/repo$(printf
