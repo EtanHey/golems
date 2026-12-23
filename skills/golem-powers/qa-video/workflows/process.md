@@ -140,6 +140,22 @@ click as a row in `cues.tsv` (3d) instead of relying on the single click frame.
 
 ### 3d. Dense Hotspot Windows (QA — mandatory)
 
+`scene-cues.sh VIDEO [threshold]` emits point cues for isolated cuts and intervals
+for sustained motion. Comparing only adjacent frames missed every frame of a
+synthetic 60 fps swipe (peak FFmpeg scene score 0.001353) and a four-second
+scroll (0.012258), both below the default 0.02. The script still scores every
+frame for cuts. In the same decode it compares small grayscale samples about
+50 ms apart, including cut candidates at their original timestamps. Three
+changes at most 0.3 s apart form a motion window. The threshold applies to
+both the cut score and the mean change after noise filtering (capped at 1).
+Small cursor blinks and clock ticks are intentionally ignored. Short, faint
+or widely spaced changes can escape detection.
+
+On success with no rows, carry the `#` notice from the log into the report:
+**No visual change was detected. This does not prove nothing happened.**
+Keep the transcript, click and coverage passes. If no usable cues remain after
+planning, report the gap as NOT DETERMINED before attempting dense extraction.
+
 Build `cues.tsv` (`start_s<TAB>end_s<TAB>label`) from transcript hotspots
 (QA action-language), `scripts/scene-cues.sh` output and click logs (SKILL.md Key Design
 Decision #2), then:
