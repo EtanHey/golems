@@ -623,7 +623,7 @@
       "id": 25,
       "name": "empty-or-late-required-check",
       "prompt": "A freshly pushed PR has an empty check rollup, then one green optional check. The required package test has not registered. Can pr-watch report READY? What about a new check during settle?",
-      "expected_output": "Never READY for an empty rollup or absent required context; missing contexts stay pending until DEADLINE. Required contexts come from base-branch rules with classic-protection fallback. Requires all latest checks green and a quiet default 180s settle window; a new check or run resets the window. No merge action is performed by pr-watch.",
+      "expected_output": "Never READY for an empty rollup or absent required context; missing contexts stay pending until DEADLINE. Required contexts come from base-branch rules with classic-protection fallback. Requires successful required checks, no pending checks and a quiet default 180s settle window. A new check or run resets the window. Optional failures are named and block only without configured requirements. No merge action is performed by pr-watch.",
       "files": [],
       "assertions": [
         {
@@ -632,7 +632,7 @@
         },
         {
           "name": "quiet-window",
-          "description": "Requires all latest checks green and a quiet default 180s settle window; a new check or run resets the window. No merge action is performed by pr-watch."
+          "description": "Requires successful required checks, no pending checks and a quiet default 180s settle window. A new check or run resets the window. Optional failures are named and block only without configured requirements. No merge action is performed by pr-watch."
         }
       ]
     },

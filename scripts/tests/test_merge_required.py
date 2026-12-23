@@ -130,7 +130,7 @@ class CollisionTests(unittest.TestCase):
 
 
 class AdvisoryPreflightTests(unittest.TestCase):
-    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo'):
+    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo', configured=True):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
         from unittest.mock import patch
@@ -152,7 +152,7 @@ class AdvisoryPreflightTests(unittest.TestCase):
         if ruling is not None:
             argv.extend(['--advisory-ruling', ruling])
         with patch.dict(ns['watch'], {**NO_FILES, 'gh_json': gh_json,
-                'read_required_policy': lambda *a: ([('suite', None)], True),
+                'read_required_policy': lambda *a: ([('suite', None)] if configured else [], True),
                 'read_checks': lambda *a: [self.check('suite', required), *extra]}), \
                 patch('sys.argv', argv), redirect_stdout(out), redirect_stderr(err):
             try:
@@ -184,10 +184,26 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertEqual(lines[-1], 'READY-WITH-NOTE Example Analyzer (ruling: ruling-X)')
         self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
 
-    def test_advisory_red_without_ruling_is_not_ready(self):
-        rc, lines, err = self.gate([self.ADVISORY])
-        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
-        self.assertTrue(any('--advisory-ruling' in line for line in lines), lines)
+    def test_non_required_red_needs_no_ruling(self):
+        for row in [self.ADVISORY, self.check('Bun Dependency Audit'),
+                    self.check('Analyze (python)'), self.check('Scan', app={'slug': 'secret-scanning'})]:
+            with self.subTest(row=row):
+                rc, lines, err = self.gate([row], threads=[self.page()])
+                self.assertEqual(rc, 0, (lines, err))
+                self.assertIn('READY-WITH-NOTE', lines[-1])
+                self.assertIn(row['name'], lines[-1])
+                self.assertNotIn('None', lines[-1])
+
+    def test_no_required_policy_keeps_red_blocking(self):
+        rc, lines, err = self.gate([self.ADVISORY], 'ref', [self.page()], configured=False)
+        self.assertEqual(rc, 1, (lines, err))
+        self.assertIn('no required checks', ' '.join(lines).lower())
+        self.assertIn('Example Analyzer', ' '.join(lines))
+
+    def test_no_ruling_still_checks_review_threads(self):
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page((False, 'User', 'reviewer'))])
+        self.assertEqual(rc, 1, (lines, err))
+        self.assertIn('unresolved review thread by reviewer', ' '.join(lines))
 
     def test_advisory_bot_unresolved_thread_on_later_page_blocks(self):
         pages = [self.page(cursor='page-2'), self.page((False, 'Bot', 'example-analyzer'))]
@@ -207,11 +223,11 @@ class AdvisoryPreflightTests(unittest.TestCase):
                 self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
                 self.assertTrue(any('unresolved' in line and login in line for line in lines), lines)
 
-    def test_legacy_secrets_status_is_security(self):
+    def test_legacy_security_failure_is_named(self):
         status = dict(context='DeepSource: Secrets', state='failure', creator=None)
         rc, lines, err = self.gate([status], 'ruling-X', [self.page()])
-        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
-        self.assertIn('NOT-OK security DeepSource: Secrets: FAILURE', lines)
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertIn('DeepSource: Secrets', lines[-1])
 
     def test_advisory_thread_read_failure_cannot_issue_receipt(self):
         rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', [{'errors': [{'message': 'unavailable'}]}])
@@ -219,10 +235,8 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertIn('NOT READY: could not read advisory review threads', err)
         self.assertFalse(any(line.startswith('READY-WITH-NOTE') for line in lines), lines)
 
-    def test_failed_or_pending_security_analyzer_blocks(self):
+    def test_pending_or_skipped_security_analyzer_blocks(self):
         for check in [
-            self.check('Analyze (python)'),
-            self.check('Scan', app={'slug': 'secret-scanning'}),
             self.check('Dependency Review', None, status='queued'),
             self.check('Code Scanning', 'skipped'),
         ]:
@@ -244,6 +258,7 @@ class AdvisoryPreflightTests(unittest.TestCase):
     def test_required_red_and_advisory_pending_still_block(self):
         for rows, required in [
             ([self.ADVISORY], 'failure'),
+            ([self.ADVISORY], None),
             ([self.check('Optional check', None, status='queued')], 'success'),
         ]:
             with self.subTest(required=required):
