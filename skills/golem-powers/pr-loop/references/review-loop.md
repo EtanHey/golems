@@ -320,13 +320,14 @@ gh api --paginate repos/{owner}/{repo}/pulls/{N}/reviews
 
 ### Reading Review Comments
 
-On golems, post one standalone line in a PR conversation comment from the owner or a collaborator:
+On golems, put exactly one verdict on the first line of an owner or collaborator PR conversation comment.
 
 `Review-verdict: <APPROVE|CHANGES|LEAD-CHECK> head=<40 hex> reviewer=<vendor/model> round=<n>`
 
 Use the recorded other-vendor reviewer and inner round (1 or 2). The newest verdict wins.
-Approval survives a base merge only if the full PR diff is identical. After round 2 CHANGES
-only, the lead can post LEAD-CHECK for the exact final head. Post the verdict, then update
+Only after round 2 CHANGES may the lead post LEAD-CHECK for the final fixes. The newest
+lead check counts. A clean master merge keeps both an approval and a lead check when
+the resulting tree has no additional edits. Post the verdict, then update
 the Loop-record line to rerun CI. Comments alone do not trigger it. Drafts need only the record format.
 Agents share one GitHub account, so this catches missing, stale or same-vendor reviews
 but cannot prove who wrote the comment.

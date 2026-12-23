@@ -1,6 +1,7 @@
 """Exercise both ready gates with synthetic comments and real Git objects."""
 from contextlib import redirect_stdout
 import io
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -114,7 +115,7 @@ class ReviewHead(unittest.TestCase):
         lead = self.verdict('LEAD-CHECK', 2)
         body = RECORD.replace('1/0', '2/0')
         self.check(changes, lead, body=body)
-        self.check(changes, self.verdict('LEAD-CHECK', 2, old), body=body, error='exact current')
+        self.check(changes, self.verdict('LEAD-CHECK', 2, old), body=body, error='diff changed')
         self.check(self.verdict('CHANGES'), lead, body=body, error='only after')
         self.check(lead, body=body, error='only after')
 
@@ -135,3 +136,67 @@ class ReviewHead(unittest.TestCase):
                      f'<pre>\n{approval}\n</pre>', f'<!--\n{approval}\n-->']:
             self.check(line, error='owner or a collaborator')
         self.check(approval + '\n' + approval, error='exactly one')
+
+    def test_same_file(self):
+        path = self.repo / 'shared'
+        lines = [f'{i}\n' for i in range(40)]
+        path.write_text(''.join(lines))
+        self.git('add', 'shared')
+        self.git('commit', '-qm', 'shared baseline')
+        self.git('branch', '-f', 'main')
+        path.write_text(''.join(lines[:-1] + ['topic\n']))
+        self.git('commit', '-qam', 'topic edit')
+        self.head = self.git('rev-parse', 'HEAD')
+        approval = self.verdict()
+        changes = self.verdict('CHANGES', 2, self.git('rev-parse', 'HEAD^'))
+        lead = self.verdict('LEAD-CHECK', 2)
+        body = RECORD.replace('1/0', '2/0')
+        self.git('switch', '-q', 'main')
+        path.write_text(''.join(['base\n'] + lines[1:]))
+        self.git('commit', '-qam', 'base edit')
+        self.base = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', 'topic')
+        self.git('merge', '--no-edit', 'main')
+        self.head = self.git('rev-parse', 'HEAD')
+        with self.subTest('approval'):
+            self.check(approval)
+        with self.subTest('lead'):
+            self.check(changes, lead, body=body)
+        with self.subTest('repeat'):
+            self.check(changes, lead, self.verdict('LEAD-CHECK', 2), body=body)
+        path.write_text('hidden edit')
+        self.git('commit', '--amend', '-qam', 'extra change')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(approval, error='diff changed')
+        self.check(changes, lead, body=body, error='diff changed')
+
+    def test_aliases(self):
+        for group in ['codex openai gpt chatgpt', 'claude anthropic claude-code',
+                      'cursor grok grok-build xai', 'gemini google antigravity']:
+            for a, b in combinations(group.split(), 2):
+                with self.subTest(a=a, b=b):
+                    self.check(self.verdict().replace('claude', b), error='shares',
+                               body=RECORD.replace('claude', b).replace('codex', a))
+        self.check(self.verdict(), body=RECORD.replace('codex', 'unknown'), error='Unknown vendor')
+
+    def test_hidden(self):
+        self.check(f'Looks fine <!--\n{self.verdict()}\n-->', error='owner or a collaborator')
+
+    def test_empty(self):
+        self.git('switch', '-q', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'empty')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(self.verdict(head=self.base), error='empty')
+
+    def test_conflict(self):
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        path = self.repo / 'feature'
+        path.write_text('upstream')
+        self.git('add', 'feature')
+        self.git('commit', '-qm', 'upstream version')
+        self.base = self.git('rev-parse', 'HEAD')
+        path.write_text('resolved')
+        self.git('commit', '-qam', 'resolution')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(approval, error='conflicts')
