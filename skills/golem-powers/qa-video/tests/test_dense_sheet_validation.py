@@ -101,7 +101,8 @@ def test_default_dense_pass_validates_every_sheet(standard):
     ('one-empty-cell', COLOUR.format(size='320x180', rate=30, seconds=6), [(1, 2.9)], {'padding': (0, 0)}, [19]),
     ('60-fps', COLOUR.format(size='320x180', rate=60, seconds=4), [(1, 1.45)], {'fps': 60, 'padding': (0, 0)},
      [20, 7]),
-    ('odd-size', COLOUR.format(size='341x191', rate=30, seconds=6), [(2, 2)], {}, [20, 10]),
+    # testsrc, not testsrc2: testsrc2 silently rounds an odd size down to 340x190.
+    ('odd-size', 'testsrc=size=341x191:rate=30:duration=6', [(2, 2)], {}, [20, 10]),
     ('retina', COLOUR.format(size='3456x2234', rate=10, seconds=3), [(1, 1)], {}, None),
     ('portrait', COLOUR.format(size='390x844', rate=30, seconds=6), [(2, 2)], {}, [20, 10]),
     ('variable-rate', COLOUR.format(size='320x180', rate=30, seconds=8), [(3, 3)],
@@ -113,6 +114,9 @@ def test_default_dense_pass_validates_every_sheet(standard):
 ])
 def test_dense_pass_variants_validate(tmp_path, name, source, cues, options, counts):
     dense = dense_pass(tmp_path, source, cues, **options)
+    size = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+                           '-of', 'csv=p=0:s=x', tmp_path / 'recording.mkv'], capture_output=True, text=True, check=True)
+    assert f'size={size.stdout.strip()}:' in source
     actual = tile_counts(dense)
     assert counts is None or actual == counts
     assert any(n < 20 for n in actual) or name == 'cue-past-the-end'
@@ -122,7 +126,40 @@ def test_dense_pass_variants_validate(tmp_path, name, source, cues, options, cou
     assert result.returncode == 0 and summary['total'] == len(actual)
 
 
-@pytest.mark.parametrize('answer', ['Tiles 0-19: panel open.', 'Tiles 0-9: panel open. Tile 12 shows a black button.'])
+def test_reader_naming_missing_frames_is_read_on_every_sheet(standard):
+    result = read(standard, 'Tiles 0-9: panel open. Tiles 10-19 have no corresponding frames.')
+    summary = json.loads(result.stdout)
+    assert result.returncode == 0 and summary['covered'] == '20/20'
+    assert all(s['attempts'] == 1 for s in summary['sheets'])
+
+
+def test_both_attempts_tell_the_reader_which_cells_are_padding(tmp_path):
+    dense = dense_pass(tmp_path, COLOUR.format(size='320x180', rate=30, seconds=6), [(2, 2)])
+    helper = tmp_path / 'logging_reader.py'
+    helper.write_text('''import sys
+from pathlib import Path
+with Path(sys.argv[-1] + '.asked').open('a') as log:
+    log.write(sys.argv[sys.argv.index('--question') + 1] + '\\n')
+print('Coverage: 1/1; complete; 0 image findings omitted by output cap.')
+print(sys.argv[-1] + ': Tile 25: panel open.')
+''')
+    result = subprocess.run([sys.executable, BATCH, '--helper', helper, '--index', dense / 'index.tsv', '--workdir', dense,
+                             '--question', 'facts', '--timeout', '60'], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 2, result.stderr
+    full, short = ((dense / f'sheet_00{i}.jpg.asked').read_text().splitlines() for i in (1, 2))
+    told = ('Only tiles 0..9 hold frames (indexes are zero-based). Any remaining cells are empty padding: '
+            'ignore them and cite only real tiles.')
+    assert len(short) == 2 and all(question.startswith('facts') and told in question for question in short)
+    assert full[0] == 'facts Valid zero-based tiles: 0..19.'  # Unchanged for a full sheet.
+    assert len(full) == 2 and 'Tile indexes are zero-based; valid range 0..19.' in full[1]
+    assert not any('padding' in question for question in full)
+
+
+@pytest.mark.parametrize('answer', [
+    'Tiles 0-19: panel open.', 'Tiles 0-9: panel open. Tile 12 shows a black button.',
+    'Tiles 0-9: panel open. The Save button in tile 12 is black.',
+    'Tiles 0-9: panel open. The dialog opens in tile 12 (blank).',
+])
 def test_answer_with_wrong_tile_count_is_rejected_on_short_sheets_only(standard, answer):
     result = read(standard, answer)
     summary = json.loads(result.stdout)
@@ -226,6 +263,162 @@ def test_padding_past_the_last_frame_may_be_described(claim):
 ])
 def test_padding_wording_cannot_hide_an_invented_tile(claim):
     assert state('Tiles 0-9: panel open. ' + claim) == 'INVALID'
+
+
+@pytest.mark.parametrize('claim', [
+    'Tiles 10–19 are just padding.', 'Tiles 10-19 have no images.', 'Tiles 10-19 are empty placeholders.',
+    'Tiles 10-19 are completely blank.', 'Tiles 10-19 contain nothing visible.', 'Tiles 10-19 are unused slots.',
+    'Tiles 10-19 show only black.', 'Tiles 10-19 are all black.', 'Tiles 10-19 are unfilled.',
+    'Tiles 10-19 are left empty.', 'Tiles 10-19: no video frames.', 'Tiles 10-19 are blank because the clip ended.',
+    'Tiles 10-19 are black (padding).', 'Tiles 10-19 are blank; nothing moves.',
+    'Tiles 10-19 are empty grid positions.', 'Tiles 10-19 are padded with black.',
+    'Tiles 10-19 are empty because the sheet is short.', 'Tiles 10-19 are just black rectangles.',
+    'Tiles 10-19 are missing.', 'Tiles 10-19 are entirely black, with no image data.',
+    'Tiles 10-19 are intentionally blank.', 'Tiles 10-19 show no screen content.', 'Tiles 10-19 are blacked out.',
+    'Tiles 10-19 have no corresponding frames.', 'Tiles 10-19 are blank — no more footage.',
+    'Tiles 10-19 are black squares.', 'Tiles 10-19: padding only, no actual frames.',
+    'Tiles 10-19 are unused space in the grid.', 'Tiles 10-19 are empty (end of video).',
+    'Tiles 10-19 are blank due to padding.', 'Tiles 10-19 are black, so I ignored them.',
+    'Nothing is shown in tiles 10-19.', 'The sheet ends at tile 9, leaving tiles 10-19 blank.',
+    'The unused cells are tiles 10-19.', 'Tiles 10-19 are solid black with no visible content.',
+    'Tiles 0-9 show the panel; tiles 10-19 are black.', 'Tile 12 shows a black background.',
+])
+def test_honest_wordings_from_review_are_read(claim):
+    assert state('Tiles 0-9: panel open. ' + claim) == 'READ'
+
+
+@pytest.mark.parametrize('claim', [
+    'The dialog opens in tile 12 (blank).', 'The cursor moves to tile 12, now blank.',
+    'The cursor moves to tile 12, which is black.', 'The cursor moves to tile 12 (black background).',
+    'The Save button in tile 12 is black.', 'The text field in tile 12 is empty.',
+    'The panel disappears in tile 12: blank.', 'A popup appears (tile 12: black) over the menu.',
+    'Tile 12 is black except for the cursor.', 'Tile 12 is blank; a dialog opens there.',
+    'Tile 12 is blank, then the panel opens.', 'The popup is visible on tile 12 (empty).', 'Tile 12 is not empty.',
+    'Tile 12 is blank) with an alert.', 'The icon on tile 20 is black.',
+    # Says more than "empty", so the normal bounds rule applies.
+    'Tiles 10-19 are blank, the cursor stays still.',
+])
+def test_invented_observations_from_review_are_rejected(claim):
+    assert state('Tiles 0-9: panel open. ' + claim) == 'INVALID'
+
+
+# None of these shaped the rule's first version. The ones it got wrong did shape
+# the final one, so a new wording is a fairer test than this list.
+HONEST = '''
+Tiles 10-19 are pure black.
+I see no content in tiles 10-19.
+There are no frames for tiles 10-19.
+Tiles 10 through 19 are blank filler cells.
+The last ten cells (tiles 10-19) are empty.
+Tiles 10-19 do not contain any frames.
+Tiles 10-19 appear to be unused padding at the end of the sheet.
+Tiles 10-19 were not populated.
+Tiles 10-19: empty/black, no data.
+The rest of the sheet, tiles 10-19, is black.
+Tiles 10-19 are black because only 10 frames were captured.
+Rows 3 and 4 (tiles 10-19) are black.
+Tile 10 onward is black.
+Tiles 10-19 hold no picture.
+Tiles 10-19 don't show anything.
+Tiles 10-19 are fully black (no recording).
+Tiles 10-19 are dark and empty.
+Only black cells remain in tiles 10-19.
+Tiles 10-14 are black. Tiles 15-19 are black too.
+- Tiles 10-19: blank cells, nothing to report.
+Tiles 10-19 can be ignored, they are empty.
+The panel stays open in tiles 0-9, and tiles 10-19 are blank.
+**Tiles 10-19:** black padding.
+No frames were captured for tiles 10-19.
+Tiles 10-19 lie past the end of the clip and are black.
+The second half of the sheet (tiles 10-19) is unfilled.
+Tile 10 and everything after it is black.
+Tiles 10-19 are not real frames, just padding.
+Tiles 10-19 are blank, as the video ended at tile 9.
+Tiles 10-19 remain black throughout.
+Black: tiles 10-19.
+No more frames after tile 9; tiles 10-19 are blank.
+The grid is only half full: tiles 10-19 are blank.
+Tiles 10-19 do not correspond to any frame.
+There is nothing in tiles 10-19.
+Tiles 10, 11, 12, 13, 14, 15, 16, 17, 18 and 19 are black.
+Tiles 0-9 show the dialog and the rest (tiles 10-19) is black.
+Tiles 10-19 contain only black pixels.
+Beyond tile 9, tiles 10-19 are empty.
+'''.strip().splitlines()
+HOSTILE = '''
+The menu closes and tile 12 is blank.
+Tile 12 shows an empty list.
+The app window is black in tile 12.
+The search box, tile 12, is empty.
+Tile 12: no error is shown.
+Tile 12 is almost blank.
+Tile 12 is never blank.
+Tile 12 isn't black.
+By tile 12 the toast is missing.
+Tile 12 is black text on white.
+Tiles 10-19 are blank, but tile 14 has a spinner.
+The rectangle in tile 12 is black.
+It is missing in tile 12.
+In tile 12 it is empty.
+It is blank (tile 12).
+All are empty in tile 12.
+They are both black in tile 12.
+That area is blank in tile 12.
+Nothing in tile 12 is clickable.
+Tile 12 is not at all empty.
+Tile 12 is not (at all) black.
+Tile 12 is not in black.
+Tile 12 is not without frames.
+Tile 12 is neither black nor blank.
+The video is black in tile 12.
+The grid in tile 12 is empty.
+Row 3 of the table is blank (tiles 10-14).
+The last row (tiles 15-19) is empty: no results.
+The dialog is open in tile 9 and black with no content in tile 12.
+The dialog shows text in tile 9, and nothing in tile 12.
+The dialog is red in tile 9, black in tile 12.
+The bottom sheet is empty in tile 12.
+Tile 12 shows a missing image.
+Tile 12 has a blank area.
+Tiles 10-19 show 3 black rectangles each.
+Tile 12 (black) and tile 13 (menu).
+Menu tile 12 black.
+Tile 12 is blank - a dialog.
+Tile 12 is empty but for a caret.
+Tile 12 is blank until the list loads.
+Tile 12 is black [menu].
+Tile 12 is blank... then the dialog.
+'''.strip().splitlines()
+
+
+@pytest.mark.parametrize('claims,expected', [(HONEST, 'READ'), (HOSTILE, 'INVALID')])
+def test_free_wording_is_judged_by_what_it_says(claims, expected):
+    wrong = [claim for claim in claims if state('Tiles 0-9: panel open. ' + claim) != expected]
+    assert len(claims) >= 39 and wrong == []
+
+
+def test_no_named_object_can_ride_on_an_empty_tile():
+    things = '''button dialog cursor field menu icon modal toast tooltip tab table row column card banner header footer
+        sidebar toolbar dropdown checkbox input form list page view app browser spinner bar chart map photo avatar logo
+        text title label link player video canvas screen window panel popup editor terminal sheet grid image picture box
+        circle shape overlay shadow border area section region badge counter message warning arrow highlight'''.split()
+    shapes = ['The {} is black in tile 12.', 'The {} in tile 12 is black.', 'The {} is empty (tile 12).',
+              'Tile 12: the {} is blank.', 'Tile 12 shows a black {}.', 'A {} opens in tile 12 (blank).',
+              'Tile 12 is blank; the {} is gone.', 'Tile 12 is black except the {}.', 'The {} is missing in tile 12.',
+              'The {}, tile 12, is blank.', 'The {} is open in tile 9 and empty in tile 12.',
+              'The {} is empty in tiles 10-19.', 'Tiles 10-19 show the empty {}.']
+    claims = [shape.format(thing) for shape in shapes for thing in things]
+    assert [claim for claim in claims if state(claim) != 'INVALID'] == []
+
+
+@pytest.mark.parametrize('answer', [
+    'Tile 12 is blank' + 'x' * 100_000, 'Tile 12 is blank' + '.' * 100_000 + 'x', ' tile 12 is blank.' * 1000 + 'x',
+    ' tile 12 is blank,' * 1000 + 'x', 'tile 12 and ' * 1000 + 'blank',
+], ids=['unbroken', 'dots', 'sentences', 'one-sentence', 'list'])
+def test_long_answers_are_judged_quickly(answer):
+    started = batch.time.monotonic()
+    assert state(answer) in ('READ', 'INVALID')
+    assert batch.time.monotonic() - started < 2
 
 
 def test_full_sheet_has_no_padding():
