@@ -129,6 +129,17 @@
       "command": "cd skills/golem-powers/human-confirm-gate/tests && python3 -m pytest -q -p no:cacheprovider test_gate.py::Gate::test_denies_without_token_and_allows_normal test_lead_issuer.py::LeadTokenThroughTheGate"
     },
     {
+      "id": "boundary-installer-node-status",
+      "metric": "installer status accepts unchanged wrappers across Node callers and detects redirected wrappers and a non-executable pin",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "fa032b94c9628de6f209509e639e7b40446e0fc2",
+      "command": "bun test scripts/tests/install-hooks.test.mjs -t 'boundary Node pin survives caller changes'"
+    },
+    {
       "id": "boundary-hook-node-pin",
       "metric": "managed boundary hooks survive a Homebrew Node rebuild on a real Git push and report unstartable pins",
       "kind": "real",
