@@ -202,6 +202,14 @@ time.sleep(10)
             self.assertEqual(failed.exception.total, 0)
             self.assertEqual(str(failed.exception), 'TimeoutExpired: no answer within 2s')
             self.assertNotIn('private-argument', watchdog.describe(failed.exception))
+            # A ps killed (jetsam) or failing with no row for a LIVE PID is a failed reading, not "gone", not zero.
+            for returncode in (-9, 1):
+                empty = subprocess.CompletedProcess(['ps'], returncode, stdout='', stderr='')
+                with patch.object(watchdog, 'physical_footprint', side_effect=refused), \
+                     patch.object(subprocess, 'run', return_value=empty):
+                    with self.assertRaises(watchdog.ReadingFailed) as failed:
+                        watchdog.measure(FakeTree([live.pid]))
+                self.assertEqual(str(failed.exception), f'CalledProcessError: exit status {returncode}')
         finally:
             live.communicate(b'x', timeout=10)
 
@@ -232,17 +240,21 @@ time.sleep(10)
              patch.dict(os.environ, {'HOME': directory}), patch.object(sys, 'stderr', stream):
             guard = watchdog.ReadingGuard('fixture', clock=lambda: now[0])
             flake = OSError(errno.EIO, 'injected')
-            # Several failures fast: not yet the time window.
-            for _ in range(5):
-                now[0] += 1
+            # Event lines start no process (the host is read once, at the start): a slow sysctl must not
+            # stall the loop or send a line to another log.
+            with patch.object(subprocess, 'check_output', side_effect=AssertionError('process started')), \
+                 patch.object(subprocess, 'run', side_effect=AssertionError('process started')):
+                # Several failures fast: not yet the time window.
+                for _ in range(5):
+                    now[0] += 1
+                    self.assertFalse(guard.failed(flake))
+                # Long silence but one good reading reset the count.
+                guard.good(); now[0] += 30
                 self.assertFalse(guard.failed(flake))
-            # Long silence but one good reading reset the count.
-            guard.good(); now[0] += 30
-            self.assertFalse(guard.failed(flake))
-            now[0] += 30
-            self.assertFalse(guard.failed(flake))
-            now[0] += 1
-            self.assertTrue(guard.failed(flake))
+                now[0] += 30
+                self.assertFalse(guard.failed(flake))
+                now[0] += 1
+                self.assertTrue(guard.failed(flake))
             log = watchdog.log_path(directory).read_text()
         self.assertEqual((watchdog.FAILED_READINGS_TO_STOP, watchdog.SECONDS_WITHOUT_GOOD_READING_TO_STOP), (3, 10))
         self.assertIn('MEMORY_READING_RECOVERED after_failures=5', log)
@@ -264,7 +276,7 @@ time.sleep(10)
                 now[0] += 5; stop = guard.failed(OSError('for good'))
             self.assertTrue(stop)
             lines = watchdog.log_path(directory).read_text().splitlines()
-        self.assertEqual(len(lines), watchdog.FAILURE_LINES_PER_RUN + 2)
+        self.assertEqual(len(lines), 20 + 2)  # 20 failure lines, the log-limit line, the stop line.
         self.assertIn('MEMORY_READING_LOG_LIMIT', lines[-2])
         self.assertIn('STOP exit=70', lines[-1])
         self.assertIn('suppressed_lines=982', lines[-1])
@@ -304,19 +316,24 @@ time.sleep(10)
             ' return real(pid, fallback)\n'
             'w.read_memory = refuse')
         result, log, elapsed = self.run_patched(refuse_leader, 'import time; x=bytearray(260*1024*1024); time.sleep(20)')
+        # Bound to the event, not a clock: stopped by the limit on a partial reading, never by the unreadable window.
         self.assertEqual(result.returncode, 125, result.stderr)
         self.assertIn('MEMORY_LIMIT', log)
-        self.assertLess(elapsed, watchdog.SECONDS_WITHOUT_GOOD_READING_TO_STOP)
+        self.assertIn('reason=memory-limit', result.stderr)
+        self.assertNotIn('STOP exit=70', log)
 
     def test_readings_failing_for_good_stop_after_window(self):
+        import re
         unreadable = ('def unreadable(pid, fallback=True): raise OSError(5, "injected unreadable")\n'
             'w.read_memory = unreadable')
-        result, log, elapsed = self.run_patched(unreadable, 'import time; time.sleep(40)', limit='8')
+        result, log, elapsed = self.run_patched(unreadable, 'import time; time.sleep(40)', limit='8', timeout=60)
         self.assertEqual(result.returncode, 70, result.stderr)
-        self.assertGreaterEqual(elapsed, watchdog.SECONDS_WITHOUT_GOOD_READING_TO_STOP)
-        self.assertLess(elapsed, 25)
+        self.assertGreaterEqual(elapsed, 10)  # The stated window, as a fixed number.
         self.assertIn('reason=memory-unreadable cleanup=ok', result.stderr)
         stop, = [line for line in log.splitlines() if 'STOP exit=70' in line]
+        failures, unseen = re.search(r'failures=(\d+) seconds_without_good=([0-9.]+)', stop).groups()
+        self.assertGreaterEqual(int(failures), 3)
+        self.assertGreaterEqual(float(unseen), 10)
         self.assertIn('error=OSError: [Errno 5] injected unreadable', stop)
         self.assertIn('MEMORY_READING_FAILED failures=1 ', log)
         self.assertIn('STOP exit=70', result.stderr)

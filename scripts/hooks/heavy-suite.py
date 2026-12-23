@@ -451,8 +451,10 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
     # AIDEV-NOTE: record writes remain best-effort for this command; cleanup uses
     # live process state. Nested admission requires the outer active record and
     # refuses reuse if it cannot read or corroborate it with live slot ownership.
+    log_file = None
     if limit_gb is not None:
         import heavy_watchdog as watchdog
+        log_file = watchdog.log_path()  # Once, before the job starts: never a sysctl per event.
     record_warning = False
     def outer_record(action, *args):
         nonlocal record_warning
@@ -521,7 +523,7 @@ os.read(control, 1)
         deadline = time.monotonic() + timeout
         os.write(gate_write, b"1")
         next_memory = 0
-        readings = watchdog.ReadingGuard(lane) if limit_gb is not None else None
+        readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None
         while True:
             if limit_gb is not None and time.monotonic() >= next_memory:
                 # AIDEV-NOTE: a failed memory reading is tolerated by ReadingGuard's rule. A failed tree.scan (raised
@@ -536,7 +538,7 @@ os.read(control, 1)
                     total, memory, failure = error.total, error.rows, error
                 next_memory = time.monotonic() + 2
                 if total > limit_gb * 1024**3:
-                    result = watchdog.log_limit(lane, total, memory, child.pid)
+                    result = watchdog.log_limit(lane, total, memory, child.pid, log_file)
                     reason = "memory-limit"
                     break
                 if failure is None: readings.good()
@@ -564,7 +566,7 @@ os.read(control, 1)
                 if limit_gb is not None:
                     unverified = sorted(tree.incomplete)
                     watchdog.write_event(lane, f"CLEANUP_FAILED exit=70 survivors={len(survivors)} "
-                        f"incomplete={','.join(unverified[:5])}{',...' if len(unverified) > 5 else ''}")
+                        f"incomplete={','.join(unverified[:5])}{',...' if len(unverified) > 5 else ''}", log_file)
         if pending and reason != "timeout": result, reason = 128 + pending[0], "cancelled"
         if nested and not ok: save_inner_failure(record, tree, reason, survivors)
         if path:
@@ -581,7 +583,7 @@ os.read(control, 1)
         if limit_gb is not None:
             result, reason = 70, 'supervision-unavailable'
             if not pending:  # A pending signal returns 128+N, not 70.
-                try: watchdog.write_event(lane, f"SUPERVISION_UNAVAILABLE exit=70 error={watchdog.describe(error)}")
+                try: watchdog.write_event(lane, f"SUPERVISION_UNAVAILABLE exit=70 error={watchdog.describe(error)}", log_file)
                 except Exception: pass  # Never let the record of a stop block its cleanup.
         notice("supervision unavailable; refusing START" if child is None else "CLEANUP FAILED; supervision unavailable")
         if child is not None:

@@ -88,8 +88,16 @@ def ps_rss(pid):
     result = subprocess.run(['ps', '-o', 'rss=', '-p', str(pid)], capture_output=True, text=True,
                             timeout=PS_FALLBACK_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
     text = result.stdout.strip()
-    if result.returncode != 0 and not text:
-        return None  # ps exits 1 with no row when the PID no longer exists.
+    if not text:
+        # ps prints no row for a gone PID, but also when it is killed (jetsam) or fails. Only a PID proven gone
+        # is skipped; a live one with no reading is a failed reading, never zero.
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass  # It exists.
+        raise subprocess.CalledProcessError(result.returncode, ['ps'])
     return int(text.split()[0]) * 1024
 
 
@@ -188,21 +196,26 @@ SECONDS_WITHOUT_GOOD_READING_TO_STOP = 10
 FAILURE_LINES_PER_RUN = 20  # One line per event, but a flapping job must not flood the log.
 
 
-def write_event(lane, text):
-    """One line to stderr and to the heavy log."""
+def write_event(lane, text, path=None):
+    """One line to stderr and to the heavy log.
+
+    Pass the path resolved once at the start of the run: resolving it here would start sysctl per event, on a
+    machine that is slow by definition when events happen, and a timeout would send the line to the wrong log.
+    """
     line = f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {text} lane={lane}'
     line = line.replace('\n', '\\n').replace('\r', '\\r')
     print(f'heavy-suite: {line}', file=sys.stderr, flush=True)
     try:
-        with log_path().open('a') as stream:
+        with (path or log_path()).open('a') as stream:
             stream.write(line + '\n')
     except OSError as error:
         print(f'heavy-suite: log_error={type(error).__name__}', file=sys.stderr, flush=True)
 
 
 class ReadingGuard:
-    def __init__(self, lane, clock=time.monotonic):
+    def __init__(self, lane, clock=time.monotonic, log_file=None):
         self.lane, self.clock = lane, clock
+        self.log_file = log_path() if log_file is None else log_file  # Resolved once, never per event.
         self.last_good = clock()
         self.failures = self.lines = self.suppressed = 0
 
@@ -211,10 +224,11 @@ class ReadingGuard:
             if not always: self.lines += 1
             if self.suppressed:
                 text, self.suppressed = f'{text} suppressed_lines={self.suppressed}', 0
-            write_event(self.lane, text)
+            write_event(self.lane, text, self.log_file)
         else:
             if self.suppressed == 0:
-                write_event(self.lane, 'MEMORY_READING_LOG_LIMIT further failure lines are counted, not written')
+                write_event(self.lane, 'MEMORY_READING_LOG_LIMIT further failure lines are counted, not written',
+                            self.log_file)
             self.suppressed += 1
 
     def good(self):
@@ -250,7 +264,7 @@ def log_path(home=None):
     return (Path.home() if home is None else Path(home)) / filename
 
 
-def log_limit(lane, total, rows, pgid):
+def log_limit(lane, total, rows, pgid, path=None):
     escapees = [(row, size, cmd, metric) for row, size, cmd, metric in rows if row.pgid != pgid]
     top = max(escapees or rows, key=lambda item: item[1], default=None)
     prefix = 'ALARM unkillable escapee' if escapees else 'MEMORY_LIMIT'
@@ -260,7 +274,7 @@ def log_limit(lane, total, rows, pgid):
     line = line.replace('\n', '\\n').replace('\r', '\\r')
 
     try:
-        with log_path().open('a') as stream:
+        with (path or log_path()).open('a') as stream:
             stream.write(line + '\n')
     except OSError as error:
         print(f'{line} log_error={error}', file=sys.stderr, flush=True)
