@@ -94,7 +94,6 @@ def test_search_below_the_parent_of_a_listed_file(world, entry):
     "python3 -c \"print(open('.env').read())\"",
     "python3 -c \"from pathlib import Path; print(list((Path.home() / '.claude' / 'projects').iterdir()))\"",
     "python3 scripts/read-session.py",
-    "node --test test/read-fence.test.js",
 ])
 def test_executed_reads_stay_refused(world, command):
     repo = world["repo"]
@@ -103,13 +102,26 @@ def test_executed_reads_stay_refused(world, command):
     (repo / "scripts/read-session.py").write_text(
         "from pathlib import Path\nprint(list((Path.home() / '.claude' / 'projects').iterdir()))\n"
     )
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("extra,expected", [
+    ("", "allow"),
+    ("require('fs').readdirSync(sessions);", "deny"),
+    ("inspect(sessions);", "deny"),
+], ids=["path-only", "listing", "unknown-use"])
+def test_temporary_home_path(world, extra, expected):
+    repo = world["repo"]
     (repo / "test").mkdir()
     (repo / "test/read-fence.test.js").write_text(
         "const home = mkdtempSync('/fixture-home-');\n"
         "const sessions = join(home, '.claude', 'projects');\n"
+        + extra
     )
+    command = "node --test test/read-fence.test.js"
     proc = run(payload(world, "Bash", {"command": command}))
-    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+    assert verdict(proc) == expected, proc.stdout + proc.stderr
 
 
 @pytest.mark.parametrize("command", [
