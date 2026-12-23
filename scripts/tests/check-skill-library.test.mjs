@@ -361,6 +361,13 @@ for (const { name, frontmatter, files } of [
         'interface:\r\n  display_name: "Fixture"\r\npolicy: # Codex\r\n\r\n  # hidden\r\n  allow_implicit_invocation: false # not true\r\n',
     },
   },
+  {
+    name: "a wider indent and a nested block before the key",
+    frontmatter: USER_INVOKED,
+    files: {
+      [SIDECAR]: "policy:\n      # note\n      other:\n        deep: 1\n      allow_implicit_invocation: false\n",
+    },
+  },
   { name: "a model-invoked skill with no sidecar", frontmatter: null, files: {} },
   { name: "an explicit false with no sidecar", frontmatter: "disable-model-invocation: false", files: {} },
 ]) {
@@ -404,6 +411,36 @@ for (const { name, frontmatter = USER_INVOKED, files, reason } of [
   {
     name: "a commented-out key",
     files: { [SIDECAR]: "policy:\n  # allow_implicit_invocation: false\n" },
+    reason: /does not set/,
+  },
+  {
+    name: "a nested false under a direct true",
+    files: {
+      [SIDECAR]:
+        "policy:\n  allow_implicit_invocation: true\n  other:\n    allow_implicit_invocation: false\n",
+    },
+    reason: /does not set/,
+  },
+  {
+    name: "a nested false with no direct key",
+    files: { [SIDECAR]: "policy:\n  other:\n    allow_implicit_invocation: false\n" },
+    reason: /does not set/,
+  },
+  {
+    name: "the key set twice",
+    files: {
+      [SIDECAR]: "policy:\n  allow_implicit_invocation: false\n  allow_implicit_invocation: true\n",
+    },
+    reason: /does not set/,
+  },
+  {
+    name: "a string that only starts with false",
+    files: { [SIDECAR]: "policy:\n  allow_implicit_invocation: false#note\n" },
+    reason: /does not set/,
+  },
+  {
+    name: "no space after the colon",
+    files: { [SIDECAR]: "policy:\n  allow_implicit_invocation:false\n" },
     reason: /does not set/,
   },
 ]) {

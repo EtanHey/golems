@@ -282,14 +282,27 @@ function codexSidecarProblem(skillDir) {
     return "is missing";
   }
 
+  // Codex reads the key only as a direct child of policy, so the first child's
+  // indent is the only one that counts. A key set twice is not a valid file.
+  const direct = [];
   let inPolicy = false;
+  let childIndent = null;
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim() || /^\s*#/.test(line)) continue;
-    if (/^\S/.test(line)) inPolicy = /^policy:\s*(#.*)?$/.test(line);
-    else if (inPolicy && /^\s+allow_implicit_invocation:\s*false\s*(#.*)?$/.test(line)) return null;
+    const indent = line.search(/[^ ]/);
+    if (indent === 0) {
+      inPolicy = /^policy:(\s+#.*)?\s*$/.test(line);
+      childIndent = null;
+      continue;
+    }
+    if (!inPolicy) continue;
+    childIndent ??= indent;
+    if (indent !== childIndent) continue;
+    const match = line.match(/^ +allow_implicit_invocation:\s+(.*?)(\s+#.*)?\s*$/);
+    if (match) direct.push(match[1]);
   }
 
-  return "does not set it";
+  return direct.length === 1 && direct[0] === "false" ? null : "does not set it";
 }
 
 const skillEntries = readdirSync(skillsRoot)
