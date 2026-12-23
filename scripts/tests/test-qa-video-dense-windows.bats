@@ -142,7 +142,7 @@ check_pan() {
   run "$SCENE" "$WORK/grid.mkv"
   [ "$status" -eq 0 ]
   printf 'cues: %s\n' "$output"
-  [[ "$output" =~ ^[0-9]+\.[0-9]+$'\t' ]]
+  [[ "$output" =~ ^[0-9]+\.[0-9]+$'\t' ]] || false
   printf '%s\n' "$output" | awk -F '\t' '
     NF != 3 || $1 != $2 || $1 <= 0 || $1 >= 2 || $3 != "scene" { exit 1 }
     END { if (NR > 2) exit 1 }'
