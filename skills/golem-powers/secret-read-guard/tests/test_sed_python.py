@@ -85,3 +85,25 @@ def test_python_shell(world, code):
 ])
 def test_shell_and_environment(world, command):
     check(world, command, "deny")
+
+
+@pytest.mark.parametrize("call", [
+    'session.run("cat", ".env")',
+    'x.system("cat", ".env")',
+    'session.run("cat", "notes.md", ".env")',
+    'runner.call("cat", quiet=True, ".env")',
+])
+def test_python_positional_arguments(world, call):
+    check(world, f"python3 - <<'PY'\n{call}\nPY", "deny")
+
+
+@pytest.mark.parametrize("call", [
+    'subprocess.run(args="set", shell=True)',
+    'subprocess.run("set", shell = True, cwd=base)',
+])
+def test_python_command_keywords(world, call):
+    check(world, f"python3 - <<'PY'\n{call}\nPY", "deny")
+
+
+def test_python_runtime_positional(world):
+    check(world, "python3 - <<'PY'\nsession.run('set', option)\nPY", "allow")

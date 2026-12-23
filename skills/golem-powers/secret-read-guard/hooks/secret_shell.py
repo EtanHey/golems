@@ -1355,6 +1355,16 @@ def _code_element(toks, i):
     return "".join(parts) if parts else None, i
 
 
+def _python_keyword(toks, i):
+    """The tokenizer keeps '=' attached to adjacent words, but not strings."""
+    kind, name, _ = toks[i]
+    if kind != "word":
+        return False
+    if name.isidentifier() and i + 1 < len(toks) and toks[i + 1][0] == "word":
+        return bool(re.match(r"=(?!=)", toks[i + 1][1]))
+    return bool(re.match(r"\w+=(?!=)", name))
+
+
 def _code_call(toks, i, *, python_process=False):
     """The command a call runs, its arguments starting at toks[i]: ("shell", text),
     ("argv", words), or None when the program is not a literal (a variable)."""
@@ -1370,23 +1380,28 @@ def _code_call(toks, i, *, python_process=False):
     program, i = _code_element(toks, i)
     if program is None or RUNTIME_WORD in program.split()[:1]:
         return None
-    # subprocess takes a single command. Its remaining parameters (such
-    # as shell=True) are never arguments to the shell builtin it runs.
-    if not in_list and (python_process or re.search(r"\s|[;&|<>$`]", program)):
+    if not in_list and re.search(r"\s|[;&|<>$`]", program):
         return "shell", program
+    # A method named run may take (program, *args). Preserve the full argv
+    # unless every argument after the command is a Python keyword option.
+    single_command = python_process and not in_list
     words, depth = [program], 1 if in_list else 0
     while i < len(toks):
         kind, value, _ = toks[i]
         if kind == "punct" and value == ",":
             i += 1
         elif kind == "punct" and value == "[" and not in_list and depth == 0:
+            single_command = False
             depth, i = 1, i + 1
         elif kind == "punct" and value in (")", "]", "}", ";"):
             break
         else:
+            single_command = single_command and _python_keyword(toks, i)
             word, i = _code_element(toks, i)
             if word is not None:
                 words.append(word)
+    if single_command:
+        return "shell", program
     # os.execvp('gh', ['gh', 'auth', 'token']): the list repeats argv[0].
     if not in_list and len(words) > 1 and os.path.basename(words[1]) == os.path.basename(program):
         del words[1]
