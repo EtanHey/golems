@@ -1,5 +1,6 @@
 """Round-trip dense sheet bounds through the real batch CLI, offline."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,14 +17,14 @@ def dense(tmp_path_factory):
         pytest.skip('dense extraction requires ffmpeg and ffprobe')
     work = tmp_path_factory.mktemp('dense')
     video, cues, out = work/'silent.mp4', work/'cues.tsv', work/'sheets'
+    media_env = {'PATH': os.environ['PATH'], 'HOME': str(work)}
     subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-filter_threads', '1',
                     '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=10:duration=4',
-                    '-an', '-c:v', 'mpeg4', '-threads', '1', video], check=True, timeout=10)
+                    '-an', '-c:v', 'mpeg4', '-threads', '1', video],
+                   env=media_env, check=True, timeout=10)
     cues.write_text('0\t2.5\tspill\n3\t3.1\tsingle\n')
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv('QA_RUN_DIR', str(work))
-        subprocess.run(['sh', SCRIPTS/'dense-windows.sh', video, cues, out, '10', '0', '0'],
-                       check=True, timeout=30)
+    subprocess.run(['sh', SCRIPTS/'dense-windows.sh', video, cues, out, '10', '0', '0'],
+                   env={**media_env, 'QA_RUN_DIR': str(work)}, check=True, timeout=30)
     counts = {}
     for line in (out/'index.tsv').read_text().splitlines():
         name, _, _, count, _ = line.split('\t')
@@ -54,6 +55,7 @@ print(f'{sheet}: {question} Tile {tile}: test pattern visible.')
     result = subprocess.run([sys.executable, SCRIPTS/'visual-batch.py', '--index', out/'index.tsv',
                              '--helper', helper, '--workdir', tmp_path, '--concurrency', '1',
                              '--question', 'Past end.' if invalid else 'Last index.'],
+                            env={'PATH': os.environ['PATH'], 'HOME': str(tmp_path)},
                             capture_output=True, text=True, timeout=30)
     summary = json.loads(result.stdout)
     rows = [json.loads(line) for line in (tmp_path/'visual/findings.jsonl').read_text().splitlines()]
