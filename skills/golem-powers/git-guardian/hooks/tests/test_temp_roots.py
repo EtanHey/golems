@@ -299,13 +299,16 @@ def test_codex_transport(command, denied):
 @pytest.mark.parametrize('target', [
     '/private/var/folders', '/var/folders/ab', '/var/folders/ab/synthetic',
     '/PRIVATE/VAR/FOLDERS/AB', '/PRIVATE/VAR/FOLDERS/AB/SYNTHETIC',
-    os.path.dirname(os.path.realpath(os.environ.get('TMPDIR') or '/tmp')),
+    pytest.param(None, id='resolved-tmpdir-parent'),
 ])
 @pytest.mark.parametrize('template', [
     'rm -r "{target}"', 'find "{target}" -delete',
     'rsync -a --delete ./empty/ "{target}/"', 'mv "{target}" ./docs.local/moved',
 ])
 def test_temp_root_refused_ancestors(target, template):
+    # isolated_temp_root installs the hook's TMPDIR after collection.
+    if target is None:
+        target = Path(os.environ['TMPDIR']).resolve().parent
     assert run(template.format(target=target))[0] == 2
 
 

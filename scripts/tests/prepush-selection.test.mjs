@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,10 +17,10 @@ function findModules() {
   }
 }
 
-function run(command, cwd = root, timeout = 50_000) {
+function run(command, cwd = root, timeout = 50_000, extraEnv = {}) {
   const result = spawnSync(command[0], command.slice(1), {
     cwd, encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    env: { ...process.env, ...extraEnv, PYTHONDONTWRITEBYTECODE: '1' },
   });
   assert.equal(result.status, 0, `${command.join(' ')}: ${result.error || ''}\n${result.stdout}\n${result.stderr}`);
   return result.stdout;
@@ -46,8 +46,11 @@ test('whole-tree pre-push selection collects tests and works from a T3 checkout'
   const empty = paths.filter(path => !counts.has(path));
   assert.deepEqual(empty, [], `selected files collect zero tests: ${empty.join(', ')}`);
 
-  // Temporary checkout exercises the real Git/T3 path guards; fixture state stays in ~/.cache.
-  const scratch = mkdtempSync(join(tmpdir(), 'prepush-selection-'));
+  // Keep pytest's direct-Git repo beside the synthetic T3 tree. The caller's
+  // TMPDIR may itself be under T3, where direct retirement must be refused.
+  const fixtures = join(homedir(), '.cache/golems/workspace-test-fixtures');
+  mkdirSync(fixtures, { recursive: true });
+  const scratch = mkdtempSync(join(fixtures, 'prepush-selection-'));
   const checkout = join(scratch, '.t3/worktrees/golems/t3-ratchet');
   try {
     mkdirSync(dirname(checkout), { recursive: true });
@@ -57,7 +60,8 @@ test('whole-tree pre-push selection collects tests and works from a T3 checkout'
     assert.deepEqual(list(checkout), selection, 'selection differs under a T3 checkout path');
     run([python, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
       'scripts/tests/test_workspace_lane.py::test_consumer_refuses_close_without_touching_contents',
-      'scripts/tests/test_workspace_shared_holds.py::test_other_closing_lease_blocks_begin_close'], checkout, 120_000);
+      'scripts/tests/test_workspace_shared_holds.py::test_other_closing_lease_blocks_begin_close'], checkout, 120_000,
+      { TMPDIR: scratch });
   } finally {
     run(['git', 'worktree', 'remove', '--force', checkout]);
     rmSync(scratch, { recursive: true, force: true });
