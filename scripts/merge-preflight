@@ -374,6 +374,9 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
             ok = ok and passed
     checks_ok, advisory = classify_checks(repo, watch['latest_checks'](checks), required_ids)
     ok = ok and checks_ok
+    if advisory:
+        names = ', '.join(sorted(set(advisory)))
+        print(f'Non-required red: {names}')
     if advisory and (ok or not advisory_ruling):
         ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
@@ -395,7 +398,6 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     else:
         print('admin not allowed')
     if ok and advisory:
-        names = ', '.join(sorted(set(advisory)))
         print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
         return 0
     ready = ('MERGE-READY (preflight passed, merge authority still required)' if repo.lower() == 'etanhey/golems'

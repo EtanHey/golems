@@ -17,6 +17,13 @@ class RequiredCheckTests(unittest.TestCase):
     def row(self, conclusion='success', status='completed', id=1):
         return dict(id=id, name='suite', status=status, conclusion=conclusion)
 
+    def test_nonrequired_red_preserves_required_verdict(self):
+        optional = dict(context='Optional lint', state='FAILURE')
+        for rows, expected in [([self.row()], 'green'), ([self.row('failure')], 'failed'),
+                               ([self.row(None, 'queued')], 'pending'), ([], 'pending')]:
+            with self.subTest(rows=rows):
+                self.assertEqual(self.verdict([optional, *rows]), expected)
+
     def test_skipped_required_suite(self):
         self.assertNotEqual(self.verdict([self.row('skipped')]), 'green')
 
@@ -176,6 +183,20 @@ class AdvisoryPreflightTests(unittest.TestCase):
     ADVISORY = dict(name='Example Analyzer', status='completed', conclusion='failure',
                     app={'id': 99, 'slug': 'example-analyzer'})
     LEGACY_ADVISORY = dict(context='DeepSource: Python', state='failure', creator=None)
+
+    def test_nonrequired_red_workflow_named_by_watcher_and_preflight(self):
+        workflow = dict(self.check('__workflow__'), _kind='workflow', workflowName='Optional lint', workflow_id=7)
+        head = 'a' * 40
+        data = dict(headRefOid=head, state='OPEN', requiredChecks=[('suite', None)],
+                    statusCheckRollup=[self.check('suite', 'success'), workflow])
+        self.assertEqual(WATCH['verdict'](data, head), 'READY')
+        self.assertEqual(data['non_required_red'], ['Optional lint'])
+        rc, lines, err = self.gate([workflow], 'ruling-X', [self.page()])
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Optional lint (ruling: ruling-X)'), err)
+
+    def test_nonrequired_red_named_even_before_ruling(self):
+        rc, lines, err = self.gate([self.check('Optional lint')])
+        self.assertIn('Non-required red: Optional lint', lines, err)
 
     def test_advisory_red_with_ruling_is_ready_with_note(self):
         pages = [self.page((True, 'Bot', 'example-analyzer'), (True, 'User', 'other'))]

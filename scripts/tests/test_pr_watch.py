@@ -270,6 +270,18 @@ print(json.dumps(step))
         self.assertEqual((result.returncode, event['event']), (30, 'GH_ERROR'))
         self.assertEqual(result.stderr, error)
 
+    def test_nonrequired_red_is_named_when_required_passes(self):
+        (self.home / 'api').write_text(json.dumps({
+            'repos/owner/repo/rules/branches/master': [dict(type='required_status_checks',
+                parameters=dict(required_status_checks=[dict(context='suite')]))]}))
+        optional = dict(name='Optional lint', status='completed', conclusion='failure')
+        pending = snapshot([dict(context='suite', state='PENDING'), optional])
+        green = snapshot([dict(context='suite', state='SUCCESS'), optional])
+        result, event = self.run_watch([pending, green])
+        self.assertEqual((result.returncode, event['event']), (0, 'READY'))
+        self.assertEqual(event['non_required_red'], ['Optional lint'])
+        self.assertEqual((self.home / 'argv').read_text().count('/rules/branches/master?'), 2)
+
     def test_required_context_present_is_ready(self):
         (self.home / 'api').write_text(json.dumps({
             'repos/owner/repo/rules/branches/master': [dict(type='required_status_checks',

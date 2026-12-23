@@ -225,13 +225,15 @@ def read_pr(args, remaining, checks=True, required_cache=None):
                 raise GhCommandError('missing or invalid PR base branch from gh\n')
             if required_cache is None:
                 required_cache = {}
-            green = checks_verdict(data) == 'green'
+            # Advisory failures can also open a settle window.
+            latest = latest_checks(data['statusCheckRollup'])
+            settled = bool(latest) and all(check_result(row) in GREEN | RED for row in latest)
             cached = required_cache.get(branch)
-            # Pending polls share a manifest; refresh when checks turn green
+            # Pending polls share a manifest; refresh when checks settle
             # so a new settle window starts with current requirements.
-            if cached is None or (green and not cached[1]):
+            if cached is None or (settled and not cached[1]):
                 required_cache.clear()
-                required_cache[branch] = (read_required_checks(args, branch, deadline), green)
+                required_cache[branch] = (read_required_checks(args, branch, deadline), settled)
             data['requiredChecks'] = required_cache[branch][0]
     return data
 
@@ -278,23 +280,38 @@ def required_sources(checks, context, app_id):
             and (app_id is None or (check.get('app') or {}).get('id') == app_id)]
 
 
-def checks_verdict(data):
+def check_result(check):
+    result = check.get('conclusion') if str(check.get('status')).upper() == 'COMPLETED' else check.get('state')
+    return str(result or '').upper()
+
+
+def checks_verdict(data, non_required_red=None):
     checks = data.get('statusCheckRollup')
     if not isinstance(checks, list):
         raise GhCommandError('missing or invalid check rollup from gh\n')
-    results = []
     latest = latest_checks(checks)
-    for check in latest:
-        result = check.get('conclusion') if str(check.get('status')).upper() == 'COMPLETED' else check.get('state')
-        results.append(str(result or '').upper())
-    if any(result in RED for result in results):
-        return 'failed'
-    for context, app_id in data.get('requiredChecks', []):
-        matching = required_sources(checks, context, app_id)
+    required = data.get('requiredChecks')
+    required_ids = set()
+    pending = not latest
+    for context, app_id in required or ():
+        matching = required_sources(latest, context, app_id)
+        required_ids.update(map(id, matching))
         # Different apps/workflows and status contexts are independent evidence.
         if not matching or not all(check_success(check) for check in matching):
-            return 'pending'
-    return 'green' if results and all(result in GREEN for result in results) else 'pending'
+            pending = True
+    for check in latest:
+        result = check_result(check)
+        if result in RED:
+            # Without a required manifest retain the all-checks diagnostic,
+            # including for merged PRs where no policy was read.
+            if not required or id(check) in required_ids:
+                return 'failed'
+            if non_required_red is not None:
+                name = check['workflowName'] if check.get('_kind') == 'workflow' else check.get('context', check.get('name'))
+                non_required_red.add(name)
+        elif result not in GREEN:
+            pending = True
+    return 'pending' if pending else 'green'
 
 
 def registrations(data):
@@ -312,7 +329,10 @@ def verdict(data, head):
         return 'HEAD_MOVED'
     if data['state'] == 'CLOSED':
         return 'FAILED'
-    data['checks'] = checks_verdict(data)
+    advisory = set()
+    data['checks'] = checks_verdict(data, advisory)
+    if advisory:
+        data['non_required_red'] = sorted(advisory)
     if data['state'] == 'MERGED':
         return 'MERGED'
     if data['checks'] == 'failed':
@@ -328,6 +348,8 @@ def emit(event, args, data=None):
         payload.update(observed_sha=data['headRefOid'], pr_state=data['state'],
                        review_decision=data.get('reviewDecision') or '',
                        checks=data.get('checks', 'unknown'))
+        if data.get('non_required_red'):
+            payload['non_required_red'] = data['non_required_red']
     print(json.dumps(payload, sort_keys=True), flush=True)
     return CODES[event]
 
