@@ -160,6 +160,13 @@ test("the six ledgers: both schemas, per day from the record's own time, bad lin
   expect(total.stderr).toContain("refusal-count: heredoc-guard no record (looked for ");
 });
 
+test("the brief gate's check 6 (a throwaway proof that misses a condition) is counted by name", () => {
+  const d = dir();
+  writeFileSync(path.join(d, "antigravity-brief-gate-ledger.jsonl"),
+    `${JSON.stringify({ ts: "2026-12-24T11:00:00+02:00", rule: "checks-6", input_sha256: "0" })}\n`);
+  expect(run("--dir", d).stdout).toMatch(/^antigravity-brief-gate +checks-6 +1$/m);
+});
+
 test("a missing ledger prints no record and its path, never 0, and the total says incomplete", () => {
   const d = dir();
   const none = run("--dir", d);

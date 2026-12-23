@@ -41,7 +41,7 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
     'A hold-only third voice on PRs that matter (Gemini 4 Neon only', 'Neon can only HOLD the PR: a concern it raises blocks the merge until the lead answers it', 'It never counts as a review and never replaces the other-vendor reviewer', 'long dashes (em dashes) stripped before use', 'use 5 is a hold, not a review']) assert.ok(antigravity.includes(use), use);
   assert.doesNotMatch(antigravity, /four uses/, 'no line still counts four Antigravity uses');
   // Owner ruling, 23 Dec 2026 adds a sixth: Neon may build and test a throwaway proof of a speed-up. It is never
-  // pushed or merged, the real build follows the table, and the brief gate is unchanged (no build step for now).
+  // pushed or merged, the real build follows the table, and the brief gate lets only this use name a build command.
   // Lead r1 on #1720: Neon MAY build a proof; the normal builders may too. All three eval answers read "Gemini 4 Neon
   // only" as exclusive, so the heading names Neon as the only Gemini model and the body says others may build one.
   assert.doesNotMatch(antigravity, /A throwaway proof of a speed-up \(Gemini 4 Neon only/);
@@ -57,7 +57,8 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
     '`claude.subagent.cheap` or a small Codex model, through T3 children, never another Gemini', 'This is the only case where `claude.subagent.cheap` writes code, and that code is throwaway',
     'the baseline, the proof\'s number, how it was measured, what was left out, and the diff as text', 'checks the number by rerunning the measurement once, then removes the worktree',
     'it decides nothing, and a proof is never evidence that a change is safe',
-    '`antigravity-brief-gate` still refuses an Antigravity brief that names a build or install command', 'a proof is something that runs without a build step, such as a script or a query',
+    '`antigravity-brief-gate` lets this use, and no other, name a build command', '`This is a throwaway proof of a speed-up (Antigravity use 6).` and the measured baseline with its number',
+    'It still refuses an install, a dev server and a secrets file in every brief',
     'Use 6\'s throwaway proof is the one exception to "no build"', 'A throwaway proof (use 6) carries them plus its own']) assert.ok(antigravity.includes(rule), rule);
   assert.match(text, /\*\*No Gemini builds \(owner ruling 2026-12-01\)\.\*\*[^\n]*The one exception for building and testing code is Neon's throwaway proof of a speed-up \(use 6/);
   assert.doesNotMatch(text, /\bfive (Antigravity )?uses\b/, 'every count of the Antigravity uses says six');

@@ -51,7 +51,7 @@ export const LEDGERS = [
   { guard: "heredoc-guard", file: "heredoc-guard-ledger.jsonl", env: "HEREDOC_GUARD_LEDGER", schema: 0,
     rules: ["command-substitution", "parse-error"] },
   { guard: "antigravity-brief-gate", file: "antigravity-brief-gate-ledger.jsonl", env: "ANTIGRAVITY_BRIEF_GATE_LEDGER", schema: 0,
-    rules: ["fail-closed", "error"], pattern: /^checks-[1-5]{1,5}$/ },
+    rules: ["fail-closed", "error"], pattern: /^checks-[1-6]{1,6}$/ },
 ];
 
 // Tool-policy hooks golems installs that keep no refusal ledger: their refusals are not in the total.
