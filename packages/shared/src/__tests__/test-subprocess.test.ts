@@ -15,9 +15,6 @@ for (const helper of [false, true]) {
       const config = readFileSync(join(root, "bunfig.toml"), "utf8")
         .replace("./packages/shared/src/test-preload.ts", join(root, "packages/shared/src/test-preload.ts"));
       writeFileSync(join(cwd, "bunfig.toml"), config);
-      writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: {
-        test: `bun test --no-env-file ${join(import.meta.dir, "llm-default-backend.test.ts")} --test-name-pattern 'eval children'`,
-      } }));
       // The real hook also loads the ratchet entrypoint (empty stdin selects no refs here).
       for (const file of ["ratchet/pre-push.mjs", "ratchet/run-rows.mjs", "ratchet/python-env.mjs", "ratchet/table.mjs", "hooks/machine-host.mjs"]) {
         const target = join(cwd, "scripts", file);
@@ -26,7 +23,8 @@ for (const helper of [false, true]) {
       }
       const touchedDir = join(cwd, "scripts/ci");
       mkdirSync(touchedDir, { recursive: true });
-      writeFileSync(join(touchedDir, "prepush-touched.sh"), "exit 0\n");
+      writeFileSync(join(touchedDir, "prepush-touched.sh"),
+        `bun test --no-env-file "${join(import.meta.dir, "llm-default-backend.test.ts")}" --test-name-pattern 'eval children'\n`);
       if (helper) {
         const dir = join(cwd, "Gits/golems/.worktrees/hooks-live/scripts/hooks");
         mkdirSync(dir, { recursive: true });
