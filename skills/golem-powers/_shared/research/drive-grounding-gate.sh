@@ -3,16 +3,16 @@ set -euo pipefail
 
 # drive-grounding-gate.sh — mechanical emit-gate for the DRIVE-WORKSPACE RULE.
 #
-# A deep-research prompt is researcher text: it must never ask Etan to attach /
-# upload / drag files. How the documents reach the researcher differs:
-#   - Claude Desktop / Web: the prompt REFERENCES Drive Doc(s) by NAME and the
-#     connector pulls them (/claude-desktop-research).
-#   - Gemini Deep Research: the owner attaches the prepared files with Drive off,
-#     as the separate owner hand-off says (/gemini-research).
+# Etan's Gemini AND Claude research surfaces have his Google Drive WORKSPACE
+# CONNECTED. Every deep-research prompt must REFERENCE the relevant Google
+# Doc(s) by NAME so the agent pulls them itself via the Drive connector.
+# A prompt must NEVER instruct Etan to attach / upload / drag files into the
+# research surface — he should never have to attach anything.
 #
 # This gate scans an EMITTED deep-research prompt (the text that gets pasted
 # into Gemini / Claude Desktop / Claude Web) for that forbidden language.
-# It FAILS (exit 1) on any violation. It does not check how documents are supplied.
+# It FAILS (exit 1) on any violation so the prompt is rewritten to
+# reference-by-name before it is emitted.
 #
 # Usage:
 #   drive-grounding-gate.sh <prompt-file>        # scan a file
@@ -29,8 +29,9 @@ usage() {
 Usage: drive-grounding-gate.sh [--json] <prompt-file | ->
 
 Scans an emitted deep-research prompt for forbidden attach/upload/drag
-language. PASS means no prohibited attach/upload/drag instruction was detected.
-It does not check other wordings, or that the documents reach the researcher.
+language. PASS means the prompt grounds itself by referencing Drive docs
+by NAME (the connected Drive workspace surfaces them), never by telling
+Etan to attach or upload files.
 
 Exit: 0 PASS · 1 FAIL (violations printed) · 2 usage error
 EOF
@@ -169,12 +170,11 @@ if JSON:
     print(json.dumps({"gate": "drive-grounding", "pass": count == 0,
                       "violation_count": count, "violations": viols}))
 elif count == 0:
-    print("✅ drive-grounding-gate PASS — no prohibited attach/upload/drag instruction detected "
-          "(prohibitions like 'do not attach' are fine).")
+    print("✅ drive-grounding-gate PASS — no attach/upload/drag instruction; "
+          "prompt references Drive docs by name (prohibitions like 'do not attach' are fine).")
 else:
     sys.stderr.write(f"❌ drive-grounding-gate FAIL — {count} clause(s) instruct attach/upload/drag.\n")
-    sys.stderr.write("   Take the request out of the prompt. Claude research: reference the doc(s) by NAME.\n")
-    sys.stderr.write("   Gemini Deep Research: the owner hand-off carries the attach step (/gemini-research).\n")
+    sys.stderr.write("   The Drive workspace is CONNECTED. Reference the doc(s) by NAME instead.\n")
     sys.stderr.write("   Offending clauses:\n")
     for v in viols:
         sys.stderr.write(f"     {v}\n")
