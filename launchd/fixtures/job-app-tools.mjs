@@ -22,6 +22,11 @@ childProcess.spawnSync = (tool, args) => {
     if (verify) {
       assert.deepEqual(args, ['--verify', '--strict', target]);
       assert.equal(fs.readFileSync(seal, 'utf8'), 'signed');
+      if (fault === 'empty-during-verify') {
+        const destination = path.join('jobs', path.basename(target));
+        fs.mkdirSync(destination);
+        fs.writeFileSync('winner', String(fs.statSync(destination).ino));
+      }
     } else {
       assert.ok(args.includes('--sign'));
       fs.writeFileSync(seal, 'signed');

@@ -102,6 +102,17 @@ test('publication refuses existing valid, differing and invalid destinations bef
   assert.ok(lstatSync(link).isSymbolicLink());
 });
 
+test('publication refuses an empty destination created during strict verification', () => {
+  const { home, out, app, build } = publicationFixture();
+  const result = build('empty-during-verify');
+  assert.equal(result.calls, 'sign\nverify\n');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /EEXIST: refusing to replace/);
+  assert.equal(String(lstatSync(app).ino), readFileSync(path.join(home, 'winner'), 'utf8'));
+  assert.deepEqual(readdirSync(app), []);
+  assert.deepEqual(readdirSync(out), [path.basename(app)]);
+});
+
 test('publication loses a rename race without replacing the winning bundle', () => {
   const { home, out, app, build } = publicationFixture();
   const result = build('race');
