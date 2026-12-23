@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { planRuns as rawPlanRuns, applyPlan } from '../ratchet/prune-runs.mjs';
+import { evaluate, parseRows, renderTable, validRunsMeasurement } from '../ratchet/table.mjs';
 
 const planRuns = (root, options) => rawPlanRuns(root, { states: {1: {state:'OPEN'}, 2: {state:'OPEN'}}, ...options });
 
@@ -36,6 +37,20 @@ test('size row counts symlinks by lstat without following cycle, absolute, relat
     const measured = JSON.parse(result.stdout);
     assert.equal(measured.bytes, expectedBytes);
     assert.equal(measured.health, true);
+    // The receipt lands in a public PR comment: no home folder, in the output or the rendered table.
+    assert.equal(measured.root, 'docs.local/ratchet-runs');
+    const noAbsolute = text => {
+      assert.ok(!text.includes(repo) && !text.includes(root), 'scratch repo path leaked');
+      assert.doesNotMatch(text, /\/(Users|home)\//);
+    };
+    noAbsolute(result.stdout);
+    const head = 'a'.repeat(40);
+    const rows = parseRows(JSON.parse(fs.readFileSync('scripts/ratchet/rows.json', 'utf8')));
+    const evaluation = evaluate({ rows, baseRows: rows, runner: 'mac', head,
+      results: { head_sha: head, results: { 'ratchet-runs-size': { value: measured.health, measurement: measured } } } });
+    const table = renderTable(evaluation, { marker: 'ratchet-mac' });
+    assert.ok(table.includes('"root":"docs.local/ratchet-runs"'), 'measurement missing from the verdict line');
+    noAbsolute(table);
     assert.throws(() => planRuns(runs, { citations: '' }), /symlink refused/);
     assert.equal(fs.statSync(path.join(outside, 'keep')).size, 64 * 1024);
   } finally { fs.rmSync(root, { recursive: true }); }
@@ -100,7 +115,6 @@ test('refuses symlinks, including nested and root aliases; rechecks changed plan
   } finally { fs.rmSync(root, { recursive: true }); }
 });
 
-import { validRunsMeasurement, parseRows } from '../ratchet/table.mjs';
 test('budget fixtures are measured fail/pass and row policy stays scoped', () => {
   for (const [suffix, health] of [['over', false], ['under', true]]) {
     const m = JSON.parse(fs.readFileSync(`scripts/ratchet/fixtures/ratchet-runs-size-${suffix}.json`));
