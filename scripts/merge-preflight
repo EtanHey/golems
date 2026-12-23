@@ -314,11 +314,41 @@ def admin_bypass_line(repo, branch, deadline):
     return 'ADMIN-ELIGIBLE: BEHIND only'
 
 
+def review_head_gate(repo, pr, before, deadline):
+    if repo.lower() != 'etanhey/golems':
+        print('NOTE: check routed review manually outside EtanHey/golems')
+        return True
+    if (before.get('author') or {}).get('login') in ('app/dependabot', 'dependabot[bot]'):
+        print('OK review-head: Dependabot exempt')
+        return True
+    try:
+        comments = watch['api_list'](f'repos/{repo}/issues/{pr}/comments', None, deadline)
+    except (watch['GhCommandError'], ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
+        print('NOT READY: Could not read all PR comments, so restore comment access and retry.')
+        return False
+    payload = dict(body=before.get('body'), comments=comments,
+                   base=before.get('baseRefOid'), head=before.get('headRefOid'))
+    try:
+        proc = subprocess.run(['node', str(UI_SKILLS_CHECK.with_name('review-head.mjs'))],
+                              capture_output=True, text=True, input=json.dumps(payload),
+                              timeout=max(.001, deadline - time.monotonic()))
+    except (OSError, subprocess.TimeoutExpired):
+        print('NOT READY: Review check could not run, so check Node and retry.')
+        return False
+    if proc.returncode or proc.stdout.strip() != 'OK review-head':
+        print('NOT READY:', proc.stderr.strip() or 'Restore the review checker and retry.')
+        return False
+    print('OK review-head')
+    return True
+
+
 def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=False):
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
     read = watch['gh_json']
     fields = 'headRefOid,baseRefOid,baseRefName,state,isDraft,mergeStateStatus,body,changedFiles'
+    if repo.lower() == 'etanhey/golems':
+        fields += ',author'
     def read_pr():
         return read(['pr', 'view', str(pr), '--json', fields], repo=repo,
                     timeout=max(.001, deadline - time.monotonic()))
@@ -348,6 +378,7 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
         ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
+    ok = review_head_gate(repo, pr, before, deadline) and ok
     after = read_pr()
     stable_fields = ('headRefOid', 'baseRefOid', 'baseRefName', 'state', 'isDraft')
     if any(before.get(field) != after.get(field) for field in stable_fields):
@@ -367,7 +398,9 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
         names = ', '.join(sorted(set(advisory)))
         print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
         return 0
-    print('MERGE-READY (CI and UI gates passed; routed review and authority still required)' if ok else 'NOT READY')
+    ready = ('MERGE-READY (preflight passed, merge authority still required)' if repo.lower() == 'etanhey/golems'
+             else 'MERGE-READY (CI and UI gates passed; routed review and authority still required)')
+    print(ready if ok else 'NOT READY')
     return 0 if ok else 1
 
 
