@@ -102,7 +102,8 @@ EOF
   With visual evidence, a stalled stage yields PARTIAL at the deadline: name the missing windows NOT DETERMINED, continue with what
   arrived, mark the report PARTIAL.
 Judge the gatherer text; spot-check <=2 full-size frames or crops per reported finding (inspected.sh 'spot: ...' <id>);
-a crop counts as one of the two. Cite a spot-checked image in its FINDING row; finalize needs no further read for it.
+a crop counts as one of the two. Two is also the minimum: finalize refuses a finding without two different images logged
+under its own ID with a reason, one of them the image its FINDING row cites. It needs no third read.
 QA exception: open EVERY must-read frame yourself, one per call; log with inspected.sh 'judge: pointer ...',
 crop the identified pointer region via crop.sh and write MUST_READ report rows (references/must-read.md).
 Finalize QA automatically: bash "$SCRIPTS/default.sh" finalize "$WORKDIR" "$WORKDIR/qa-report.md" --transcript <judge-session.jsonl>

@@ -9,7 +9,7 @@ bash scripts/coverage.sh "$VIDEO" "$WORKDIR"
 bash scripts/dense-windows.sh "$VIDEO" cues.tsv "$WORKDIR/dense" 50
 QA_FRAME_SOURCE=refine bash scripts/dense-windows.sh "$VIDEO" refine.tsv "$WORKDIR/refine" 20 1 2
 bash scripts/crop.sh "$FRAME" 100 200 300 400 "$WORKDIR/detail.png"
-bash scripts/inspected.sh "$WORKDIR" "$FRAME" before F1
+bash scripts/inspected.sh "$WORKDIR" "$FRAME" 'spot: before' F1
 bash scripts/coverage-count.sh "$WORKDIR"
 ```
 

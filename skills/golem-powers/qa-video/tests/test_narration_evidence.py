@@ -84,13 +84,15 @@ def test_planned_narration_span_has_no_gaps(work):
     assert call('check-gaps', w).returncode == 0
 
 def test_gatherer_invented_class_never_a_low_confidence_finding(work):
-    w, p, frame, _ = work
+    w, p, frame, crop = work
     report = w/'report.md'
     report.write_text('## Findings\nA low confidence generic seam.\n')
     assert call('check-findings', w, report).returncode == 3
     report.write_text('## Findings\n## Unverified gatherer claims\nGeneric seam (unverified).\n')
     assert call('check-findings', w, report).returncode == 0
     report.write_text(f'## Findings\nFINDING\tF1\titem-1\tseam\t{frame}\t2.000\tJudge sees a visible separation.\n')
+    assert call('check-findings', w, report).returncode == 3, 'reads logged without the finding ID are not its spot-checks'
+    p.inspect(w, frame, 'spot: before', 'F1'); p.inspect(w, crop, 'spot: seam close up', 'F1')
     assert call('check-findings', w, report).returncode == 0
     (w/'inspected.tsv').write_text('')
     assert call('check-findings', w, report).returncode == 3
@@ -104,6 +106,7 @@ def test_combined_gate_and_sweep_receipt_tamper(work):
     later = w/'settled.png'; later.write_bytes(b'new render, visible badge')
     p.record(w, [(later, 7, 'refine', '', '', '')])
     p.inspect(w, later, 'judge: observed settled render')
+    p.inspect(w, frame, 'spot: before', 'F1'); p.inspect(w, later, 'spot: after', 'F1')
     assert call('state', w, 'badge', '6', later).returncode == 0
     levels = json.loads((w/'narrated-plan.json').read_text())['levels']
     lines = [f'LEVEL\t{v["id"]}\t{later}\t7.000' for v in levels]

@@ -98,31 +98,57 @@ def registered(work, frame, pts=None, full=False):
         raise ValueError('cited frame bytes changed')
     return rec
 
-def judged(work, frame, pts=None, full=False, reasons=('judge:',)):
-    rec = registered(work, frame, pts, full)
+def inspections(work):
     ledger = work/'inspected.tsv'
-    inspected = []
-    if ledger.exists():
-        with ledger.open() as stream:
-            inspected = list(csv.reader(stream, delimiter='\t'))
-    if not any(len(r) == 5 and r[1] == rec['frame'] and r[2].startswith(reasons) and r[4] == rec['sha256'] for r in inspected):
+    if not ledger.exists():
+        return []
+    with ledger.open() as stream:
+        return [r for r in csv.reader(stream, delimiter='\t') if len(r) == 5]
+
+def judged(work, frame, pts=None, full=False):
+    rec = registered(work, frame, pts, full)
+    if not any(r[1] == rec['frame'] and r[2].startswith('judge:') and r[4] == rec['sha256'] for r in inspections(work)):
         raise ValueError('judge inspection missing: '+rec['frame'])
     return rec
 
-def spot_checked(work, frame, pts):
-    """A finding's evidence: a full-size frame, or a crop that leads back to one.
-
-    A crop counts as one of the two spot-checks, so finalize never forces a third
-    read. Only the cited image needs the judge's log line; its parents need intact
-    registered bytes and the same PTS.
-    """
-    rec = judged(work, frame, pts, reasons=('judge:', 'spot:'))
+def with_ancestry(work, frame, pts):
+    """A registered full-size frame, or a crop leading back to one with intact bytes and the same PTS."""
+    rec = parent = registered(work, frame, pts)
     seen = set()
-    while rec['source'] == 'crop':
-        if rec['frame'] in seen:
-            raise ValueError('crop must lead back to a registered full-size frame: '+rec['frame'])
-        seen.add(rec['frame'])
-        rec = registered(work, rec['crop_of'], pts)
+    while parent['source'] == 'crop':
+        if parent['frame'] in seen:
+            raise ValueError('crop must lead back to a registered full-size frame: '+parent['frame'])
+        seen.add(parent['frame'])
+        parent = registered(work, parent['crop_of'], pts)
+    return rec
+
+def spot_checked(work, finding, frame, pts):
+    """The finding's two spot-checks: two different valid images, one of them cited.
+
+    A crop counts as one of the two, so finalize never forces a third read. Two is
+    the minimum checked here; the maximum of two is the judge's own limit.
+    """
+    cited = with_ancestry(work, frame, pts)
+    valid, ignored = {}, []
+    for pts_s, image, why, owner, digest in inspections(work):
+        if owner != finding:
+            continue
+        try:
+            rec = with_ancestry(work, image, pts_s)
+            if not re.match(r'(spot|judge):\s*\S', why):
+                raise ValueError('spot: or judge: with a reason required: '+image)
+            if digest != rec['sha256']:
+                raise ValueError('logged digest differs from ledger: '+image)
+        except (OSError, ValueError) as error:
+            ignored.append(str(error))
+        else:
+            valid[rec['frame']] = (number(rec['pts_s']), rec['sha256'])
+    detail = ''.join('; ignored: '+reason for reason in ignored)
+    if cited['frame'] not in valid:
+        raise ValueError(f'judge inspection missing for {finding}: {cited["frame"]}{detail}')
+    # The same pixels of the same moment under two names are one look.
+    if len(set(valid.values())) < 2:
+        raise ValueError(f'{finding} needs two spot-checks (crops count), logged under its ID: found 1{detail}')
 
 def first_pointer(work, item):
     text, _, items, _ = source(work)
@@ -242,7 +268,7 @@ def check_findings(work, report):
     for r in lines(report, 'FINDING'):
         if len(r) != 7 or not all(r[1:]) or 'low confidence' in '\t'.join(r).lower():
             raise ValueError('invalid finding or low-confidence gatherer speculation')
-        spot_checked(work, r[4], r[5])
+        spot_checked(work, r[1], r[4], r[5])
         if len(r[6].strip()) < 15:
             raise ValueError('judge must describe observed defect in the cited frame')
 

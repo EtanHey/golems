@@ -209,9 +209,11 @@ it over time (what changed across a cue, whether an element's state carries acro
 decides each finding. **Spot-check:** for each finding it reports, the judge Reads at most 2 full-size
 frames or `crop.sh` crops — the cited before and after — one image per call, and logs each with
 `scripts/inspected.sh <workdir> <frame> 'spot: before' F4`. **Crops:** a crop counts as one of the two, because it
-is the frame's own pixels at original size, registered with its parent and PTS. Finalize accepts the finding's
-`FINDING` row when it cites an image logged `spot:` or `judge:`, so never open the full frame as a third read just to
-finalize. Opening a crop and its frame is two reads. Why 2: a spot-check can catch a wrong frame reference
+is the frame's own pixels at original size, registered with its parent and PTS. **Two is also the minimum:** finalize
+refuses a finding without two different images logged under its own ID as `spot: <reason>` or `judge: <reason>`, one of
+them the image its `FINDING` row cites. Never open the full frame as a third read just to finalize. Opening a crop and
+its frame is two reads; an image already open for another finding or a pointer needs only one more log line with this ID.
+Why 2: a spot-check can catch a wrong frame reference
 or a misread; Flash-high's 44/44 visual bench (0 fabrications) supports trying this bounded policy, not a
 guarantee of reader accuracy. **Mandatory pointer exception:** the judge opens every must-read
 full-size cue-time frame itself (±0.5s optional), logs `inspected.sh ... 'judge: pointer ...' <srt_index>`,
@@ -464,7 +466,8 @@ python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR"
 printf '1.0\t1.5\tunclear-target\n' > "$WORKDIR/refine-cues.tsv"
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" refine-01 -- bash "$SCRIPTS/dense-windows.sh" "$VIDEO" "$WORKDIR/refine-cues.tsv" "$WORKDIR/refine-01" 20 1 2
 # Wait for refine-01.exit=0. Send the new sheets to a gatherer; repeat as needed, or mark NOT DETERMINED. Full workflow:
-# inspected.sh per spot-checked frame, coverage-count.sh, full-size before/after findings.
+# inspected.sh with the finding ID per spot-checked frame or crop (two per finding), coverage-count.sh, then findings
+# citing before/after full-size frames or crop.sh crops.
 ```
 
 **For the full step-by-step, load [workflows/process.md](workflows/process.md).**

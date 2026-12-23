@@ -218,7 +218,8 @@ so a stop loses no evidence; stop with honest partial coverage before the deadli
 **Spot-check, then cite or label.** For each finding you report, Read at most 2 full-size frames or
 `crop.sh` crops (the cited before and after), one image per call; a crop counts as one of the two. Log each with
 `scripts/inspected.sh "$MEDIADIR" <frame> 'spot: before' <finding-id>` (it accepts only frames recorded in
-that ledger). Cite a spot-checked image in the finding's `FINDING` row: finalize needs no further read for it.
+that ledger). Two is also the minimum: finalize refuses a finding without two different images logged under
+its own ID with a reason, one of them the image its `FINDING` row cites. It needs no third read.
 A disagreeing spot-check sends the window back to a gatherer; a second disagreement is NOT
 DETERMINED. **Too small to read:** cut a crop with `scripts/crop.sh <frame> <x> <y> <w> <h> <out>`
 (`<out>` must be `.png`) or re-densify, and gather the crop. **Measurements** (bar height/length/colour,
