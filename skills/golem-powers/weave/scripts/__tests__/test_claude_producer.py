@@ -419,10 +419,26 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         deep = 0
         for _ in range(19):
             deep = [deep]
-        large = {"n": [["x"*57]*2500 for _ in range(2)]}
-        for label, shape in [("depth_20", {"n": deep}), ("300_kb", large)]:
+        numbers = {"n": [[123456789]*3000 for _ in range(10)]}
+        text = "garden rain " * 25
+        rows = [dated("api-request-shape", shape=shape)
+                for shape in ({"n": deep}, numbers, {"n": [text]*1000})]
+        self.invoke(message("user", text), *rows, ANSWER)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 3)
+
+    def test_shape_structure_budget(self):
+        producer = load_producer()
+        words = [[f"word{i:04d}" for i in range(3000)] for _ in range(10)]
+        keys = {f"word{i:06d}": None for i in range(18750)}
+        # One key byte plus 1023 full tokens and a 63-byte tail.
+        exact = {"n": ["x"*64]*1023 + ["y"*63, True, None, 42, "garden rain"]}
+        for label, shape in [("words", {"n": words}), ("keys", keys),
+                             ("one_over", {"nn": exact["n"]})]:
             with self.subTest(case=label):
-                load_producer().validate_api_request(dated("api-request-shape", shape=shape))
+                self.assertEqual(producer.valid_shape(shape), "size")
+        row = dated("api-request-shape", shape=exact)
+        self.invoke(message("user", "garden rain"), row, row, ANSWER)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 2)
 
     def test_structural_shape_limits(self):
         producer = load_producer()
@@ -529,7 +545,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     self.assertNotIn(value.encode(), path.read_bytes(), path)
 
     def test_short_token_shape_limits_hold(self):
-        # Structure strings need no coverage, so the walk limits are all that bound them, as on master.
+        # Short tokens still obey list, depth and byte limits.
         words = [f"w{i}" for i in range(5000)]
         word = "w0"
         for _ in range(SHAPE_LEVELS):
