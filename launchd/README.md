@@ -91,10 +91,14 @@ node launchd/build-job-app.mjs --label com.example.worker --name 'Example Worker
 The builder emits `<Name>.app`, a universal arm64/x86_64 launcher, a bundled
 icon (default: plain blue placeholder), LSUIElement=true and bundle id
 `<label>.app`. It signs with hardened runtime and verifies `codesign --verify
---strict`. No entitlements are added. Existing apps are refused, including
-partial failed builds; choose a fresh output directory to rebuild and review
-before replacing an installed artifact. Compiler scratch is created next to the
-bundle in a unique `.job-build-*` directory and removed on success or failure.
+--strict`. No entitlements are added. The builder creates and signs the bundle
+inside a unique `.job-build-*` directory under `--out`. If signing or verification
+fails, retry the same command. The previous app stays in place. A successful
+rebuild atomically exchanges the verified bundle with the old one only when the
+old signature verifies and the identifier, name, launcher, program and target
+host match. It refuses symlinks and unrelated apps. Use a fresh output directory
+to review a build before replacing an installed artifact. The builder removes
+the staging directory and compiler scratch on success or failure.
 If cleanup also fails, both errors are reported and the original build error
 is preserved.
 This helper never activates jobs.

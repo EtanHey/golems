@@ -37,6 +37,91 @@ for (const [name, args, reason] of [
 });
 
 const plist = file => JSON.parse(spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' }).stdout);
+function signingFixture() {
+  const dir = mkdtempSync(path.join(root, 'signing-'));
+  const out = path.join(dir, 'apps');
+  const icon = path.join(dir, 'fixture.icns');
+  writeFileSync(icon, 'icon');
+  const app = path.join(out, 'Test & Job.app');
+  const launcher = path.join(app, 'Contents/MacOS/JobLauncher');
+  const preload = path.join(here, '../scripts/tests/lib/fake-job-signing.mjs');
+  const args = ['--label', 'com.example.job', '--name', path.basename(app, '.app'), '--program', '/bin/echo',
+    '--out', out, '--icon', icon, '--sign', 'synthetic'];
+  const build = (version, failure = '', extra = []) => spawnSync(process.execPath,
+    ['--import', preload, cli, ...args, ...extra], {
+      encoding: 'utf8', env: { ...process.env, HOME: dir, TEST_BUILD: version, TEST_FAIL: failure },
+    });
+  return { out, app, launcher, build };
+}
+
+test('job signing failure leaves a clean output and identical arguments can retry', { skip: nativeReason }, () => {
+  const { out, app, launcher, build } = signingFixture();
+  const failed = build('first', 'sign');
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /synthetic signing failure/);
+  const leftovers = readdirSync(out);
+  const retry = build('first');
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(leftovers, []);
+  assert.deepEqual(readdirSync(out), [path.basename(app)]);
+  assert.ok(retry.stdout.includes(JSON.stringify(launcher)));
+  assert.equal(readFileSync(launcher, 'utf8'), 'first');
+});
+
+test('job signing and verification failures preserve the old app until a successful rebuild', { skip: nativeReason }, () => {
+  const { out, app, launcher, build } = signingFixture();
+  const first = build('original');
+  assert.equal(first.status, 0, first.stderr);
+  const snapshot = () => readdirSync(app, { recursive: true }).sort()
+    .map(name => [name, lstatSync(path.join(app, name)).isFile() ? readFileSync(path.join(app, name)) : null]);
+  const before = snapshot();
+  for (const failure of ['sign', 'verify']) {
+    const result = build('replacement', failure);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, failure === 'sign' ? /synthetic signing failure/ : /synthetic verification failure/);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(readdirSync(out), [path.basename(app)]);
+  }
+  const replacement = build('replacement');
+  assert.equal(replacement.status, 0, replacement.stderr);
+  assert.equal(readFileSync(launcher, 'utf8'), 'replacement');
+  assert.equal(readFileSync(path.join(app, 'Contents/test-signature'), 'utf8'), 'replacement');
+  assert.deepEqual(readdirSync(out), [path.basename(app)]);
+});
+
+test('job signing refuses to replace a different job or a symlink', { skip: nativeReason }, () => {
+  const { out, app, launcher, build } = signingFixture();
+  const first = build('original');
+  assert.equal(first.status, 0, first.stderr);
+  for (const extra of [['--program', '/bin/ls'], ['--label', 'com.example.other']]) {
+    const result = build('replacement', '', extra);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /existing app metadata differs/);
+  }
+  const alias = path.join(out, 'Alias.app');
+  symlinkSync(app, alias);
+  const result = build('replacement', '', ['--name', 'Alias']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /symlink/);
+  assert.ok(lstatSync(alias).isSymbolicLink());
+  assert.equal(readFileSync(launcher, 'utf8'), 'original');
+});
+
+test('job signing never clobbers a destination created or replaced during verification', { skip: nativeReason }, () => {
+  for (const rebuild of [false, true]) {
+    const { out, app, build } = signingFixture();
+    if (rebuild) {
+      const first = build('original');
+      assert.equal(first.status, 0, first.stderr);
+    }
+    const result = build('replacement', 'collision');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, rebuild ? /existing app changed/ : /publish job app/);
+    assert.deepEqual(readdirSync(app), []);
+    assert.deepEqual(readdirSync(out), [path.basename(app)]);
+  }
+});
+
 test('native sealed bundle, execution, signals and print-only adoption', { skip: nativeReason, timeout: 30000 }, async () => {
   const dir = path.join(root, 'native'); mkdirSync(dir);
   const fake = path.join(dir, 'fake program');
@@ -102,7 +187,9 @@ test('native sealed bundle, execution, signals and print-only adoption', { skip:
   const preserved = run([...args, '--plist-patch', input]); assert.equal(preserved.status, 0, preserved.stderr);
   assert.match(preserved.stdout, /<date>2026-01-01T00:00:00Z<\/date>/);
   assert.match(preserved.stdout, /YWJj/);
-  assert.notEqual(run(args).status, 0, 'must refuse replacing an existing app');
+  const mismatch = run([...args, '--label', 'com.example.unrelated']);
+  assert.notEqual(mismatch.status, 0, 'must refuse replacing another job');
+  assert.match(mismatch.stderr, /existing app metadata differs/);
   // Metadata is covered by the signature, rather than a mutable sidecar.
   writeFileSync(path.join(app, 'Contents/Info.plist'), 'tampered');
   assert.notEqual(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
