@@ -49,9 +49,10 @@ export function pythonProblem(python) {
 
 // Retain the stable PATH spelling (e.g. ~/.local/bin/node), not process.execPath's
 // versioned realpath. Once installed, PATH never selects the hook runtime again.
-export function resolveHookNode(entries, hooksDir, settingsPath, status, override) {
+export function resolveHookNode(entries, hooksDir, settingsPath, status, override, hasClones = false) {
   const managed = entries.filter(e => e.command?.includes("{node}"));
-  if (!managed.length && !override) return null;
+  // Clone hooks also need an owner pin, even with a Python-only manifest.
+  if (!managed.length && !override && !hasClones) return null;
   const recordPath = path.join(hooksDir, "golems-hook-node.json");
   let recorded;
   if (!override && existsSync(recordPath)) {

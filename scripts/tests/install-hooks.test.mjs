@@ -2327,6 +2327,54 @@ test("M1 window gate registers both T3 spellings and status reports absent confi
   expect(run(fx, "--status").out).toContain("m1-window-gate seat (procedure lock checked per call)");
 });
 
+for (const registered of [true, false]) {
+test(`boundary Node pin survives caller changes (Node registration: ${registered})`, () => {
+  const fx = fixture({ ownerLayout: true, privateSuite: false });
+  fx.host = 'm1';
+  const manifest = manifestFor();
+  if (registered) manifest.hosts.mbp.push({ id: 'demo-node', kind: 'golems', event: 'Stop', link: 'demo-gate',
+    source: 'skills/golem-powers/demo-gate', match: 'demo.mjs', command: '{node} {hooks}/demo-gate/hooks/demo.mjs' });
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+
+  // A plain forwarding shim would give both callers the same real process.execPath.
+  const real = spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim();
+  const runtimes = ['v26.0.0', 'v22.0.0'].map(version => {
+    const bin = path.join(fx.root, version);
+    mkdirSync(bin);
+    const node = path.join(bin, 'node');
+    writeFileSync(path.join(bin, 'pin.cjs'), `process.execPath = ${JSON.stringify(node)};\n`);
+    writeFileSync(node, `#!/bin/sh
+if [ "$1" = --version ]; then echo ${version}; else exec '${real}' -r '${bin}/pin.cjs' "$@"; fi
+`, { mode: 0o755 });
+    return node;
+  });
+  const invoke = (node, ...args) => {
+    fx.env = { PATH: `${path.dirname(node)}:${process.env.PATH}` };
+    return run(fx, ...args);
+  };
+  const applied = invoke(runtimes[0], '--update', '--apply');
+  expect(applied.status, applied.out).toBe(0);
+  const hook = path.join(fx.repo, '.git/golems-boundary-hooks/pre-push');
+  const original = readFileSync(hook, 'utf8');
+  expect(original).toContain(runtimes[0]);
+  const check = (drift, callers = runtimes) => {
+    for (const node of callers) {
+      const result = invoke(node, '--status');
+      expect(result.status, result.out).toBe(drift);
+      expect(result.out).toContain(`boundary-prepush-drift=${drift} clones=1`);
+    }
+  };
+  check(0);
+  expect(readFileSync(hook, 'utf8')).toBe(original);
+  writeFileSync(hook, original.replaceAll(runtimes[0], runtimes[1]));
+  check(1);
+  writeFileSync(hook, original);
+  chmodSync(runtimes[0], 0o644);
+  check(1, [runtimes[1]]); // Only B can launch the installer now.
+}, 180_000);
+}
+
 for (const hookName of ['pre-commit', 'pre-push']) {
 test(`${hookName} clone installer status is red after removal and green after repair`, () => {
   const fx = fixture({ ownerLayout: true, privateSuite: false });
