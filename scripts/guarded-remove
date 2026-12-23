@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import csv
 import ctypes
 import errno
@@ -43,9 +44,10 @@ except ImportError:
     pyc_source_hash = None
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
-         'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder')
+         'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
+         'drive-verified-raw')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
-RULING_KINDS = {'ignored-eval-run', 'ruled-folder'}
+RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw'}
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
@@ -53,7 +55,8 @@ UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'author
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
              'retired-checkout': {'bundles', 'patches'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
-             **dict.fromkeys(RULING_KINDS, {'ruling_file'})}
+             **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
+             'drive-verified-raw': {'ruling_file', 'drive_id', 'parent_id', 'size', 'md5', 'sha256'}}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
 # Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
@@ -617,6 +620,10 @@ def validate_entry(entry, home):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
+        if key == 'size' and kind == 'drive-verified-raw':
+            if type(entry.get(key)) is not int or entry[key] < 1:
+                raise Refused('drive-verified-raw: size must be a positive integer')
+            continue
         if key in ('release', 'identity', 'bundles', 'patches'):
             continue
         if not isinstance(entry.get(key), str) or not entry[key].strip():
@@ -651,6 +658,14 @@ def validate_entry(entry, home):
     if kind in RULING_KINDS and not clean_absolute(entry['ruling_file']):
         raise Refused(f'{kind}: ruling_file must be an absolute, normalized path')
     rel_posix = rel.as_posix()
+    if kind == 'drive-verified-raw':
+        require_listed_path(kind, rel.parts[0], Path(__file__).resolve().parent / 'lib/drive-raw-roots.txt')
+        if target.suffix.lower() not in {'.mov', '.mp4', '.m4v', '.m4a', '.wav', '.mp3'}:
+            raise Refused('drive-verified-raw: unsupported media extension')
+        for key, pattern in [('drive_id', r'[A-Za-z0-9_-]+'), ('parent_id', r'[A-Za-z0-9_-]+'),
+                             ('md5', r'[0-9a-f]{32}'), ('sha256', r'[0-9a-f]{64}')]:
+            if not re.fullmatch(pattern, entry[key]):
+                raise Refused(f'drive-verified-raw: invalid {key}')
     if kind == 'ruled-folder':
         require_listed_path(kind, rel_posix, Path(__file__).resolve().parent / 'lib/ruled-folders.txt')
     if kind == 'retired-checkout':
@@ -853,20 +868,21 @@ def open_parent(target, *, mount_root=None):
         raise
 
 
-def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False):
+def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False, raw=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds."""
     if archive_file and retired:
         raise Refused('archive_file and retired cannot both be set')
-    parent_fd = open_parent(target, mount_root=home if archive_file or scratch or ruled else None)
+    parent_fd = open_parent(target, mount_root=home if archive_file or scratch or ruled or raw else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        is_file = archive_file or (scratch and stat.S_ISREG(info.st_mode))
+        is_file = archive_file or raw or (scratch and stat.S_ISREG(info.st_mode))
+        file_kind = 'drive-verified-raw' if raw else 'verified-archive'
         if is_file:
             if not stat.S_ISREG(info.st_mode):
-                raise Refused('verified-archive: expected one regular file')
+                raise Refused(f'{file_kind}: expected one regular file')
             root_fd = os.open(target.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
                               dir_fd=parent_fd)
         else:
@@ -882,11 +898,12 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
-        if ruled and bound.info.st_uid != os.getuid():
-            raise Refused('ruled-folder: other owner (.)')
+        if (ruled or raw) and bound.info.st_uid != os.getuid():
+            kind = 'ruled-folder' if ruled else file_kind
+            raise Refused(f'{kind}: other owner (.)')
         if is_file:
             if bound.info.st_nlink != 1:
-                kind = 'worktree-scratch' if scratch else 'verified-archive'
+                kind = 'worktree-scratch' if scratch else file_kind
                 raise Refused(f'{kind}: link count must be one')
         else:
             try:
@@ -2839,6 +2856,67 @@ def check_eval_ruling(entry, bound):
     return sha256_bytes(read_ruling(entry, bound))
 
 
+def drive_metadata(file_id):
+    helper = Path(__file__).resolve().parent / 'drive/raw-metadata.mjs'
+    try:
+        result = subprocess.run(['node', str(helper), file_id], capture_output=True, check=True, timeout=45,
+                                env={'HOME': os.environ['HOME'], 'PATH': os.environ['PATH']})
+        return json.loads(result.stdout, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    except subprocess.TimeoutExpired:
+        raise Refused('drive-verified-raw: Drive request timed out') from None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise Refused('drive-verified-raw: Drive lookup failed or returned invalid metadata') from None
+
+
+@contextmanager
+def verified_raw(entry, home, *, plan=None, idents=None, index=None):
+    """Close our own file before lsof. Rebind the hashed identity after every slow check."""
+    target = validate_entry(entry, home)
+    with check_path(target, home, raw=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        ruling = check_eval_ruling(entry, bound)
+        identity = file_identity(bound.info)
+        digest = sha256_bytes(canonical_json(identity))
+        if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest
+                                 or plan['ruling_sha256'] != ruling):
+            raise Refused('drive-verified-raw: file or ruling changed since preview')
+        if bound.info.st_size != entry['size']:
+            raise Refused('drive-verified-raw: local size mismatch')
+        md5, sha256 = hashlib.md5(), hashlib.sha256()
+        size = 0
+        while chunk := os.read(bound.root_fd, 1 << 20):
+            size += len(chunk)
+            md5.update(chunk)
+            sha256.update(chunk)
+        for key, value in [('size', size), ('md5', md5.hexdigest()), ('sha256', sha256.hexdigest())]:
+            if value != entry[key]:
+                raise Refused(f'drive-verified-raw: local {key} mismatch')
+        if file_identity(os.fstat(bound.root_fd)) != identity:
+            raise Refused('drive-verified-raw: file changed during hashing')
+
+    metadata = drive_metadata(entry['drive_id'])
+    if not isinstance(metadata, dict) or 'error' in metadata:
+        raise Refused('drive-verified-raw: invalid Drive response')
+    expected = {'id': entry['drive_id'], 'name': target.name, 'size': str(size),
+                'md5Checksum': entry['md5'], 'parents': [entry['parent_id']]}
+    for key, value in expected.items():
+        if metadata.get(key) != value:
+            raise Refused(f'drive-verified-raw: missing or mismatched Drive {key}')
+    if metadata.get('trashed') is not False:
+        raise Refused('drive-verified-raw: Drive trashed must be false')
+    outside_every_repo(target.parent, role='drive-verified-raw target')
+    check_lsof(['--', str(target)])
+    with check_path(target, home, raw=True) as bound:
+        if check_eval_ruling(entry, bound) != ruling:
+            raise Refused('drive-verified-raw: ruling_file changed during verification')
+        confirm_root(bound)
+        now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+        if file_identity(bound.info) != identity or file_identity(now) != identity:
+            raise Refused('drive-verified-raw: file changed during verification')
+        yield bound, digest, ruling
+
+
 def ruled_acceptances(data):
     accepts = {}
     for number, raw in enumerate(data.split(b'\n'), 1):
@@ -3311,6 +3389,11 @@ def evaluate(entries, home, releases):
             continue
         entry, target = entries[index], Path(path)
         try:
+            if entry['kind'] == 'drive-verified-raw':
+                with verified_raw(entry, home, idents=idents, index=index) as (bound, digest, ruling):
+                    result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
+                                  root=bound.root_id(), verdict='ELIGIBLE', why='all checks passed')
+                continue
             if entry['kind'] == 'verified-archive':
                 with check_path(target, home, archive_file=True) as bound:
                     require_bound_as_checked(bound, idents, index)
@@ -3527,6 +3610,10 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
     the last reads before the removal, so neither can change unseen behind a slow check.
     The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
     file only while it still matches unlink_keys, the stat its content proof read during this apply."""
+    if entry['kind'] == 'drive-verified-raw':
+        with verified_raw(entry, home, plan=plan) as (bound, _, _):
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
     if entry['kind'] == 'verified-archive':
         target = validate_entry(entry, home)
         check_lsof(['--', str(target)])
@@ -3664,6 +3751,8 @@ def row(mode, entry, result, preview_id):
     entry = entry if isinstance(entry, dict) else {}
     ruling = ({'ruling_file': entry.get('ruling_file'), 'ruling_sha256': result.get('ruling_sha256')}
               if result.get('kind') in RULING_KINDS else {})
+    if result.get('kind') == 'drive-verified-raw':
+        ruling.update(drive_id=entry.get('drive_id'), md5=entry.get('md5'))
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
@@ -3774,13 +3863,13 @@ def apply(raw, entries, home, state, preview_id):
             for entry, result, plan in zip(entries, results, planned):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
-                    if result['kind'] == 'ruled-folder' and result['path'] in drift:
+                    if result['kind'] in ('ruled-folder', 'drive-verified-raw') and result['path'] in drift:
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])
                         elif result.get('ruling_sha256') != plan.get('ruling_sha256'):
-                            ruled_reasons.append('ruled-folder: ruling_file changed since the preview')
+                            ruled_reasons.append(f"{result['kind']}: ruling_file changed since the preview")
                         else:
-                            ruled_reasons.append('ruled-folder: tree changed since the preview')
+                            ruled_reasons.append(f"{result['kind']}: tree changed since the preview")
                         why = f'{why}; {ruled_reasons[-1]}'
                     result = dict(result, verdict='REFUSED', why=why)
                 Receipts.write(log, row('apply', entry, result, preview_id))
