@@ -15,10 +15,15 @@ const template = () => read("gemini-research", "references", "prompt-template.md
 const drive = () => read("drive-filing", "SKILL.md");
 const lifecycle = () => read("research-lifecycle", "SKILL.md");
 
-test("rule 1: each research gets its own bounded folder, agents prepare it, ONLY those docs", () => {
-  assert.match(gemini(), /own Drive folder of only the documents it needs/);
-  assert.match(gemini(), /Agents prepare it, never Etan/);
-  assert.match(gemini(), /use ONLY them/);
+// Since 2026-11-14 the prepared files reach Gemini as attachments, not through the Drive folder:
+// Deep Research can only search Drive by title. Agents still prepare the set; the owner attaches it.
+test("rule 1: agents prepare one bounded folder per research, the owner attaches it, ONLY those docs", () => {
+  const g = gemini();
+  assert.match(g, /agents prepare ONE folder holding exactly the curated grounding files/);
+  assert.match(g, /Preparation is the agent's job; do not emit a prompt that asks Etan to collect files/);
+  assert.match(g, /The owner attaches the prepared set when starting the run with Drive source off/);
+  assert.match(g, /use ONLY them/);
+  assert.match(template(), /Use ONLY the documents named below/);
 });
 
 test("rule 2: drive-filing owns the folder contract; both skills point at it", () => {
@@ -36,11 +41,16 @@ test("rule 3: admission table with a hard stop, plus the plan-repair sentence", 
   assert.match(gemini(), /output only the read-check table and a MISSING FILES list, and stop/);
 });
 
-test("r2 B1: no path grounds on the shared corpus; all point at the research's own folder", () => {
-  assert.doesNotMatch(gemini(), /exact document names from `Brain Drive\/03_RESEARCH\/Active\/<project>\/context\//);
-  assert.match(gemini(), /own curated folder .*R\{NN\}-grounding/);
-  assert.doesNotMatch(template(), /<canonical Drive project folder>/);
-  assert.match(template(), /own curated folder/);
+test("r2 B1: no path grounds on the shared corpus; the research's own folder is the record, attached files the route", () => {
+  const g = gemini();
+  assert.doesNotMatch(g, /exact document names from `Brain Drive\/03_RESEARCH\/Active\/<project>\/context\//);
+  assert.match(g, /curated provenance set in `Brain Drive\/03_RESEARCH\/Active\/<project>\/R\{NN\}-grounding\/`/);
+  assert.match(g, /Do not use the shared `<project>\/context\/` corpus/);
+  assert.match(g, /not a Deep Research access route/);
+  const t = template();
+  assert.doesNotMatch(t, /<canonical Drive project folder>/);
+  assert.match(t, /Files supplied with this run; Drive source off/);
+  assert.match(t, /Do not read the shared project corpus/);
 });
 
 test("r2 B2: stop fires on any non-affirmative row, in template and plan-repair sentence", () => {
