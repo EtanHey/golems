@@ -78,7 +78,7 @@ def host(value):
     return value.split('/', 1)[0].split(':', 1)[0].casefold()
 
 
-def remote_args(base, args, targets):
+def remote_operands(base, args):
     # Option arity matters: an identity filename or -o value is never a host.
     values = {'ssh': 'BbcDEeFIiJLlmOopQRSWw', 'scp': 'cDFiJloPSX',
               'sftp': 'BbcDFiJloPRS', 'mosh': 'p', 'rsync': 'efBMT'}[base]
@@ -88,7 +88,9 @@ def remote_args(base, args, targets):
     while i < len(args):
         arg = args[i]; i += 1
         if arg == '--':
-            operands.extend(args[i:i + 1] if base in ('ssh', 'mosh', 'sftp') else args[i:]); break
+            operands.extend(args[i:i + 1] if base in ('ssh', 'mosh', 'sftp') else args[i:])
+            i += 1
+            break
         if arg.startswith('--'):
             if arg.split('=', 1)[0] in long_values and '=' not in arg:
                 i += 1
@@ -102,30 +104,76 @@ def remote_args(base, args, targets):
         operands.append(arg)
         if base in ('ssh', 'mosh', 'sftp'):
             break  # the rest is remote command text, never another destination
-    return any(host(arg) in targets or host(arg).rsplit('@', 1)[-1] in targets
-               for arg in operands if base not in ('scp', 'rsync') or ':' in arg)
+    return operands, args[i:]
 
 
-def bash_bound(command, targets, depth=0):
+POWER = {'pmset', 'shutdown', 'halt', 'reboot', 'cgsession', 'open', 'osascript', 'ssh'}
+SAVER = re.compile(r'(?:screen\s*saver(?:\s*engine)?(?:\.app)?|com\.apple\.screensaver\.?engine)', re.I)
+
+
+def power_action(base, args, depth):
+    if base == 'pmset':
+        return args[:1] != ['-g']
+    if base == 'cgsession':
+        return '-suspend' in args
+    if base == 'open':
+        return any(SAVER.fullmatch(os.path.basename(arg.rstrip('/'))) for arg in args)
+    if base == 'osascript':
+        script = '\n'.join(args[i + 1] if arg == '-e' else arg[2:]
+                           for i, arg in enumerate(args) if arg.startswith('-e')
+                           and (arg != '-e' or i + 1 < len(args)))
+        for body in re.findall(r'(?i)do shell script\s+"([^"]+)"', script):
+            if bash_matches(body, depth=depth + 1):
+                return True
+        return bool(re.search(
+            r'(?im)(?:^\s*|"\s+to\s+|\bthen\s+)(?:sleep|restart|shut\s*down|lock screen|start (?:current )?screen saver)\b'
+            r'|(?:tell|activate|launch)\s+(?:application|app)\s+"ScreenSaverEngine"'
+            r'|click\s+menu item\s+"(?:Lock Screen|Sleep|Restart|Shut Down)'
+            r'|(?:keystroke\s+"q"|key code\s+12)\s+using\s+\{(?=[^}]*control down)[^}]*command down',
+            script))
+    return base in {'shutdown', 'halt', 'reboot'}
+
+
+def bash_matches(command, targets=None, depth=0):
+    """With targets, check dispatch destinations. Otherwise check power on any host."""
     if depth > 8:
         return False
+    power = targets is None
+    names = POWER if power else REMOTE
     sys.path.append(str(Path(HERE).parents[1] / '_shared'))
     import shell_parse as shell
     with shell.policy_evaluation_deadline():
         tokens, positions, segments, scopes = shell._parse_bash(command)
+        # The shared reader treats -n as nice's numeric option. For sudo it
+        # takes no argument, so the following word can be the executable.
+        if power and '-n' in tokens:
+            positions = shell._command_position_flags([
+                '--non-interactive' if t == '-n' and i and positions[i - 1]
+                and os.path.basename(tokens[i - 1]) == 'sudo' else t
+                for i, t in enumerate(tokens)])
         for i, word in enumerate(tokens):
-            if not positions[i] or os.path.basename(word) not in REMOTE:
+            base = os.path.basename(word).casefold()
+            if not positions[i] or base not in names:
                 continue
             args = []
             for j in range(i + 1, len(tokens)):
                 if segments[j] != segments[i] or scopes[j] != scopes[i] or shell._is_separator(tokens, j):
                     break
-                args.append(tokens[j])
-            if remote_args(os.path.basename(word), args, targets):
+                args.append(tokens[j].replace(shell._QUOTED_LBRACE, '{').replace(shell._QUOTED_RBRACE, '}'))
+            if not power:
+                operands, _ = remote_operands(base, args)
+                if any(host(arg) in targets or host(arg).rsplit('@', 1)[-1] in targets
+                       for arg in operands if base not in ('scp', 'rsync') or ':' in arg):
+                    return True
+            elif base == 'ssh':
+                _, remote = remote_operands(base, args)
+                if remote and bash_matches(' '.join(remote), depth=depth + 1):
+                    return True
+            elif power_action(base, args, depth):
                 return True
         nested = [body for body, *_ in shell._executable_subcommands(shell._strip_heredoc_bodies(command))]
         nested += [body for body, *_ in shell._shell_command_payloads(tokens, positions, segments)]
-        return any(bash_bound(body, targets, depth + 1) for body in nested)
+        return any(bash_matches(body, targets, depth + 1) for body in nested)
 
 
 def environment_ids(value):
@@ -259,7 +307,7 @@ def evaluate(payload):
     name, ti = payload.get('tool_name'), payload.get('tool_input', {})
     text = ti.get('command', '') if name == 'Bash' else json.dumps(ti, ensure_ascii=False)
     targets = {host(t).rsplit('@', 1)[-1] for t in strings(config.get('m1_ssh_targets'))}
-    bound = (bash_bound(text, targets) if name == 'Bash' else bool(
+    bound = (bash_matches(text, targets) if name == 'Bash' else bool(
         TOOLS.fullmatch(name or '') and set(environment_ids(ti)) & set(strings(config.get('m1_environment_ids')))))
     if not bound or (name != 'Bash' and lead_message(name, ti)):
         return {}
@@ -283,7 +331,15 @@ def evaluate(payload):
 if __name__ == '__main__':
     mode = sys.argv[1:]
     payload = json.load(sys.stdin)
-    result = (evaluate_seat(payload) if mode == ['--mode', 'seat'] else evaluate(payload)
-              if mode in ([], ['--mode', 'dispatch']) else deny())
+    # Both seats enforce fleet rule 11 even without a maintenance config or lock.
+    command = payload.get('tool_input', {}).get('command', '') if payload.get('tool_name') == 'Bash' else ''
+    # Keep the inactive seat cheap on unrelated commands.
+    candidate = re.sub(r"""['"\\]""", '', command).casefold()
+    if any(name in candidate for name in POWER) and bash_matches(command):
+        result = deny('Never sleep, blank or lock a Mac, restart or shut it down, or change its power settings. '
+                      'Use pmset -g batt to read power state.')
+    else:
+        result = (evaluate_seat(payload) if mode == ['--mode', 'seat'] else evaluate(payload)
+                  if mode in ([], ['--mode', 'dispatch']) else deny())
     print(json.dumps(result))
     sys.exit(2 if result.get('hookSpecificOutput', {}).get('permissionDecision') == 'deny' else 0)
