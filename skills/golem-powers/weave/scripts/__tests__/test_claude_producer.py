@@ -28,7 +28,8 @@ def message(role, content, **extra):
 ASK = message("user", "garden")
 ANSWER = message("assistant", "rain")
 TEXT_ASK = message("user", "pick a garden")
-SHAPE_LEVELS = 8
+SHAPE_LEVELS = 32
+SHAPE_BYTES = 1_048_576
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
 NAME_UNLISTED = "--name-unlisted-types"
@@ -414,6 +415,15 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             dated("api-request-shape", shape={}, version="123456.2.3+" + "A.0"*8),
         ], [marker])
 
+    def test_larger_shapes_admitted(self):
+        deep = 0
+        for _ in range(19):
+            deep = [deep]
+        large = {"n": [["x"*57]*2500 for _ in range(2)]}
+        for label, shape in [("depth_20", {"n": deep}), ("300_kb", large)]:
+            with self.subTest(case=label):
+                load_producer().validate_api_request(dated("api-request-shape", shape=shape))
+
     def test_structural_shape_limits(self):
         producer = load_producer()
         deep = {"id": "x"*64}
@@ -433,7 +443,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         cases = [
             ([text], "not_object"), ({"n": deep}, "depth"), ({"n": [text] + [0]*4096}, "list_length"),
             ({"items": [{"bad name": text}]}, "key_name"), ({"x"*65: text}, "key_name"),
-            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*65536}, "size"),
+            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*SHAPE_BYTES}, "size"),
         ]
         for i, (shape, rule) in enumerate(cases):
             with self.subTest(case=i, rule=rule):
@@ -460,9 +470,9 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                 value = [value]
             return {"n": value}
 
-        room = 65536 - len('{"n":""}')
+        room = SHAPE_BYTES - len('{"n":""}')
         for i, (shape, failure) in enumerate([
-            (nest(8), None), (nest(9), "depth"),
+            (nest(32), None), (nest(33), "depth"),
             ({"n": [0]*4096}, None), ({"n": [0]*4097}, "list_length"),
             ({"n": "x"*room}, None), ({"n": "x"*(room + 1)}, "size"),
             # Escapes are charged as json.dumps writes them: two bytes for a tab, six for é.
@@ -498,7 +508,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             # Thinking text never covers (test_coverage_admission_table), so the shape leaves it out.
             {"role": "assistant", "content": [{"type": "text", "text": "rain falls today"}]}]}
         deep = "a garden"
-        for _ in range(SHAPE_LEVELS - 2):  # the deepest list the eight-level limit allows here
+        for _ in range(SHAPE_LEVELS - 1):  # the root object counts as level one
             deep = [deep]
         rows = [dated("api-request-shape", shapeHash="a"*16, version="2.1.0", shape=shape),
                 TEXT_ASK, call, result, dated("api-request-shape", shape=dict(shape, tail=deep)), answer]
@@ -525,7 +535,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         for _ in range(SHAPE_LEVELS):
             word = [word]
         for shape, rule in [({"m": words}, "list_length"), ({"m": word}, "depth"),
-                            ({f"k{i}": words[:4000] for i in range(3)}, "size")]:
+                            ({f"k{i}": words[:4000] for i in range(36)}, "size")]:
             with self.subTest(rule=rule):
                 row = dated("api-request-shape", shape=shape)
                 report = self.invoke(ASK, row, ANSWER, reason="unsupported_record", flags=["--name-api-fields"])
@@ -577,7 +587,10 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
     def test_coverage_admission_table(self):
         # Coverage comes only from text a reader is shown. The projection excludes thinking.
         marker = "hidden marker"
-        shape = dated("api-request-shape", shape={"t": marker})
+        deep = marker
+        for _ in range(SHAPE_LEVELS - 1):
+            deep = [deep]
+        shape = dated("api-request-shape", shape={"t": deep})
         for label, blocks, reason in [
                 ("visible", [dict(type="thinking", thinking="other"), dict(type="text", text=f"a {marker} here")],
                  None),

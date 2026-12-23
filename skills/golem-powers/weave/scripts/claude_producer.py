@@ -530,10 +530,10 @@ def validate_api_request(row):
 
 SHAPE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,63}")
 SHAPE_TEXT = re.compile(r"[A-Za-z0-9_.:/+-]{0,64}")
-# Master's limits; structure text needs no coverage. Bytes: compact JSON, ASCII escapes.
-SHAPE_MAX_DEPTH = 8
+# Count containers from the root object and charge compact JSON with ASCII escapes.
+SHAPE_MAX_DEPTH = 32
 SHAPE_MAX_LIST = 4096
-SHAPE_MAX_BYTES = 65536
+SHAPE_MAX_BYTES = 1_048_576
 
 
 def valid_shape(shape, texts=None):

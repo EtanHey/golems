@@ -80,12 +80,11 @@ lose by the skip must already be in the unit's view.
 
 - The root is an object. Keys fully match `[A-Za-z_][A-Za-z0-9_.:-]{0,63}`.
   Leaves are integers, finite floats, booleans, null or strings.
-- The walk stops and holds at the first object or list nested deeper than 8
+- The walk stops and holds at the first object or list nested deeper than 32
   levels including the root, the first list over 4,096 items, or once the
   compact JSON charged so far (ASCII escapes, as `json.dumps` writes it)
-  passes 65,536 bytes. These are the limits the shape grammar had before the
-  coverage rule. Structure strings need no coverage, so a wider limit would
-  admit more unchecked text than before.
+  passes 1,048,576 bytes. These limits apply even when every string is
+  structural.
 - A string matching `[A-Za-z0-9_.:/+-]{0,64}` in full is structure. Any other
   string is free text. The producer keeps the distinct free-text strings in
   memory until the unit ends and never writes, hashes or reports them.
