@@ -150,7 +150,8 @@ Cross-reference against:
 
 ```bash
 # Global MCP config
-cat ~/.claude/.mcp.json 2>/dev/null || echo "No global .mcp.json"
+# Server names only: the file can hold keys, so never print it whole
+jq -r '.mcpServers | keys[]' ~/.claude/.mcp.json 2>/dev/null || echo "No global .mcp.json"
 
 # Find all repo-level MCP configs
 find ~/Gits -maxdepth 2 -name ".mcp.json" -type f 2>/dev/null
@@ -173,10 +174,10 @@ For Wispr Flow changes specifically:
 ### F. repoGolem Launchers (Codex + Cursor routing)
 
 ```bash
-: "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
 cat ~/.golems/config.yaml 2>/dev/null | head -50
-# Or check registry
-cat "$ORCHESTRATOR_REPO/repoGolem/registry.json" 2>/dev/null | python3 -c "import json,sys; [print(k) for k in json.load(sys.stdin).keys()]"
+# Or check registry: print the orchestrator path, then name the file literally
+echo "$ORCHESTRATOR_REPO"
+jq -r 'keys[]' <orchestrator repo>/repoGolem/registry.json
 ```
 
 Cross-reference against:

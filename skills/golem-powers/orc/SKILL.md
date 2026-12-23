@@ -531,7 +531,7 @@ brain_recall(mode="context")                    # What's happening now?
 brain_search("recent decisions blockers")       # What was decided?
 brain_search("orc-correction")                  # What did the user correct before?
 TaskList()                                      # Any open tasks?
-pgrep -fl BrainBar                              # Daemon health
+pgrep -x BrainBar                               # Daemon health (PID only)
 tail -20 <active-collab-file>                   # Collab state
 # THEN post your `> CLAIM name=<n> role=orc monitor=<task-id>` line with the real task id
 ```

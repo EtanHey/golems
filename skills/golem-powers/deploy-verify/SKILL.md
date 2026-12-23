@@ -67,8 +67,8 @@ Required evidence:
 - the running command path does not point at a stale worktree or dev artifact
 
 Acceptable checks:
-- `pgrep -alf <process-pattern>`
-- `ps -p <pid> -o pid=,ppid=,etime=,command=`
+- `pgrep -f <process-pattern>` (PIDs only: a whole command line can carry a key passed as an argument)
+- `ps -p <pid> -o pid=,ppid=,etime=,lstart=,comm=`
 - path checks against known stale-process patterns from the canonical deploy registry
 
 Failure examples:
@@ -235,8 +235,9 @@ Recommended commands include:
 
 ```bash
 : "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
-pgrep -alf '<pattern>'
-launchctl print gui/$(id -u)/<service-label>
+pgrep -f '<pattern>'                                # PIDs only
+ps -p <pid> -o pid=,ppid=,lstart=,comm=             # start time and binary name, no arguments
+launchctl list <service-label>                      # PID and last exit status (print would also dump the job's environment)
 python3 "$ORCHESTRATOR_REPO/scripts/post-merge-deploy-check.py" <repo> <pr-number>
 <canonical-binary> --version
 <real socket, MCP, or endpoint probe>

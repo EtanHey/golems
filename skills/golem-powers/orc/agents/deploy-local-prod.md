@@ -40,7 +40,9 @@ If that runbook is missing, say `[RUNBOOK-MISSING]` at the top of your report. U
      `control_health` returns a body). SSH ceiling: `cmuxlayer doctor --json` →
      `version.ok`, `runtimeProvenance.mode == "dist"`, entrypoint under `/opt/homebrew/Cellar/`.
    - **voicelayer** — `voicelayer-deploy-check.sh` exit 0; `launchctl list | grep -i voicelayer` with
-     a live PID; `pgrep -fl VoiceBar` showing the **mcp-server-daemon.ts child** (app alone ≠ live).
+     a live PID; `pgrep -f mcp-server-daemon.ts` finding the **mcp-server-daemon.ts child** (app alone ≠ live),
+     whose parent is VoiceBar: `ps -o ppid= -p <pid>`, then `ps -p <ppid> -o comm=`. PIDs and binary names
+     only; a whole command line can carry a key passed as an argument.
    - **brainlayer** — `launchctl list` **by label** (read PID / last-exit-status / label as three
      columns; non-zero exit on a `-` PID is a deploy finding, not noise) + a live `brainlayer-mcp-stdio-bridge` client relaying to
      `/tmp/brainbar.sock`. First confirm `brew info brainlayer` shows the target release version (refresh the tap if not); a no-op upgrade is not an install. Install only through the product's release path (brainlayer: the Homebrew keg via `brew upgrade brainlayer`); never an editable `pip install -e` from a checkout, because the installed artifact must carry the merge SHA (canon #4).
@@ -80,7 +82,7 @@ If that runbook is missing, say `[RUNBOOK-MISSING]` at the top of your report. U
    `CMUXLAYER_STATE_DIR`, `CMUXLAYER_DAEMON_SOCKET`, `CMUXLAYER_INBOX_BASE_DIR`,
    `CMUXLAYER_SEAT_MANIFEST_DIR` — **and `CMUX_SOCKET_PATH`, which is the only one that actually
    redirects the cmux socket** (measured 2026-08-25; the `CMUXLAYER_*` vars alone do not).
-   `pgrep -fl cmuxlayer` after every probe and reap what you spawned.
+   `pgrep -f cmuxlayer` (PIDs only) after every probe and reap what you spawned.
 7. **Report installed versions on BOTH machines**, every run: deploy on macbook-pro only; on m1 use read-only status checks and report any unavailable status as unverified.
    Fill in the per-machine matrix (§4 of the procedure, if available): product × release / install / restart / LIVE
    proof for macbook-pro; M1 is read-only observed status, with all activation actions off-limits. Say explicitly what you could not verify — a *blocked* probe is reported as
@@ -196,7 +198,7 @@ If that runbook is missing, say `[RUNBOOK-MISSING]` at the top of your report. U
 | T1 | **merged ≠ deployed** — brainlayer #667 merged, prod still ran a Jul-18 copy | assert the *executing* file's path + mtime, never the git log |
 | T2 | **`scripts/launchd/install.sh` never installs the Python package** (`scripts/launchd/install.sh:232` only *prints* `pip install -e .`) | the package comes only from the Homebrew keg (`brew upgrade brainlayer`); verify the running daemon's entrypoint resolves under `/opt/homebrew/Cellar/brainlayer/<version>/`; never `pip install -e` from a checkout (canon #4). |
 | T3 | **worktree working-tree execution** — a seat runs a source checkout, so uncommitted edits are "prod" | `cmuxlayer doctor --json` → `runtimeProvenance.mode == "dist"`, entrypoint under `/opt/homebrew/Cellar/` |
-| T4 | **degraded proxy autostarts daemons** (cmuxlayer #538 item 5) | `pgrep -fl cmuxlayer` after every probe; reap what you spawned |
+| T4 | **degraded proxy autostarts daemons** (cmuxlayer #538 item 5) | `pgrep -f cmuxlayer` (PIDs only) after every probe; reap what you spawned |
 | T5 | **D45 — probe must use an isolated socket** | set the four `CMUXLAYER_*` vars **and** `CMUX_SOCKET_PATH`; the `CMUXLAYER_*` vars alone do not redirect the cmux socket |
 | T6 | **stale `cmuxlayer-stated.sock`** — `unlinkStaleSocket` throws instead of reaping; `list_agents` hangs forever (incident-2026-08-24) | inspect `~/.local/state/cmux/` for `cmuxlayer-stated.sock` and its owner (`lsof ~/.local/state/cmux/cmuxlayer-stated.sock`; exit 1 = unowned/stale; count distinct owner PIDs): an owned production socket is valid; ignore `.closing-*` leftovers; never match them with a bare `grep stated`. Never delete a live socket. Exactly one production-socket owner is the invariant; isolated D45 probe daemons may coexist. If the socket is stale/unowned or has 2+ owners, STOP and report to the cmuxlayer lead. Never delete or recreate it yourself. |
 | T7 | **M1 PATH** — non-interactive ssh lacks `/opt/homebrew/bin`; also no `timeout(1)` | prefix every remote command with `export PATH=/opt/homebrew/bin:$PATH;`; use node/perl timers |
