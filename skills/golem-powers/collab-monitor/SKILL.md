@@ -18,17 +18,7 @@ which also watches its lane collab (§ Lanes with a collab). A detached producer
 
 The m1-launch-queue collab is now an admission ledger, not a request queue: [agent-routing/references/cross-machine.md](../agent-routing/references/cross-machine.md) § 5.
 
-> "Codex seats must not poll collabs; T3 delegate completions already wake you."
-> "No polling turns. No collab-monitor wakes in Codex"
-> (Etan 2026-10-18, via orc collab)
-
-Why: the weekly Codex quota drained in under 24 h, with the Codex "Collab
-Monitor" skill at 196 uses on Oct 18, and "Collab-monitor polling wakes cost
-another 201M across 729 turns." (Etan 2026-10-18, via orc collab)
-
-- A Codex seat never arms collab-monitor, never runs `start`/`follow`/`run`,
-  and never polls a collab file with model turns, in a loop or on a schedule
-  (a lead's one shell name waiter below is the only exception).
+- The script refuses `start`, `follow` and `run` for Codex seats to prevent polling turns.
 - A T3 seat (any vendor) relies on its parent-owned wake signals: `delegate_task`
   completion notifications for child work and `watch_pull_request` for PRs. Do
   not add a second watcher on top of them, apart from the lead name waiter below.
@@ -221,9 +211,10 @@ orchestrator's monitored command session:
 CM="$HOME/.claude/skills/collab-monitor/scripts/collab-monitor.sh"
 # Or set CM to the absolute script path from your harness's skill catalog.
 test -f "$CM" || { printf 'Missing collab-monitor script: %s\n' "$CM" >&2; exit 1; }
-bash "$CM" start --alias @<seat-id> @<listen-name> /absolute/path/collab.md
+# Only this legacy cmux route may pass --legacy-cmux to start, follow or run.
+bash "$CM" start --legacy-cmux --alias @<seat-id> @<listen-name> /absolute/path/collab.md
 bash "$CM" status @<listen-name>
-bash "$CM" follow @<listen-name>
+bash "$CM" follow --legacy-cmux @<listen-name>
 ```
 
 `run`, `follow`, and the `start` producer exit cleanly when their owning agent

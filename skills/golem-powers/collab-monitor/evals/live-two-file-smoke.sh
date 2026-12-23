@@ -19,11 +19,14 @@ SECOND_OUTPUT="$TMP_ROOT/second.out"
 : > "$FILE_ONE"
 : > "$FILE_TWO"
 
-MONITOR_STATE_DIR="$STATE_DIR" /bin/bash "$MONITOR" run --once '@skillcreator' "$FILE_ONE" "$FILE_TWO" > "$SEED_OUTPUT"
+scan() {
+  MONITOR_STATE_DIR="$STATE_DIR" /bin/bash "$MONITOR" run --owner-pid "$$" --once '@skillcreator' "$FILE_ONE" "$FILE_TWO"
+}
+scan > "$SEED_OUTPUT"
 awk '{ print }' "$EVENT_FIXTURE" >> "$FILE_ONE"
-MONITOR_STATE_DIR="$STATE_DIR" /bin/bash "$MONITOR" run --once '@skillcreator' "$FILE_ONE" "$FILE_TWO" > "$FIRST_OUTPUT"
+scan > "$FIRST_OUTPUT"
 awk '{ print }' "$EVENT_FIXTURE" >> "$FILE_TWO"
-MONITOR_STATE_DIR="$STATE_DIR" /bin/bash "$MONITOR" run --once '@skillcreator' "$FILE_ONE" "$FILE_TWO" > "$SECOND_OUTPUT"
+scan > "$SECOND_OUTPUT"
 
 first_alerts="$(grep -c '^NEW-FOR-' "$FIRST_OUTPUT" 2>/dev/null || true)"
 duplicate_alerts="$(grep -c '^NEW-FOR-' "$SECOND_OUTPUT" 2>/dev/null || true)"
