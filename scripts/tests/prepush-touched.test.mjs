@@ -35,8 +35,10 @@ function fixture(t, paths, options = {}) {
     writeFileSync(join(root, 'node_modules/yaml/package.json'), '{"type":"module","exports":"./index.mjs"}');
     writeFileSync(join(root, 'node_modules/yaml/index.mjs'), "export { parse } from './not-installed.mjs';");
   }
-  for (const [path, content] of Object.entries(options.files || {}))
+  for (const [path, content] of Object.entries(options.files || {})) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
     writeFileSync(join(root, path), content);
+  }
   const log = join(root, 'commands');
   writeFileSync(log, '');
   const fake = `#!${fixturePython}
@@ -183,6 +185,50 @@ test('package Python tests use pytest for both a source reference and a changed 
   assert.equal(r.status, 0, r.stderr);
   for (const path of Object.keys(files)) assert.ok(r.log.includes(JSON.stringify(['python', '-m', 'pytest', path, '-q'])), r.log);
 });
+test('workspace consumers follow exact and wildcard exports, bare barrels and unresolved imports', t => {
+  const files = {
+    'packages/demo/package.json': JSON.stringify({ name: '@golems/widget', exports: {
+      '.': './src/index.ts', './api/*': './src/*.ts', './exact': './src/widget.ts',
+    } }),
+    'packages/demo/src/index.ts': "export { fn } from './widget.js'",
+    'packages/demo/src/widget.ts': 'export const fn = 1',
+    'packages/demo/src/other.ts': '',
+    'packages/client/static.test.ts': "import { fn } from '@golems/widget/api/widget'",
+    'packages/client/reexport.test.ts': "export * from '@golems/widget/exact'",
+    'packages/client/bare.test.ts': "import '@golems/widget'",
+    'packages/client/dynamic.test.ts': "import('@golems/widget/api/widget')",
+    'packages/client/common.test.ts': "require('@golems/widget/exact')",
+    'packages/client/missing.test.ts': "import '@golems/widget/unknown'",
+    'packages/client/other.test.ts': "import '@golems/widget/api/other'",
+  };
+  const r = fixture(t, ['packages/demo/src/widget.ts'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(),
+    Object.keys(files).filter(p => p.startsWith('packages/client/') && !p.endsWith('other.test.ts')).sort());
+});
+test('real shared state-store import selects its test', t => {
+  const path = 'packages/shared/src/lib/state-store.ts';
+  const suite = 'packages/shared/src/__tests__/state-store.test.ts';
+  const files = Object.fromEntries([path, suite, 'packages/shared/package.json'].map(p => [p, readFileSync(p, 'utf8')]));
+  const r = fixture(t, [path], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).suites.some(s => s.path === suite));
+});
+test('unmatched package changes do not print a clean skip', t => {
+  const r = fixture(t, ['packages/demo/src/lost.ts']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /WARNING no local test found for packages\/demo\/src\/lost.ts/);
+  assert.doesNotMatch(r.stderr, /no relevant suites/);
+});
+test('unmatched package sources and scripts beyond the cap are visible', t => {
+  const files = Object.fromEntries(Array.from({ length: 11 }, (_, i) =>
+    ['scripts/tests/match-' + i + '.test.mjs', '// scripts/source-' + i + '.sh']));
+  const r = fixture(t, ['packages/demo/src/lost.ts', ...Object.keys(files).map((_, i) => 'scripts/source-' + i + '.sh')],
+    { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /no local test found for packages\/demo\/src\/lost.ts; GitHub runs the full suite/);
+  assert.match(r.stderr, /no local test found for scripts\/source-\d+.sh|unclear script mapping/);
+});
 test('guarded-remove selects the release manifest test even outside workflow inventory', t => {
   const path = 'scripts/tests/build-release.test.mjs';
   const r = fixture(t, ['scripts/guarded-remove'], {
@@ -191,6 +237,7 @@ test('guarded-remove selects the release manifest test even outside workflow inv
   });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.command), [['bun', 'test', '--no-env-file', './' + path]]);
+  assert.doesNotMatch(r.stderr, /remainder/);
 });
 test('unlisted script path references are bounded and changed tests survive the cap', t => {
   const files = Object.fromEntries(Array.from({ length: 15 }, (_, i) =>
