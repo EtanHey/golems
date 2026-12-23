@@ -1232,7 +1232,7 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def test_ruled_folder_acceptance_does_not_lift_other_denials(self):
         material = b'-----BEGIN ' + b'PRIVATE KEY-----'
-        for name, data, needle in (('.env.js', b'', 'secret'), ('certificate.crt', b'', 'certificate'),
+        for name, data, needle in (('certificate.crt', b'', 'certificate'),
                                    ('secret.js', material, 'PEM private key'), ('secret-dir.js', None, 'secret'),
                                    ('backup-token.js', b'', 'backup'), ('credential.db', b'', 'database'),
                                    ('token.txt', b'', 'secret'), ('id_example-token.js', b'', 'secret')):
@@ -1241,6 +1241,68 @@ class GuardedRemoveTests(unittest.TestCase):
                 child = self.accept_ruled_file(target, ruling, name, data)
                 self.assert_refused(entry, f'{needle} ({name})')
                 child.rmdir() if data is None else child.unlink()
+
+    def test_ruled_folder_password_assets(self):
+        target, ruling, entry = self.ruled_folder()
+        for suffix in ('.js', '.js.map'):
+            name = 'assets/FilePasswordPrompt-x' + suffix
+            self.accept_ruled_file(target, ruling, name, name.encode())
+        applied = self.apply_with([entry])
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertIn('REMOVED', applied.stdout)
+        self.assertFalse(target.exists())
+
+    def test_ruled_folder_password_limits(self):
+        self.scratch_worktree()
+        for suffix in ('.js', '.js.map'):
+            name = 'FilePasswordPrompt-x' + suffix
+            with self.subTest(name=name):
+                target, ruling, entry = self.ruled_folder()
+                child = target / name
+                child.touch()
+                self.assert_refused(entry, f'secret ({name})')
+                self.accept_ruled_file(target, ruling, name, b'original')
+                child.write_bytes(b'changed')
+                self.assert_refused(entry, f'accept hash differs ({name})')
+                child.unlink()
+                target, ruling, entry = self.ruled_folder()
+                self.accept_ruled_file(target, ruling, name, None)
+                self.assert_refused(entry, f'secret ({name})')
+                child.rmdir()
+                scratch = self.scratch / name
+                scratch.touch()
+                self.assert_scratch_refused(self.scratch, f'secret ({name})')
+                scratch.unlink()
+        target, ruling, entry = self.ruled_folder()
+        self.accept_ruled_file(target, ruling, 'FilePasswordPrompt-x.txt', b'')
+        self.assert_refused(entry, 'secret (FilePasswordPrompt-x.txt)')
+
+    def test_ruled_folder_environment_assets(self):
+        for name in ('token.env.css', 'x.env.js', '.env.js', 'prod.env.mjs', 'password.ENV.js.map'):
+            with self.subTest(name=name):
+                target, ruling, entry = self.ruled_folder()
+                child = self.accept_ruled_file(target, ruling, name, b'')
+                try:
+                    self.assert_refused(entry, f'environment file ({name})')
+                finally:
+                    child.unlink()
+
+    def test_ruled_folder_rechecks_nested_files_at_removal(self):
+        target, _, entry = self.ruled_folder()
+        assets = target / 'assets'
+        child = assets / 'app.js'
+        replacement = self.base / 'replacement'
+        replacement.write_text('original')
+        for change, action in (('replace', lambda: replacement.replace(child)),
+                               ('edit', lambda: child.write_text('changed')),
+                               ('add', lambda: (assets / 'extra.js').touch())):
+            with self.subTest(change=change):
+                assets.mkdir(parents=True, exist_ok=True)
+                child.write_text('original')
+                applied = self.apply_with([entry], patches=[self.unused_hook(2, action)])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn('tree changed right before deletion', applied.stderr)
+                self.assertTrue(child.is_file())
 
     def test_ruled_folder_refuses_stale_acceptance(self):
         target, ruling, entry = self.ruled_folder()

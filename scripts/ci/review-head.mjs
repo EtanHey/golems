@@ -38,8 +38,10 @@ export function reviewHead({ body, comments, head, base, author }, compare) {
   if (reviewer === 'none') return 'Name a reviewer in the Loop-record after independent review.';
   if (Number(round) === 0) return 'Complete at least one independent review round and update the Loop-record.';
   if (!['1', '2'].includes(round)) return 'Record only one or two inner rounds and have the lead verify final fixes after round two.';
-  if (!vendor(record.vendor) || !vendor(reviewer)) return 'Unknown vendor in Loop-record, so use a recognized implementer and reviewer.';
-  if (vendor(record.vendor) === vendor(reviewer)) return 'The reviewer shares the implementer’s vendor, so route an independent review.';
+  const implementer = record.vendor === 'automation' ? 'automation' : vendor(record.vendor);
+  const reviewerVendor = vendor(reviewer);
+  if (!implementer || !reviewerVendor) return 'Unknown vendor in Loop-record, so use a recognized implementer and reviewer.';
+  if (implementer === reviewerVendor) return 'The reviewer shares the implementer’s vendor, so route an independent review.';
   if (!Array.isArray(comments)) return unreadable;
   const history = [];
   for (const comment of comments) {
@@ -65,7 +67,7 @@ export function reviewHead({ body, comments, head, base, author }, compare) {
   try {
     return compare(base, head, latest.head, reviewed.head);
   } catch {
-    return 'Git could not compare the commits, so fetch the base and reviewed PR history and retry.';
+    return 'Git could not compare the commits, so get a fresh review of the current head.';
   }
 }
 
