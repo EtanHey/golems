@@ -35,6 +35,7 @@ the error reason. The launch result is unsuccessful. The shared predicate
 blocks further operations while that PID remains live; confirmed exit/zombie
 permits normal finalization. Do not replace the marker with a fresh live PID
 sample without independently establishing that it is the original worker.
+While a worker marked `unobserved` remains live, every `watch` exits 1 immediately regardless of its timeout; rerun it after the worker exits or after independently verifying its identity and correcting the entry.
 
 ## Worker States
 
@@ -57,13 +58,17 @@ A watch timeout returns 124 and records `watch_timeout_at` without changing the
 worker's phase. Run-level `completion_state: watch_timeout` is an observer outcome,
 not a worker state. A later watch rechecks the process before parsing its log.
 
-When a worker's identity is uncertain, watch leaves its entry untouched, finalizes
-workers whose exit is confirmed, and returns 1 with every uncertain worker named.
-After a failed `ps` read, run `watch` again. If the same worker keeps failing,
-inspect its PID with `LC_ALL=C TZ=UTC ps -p <pid> -o stat= -o lstart= -o command=`
-and compare the command and start time with its manifest entry (use field 22 of
-`/proc/<pid>/stat` for Linux start ticks). Correct the entry only after you can
-verify which process belongs to the worker or confirm that the original exited.
+When watch cannot check a worker's identity or read its finished log, it leaves
+that entry untouched, finalizes the other workers whose exit is confirmed, and
+returns 1 naming each worker it could not check or finalize.
+After a failed `ps` or `/proc` read, run the same command again. Agents can
+inspect process state and macOS start time with
+`LC_ALL=C TZ=UTC ps -p <pid> -o stat= -o lstart=`. A person can add
+`-o command=` to compare the full command with the manifest entry. On Linux,
+count the fields of `/proc/<pid>/stat` after the last `)` because the process
+name can contain spaces. State is the first field after it and start ticks are
+the twentieth (field 22 overall). Correct the entry only after you can verify
+which process belongs to the worker or confirm that the original exited.
 
 `preparing` records include the launcher's `preparation_process` identity. Watch
 waits while that owner is alive; a dead or missing owner (including legacy records)
