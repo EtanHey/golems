@@ -2327,6 +2327,41 @@ test("M1 window gate registers both T3 spellings and status reports absent confi
   expect(run(fx, "--status").out).toContain("m1-window-gate seat (procedure lock checked per call)");
 });
 
+test('shell status agrees across Node executables for clean and damaged clone hooks', () => {
+  const fx = fixture({ ownerLayout: true, privateSuite: false });
+  fx.host = 'm1';
+  addWrappedStopHook(fx);
+  const manifest = JSON.parse(readFileSync(fx.manifest, 'utf8'));
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  const first = spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim();
+  // CI only needs one Node installation. A second major can be supplied locally.
+  const second = process.env.TEST_ALTERNATE_NODE ?? path.join(fx.root, 'node');
+  if (!process.env.TEST_ALTERNATE_NODE) cpSync(first, second);
+  expect(realpathSync(second)).not.toBe(first);
+  const shell = (node, action) => {
+    const env = fixtureEnv(fx);
+    env.PATH = path.dirname(node) + ':' + env.PATH;
+    expect(spawnSync('node', ['-p', 'process.execPath'], { env, encoding: 'utf8' }).stdout.trim()).toBe(node);
+    const result = spawnSync(path.join(here, '../hooks/install-hooks.sh'),
+      ['--host', fx.host, '--manifest', fx.manifest, action], { env, encoding: 'utf8' });
+    return { status: result.status, out: result.stdout + result.stderr };
+  };
+  const applied = shell(first, '--apply');
+  expect(applied.status, applied.out).toBe(0);
+  const clean = shell(first, '--status');
+  expect(clean.status, clean.out).toBe(0);
+  expect(clean.out).toContain('boundary-prepush-drift=0 clones=1');
+  expect(clean.out).toContain('hook-node=' + first);
+  expect(shell(second, '--status')).toEqual(clean);
+  const hook = path.join(fx.repo, '.git/golems-boundary-hooks/pre-push');
+  writeFileSync(hook, readFileSync(hook, 'utf8') + '# drift\n');
+  const damaged = shell(first, '--status');
+  expect(damaged.status).toBe(1);
+  expect(damaged.out).toContain('boundary-prepush-drift=1 clones=1');
+  expect(shell(second, '--status')).toEqual(damaged);
+}, 180_000);
+
 for (const hookName of ['pre-commit', 'pre-push']) {
 test(`${hookName} clone installer status is red after removal and green after repair`, () => {
   const fx = fixture({ ownerLayout: true, privateSuite: false });

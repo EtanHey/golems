@@ -123,8 +123,21 @@ function makeWrapper(name, prefix, preflight, executable, prior, useConfig) {
   }
   return prefix + chain;
 }
-function nodeStarts(node) {
-  return spawnSync(node, ['--version'], { stdio: 'ignore' }).status === 0;
+function nodeStarts(node, requireVersion = false) {
+  const probe = spawnSync(node, ['--version'], { encoding: 'utf8', timeout: 10_000 });
+  return probe.status === 0 && (!requireVersion || /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(probe.stdout.trim()));
+}
+// Read only the shell-quoted first word of the generated preflight. This is a
+// candidate, never a command: both complete wrappers must match before probing.
+function installedNode(managed, prefix) {
+  const file = join(managed, 'pre-push');
+  if (!existsSync(file)) return null;
+  const text = readFileSync(file, 'utf8');
+  if (!text.startsWith(prefix)) return null;
+  const match = /^'((?:[^'\x00-\x1f\x7f]|'\\'')+)' --version /.exec(text.slice(prefix.length));
+  if (!match) return null;
+  const node = match[1].replaceAll("'\\''", "'");
+  return /\/node(?:js|(?:-v?)?\d+(?:\.\d+)*)?$/.test(node) && resolve(node) === node ? node : null;
 }
 export function stableNodePath(node) {
   let resolved;
@@ -140,13 +153,14 @@ export function stableNodePath(node) {
   return nodeStarts(optNode) ? optNode : node;
 }
 export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node = process.execPath, report = console.log } = {}) {
-  const pinnedNode = stableNodePath(node);
-  const executable = quote(pinnedNode);
-  const preflight = hook => `${executable} --version >/dev/null 2>&1 || { echo '${hook}: REFUSED: Node missing or does not start' >&2; exit 1; }\n`;
-  let nodeReady;
+  return scanClones(root, apply, apply ? stableNodePath(node) : null, report);
+}
+function scanClones(root, apply, expectedNode, report) {
+  const nodeReady = new Map();
   const version = createHash('sha256');
   for (const file of boundaryFiles) version.update(readFileSync(join(source, '../..', file)));
   const digest = version.digest('hex');
+  const prefix = `#!/bin/sh\n# golems-boundary-managed-v1\n# source-sha256=${digest}\nset -eu\n`;
   const modernGit = supportsConfigHooks();
   const enrolled = enrolledRepos();
   const targets = new Set();
@@ -211,13 +225,15 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
       drift++;
       continue;
     }
-    let bad = !useConfig && current !== managed;
+    const pinnedNode = apply ? expectedNode : installedNode(managed, prefix);
+    const executable = quote(pinnedNode ?? '');
+    const preflight = hook => `${executable} --version >/dev/null 2>&1 || { echo '${hook}: REFUSED: Node missing or does not start' >&2; exit 1; }\n`;
+    let bad = !pinnedNode || (expectedNode !== null && pinnedNode !== expectedNode) || (!useConfig && current !== managed);
     for (const name of hooks) {
       const prior = join(previous, name);
-      const prefix = `#!/bin/sh\n# golems-boundary-managed-v1\n# source-sha256=${digest}\nset -eu\n`;
       const wrapper = makeWrapper(name, prefix, preflight, executable, prior, useConfig);
       const target = join(managed, name);
-      const ok = existsSync(target) && readFileSync(target, 'utf8') === wrapper && (statSync(target).mode & 0o111) !== 0;
+      const ok = existsSync(target) && readFileSync(target).equals(Buffer.from(wrapper)) && (statSync(target).mode & 0o111) !== 0;
       bad ||= !ok;
       if (apply && !ok) { mkdirSync(managed, { recursive: true }); writeFileSync(target, wrapper, { mode: 0o755 }); chmodSync(target, 0o755); }
     }
@@ -228,8 +244,8 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
     }
     // Identical wrapper text can still pin an executable that stopped starting.
     if (!apply && !bad) {
-      nodeReady ??= nodeStarts(pinnedNode);
-      bad = !nodeReady;
+      if (!nodeReady.has(pinnedNode)) nodeReady.set(pinnedNode, nodeStarts(pinnedNode, true));
+      bad = !nodeReady.get(pinnedNode);
     }
     if (apply) {
       writeFileSync(record, JSON.stringify({ original }) + '\n', { mode: 0o600 });
@@ -245,9 +261,9 @@ export function syncClones({ root = join(homedir(), 'Gits'), apply = false, node
     report(`boundary-prepush clone=${repo}${adopt ? ` custody=${trackedHooksDir}` : ''} ${status}`);
   }
   // Verify the final state after all writes, including shared config changes.
-  if (apply) drift = syncClones({ root, node, report(line) {
+  if (apply) drift = scanClones(root, false, expectedNode, line => {
     if (line.startsWith('boundary-prepush clone=') && line.endsWith(' drift')) report(line);
-  } });
+  });
   report(`boundary-prepush-drift=${drift} clones=${targets.size}`);
   return drift;
 }
