@@ -4,6 +4,9 @@ gate=$1
 python=$2
 adapter=${0%/*}/$3
 shift 3
+if [ "$gate" = thread-settle-gate ]; then
+  exec "$python" -I -B "$adapter" "${0%/*}/../../skills/golem-powers/thread-settle-gate/hooks/thread-settle-gate-pretooluse.py"
+fi
 if output=$("$python" -I -B "$adapter" "$gate" "$@" 2>/dev/null); then
   printf '%s\n' "$output"
 else
