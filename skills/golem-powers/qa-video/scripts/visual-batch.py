@@ -189,6 +189,10 @@ def validate_citations(item, tile_count):
                      lambda m: ' ' if re.search(r'[a-zA-Z_]', m[0]) else m[0], finding)
     finding = re.sub(r'\b[\w.-]+\.(?:jpe?g|png|gif|webp|bmp|heic|avif|tiff?)\b',
                      ' ', finding, flags=re.I)
+    # "From tile 0 to tile 9" is one range. Keep both numbers for the
+    # existing order and bounds checks, and only fold matching nouns.
+    finding = re.sub(r'\b(tile|frame)(\s+(?:#\s*)?-?\d+\s+to\s+)\1\b(?=\s+(?:#\s*)?-?\d)',
+                     r'\1\2', finding, flags=re.I)
     for citation in label.finditer(finding):
         prefix = finding[:citation.start()]
         if re.search(r'\b(?:\d+(?:st|nd|rd|th)|first|last|next|previous|second|third|fourth|'
