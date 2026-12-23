@@ -42,7 +42,7 @@ def _linux_start_ticks(pid: int) -> str:
         if not ticks.isdecimal():
             raise ValueError("non-numeric start ticks")
         return ticks
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ProcessLookupError) as exc:
         raise _ProcessNotObservable(f"process is not observable: {pid}") from exc
     except (OSError, ValueError, IndexError) as exc:
         raise CodexWorkflowError(f"cannot read process identity for PID {pid}; reconcile the manifest before retrying") from exc
