@@ -551,8 +551,15 @@ def evaluate():
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
-    for item in items:
-        command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / TARGETS[gate]), *mode]
+    jobs = [(TARGETS[gate], item) for item in items]
+    if gate == "tmp-block":
+        # Codex registers secret-read-guard on Bash only, and a new codex_hosts
+        # entry needs the owner's trust on each Mac. A patch reaches it through
+        # this gate, which is already registered on apply_patch: its value scan
+        # and its secret-in-repo write check (secret_write.py).
+        jobs += [(TARGETS["secret-read-guard"], item) for item in items if item["tool_name"] == "apply_patch"]
+    for target, item in jobs:
+        command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / target), *mode]
         data = item
         if gate == "git-guardian" and item["tool_name"] == "apply_patch":
             data = guardian_inputs(item)

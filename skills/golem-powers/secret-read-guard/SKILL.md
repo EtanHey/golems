@@ -211,6 +211,25 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   (`open('.env')`) or runs the helper. Code that needs a key belongs in a
   script file; `( set -a; . x.env; set +a; python3 tool.py )` keeps working.
 
+## No secret is written inside a repo folder
+
+Owner ruling, 23 Dec 2026: a secret lives outside every repo folder, under
+`~/.config/<tool>/`, never in one, git-ignored or not. `hooks/secret_write.py`
+refuses a write whose target lies in a Git working tree (linked worktrees and
+ignored folders included) when the target is a listed secret name (except
+`.mcp.json`, judged by content), or the new text holds a real-looking
+credential: a provider format, a Stripe/GitLab/Supabase/Google key, a private
+key, a URL password, or a credential-named key with a mixed letters-and-digits
+value. Covered: Write, Edit/MultiEdit (new text), NotebookEdit, Codex
+`apply_patch` (added lines; it reaches the guard through tmp-block's existing
+Codex registration), and shell redirects, heredocs, `tee`, `cp`/`mv`/`ln`/
+`install`, `sed -i`. Not credentials: `$VAR`, `<your-key>`, `process.env.X`,
+empty names, hex hashes and commit ids, and invented keys (the placeholder
+form above, marker words, a `...` cut, repeated or ascending characters, or a
+key assembled at run time). Read rules run first; deleting or emptying a
+secret file already there stays allowed. Measure with
+`python3 scripts/measure-repo-writes.py [repo]` (paths and rules only).
+
 ## Session folders are off limits
 
 `~/.claude/projects`, `~/.codex/sessions` and `~/.codex/archived_sessions`
@@ -360,7 +379,7 @@ the reader's path.
 `ls`, `stat`, `test -f`, `wc -c`, `shasum`, `chmod`, `grep -c`, `jq 'keys'`,
 `. file.env` / `source` with a script or binary after it (the sanctioned way
 to use a key), `env NAME=value cmd`,
-`cp x.env x.env.bak-<date>`, reading `.env.example`, `jq '.mcpServers | keys'
+`cp x.env x.env.bak-<date>` outside a repo, reading `.env.example`, `jq '.mcpServers | keys'
 .mcp.json`, `pgrep -x`/`-f`/`-l` (without `-f` and `-l` together, and without
 `-a`), `ps -axo pid,ppid,stat,etime,comm`, and every command that names no
 listed file.
