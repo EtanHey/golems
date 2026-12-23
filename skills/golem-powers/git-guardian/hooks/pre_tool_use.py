@@ -1286,6 +1286,10 @@ def block(reason, rule=None):
             "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
             "Name the paths explicitly, or ask the lead."
         )
+    if (reason or '').startswith(('Dangerous command: nested worktrees:',
+                                  'Dangerous command: cannot list worktrees')):
+        rule = 'gg.worktree-remove-nested'
+        result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ')
     json.dump({"decision": "block", "reason": result_reason}, sys.stdout)
     _record_refusal(given or rule)
     sys.exit(2)

@@ -88,11 +88,15 @@ jobs:
         run: |
           set -euo pipefail
           source_sha="$BASE_SHA"
-          checker=$(git ls-tree "$BASE_SHA" -- scripts/ci/review-head.mjs)
+          checker_unavailable() {
+            echo 'The review checker is unavailable, so restore it and get a fresh review of the current head.' >&2
+            exit 1
+          }
+          { checker=$(git ls-tree "$BASE_SHA" -- scripts/ci/review-head.mjs); } 2>/dev/null || checker_unavailable
           if [[ -z "$checker" ]]; then source_sha="$HEAD_SHA"; fi
           gate=$(mktemp -d "$RUNNER_TEMP/review-head.XXXXXXXX")
-          git show "$source_sha:scripts/ci/review-head.mjs" > "$gate/review-head.mjs"
-          git show "$source_sha:scripts/ci/pr-loop-record.mjs" > "$gate/pr-loop-record.mjs"
+          git show "$source_sha:scripts/ci/review-head.mjs" > "$gate/review-head.mjs" 2>/dev/null || checker_unavailable
+          git show "$source_sha:scripts/ci/pr-loop-record.mjs" > "$gate/pr-loop-record.mjs" 2>/dev/null || checker_unavailable
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" |
             jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
               select(type == "array" and length > 0 and all(.[]; type == "array")) |

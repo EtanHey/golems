@@ -15,8 +15,10 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from pathlib import Path
 
 from .paths import _expand_tilde
+from .commands import forced_removal_reason
 from .branch_aliases import (AliasUnknown, git_alias, shell_alias_bodies,
                              alias_input_is_unseen, inspect_shell_alias, shell_alias_context_uncertain,
                              literal_listing_patterns)
@@ -66,7 +68,7 @@ def _branch_targets(arguments: list[str]) -> list[str]:
     return [f"refs/heads/{positionals[0]}"] if force and positionals else []
 
 
-def _listing_requested(arguments):
+def _listing_requested(arguments, *, require_list=True):
     listing, index = False, 0
     query_values = _BRANCH_WITH_VALUE - {'-u', '--set-upstream-to'}
     query_flags = {'--all', '--remotes', '--verbose', '--no-verbose', '--quiet',
@@ -80,11 +82,13 @@ def _listing_requested(arguments):
             break
         option = word.split('=', 1)[0]
         if option in query_values:
-            index += '=' not in word
+            # Optional query values must never swallow a following option.
+            if '=' not in word and index < len(arguments) and not arguments[index].startswith('-'):
+                index += 1
         elif word == '--list':
             listing = True
         elif word == '--no-list':
-            listing = False
+            return False
         elif word.startswith('--'):
             if option not in query_flags:
                 return False  # unknown/abbreviated options retain the conservative guard
@@ -93,7 +97,7 @@ def _listing_requested(arguments):
                 return False
             if 'l' in word[1:]:
                 listing = True
-    return listing
+    return listing or not require_list
 
 
 def _created_branch(arguments: list[str], short: str, long: str | None = None) -> list[str]:
@@ -210,6 +214,61 @@ def _checked_out(directory: str):
         return None
 
 
+def _removal_reason(directory, arguments, variables):
+    """Use the shell scanner's cwd and Git's registered roots, including suffix names."""
+    failure = "Dangerous command: cannot list worktrees safely for this repository."
+    if not directory:
+        return failure
+    try:
+        result = subprocess.run(
+            ["/usr/bin/git", "-c", "core.fsmonitor=false", "-C", directory,
+             "worktree", "list", "--porcelain", "-z"],
+            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            capture_output=True, timeout=1)
+        if result.returncode or not result.stdout.endswith(b"\0\0"):
+            return failure
+        roots = {}
+        for index, record in enumerate(result.stdout[:-2].split(b"\0\0")):
+            name = record.partition(b"\0")[0]
+            if not name.startswith(b"worktree /"):
+                return failure
+            path = Path(os.fsdecode(name[9:]))
+            if index == 0:
+                main = path  # Git cannot remove the main checkout or bare root.
+            try:
+                physical = path.resolve(strict=True)
+            except FileNotFoundError:
+                continue  # A missing locked checkout is not marked prunable.
+            roots[path] = physical
+
+        def identity(path):
+            info = path.stat()
+            return info.st_dev, info.st_ino
+
+        linked = {name: p for name, p in roots.items() if name != main}
+        operands = arguments[1:] if arguments[:1] == ["--"] else arguments
+        target = operands[0] if len(operands) == 1 else ""
+        target, complete = _expand_tilde(target, variables)
+        if target and complete and not any(c in target for c in "$`*?[]{}"):
+            candidate = Path(directory) / target
+            # Git accepts a unique trailing path as well as a physical path.
+            suffix = Path(target).parts
+            wanted = identity(candidate) if candidate.exists() else None
+            parents = [p for name, p in linked.items()
+                       if name.parts[-len(suffix):] == suffix or identity(p) == wanted]
+        else:
+            parents = linked.values()
+        identities = {identity(p) for p in parents}
+        nested = [str(name) for name, p in roots.items()
+                  if any(identity(ancestor) in identities for ancestor in p.parents)]
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return failure
+    if nested:
+        return ("Dangerous command: nested worktrees: " + ", ".join(nested)
+                + ". Preserve each one's work, remove each separately, then remove the parent.")
+    return None
+
+
 def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: str,
                                    variables: dict[str, str], *, depth: int = 0,
                                    git_environment: dict | None = None) -> str | None:
@@ -265,6 +324,10 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
             return REASON
         if expanded:
             family, arguments = expanded[0], expanded[1:]
+    if family == "worktree" and arguments[:1] == ["remove"]:
+        if any(git_environment.get(key) for key in ("GIT_DIR", "GIT_WORK_TREE")):
+            directory = None
+        return forced_removal_reason(arguments[1:]) or _removal_reason(directory, arguments[1:], variables)
     # Keep symbolic-ref distinct all the way to the hook's user-facing refusal.
     # Retain the unborn-HEAD refusal: this read-only snapshot cannot establish
     # that HEAD stays unborn after earlier commands in the submitted shell run.
@@ -279,10 +342,20 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
     # before literal target extraction has a chance to recognize the mutation.
     if family in {"branch", "checkout", "switch", "update-ref", "symbolic-ref"}:
         resolved = []
+        literal_format = (family == "branch" and _listing_requested(arguments, require_list=False)
+                          and not any(re.search(r"[$`]", arg) for arg in arguments))
         for index, word in enumerate(arguments):
             if word == "--":
                 resolved.extend(arguments[index:])
                 break
+            if (literal_format
+                    and (word.startswith("--format=") or
+                         (index and arguments[index - 1] == "--format"
+                          and not re.search(r"[{}\\]", word)
+                          and literal_listing_patterns(api)))):
+                # Separate formats must not expand into extra option words.
+                resolved.append(word)
+                continue
             if any(char in word for char in "$`*?[]{}\\"):
                 word, complete = api["_expand_known_vars"](word, variables)
                 if not complete or not word or any(char.isspace() or char in "$`*?[]{}\\" for char in word):

@@ -561,9 +561,11 @@ class SettleTests(unittest.TestCase):
             if isinstance(step, str):
                 raise watch.__globals__['GhCommandError'](step)
             return dict(step)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
         args = SimpleNamespace(repo='owner/repo', pr=42, head=HEAD, settle=settle,
                                deadline=deadline, poll_seconds=30, max_gh_retries=retries,
-                               state_file=Path('unused'))
+                               state_file=Path(temp.name) / 'state.json')
         clock = SimpleNamespace(monotonic=lambda: now[0], time=lambda: now[0], sleep=sleep)
         with patch.dict(watch.__globals__, time=clock, read_pr=read), \
              patch.object(watch.__globals__['upstream'], 'load_state', return_value=({}, None)), \
