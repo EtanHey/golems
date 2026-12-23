@@ -416,17 +416,23 @@ def test_near_argmax_native_response_is_complete(spawn, reserve):
     import tempfile
     root = Path(__file__).resolve().parents[2] / 'docs.local'
     root.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=root, prefix='proc-identity-') as directory:
+    # Even a short checkout must exercise a deep, multibyte prefix. Fixed
+    # component counts and character-based padding both overflow on Darwin.
+    with tempfile.TemporaryDirectory(dir=root, prefix='proc-identity-' + '長' * 32) as directory:
         target = Path(directory)
-        # Leave room for the interpreter's path discovery even in a nested checkout.
+        # The 64-byte margin includes the terminating NUL and room for
+        # interpreter path discovery.
         limit = os.pathconf(directory, 'PC_PATH_MAX') - 64
+        component = min(113, os.pathconf(directory, 'PC_NAME_MAX'))
         while (padding := limit - len(os.fsencode(target / 'python'))) > 1:
-            target /= 'x' * min(113, padding - 1)
+            target /= 'x' * min(component, padding - 1)
             target.mkdir()
         executable = Path(sys.prefix) / 'Resources/Python.app/Contents/MacOS/Python'
         if not executable.exists():
             executable = Path(sys.executable).resolve()
         link = target / 'python'
+        # Only one spare byte can remain (a separator alone cannot add a name).
+        assert limit - 1 <= len(os.fsencode(link)) <= limit
         link.symlink_to(executable)
         args = [b'p', b'-c', READY, b'x' * (os.sysconf('SC_ARG_MAX') - len(READY) - reserve)]
         launcher = r'''
