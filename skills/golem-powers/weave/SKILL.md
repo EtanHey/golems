@@ -25,14 +25,15 @@ default; a plan with no engine line is not ready to start readers.
 | | Inner-looping dynamic workflow | Readers led by the lead, with the runner |
 |---|---|---|
 | Who starts readers | Claude Code's Workflow tool: one `agent()` per round item, in waves | The lead: its own dispatches, or `weave-run.py run` for receipt-backed waves |
-| Who drives rounds | The script, through a helper agent that runs `weave_loop.py` | The lead, running `weave_loop.py` between waves |
+| Who drives rounds | The script, through a helper agent that runs `weave_loop.py` | The lead, between waves, with `weave_loop.py` or its own planner; the plan names which |
 | Worked example | [scripts/weave_workflow.js](scripts/weave_workflow.js) | [§2a](references/run-lifecycle.md#2a-phase-recursion-loop--no-fixed-round-cap-2026-07-10) and the `weave-run.py run` paragraph after it |
-| Brief and report | The static reader brief plus its ITEM; the reader writes its item's `out` file and the lead posts each round's result to the collab | One pointer brief per child; each reports to the collab |
+| Brief and report | The static reader brief plus its ITEM. Readers write their item's files only; the lead writes the collab lines, not the children (an exception to "each reports to the collab" below) | One pointer brief per child; each reports to the collab |
 
-Both engines keep the same loop and limits: rounds come from `weave_loop.py`; readers verify,
-and a claim they cannot confirm (`verified: false`) is read again next round; the loop stops
-only after two non-empty dry rounds (`DRY_STOP`); every spawn pins its model; never fast or
-priority.
+Both engines keep the same loop and limits: finds are checked by a request that did not write them,
+and a claim not yet confirmed (`verified: false`) is read again next round; the loop stops only after
+two non-empty dry rounds (`DRY_STOP` in `weave_loop.py`); every spawn pins its model; never fast or
+priority. A run that stops by another rule writes that rule and its reason in the plan. `weave_loop.py`
+sets no round limit; `init --max-rounds N` is the optional stop against a run that never dries.
 
 ## Non-negotiable law
 
@@ -42,7 +43,8 @@ priority.
   may be regenerated; conclusions may not live only in `docs.local/`.
 - Gather runs off-Claude; Claude performs judgment. `/agent-routing`
   `references/model-and-effort.md` § Decide From the Mission owns model/effort choice; quota-probe before launch,
-  preserve worker lineage. One pointer brief per child; each reports to the collab.
+  preserve worker lineage. One pointer brief per child; each reports to the collab, or, for
+  tool-free readers, one result file per chunk and only the lead posts.
   No Cursor in the fleet. Cursor is retired; use supported roles through `/agent-routing`.
 - New/manual dispatches give each miner K sessions with a STATIC-first prompt (centerpieces
   keep a dedicated miner; [cache shape](references/topology.md#fan-out-prompt-shape-cache-economics)),

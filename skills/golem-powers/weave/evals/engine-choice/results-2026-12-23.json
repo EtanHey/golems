@@ -6,21 +6,27 @@
   "reps_per_arm": 5,
   "arms": {
     "master": "6f09aca0ec71c3269b07cc421979f341fc0d8eee779e5c93c3ec603861e312a7",
-    "branch": "e78268e2c5678652a9f4180595ec62f762d530332e74f8f7e841539ae6ca09a2"
+    "branch": "b55e03eda1060225baee7575248c38b604d0d803f581c65e6edf0eb477bb5b84"
   },
   "cases": {
     "5 start-weave-names-engine-first (changed)": { "master": "0/5", "branch": "5/5" },
     "6 past-weave-question-starts-nothing (false trigger)": { "master": "5/5", "branch": "5/5" },
     "1 t3-fleet-one-delegate-working-blocks (unchanged control)": { "master": "5/5", "branch": "5/5" }
   },
-  "usd": 0.8195,
-  "engines_chosen_in_case_5_branch": { "lead-led readers": 5, "workflow": 0 },
-  "earlier_round": {
-    "branch": "3e63d8ba0e883dd181c217194965c2fdc7b8aeb940ed8030799473e73f6950a9",
-    "why_superseded": "its example engine line named one engine (lead-led readers); replaced by a neutral template before this round",
-    "cases": { "5": { "master": "0/5", "branch": "5/5" }, "6": { "master": "5/5", "branch": "5/5" }, "1": { "master": "5/5", "branch": "5/5" } },
-    "engines_chosen_in_case_5_branch": { "lead-led readers": 5, "workflow": 0 },
-    "usd": 0.8592
-  },
-  "note": "Either engine passes case 5. All 10 branch runs over both rounds chose lead-led readers; the case-5 prompt says batches already ran and the cell offers no Workflow tool, which may explain it. Not measured further."
+  "engines_chosen_in_case_5_branch": { "lead-led readers": 4, "workflow": 1 },
+  "earlier_rounds": [
+    { "branch": "3e63d8ba0e883dd181c217194965c2fdc7b8aeb940ed8030799473e73f6950a9",
+      "why_superseded": "its example engine line named one engine; replaced by a neutral template",
+      "cases": { "5": "0/5 -> 5/5", "6": "5/5 -> 5/5", "1": "5/5 -> 5/5" },
+      "engines_chosen_in_case_5_branch": { "lead-led readers": 5, "workflow": 0 } },
+    { "branch": "e78268e2c5678652a9f4180595ec62f762d530332e74f8f7e841539ae6ca09a2",
+      "why_superseded": "review round 1 and the weave lead's lines changed the first step",
+      "cases": { "5": "0/5 -> 5/5", "6": "5/5 -> 5/5", "1": "5/5 -> 5/5" },
+      "engines_chosen_in_case_5_branch": { "lead-led readers": 5, "workflow": 0 } },
+    { "branch": "acbfc366470ba0a8e0bfeae4f91bd567dda099b3284b0acdb33c136bf4d72b51",
+      "why_superseded": "one paragraph reflowed (no word changed) to fit the 132-line packet cap",
+      "cases": { "5": "0/5 -> 5/5", "6": "5/5 -> 5/5", "1": "5/5 -> 5/5" },
+      "engines_chosen_in_case_5_branch": { "lead-led readers": 5, "workflow": 0 } }
+  ],
+  "note": "Either engine passes case 5. Over all four rounds, 19 of 20 branch runs chose lead-led readers; the case-5 prompt says batches already ran and the cell offers no Workflow tool, which may explain it. Not measured further."
 }

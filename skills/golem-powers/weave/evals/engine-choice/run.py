@@ -8,7 +8,7 @@ the case's semantic assertions.
 
 usage: run.py record --skill-creator DIR --out DIR [--cases 5,6,1] [--reps 5] [--base origin/master]
        run.py summary --out DIR
-Paid: about $0.10 per rep on Sonnet 5.5 (two legs plus two judgments), measured on one smoke run.
+Paid: each rep is two legs plus two judgments; size a batch from one smoke rep first.
 """
 import argparse
 import json
@@ -79,26 +79,21 @@ def record(args):
 
 def summary(args):
     out = Path(args.out).resolve()
-    rows, usd, texts = {}, 0.0, {}
+    rows, texts = {}, {}
     for spec_path in sorted((out / "runs").glob("*/smoke-spec.json")):
         case_id = spec_path.parent.name.split("-")[0]
         spec = json.loads(spec_path.read_text())
         for arm, leg in (("master", "without"), ("branch", "with")):
             data = json.loads((spec_path.parent / spec[leg]).read_text())
             texts.setdefault(arm, set()).add(data.get("skill_source", {}).get("sha256"))
-            usd += data.get("total_cost_usd") or 0
             judged = data.get("semantic_judgments", {})
             ok = all(judged.get(a["id"], {}).get("verdict") is True for a in spec["assertions"])
-            for a in spec["assertions"]:
-                for model in judged.get(a["id"], {}).get("usage", {}).get("modelUsage", {}).values():
-                    usd += model.get("costUSD") or 0
             cell = rows.setdefault(case_id, {}).setdefault(arm, {"pass": 0, "n": 0})
             cell["pass"] += ok
             cell["n"] += 1
     # One stamped text per arm, and different between arms, or the comparison is void.
     texts = {arm: sorted(map(str, shas)) for arm, shas in texts.items()}
-    print(json.dumps({"model": MODEL, "effort": EFFORT, "skill_sha256": texts, "cases": rows,
-                      "usd": round(usd, 4)}, indent=2))
+    print(json.dumps({"model": MODEL, "effort": EFFORT, "skill_sha256": texts, "cases": rows}, indent=2))
 
 
 def main():

@@ -16,13 +16,21 @@ export const meta = {
 // verified:false, the next round gets a verify item for it, and a round is dry only when it
 // found nothing new and left nothing unverified. Two dry rounds in a row (the second a
 // confirmation sweep) set DRY_STOP. Synthesis happens after this workflow, never inside it.
+// The planner has no round limit by default, so a claim that never resolves can keep the run
+// going: pass `--max-rounds N` to `weave_loop.py init` as the optional stop against that.
+//
+// A reader is done only when all four miner files for its item are complete on disk (findings,
+// answers, denominator, children; `weave_loop.py round` checks them). Readers return no schema:
+// writing the files is their deliverable. Readers write files only; the lead writes the collab lines.
+// The loop helper and the readers both write files, so neither may run as the read-only `Explore`
+// agent type; this script passes no agentType, so they run as the default workflow agent.
 //
 // args: flat strings and numbers only (the runtime drops nested objects).
 //   workdir, bank, skillDir   absolute paths: weave workdir, question bank, this skill's folder
 //   readerModel, opsModel     resolved ids (node scripts/model-roles.mjs <role>); required, never inherited
 //   readerEffort, opsEffort   optional effort per role
-//   wave                      readers in flight at once, 1..12 (12 = the harness's cap); default 5
-//   retries                   extra tries for a reader whose output file is missing; default 1
+//   wave                      readers in flight at once, 1..12 (12 is this script's own limit); default 5
+//   retries                   extra tries for a reader whose files are incomplete; default 1
 // Never fast: agent() has no fast option, and no fast or priority setting is passed anywhere.
 
 const need = (name) => {
@@ -37,11 +45,14 @@ const WAVE = Math.min(12, Math.max(1, Number(args.wave) || 5))
 const RETRIES = Math.max(0, Number.isInteger(args.retries) ? args.retries : 1)
 const LOOP = `python3 "${SKILL}/scripts/weave_loop.py"`
 
+const PATHS = ['key', 'kind', 'target', 'why', 'out', 'answers', 'denominator', 'children']
 const ITEM = {
   type: 'object',
-  properties: { key: { type: 'string' }, kind: { type: 'string' }, target: { type: 'string' },
-    why: { type: 'string' }, out: { type: 'string' } },
-  required: ['key', 'kind', 'target', 'why', 'out'],
+  properties: {
+    ...Object.fromEntries(PATHS.map((name) => [name, { type: 'string' }])),
+    session: { type: ['object', 'null'] }, prior: { type: 'array', items: { type: 'string' } },
+  },
+  required: [...PATHS, 'session', 'prior'],
 }
 const SNAPSHOT = {
   type: 'object',
@@ -52,12 +63,7 @@ const SNAPSHOT = {
     items: { type: 'array', items: ITEM }, missing: { type: 'array', items: { type: 'string' } },
     unverified: { type: 'integer' }, questions_pending: { type: 'integer' },
   },
-  required: ['exit_code', 'status', 'dry_streak', 'round', 'items', 'missing'],
-}
-const RECEIPT = {
-  type: 'object',
-  properties: { key: { type: 'string' }, findings: { type: 'integer' }, note: { type: 'string' } },
-  required: ['key', 'findings'],
+  required: ['exit_code', 'status', 'dry_streak', 'round', 'items', 'missing', 'questions_pending'],
 }
 
 // One weave_loop.py command, then the read-only `round` snapshot. Exit 3 is BACKSTOP_HIT.
@@ -83,26 +89,32 @@ async function loop(command, extra = '') {
 // Static text first and identical for every reader (cache shape); the item goes last.
 const READER_BRIEF = [
   'You are a weave reader. Follow the miner contract in',
-  `${SKILL}/references/run-lifecycle.md (sections 2a and "Miner prompt skeleton") and the question bank at ${BANK}.`,
-  'Act on the ITEM by its kind: mine or widen = read that session\'s prepared context; regather = answer the',
-  'item\'s question from that session; verify = check the claim in "why" against its cited source;',
-  'redteam = try to refute the earlier work whose key is the target.',
-  'Write findings as JSON lines to the item\'s exact "out" path, and write an empty file when you find nothing.',
-  'Every claim you could not confirm carries "verified": false; a verify item answers with "verified": true or false',
-  'for the same target and claim. Return only the receipt: the item key and how many lines you wrote.',
+  `${SKILL}/references/run-lifecycle.md ("Miner prompt skeleton" and section 2a). For show-line, WD is ${WD};`,
+  `the question bank is ${BANK}. Work from the ITEM below only; item.session is its manifest entry`,
+  '(ctx, and range_manifest or src). By kind: mine or widen = mine that session; regather = answer the',
+  'question in "why" from that session; verify = check the claim in "why" against its cited source and',
+  'write "verified": true or false for the same target and claim; redteam = try to refute the earlier',
+  'findings files in item.prior.',
+  'Write all four files at the item\'s exact paths, and nothing else:',
+  '- out: findings, one JSON object per line (an empty file when there are none); a claim you could not',
+  '  confirm carries "verified": false;',
+  '- answers: a JSON object answering every bank question (NO-EVIDENCE when absent);',
+  '- denominator: {"session", "model", "user_messages"} copied from the ctx header, even with no findings;',
+  '- children: a JSON list of every child agent you started ([] if none).',
+  'Files only. Write the files as your last action, then reply one line: WEAVE_MINE_DONE <key> <findings>.',
 ].join('\n')
 
 async function readWave(items) {
-  // One flat parallel() per wave; never nested.
+  // One flat parallel() per wave; never nested. No schema: writing the files is the deliverable.
   return parallel(items.map((item) => () => agent(`${READER_BRIEF}\n\nITEM:\n${JSON.stringify(item)}`,
-    { label: `read:${item.kind}:${item.key.slice(0, 8)}`, phase: 'Read', model: READER, effort: READER_EFFORT, schema: RECEIPT })))
+    { label: `read:${item.kind}:${item.key.slice(0, 8)}`, phase: 'Read', model: READER, effort: READER_EFFORT })))
 }
 
-// Read every item whose output is missing on disk; disk outranks receipts. Returns keys still missing.
+// Read every item whose miner files are incomplete on disk; disk outranks replies. Returns keys still missing.
 async function readRound(snap) {
   let todo = snap.items.filter((item) => snap.missing.includes(item.key))
   for (let attempt = 0; todo.length && attempt <= RETRIES; attempt++) {
-    if (attempt) log(`round ${snap.round}: retrying ${todo.length} reader(s) with no output file`)
+    if (attempt) log(`round ${snap.round}: retrying ${todo.length} reader(s) with incomplete files`)
     for (let i = 0; i < todo.length; i += WAVE) await readWave(todo.slice(i, i + WAVE))
     const check = await loop('round')
     todo = check.items.filter((item) => check.missing.includes(item.key))
@@ -112,21 +124,25 @@ async function readRound(snap) {
 
 let snap = await loop('round')
 while (snap.status === 'RUNNING') {
-  // A round that is planned but not ingested (a resumed run) is finished before a new one starts.
+  // Resumable at every step: finish a planned round that was not ingested, then bank pending
+  // questions (a stop between ingest and questions), and only then plan the next round.
   if (!(snap.round && snap.ingested === false)) {
+    if (snap.questions_pending > 0) {
+      snap = await loop('questions', `--bank "${BANK}"`)
+      continue
+    }
     snap = await loop('next')
     if (snap.status !== 'RUNNING') break
   }
   if (!snap.items.length) throw new Error(`round ${snap.round} has no items: coverage defect`)
   const dead = await readRound(snap)
   if (dead.length) {
-    // Never ingest a round with a missing receipt: that would count lost coverage as dry.
-    log(`round ${snap.round}: ${dead.length} reader(s) produced no output after ${RETRIES} retr${RETRIES === 1 ? 'y' : 'ies'}`)
+    // Never ingest a round with incomplete miner files: that would count lost coverage as dry.
+    log(`round ${snap.round}: ${dead.length} reader(s) left incomplete files after ${RETRIES} retr${RETRIES === 1 ? 'y' : 'ies'}`)
     return { status: 'COVERAGE_LOSS', round: snap.round, dead }
   }
   snap = await loop('ingest', `--round ${snap.round}`)
   log(`round ${snap.round}: ${snap.status}, dry streak ${snap.dry_streak}, ${snap.unverified ?? 0} unverified`)
-  if (snap.status === 'RUNNING') snap = await loop('questions', `--bank "${BANK}"`)
 }
 if (snap.status === 'DRY_STOP') log('two dry rounds: SYNTHESIZE (harvest findings, then weave-run.py aggregate)')
 return { status: snap.status, stop_reason: snap.stop_reason ?? null, rounds: snap.round, dry_streak: snap.dry_streak }

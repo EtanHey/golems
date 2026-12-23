@@ -114,5 +114,6 @@ backtest decides whether 9 is right or whether it plateaus at 4–5.
 - `prepare-mine-context.py` = the compact per-session context each miner reads.
 - `weave-ledger.py` = the synthesis/aggregation + conversion metric.
 - Staged mode runs on the engine the plan names (the skill's first step): a Workflow
-  (the `agent()`/`pipeline()` form, `scripts/weave_workflow.js`) or lead-led readers;
-  either way round N reads round N-1's findings through `weave_loop.py`.
+  (the `agent()`/`pipeline()` form, `scripts/weave_workflow.js`, planned by `weave_loop.py`)
+  or lead-led readers (planned by `weave_loop.py` or the lead's own planner, named in the plan);
+  either way round N reads round N-1's findings.

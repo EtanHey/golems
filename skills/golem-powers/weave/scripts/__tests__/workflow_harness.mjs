@@ -1,7 +1,8 @@
 // Runs scripts/weave_workflow.js with stubbed agent()/parallel()/phase()/log().
 // usage: node workflow_harness.mjs <script> <scenario.json>
 // Loop helpers are faithful: the stub runs the exact bash lines from the helper's prompt and
-// returns what a helper would. Readers follow the scenario: rows to write per target, or die.
+// returns what a helper would. Readers follow the scenario: rows to write per target, then all
+// four miner files; `die` writes nothing, `partial` writes the findings file only, then dies.
 // Prints one JSON line: {result, error, calls: [{label, model, effort}], maxInFlight, reads}.
 import { readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -12,7 +13,7 @@ const source = readFileSync(scriptPath, "utf8").replace(/^export const meta =/m,
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 const body = new AsyncFunction("agent", "parallel", "pipeline", "phase", "log", "args", "budget", source);
 
-const calls = [], reads = {}, logs = [];
+const calls = [], reads = {}, logs = [], items = [];
 let inFlight = 0, maxInFlight = 0;
 
 function runHelper(prompt) {
@@ -31,17 +32,23 @@ function runHelper(prompt) {
 
 function runReader(prompt) {
   const item = JSON.parse(prompt.split("\nITEM:\n")[1]);
+  items.push(item);
   const seen = (reads[item.key] = (reads[item.key] ?? 0) + 1);
   const name = item.kind === "mine" || item.kind === "widen" ? item.target : item.kind;
-  const deaths = scenario.die?.[name] ?? 0;
-  if (deaths === "always" || seen <= deaths) return null; // died: no file, null result
+  const dies = (spec) => spec === "always" || seen <= (spec ?? 0);
+  if (dies(scenario.die?.[name])) return null; // died before writing anything
   const rows = scenario.rows?.[`${item.kind}:${item.target}`] ?? scenario.rows?.[item.kind] ?? [];
   writeFileSync(item.out, rows.map((row) => JSON.stringify(row) + "\n").join(""));
-  return { key: item.key, findings: rows.length };
+  if (dies(scenario.partial?.[name])) return null; // died after the findings file only
+  const session = item.session?.label ?? item.target;
+  writeFileSync(item.answers, JSON.stringify({ A1: "NO-EVIDENCE" }));
+  writeFileSync(item.denominator, JSON.stringify({ session, model: "stub-model", user_messages: 3 }));
+  writeFileSync(item.children, "[]");
+  return `WEAVE_MINE_DONE ${item.key} ${rows.length}`;
 }
 
 async function agent(prompt, opts = {}) {
-  calls.push({ label: opts.label, model: opts.model ?? null, effort: opts.effort ?? null });
+  calls.push({ label: opts.label, model: opts.model ?? null, effort: opts.effort ?? null, schema: opts.schema !== undefined });
   inFlight++;
   maxInFlight = Math.max(maxInFlight, inFlight);
   try {
@@ -60,4 +67,4 @@ try {
 } catch (e) {
   error = String(e.message ?? e);
 }
-console.log(JSON.stringify({ result, error, calls, maxInFlight, reads, logs }));
+console.log(JSON.stringify({ result, error, calls, maxInFlight, reads, logs, items }));

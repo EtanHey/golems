@@ -26,7 +26,8 @@ class WeaveWorkflow(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.wd = Path(self.temp.name)
-        sessions = [dict(label=label, centerpiece=label == "center")
+        sessions = [dict(label=label, centerpiece=label == "center", ctx=f"mine-context/{label}.md",
+                         src=f"corpus/{label}.jsonl", out=f"findings/{label}.jsonl")
                     for label in ["worker-a", "center", "worker-b"]]
         (self.wd / "batch-manifest.json").write_text(json.dumps({"batches": [{"sessions": sessions}]}))
         self.bank = self.wd / "questions.md"
@@ -41,17 +42,32 @@ class WeaveWorkflow(unittest.TestCase):
     def state(self):
         return json.loads((self.wd / "loop/state.json").read_text())
 
-    def run_workflow(self, rows=None, die=None, **overrides):
+    def run_workflow(self, rows=None, die=None, partial=None, **overrides):
         args = dict(workdir=str(self.wd), bank=str(self.bank), skillDir=str(SKILL),
                     readerModel="reader-model-pin", opsModel="ops-model-pin", wave=2)
         args.update(overrides)
         args = {k: v for k, v in args.items() if v is not None}
         scenario = self.wd / "scenario.json"
-        scenario.write_text(json.dumps(dict(args=args, rows=rows or {}, die=die or {})))
+        scenario.write_text(json.dumps(dict(args=args, rows=rows or {}, die=die or {}, partial=partial or {})))
         result = subprocess.run([NODE, str(HARNESS), str(WORKFLOW), str(scenario)],
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def snapshot(self):
+        return json.loads(self.loop("round").stdout)
+
+    def write_complete(self, item, rows=()):
+        """All four miner files, as a finished reader leaves them."""
+        Path(item["out"]).write_text("".join(json.dumps(row) + "\n" for row in rows))
+        Path(item["answers"]).write_text(json.dumps({"A1": "NO-EVIDENCE"}))
+        Path(item["denominator"]).write_text(json.dumps(dict(session=item["target"], model="m", user_messages=2)))
+        Path(item["children"]).write_text("[]")
+
+    def tree(self):
+        return {str(p.relative_to(self.wd)): (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in sorted(self.wd.rglob("*")) if p.is_file()} | {
+                    str(p.relative_to(self.wd)) + "/": None for p in self.wd.rglob("*") if p.is_dir()}
 
     def mine_key(self, label):
         return next(k for k, item in self.state()["scheduled"].items()
@@ -141,11 +157,96 @@ class WeaveWorkflow(unittest.TestCase):
         regather = [i["target"] for r in self.state()["rounds"] for i in r["items"] if i["kind"] == "regather"]
         self.assertIn("center", regather)
 
+    def test_round_on_a_fresh_workdir_writes_nothing(self):
+        before = self.tree()
+        self.loop("round", rc=2)
+        self.assertEqual(self.tree(), before)
+        self.assertFalse((self.wd / "loop").exists())
+
+    def test_round_on_a_started_run_writes_nothing(self):
+        self.loop("init")
+        self.loop("next")
+        (self.wd / "loop/.lock").write_text("held!")
+        before = self.tree()
+        self.snapshot()
+        self.assertEqual(self.tree(), before)
+        self.assertEqual((self.wd / "loop/.lock").read_text(), "held!")
+
+    def test_items_carry_manifest_context_and_every_miner_path(self):
+        self.loop("init")
+        self.loop("next")
+        item = next(i for i in self.snapshot()["items"] if i["target"] == "center")
+        base = item["out"][:-len(".jsonl")]
+        self.assertEqual([item[k] for k in ("answers", "denominator", "children")],
+                         [f"{base}.answers.json", f"{base}.denominator.json", f"{base}.children.json"])
+        self.assertEqual(item["session"]["ctx"], "mine-context/center.md")
+        self.assertEqual(item["session"]["src"], "corpus/center.jsonl")
+        self.assertNotIn("out", item["session"])  # the round item's out wins over the batch plan's
+
+    def test_each_missing_or_broken_miner_file_keeps_the_item_missing(self):
+        self.loop("init")
+        self.loop("next")
+        item = next(i for i in self.snapshot()["items"] if i["target"] == "center")
+        self.write_complete(item)
+        self.assertNotIn(item["key"], self.snapshot()["missing"])  # empty findings are a valid receipt
+        for name, broken in [("answers", "{}"), ("denominator", '{"session": "center", "model": "m"}'),
+                             ("children", "{}"), ("out", '{"half": ')]:
+            self.write_complete(item)
+            Path(item[name]).write_text(broken)
+            self.assertIn(item["key"], self.snapshot()["missing"], name)
+            Path(item[name]).unlink()
+            self.assertIn(item["key"], self.snapshot()["missing"], name)
+
+    def test_reader_that_dies_after_the_findings_file_is_missing_never_dry(self):
+        self.loop("init")
+        out = self.run_workflow(partial={"worker-a": "always"}, retries=1)
+        key = self.mine_key("worker-a")
+        self.assertEqual(out["result"], dict(status="COVERAGE_LOSS", round=1, dead=[key]))
+        self.assertFalse(self.state()["rounds"][0]["ingested"])
+
+    def test_reader_that_died_halfway_once_is_retried_and_completes(self):
+        self.loop("init")
+        out = self.run_workflow(partial={"worker-a": 1})
+        self.assertEqual(out["result"]["status"], "DRY_STOP")
+        self.assertEqual(out["reads"][self.mine_key("worker-a")], 2)
+
+    def test_readers_get_no_competing_schema_and_their_full_item(self):
+        self.loop("init")
+        out = self.run_workflow()
+        reads = [c for c in out["calls"] if c["label"].startswith("read:")]
+        self.assertTrue(reads)
+        self.assertFalse(any(c["schema"] for c in reads))
+        self.assertTrue(all(c["schema"] for c in out["calls"] if c["label"].startswith("loop:")))
+        mine = next(i for i in out["items"] if i["kind"] == "mine" and i["target"] == "center")
+        self.assertEqual(mine["session"]["ctx"], "mine-context/center.md")
+        self.assertTrue(mine["denominator"].endswith(".denominator.json"))
+
+    def test_restart_after_ingest_runs_pending_questions_before_next(self):
+        (self.wd / "condensed-index.jsonl").write_text("".join(
+            json.dumps(dict(session_id=label, text=body)) + "\n"
+            for label, body in [("center", "ratchet runner question"), ("worker-a", "other"),
+                                ("worker-b", "unrelated")]))
+        self.loop("init")
+        self.loop("next")
+        for item in self.snapshot()["items"]:
+            rows = ([dict(id="c#1", claim="ratchet runner stalls",
+                          new_questions=["Why does the ratchet runner stall?"])]
+                    if item["target"] == "center" else [])
+            self.write_complete(item, rows)
+        self.loop("ingest", "--round", "1")  # the run stopped here, before questions
+        self.assertEqual(self.snapshot()["questions_pending"], 1)
+        out = self.run_workflow()
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["result"]["status"], "DRY_STOP")
+        self.assertIn("Why does the ratchet runner stall?", self.bank.read_text())
+        labels = [c["label"] for c in out["calls"] if c["label"].startswith("loop:")]
+        self.assertLess(labels.index("loop:questions"), labels.index("loop:next"))
+
     def test_resumed_round_reads_only_missing_outputs(self):
         self.loop("init")
         self.loop("next")
-        item = next(i for i in self.state()["rounds"][0]["items"] if i["target"] == "center")
-        Path(item["out"]).write_text("")
+        item = next(i for i in self.snapshot()["items"] if i["target"] == "center")
+        self.write_complete(item)
         out = self.run_workflow()
         self.assertEqual(out["result"]["status"], "DRY_STOP")
         self.assertNotIn(item["key"], out["reads"])

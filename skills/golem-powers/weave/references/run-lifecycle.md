@@ -319,7 +319,7 @@ python3 scripts/weave_loop.py ingest --workdir "$WD" --round 1
 # If still RUNNING, append newly discovered questions before next:
 python3 scripts/weave_loop.py questions --workdir "$WD" --bank "$BANK"
 python3 scripts/weave_loop.py status --workdir "$WD"
-python3 scripts/weave_loop.py round --workdir "$WD"   # read-only: one JSON line, current items + outputs missing on disk
+python3 scripts/weave_loop.py round --workdir "$WD"   # writes nothing: one JSON line, items with manifest ctx + all four miner paths, items whose files are incomplete
 ```
 
 `loop/state.json` persists scheduled stable keys, rounds, parent yields, the dry
