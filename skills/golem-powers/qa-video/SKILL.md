@@ -211,8 +211,10 @@ decides each finding. **Spot-check:** for each finding it reports, the judge che
 of it checks that frame; two crops of one frame are one frame checked. Log each image you read with
 `scripts/inspected.sh <workdir> <frame-or-crop> 'spot: before' F4`, under every finding it supports.
 Finalize asks for no other read of a finding: its `FINDING` row passes when the frame it cites, or a crop of that
-frame, was logged for that finding; a cited crop must itself be logged. The crop, its recorded parent
-frame and their bytes must still match the ledger. Mandatory reads (below) are separate: they need
+frame, was logged for that finding; a cited crop must itself be logged. A log with no finding id counts too
+(but `fail-evidence.sh` wants at least one row carrying each FAIL's id);
+one that names another finding does not, except a `judge:` read of the exact full-size frame cited.
+The crop, its recorded parent frame and their bytes must still match the ledger. Mandatory reads (below) are separate: they need
 the full-size frame, and a crop never replaces one. Why 2: a spot-check can catch a wrong frame reference
 or a misread; Flash-high's 44/44 visual bench (0 fabrications) supports trying this bounded policy, not a
 guarantee of reader accuracy. **Mandatory pointer exception:** the judge opens every must-read
@@ -466,7 +468,8 @@ python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR"
 printf '1.0\t1.5\tunclear-target\n' > "$WORKDIR/refine-cues.tsv"
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" refine-01 -- bash "$SCRIPTS/dense-windows.sh" "$VIDEO" "$WORKDIR/refine-cues.tsv" "$WORKDIR/refine-01" 20 1 2
 # Wait for refine-01.exit=0. Send the new sheets to a gatherer; repeat as needed, or mark NOT DETERMINED. Full workflow:
-# inspected.sh per spot-checked frame, coverage-count.sh, full-size before/after findings.
+# inspected.sh per frame or crop you read (Spot-check rule above), coverage-count.sh, findings citing
+# before/after full-size frames or crops.
 ```
 
 **For the full step-by-step, load [workflows/process.md](workflows/process.md).**

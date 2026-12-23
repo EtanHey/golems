@@ -164,7 +164,7 @@ empty transcript is a mode switch, not a reason to end the visual pass.
 
 SKILL.md § Evidence Rules applies here too; details in
 [provenance.md](../references/provenance.md). For gems that means: cite the
-full-size still or a `scripts/crop.sh` crop, never a tile alone; log each still
+full-size still or a `scripts/crop.sh` crop, never a tile alone; log each still or crop
 you view with `scripts/inspected.sh` and paste `scripts/coverage-count.sh` as
 the coverage line; keep what the speaker says apart from what the screen shows
 (a spoken claim about a slide is not proof of the slide). A helper or parser

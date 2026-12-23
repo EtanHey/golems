@@ -127,9 +127,10 @@ def spot_checked(work, finding, cited, pts):
         seen = recorded.get(image)
         if not seen or digest != seen['sha256']:
             continue
-        if image == cited and why.startswith('judge:'):
+        # Older exception: a judge: read of the exact full-size frame counts whatever id it was logged under.
+        if image == cited and not p.is_crop(rec) and why.startswith('judge:'):
             return
-        # A spot-check, or a crop standing in for its frame, vouches only for the finding it was logged for.
+        # Any other read never counts when it names another finding; a blank id names none.
         if not why.startswith(('judge:', 'spot:')) or logged_for not in ('', finding):
             continue
         if image == cited:

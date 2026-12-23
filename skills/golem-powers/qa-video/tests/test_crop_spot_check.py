@@ -140,12 +140,34 @@ def test_reading_the_frame_or_a_sibling_crop_does_not_read_a_cited_crop(run):
     run.rejected('judge inspection missing', ('F1', crop))
 
 
-def test_a_crop_read_for_another_finding_does_not_check_this_one(run):
+@pytest.mark.parametrize('cite', ['crop', 'parent frame'])
+@pytest.mark.parametrize('why', ['judge: before', 'spot: before'])
+def test_a_crop_read_for_another_finding_does_not_check_this_one(run, why, cite):
     crop = run.crop(run.before, 'other')
-    run.spot(run.after, finding='F1')
-    run.spot(crop, finding='F2')
-    for cited in (crop, run.before):
-        run.rejected('judge inspection missing', ('F1', cited))
+    cited = crop if cite == 'crop' else run.before
+    run.spot(crop, why, finding='F2')
+    # F1's own second read is valid, so only the missing first read can stop finalize.
+    run.spot(run.after, 'spot: after')
+    run.rejected('judge inspection missing', ('F1', cited), ('F1', run.after))
+    run.spot(crop, why, finding='F1')
+    run.accepted(('F1', cited), ('F1', run.after))
+
+
+@pytest.mark.parametrize('why', ['judge: before', 'spot: before'])
+def test_a_read_logged_without_an_id_counts(run, why):
+    crop = run.crop(run.before, 'blank')
+    run.spot(crop, why, finding='')
+    run.spot(run.after, 'spot: after')
+    run.accepted(('F1', crop), ('F1', run.after))
+    run.accepted(('F1', run.before), ('F1', run.after))
+
+
+def test_only_a_full_size_judge_read_counts_across_findings(run):
+    run.spot(run.after, 'spot: after')
+    run.spot(run.before, 'spot: before', finding='F2')
+    run.rejected('judge inspection missing', ('F1', run.before), ('F1', run.after))
+    run.spot(run.before, 'judge: before', finding='F2')
+    run.accepted(('F1', run.before), ('F1', run.after))
 
 
 def test_a_log_that_is_not_a_judge_read_is_rejected(run):

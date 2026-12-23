@@ -108,7 +108,7 @@ crop the identified pointer region via crop.sh and write MUST_READ report rows (
 Finalize QA automatically: bash "$SCRIPTS/default.sh" finalize "$WORKDIR" "$WORKDIR/qa-report.md" --transcript <judge-session.jsonl>
 This chains must-read-check (actual strong-cue image reads), narration-evidence and /qa-verdict-gate.
 Pin the first pointer crop per item via 'reference'; use 'sweep' briefs for every later gather.
-Every named value and negative gatherer claim needs a judge frame; indicator-chosen frames need >=1s render lag.
+Every named value and negative gatherer claim needs a full-size judge frame; indicator-chosen frames need >=1s render lag.
 Briefs pass verbatim narration or transcript path and say 'look where the pointer is'.
 Explicit gatherer model/exclusion in the requesting brief wins over the defaults above; never use an excluded fallback.
 A named gatherer override still uses a visible T3 child and attachment hand-off; stop if unavailable.
