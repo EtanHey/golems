@@ -60,9 +60,9 @@ def record(work, entries):
             known.add(frame)
             hashes.setdefault(digest, frame)
 
-def ffmpeg(args, log):
+def ffmpeg(args, log, data=None):
     with log.open('w') as stream:
-        subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-n', *args],
+        subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-n', *args], input=data,
                        stderr=stream, stdout=subprocess.DEVNULL, check=True)
 
 def coverage(video, work):
@@ -91,15 +91,21 @@ def locate(frame):
 def crop(frame, x, y, w, h, out):
     work, row = locate(frame)
     x, y, w, h = map(int, (x, y, w, h))
+    # A crop vouches for its parent, so check and cut the same bytes: read once, then pipe, never reopen the path.
+    data = Path(frame).read_bytes()
+    if not row['sha256']:
+        raise ValueError('parent frame has no recorded digest: '+row['frame'])
+    if hashlib.sha256(data).hexdigest() != row['sha256']:
+        raise ValueError('parent frame bytes differ from its recorded digest: '+row['frame'])
     size = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
-                      'stream=width,height', '-of', 'json', frame], text=True))['streams'][0]
+                      'stream=width,height', '-of', 'json', 'pipe:0'], input=data))['streams'][0]
     if min(x, y) < 0 or min(w, h) < 1 or x+w > size['width'] or y+h > size['height']:
         raise ValueError('crop outside full-resolution frame')
     out = Path(out).resolve()
     if out.suffix.lower() != '.png':
         raise ValueError('use .png for a lossless full-resolution crop')
-    ffmpeg(['-i', frame, '-vf', f'crop={w}:{h}:{x}:{y}:exact=1',
-            '-frames:v', '1', str(out)], out.with_suffix('.log'))
+    ffmpeg(['-i', 'pipe:0', '-vf', f'crop={w}:{h}:{x}:{y}:exact=1',
+            '-frames:v', '1', str(out)], out.with_suffix('.log'), data)
     record(work, [(out, row['pts_s'], 'crop', '', '', str(Path(frame).resolve()))])
 
 def is_crop(row):

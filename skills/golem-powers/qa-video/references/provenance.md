@@ -51,6 +51,7 @@ equals `t_s` in seconds to three decimals. `source` is coverage/dense/refine/cro
 the exact image file bytes. `repeat_of` points to the first identical SHA in run
 append order, never a perceptual match. Crops inherit PTS and add `crop_of`.
 Crops are lossless PNGs at original pixel size, with bounds checked; no scaling.
+`crop.sh` cuts only from parent bytes that match the parent's recorded SHA256.
 Debrief stills also carry appended provenance (source=refine).
 
 Coverage creates the run ledger. A dense child mirrors rows into its parent run

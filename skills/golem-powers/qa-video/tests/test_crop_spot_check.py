@@ -193,6 +193,63 @@ def test_changed_crop_or_changed_parent_is_rejected(run):
     run.accepted(('F1', run.before))
 
 
+def cut_while_swapped(run, parent, other, name):
+    """Run crop.sh on `parent` while its path holds the bytes of `other`, then restore it."""
+    path, out = Path(parent['frame']), run.work/f'{name}.png'
+    original = path.read_bytes()
+    path.write_bytes(Path(other['frame']).read_bytes())
+    result = run.sh('crop.sh', path, 0, 0, 30, 20, out)
+    path.write_bytes(original)
+    return result, out
+
+
+def ledgers(run):
+    return {path: path.read_text() for path in run.work.rglob('frames.tsv')}
+
+
+@pytest.mark.parametrize('kind', ['frame', 'crop'])
+def test_a_cut_from_swapped_parent_bytes_is_refused(run, kind):
+    parent, other = run.before, run.after
+    if kind == 'crop':
+        parent, other = run.crop(run.before, 'outer'), run.crop(run.after, 'other')
+    recorded = ledgers(run)
+    result, out = cut_while_swapped(run, parent, other, 'swapped')
+    assert result.returncode != 0 and 'differ from its recorded digest' in result.stderr
+    assert not out.exists() and not out.with_suffix('.log').exists()
+    assert ledgers(run) == recorded
+    # Nothing is left behind that blocks the honest cut.
+    run.ok('crop.sh', parent['frame'], 0, 0, 30, 20, out)
+
+
+def test_two_reads_of_the_after_image_never_prove_before_and_after(run):
+    _, out = cut_while_swapped(run, run.before, run.after, 'fake-before')
+    run.sh('inspected.sh', run.work, out, 'spot: before', 'F1')
+    after = run.crop(run.after, 'after')
+    run.spot(after, 'spot: after')
+    for cited in (run.before, {**run.before, 'frame': str(out)}):
+        assert run.finalize(('F1', cited), ('F1', after)).returncode == 3
+
+
+def test_a_parent_without_a_recorded_digest_is_refused(run):
+    for path, text in ledgers(run).items():
+        path.write_text(text.replace(run.before['sha256'], ''))
+    result = run.sh('crop.sh', run.before['frame'], 0, 0, 30, 20, run.work/'undigested.png')
+    assert result.returncode != 0 and 'no recorded digest' in result.stderr
+    assert not (run.work/'undigested.png').exists()
+
+
+@pytest.mark.parametrize('kind', ['frame', 'crop'])
+def test_an_untouched_parent_crops_to_the_same_pixels_as_a_direct_cut(run, kind):
+    parent = run.before if kind == 'frame' else run.crop(run.before, 'outer')
+    out, direct = run.work/'piped.png', run.work/'direct.png'
+    run.ok('crop.sh', parent['frame'], 3, 5, 30, 20, out)
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', parent['frame'], '-vf', 'crop=30:20:3:5:exact=1',
+                    '-frames:v', '1', str(direct)], check=True)
+    def pixels(image):
+        return subprocess.check_output(['ffmpeg', '-loglevel', 'error', '-i', str(image), '-f', 'framemd5', '-'])
+    assert pixels(out) == pixels(direct)
+
+
 def record_image(run, name, crop_of, source='crop', pts=None):
     """A ledger row that crop.sh would never write."""
     out = run.work/name
