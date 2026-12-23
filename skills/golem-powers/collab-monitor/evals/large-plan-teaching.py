@@ -87,7 +87,7 @@ REQUIRED = {
         't3': ('no per-child watcher', 'completion notification wakes the lead', 'then ends its task', 'for awareness only'),
     },
     'kickoff': {
-        't3': ('write your report and DONE line to this collab, then end your task', 'one line pointing at that collab entry', 'completion notification wakes the lead'),
+        't3': ('Report to <assigned collab path>, not to the lead thread, then end your task.', 'completion notification wakes the lead', 'who owns `watch_pull_request`'),
     },
 }
 # #1083 wording that the end-the-task refinement replaced (2026-11-02).
@@ -153,7 +153,7 @@ NEGATIVE_CONTROLS = (
     ('guard', 'completion notification is the guard and the dispatch wake', 't3'),
     ('table', 'dispatch and verify the artifact on the completion wake', 't3'),
     ('participation', 'then ends its task', 't3'),
-    ('kickoff', 'one line pointing at that collab entry', 't3'),
+    ('kickoff', 'not to the lead thread', 't3'),
 )
 
 
