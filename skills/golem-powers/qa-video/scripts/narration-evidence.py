@@ -86,7 +86,8 @@ def plan(work):
         old.append(f'{min(s["start_s"] for s in segments):.3f}\t{max(s["end_s"] for s in segments):.3f}\tnarrated-span')
         cues.write_text('\n'.join(old)+'\n')
 
-def judged(work, frame, pts=None, full=False):
+def judged(work, frame, pts=None, full=False, finding=None):
+    """The ledger row of an image the judge read. With `finding`, that finding's spot-checks count, crops included."""
     frame = str(Path(frame).resolve())
     rec = next((r for r in p.rows(work) if r['frame'] == frame), None)
     if not rec or (full and rec['source'] == 'crop') or rec['sheet_file'] == frame:
@@ -101,9 +102,24 @@ def judged(work, frame, pts=None, full=False):
     if ledger.exists():
         with ledger.open() as stream:
             inspected = list(csv.reader(stream, delimiter='\t'))
-    if not any(len(r) == 5 and r[1] == frame and r[2].startswith('judge:') and r[4] == digest for r in inspected):
+    if finding and rec['source'] == 'crop':
+        check_crop(work, rec)
+    if not any(len(r) == 5 and r[1] == frame and r[4] == digest and (r[2].startswith('judge:')
+               or finding and r[2].startswith('spot:') and r[3] == finding) for r in inspected):
         raise ValueError('judge inspection missing: '+frame)
     return rec
+
+def check_crop(work, rec):
+    """A crop stands for its frame only if that recorded full-size frame is unchanged and from the same time."""
+    recorded = {r['frame']: r for r in p.rows(work)}
+    parent, seen = rec, set()
+    while parent['source'] == 'crop':  # crop.sh can also cut a crop from a crop.
+        seen.add(parent['frame'])
+        parent = recorded.get(parent['crop_of'])
+        if (not parent or parent['frame'] in seen or parent['sheet_file'] == parent['frame']
+                or parent['pts_s'] != rec['pts_s']
+                or hashlib.sha256(Path(parent['frame']).read_bytes()).hexdigest() != parent['sha256']):
+            raise ValueError('crop must be cut from an unchanged recorded full-size frame: '+rec['frame'])
 
 def first_pointer(work, item):
     text, _, items, _ = source(work)
@@ -223,7 +239,7 @@ def check_findings(work, report):
     for r in lines(report, 'FINDING'):
         if len(r) != 7 or not all(r[1:]) or 'low confidence' in '\t'.join(r).lower():
             raise ValueError('invalid finding or low-confidence gatherer speculation')
-        judged(work, r[4], r[5], full=True)
+        judged(work, r[4], r[5], finding=r[1])
         if len(r[6].strip()) < 15:
             raise ValueError('judge must describe observed defect in the cited frame')
 
