@@ -512,6 +512,18 @@
       "fix_sha": "948c5f1f68209f96c41e517a196c358b0bcac481",
       "command": "python3 -B scripts/ratchet/test-subprocess-env.py",
       "timeout_s": 300
+    },
+    {
+      "id": "merge-gate-unchecked-merge",
+      "metric": "every PreToolUse hook the manifest registers, run through the real launcher with a stubbed gh and preflight, refuses an unpinned or not-ready merge into an EtanHey default branch and passes a ready pinned one",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "ae5c4ee3f73824196d40501a2c1578b27ab2f10f",
+      "command": "python3 -B scripts/tests/test_merge_gate.py RegisteredChain -v",
+      "timeout_s": 120
     }
   ]
 }
