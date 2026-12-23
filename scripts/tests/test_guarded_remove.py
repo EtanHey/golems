@@ -1121,6 +1121,188 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn('REFUSED\t', output)
         self.assertIn(why, output)
 
+    def eval_run_fixture(self, *, t3=True):
+        parent = '.t3/worktrees/project' if t3 else 'checkouts'
+        self.scratch_worktree(parent=parent, home=self.home)
+        with (self.repo / '.gitignore').open('a') as out:
+            out.write('/docs.local/\n')
+        target = self.repo / 'docs.local/evals/suite/run'
+        target.mkdir(parents=True)
+        (target / 'result.txt').write_text('fixture metrics\n')
+        ruling = self.home / 'ruling.txt'
+        ruling.write_text(f'{target}\n')
+        return target, ruling, self.entry(target, 'ignored-eval-run', ruling_file=str(ruling))
+
+    def test_ignored_eval_run_only_removes_named_directory(self):
+        target, ruling, entry = self.eval_run_fixture()
+        sibling = target.with_name('keep')
+        sibling.mkdir()
+        (sibling / 'result.txt').write_text('keep these metrics\n')
+        control = self.assert_refused(self.entry(target, 'worktree-scratch'),
+                                      "ignored path is not an allowed cache directory ('docs.local')")
+        print('worktree-scratch:', control.stdout.splitlines()[1].split('\t')[-1])
+        preview = self.run_tool([entry])
+        verdict, _, _, _, why = preview.stdout.splitlines()[1].split('\t')
+        print(f'ignored-eval-run preview: {verdict} ({why})')
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        preview_id = self.preview_id(preview)
+        record = json.loads((self.receipts_path().parent / 'previews' / f'{preview_id}.json').read_text())
+        digest = hashlib.sha256(ruling.read_bytes()).hexdigest()
+        self.assertEqual(record['entries'][0]['ruling_sha256'], digest)
+        result = self.run_tool([entry], '--apply', '--preview', preview_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f'REMOVED\t{target}\t', result.stdout)
+        self.assertEqual(set(target.parent.iterdir()), {sibling})
+        self.assertEqual((sibling / 'result.txt').read_text(), 'keep these metrics\n')
+        self.assertEqual(self.receipts()[-1]['ruling_sha256'], digest)
+        self.assertEqual(self.receipts()[-1]['ruling_file'], str(ruling))
+        print('ignored-eval-run apply: REMOVED named run; sibling and ruling digest verified')
+
+    def test_ignored_eval_run_removes_regular_file(self):
+        target, ruling, _ = self.eval_run_fixture(t3=False)
+        file = target.with_name('run.txt')
+        file.touch()
+        ruling.write_text(f'{file}\n')
+        result = self.apply_with([self.entry(file, 'ignored-eval-run', ruling_file=str(ruling))])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(set(target.parent.iterdir()), {target})
+
+    def test_ignored_eval_run_refuses_wrong_depth_and_location(self):
+        target, _, entry = self.eval_run_fixture()
+        elsewhere = self.repo / 'scratch/docs.local/evals/suite/run'
+        elsewhere.mkdir(parents=True)
+        for path in (target.parent, target.parent.parent, target.parent.parent.parent,
+                     target / 'result.txt', elsewhere):
+            with self.subTest(path=path):
+                self.assert_refused(dict(entry, path=str(path)), 'expected docs.local/evals/<set>/<name>')
+
+    def test_ignored_eval_run_refuses_main_checkout(self):
+        target, ruling, entry = self.eval_run_fixture(t3=False)
+        main_target = self.main_checkout / target.relative_to(self.repo)
+        main_target.mkdir(parents=True)
+        ruling.write_text(f'{main_target}\n')
+        self.assert_refused(dict(entry, path=str(main_target)), 'target is in the main checkout')
+
+    def test_ignored_eval_run_refuses_copied_worktree_registration(self):
+        target, ruling, entry = self.eval_run_fixture()
+        copied = self.repo.with_name('copy')
+        shutil.copytree(self.repo, copied)
+        copy_target = copied / target.relative_to(self.repo)
+        ruling.write_text(f'{copy_target}\n')
+        self.assert_refused(dict(entry, path=str(copy_target)), 'worktree gitdir backlink does not match')
+
+    def test_ignored_eval_run_refuses_unignored_target(self):
+        _, _, entry = self.eval_run_fixture()
+        with (self.repo / '.gitignore').open('a') as out:
+            out.write('!/docs.local/\n')
+        self.assert_refused(entry, 'Git did not prove the target is ignored')
+
+    def test_ignored_eval_run_refuses_staged_descendant_and_staged_deletion(self):
+        target, _, entry = self.eval_run_fixture()
+        child = str(target / 'result.txt')
+        self.repo_git('add', '-f', '--', child)
+        self.assert_refused(entry, 'contains a tracked or staged path')
+        self.repo_git('commit', '-m', 'tracked fixture')
+        self.repo_git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.repo_git('rm', '--cached', '--', child)
+        self.assert_refused(entry, 'contains a tracked or staged path')
+
+    def test_ignored_eval_run_refuses_unpublished_head(self):
+        _, _, entry = self.eval_run_fixture()
+        self.repo_git('commit', '--allow-empty', '-m', 'unpublished fixture')
+        self.assert_refused(entry, 'HEAD is not reachable from origin/main')
+
+    def test_ignored_eval_run_requires_absolute_regular_ruling(self):
+        target, ruling, entry = self.eval_run_fixture()
+        self.assert_refused(self.entry(target, 'ignored-eval-run'), "field 'ruling_file' must be a non-empty string")
+        self.assert_refused(dict(entry, ruling_file='ruling.txt'), 'absolute, normalized path')
+        self.assert_refused(dict(entry, ruling_file=str(ruling.parent)), 'readable regular file without symlinks')
+        alias = ruling.with_name('alias.txt')
+        alias.symlink_to(ruling)
+        self.assert_refused(dict(entry, ruling_file=str(alias)), 'readable regular file without symlinks')
+
+    def test_ignored_eval_run_refuses_ruling_inside_target(self):
+        target, ruling, entry = self.eval_run_fixture()
+        inside = target / ruling.name
+        ruling.rename(inside)
+        self.assert_refused(dict(entry, ruling_file=str(inside)), 'ruling_file is inside or is the target')
+
+    def test_ignored_eval_run_refuses_ruling_for_parent(self):
+        target, ruling, entry = self.eval_run_fixture()
+        ruling.write_text(f'{target.parent}\nRemove {target}\n{target} \n')
+        result = self.assert_refused(entry, 'ruling_file must name the exact target on its own line')
+        self.assertNotIn('Remove ', result.stdout + result.stderr)
+
+    def test_ignored_eval_run_refuses_conflicting_target_and_ruling(self):
+        target, ruling, entry = self.eval_run_fixture()
+        other = target.with_name('other')
+        other.mkdir()
+        inside = other / ruling.name
+        ruling.rename(inside)
+        ruling.write_text(f'{other}\n')
+        result = self.run_tool([dict(entry, ruling_file=str(inside)), dict(entry, path=str(other))])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout + result.stderr)
+        self.assertIn('manifest conflict', result.stdout)
+        self.assertIn('ruling file', result.stdout)
+
+    def test_ignored_eval_run_refuses_changed_ruling_between_preview_and_apply(self):
+        target, ruling, entry = self.eval_run_fixture()
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        with ruling.open('a') as out:
+            out.write('fixture edit, retaining the exact target line\n')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('tree or verdict changed since preview', result.stderr)
+        self.assertTrue(target.is_dir())
+
+    def test_ignored_eval_run_refuses_ruling_changed_at_final_busy_check(self):
+        target, ruling, entry = self.eval_run_fixture()
+        patch = self.unused_hook(2, lambda: ruling.write_text(f'{target}\nfixture edit\n'))
+        result = self.apply_with([entry], patches=[patch])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('ruling_file changed since the preview', result.stderr)
+        self.assertTrue(target.is_dir())
+
+    def test_ignored_eval_run_refuses_key_shaped_contents(self):
+        target, _, entry = self.eval_run_fixture()
+        key = '-----BEGIN ' + 'PRIVATE KEY-----\n' + 'A' * 64 + '\n-----END ' + 'PRIVATE KEY-----\n'
+        (target / 'result.txt').write_text(key)
+        result = self.assert_refused(entry, 'contains PEM private key')
+        self.assertNotIn(key.splitlines()[0], result.stdout + result.stderr)
+
+    def test_ignored_eval_run_refuses_nested_checkout(self):
+        target, _, entry = self.eval_run_fixture()
+        self.repo_git('init', '--template=', str(target / 'nested'))
+        self.assert_refused(entry, 'contains Git metadata')
+
+    def test_ignored_eval_run_refuses_escaping_link(self):
+        target, _, entry = self.eval_run_fixture()
+        (target / 'link').symlink_to('../outside')
+        self.assert_refused(entry, 'symlink leaves the scratch directory')
+
+    def test_ignored_eval_run_applies_scratch_name_and_size_limits(self):
+        target, _, entry = self.eval_run_fixture()
+        forbidden = target / 'state.db'
+        forbidden.touch()
+        self.assert_refused(entry, 'contains database')
+        forbidden.unlink()
+        with mock.patch.object(self.module, 'MAX_SCRATCH_BYTES', 1):
+            self.assert_refused(entry, 'scratch size limit')
+        with mock.patch.object(self.module, 'MAX_SCRATCH_ENTRIES', 1):
+            self.assert_refused(entry, 'scratch entry limit')
+
+    def test_ignored_eval_run_scans_contents_after_final_busy_check(self):
+        target, _, entry = self.eval_run_fixture()
+        child = target / 'result.txt'
+        key = '-----BEGIN ' + 'PRIVATE KEY-----\n' + 'A' * 64 + '\n-----END ' + 'PRIVATE KEY-----\n'
+        patch = self.unused_hook(2, lambda: child.write_text(key))
+        result = self.apply_with([entry], patches=[patch])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('contains PEM private key', result.stderr)
+        self.assertNotIn(key.splitlines()[0], result.stdout + result.stderr)
+        self.assertEqual(child.read_text(), key)
+
     def test_scratch_directory_preview(self):
         self.scratch_worktree()
         (self.scratch / 'link').symlink_to('note')
