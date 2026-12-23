@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Deterministic weave frontier: init, next, ingest, questions, status --workdir DIR.
+"""Deterministic weave frontier: init, next, ingest, questions, status, round --workdir DIR.
+
+`round` is read-only and prints one compact JSON line (status, current round items,
+outputs missing on disk) for a workflow helper agent; see weave_workflow.js.
 
 Single orchestrator owns the run. Workers write only their round item's `out`.
 No agents or network calls are made here. Empty findings files are valid receipts.
@@ -348,9 +351,22 @@ def questions(state, bank, index, sample_size=1, seed=0, min_shared=2):
             handle.flush()
 
 
+def snapshot(state):
+    """Compact read-only view for a workflow helper: the current round and which outputs are on disk."""
+    current = state["rounds"][-1] if state["rounds"] else {}
+    items = [{k: item[k] for k in ("key", "kind", "target", "why", "out")}
+             for item in current.get("items", [])]
+    return dict(status=state["status"], stop_reason=state.get("stop_reason"),
+                dry_streak=state["dry_streak"], round=current.get("number"),
+                ingested=current.get("ingested"), items=items,
+                missing=[item["key"] for item in items if not Path(item["out"]).is_file()],
+                unverified=len(state["unverified"]),
+                questions_pending=sum(not q["processed"] for q in state["questions"].values()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["init", "next", "ingest", "status", "questions"])
+    parser.add_argument("command", choices=["init", "next", "ingest", "status", "questions", "round"])
     parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--round", type=int)
     parser.add_argument("--bank", type=Path)
@@ -378,6 +394,9 @@ def main():
                 state = init(args)
             else:
                 state = json.loads(path.read_text())
+                if args.command == "round":
+                    print(json.dumps(snapshot(state)))
+                    return 0
                 if args.command != "status" and state["status"] != "RUNNING":
                     raise ValueError(f"loop is {state['status']}")
                 if args.command == "next":

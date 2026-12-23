@@ -1137,7 +1137,7 @@
     },
     {
       "file": "skills/golem-powers/weave/references/run-lifecycle.md",
-      "marker": "- **Shape honesty:** the 08-24 run used capped queues + Opus singletons, not the canonical one-expanding-Workflow (\u00a74g (verification-and-discharge.md)). Verification quality held (0 refuted) but the round agenda was hand-driven. Run R2/R4 as a Workflow when the operator says \"use a workflow\"; otherwise script this fallback end-to-end (fold \u2192 collect \u2192 adjudicate \u2192 aggregate) rather than hand-driving it.",
+      "marker": "- **Shape honesty:** the 08-24 run used capped queues + Opus singletons, not the canonical one self-expanding agenda (\u00a74g (verification-and-discharge.md)). Verification quality held (0 refuted) but the round agenda was hand-driven. Run R2/R4 on the engine the plan names (the skill's first step), scripted end-to-end (fold \u2192 collect \u2192 adjudicate \u2192 aggregate) rather than hand-driven.",
       "class": "DATA",
       "reason": "Preserve historical quote, incident or measured evidence; not a current model assignment.",
       "count": 1

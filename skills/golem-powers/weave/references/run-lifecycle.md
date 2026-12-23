@@ -319,6 +319,7 @@ python3 scripts/weave_loop.py ingest --workdir "$WD" --round 1
 # If still RUNNING, append newly discovered questions before next:
 python3 scripts/weave_loop.py questions --workdir "$WD" --bank "$BANK"
 python3 scripts/weave_loop.py status --workdir "$WD"
+python3 scripts/weave_loop.py round --workdir "$WD"   # read-only: one JSON line, current items + outputs missing on disk
 ```
 
 `loop/state.json` persists scheduled stable keys, rounds, parent yields, the dry
@@ -421,9 +422,10 @@ accepts the full batch. A fresh invocation at reset uses the same inputs plus `-
 The planner provides one flat frontier per round. The orchestrator recipe is
 `while status == RUNNING: next → one flat parallel() over items → ingest → questions`.
 Read status after next (which may report confirmation exhaustion) and after
-ingest; call questions only while still RUNNING. Optional
-Workflow sketch (adapter helpers run the CLI, propagate nonzero exits, read disk
-state, build briefs and check output files; this is not an installed dispatcher):
+ingest; call questions only while still RUNNING. Sketch of the shape (adapter
+helpers run the CLI, propagate nonzero exits, read disk state, build briefs and
+check output files). The worked, tested version for the workflow engine is
+`scripts/weave_workflow.js`, run through a helper agent because a workflow script has no file access:
 
 ```javascript
 await loop("init");
@@ -591,7 +593,7 @@ The corpus freezes at `discover`; live sessions keep appending during mining. **
 - **Denominator VALUES come from the harness; miners copy, never count.** One owner per step, consistent with §3 and §4i (verification-and-discharge.md): `prepare-mine-context.py` COMPUTES `user_messages` + the resolved model into the context header (both formats — Codex support owed); each miner COPIES the header into `<label>.denominator.json` (§3 contract unchanged); `weave-run.py aggregate` COMPILES the sidecars into `correction-denominators.json` (automation owed; until then the lead runs the fold script). Miners wrote generic model names ("claude"); Codex contexts carry no `user_messages`. Resolve model per session from the raw JSONL `"model":` field (majority, above 80% or `mixed:`), normalize to a fixed set. **Never drop a correction because its model has no denominator** — keep it in the corpus, the ledger, and the per-model correction COUNT; mark that model's per-100 rate `unavailable` (the fail-closed contract in §4i (verification-and-discharge.md) and `scripts/corrections-rate.py` stands: a missing denominator is a hard error for the RATE, not a reason to shrink the numerator). Until `prepare-mine-context.py` emits `user_messages` for Codex, Codex has counts but no rate; say so. **Denominator predicate carve-out owed:** `prepare-mine-context.py:is_claude_operator_turn` still rejects every content list containing a `tool_result`; `voice_ask` and `AskUserQuestion` results are operator speech and must count in `user_messages` — until that lands, Claude rates are slightly inflated on voice-heavy sessions; disclose it.
 - **codex-workflows defects to route (cause_layer: code):** `harvest` aborts the whole run when a declared optional artifact is absent (copy from worktrees instead); `failed_launch` can occur with no log or diagnostic; `parallel` has no concurrency cap.
 - **tmp-block reads `k > 7` inside a heredoc as a redirect** — write helper scripts with the Write tool when comparisons are involved.
-- **Shape honesty:** the 08-24 run used capped queues + Opus singletons, not the canonical one-expanding-Workflow (§4g (verification-and-discharge.md)). Verification quality held (0 refuted) but the round agenda was hand-driven. Run R2/R4 as a Workflow when the operator says "use a workflow"; otherwise script this fallback end-to-end (fold → collect → adjudicate → aggregate) rather than hand-driving it.
+- **Shape honesty:** the 08-24 run used capped queues + Opus singletons, not the canonical one self-expanding agenda (§4g (verification-and-discharge.md)). Verification quality held (0 refuted) but the round agenda was hand-driven. Run R2/R4 on the engine the plan names (the skill's first step), scripted end-to-end (fold → collect → adjudicate → aggregate) rather than hand-driven.
 
 ### Miner-prompt hygiene — counter/footer leak guard
 
@@ -738,7 +740,7 @@ or concurrency cap. Regroup its `batch-manifest.json` explicitly:
 
 `weave-cursor-run.py` and AutoCursor are retired. No Cursor miners; use supported roles under `/agent-routing`.
 
-- **Workflow (preferred for staged mode):** a `pipeline`/`parallel` of `agent()`
+- **Workflow (the workflow engine; worked example `scripts/weave_workflow.js`):** a `pipeline`/`parallel` of `agent()`
   calls, each given the miner prompt below + a findings JSON schema; the workflow
   writes each result to its manifest `out` path. **Schema-return is fine only
   for ANALYSIS agents**, wrapped in `parallel` `.catch(()=>null)` — never for the
