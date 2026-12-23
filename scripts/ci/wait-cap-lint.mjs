@@ -7,8 +7,9 @@
 // fixtures or _archive), plus the `default=` of a `--watch-timeout` option in
 // its Python. A wait is what follows timeout_ms, timeoutMs, yield_time_ms,
 // delaySeconds, timeout_seconds or --watch-timeout: directly, after : or =,
-// after "to", "of", "is" or "at", or in the next table cell. Names ending in ms
-// are milliseconds, the others seconds.
+// after "to", "of", "is", "at", "should be" or "must be", in the next table cell
+// or as an XML parameter's body. Names ending in ms are milliseconds, the others
+// seconds.
 //
 // Value: numbers joined by * or ×, with parentheses, $(( )), quotes and line
 // breaks, is read whole, and a range (1200-1800, "to", "..") as its upper end.
@@ -40,8 +41,9 @@ const NAMED = new RegExp(
   String.raw`(?<key>--watch-timeout|[A-Za-z0-9_]*(?:timeout[-_]?ms|yield_time_ms|delay[-_]?seconds|timeout[-_]?seconds|watch_timeout))` +
   String.raw`(?![A-Za-z0-9_])` +
   '[`"\']*(?:\\*\\*)?[`"\']*\\]?' +
-  // : or =, a table bar, a joining word in the same paragraph, or plain space.
-  String.raw`(?:\s*[:=]\s*|[ \t]*\|[ \t]*|(?:(?!\n[ \t]*\n)\s)+(?:to|of|is|at)\s+|(?:[ \t]|\\\r?\n)+)`,
+  // : or = (typed or not), the > after a quoted XML name, a table bar, joining
+  // words in the same paragraph, or plain space.
+  String.raw`(?:\s*(?::[ \t]*(?:float|int|number)[ \t]*=|[:=])\s*|(?<=["'])>\s*|[ \t]*\|[ \t]*|(?:(?!\n[ \t]*\n)\s)+(?:to|of|is|at|(?:should|must)[ \t]+be)\s+|(?:[ \t]|\\\r?\n)+)`,
   'gi',
 );
 

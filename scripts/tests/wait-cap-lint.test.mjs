@@ -267,6 +267,13 @@ test('a value joined to the name by a small word or a table cell is read', () =>
     'Never set `timeout_ms` to 3600000 unless asked.',
     'Never set timeout_ms to 1000; set timeout_ms to 3600000.',
     'Never forget to set `timeout_ms` to 3600000.',
+    'The `timeout_ms` should be 3600000.',
+    'delaySeconds must be 3600',
+    'const timeout_ms: number = 3600000;',
+    'timeout: float; timeout_seconds: float = 3600',
+    'watch_timeout: int = 3600',
+    '<parameter name="timeout_ms">3600000</parameter>',
+    "<parameter name='delaySeconds'>\n3600\n</parameter>",
   ]) assert.deepEqual(verdict(text), ['over'], text);
   for (const text of [
     'Set `timeout_ms` to 1800000.',
@@ -284,6 +291,12 @@ test('a value joined to the name by a small word or a table cell is read', () =>
     'delaySeconds: **1800** (30 min)',
     'delaySeconds: *1800* (30 min)',
     'Never run codex-workflows.sh watch with --watch-timeout 3600.',
+    '`timeout_ms` should be 3000000.',
+    '`timeout_ms` must be at most 3000000.',
+    'const timeout_ms: number = 3000000;',
+    'watch_timeout: float = 3000.0',
+    '<parameter name="delaySeconds">1800</parameter>',
+    '"delaySeconds" > 3600 is refused',
   ]) assert.deepEqual(verdict(text), [], text);
 });
 
