@@ -33,9 +33,9 @@ If launch identity sampling fails while the child may still be alive, its PID
 is retained with `start_kind: unobserved`, a nonterminal `running` status, and
 the error reason. The launch result is unsuccessful. The shared predicate
 blocks further operations while that PID remains live; confirmed exit/zombie
-permits normal finalization. Do not replace the marker with a fresh live PID
-sample without independently establishing that it is the original worker.
-While a worker marked `unobserved` remains live, every `watch` exits 1 immediately regardless of its timeout; rerun it after the worker exits or after independently verifying its identity and correcting the entry.
+permits normal finalization. While a worker marked `unobserved` remains live,
+every `watch` exits 1 immediately regardless of its timeout. Rerun it after
+the worker exits.
 
 ## Worker States
 
@@ -63,8 +63,7 @@ that entry untouched, finalizes the other workers whose exit is confirmed, and
 returns 1 naming each worker it could not check or finalize.
 After a failed `ps` or `/proc` read, run the same command again. Agents can
 inspect process state and macOS start time with
-`LC_ALL=C TZ=UTC ps -p <pid> -o stat= -o lstart=`. A person can add
-`-o command=` to compare the full command with the manifest entry. On Linux,
+`LC_ALL=C TZ=UTC ps -p <pid> -o stat= -o lstart=`. On Linux,
 count the fields of `/proc/<pid>/stat` after the last `)` because the process
 name can contain spaces. State is the first field after it and start ticks are
 the twentieth (field 22 overall).
@@ -74,10 +73,9 @@ To reconcile a worker's `process` entry:
 - If you have confirmed the original worker exited, set `"process": null`
   and run the same command again. Check first: setting it to `null` while the
   worker is still alive lets the tool treat it as finished.
-- If the original worker is still running, leave the entry alone or fill in
-  all five fields from the verified process: `pid`, `stat`, `start_time`,
-  `start_kind`, and `command`. Use the platform-specific start field and
-  kind described above.
+- If the original worker is still running, leave the entry alone. Commands
+  continue to refuse the entry. Once you confirm the worker exited, set
+  `"process": null` and run the same command again.
 
 `preparing` records include the launcher's `preparation_process` identity. Watch
 waits while that owner is alive; a dead or missing owner (including legacy records)
