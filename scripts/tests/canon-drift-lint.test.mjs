@@ -86,6 +86,14 @@ test("routing allowlist validates reasons, classes, counts, tags and duplicate r
   expect(lintCanonDrift(options).exitCode).toBe(0);
   allow([{ ...bare, digest }, { ...row, count: 1 }]);
   expect(lintCanonDrift(options).routing.stale).toHaveLength(1);
+  // A file row carries scope "file" alone: no marker, digest or count, and no other scope.
+  const fileRow = { file: row.file, scope: "file", class: "FUNCTIONAL", reason: "Resolves its model with the script" };
+  for (const invalid of [{ ...fileRow, marker }, { ...fileRow, digest }, { ...fileRow, count: 1 }, { ...fileRow, scope: "line" }, { ...fileRow, reason: "" }]) {
+    allow([invalid]);
+    expect(() => lintCanonDrift(options)).toThrow(/routing allowlist/);
+  }
+  allow([fileRow, fileRow]);
+  expect(() => lintCanonDrift(options)).toThrow(/duplicate/);
   for (const classification of ["DATA", "FUNCTIONAL", "FALSE POSITIVE"]) {
     allow([{ ...row, class: classification, tag: undefined }]);
     expect(lintCanonDrift(options).exitCode).toBe(0);
@@ -434,52 +442,78 @@ test("routing check covers model names, assignments, clause boundaries and gener
   }
 });
 
-// Owner ruling, 23 Dec 2026: routing lives only in /agent-routing. Skill files get the skill rules;
-// lead ruling on #1753 round 1: no false alarms first, misses second; round 2: when in doubt a
-// rule does not fire.
-const fixtureDir = path.join(here, "fixtures", "routing-restatement");
+// Owner ruling, 23 Dec 2026: routing lives only in /agent-routing. Skill files also fail on an exact
+// role id or model id from standards/model-roles.json; prose is judged by the reviewer, not a regex.
 const skillScan = (text, file = "/repo/skills/sample/SKILL.md") => scanRouting(text, file, 0, { skill: true });
+const { roles } = JSON.parse(readFileSync(path.join(here, "..", "..", "standards", "model-roles.json"), "utf8"));
 
-test("skill rules name each restated route, one fixture line at a time", () => {
-  const lines = readFileSync(path.join(fixtureDir, "restated.md"), "utf8").split("\n").filter(line => line.includes(" | ") && !line.startsWith("#"));
-  expect(lines.length).toBe(22);
-  for (const line of lines) {
-    const cut = line.lastIndexOf(" | ");
-    const [text, rule] = [line.slice(0, cut).replaceAll("\\n", "\n"), line.slice(cut + 3)];
-    const hits = skillScan(`# Skill\n\n${text}\n`);
-    expect(hits.length, text).toBe(1);
-    expect(hits[0].rules ?? [], text).toContain(rule);
-    expect(hits[0].message, text).toContain(`restated route (`);
-    // The canon block keeps the base rules only, so the skill rules never reach it.
-    if (!/review|implement/i.test(text)) expect(scanRouting(`# Skill\n\n${text}\n`, "/repo/skills/sample/SKILL.md"), text).toHaveLength(0);
+test("skill files fail on every role id and model id that standards/model-roles.json lists", () => {
+  const models = [...new Set(Object.values(roles).map(role => role.model))];
+  expect(Object.keys(roles).length).toBeGreaterThan(5);
+  for (const [rule, tokens] of [["role id", Object.keys(roles)], ["model id", models]]) {
+    for (const token of tokens) {
+      for (const text of [`Pin ${token} here.`, `Pin \`${token}\`.`, `| R1 | ${token} |`]) {
+        const hits = skillScan(`# Skill\n\n${text}\n`);
+        expect(hits.length, text).toBe(1);
+        expect(hits[0].line, text).toBe(3);
+        expect(hits[0].rules, text).toContain(rule);
+      }
+    }
   }
 });
 
-test("pointers, run-time text, dated history, review probes and look-alike words stay legal", () => {
-  expect(skillScan(readFileSync(path.join(fixtureDir, "legal.md"), "utf8"))).toEqual([]);
-  // A citation does not excuse an assignment in the same sentence; data paths skip the skill rules.
-  expect(skillScan("Codex builds all fixes per `/agent-routing` § Implementation and review.\n")).toHaveLength(1);
-  expect(skillScan("Codex builds the parsers.\n", "/repo/skills/sample/evals/RESULTS.md")).toEqual([]);
-  // ...and the base rules too: a model name in a results table routes nothing.
-  expect(skillScan("| branch | claude-sonnet-5-5 | Codex implements |\n", "/repo/skills/sample/fixtures/run.md")).toEqual([]);
-  expect(skillScan("| branch | claude-sonnet-5-5 | Codex implements |\n")).not.toEqual([]);
-  // History counts only when the line opens as history, or for the quote right under it.
-  expect(skillScan("Historical: Codex builds it.\n\nCodex builds the parsers.\n")).toHaveLength(1);
-  expect(skillScan("See the history first: Claude gathers the git log.\n")).toHaveLength(1);
+test("the exact rule takes whole ids only, and only in skill files outside the SSOT and data paths", () => {
+  for (const text of ["Use claude.judgment.extra here.", "Use xclaude.judgment here.", "Use codex.implementer here.",
+    "The claude judgment call.", "Run node scripts/model-roles.mjs <role> --field model."]) {
+    expect(skillScan(`${text}\n`), text).toEqual([]);
+  }
+  expect(skillScan("Resolve claude.subagent.cheap.\n")[0].rules).toEqual(["role id"]);
+  // The canon block and the two SSOT paths never get the exact rule; data paths are not scanned.
+  expect(scanRouting("Resolve claude.judgment first.\n", "/repo/skills/sample/SKILL.md")).toEqual([]);
+  for (const file of ["/repo/skills/golem-powers/agent-routing/SKILL.md", "/repo/standards/model-roles.json",
+    "/repo/skills/sample/evals/RESULTS.md", "/repo/skills/sample/fixtures/run.md", "/repo/skills/vendor/x/SKILL.md"]) {
+    expect(skillScan("| branch | claude.judgment | claude-sonnet-5-5 | Codex implements |\n", file), file).toEqual([]);
+  }
+  // Master's base rules are unchanged: a line they hit says so, beside the exact rule.
+  const both = skillScan("Pin `codex.implement`, and Codex reviews the diff.\n");
+  expect(both[0]).toMatchObject({ rules: ["role id"], base: true });
+  expect(skillScan("Codex reviews the diff.\n")[0]).not.toHaveProperty("rules");
 });
 
-test("CLI fails a skill file that restates a route and passes its pointer rewrite", () => {
+test("a file row exempts the exact ids in its file, never a base-rule hit, and goes stale with none left", () => {
+  const { scanned, row, allow, options } = routingFixture();
+  const fileRow = { file: row.file, scope: "file", class: "FUNCTIONAL", reason: "Resolves its models with the script" };
+  writeFileSync(scanned, "# Rules\nResolve `claude.judgment` with the script.\nThen `codex.implement`.\n");
+  allow([]);
+  expect(lintCanonDrift(options).routing.hits.map(hit => hit.line)).toEqual([2, 3]);
+  allow([fileRow]);
+  const passed = lintCanonDrift(options);
+  expect([passed.exitCode, passed.routing.exemptions.length, passed.routing.stale.length]).toEqual([0, 2, 0]);
+  // A base-rule line in the same file still needs its own line row.
+  writeFileSync(scanned, "# Rules\nResolve `claude.judgment` with the script.\nCodex implements.\n");
+  expect(lintCanonDrift(options).routing.hits.map(hit => hit.line)).toEqual([3]);
+  allow([fileRow, row]);
+  expect(lintCanonDrift(options).exitCode).toBe(0);
+  // With no exact id left, the file row is stale.
+  writeFileSync(scanned, "# Rules\nCodex implements.\n");
+  const stale = lintCanonDrift(options).routing.stale;
+  expect(stale).toHaveLength(1);
+  expect(stale[0]).toMatchObject({ file: row.file, scope: "file", matched: 0 });
+});
+
+test("CLI fails a skill file that names a role id and passes its pointer rewrite", () => {
   const { scanned, options, allow } = routingFixture();
   allow([]);
   const run = () => spawnSync("node", [scriptPath, "--check", "--canon", options.canonPath,
     "--installed", options.installedPath, "--routing-allowlist", options.routingAllowlistPath,
     "--routing-scan", scanned], { encoding: "utf8" });
-  writeFileSync(scanned, "# Rules\nRun at most four Codex workers per lead.\n");
+  writeFileSync(scanned, "# Rules\nHand the parser to codex.implement.\n");
   const failed = run();
   expect(failed.status).toBe(1);
-  expect(JSON.parse(failed.stdout).routing.hits[0].rules).toEqual(["worker cap"]);
-  writeFileSync(scanned, "# Rules\nCodex concurrency: `/agent-routing` § Lead Topology #5.\n");
-  expect(run().status).toBe(0);
+  expect(JSON.parse(failed.stdout).routing.hits[0].rules).toEqual(["role id"]);
+  writeFileSync(scanned, "# Rules\nWho builds the parser: `/agent-routing` § Role Matrix.\n");
+  const passed = run();
+  expect(passed.status, passed.stdout + passed.stderr).toBe(0);
 });
 
 // #1576 review r1 NB2: Astra became the Codex default (owner ruling 2026-12-14), so it is a routing model name too.

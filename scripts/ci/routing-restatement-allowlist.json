@@ -1,5 +1,5 @@
 {
-  "description": "Reviewed baseline. Each row names its line by the exact trimmed text (marker) or by that text's sha256 (digest, used for every row added since #1753 so no row republishes the line); counts cap repeated content. Recorded data paths (evals, fixtures, vendored skills) are not scanned, so they need no rows. DATA, FUNCTIONAL and FALSE POSITIVE rows are text that is not a live route, each with its reason. MOVE rows (tag agent-routing-move) are live routes that /agent-routing does not hold yet; each is listed in the PR that added it and goes when its rule moves into /agent-routing. No whole-file exemptions.",
+  "description": "Reviewed baseline. A line row names its line by the exact trimmed text (marker) or by that text's sha256 (digest, used for every row added since #1753 so no row republishes the line); counts cap repeated content. A file row (scope file) exempts the exact role ids and model ids from standards/model-roles.json in one file that needs them to do its job, such as resolving a model with scripts/model-roles.mjs or pinning an agent's role; it never exempts a base-rule hit. Recorded data paths (evals, fixtures, vendored skills) are not scanned, so they need no rows. DATA, FUNCTIONAL and FALSE POSITIVE rows are text that is not a live route, each with its reason. MOVE rows (tag agent-routing-move) are live routes that /agent-routing does not hold yet; each is listed in the PR that added it and goes when its rule moves into /agent-routing.",
   "exclusions": [
     {
       "file": "skills/golem-powers/agada-bench/workflows/build-new-domain.md",
@@ -995,51 +995,55 @@
       "reason": "Review bot timing and advisory status; not an implementer/reviewer assignment.",
       "count": 1
     },
-    {
-      "file": "skills/golem-powers/golem-install/references/wizard.md",
-      "digest": "sha256:a2076951b4b5bea288f44d8cc2c5b869d5482590b154c8a6b1add86bbc707a67",
-      "class": "FUNCTIONAL",
-      "reason": "Describes which roles the installer writes into the rendered Codex config; changing it would misdescribe the tool.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/pr-loop/references/merge-and-verification.md",
-      "digest": "sha256:dec8c4c777621c1eaa4ed813cf48962edb6c5091ecec53cc60b7a9bd65a37bce",
-      "class": "MOVE",
-      "tag": "agent-routing-move",
-      "reason": "Menu-bar visual QA goes to Codex computer use; /agent-routing has no menu-bar rule yet (rules to move, owner ruling 23 Dec 2026).",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/weave/references/outputs-and-coordination.md",
-      "digest": "sha256:2956edf058b4ee4b7f1c02629444b2d1b1d7d66220e804200dfcf7156cc1b48c",
-      "class": "MOVE",
-      "tag": "agent-routing-move",
-      "reason": "Same menu-bar computer-use rule as pr-loop; /agent-routing has no menu-bar rule yet.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/research-lifecycle/SKILL.md",
-      "digest": "sha256:5857a75047121c5fec10297417f70a9d256c7119e952c2599711c03259641a62",
-      "class": "MOVE",
-      "tag": "agent-routing-move",
-      "reason": "Research adjudicator route and cross-family rule; not in /agent-routing yet.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/research-lifecycle/references/coordinator.md",
-      "digest": "sha256:1d0da9a602f3969a7f50ae59f80e4fec7114e0f133edd480cbb856ba61b4c497",
-      "class": "MOVE",
-      "tag": "agent-routing-move",
-      "reason": "Research verifier concurrency cap; /agent-routing has no research verifier cap yet.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/qa-video/SKILL.md",
-      "digest": "sha256:8d21cf6e9618897382a6423de521bea98b8b7623b97c15988a194e5bdfa7435a",
-      "class": "DATA",
-      "reason": "Names retired qa-video defaults so readers do not revive them; assigns no current route.",
-      "count": 1
-    }
+    { "file": "skills/golem-powers/agada-bench/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the cascade adjudicator's model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/agada-bench/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude adapter: the run command resolves its model with scripts/model-roles.mjs, and the receipt records the role." },
+    { "file": "skills/golem-powers/agada-bench/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Codex adapter: the run command resolves its model with scripts/model-roles.mjs, and the receipt records the role." },
+    { "file": "skills/golem-powers/agada-bench/workflows/pending-rt-routing.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Points to /agent-routing, then resolves the adjudicator's model with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/cmux-agents/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Points to /agent-routing for which work a Gemini pane takes, then resolves the launcher tier from the role." },
+    { "file": "skills/golem-powers/cmux-agents/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude launcher adapter: resolves the alias or model for each launch with scripts/model-roles.mjs; the role-use cell points to /agent-routing." },
+    { "file": "skills/golem-powers/cmux-agents/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Codex launcher adapter: resolves the model with scripts/model-roles.mjs codex.implement." },
+    { "file": "skills/golem-powers/cmux-agents/adapters/gemini-agy.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Gemini launcher adapter: resolves the launcher tier with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/coach/agents/coach-mail.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/codex-workflows/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the Codex model through scripts/model-roles.mjs --stable." },
+    { "file": "skills/golem-powers/codex-workflows/workflows/agent.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Says which role the runner resolves when no model is passed." },
+    { "file": "skills/golem-powers/codex-workflows/workflows/parallel.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Says which role the runner resolves when no model is passed." },
+    { "file": "skills/golem-powers/codex-workflows/workflows/pipeline.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Says which role the runner resolves when no model is passed." },
+    { "file": "skills/golem-powers/collab-monitor/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Points to /agent-routing, then resolves the watcher's model with scripts/model-roles.mjs --use watcher." },
+    { "file": "skills/golem-powers/convention-audit/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Describes the role the runner resolves for its workers (listed under rules to move in #1753)." },
+    { "file": "skills/golem-powers/cursor-workflows/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the Grok role from standards/model-roles.json and matches it against the live catalog." },
+    { "file": "skills/golem-powers/golem-install/references/wizard.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Installer reference: names the role the installed watcher resolves." },
+    { "file": "skills/golem-powers/large-plan/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the watcher's model with scripts/model-roles.mjs --use watcher." },
+    { "file": "skills/golem-powers/large-plan/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude adapter: names the role each Agent child resolves, and resolves the watcher with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/large-plan/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Codex adapter: resolves the watcher's model with scripts/model-roles.mjs --use watcher." },
+    { "file": "skills/golem-powers/large-plan/workflows/collab.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Collab template: the worker table records each worker's resolved role." },
+    { "file": "skills/golem-powers/large-plan/workflows/implementer.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the brain-worker alias with scripts/model-roles.mjs before sending them." },
+    { "file": "skills/golem-powers/large-plan/workflows/scaffold.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Plan template: records the resolved role and model of each gatherer, and resolves the brain-worker alias." },
+    { "file": "skills/golem-powers/orc/agents/brain-worker.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: callers resolve its model alias with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/orc/agents/deploy-local-prod.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/orc/agents/orc-helper.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/orc/agents/templates/entity-grill.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent template: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/orc/agents/templates/orc.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent template: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/plan-council/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role each council seat resolves; models come from scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/plan-council/references/seat-briefs.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Seat briefs: each seat pins its model with scripts/model-roles.mjs <role>." },
+    { "file": "skills/golem-powers/plan-council/workflows/run-council.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Launch table: resolves each seat's model with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/pr-loop/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role a bounded watcher child resolves outside T3." },
+    { "file": "skills/golem-powers/pr-loop/references/review-loop.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the watcher's model with scripts/model-roles.mjs --use watcher." },
+    { "file": "skills/golem-powers/qa-video/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the judge and reader models from standards/model-roles.json and passes them to delegate_task." },
+    { "file": "skills/golem-powers/qa-video/agents/qa-video-runner.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role, and the role its readers pin from standards/model-roles.json." },
+    { "file": "skills/golem-powers/qa-video/agents/video-gems.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role, and the role its leaves pin." },
+    { "file": "skills/golem-powers/qa-video/agents/visual-gatherer.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role, and the role the parent pins from standards/model-roles.json." },
+    { "file": "skills/golem-powers/qa-video/references/t3-image-reader.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the reader's model from standards/model-roles.json." },
+    { "file": "skills/golem-powers/qa-video/workflows/process.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role its delegate_task readers are pinned to." },
+    { "file": "skills/golem-powers/repogolem/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Launcher skill: resolves each launcher's model with scripts/model-roles.mjs <role>." },
+    { "file": "skills/golem-powers/research-lifecycle/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the coordinator and verifier roles it names from standards/model-roles.json (their routes are listed under rules to move in #1753)." },
+    { "file": "skills/golem-powers/research-lifecycle/references/coordinator.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the verifier and escalation roles from standards/model-roles.json (routes listed under rules to move in #1753)." },
+    { "file": "skills/golem-powers/session-handoff/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the continuation's model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/skill-creator/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role each kind of eval test resolves; models come from standards/model-roles.json." },
+    { "file": "skills/golem-powers/skill-creator/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude adapter: resolves the alias or model with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/skill-creator/agents/session-miner.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: resolves the parent model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/skill-creator/workflows/live-eval.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the visible lane's model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/skill-creator/workflows/mine-session.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the spawned miner's model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/t3-visuals/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role whose model writes the narration, so the writer is pinned by role, not by a model name." },
+    { "file": "skills/golem-powers/t3-visuals/workflows/explainer.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role whose model writes the narration, so the writer is pinned by role, not by a model name." }
   ]
 }

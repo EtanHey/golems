@@ -145,134 +145,39 @@ function compareCanonDrift(options = {}) {
 
 const routingHome = "routing lives in /agent-routing; models in standards/model-roles.json";
 
-// Skill instruction files (--routing-scan) get the skill rules below; the canon block keeps the
-// base rules. A false alarm blocks a PR and a miss costs a review comment, so the skill rules only
-// take shapes that are almost never innocent (lead ruling on #1753, round 1):
-//   1. a table row or label that pairs a kind of work with a vendor or role id;
-//   2. a role id given a job;
-//   3. a vendor as the plain present-tense subject of implements/gathers, or starting the clause
-//      before builds/reviews plus an object with an article ("Codex builds the fix"), or as the
-//      target of assign/send/delegate/route ... to, also across one line break;
-//   4. a cap that counts the workers themselves, with the crew noun ending the phrase.
-// When in doubt a rule does not fire (lead ruling on #1753, round 2).
-// A citation in the same sentence excuses nothing; a line is history only when it opens as history.
-// Letters outside escapes and classes match either case, so the verbs stay case-blind while vendor stays exact.
-const anyCase = source => source.replace(/\\.|\[[^\]]*\]|[a-z]/g, part => /^[a-z]$/.test(part) ? `[${part}${part.toUpperCase()}]` : part);
-// Case matters: "the cursor targets" or "sol" in prose is not a vendor; role ids stay lowercase.
-// A name followed by a path or file part (`CLAUDE.md`, `Codex/hooks`) is a file, not a worker.
-const vendorName = String.raw`(?:Claude|Codex|Cursor|Gemini|Grok|Neon|Antigravity|Opus|Sonnet|Haiku|Fable|Sol|Astra|Terra|Luna|Daybreak|CLAUDE|CODEX|CURSOR|GEMINI|GROK|NEON)(?![./]\w)`;
-const roleId = String.raw`(?:claude|codex|gemini|cursor)\.[a-z]+(?:\.[a-z]+)*`;
-const who = String.raw`\b(?:${vendorName}|${roleId})\b`;
-const vendor = new RegExp(who);
-// Whitespace inside one paragraph: spaces, or one line break.
-const gap = String.raw`(?:[ \t]+(?:\n[ \t]*)?|\n[ \t]*)`;
-const count = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)`;
-const crew = String.raw`(?:workers?|child(?:ren)?|seats?|lead tracks?|leads?|sub-?agents?|reviewers?|panes?|gatherers?|verifiers?|implementers?|builders?)`;
-const crewModifier = String.raw`(?:${vendorName}|${roleId}|concurrent|parallel|running|visible|cheap|fresh|brain-worker|worker|verifier|reviewer)`;
-// Kinds of work as nouns: a verb such as "verify" or "audit" in a table cell is an instruction, not a role.
-const work = String.raw`(?:build|builders?|implementers?|implementation|review|reviewers?|gather|gatherers?|recon|auditors?|judges?|verifiers?)`;
-const workLabel = new RegExp(String.raw`^\s*(?:[-*+]|\d+[.)])?\s*\**${anyCase(work)}\**\s*:\**[^\n]*?${who}`);
-const workCell = new RegExp(String.raw`\b${anyCase(work)}\b`);
-// What "send/assign/delegate/route ... to <vendor>" must carry to be a route: a piece of work.
-// Sending a prompt or a file to a product is tool use.
-const workObject = String.raw`(?:fix(?:es)?|tasks?|work|QA|chores?|jobs?|PRs?|pull${gap}requests?|reviews?|builds?|implementation|gathers?|recon|slices?|phases?|lanes?|bugs?|issues?|tickets?|it|them|everything)`;
-const filler = String.raw`(?:${gap}[\w/'’,-]+){0,3}?`;
-const adverb = String.raw`(?:${gap}${anyCase("(?:always|only|also|then|now|still|never)")})?`;
-// The start of a clause: a line (after any list, quote, table or bold marker), a sentence end,
-// or a clause word such as "then" or "when". A vendor after any other word ("Download Codex
-// builds") is a modifier, not a subject.
-const clauseStart = String.raw`(?<=(?:^|\n)[ \t]*(?:(?:[-*+>|]|\d+[.)])[ \t]+)?(?:\*\*)?|[.;:!?|][ \t]+(?:\*\*)?|\b${anyCase("(?:then|so|but|while|where|when|once|if)")}${gap})`;
-// An object that opens with an article, a quantifier or a possessive.
-const determiner = anyCase("(?:the|a|an|this|that|these|those|each|every|all|any|both|its|their|our|your|his|her|my)");
-const skillRules = [
-  // "implements" and "gathers" are almost never nouns after a vendor; "Codex implements are"
-  // still reads as a noun and stays legal.
-  ["vendor does work", new RegExp(String.raw`${who}${adverb}${gap}${anyCase("(?:implements|gathers)")}\b(?!${gap}(?:are|were|is|was|have|had|ship(?:ped)?|land(?:ed)?|fail(?:ed)?|of|from|and|or|page|list)\b|[.!?](?:\s|$))`, "g")],
-  // "builds" and "reviews" are common nouns after a vendor ("Download Codex builds", "Claude
-  // reviews were advisory"), so they count only with the vendor starting the clause and an
-  // object with an article or possessive after them: "Codex builds the fix".
-  ["vendor does work", new RegExp(String.raw`${clauseStart}${who}${adverb}${gap}${anyCase("(?:builds|reviews)")}${gap}${determiner}\b(?!${gap}${anyCase("same")}\b)${gap}\w`, "g")],
-  ["vendor does work", new RegExp(String.raw`\b${anyCase("use")}${gap}${who}${gap}${anyCase("to")}${gap}${anyCase("(?:build|implement|review|gather)")}\b`, "g")],
-  ["work sent to a vendor", new RegExp(String.raw`\b${anyCase(String.raw`(?:assign(?:s|ed|ing)?|send(?:s|ing)?|delegat(?:e|es|ed|ing)|rout(?:e|es|ed|ing))`)}\b(?:${filler}${gap}${anyCase(workObject)}\b${filler})?${gap}${anyCase("to")}${gap}(?:${anyCase("(?:a|an|the|one|fresh|new|cheap|visible)")}${gap})*${who}`, "g")],
-  // The count must be of the agents themselves: the crew noun ends the phrase (punctuation, an
-  // opening parenthesis, a line end, a paragraph end) or is followed by "at once", "at a time",
-  // "in parallel", "running", "per <unit>" or "in one message". "two worker retries" and
-  // "two worker logs" count something else.
-  ["worker cap", new RegExp(String.raw`(?:\b${anyCase("(?:at most|max(?:imum)?|up to|no more than)")}${gap}|≤\s*|<=\s*)${anyCase(count)}${gap}(?:${anyCase(crewModifier)}${gap}){0,2}${anyCase(crew)}\b(?=[ \t]*(?:[.,;:!?()\]|—]|\n[ \t]*\n|\n?[ \t]*$)|${gap}${anyCase(String.raw`(?:(?:run(?:ning)?${gap})?(?:at once|at a time|in parallel)|running|per${gap}\w|in${gap}(?:one|a|each|the same)${gap}(?:message|turn|batch|wave)\b)`)})`, "g")],
-];
-const roleJob = /\b(?:build\w*|plumbing|record(?:er|ers|ing)|tester|readers?|verifiers?|judges?|gather\w*|taste|recon\w*)\b/i;
-// Only a line that opens as history records the past ("Historical ...", "Superseded ...",
-// "Evidence (...):", "Why: ..."), and so does a quote under such a line.
-const historical = /^\s*(?:[-*>]\s*)?\**(?:historical|history|superseded|withdrawn|evidence|why)\b/i;
-// Recorded data (eval results, fixtures, vendored skills) is not a live instruction.
-const dataPath = /\/(?:evals|fixtures)\/|\/skills\/vendor\//;
-
-function skillText(text) {
-  // Blank out what the wider rules never read: frontmatter, fences, inline code (role ids stay),
-  // history lines and quotes under them. Lengths are kept so offsets still map to lines.
-  const blank = s => s.replace(/[^\n]/g, " ");
-  const lines = text.split("\n");
-  let fence = null, quotedHistory = false, front = lines[0] === "---";
-  return lines.map((line, index) => {
-    if (front) { if (index > 0 && line === "---") front = false; return blank(line); }
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (fence) { if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null; return blank(line); }
-    if (marker) { fence = marker[1]; return blank(line); }
-    const quote = /^\s*>/.test(line);
-    if (!quote && line.trim()) quotedHistory = historical.test(line); // a blank line keeps the quote's intro
-    if (historical.test(line) || (quote && quotedHistory)) return blank(line);
-    // A command, path, flag or assignment in backticks is run-time text; a lone word or number
-    // (a role id, `4`, `xhigh`) is read as prose so a policy literal cannot hide in backticks.
-    // Text in double quotes on one line is somebody's words (a trigger phrase, a log line, a quote),
-    // not this skill's instruction.
-    return line.replace(/`([^`\n]*)`/g, (span, inner) =>
-      /^[A-Za-z0-9][\w.+-]*$/.test(inner) && !inner.includes("_") && !/\.(?:md|json|jsonl|m?js|ts|py|sh|toml|ya?ml|txt)$/i.test(inner) ? ` ${inner} ` : blank(span))
-      .replace(/"[^"\n]*"|“[^”\n]*”/g, blank);
-  }).join("\n");
-}
-
-// Sentences for the wider rules: a block line (table row, heading, list item, quote) or a blank
-// line starts a new one; a sentence end needs following space, so `usage.json` stays whole.
-function skillClauses(text) {
-  const clauses = [];
-  let start = 0;
-  const lines = text.split("\n");
-  let index = 0;
-  lines.forEach((line, i) => {
-    const next = lines[i + 1];
-    const breaks = next === undefined || !next.trim() || !line.trim() || /^\s*(?:\||#|[-*+]\s|\d+[.)]\s|>)/.test(next);
-    index += line.length + 1;
-    if (breaks) { clauses.push(...splitSentences(text.slice(start, index), start)); start = index; }
-  });
-  return clauses;
-}
-function splitSentences(block, base) {
-  const out = [];
-  let start = 0;
-  for (const end of block.matchAll(/[.;!?](?=\s|$)/g)) {
-    out.push({ text: block.slice(start, end.index + 1), index: base + start });
-    start = end.index + 1;
+// Skill files also fail on an exact role id or model id from standards/model-roles.json
+// (owner ruling, 23 Dec 2026: routing lives only in /agent-routing). Both lists are read from
+// that file, so nothing is typed twice. An exact token cannot be mistaken for prose; prose about
+// who does what is the reviewer's to judge (pr-loop review checklist), not a regex's.
+const modelRolesPath = path.join(repoRoot, "standards", "model-roles.json");
+export const EXACT_RULES = ["role id", "model id"];
+let exactTokens;
+function exactTokenPatterns() {
+  if (!exactTokens) {
+    const { roles } = JSON.parse(readFileSync(modelRolesPath, "utf8"));
+    const escape = token => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // Longest first, and not part of a longer id or word: `claude.judgment` but not `claude.judgment.x`.
+    const pattern = tokens => new RegExp(String.raw`(?<![\w.-])(?:${[...new Set(tokens)].sort((a, b) => b.length - a.length).map(escape).join("|")})(?![\w-]|\.\w)`, "g");
+    const models = Object.values(roles).map(role => role?.model).filter(model => typeof model === "string" && model.trim());
+    exactTokens = [["role id", pattern(Object.keys(roles))], ["model id", pattern(models)]];
   }
-  if (block.slice(start).trim()) out.push({ text: block.slice(start), index: base + start });
-  return out;
+  return exactTokens;
 }
+// Recorded data in a skill (eval results, fixtures, vendored skills) is not a live instruction.
+const dataPath = /\/(?:evals|fixtures)\/|\/skills\/vendor\//;
 
 export function scanRouting(text, filePath, offset = 0, { skill = false } = {}) {
   const normalized = canonicalPath(filePath).replaceAll("\\", "/");
   if (/\/skills\/golem-powers\/agent-routing\//.test(normalized) ||
       /\/standards\/model-roles[^/]*\.json$/.test(normalized)) return [];
-  // Recorded data in a skill (eval results, fixtures, vendored skills) is not a live instruction:
-  // a model name in a results table or a ballot fixture routes nothing.
+  // A model name in a results table or a ballot fixture routes nothing.
   if (skill && dataPath.test(normalized)) return [];
   const hits = new Map();
-  const lineOf = index => text.slice(0, index).split("\n").length;
   const add = (index, rule) => {
-    const line = lineOf(index) + offset;
+    const line = text.slice(0, index).split("\n").length + offset;
     const hit = hits.get(line) ?? { path: filePath, line, message: `${filePath}:${line}: ${routingHome}`, rules: [] };
-    if (rule && !hit.rules.includes(rule)) {
-      hit.rules.push(rule);
-      hit.message = `${filePath}:${line}: restated route (${hit.rules.join(", ")}); ${routingHome}`;
-    }
+    if (rule && !hit.rules.includes(rule)) hit.rules.push(rule);
+    hit.base ||= !rule;
     hits.set(line, hit);
   };
   const models = /\b(?:Opus|Sonnet|Haiku|Fable|Sol|Astra|Luna|Terra|Daybreak)\b|\bgpt-\d|\bclaude-(?:opus|sonnet|haiku|fable)\b|\bBlue\b(?=[^\n.;]*\bmodel\b)|\bmodel\b[^\n.;]*\bBlue\b/gi;
@@ -284,32 +189,12 @@ export function scanRouting(text, filePath, offset = 0, { skill = false } = {}) 
       add(clause.index + actor.index);
     }
   }
-  if (skill) {
-    const prose = skillText(text);
-    for (const [rule, pattern] of skillRules) for (const match of prose.matchAll(pattern)) add(match.index, rule);
-    let index = 0;
-    for (const line of prose.split("\n")) {
-      if (/^\s*\|/.test(line) && !/^\s*\|[\s|:-]*$/.test(line)) {
-        // A table row pairs work and worker when a short cell names a kind of work and another short
-        // cell a vendor or role id (`| Build | Codex |`). Long cells are prose: a symptom, a cause, a fix.
-        const cells = line.split("|").slice(1, -1);
-        const words = cell => cell.replace(/^\s*\d+[.)]/, "").split(/[\s/,]+/).filter(word => /\w/.test(word)).length;
-        const workAt = cells.findIndex(cell => words(cell) <= 4 && workCell.test(cell.replace(new RegExp(roleId, "g"), " ")));
-        const whoAt = cells.findIndex((cell, at) => at !== workAt && words(cell) <= 6 && vendor.test(cell));
-        if (workAt >= 0 && whoAt >= 0) add(index, "work paired with a vendor");
-      } else if (workLabel.test(line)) add(index, "work paired with a vendor");
-      index += line.length + 1;
-    }
-    for (const clause of skillClauses(prose)) {
-      // A role id such as codex.implement or gemini.gather.text names a role; its own words
-      // (implement, gather, verifier) do not give it a job. Same length keeps offsets.
-      const words = clause.text.replace(new RegExp(String.raw`\b(claude|codex|gemini|cursor)((?:\.[a-z]+)+)`, "g"),
-        (_, name, rest) => name + " ".repeat(rest.length));
-      if (!roleJob.test(words)) continue;
-      for (const match of clause.text.matchAll(new RegExp(String.raw`\b${roleId}\b`, "g"))) add(clause.index + match.index, "role given work");
-    }
-  }
-  return [...hits.values()].sort((a, b) => a.line - b.line).map(({ rules, ...hit }) => rules.length ? { ...hit, rules } : hit);
+  if (skill) for (const [rule, pattern] of exactTokenPatterns()) for (const match of text.matchAll(pattern)) add(match.index, rule);
+  // A hit from the exact rule names it (and says when the base rules hit the same line); a hit
+  // from the base rules alone looks as it always has.
+  return [...hits.values()].sort((a, b) => a.line - b.line).map(({ rules, base, ...hit }) => rules.length
+    ? { ...hit, message: `${hit.path}:${hit.line}: exact ${rules.join(" and ")}; ${routingHome}`, rules, ...(base ? { base } : {}) }
+    : hit);
 }
 
 function routingAllowlist(options) {
@@ -318,21 +203,26 @@ function routingAllowlist(options) {
   if (!Array.isArray(exclusions)) throw new Error("routing allowlist requires exclusions array");
   const seen = new Set();
   return exclusions.map((row) => {
-    // A row names its line by the exact trimmed text (marker) or by that text's sha256 (digest),
-    // so a row never has to republish the line it exempts.
+    // A line row names its line by the exact trimmed text (marker) or by that text's sha256
+    // (digest), so a row never has to republish the line it exempts. A file row (scope "file")
+    // exempts every exact role id or model id in a file that needs them to do its job, such as
+    // one that resolves a model with the script; it never exempts a base-rule hit.
+    const fileRow = row?.scope === "file";
     const marker = row && typeof row.marker === "string" && row.marker.trim() && !/[\r\n]/.test(row.marker) && row.marker === row.marker.trim();
     const digest = row && typeof row.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(row.digest);
     if (!row || typeof row.file !== "string" || !/^skills\/.+\.md$/.test(row.file) ||
         row.file.split("/").some(part => part === ".." || part === "." || !part) || row.file.includes("\\") ||
-        marker === digest || ("marker" in row && !marker) || ("digest" in row && !digest) ||
+        ("scope" in row && !fileRow) ||
+        (fileRow ? "marker" in row || "digest" in row || "count" in row
+          : marker === digest || ("marker" in row && !marker) || ("digest" in row && !digest) ||
+            !Number.isSafeInteger(row.count) || row.count < 1) ||
         typeof row.reason !== "string" || !row.reason.trim() ||
         !["MOVE", "DATA", "FUNCTIONAL", "FALSE POSITIVE"].includes(row.class) ||
-        !Number.isSafeInteger(row.count) || row.count < 1 ||
         (row.class === "MOVE" ? row.tag !== "agent-routing-move" : row.tag !== undefined)) {
-      throw new Error("routing allowlist requires a skill file, exactly one of an exact line marker or a sha256:<hex> digest of it, reason, class, positive count and MOVE tag agent-routing-move only");
+      throw new Error("routing allowlist requires a skill file, a reason, a class, a MOVE tag agent-routing-move only, and either scope \"file\" alone or exactly one of an exact line marker or a sha256:<hex> digest of it with a positive count");
     }
-    const key = JSON.stringify([row.file, row.marker ?? row.digest]);
-    if (seen.has(key)) throw new Error(`routing allowlist duplicate: ${row.file}: ${row.marker ?? row.digest}`);
+    const key = JSON.stringify([row.file, fileRow ? "scope:file" : row.marker ?? row.digest]);
+    if (seen.has(key)) throw new Error(`routing allowlist duplicate: ${row.file}: ${fileRow ? "scope file" : row.marker ?? row.digest}`);
     seen.add(key);
     return { ...row, path: path.resolve(options.routingRoot ?? repoRoot, row.file), used: 0 };
   });
@@ -358,18 +248,23 @@ export function lintCanonDrift(options = {}) {
     for (const hit of scanRouting(text, filePath, 0, { skill: true })) {
       const marker = lines[hit.line - 1].trim();
       const digest = `sha256:${sha256(marker)}`;
-      const row = allowlist.find(row => row.path === filePath && (row.marker === marker || row.digest === digest) && row.used < row.count);
+      const exactOnly = hit.rules && !hit.base;
+      const row = allowlist.find(row => row.path === filePath && row.scope !== "file" && (row.marker === marker || row.digest === digest) && row.used < row.count) ??
+        (exactOnly ? allowlist.find(row => row.path === filePath && row.scope === "file") : undefined);
       if (row) {
         row.used += 1;
         exemptions.push({ ...hit, class: row.class, reason: row.reason, ...(row.tag ? { tag: row.tag } : {}) });
       } else hits.push(hit);
     }
   }
-  // All rows must still exempt the declared number of actual hits. This also catches
-  // deleted files, omitted scan paths, and markers that remain but no longer route.
-  const stale = allowlist.filter(row => row.used !== row.count).map(row => ({
-    file: row.file, ...(row.marker ? { marker: row.marker } : { digest: row.digest }), expected: row.count, matched: row.used,
-    message: `${row.file}: stale routing allowlist marker (expected ${row.count}, matched ${row.used})`,
+  // Every line row must still exempt the declared number of actual hits, and every file row at
+  // least one. This also catches deleted files, omitted scan paths, and lines that no longer hit.
+  const stale = allowlist.filter(row => row.scope === "file" ? row.used === 0 : row.used !== row.count).map(row => ({
+    file: row.file, ...(row.scope === "file" ? { scope: "file" } : row.marker ? { marker: row.marker } : { digest: row.digest }),
+    ...(row.scope === "file" ? {} : { expected: row.count }), matched: row.used,
+    message: row.scope === "file"
+      ? `${row.file}: stale routing allowlist file row (no exact role id or model id left)`
+      : `${row.file}: stale routing allowlist marker (expected ${row.count}, matched ${row.used})`,
   }));
   result.routing = { hits, count: hits.length, exemptions, stale };
   if (hits.length || stale.length) Object.assign(result, { status: "routing-drift", ok: false, exitCode: 1 });
