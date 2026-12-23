@@ -5,10 +5,8 @@ An Antigravity thread runs with no guard hooks, so its brief is the only thing
 between it and a secrets file, an install, a build or a dev server. This gate
 reads the dispatch text plus the brief files it names and refuses the dispatch
 when any of them (1) names a secrets file, (2) asks for an install, (3) asks for
-a build, (4) asks for a dev server, or (5) lacks the hard-rules block. One use may
-build, Neon's throwaway proof of a speed-up (use 6): it is refused instead when (6)
-it misses one of that use's conditions (speedup_proof.py). Contract: ../SKILL.md.
-Secrets come from secret-read-guard/secret-files.json only.
+a build, (4) asks for a dev server, or (5) lacks the hard-rules block. Neon's
+throwaway proof (use 6) may build when it is (6) complete. Contract: ../SKILL.md. Secrets come from secret-read-guard/secret-files.json only.
 """
 import os
 import sys
@@ -20,12 +18,11 @@ import importlib.util
 import json
 import re
 import stat
+from datetime import datetime
+from hashlib import sha256
 
 SKILLS_DIR = os.path.dirname(os.path.dirname(_HERE))
 HARD_RULES = os.path.join(SKILLS_DIR, "agent-routing", "references", "antigravity-hard-rules.md")
-SPEEDUP_PROOF = os.path.join(_HERE, "speedup_proof.py")
-# Every way speedup_proof.py lets a brief call itself a throwaway proof holds one of these.
-PROOF_HINTS = ("throw", "dispos", "discard", "merge", "delete", "binned", "scrap")
 SECRET_PATHS = os.path.join(SKILLS_DIR, "secret-read-guard", "hooks", "secret_paths.py")
 # Hook input is always parsed up to this bound, about twice the largest batch the
 # T3 schema allows (20 create_threads entries x 120,000 characters, each at most
@@ -107,8 +104,18 @@ CHECKS = {
     3: "asks for a build",
     4: "asks for a dev server",
     5: "lacks the hard-rules block",
-    6: "is a throwaway proof (use 6) that misses a condition",
+    6: "is a throwaway proof (use 6) that is not complete",
 }
+
+# The one use that may build: Neon's throwaway proof (agent-routing, Antigravity use 6).
+# It is recognised by one fixed line and needs four fixed things, never by its prose.
+USE_LINE = "This is a throwaway proof of a speed-up (Antigravity use 6)."
+BASELINE = "Baseline, measured"
+PROOF_FORM = (f" Only Neon's throwaway proof of a speed-up may build. Its brief passes with a Neon model on the dispatch "
+              f"(gemini-4-neon) and these three lines:\nRead and follow {HARD_RULES}\n{USE_LINE}\n{BASELINE} today: 840 ms.")
+PROOF_COMMANDS = [re.compile(p) for p in (
+    r"\bgit\s+push\b", r"\bgh\s+pr\s+create\b", r"\brm\s+(?:-\S+\s+)*(?:-\w*[rR]\w*|--recursive)\b")]
+LINE_MARKS = re.compile(r"^\s*(?:(?:[-+*>]|\d+[.)])\s+)*")
 
 
 class Refusal(Exception):
@@ -132,8 +139,6 @@ def ledger(entry):
 
 
 def deny(reason, text="", rule="brief"):
-    from datetime import datetime  # here, not at the top: only a refusal needs them, and an allow should not wait
-    from hashlib import sha256
     ledger({"ts": datetime.now().astimezone().isoformat(), "rule": rule,
             "input_sha256": sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()})
     message = f"Blocked: ANTIGRAVITY-BRIEF-GATE refused this Antigravity dispatch. {reason}"
@@ -144,17 +149,13 @@ def deny(reason, text="", rule="brief"):
     return 2
 
 
-def load_module(name, path, what):
-    spec = importlib.util.spec_from_file_location(name, path)
+def load_secret_list(home):
+    spec = importlib.util.spec_from_file_location("antigravity_brief_gate_secret_paths", SECRET_PATHS)
     if spec is None or spec.loader is None:
-        raise Refusal(f"{what} could not be loaded")
+        raise Refusal("the secret-read-guard list could not be loaded")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
-
-
-def load_secret_list(home):
-    return load_module("antigravity_brief_gate_secret_paths", SECRET_PATHS, "the secret-read-guard list").load(home)
+    return module.load(home)
 
 
 def load_marker():
@@ -247,15 +248,8 @@ def selection_ids(selection):
     return [selection.get("provider")]
 
 
-def model_of(target):
-    """The model a `target` (or its JSON text) or a `modelSelection` names, else None."""
-    if isinstance(target, str):
-        target = json.loads(target)
-    return target.get("model") if isinstance(target, dict) else None
-
-
 def dispatches(tool, tool_input):
-    """(provider ids, text, model) for each child this call starts."""
+    """(provider ids, text, target or modelSelection) for each child this call starts."""
     if not isinstance(tool_input, dict):
         raise ValueError("tool_input must be an object")
     if tool == "create_threads":
@@ -265,14 +259,16 @@ def dispatches(tool, tool_input):
         for thread in threads:
             if not isinstance(thread, dict):
                 raise ValueError("each thread must be an object")
-            target = thread.get("target")
-            yield target_ids(target), thread.get("prompt"), model_of(target)
+            yield target_ids(thread.get("target")), thread.get("prompt"), thread.get("target")
     elif tool == "t3_thread_launch":
-        selection = tool_input.get("modelSelection")
-        yield selection_ids(selection), tool_input.get("message"), model_of(selection) if isinstance(selection, dict) else None
+        yield selection_ids(tool_input.get("modelSelection")), tool_input.get("message"), tool_input.get("modelSelection")
     else:
-        target = tool_input.get("target")
-        yield target_ids(target), tool_input.get("task"), model_of(target)
+        yield target_ids(tool_input.get("target")), tool_input.get("task"), tool_input.get("target")
+
+
+def model_of(target):
+    target = json.loads(target) if isinstance(target, str) else target
+    return target.get("model") if isinstance(target, dict) else None
 
 
 def is_antigravity(ids):
@@ -363,24 +359,27 @@ def first_hit(patterns, text):
     return None
 
 
-def judge_proof(sources, model, failed):
-    """Use 6, Neon's throwaway proof, may build: swap check 3 for that use's own
-    conditions. A Claude model on this provider is not under use 6, so nothing
-    changes for it."""
-    if isinstance(model, str) and "claude" in model.lower():
-        return
+def proof_problem(sources, model):
+    """None unless a line is USE_LINE; else what this throwaway proof lacks or orders ("" when complete)."""
+    if not any(USE_LINE.lower() in source.lower() for source in sources):
+        return None
+    raw = [line.strip() for source in sources for line in source.splitlines()]
+    lines = [LINE_MARKS.sub("", line).strip(" \t*_`").lower() for line in raw]
+    if USE_LINE.lower() not in lines:
+        return None
     with open(HARD_RULES, encoding="utf-8") as stream:
-        hard_rules = stream.read()
-    lowered = [source.lower() for source in sources if source != hard_rules]
-    if not any(hint in source for source in lowered for hint in PROOF_HINTS):
-        return
-    proof = load_module("antigravity_brief_gate_speedup_proof", SPEEDUP_PROOF, "the use 6 conditions")
-    if not proof.applies(sources, hard_rules, builds=3 in failed):
-        return
-    failed.pop(3, None)
-    parts = proof.missing(sources, hard_rules, model)
-    if parts:
-        failed[6] = "; ".join(parts)
+        rules = {line.strip() for line in stream}
+    problems = []
+    if not any(line.startswith(BASELINE.lower()) and re.search(r"\d", line) for line in lines):
+        problems.append(f'no measured baseline: add a line "{BASELINE} today: 840 ms." with your number')
+    if not rules <= {*raw, ""}:
+        problems.append(f'not the whole hard-rules file: add the line "Read and follow {HARD_RULES}"')
+    if not (isinstance(model, str) and "neon" in model.lower()):
+        problems.append('no Neon model on the dispatch: set "model": "gemini-4-neon"')
+    order = first_hit(PROOF_COMMANDS, "\n".join(line for line in raw if line not in rules))
+    if order:
+        problems.append(f'it names "{order}", which a proof never runs: drop that line')
+    return "; ".join(problems)
 
 
 def judge(text, cwd, home, secrets, marker, model=None):
@@ -397,7 +396,11 @@ def judge(text, cwd, home, secrets, marker, model=None):
                 failed[number] = hit
     if not any(line.strip() == marker for source in sources for line in source.splitlines()):
         failed[5] = "no marker line"
-    judge_proof(sources, model, failed)
+    problem = proof_problem(sources, model)
+    if problem is not None:
+        failed.pop(3, None)
+        if problem:
+            failed[6] = problem
     return failed
 
 
@@ -439,37 +442,32 @@ def main():
         if not match:
             print("{}")
             return 0
-        children = [(ids, body, model) for ids, body, model in dispatches(match.group(1), payload.get("tool_input"))
-                    if is_antigravity(ids)]
+        children = [(body, model_of(target)) for ids, body, target
+                    in dispatches(match.group(1), payload.get("tool_input")) if is_antigravity(ids)]
         if not children:
             print("{}")
             return 0
-        text = "\n".join(body for _, body, _ in children if isinstance(body, str))
+        text = "\n".join(body for body, _ in children if isinstance(body, str))
         home = os.path.normpath(os.environ.get("HOME") or os.path.expanduser("~"))
         cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
         secrets = load_secret_list(home)
         marker = load_marker()
         failed = {}
-        for _, body, model in children:
+        for body, model in children:
             for number, hit in judge(body, cwd, home, secrets, marker, model).items():
                 failed.setdefault(number, hit)
         if not failed:
             print("{}")
             return 0
         parts = "; ".join(f"{n} {CHECKS[n]} ({failed[n] if n == 6 else failed[n][:80]})" for n in sorted(failed))
-        rule = "checks-" + "".join(str(n) for n in sorted(failed))
         if list(failed) == [6]:
-            return deny(f"Failed: {parts}. Naming skills/golem-powers/agent-routing/references/"
-                        "antigravity-hard-rules.md in the task (Read and follow <its absolute path>) supplies every "
-                        "condition except the model, the use line and the baseline.", text, rule)
-        proof = (" The one build allowed is Neon's throwaway proof of a speed-up: if this is one, add the line \"This is "
-                 "a throwaway proof of a speed-up (Antigravity use 6).\"" if 3 in failed else "")
+            return deny(f"Failed: {parts}.{PROOF_FORM}", text, "checks-6")
         return deny(f"Failed: {parts}. An Antigravity child never installs, builds, runs a dev server "
                     "or touches a secrets file: drop those steps (a \"don't\" line naming one trips "
                     "this too; the hard rules already forbid them), and carry the hard rules by naming "
                     "skills/golem-powers/agent-routing/references/antigravity-hard-rules.md in the task "
-                    "(Read and follow <its absolute path>) or pasting it whole." + proof,
-                    text, rule)
+                    "(Read and follow <its absolute path>) or pasting it whole." + (PROOF_FORM if {3, 6} & set(failed) else ""),
+                    text, "checks-" + "".join(str(n) for n in sorted(failed)))
     except Refusal as exc:
         return deny(f"It could not check the brief: {exc}. Name at most {MAX_BRIEFS} readable brief "
                     f"files under {MAX_BRIEF_BYTES // 1024} KB in all.", text, "fail-closed")

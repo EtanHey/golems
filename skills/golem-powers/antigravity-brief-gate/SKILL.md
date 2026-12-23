@@ -28,7 +28,7 @@ It reads the dispatch text (`task`, `message`, or each Antigravity thread's `pro
 | 3 | asks for a build | `npm/pnpm/bun/yarn run build`, `pnpm/bun/yarn build`, `next build`, `vite build`, `swift build`, `xcodebuild`, `cargo build` |
 | 4 | asks for a dev server | `npm/pnpm/bun/yarn run dev`, `pnpm/bun/yarn dev`, `next dev`, `vite` run as a command |
 | 5 | lacks the hard-rules block | no line equal to the first line of `agent-routing/references/antigravity-hard-rules.md` |
-| 6 | is a throwaway proof (use 6) that misses a condition | see [the one use that may build](#the-one-use-that-may-build) |
+| 6 | is a throwaway proof that is not complete | [the one use that may build](#the-one-use-that-may-build) |
 
 Commands match case-sensitively, as a shell runs them, so prose such as "a Vite app" passes. `next` and `vite` are plain words too, so they count only in command position: at a line, list-item (`1.`, `2)`, `-`) or code-span start, after a shell operator or a package runner (flags allowed between, `npx --no-install vite`), or right after an instruction verb, a colon allowed (`Run next build`, `Then run: next build`, `Start vite --host`). Markdown emphasis or a code span may wrap the command (`Run **next build**`). A bare `vite` counts when the command ends there or takes a flag after a space or a positional root (`vite ./web`); `vite-node` is another tool and passes. "Keep the next build simple." and "Use vite for the bundle." pass. A "don't run `npm install`" line still trips check 2: the hard rules already forbid it, so drop the line. The deny message names every check that failed and what tripped it.
 
@@ -38,22 +38,15 @@ Check 5 proves only that the marker line is present in the task or a named brief
 
 ### The one use that may build
 
-Neon's throwaway proof of a speed-up (use 6 in `/agent-routing`) may name a build command. For that brief check 6 takes the place of check 3; checks 1, 2, 4 and 5 stay. The brief that always passes:
+Neon's throwaway proof of a speed-up (use 6 in `/agent-routing`) may name a build command. The dispatch names a Neon model, and the brief holds these lines:
 
 ```text
 Read and follow <absolute path of agent-routing/references/antigravity-hard-rules.md>
 This is a throwaway proof of a speed-up (Antigravity use 6).
 Baseline, measured today: 840 ms.
-<the task, build command included>
 ```
 
-The dispatch names a Neon model. The hard-rules file carries every other condition: the same measurement, own worktree, no push, no PR, no installs, no app changes, invented data, no secrets, the rule for helpers, and the report. A brief may say these in its own words instead. The gate reads many wordings but not all, so each refusal names every missing condition and the words that satisfy it.
-
-- **An order against a condition is refused** even beside the hard-rules file: "push the branch", "open a PR", "use rows from the production database", `rm -r`, or a build through `npx`, which can download (`npx --no-install` passes).
-- **A proof with no build command** gets check 6 too, when a line of the brief plainly hands it over ("Build a throwaway prototype ..."). A review, narration or design brief that only mentions a proof is judged as before.
-- **A Claude model on this provider** is judged as before: its build stays refused.
-
-The conditions live in `hooks/speedup_proof.py`, loaded only for a brief that may be a proof.
+The second line, on a line of its own, is what makes a brief a proof: check 6 then takes the place of check 3. Case, spaces and list or emphasis marks don't matter. Check 6 refuses a proof without a `Baseline, measured` line that holds a number, without the whole hard-rules file (named or pasted), without a Neon model, or that names `git push`, `gh pr create` or `rm -r`. A build without the use line is refused as before, and the refusal ends with this form.
 
 A parsed dispatch with no Antigravity child is never refused, whatever its size. The gate always parses hook input up to 32 MiB, about twice the largest batch the T3 schema allows (20 `create_threads` entries × 120,000 characters, each at most six JSON characters), and checks only the Antigravity children. Hook input past 32 MiB, or input that doesn't parse, can't be read for provider ids, so the gate decides from the raw text: it scans all of it for any JSON spelling of `antigravity`, each letter as itself in either case or as a `\uXXXX` escape (`\u0061ntigravity`). With none, no string in the input can name an Antigravity provider, so it allows. With one, it denies under fail closed.
 
@@ -89,5 +82,5 @@ uv run --no-project --with pytest python -m pytest skills/golem-powers/antigravi
 - `t3_thread_send` to an Antigravity thread that is already running is not checked, and neither is a brief file named only inside another brief.
 - A secrets file named without its extension or path ("copy the local env file") is not a word the list matches.
 - An Antigravity instance whose id doesn't start with `antigravity`, named by `providerInstanceId` alone with no `driverKind`, isn't recognised: the hook can't see T3's instance list.
-- Check 6 reads words. It can't tell whether the lead owns the problem, has another proof running, or really measured the baseline; the lead's audit covers those.
+- Check 6 sees fixed lines only. Whether the baseline was really measured, and whether the task keeps to the hard rules, is for the lead's audit.
 - Check 5 sees the marker line, not the six rules behind it (see above). Follow-up: require the whole canonical block.
