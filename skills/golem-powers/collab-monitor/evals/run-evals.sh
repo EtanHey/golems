@@ -172,6 +172,10 @@ run_baseline() {
 run_candidate() {
   local part_status
   /bin/bash "$SCRIPT_DIR/codex-owner.sh"
+  python3 "$SCRIPT_DIR/monitor-howto.py"
+  python3 "$SCRIPT_DIR/owner-exit.py"
+  python3 "$SCRIPT_DIR/route-contract.py"
+  /bin/bash "$SCRIPT_DIR/live-two-file-smoke.sh"
   python3 "$SCRIPT_DIR/episode-dedup.py"
   source "$SCRIPT_DIR/run-evals-parts/candidate-01.bash"
   part_status=$?

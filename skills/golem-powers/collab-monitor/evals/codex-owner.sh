@@ -38,6 +38,49 @@ named_shell codex -c '
 grep -q 'Codex seats' "$root/result"
 [[ ! -e "$MONITOR_STATE_DIR" ]]
 
+# Real argv shapes below an outer Codex. Keep both shells alive during the scan.
+mkdir -p "$root/claude-code"
+for script in claude-code/cli.js claude codex.js other; do
+  cat > "$root/$script" <<'SH'
+/bin/bash "$@" || exit $?
+if [[ -n "${EXPECT_AGENT:-}" ]]; then
+  source "$(dirname "$1")/monitor/owner.sh"
+  [[ "$(agent_name "$$")" == "$EXPECT_AGENT" ]] || exit 1
+fi
+SH
+done
+nested() {
+  named_shell codex -c '
+    (exec -a "$1" /bin/bash "$2" "$3" run --once @fixture "$4")
+    exit $?
+  ' sh "$1" "$root/$2" "$monitor" "$root/board"
+}
+for shape in node:codex.js bun:codex.js zsh:other; do
+  if [[ "$shape" == zsh:other ]]; then
+    runner=(nested zsh other)
+  else
+    runner=(named_shell "${shape%:*}" "$root/codex.js" "$monitor" run --once @fixture "$root/board")
+  fi
+  if "${runner[@]}" >"$root/result" 2>&1; then
+    echo "unexpected success under $shape" >&2
+    exit 1
+  fi
+  grep -q 'Codex seats' "$root/result"
+  [[ ! -e "$MONITOR_STATE_DIR" ]] || exit 1
+done
+failed=0
+for shape in "$root/claude/versions/2.1.357:other" node:claude-code/cli.js bun:claude node:other 2.1.357:other; do
+  case "$shape" in
+    */claude/versions/*|node:claude-code/*|bun:claude) expected=claude ;;
+    *) expected='' ;;
+  esac
+  if ! EXPECT_AGENT="$expected" nested "${shape%:*}" "${shape#*:}" >/dev/null; then
+    echo "unexpected refusal: $shape" >&2
+    failed=1
+  fi
+done
+[[ "$failed" == 0 ]] || exit 1
+
 as_agent claude run --once @fixture "$root/board"
 as_agent codex run --owner-pid "$$" --once @fixture "$root/board"
 as_agent codex run --once --legacy-cmux @fixture "$root/board"
