@@ -2,6 +2,18 @@
   "schema": 1,
   "rows": [
     {
+      "id": "guards-detached-feature-push",
+      "metric": "Source hook permits one named feature destination from detached HEAD and refuses bare, empty and protected targets",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "95f8d0c6e7ce0f5907660ea47b17894209d4bf00",
+      "fix_sha": "b26eb2e5184fb09eb402584a40a97cbcba3b4d8e",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider scripts/tests/test_block_dangerous_commands.py",
+      "timeout_s": 60
+    },
+    {
       "id": "guards-daily-refusal-accounting",
       "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
       "kind": "real",
