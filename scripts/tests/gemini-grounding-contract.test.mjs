@@ -15,10 +15,46 @@ const template = () => read("gemini-research", "references", "prompt-template.md
 const drive = () => read("drive-filing", "SKILL.md");
 const lifecycle = () => read("research-lifecycle", "SKILL.md");
 
+// A protection is pinned where the rule is stated, so a copy surviving elsewhere
+// in the file cannot stand in for one that was removed.
+const section = (text, heading) => {
+  const start = text.indexOf(`\n${heading}`);
+  assert.notEqual(start, -1, `missing section ${heading}`);
+  const rest = text.slice(start + 1);
+  const next = new RegExp(`\\n#{1,${heading.indexOf(" ")}} `);
+  const end = rest.slice(heading.length).search(next);
+  return end === -1 ? rest : rest.slice(0, heading.length + end);
+};
+const line = (text, prefix) => {
+  const found = text.split("\n").find((l) => l.startsWith(prefix));
+  assert.ok(found, `missing line ${prefix}`);
+  return found;
+};
+const callout = () => line(gemini(), "> **Grounding default");
+const curatedBullet = () => line(gemini(), "- **Curated, bounded set:**");
+const prep = () => section(gemini(), "## Grounding prep");
+const contract = () => section(drive(), "## Research grounding folder contract");
+const promptGrounding = () => section(template(), "# Grounding");
+
 test("rule 1: each research gets its own bounded folder, agents prepare it, ONLY those docs", () => {
-  assert.match(gemini(), /own Drive folder of only the documents it needs/);
-  assert.match(gemini(), /Agents prepare it, never Etan/);
-  assert.match(gemini(), /use ONLY them/);
+  // One bounded folder per research, prepared by agents.
+  const agentsPrepareOneFolder =
+    /[Aa]gents prepare ONE folder holding exactly the curated grounding\s+files(?: as `\.txt`,)?\s+with unique\s+names/;
+  for (const t of [callout(), curatedBullet(), contract()]) assert.match(t, agentsPrepareOneFolder);
+  assert.match(prep(), /prepare ONE folder holding exactly the curated grounding\s+files with unique names/);
+  assert.match(contract(), /One folder per research holds only the curated\s+documents that research needs/);
+  // Never the owner's job: they attach the prepared set, nothing more.
+  assert.match(prep(), /Preparation is the agent's job; do not emit a prompt that\s+asks Etan to collect files\./);
+  assert.match(gemini(), /fix the prepared set yourself; the owner never renames anything\./);
+  // Only those documents.
+  assert.match(curatedBullet(), /The prompt names the exact files and says to use ONLY them\./);
+  assert.match(contract(), /The prompt names exactly the manifest's files and says to use ONLY them\./);
+  assert.match(promptGrounding(), /Use ONLY the documents named below\s+for project facts\./);
+  // research-lifecycle does the preparing, so it states the same rule.
+  const preparing = section(lifecycle(), "## CURATED GROUNDING FOLDER");
+  assert.match(preparing, agentsPrepareOneFolder);
+  assert.match(preparing, /holding only the curated documents the research needs/);
+  assert.match(lifecycle(), /researcher text must not ask Etan to collect them\./);
 });
 
 test("rule 2: drive-filing owns the folder contract; both skills point at it", () => {
@@ -38,9 +74,19 @@ test("rule 3: admission table with a hard stop, plus the plan-repair sentence", 
 
 test("r2 B1: no path grounds on the shared corpus; all point at the research's own folder", () => {
   assert.doesNotMatch(gemini(), /exact document names from `Brain Drive\/03_RESEARCH\/Active\/<project>\/context\//);
-  assert.match(gemini(), /own curated folder .*R\{NN\}-grounding/);
+  const prohibition = /Do not use the shared `<project>\/context\/` corpus\./;
+  const workflow = section(gemini(), "## Default workflow: Gemini Deep Research");
+  assert.match(workflow, prohibition);
+  // The prohibition is the only place the skill may name the shared corpus path.
+  assert.doesNotMatch(gemini().replace(prohibition, ""), /<project>\/context\//);
+  assert.match(
+    workflow,
+    /curated provenance set in `Brain Drive\/03_RESEARCH\/Active\/<project>\/R\{NN\}-grounding\/`;\s+name the prepared folder/,
+  );
   assert.doesNotMatch(template(), /<canonical Drive project folder>/);
-  assert.match(template(), /own curated folder/);
+  // The researcher gets supplied files, not a folder it cannot browse.
+  assert.match(promptGrounding(), /Files supplied with this run; Drive source off\./);
+  assert.match(promptGrounding(), /Do not read the shared project corpus\./);
 });
 
 test("r2 B2: stop fires on any non-affirmative row, in template and plan-repair sentence", () => {
@@ -49,6 +95,19 @@ test("r2 B2: stop fires on any non-affirmative row, in template and plan-repair 
       assert.ok(t.includes(w), `missing ${w}`);
   assert.match(gemini(), /not an affirmative verified read/);
   assert.match(template(), /Only an affirmative, verified read passes/);
+  // Each place that states the stop lists every failing state itself.
+  assert.match(
+    template(),
+    /Any other row \(readable: no, blank, missing, empty, truncated,\s+unreadable\)\s+means that file failed/,
+  );
+  assert.match(
+    gemini(),
+    /If any read-check row is not an affirmative verified read \(readable: no, blank, missing, empty, truncated or unreadable\), output only/,
+  );
+  assert.match(
+    line(gemini(), "- **Admission table with a HARD STOP:**"),
+    /not an affirmative verified read \(no, blank, missing, empty, truncated, unreadable\) stops the run/,
+  );
 });
 
 test("r2 a: admission table is scoped to project-grounded runs", () => {
