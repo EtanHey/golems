@@ -153,6 +153,43 @@ print(sys.argv[-1] + ': Tile 25: panel open.')
     assert full[0] == 'facts Valid zero-based tiles: 0..19.'  # Unchanged for a full sheet.
     assert len(full) == 2 and 'Tile indexes are zero-based; valid range 0..19.' in full[1]
     assert not any('padding' in question for question in full)
+    assert not any('write exactly' in question for question in short)  # Tile 25 is not a padding cell.
+
+
+@pytest.mark.parametrize('adapts', [True, False])
+def test_second_attempt_gives_the_exact_words_for_padding(tmp_path, adapts):
+    dense = dense_pass(tmp_path, COLOUR.format(size='320x180', rate=30, seconds=6), [(2, 2)])
+    helper = tmp_path / 'adapting_reader.py'
+    helper.write_text(f'''import sys
+question = sys.argv[sys.argv.index('--question') + 1]
+_, _, words = question.partition('write exactly: ')
+padding = words if words and {adapts} else 'Tiles 10-19 resemble a dim void.'
+print('Coverage: 1/1; complete; 0 image findings omitted by output cap.')
+print(sys.argv[-1] + ': Tiles 0-9: panel open. ' + padding)
+''')
+    result = subprocess.run([sys.executable, BATCH, '--helper', helper, '--index', dense / 'index.tsv', '--workdir', dense,
+                             '--question', 'facts', '--timeout', '60'], capture_output=True, text=True, timeout=120)
+    full, short = sorted(json.loads(result.stdout)['sheets'], key=lambda item: item['sheet'])  # Listed as they finish.
+    assert (full['state'], full['attempts']) == ('READ', 1)
+    assert (short['state'], short['attempts']) == ('READ' if adapts else 'INVALID', 2)
+    assert short['finding'].endswith('Tiles 10-19: padding.' if adapts else 'dim void.')
+    assert result.returncode == (0 if adapts else 2)
+
+
+@pytest.mark.parametrize('tiles,answer,words', [
+    (10, 'The button in tile 12 is black.', 'Tiles 10-19: padding.'), (1, 'Tile 5 glows.', 'Tiles 1-19: padding.'),
+    (19, 'Tile 19 glows.', 'Tile 19: padding.'),
+    # Not only padding cells, or not a citation problem: the exact words would not help.
+    (10, 'Tile 12 glows. Tile 20 glows.', None), (10, 'Tile -1 glows.', None), (10, 'Tile twelve glows.', None),
+    (10, 'CONFLICT: tile 12 glows.', None), (20, 'Tile 20 glows.', None),
+])
+def test_exact_words_follow_only_a_padding_mistake(tiles, answer, words):
+    previous = batch.validate(dict(ok=True, sheet='/run/sheet_002.jpg', finding=answer), tiles)
+    assert previous['state'] == 'INVALID'
+    told = batch.tile_bounds(tiles, ' Valid 0..{}.', previous)
+    assert told.endswith('write exactly: ' + words) if words else 'write exactly' not in told
+    if words:
+        assert state('Tile 0: open. ' + words, tiles) == 'READ'
 
 
 @pytest.mark.parametrize('answer', [
@@ -281,7 +318,7 @@ def test_padding_wording_cannot_hide_an_invented_tile(claim):
     'Tiles 10-19 are blank due to padding.', 'Tiles 10-19 are black, so I ignored them.',
     'Nothing is shown in tiles 10-19.', 'The sheet ends at tile 9, leaving tiles 10-19 blank.',
     'The unused cells are tiles 10-19.', 'Tiles 10-19 are solid black with no visible content.',
-    'Tiles 0-9 show the panel; tiles 10-19 are black.', 'Tile 12 shows a black background.',
+    'Tiles 0-9 show the panel; tiles 10-19 are black.',
 ])
 def test_honest_wordings_from_review_are_read(claim):
     assert state('Tiles 0-9: panel open. ' + claim) == 'READ'
@@ -302,9 +339,58 @@ def test_invented_observations_from_review_are_rejected(claim):
     assert state('Tiles 0-9: panel open. ' + claim) == 'INVALID'
 
 
-# None of these shaped the rule's first version. The ones it got wrong did shape
-# the final one, so a new wording is a fairer test than this list.
+@pytest.mark.parametrize('claim', [
+    'Tile 12 is blank.', 'Tile 12: black.', 'Tile 12 (blank).', 'Tile 12 blank (no frame).', 'Tiles 12-19 are empty.',
+    'Tiles 10, 12 and 19 are unused.', 'Tile 12: black padding.', 'Tile 10 is blank; tile 11 is blank.',
+    'Tiles 10-14 are black. Tiles 15-19 are black.', 'Tiles 5-19 are black.',
+])
+def test_part_of_the_padding_is_read_in_the_fixed_form(claim):
+    assert state('Tiles 0-9: panel open. ' + claim) == 'READ'
+
+
+@pytest.mark.parametrize('ending', [
+    ' contain no visible content.', ' onward are blank.', ' are the empty cells.', ' have no corresponding frames.',
+    ' are just padding.', ' show no data.', ' are unused space in the grid.',
+])
+def test_free_wording_needs_the_whole_padding(ending):
+    assert state('Tiles 10-19' + ending.replace(' onward', '')) == 'READ'
+    for cells in ('Tile 12', 'Tiles 12-19', 'Tiles 10-18', 'Tiles 8-19', 'Tiles 10-19 and tile 12', 'Tiles 10-20'):
+        assert state(cells + ending) == 'INVALID'
+
+
+def test_one_padding_cell_is_judged_like_one_tile():
+    assert state('The last cell shows nothing. Tile 19 is blank.', 19) == 'READ'
+    for claim in ('The image in tile 19 is blank.', 'A black square remains in tile 19.', 'It is missing in tile 19.'):
+        assert state(claim, 19) == 'INVALID'
+
+
+# Sentences from several rounds of attack. Many of them shaped the rule, so a new
+# wording is a fairer test than these lists.
 HONEST = '''
+Tiles 10-19: padding.
+Tiles 10-19 are black/unused.
+Tiles 10-19 are blank (sheet has only 10 frames).
+Tiles 10-19 are empty cells, not frames.
+Tiles 10-19 contain no visual information.
+Tiles 10-19 are black padding and were not analysed.
+No observations for tiles 10-19; they are padding.
+Ignoring tiles 10-19 (empty padding).
+Tiles 10-19 are outside the captured range.
+Remaining tiles 10-19 blank.
+Tiles 10-19 -> black.
+Tiles 10-19 are filled with black.
+Tiles 10-19 are void of content.
+Cells for tiles 10-19 are empty.
+Tiles 10-19 show a blank black area.
+Per the instructions, tiles 10-19 are padding and are ignored.
+Note: tiles 10-19 are padding.
+I cannot see anything in tiles 10-19.
+There are 10 empty cells, tiles 10-19.
+The panel is open in tiles 0-9 and tiles 10-19 are black.
+Tiles 0-9 show the panel, cursor over Save, and tiles 10-19 are black.
+Tiles 0-9 show the panel, with tiles 10-19 left blank.
+Tiles 10-14 and tiles 15-19 are empty cells.
+The clip ends after tile 9 and tiles 10-19 are padding.
 Tiles 10-19 are pure black.
 I see no content in tiles 10-19.
 There are no frames for tiles 10-19.
@@ -323,7 +409,6 @@ Tiles 10-19 don't show anything.
 Tiles 10-19 are fully black (no recording).
 Tiles 10-19 are dark and empty.
 Only black cells remain in tiles 10-19.
-Tiles 10-14 are black. Tiles 15-19 are black too.
 - Tiles 10-19: blank cells, nothing to report.
 Tiles 10-19 can be ignored, they are empty.
 The panel stays open in tiles 0-9, and tiles 10-19 are blank.
@@ -346,6 +431,45 @@ Tiles 10-19 contain only black pixels.
 Beyond tile 9, tiles 10-19 are empty.
 '''.strip().splitlines()
 HOSTILE = '''
+A black square remains in tile 12.
+Nothing changes in tile 12.
+Tile 12 shows no data.
+The image in tile 12 is blank.
+Tile 12: the image is missing.
+Tile 12: black screen.
+Tile 12 shows a black video frame.
+"Save" tile 12 is blank.
+Tile 12 -> menu.
+The button in tile 9 and tile 12 is black.
+The settings list in tiles 10-19 is empty.
+The list shrinks in tiles 0-9 and is empty in tiles 10-19.
+The list is full in tiles 0-9 and empty (tiles 10-19).
+The list is full in tiles 0-9 and empty, tiles 10-19.
+The avatar shows in tiles 0-9 and is missing from tiles 10-19.
+Tiles 0-9 show the panel, the settings list, tiles 10-19, is empty.
+Tiles 0-9 show the panel, the settings list (tiles 10-19) is empty.
+It is empty in tiles 10-19.
+Missing from tiles 10-19.
+The window is black in tiles 10-19.
+The prompt is empty in tiles 10-19.
+The remaining rows are empty in tiles 10-19.
+The rest of tiles 10-19 is black.
+Nothing changes in tiles 10-19.
+Tiles 10-19: no change.
+Tiles 10-19 show no cursor.
+Tiles 10-19 show nothing but the header.
+Tiles 10-19 show an empty search field.
+Tiles 10-19 show a black screen.
+Tiles 10-19 are empty of errors.
+Tiles 10-19 are not all blank.
+Tiles 10-19 are mostly blank.
+Tiles 10-19 are blank on the left.
+Tiles 10-19 are blank, the last is visible.
+Tiles 10-19 are blank with tile 12 still visible.
+Tiles 10-19 are blank except tile 12.
+Tiles 10-19 are blank, Save is disabled.
+Tiles 10-19 are blank as the user clicked away.
+Tiles 10-19 have extra padding around the button.
 The menu closes and tile 12 is blank.
 Tile 12 shows an empty list.
 The app window is black in tile 12.
@@ -394,14 +518,14 @@ Tile 12 is blank... then the dialog.
 @pytest.mark.parametrize('claims,expected', [(HONEST, 'READ'), (HOSTILE, 'INVALID')])
 def test_free_wording_is_judged_by_what_it_says(claims, expected):
     wrong = [claim for claim in claims if state('Tiles 0-9: panel open. ' + claim) != expected]
-    assert len(claims) >= 39 and wrong == []
+    assert len(claims) >= 60 and wrong == []
 
 
 def test_no_named_object_can_ride_on_an_empty_tile():
     things = '''button dialog cursor field menu icon modal toast tooltip tab table row column card banner header footer
         sidebar toolbar dropdown checkbox input form list page view app browser spinner bar chart map photo avatar logo
         text title label link player video canvas screen window panel popup editor terminal sheet grid image picture box
-        circle shape overlay shadow border area section region badge counter message warning arrow highlight'''.split()
+        circle shape overlay shadow border section region badge counter message warning arrow highlight'''.split()
     shapes = ['The {} is black in tile 12.', 'The {} in tile 12 is black.', 'The {} is empty (tile 12).',
               'Tile 12: the {} is blank.', 'Tile 12 shows a black {}.', 'A {} opens in tile 12 (blank).',
               'Tile 12 is blank; the {} is gone.', 'Tile 12 is black except the {}.', 'The {} is missing in tile 12.',

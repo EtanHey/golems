@@ -1,230 +1,191 @@
 """Decide whether a reader only described the empty cells of a short contact sheet.
 
 dense-windows.sh always tiles 5x4, so a sheet with fewer than 20 frames ends in
-black cells. A truthful reader may cite those cells by index. This judges the
-words of the whole claim, not its grammar: the claim must say the cells are
-empty, and every other word must be neutral. Any other word (button, dialog,
-opens), quote or path fails closed, and the normal bounds rule applies.
+black cells. A truthful reader may cite them. Two rules, chosen by the cells:
+
+* A claim that cites exactly the whole padding (10-19 on a ten-frame sheet) is
+  about the padding. Free wording: it must say the cells are empty, and every
+  other word must be neutral. Any other word (button, list, opens) fails.
+* Any other claim past the last frame may be an invented tile, so only a short
+  fixed form passes: "Tile 12 is blank.", "Tiles 10, 11: black padding."
 """
 import re
 
 SHEET_CELLS = 20
-MAX_CLAIM = 400
-# visual-batch.py leaves this where it removed a quote or path. It is whitespace
-# to the citation parser and never neutral here.
+MAX_CLAIM, MAX_SENTENCE = 400, 4000  # Longer text fails closed, which also keeps this cheap.
+# visual-batch.py leaves this where it removed a quote or path. Never neutral here.
+# Python counts it as whitespace, so the patterns below match a plain space, not \s.
 REMOVED = '\x1f'
-CITED = '\x00'  # Replaces each citation, at the same length.
+CITED = '\x00'  # Stands for one citation.
 
 
 def words(text):
     return frozenset(text.split())
 
 
-EMPTY = words('''black blacked blank blanks empty unused unfilled unpopulated unoccupied vacant void padding padded filler
-    absent missing''')
-NEGATORS = words('no not never none nothing without lack lacks lacking')
+EMPTY = words('''black blacked blank blanks empty unused unfilled unpopulated unoccupied unassigned vacant void padding
+    padded filler absent missing''')
+NEGATORS = words('no not never none nothing without lack lacks lacking cannot zero')
 # Denying one of these says a cell is empty ("no frames", "not used").
 DENIED = words('''frame frames tile tiles content contents image images imagery picture pictures footage video clip
-    recording screen used filled populated present applicable determined exist real actual valid visible corresponding
-    matching associated captured extracted recorded sampled source available shown part anything data information
-    detail details observation observations occupied needed correspond''')
-NEUTRAL = words('''a an the this that these those they it its them i each all both every any other others rest remaining
-    remainder last final trailing one ones two three four five six seven eight nine ten eleven twelve thirteen fourteen
-    fifteen sixteen seventeen eighteen nineteen i to too also again still onward onwards dark dummy part is are was
-    were be been being appear appears look looks seem seems remain remains stay stays show shows showing shown display
-    displays contain contains containing have has having hold holds carry carries lie lies fall falls fill throughout
-    do does just only merely simply entirely completely fully totally purely wholly solid plain pure uniform uniformly intentionally deliberately left leaving here there so thus hence therefore then as because since due to
-    with of in on at for from by after past beyond and or but while whereas where which more further additional new out
-    short visible filled tile tiles cell cells slot slots position positions space spaces areas square squares
-    rectangle rectangles placeholders me meaning ignore ignored ignoring skipped disregarded excluded omitted''')
+    recording screen visual visuals used filled populated occupied needed present applicable determined exist real actual
+    valid visible corresponding correspond matching associated captured extracted recorded sampled rendered drawn source
+    available shown part anything data information detail details observation observations''')
+# Denying one of these fits padding but does not say it ("not analysed").
+UNREAD = words('analysed analyzed evaluated reviewed described inspected examined assessed considered read reported')
+NEUTRAL = words('''a an the i me each all both every any other others rest remaining remainder last final trailing extra
+    spare leftover leaving to too also again so thus hence therefore then as because since due with of in on at for
+    from by after past beyond and or but while whereas where which here there further more additional is are was were be
+    been being appear appears look looks seem seems remain remains stay stays show shows showing display displays contain
+    contains containing have has having hold holds carry carries lie lies fall falls fill throughout do does just only
+    merely simply entirely completely fully totally purely wholly probably presumably evidently clearly apparently solid
+    plain pure pitch uniform uniformly intentionally deliberately dark dummy tile tiles cell cells slot slots position
+    positions space spaces area areas squares rectangles placeholders meaning noted ignore ignored ignoring skipped
+    skipping disregarded excluded omitted''')
+PRONOUNS = words('it its they them this that these those')  # Neutral only after the tiles: see _UNNAMED.
 # A denial reaches to the next of these: "no frames, just black" is not "no black".
 BREAKS = frozenset(',;:()=–—-') | words('and because since so while but whereas with leaving')
+NUMBERS = ('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
+           'seventeen eighteen nineteen').split()
 
-_SOURCE = r'(?:video|clip|recording|footage|window|cue|sequence|capture|sheet|frames?|tiles?|images?)'
-_COUNT = (r'(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|'
-          r'seventeen|eighteen|nineteen)')
-_BLACK = r'(?:' + '|'.join(sorted(EMPTY)) + r')\b'
-# Words that also name parts of an app (window, video, grid, bottom) are neutral
-# only inside a phrase about the recording or the sheet.
+_EMPTY = r'(?:' + '|'.join(sorted(EMPTY)) + r')\b'
+_NUMBER = r'(?:\d+|' + '|'.join(NUMBERS[1:]) + ')'  # "Zero frames" is a denial.
+_FILM = r'(?:video|clip|recording|footage|window|cue|sequence|capture)'
+_SHEET = r'(?:(?:contact|5x4|short|partial) )*(?:grid|sheet|layout)'
+_NOT_USED = r'(?:ignored|skipped|disregarded|excluded|omitted)\b'
+# Words that also name parts of an app (window, video, grid, prompt) are neutral
+# only inside a phrase about the recording, the sheet or the question.
 PHRASES = [(re.compile(pattern), replacement) for pattern, replacement in (
-    (r'\bnon-?existent\b', 'missing'),
-    (r'\b(?:image|frame|video|picture) data\b', 'content'),
-    (r'\bnot (?:a )?part of (?:the |this )?(?:' + _SOURCE + r'|grid)\b', 'missing'),
-    (r'\bnothing (?:moves|moved|changes|changed|happens|happened)\b', 'nothing'),
-    (r'\b(nothing|no \w+) (?:else |more )?(?:to|worth) (?:reporting|report|see|show|describe|describing|note|noting|read|'
-     r'observe|display|analy[sz]e)\b', r'\1'),
-    (r'\bi (?:can |could )?(?:see|saw|find|found|observe|observed)\b', ' '),
-    (r'\b(?:can|could|may|should|must) (?:safely )?be (?=(?:ignored|skipped|disregarded|excluded|omitted)\b)', ' '),
-    (r'\b(?:nothing|no (?:frames?|content|images?|tiles?)) (?:but|except(?: for)?|other than|besides)\b', 'only'),
-    (r'\b(?:the |this )?(?:source )?' + _SOURCE + r' (?:has |had |have |is |are |was |were |just |already |only )*'
-     r'(?:ends?|ended|ending|stops?|stopped|finish(?:es|ed)|over|short|shorter|ran out|runs out|run out|incomplete|'
-     r'partial)\b', ' '),
-    (r'\b(?:the |this )?(?:end|length|duration) of (?:the |this )?(?:contact |source )*(?:' + _SOURCE + r'|grid)\b', ' '),
-    (r'\b(?:past|beyond|after|outside) (?:the )?(?:(?:last|final)(?: real| actual| valid| captured)? (?:frame|tile|'
-     r'image)|video|clip|recording|footage|window|sequence|capture)\b', ' '),
-    (r'\b(?:the |this )?sheet (?:only |just )*(?:has|have|contains|holds)\b', ' '),
-    (r'\b(?:only |just )*(?:\d+|' + _COUNT + r') (?:real |actual |valid |captured )*(?:frames|tiles)\b(?: (?:were |are )?'
-     r'(?:captured|extracted|sampled|recorded|available|exist|existed|shown|used)\b)?', ' '),
-    (r'\b(?:bottom|lower|last|final|second|other|remaining) (?:half|part|portion|section) of (?=(?:the |this )?'
-     r'(?:contact )?(?:grid|sheet)\b)', 'rest of '),
-    (r'\b(?:in|on|of|for|from|within|inside) (?:the |this |a )?(?:contact |5x4 |short |partial )*(?:grid|sheet)\b', ' '),
-    (r'\b(?:contact |5x4 )*(?:grid|sheet) (?=(?:cells|slots|positions|spaces|squares|tiles|padding)\b)', ' '),
-    (r'\b(?:bottom|lower) (?=(?:cells|slots|positions|squares|tiles|\x00))', ' '),
-    (r'\b(' + _BLACK + r'|plain|solid) (?:background|pixels)\b', r'\1'),
-    # "no frames in the empty tiles": the denial does not cover "empty".
-    (r'\b(frames?|content|images?|footage|data|shown|visible|nothing) (?:in|for|on) (?=(?:(?:the|these|those|all|'
-     r'remaining) )*' + _BLACK + ')', r'\1, '),
-    (r'\bi\.e\.', ', '),
-    (r'\bas expected\b', ' '),
-    (r'\b(?:the |this )?(?:grid|sheet) (?:is |was )?(?:only |just )*(?:half|partly|partially) (?:full|filled)\b', ' '),
-    (r'\beverything (?:after|past|beyond) (?:it|that|this)\b', ' '),
-    (r'\b\d{1,2}(?= (?:\w+ )?(?:cells|slots|positions|squares|rectangles|\x00))', ' '),
+    (r'\b(?:as|per|following|according to|by) (?:the |your )?(?:(?:instructions?|prompt|question|request|guidance)\b|'
+     r'(?:noted|expected|instructed|requested|told|stated|described|mentioned)\b)|^[ *_•-]*note(?: that|:)|\bi\.e\.', ', '),
+    (r"\bi (?:cannot|can not|can['’]t|do not|don['’]t|did not|didn['’]t) (?:see|find|observe)\b", 'not'),
+    (r'\bi (?:can )?(?:see|saw|find|found|observe|observed)\b', ' '),
+    (r'\b(?:can|could|may|should|must) (?:safely )?be (?=' + _NOT_USED + ')', ' '),
+    (r'\b(?:de)?void of\b', 'without'),
+    (r'\bblacked out\b', 'black'),
+    (r'\bfilled (?=with\b|only\b)|\bleft (?=' + _EMPTY + ')', ' '),
+    (r'\bnothing (?:moves|moved|changes|changed|happens|happened)\b', ' '),  # True of a still frame too.
+    (r'\b(nothing|no \w+) (?:else |more )?(?:to|worth) (?:report|see|show|describe|note|read)(?:ing)?\b', r'\1'),
+    # Where the frames stop, and how many there are.
+    (r'\b(?:out of|outside(?: of)?|past|beyond|after) (?:the )?(?:end of (?:the |this )?(?:' + _FILM + '|' + _SHEET
+     + r')|(?:(?:last|final|captured|recorded|real|actual|valid|available|video|frame|tile|clip) )*(?:frames?|tile|image|'
+     r'range|bounds|' + _FILM + r'))\b', ', missing, '),
+    (r'\b(?:the |this )?(?:source )?(?:' + _FILM + '|' + _SHEET + r'|frames?) (?:has |had |have |is |are |was |were |just |'
+     r'already |only )*(?:ends?|ended|stops?|stopped|finish(?:es|ed)|over|short|shorter|ran out|run out|half full|'
+     r'half filled|partly filled|partial|incomplete)\b', ' '),
+    (r'\b(?:the |this )?(?:video|clip|recording|' + _SHEET + r') (?:only |just )*(?:has|had|contains|holds) (?=(?:only |'
+     r'just )*(?:no (?:more|further)|' + _NUMBER + r')\b)', ' '),
+    (r'\b(?:only |just )*' + _NUMBER + r' (?:real |actual |valid |captured )*(?:frames|tiles)\b(?: (?:were |are )?(?:'
+     r'captured|extracted|sampled|recorded|available|exist|existed|shown|used)\b)?', ' '),
+    (r'\b(?:end|bottom half|lower half|last half|second half|other half|last part|final part) of (?=(?:the |this )?(?:'
+     + _FILM + '|' + _SHEET + r')\b)', 'rest of '),
+    (r'\b(?:in|on|of|for|from|within|inside) (?:the |this |a )?(?:' + _SHEET + r'|video|clip|recording|cue)\b', ' '),
+    (r'\b' + _SHEET + r' (?=(?:cells|slots|positions|spaces|squares|tiles|padding)\b)', ' '),
+    (r'\b(' + _EMPTY + r'|plain|solid) (?:background|pixels|frames?)\b', r'\1'),
 )]
-_ROWS = re.compile(r'\b(?:(?:bottom|last|final|lower|remaining|other|whole|full|entire|one|two|three)\s+)+rows?\b|'
+_ROWS = re.compile(r'\b(?:(?:bottom|last|final|lower|remaining|other|two|three) )+rows?\b|'
                    r'\brows? \d(?: ?(?:[-–,&]|and|to|through) ?\d)*(?!\d)')
-_TOKEN = re.compile(r"\x00+|\x1f|[a-z]+(?:['’]t\b)?|\S")
+_ONWARD = re.compile(r'\x00 (?:onwards?|and (?:onwards?|up|later|beyond|after|everything (?:after|past|beyond)(?: it)?))\b')
+_TOKEN = re.compile(r"[a-z]+(?:['’]t\b)?|\d+|\x1f|\S")
+# "It is blank in tiles 10-19", "Missing from tiles 10-19": the subject is whatever was named before.
+_PRONOUN = r'\b(?:' + '|'.join(sorted(PRONOUNS)) + r')\b'
+_UNNAMED = re.compile(
+    _PRONOUN + r'.*\x00|\b(?:in|on|at) \x00.*' + _PRONOUN + r'|\brest of \x00|'
+    r'\bthe (?:area|space|cell|slot|position) .*\b(?:in|on|at) \x00|'
+    r'^\W*(?:(?:is|are|was|were|only|just|all) )*(?!padding|filler)' + _EMPTY + r' (?:in|on|at|from|by) \x00')
 
-_HOST = re.compile(  # "The cell in tile 12" is something inside the tile, not the tile.
-    r'\b(?:grid|sheet|cell|slot|position|square|rectangle|part|rest|remainder|background|rows?)\s+'
-    r'(?:in|on|at|of|inside|within)\s+\x00|\bthe (?:remaining |empty )?space (?:in|on|at|of|inside|within) \x00')
-_REFERS = re.compile(  # "It is black in tile 12": the pronoun is whatever the reader named before.
-    r'\b(?:its?|they|them|this|that|these|those|ones?|both|each|others?|all (?:is|are|was|were|of)|the (?:last|final|space|tile|frame|cell|slot|position|'
-    r'square|rectangle))\b'
-    r'[^;]*\b(?:in|on|at|by|inside|within)\s+(?:the\s+)?\x00|'
-    r'^[^\w\x00]*(?:it|they|this|that|these|those|both|each)\b(?!\s*\x00)|'
-    r'\b(?:in|on|at|by|inside|within)\s+(?:the\s+)?\x00+[\s,]*(?:its?|they|this|that|these|those|ones?|both|each|the)\b')
-_GONE = re.compile(r'\b(?:missing|absent)\s+(?:in|on|at|from|by)\s+(?:the\s+)?\x00')
-_SHOWS_ONE = re.compile(  # "Tile 12 shows a black rectangle" describes a thing inside it.
-    r'\b(?:shows?|showing|contains?|containing|has|have|displays?|holds?)\b[^,;()]*\b(?:cell|slot|area|square|'
-    r'rectangle|position)\b|\b(?:shows?|showing|contains?|containing|has|have|displays?|holds?) [^,;()]*\b(?:\d+|' + _COUNT
-    + r') [^,;()]*\b(?:squares|rectangles|cells|areas|slots|positions|spaces)\b')
-_SEVERAL = re.compile(r'\b(?:cells|slots|positions|squares|rectangles|placeholders|spaces|areas|rest|remainder)\b')
+_PLAIN = r'(?:black|blank|empty|unused|padding|no frames?)'
+_FIXED_FORM = re.compile(
+    r'[ ,;(*_•–—-]*(?:(?:and|while|whereas|but) )?\x00(?:[ ,*_]*(?:and )?\x00)*'
+    r'[ *_]*(?:[:=(–—-]|(?:is|are|was|were)\b)?[ *_(]*' + _PLAIN + r'(?:[ ,(]+(?:(?:and|or) )?' + _PLAIN + r')?[ )*_]*')
 
 _SENTENCE = re.compile(r'[\n!]|(?<!\.)(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)\.(?![.\d]|[eg]\.)')
-_SEPARATOR = re.compile(r'[;,()—]|\s[-–]\s|\b(?:and|while|whereas|but)\b', re.I)
-_VERB = re.compile(r'\b(?:is|are|was|were|shows?|appears?|remains?|stays?|has|have|contains?)\b', re.I)
-_AT_CITED = re.compile(r'\b(?:in|on|at|of|from|by|for|inside|within)\s+(?:the\s+)?\x00', re.I)
-# A part with its own subject: "... and nothing is in tiles 10-19", "... and black cells in tiles 10-19".
-# Not "the dialog shows text in tile 9, and nothing in tile 12", which is still about the dialog.
-_NONE = r'(?:nothing|no\s+(?:\w+\s+)?(?:frames?|content|images?|footage))'
-_CELLS = re.compile(r'\W*(?:and|while|whereas|but)?\s*(?:there\s+(?:is|are)\s+' + _NONE + '|' + _NONE + r'\s+(?:is|are)|'
-                    r'(?:there\s+are\s+)?(?:only\s+)?(?:the\s+)?' + _BLACK
-                    + r'\s+(?:cells|slots|positions|squares|padding|frames))\b', re.I)
+_SEPARATOR = re.compile(r'[;,—]| [-–] |\b(?:and|while|whereas|but)\b')
+_VERB = re.compile(r'\b(?:is|are|was|were|shows?|appears?|remains?|stays?|has|have|contains?)\b')
+_WORD = re.compile(r'\b(?!(?:and|or)\b)[a-z]')
+# A later part with its own subject: "..., leaving tiles 10-19 blank", "... and nothing is in tiles 10-19".
+# Not "the list is full in tile 9 and empty in tile 12", which is still about the list.
+_OWN_SUBJECT = re.compile(
+    r'\W*(?:(?:and|while|whereas|but|so|then|with|the|all|only|' + _EMPTY + r') )*\x00(?! ?, ?(?:is|are|was|were)\b)|'
+    r'[^\x00]*\b(?:(?:cells|slots|positions|squares|rest|remainder|padding|half|rows?|there|leaving)\b|'
+    r'the (?:remaining|others?)\b|(?:nothing|no \w+) (?:is|are)\b)')
 
 
-def says_only_empty(claim, cited):
-    """True when the claim says its cells are empty and says nothing else."""
-    # A padding claim is short; a longer one fails closed and keeps this cheap.
-    if any(lo < 0 or hi >= SHEET_CELLS for lo, hi in cited) or len(claim) > MAX_CLAIM:
-        return False
-    text = re.sub(r'[ \t\r]+', ' ', claim.lower())
-    single = sum(hi - lo + 1 for lo, hi in cited) == 1
-    if _ROWS.search(text):
-        # Rows are the sheet's own only when the citation covers whole rows to its end.
-        if min(lo for lo, _ in cited) % 5 or max(hi for _, hi in cited) != SHEET_CELLS - 1 or _AT_CITED.search(text):
+def _says_only_empty(text, count):
+    """Free wording about all `count` padding cells: says they are empty, and nothing else."""
+    if _ROWS.search(text):  # The sheet's own rows, not a table's: whole rows, and not "in" the tiles.
+        if count % 5 or re.search(r'\b(?:in|on|at|of) \x00', text):
             return False
         text = _ROWS.sub('cells', text)
-    if _SHOWS_ONE.search(text):
-        return False
     for pattern, replacement in PHRASES:
         text = pattern.sub(replacement, text)
     text = re.sub(' +', ' ', text)
-    if any(inside.search(text) for inside in (_HOST, _REFERS)) or (single and _SEVERAL.search(text)):
+    if _UNNAMED.search(text):
         return False
-    if _GONE.search(text) and not re.search(r'\b(?:frames?|content|images?|footage|data)\b', text):
-        return False  # "Missing from tile 12" is about something else; "frames missing from tiles 10-19" is not.
     empty = denied = pending = False  # `pending`: a denial that has not reached its word yet.
-    previous = ''
     for token in _TOKEN.findall(text):
         if token in BREAKS:
             denied = pending  # "not (at all) black" still denies "black".
-        elif token[0] == CITED or token in '*_':
-            continue
         elif token in NEGATORS or token.endswith(("'t", '’t')):
             if denied:
                 return False
-            denied, pending = True, token != 'nothing'
-            empty = empty or token == 'nothing'
+            denied, pending, empty = True, token != 'nothing', empty or token == 'nothing'
         elif token in EMPTY:
             if denied:  # "not blank"
                 return False
             empty = True
-        elif denied and token in DENIED:
-            empty, pending = True, False
-        elif token not in NEUTRAL and not (token in ('frame', 'frames') and previous in EMPTY):
+        elif denied and token in DENIED | UNREAD:
+            pending, empty = False, empty or token in DENIED
+        elif not (token in NEUTRAL or token in PRONOUNS or token in (CITED, '*', '_', str(count), NUMBERS[count])):
             return False
-        previous = token
     return empty and not pending
 
 
-def _claims(text, start, end):
-    """Split one sentence where both sides cite tiles; (start, end) per claim."""
-    edges, left = [], start
-    for separator in _SEPARATOR.finditer(text, start, end):
-        before = text[left:separator.start()]
-        # "the button in tile 9 and tile 12 is black" is one list, not two claims.
-        if separator[0].lower() == 'and' and before.rstrip()[-1:] == CITED and not _VERB.search(before):
-            continue
-        edges.append((left, separator.start()))
-        left = separator.start()
-    edges.append((left, end))
-    firsts, lefts, gap = [], [], None
-    for left, right in edges:
-        chunk = text[left:right]
-        if CITED not in chunk:
-            gap = left if gap is None else gap
-            continue
-        first = left
-        if not firsts or (_AT_CITED.search(chunk) and not _CELLS.match(chunk)):
-            first = start  # "red in tile 9, black in tile 12": the subject is further back.
-        elif gap is not None and not any(word in EMPTY | NEGATORS for word in re.findall('[a-z]+', chunk.lower())):
-            first = gap  # "..., the button, tile 12, is black"
-        firsts.append(first)
-        lefts.append(left)
-        gap = None
-    # Words after a citation belong to it until the next claim's own citation.
-    return zip(firsts, [*lefts[1:], end])
+def _describes_padding(claim, cited, tile_count):
+    if len(claim) > MAX_CLAIM or any(lo < 0 or hi >= SHEET_CELLS for lo, hi in cited):
+        return False
+    # "The video ended at tile 9; tiles 10-19 are blank": the last frame only marks where padding starts.
+    cells = sorted(cell for lo, hi in cited if (lo, hi) != (tile_count - 1,) * 2 for cell in range(lo, hi + 1))
+    if cells == [tile_count] and _ONWARD.search(claim):
+        cells, claim = list(range(tile_count, SHEET_CELLS)), _ONWARD.sub(CITED, claim)
+    # With a single padding cell, citing all of it is the same as naming one tile.
+    if cells != list(range(tile_count, SHEET_CELLS)) or len(cells) == 1:
+        return bool(_FIXED_FORM.fullmatch(claim))
+    return _says_only_empty(claim, len(cells))
 
 
-def padding_citations(finding, citations):
-    """Indexes of the citations whose whole claim is that their cells are empty.
+def _claims(sentence):
+    """Cut a sentence where both sides cite tiles; (start, end) of each claim."""
+    parts, left, word = [], 0, _WORD.search(sentence)
+    for cut in [*(match.start() for match in _SEPARATOR.finditer(sentence)), len(sentence)]:
+        before = sentence[left:cut]
+        # "Tiles 10-14, tiles 15-19 are blank" and "the button in tile 9 and tile 12 is black" are lists.
+        if cut < len(sentence) and (not word or word.start() >= cut or sentence.startswith('and', cut)
+                                    and before.rstrip().endswith(CITED) and not _VERB.search(before)):
+            continue
+        if CITED in before:
+            own = not parts or word and word.start() < cut and _OWN_SUBJECT.match(before)
+            parts.append((left if parts and own else 0, left))
+        left, word = cut, _WORD.search(sentence, cut)
+    # Words after a citation belong to it until the next part that cites tiles.
+    return [(first, parts[i + 1][1] if i + 1 < len(parts) else len(sentence)) for i, (first, _) in enumerate(parts)]
+
+
+def padding_citations(finding, citations, tile_count):
+    """Indexes of the citations that only say padding is empty.
 
     `citations` holds (start, end, [(lo, hi), ...]) spans of `finding`, in order.
     """
-    parts, position = [], 0
+    pieces, position = [], 0
     for start, end, _ in citations:
-        parts += [finding[position:start], CITED * (end - start)]
+        pieces.append(finding[position:start])
         position = end
-    text = ''.join([*parts, finding[position:]])
-    accepted, index, start = set(), 0, 0
-    for end in [*(match.start() for match in _SENTENCE.finditer(text)), len(text)]:
-        inside = []
-        while index < len(citations) and citations[index][0] < end:
-            inside.append(index)
-            index += 1
-        if inside:
-            accepted.update(_sentence(text, start, end, inside, citations))
-        start = end + 1
-    return accepted
-
-
-def _sentence(text, start, end, inside, citations):
-    claims = list(_claims(text, start, end))
-    verdicts = []
-    waiting = None  # "Tiles 10-14, tiles 15-19 are blank": a bare list shares the next claim's words.
-    for first, last in claims:
-        first = first if waiting is None else waiting
-        text_only = re.sub(r'\b(?:and|or)\b', '', text[first:last], flags=re.I)
-        if not re.search('[A-Za-z]', text_only):
-            waiting = first
-            continue
-        waiting = None
-        verdicts.append((first, last))
-    if waiting is not None:
-        verdicts.append((verdicts.pop()[0] if verdicts else waiting, end))
-    accepted, refused = set(), set()
-    for first, last in verdicts:
-        members = [i for i in inside if first <= citations[i][0] < last]
-        good = says_only_empty(text[first:last], [pair for i in members for pair in citations[i][2]])
-        (accepted if good else refused).update(members)
+    text = CITED.join(piece.replace(CITED, REMOVED) for piece in [*pieces, finding[position:]])
+    accepted, refused, index = set(), set(), 0
+    for sentence in _SENTENCE.split(re.sub(r'[^\S\n\x1f]+', ' ', text.lower())):
+        for first, last in _claims(sentence) if len(sentence) <= MAX_SENTENCE else ():
+            members = range(index + sentence.count(CITED, 0, first), index + sentence.count(CITED, 0, last))
+            good = _describes_padding(sentence[first:last], [pair for i in members for pair in citations[i][2]], tile_count)
+            (accepted if good else refused).update(members)
+        index += sentence.count(CITED)
     return accepted - refused  # Claims can overlap; one that says more decides.

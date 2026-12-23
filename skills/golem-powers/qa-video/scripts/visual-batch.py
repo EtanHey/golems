@@ -160,14 +160,23 @@ def reader_conflict(finding):
     return bool(re.search(r'\bCONFLICT\s*[:-]|(?m:^\s*CONFLICT\s*$)', unquoted))
 
 
-def tile_bounds(tile_count, full_sheet):
-    """The index guidance added to the question; both attempts at a short sheet get the same."""
+def tile_bounds(tile_count, full_sheet, previous=None):
+    """The index guidance added to the question; both attempts at a short sheet get the same.
+
+    When only citations of padding cells spoiled the `previous` answer, also give the exact words to use.
+    """
     if not tile_count:
         return ''
-    if tile_count < padding.SHEET_CELLS:
-        return (f' Only tiles 0..{tile_count-1} hold frames (indexes are zero-based). Any remaining cells are '
-                'empty padding: ignore them and cite only real tiles.')
-    return full_sheet.format(tile_count-1)
+    last = padding.SHEET_CELLS - 1
+    if tile_count > last:
+        return full_sheet.format(tile_count-1)
+    told = (f' Only tiles 0..{tile_count-1} hold frames (indexes are zero-based). Any remaining cells are '
+            'empty padding: ignore them and cite only real tiles.')
+    if (previous and str(previous.get('cause')).startswith('out-of-bounds tiles') and not reader_conflict(previous['finding'])
+            and all(tile_count <= lo and hi <= last for lo, hi in previous['offending_intervals'])):
+        cells = f'Tiles {tile_count}-{last}' if tile_count < last else f'Tile {last}'
+        told += f' If you mention the empty cells at all, write exactly: {cells}: padding.'
+    return told
 
 
 def validate(item, tile_count):
@@ -202,6 +211,8 @@ def validate_citations(item, tile_count):
     # "black/empty" is two words, not a path.
     finding = re.sub(r'(?<![\w/])(black|blank|empty|unused)/(?=(?:black|blank|empty|unused)\b(?!/))',
                      r'\1 or ', finding, flags=re.I)
+    # "tiles 10-19 -> black" is an arrow, not an unfinished range.
+    finding = re.sub(r' ?(?:->|=>|→) ?(?=(?:black|blank|empty|unused|padding|no)\b)', ': ', finding, flags=re.I)
     # Take whole tokens, so a long unbroken one is scanned once, not from every offset.
     finding = re.sub(r'''[^\s<>"'`]+''', lambda m: padding.REMOVED if re.search(r'[/\\]', m[0])
                      and re.search(r'[a-zA-Z_]', m[0]) else m[0], finding)
@@ -281,7 +292,7 @@ def validate_citations(item, tile_count):
         return dict(item, state='FAILED', ok=False, offending_indexes=[], cause='tile count unavailable')
     # Padding exists only between the last frame and the end of the grid.
     if 0 < (tile_count or 0) < padding.SHEET_CELLS and any(hi >= tile_count for _, hi in intervals):
-        described = padding.padding_citations(finding, cited_spans)
+        described = padding.padding_citations(finding, cited_spans, tile_count)
         intervals = [pair for i, (_, _, cited) in enumerate(cited_spans) if i not in described for pair in cited]
     offending_intervals = []
     for lo, hi in intervals:
@@ -316,7 +327,7 @@ def retry_read(read, question, tile_count, deadline, timeout, *, clock=None,
         remaining = deadline - clock()
         if remaining <= 0:
             break
-        bound = tile_bounds(tile_count, ' Tile indexes are zero-based; valid range 0..{}.')
+        bound = tile_bounds(tile_count, ' Tile indexes are zero-based; valid range 0..{}.', item)
         try:
             item = validate(read(question + bound, min(timeout, remaining)), tile_count)
         except OSError as error:
