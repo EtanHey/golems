@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { syncClones } from '../ci/boundary-clones.mjs';
 
@@ -30,6 +30,75 @@ function writeNode(path) {
   const executable = "'" + process.execPath.replaceAll("'", "'\\''") + "'";
   writeFileSync(path, `#!/bin/sh\nexec ${executable} "$@"\n`, { mode: 0o755 });
 }
+
+test('status checks each clone’s own Node and apply repins both clones', t => {
+  const { root, repo, git, sync } = fixture(t);
+  const other = join(dirname(repo), 'second');
+  git('init', '-q', other);
+  git('-C', other, 'config', 'core.hooksPath', '.husky/_');
+  const first = join(root, 'node');
+  const second = join(root, "another user's bin", 'node');
+  mkdirSync(dirname(second));
+  writeNode(first);
+  writeNode(second);
+  const wrappers = dir => ['pre-push', 'pre-commit'].map(name => join(dir, '.git/golems-boundary-hooks', name));
+  assert.equal(sync(first, true), 0);
+  const saved = wrappers(repo).map(file => readFileSync(file));
+  assert.equal(sync(second, true), 0);
+  for (const dir of [repo, other]) for (const file of wrappers(dir)) {
+    assert.ok(readFileSync(file, 'utf8').includes("another user'\\''s bin/node"));
+  }
+  wrappers(repo).forEach((file, i) => writeFileSync(file, saved[i]));
+  assert.equal(sync(), 0);
+  assert.equal(sync(first), 0);
+  assert.equal(sync(second), 0);
+  assert.equal(sync(second, true, line => {
+    if (line.startsWith(`boundary-prepush clone=${repo} `)) {
+      wrappers(repo).forEach((file, i) => writeFileSync(file, saved[i]));
+    }
+  }), 1, 'apply must verify the requested pin even if both wrappers are swapped back');
+  unlinkSync(second);
+  const lines = [];
+  assert.equal(sync(first, false, line => lines.push(line)), 1);
+  assert.ok(lines.includes(`boundary-prepush clone=${other} drift`));
+  assert.equal(sync(first, true), 0);
+  assert.equal(sync(), 0);
+});
+
+test('status rejects changed wrappers and implausible pins before probing them', t => {
+  const { root, git, sync } = fixture(t);
+  const node = join(root, 'node');
+  writeNode(node);
+  assert.equal(sync(node, true), 0);
+  const hooks = git('config', '--get', 'core.hooksPath');
+  const files = ['pre-push', 'pre-commit'].map(name => join(hooks, name));
+  const original = files.map(file => readFileSync(file, 'utf8'));
+  const other = join(root, 'node22');
+  const marker = join(root, 'probed');
+  writeFileSync(other, `#!/bin/sh\ntouch "${marker}"\necho v22.0.0\n`, { mode: 0o755 });
+  for (const [label, edit] of [
+    ['disagreeing pins', (s, i) => i ? s : s.replaceAll(node, other)],
+    ['changed command', s => s.replace(node, other)],
+    ['old digest', s => s.replace(/source-sha256=\w+/, 'source-sha256=' + '0'.repeat(64))],
+    ['extra body', s => s.replaceAll(node, other) + 'exit 0\n'],
+    ['relative pin', s => s.replaceAll(node, 'node')],
+    ['wrong binary', s => s.replaceAll(node, '/usr/bin/true')],
+    ['unquoted path', s => s.replaceAll(`'${node}'`, other)],
+  ]) {
+    files.forEach((file, i) => writeFileSync(file, edit(original[i], i)));
+    assert.equal(sync(node), 1, label);
+    assert.equal(existsSync(marker), false, label);
+  }
+  files.forEach((file, i) => writeFileSync(file, original[i]));
+  writeFileSync(node, '#!/bin/sh\necho unrelated-program\n');
+  assert.equal(sync(node), 1, 'exit zero without a Node version');
+  writeNode(node);
+  chmodSync(files[0], 0o644);
+  assert.equal(sync(node), 1, 'lost execute bit');
+  chmodSync(files[0], 0o755);
+  git('config', '--unset', 'core.hooksPath');
+  assert.equal(sync(node), 1, 'wrong hooks path');
+});
 
 for (const formula of ['node', 'node@22']) {
   test(`managed hooks survive a Homebrew rebuild of ${formula}`, t => {

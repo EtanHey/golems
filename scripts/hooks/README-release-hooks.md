@@ -77,8 +77,11 @@ covers Bash and selected T3 environment calls; Codex covers Bash only. See the
 
 Both owner and client apply runs synchronize a lightweight publication pre-push
 across clones under ~/Gits and their shared worktree configuration. Existing
-hooks remain in place and are chained through a managed hooks directory. Status
-fails on missing or changed wrappers, policy versions or clone configuration.
+hooks remain in place and are chained through a managed hooks directory.
+Apply pins its Node in both guards across all clones. Status checks each clone
+against its own pin, so it can run under a different Node. Both guards must
+agree on a working absolute Node path. Missing, changed or non-executable
+wrappers, stale policy versions and incorrect Git wiring still count as drift.
 The opt-in heavy suite remains chained when previously configured.
 
 ### Tracked `.githooks` without `core.hooksPath`
