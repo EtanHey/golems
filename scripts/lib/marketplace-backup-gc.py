@@ -48,8 +48,8 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | CLOEXEC
 LSOF_TIMEOUT = 30.0
 LSOF_FLOOR = 2.0  # one listing takes ~0.25 s on the Macs; less budget than this skips it
 # lsof's documented FD column forms (a number, or a named descriptor such as cwd/txt/mem;
-# twd is macOS's per-thread cwd). Real listings on both Macs held only cwd, txt, twd, digits.
-FD_FORM = re.compile(rb'[0-9]+|cwd|twd|rtd|txt|ltx|mem|mmap|pd|tr|err|jld|m86|v86|DEL|NOFD|L[0-9]+|M[0-9a-f]+')
+# Darwin uses twd for a per-thread cwd and literal fp. for a fileport.
+FD_FORM = re.compile(rb'[0-9]+|cwd|twd|fp\.|rtd|txt|ltx|mem|mmap|pd|tr|err|jld|m86|v86|DEL|NOFD|L[0-9]+|M[0-9a-f]+')
 FREED = [0]
 
 
