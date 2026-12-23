@@ -54,6 +54,7 @@
     "scripts/guarded-remove",
     "scripts/lib/retired-checkouts.txt",
     "scripts/lib/ruled-folders.txt",
+    "scripts/lib/kept-models.txt",
     "scripts/workspace/retire.py",
     "scripts/workspace/generation.py",
     "scripts/workspace/regenerable-paths.txt",
