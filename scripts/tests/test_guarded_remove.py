@@ -6224,7 +6224,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             ('a word name with no ending', 'css-tree/bin/get-token', '#!/bin/sh', 'contains secret (css-tree/bin/get-token)'),
             ('.env.local in a package', 'css-tree/.env.local', 'A=1', 'contains secret (css-tree/.env.local)'),
             ('.env.ts never exempt', 'css-tree/.env.ts', 'export {}', 'contains secret (css-tree/.env.ts)'),
-            ('id_ file', 'css-tree/lib/id_token.js', 'x', 'contains secret (css-tree/lib/id_token.js)'),
+            ('a never-exempt key name with a code ending', 'css-tree/lib/id_rsa.js', 'x',
+             'contains secret (css-tree/lib/id_rsa.js)'),
             ('a source file outside any package', 'token.js', 'x', 'contains secret (token.js)'),
             ('a data file in a cleared inner folder', 'css-tree/lib/tokenizer/vocab.json', '{}',
              'contains secret (css-tree/lib/tokenizer): a folder named like a secret'),
@@ -6245,6 +6246,54 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             modules = self.node_modules_with_links('twin-link')
             os.symlink('index.js', modules / 'css-tree/lib/token-link')
             self.assert_refused(self.entry(modules), 'contains secret (css-tree/lib/token-link)')
+
+    def test_names_backup_and_id_names_pass_in_packages(self):
+        # Owner ruling, 23 Dec 2026 (addition): *backup* and id_* package files come back with an install too.
+        site = 'lib/python3.12/site-packages'
+        rows = [
+            ('lucide cloud-backup.js', lambda: self.put_tree(self.js_checkout('lucide'), {
+                'lucide-react/package.json': '{}', 'lucide-react/dist/esm/icons/cloud-backup.js': 'export default 1;\n'})),
+            ("better-sqlite3's backup.js", lambda: self.put_tree(self.js_checkout('sqlite'), {
+                'better-sqlite3/package.json': '{}',
+                'better-sqlite3/lib/methods/backup.js': 'module.exports = function backup() {};\n'})),
+            ("google's id_token.py", lambda: self.put_tree(self.home / 'py-id/.venv', {
+                f'{site}/google_auth-2.0.dist-info/RECORD': '',
+                f'{site}/google/oauth2/id_token.py': 'def verify_token(): ...\n'})),
+            ("faker's id_ID locale folder", lambda: self.put_tree(self.home / 'py-faker/.venv', {
+                f'{site}/Faker-30.0.dist-info/RECORD': '', f'{site}/faker/__init__.py': '',
+                f'{site}/faker/providers/address/id_ID/__init__.py': 'class Provider: ...\n'})),
+            ('the BackupCore.h index record', lambda: self.put_tree(self.home / 'swift-backup/.build', {
+                'index-build/arm64-apple-macosx/debug/index/store/v5/records/YY/BackupCore.h-VID7AQKAB8YY':
+                    b'\x00IDXR'})),
+        ]
+        for label, make in rows:
+            with self.subTest(label):
+                self.eligible(self.entry(make()))
+
+    def test_names_backup_and_id_twins_still_refuse(self):
+        cases = [
+            ('id_rsa', 'better-sqlite3/id_rsa', 'contains secret (better-sqlite3/id_rsa)'),
+            ('id_ed25519', 'better-sqlite3/keys/id_ed25519', 'contains secret (better-sqlite3/keys/id_ed25519)'),
+            ('backup.db', 'better-sqlite3/backup.db', 'contains database (better-sqlite3/backup.db)'),
+            ('backup.sql', 'better-sqlite3/backup.sql', 'contains backup (better-sqlite3/backup.sql)'),
+            ('x.backup', 'better-sqlite3/x.backup', 'contains backup (better-sqlite3/x.backup)'),
+            ('backup.tar.gz', 'better-sqlite3/backup.tar.gz', 'contains backup (better-sqlite3/backup.tar.gz)'),
+            ('a Backup folder in a package', 'better-sqlite3/lib/Backup/index.js', 'contains backup (better-sqlite3/lib/Backup)'),
+            ('a backups folder in a package', 'better-sqlite3/backups/index.js', 'contains backup (better-sqlite3/backups)'),
+            ('a backup source outside any package', 'backup.js', 'contains backup (backup.js)'),
+            ('an id_ source outside any package', 'id_token.py', 'contains secret (id_token.py)'),
+            ('a key in a cleared backup source', 'better-sqlite3/lib/methods/backup.js', 'contains PEM private key'),
+        ]
+        for index, (label, rel, needle) in enumerate(cases):
+            with self.subTest(label):
+                modules = self.put_tree(self.node_modules_row(f'backup-twin{index}'), {
+                    'better-sqlite3/package.json': '{}', 'better-sqlite3/lib/methods/backup.js': 'module.exports = 1;\n'})
+                data = self.KEY_PEM if 'PEM' in needle else b'x'
+                self.put_tree(modules, {rel: data})
+                self.assert_refused(self.entry(modules), needle)
+        with self.subTest('an id_ name in a venv outside site-packages'):
+            venv = self.put_tree(self.home / 'py-twin/.venv', {'bin/id_tool.py': 'x'})
+            self.assert_refused(self.entry(venv), 'contains secret (bin/id_tool.py)')
 
     def test_names_apply_removes_a_proven_node_modules(self):
         modules = self.node_modules_with_links('apply')

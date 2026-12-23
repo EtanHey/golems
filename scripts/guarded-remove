@@ -210,6 +210,11 @@ SCRATCH_CREDENTIALS = (
 # word alone (owner ruling, 23 Dec 2026; NameRules). The uv caches and the pnpm store keep their own proofs instead.
 NAME_RULE_KINDS = frozenset(('build-output', 'cache'))
 WORD_PATTERNS = frozenset(('*token*', '*secret*', '*credential*', '*password*'))
+# A package file named *backup* (lucide's cloud-backup.js) or id_* (google's id_token.py) comes back with a package
+# install like the four words do (owner ruling, 23 Dec 2026), so they are judged under the same conditions. A folder
+# named exactly Backup or backups is never cleared, and a never-exempt name (id_rsa*, id_ed25519*, ...) never is.
+PLACE_PATTERNS = WORD_PATTERNS | frozenset(('*backup*', 'id_*'))
+NEVER_CLEARED_FOLDERS = frozenset(('backup', 'backups'))
 CERT_PATTERN = '*.pem'
 # Closed list of endings a word-named file may have: source, declaration, map, bytecode, header and documentation.
 # Data endings (.json, .yml, .txt, .env, no ending) are not here, so token.json and secrets.txt still refuse.
@@ -655,7 +660,7 @@ def certificates_only(data):
 
 class NameRules:
     """Kinds build-output and cache (not the uv caches or the pnpm store, which keep their own proofs): a name that
-    hits only the word patterns (WORD_PATTERNS) is cleared of them when it is a source, declaration, map, bytecode,
+    hits only the place patterns (PLACE_PATTERNS) is cleared of them when it is a source, declaration, map, bytecode,
     header or documentation file (CODE_SUFFIXES) inside a dependency folder known by its structure, or a SwiftPM
     index record. A folder with such a name is cleared when it is a package folder; one deeper inside a package is
     cleared too, and every file below it must then be such a file. A link with such a name is cleared in a package
@@ -797,12 +802,14 @@ class NameRules:
     def clear(self, rel, parts, info, name):
         """(patterns, scan): the name patterns this entry is cleared of, and the content check its bytes then owe
         ('credentials', 'certificate' or None). Raises Refused for a file in a cleared folder that is not code."""
-        # Only WORD_PATTERNS and CERT_PATTERN are ever cleared, so a never-exempt name (.env*, id_*, *.keychain*, ...)
-        # still hits its own pattern and refuses.
+        # Only PLACE_PATTERNS and CERT_PATTERN are ever cleared. id_* would also clear the never-exempt key names
+        # (id_rsa*, id_ed25519*, ...), so a never-exempt name clears nothing.
         dirs, mode, folded = parts[:-1], info.st_mode, name.casefold()
-        words =frozenset(pattern for pattern in WORD_PATTERNS if fnmatch.fnmatchcase(folded, pattern))
+        if never_exempt(name, stat.S_ISREG(mode)):
+            return frozenset(), None
+        words = frozenset(pattern for pattern in PLACE_PATTERNS if fnmatch.fnmatchcase(folded, pattern))
         if stat.S_ISDIR(mode):
-            if not words:
+            if not words or folded in NEVER_CLEARED_FOLDERS:
                 return frozenset(), None
             if self.package_folder(dirs, name):
                 return words, None

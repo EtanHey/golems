@@ -324,8 +324,10 @@ it sits and what kind of file it is, not by the word alone (owner ruling, 23 Dec
 store keep their own proofs instead ([uv](#refusals-the-whole-entry-nothing-removed), [pnpm](#the-pnpm-store-v11-only)),
 and no other kind changes.
 
-- **A file** whose name hits only the word patterns `*token*`, `*secret*`, `*credential*` or `*password*` is cleared
-  of them when both hold:
+- **A file** whose name hits only the place patterns `*token*`, `*secret*`, `*credential*`, `*password*`, `*backup*`
+  or `id_*` is cleared of them when both hold (`*backup*` and `id_*` by a second owner ruling, 23 Dec 2026: such a
+  package file, `lucide-react/…/cloud-backup.js` or `google/oauth2/id_token.py`, comes back with a package install
+  like the others):
   - its name ends in a source, declaration, map, bytecode, header or documentation ending from a closed list
     (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `.flow`, `.vue`, `.svelte`, `.css`, `.scss`,
     `.less`, `.py`, `.pyi`, `.pyx`, `.pxd`, `.pyc`, `.rs`, `.go`, `.swift`, `.c`, `.h`, `.hh`, `.hpp`, `.hxx`, `.cc`,
@@ -352,7 +354,8 @@ and no other kind changes.
   `src/…/Security/Credentials`) is cleared too, and every file below it, whatever its own name, must then be a file
   the first rule clears: it needs a listed ending, and its bytes get the scan below. A data file there refuses
   (`contains secret (css-tree/lib/tokenizer): a folder named like a secret is cleared …`). A folder in a package slot
-  that is not a package (no `package.json`) is not cleared.
+  that is not a package (no `package.json`) is not cleared, and neither is a folder named exactly `Backup` or
+  `backups` (any case), wherever it sits.
 - **A link** with such a name in a package slot (pnpm's and bun's `node_modules/js-tokens -> …`) is cleared: a link
   holds no bytes and the remover unlinks it without following it.
 - **A `*.pem` file** is cleared only when its content is certificates alone, whatever its name: at most 4 MiB, no NUL
@@ -369,11 +372,14 @@ and no other kind changes.
   matches what that scan read, ctime included, so a rewrite in place after the scan (even one that puts the size
   and mtime back) stops the run, as in [the pnpm store](#the-pnpm-store-v11-only).
 
-Never cleared, wherever they sit: a data file with such a name (`token.json`, `credentials.yml`, `secrets.txt`, a
-name with no ending), the never-exempt names (`.env*`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`, `id_rsa*` and the
-other key names, `*.keychain*`, `*.kdbx`, `*.p12`, `*.pfx`), `id_*`, `*.key`, and every other deny class (database,
-model, backup, session history). A `Backup` folder in the Homebrew cache still refuses; the refusal says to look at
-what it holds and have the owner remove that one folder by hand before the cache goes.
+Never cleared, wherever they sit: a file with such a name but no listed ending (`token.json`, `credentials.yml`,
+`secrets.txt`, `backup.sql`, `x.backup`, `backup.tar.gz`, `id_rsa`, a name with no ending), any such name outside a
+dependency folder, the never-exempt names even with a code ending (`.env*`, `.netrc`, `.npmrc`, `.pypirc`,
+`auth.json`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.keychain*`, `*.kdbx`, `*.p12`, `*.pfx`, and a
+database name such as `backup.db`), a folder named `Backup` or `backups`, the other backup and secret patterns
+(`*.bak`, `*.sparsebundle`, `*.key`, …), and the database, model and session-history classes. A `Backup` folder in
+the Homebrew cache refuses with advice: look at what it holds and have the owner remove that one folder by hand
+before the cache goes.
 
 ## `release-asset-copy`: copies of published files
 
