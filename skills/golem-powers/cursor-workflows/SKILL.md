@@ -1,6 +1,6 @@
 ---
 name: cursor-workflows
-description: "Grok Build dispatch via T3. The role expired 4 Dec 2026, so nothing goes to Grok unless the owner renews it. Triggers: Grok Build, Cursor dispatch."
+description: "Grok Build via T3: role expired 4 Dec 2026, no work goes there unless renewed. Triggers: Grok Build, Cursor dispatch."
 ---
 
 # Cursor workflows

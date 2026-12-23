@@ -96,9 +96,9 @@ npm run dev
 DATABASE_URL=op://prod/db/url
 API_KEY=op://prod/api/key
 
-# Inject at runtime
-op inject -i .env.template -o .env && npm run build
-# Remember to delete .env after!
+# Write the values outside the repo, then load them for one command
+op inject -i .env.template -o ~/.config/<tool>/<name>.env
+( set -a; . ~/.config/<tool>/<name>.env; set +a; npm run build )
 ```
 
 **op run (CLI; Etan's own interactive runs only, since each call is a Touch ID prompt; agents load `~/.config/golems/*.env`):**

@@ -51,8 +51,8 @@ git worktree add -b feat/agent-1 ../wt-agent-1 "$VERIFIED_BASE_OID"
 # the main checkout's code instead of the branch's.
 (cd ../wt-agent-1 && bun install --frozen-lockfile)   # or npm ci / pnpm install --frozen-lockfile
 
-# Copy .env if needed
-cp .env ../wt-agent-1/.env
+# Never copy a secrets file into a worktree. Load it from outside the repo for one command:
+# ( set -a; . ~/.config/<tool>/<name>.env; set +a; <cmd> )
 
 # Then launch from the worktree dir
 cd ../wt-agent-1 && codex --full-auto "task"

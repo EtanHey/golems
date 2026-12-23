@@ -302,6 +302,6 @@ else
     echo -e "Template created: ${GREEN}$TEMPLATE_FILE${NC}"
     echo ""
     echo "Usage:"
-    echo "  op inject -i $TEMPLATE_FILE -o .env"
+    echo "  op inject -i $TEMPLATE_FILE -o ~/.config/<tool>/<name>.env   # outside the repo"
     echo "  op run --env-file=$TEMPLATE_FILE -- npm run dev"
 fi

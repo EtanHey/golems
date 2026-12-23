@@ -52,6 +52,7 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
     'no installs of any kind; no host, launch-agent or app changes; no `rm -r`. If the proof needs a package that is not there, it stops and says so',
     // Codex r1 on #1720 (BLOCKING 2): invented data only and no secret from any source, for the proof and its helpers.
     '**Data and secrets:** invented data only. It never copies, exports or samples real records, from a live store, production, a local dump or a development database. It uses no secret from any source: not a file, not the environment, not a key store, not a CLI. A proof that needs real data or a secret stops and says so.',
+    'A baseline taken on real data is measured again on the proof\'s invented data, so both numbers come from the same data; where another rule asks for the real data\'s baseline, invented data wins.',
     'Each of those briefs carries the same hard rules, invented data and no secrets included',
     'invented data only (no copy or export of real records), no secret from any source (file, environment, key store or CLI), and the same rules in every cheaper child\'s brief',
     '`claude.subagent.cheap` or a small Codex model, through T3 children, never another Gemini', 'This is the only case where `claude.subagent.cheap` writes code, and that code is throwaway',

@@ -162,10 +162,10 @@ echo "ANTHROPIC_API_KEY=op://Private/myapp/anthropic/API_KEY/password" >> .env.t
 
 Run:
 ```bash
-op inject -i .env.template -o .env
+op inject -i .env.template -o ~/.config/<tool>/<name>.env
 ```
 
-Creates .env with actual values.
+Creates the file with actual values, outside the repo. Never write it inside a repo folder, git-ignored or not.
 
 ### Option 2: op run (Etan's own interactive sessions only; agents load ~/.config/golems/*.env instead, since each op call is a Touch ID prompt)
 
