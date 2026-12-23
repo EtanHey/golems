@@ -191,7 +191,7 @@ MAX_SCRATCH_ENTRIES = 10_000
 MAX_RULED_BYTES = 512 * 1024 * 1024
 MAX_RULED_ENTRIES = 10_000
 RULED_WEB_SUFFIXES = ('.js', '.js.map', '.mjs', '.css')
-RULED_NAME_LIFTS = frozenset(('*token*', '*secret*', '*credential*'))
+RULED_NAME_LIFTS = frozenset(('*token*', '*secret*', '*credential*', '*password*'))
 RULED_CERT_SUFFIXES = ('.cer', '.crt', '.cert', '.der', '.p7b', '.p7c', '.p7s')
 # Byte patterns adapt the credential forms in the publication-boundary policy.
 SCRATCH_CREDENTIALS = (
@@ -1284,6 +1284,8 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
     extra_hit = ruled_extra_name(name)
     denied = never_exempt(name, is_file)
     if may_lift:
+        if '.env.' in name.casefold():
+            raise Refused(f'{kind}: contains environment file ({rel})')
         denied = denied or deny_class(name, ancestors, info.st_size, is_file, skip=RULED_NAME_LIFTS)
         if extra_hit == 'certificate':
             denied = denied or extra_hit
