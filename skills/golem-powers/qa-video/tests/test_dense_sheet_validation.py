@@ -1,0 +1,249 @@
+"""Sheets from a real dense pass must validate; bad sheets and answers must not.
+
+ffmpeg renders synthetic recordings and dense-windows.sh makes the sheets. The
+fake reader describes each sheet from its own pixels, never from the ledger, so
+it reports the black cells that pad a short sheet as a person would. No model.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+BATCH = SCRIPTS / 'visual-batch.py'
+spec = importlib.util.spec_from_file_location('dense_validation', BATCH)
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+
+READER = r'''import re, subprocess, sys
+from pathlib import Path
+sheet = sys.argv[-1]
+cells = subprocess.run(['ffmpeg', '-v', 'error', '-i', sheet, '-vf', 'scale=5:4:flags=area,format=gray',
+                        '-f', 'rawvideo', '-'], stdout=subprocess.PIPE, check=True).stdout
+assert len(cells) == 20
+shown = max((i + 1 for i, level in enumerate(cells) if level > 24), default=0)
+answer = Path(__file__).with_name('answer.txt')
+if answer.exists():
+    text = answer.read_text()
+else:
+    text = f'Tiles 0-{shown-1}: panel open, cursor over Save.' if shown > 1 else 'Tile 0: panel open.' if shown else ''
+    if shown < 20:
+        cited = f's {shown}-19' if shown < 19 else ' 19'
+        forms = ['Tile{}: black.', 'Tile{} blank (no frame).', 'The remaining cells (tile{}) are empty.',
+                 'Tile{}: black padding.']
+        number = int(re.search(r'sheet_(\d+)', sheet)[1])
+        text += ' ' + forms[number // 2 % len(forms)].format(cited)
+print('Coverage: 1/1; complete; 0 image findings omitted by output cap.')
+print(sheet + ': ' + text)
+'''
+
+COLOUR = 'testsrc2=size={size}:rate={rate}:duration={seconds}'
+
+
+def dense_pass(work, source, cues, *, fps=10, video_filter=None, padding=()):
+    work.mkdir(parents=True, exist_ok=True)
+    video = work / 'recording.mkv'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', source,
+                    *(['-vf', video_filter, '-fps_mode', 'vfr'] if video_filter else []),
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv444p', video], check=True)
+    (work / 'cues.tsv').write_text(''.join(f'{a}\t{b}\tcue {i}\n' for i, (a, b) in enumerate(cues)))
+    result = subprocess.run(['bash', SCRIPTS / 'dense-windows.sh', video, work / 'cues.tsv', work / 'dense',
+                             str(fps), *map(str, padding)], capture_output=True, text=True,
+                            env=dict(os.environ, DENSE_LOCK_DIR=str(work / 'slots')))
+    assert result.returncode == 0, result.stderr
+    return work / 'dense'
+
+
+def tile_counts(dense):
+    return [int(row.split('\t')[3]) for row in (dense / 'index.tsv').read_text().splitlines()]
+
+
+def read(dense, answer=None, *extra):
+    helper = dense.parent / 'reader.py'
+    helper.write_text(READER)
+    if answer is None:
+        helper.with_name('answer.txt').unlink(missing_ok=True)
+    else:
+        helper.with_name('answer.txt').write_text(answer)
+    return subprocess.run([sys.executable, BATCH, '--helper', helper, '--index', dense / 'index.tsv',
+                           '--workdir', dense, '--question', 'facts', '--timeout', '60', *map(str, extra)],
+                          capture_output=True, text=True, timeout=300)
+
+
+@pytest.fixture(scope='module')
+def standard(tmp_path_factory):
+    """Ten point cues at the default 10 fps and -1/+2 s padding: 20 sheets, half of them short."""
+    dense = dense_pass(tmp_path_factory.mktemp('standard'), COLOUR.format(size='320x180', rate=30, seconds=60),
+                       [(5*i + 2, 5*i + 2) for i in range(10)])
+    assert tile_counts(dense) == [20, 10] * 10
+    return dense
+
+
+def test_default_dense_pass_validates_every_sheet(standard):
+    result = read(standard)
+    summary = json.loads(result.stdout)
+    rejected = {Path(s['sheet']).name: s['cause'] for s in summary['sheets'] if s['state'] != 'READ'}
+    assert not rejected, f'{len(rejected)} of {len(summary["sheets"])} rejected: {rejected}'
+    assert result.returncode == 0 and summary['status'] == 'COMPLETE' and summary['covered'] == '20/20'
+    assert all(s['attempts'] == 1 for s in summary['sheets'])  # Accepted first time, not on a retry.
+    described = [s for s in summary['sheets'] if re.search('10-19.*(black|blank|empty)', s['finding'])]
+    assert len(described) == 10  # The reader did describe the padding of every short sheet.
+
+
+@pytest.mark.parametrize('name,source,cues,options,counts', [
+    ('cue-past-the-end', COLOUR.format(size='320x180', rate=30, seconds=5), [(4, 9)], {}, [20]),
+    ('one-tile', COLOUR.format(size='320x180', rate=30, seconds=6), [(1, 3.1)], {'padding': (0, 0)}, [20, 1]),
+    ('one-empty-cell', COLOUR.format(size='320x180', rate=30, seconds=6), [(1, 2.9)], {'padding': (0, 0)}, [19]),
+    ('60-fps', COLOUR.format(size='320x180', rate=60, seconds=4), [(1, 1.45)], {'fps': 60, 'padding': (0, 0)},
+     [20, 7]),
+    ('odd-size', COLOUR.format(size='341x191', rate=30, seconds=6), [(2, 2)], {}, [20, 10]),
+    ('retina', COLOUR.format(size='3456x2234', rate=10, seconds=3), [(1, 1)], {}, None),
+    ('portrait', COLOUR.format(size='390x844', rate=30, seconds=6), [(2, 2)], {}, [20, 10]),
+    ('variable-rate', COLOUR.format(size='320x180', rate=30, seconds=8), [(3, 3)],
+     {'video_filter': "select='lt(mod(n,30),7)+not(mod(n,11))'"}, None),
+    ('repeated-frames', COLOUR.format(size='320x180', rate=5, seconds=6), [(2, 2)], {'fps': 12}, [20, 16]),
+    ('still-screen', 'color=white:size=320x180:rate=30:duration=6', [(2, 2)], {}, [20, 10]),
+    # Dark frames cannot be told from padding: the reader calls all 20 cells black.
+    ('dark-screen', 'color=black:size=320x180:rate=30:duration=6', [(2, 2)], {}, [20, 10]),
+])
+def test_dense_pass_variants_validate(tmp_path, name, source, cues, options, counts):
+    dense = dense_pass(tmp_path, source, cues, **options)
+    actual = tile_counts(dense)
+    assert counts is None or actual == counts
+    assert any(n < 20 for n in actual) or name == 'cue-past-the-end'
+    result = read(dense)
+    summary = json.loads(result.stdout)
+    assert [s['cause'] for s in summary['sheets'] if s['state'] != 'READ'] == [], result.stdout
+    assert result.returncode == 0 and summary['total'] == len(actual)
+
+
+@pytest.mark.parametrize('answer', ['Tiles 0-19: panel open.', 'Tiles 0-9: panel open. Tile 12 shows a black button.'])
+def test_answer_with_wrong_tile_count_is_rejected_on_short_sheets_only(standard, answer):
+    result = read(standard, answer)
+    summary = json.loads(result.stdout)
+    assert result.returncode == 2 and summary['status'] == 'PARTIAL'
+    states = {Path(s['sheet']).name: s['state'] for s in summary['sheets']}
+    assert states == {f'sheet_{i:03}.jpg': 'READ' if i % 2 else 'INVALID' for i in range(1, 21)}
+    assert all(s['attempts'] == 2 for s in summary['unresolved'])
+
+
+@pytest.mark.parametrize('answer,state', [
+    ('Tiles 0-: panel open.', 'INVALID'), ('Tiles 5-2: panel open.', 'INVALID'),
+    ('Tile twelve: blank.', 'INVALID'), ('Tiles 0-20 are blank.', 'INVALID'), ('<truncated', 'FAILED'),
+])
+def test_malformed_answer_is_rejected_on_every_sheet(standard, answer, state):
+    result = read(standard, answer)
+    summary = json.loads(result.stdout)
+    assert result.returncode == 2 and summary['counts'][state] == 20
+
+
+@pytest.fixture
+def admitted(tmp_path):
+    dense = dense_pass(tmp_path, COLOUR.format(size='320x180', rate=30, seconds=6), [(2, 2)])
+    subprocess.run([sys.executable, SCRIPTS / 'reader-policy.py', 'admit', dense, '--index', dense / 'index.tsv'],
+                   check=True, capture_output=True)
+    return dense, dense / 'visual/cost-admission.json'
+
+
+def assert_no_sheet_read(result):
+    summary = json.loads(result.stdout)
+    assert result.returncode == 2 and summary['status'] == 'COST_HOLD'
+    assert summary['counts'] == {'READ': 0, 'INVALID': 0, 'FAILED': 0, 'NOT_READ': 2}
+
+
+def test_unchanged_admitted_sheets_validate(admitted):
+    dense, admission = admitted
+    result = read(dense, None, '--admission', admission)
+    assert result.returncode == 0 and json.loads(result.stdout)['covered'] == '2/2'
+
+
+def test_changed_sheet_is_rejected(admitted):
+    dense, admission = admitted
+    (dense / 'sheet_002.jpg').write_bytes((dense / 'sheet_001.jpg').read_bytes())
+    assert_no_sheet_read(read(dense, None, '--admission', admission))
+
+
+def test_stale_hash_is_rejected(admitted):
+    dense, admission = admitted
+    row = json.loads(admission.read_text())
+    row['image_sha256'][str((dense / 'sheet_002.jpg').resolve())] = '0' * 64
+    admission.write_text(json.dumps(row))
+    assert_no_sheet_read(read(dense, None, '--admission', admission))
+
+
+def test_admission_from_an_earlier_run_is_rejected(admitted):
+    dense, admission = admitted
+    run = dense / 'visual/run.json'
+    run.write_text(json.dumps({**json.loads(run.read_text()), 'run_id': 'a-later-run'}))
+    assert_no_sheet_read(read(dense, None, '--admission', admission))
+
+
+def test_missing_sheet_is_rejected(admitted):
+    dense, admission = admitted
+    (dense / 'sheet_002.jpg').unlink()
+    result = read(dense, None, '--admission', admission)
+    assert result.returncode == 2 and not result.stdout and 'all sheets and helper must exist' in result.stderr
+
+
+def state(finding, tiles=10):
+    return batch.validate(dict(ok=True, sheet='/run/sheet_002.jpg', finding=finding), tiles)['state']
+
+
+@pytest.mark.parametrize('claim', [
+    'Tiles 10-19: blank.', 'tiles 10–19 are black', 'Tiles 10 to 19 are empty.', 'Tiles 10 through 19 are black.',
+    'Tiles 10, 12 and 19 are empty.', 'Tile 10 is blank; tile 11 is blank.', 'Tiles 10-19 (blank).',
+    'Tiles 10-19 are completely black.', 'Tiles 10-19 are unused.', 'Tiles 10-19: no frames.',
+    'Tiles 10-19 are black padding cells.', 'Tiles 10-19 are blank/empty.', 'Tiles 10-19 are solid black, no content.',
+    'Tiles 10-19 are blank because the window ended.', 'Tiles 10-19 are empty (past the end of the clip).',
+    'Tiles 10-19: NOT DETERMINED (blank).', 'Tiles 10-19 are not used.', 'Tiles 10-19 contain no frame.',
+    'The bottom two rows (tiles 10-19) are black.', 'The bottom two rows are blank (tiles 10-19).',
+    'The remaining tiles (10-19) are black.', 'Blank tiles 10-19.', 'Black padding in tiles 10-19.',
+    'Frames 10-19 are blank.', 'Tiles 10-19 are black and tiles 0-9 show the panel.',
+    'Tiles 5-19 are black.', 'Tiles 10-19 are blank after tile 9.',
+    'Tiles 10-19 are black because there are no more frames.', 'Tiles 10-19: black (unused grid cells).',
+])
+def test_padding_past_the_last_frame_may_be_described(claim):
+    assert state('Tiles 0-9: panel open. ' + claim) == 'READ'
+
+
+@pytest.mark.parametrize('claim', [
+    'Tiles 10-19: panel open.', 'Tile 10: visible.', 'Tiles 10-19.', 'Tile 12 is not blank.',
+    'Tile 12 is no longer blank.', 'Tile 12 shows a black button.', 'Tile 12: black dialog.',
+    'Tile 12 is black with a white dialog.', 'Tile 12 is blank except for a dialog.',
+    'Tile 12 is blank, then a dialog opens.', 'Tile 12 (blank) shows a dialog.', 'Tile 12: "Save" blank.',
+    'Tile 12: "Save" is black.', 'Tile 12: icon.png black.', 'Tile 12 shows the empty state.',
+    'Tile 12 is empty of errors but shows the list.', 'The dialog is not blank (tile 12).',
+    'A dialog covers the blank tiles 10-19.', 'Tiles 10-19 are blank and tile 12 shows the panel.',
+    'Tile 9 is blank and tile 10 shows the panel.', 'Blank tiles 10-19 show the panel.',
+    'Tiles 10-20 are blank.', 'Tile 20 is blank.', 'Tiles 10-99 are black.', 'Tile -1 is blank.',
+    'Tiles 10- are blank.', 'Tiles 10.5 are blank.', 'The fourth tile is blank.', 'CONFLICT: tiles 10-19 are blank.',
+    'Tile 12 is blank' + ' ' * 500 + 'dialog.', 'Tile 12 is black because there is a dialog.',
+])
+def test_padding_wording_cannot_hide_an_invented_tile(claim):
+    assert state('Tiles 0-9: panel open. ' + claim) == 'INVALID'
+
+
+def test_full_sheet_has_no_padding():
+    assert state('Tile 19 is blank.', 20) == 'READ'
+    assert state('Tile 20 is blank.', 20) == 'INVALID'
+    assert state('Tiles 10-19 are blank.', None) == 'FAILED'
+
+
+@pytest.mark.parametrize('finding,expected', [
+    ('All tiles (0-19) show the panel.', 'READ'), ('All tiles (0-20) show the panel.', 'INVALID'),
+    ('Tiles 0 through 19 show the panel.', 'READ'), ('Tiles 0 through 25 show the panel.', 'INVALID'),
+    ('Tile (25) shows the panel.', 'INVALID'), ('Tile ((3)) shows the panel.', 'INVALID'),
+])
+def test_parenthesized_and_worded_ranges_are_bounds_checked(finding, expected):
+    assert state(finding, 20) == expected
+
+
+def test_long_whitespace_cannot_stall_the_validator():
+    started = batch.time.monotonic()
+    assert state('Tile 12 is blank' + ' ' * 20_000 + 'x') == 'INVALID'
+    assert batch.time.monotonic() - started < 5

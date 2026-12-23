@@ -15,6 +15,36 @@ import time
 import tempfile
 
 DEFAULT_DRAIN_SECONDS = 2.0
+# dense-windows.sh always tiles 5x4. A sheet with fewer frames is padded with
+# black cells, which a truthful reader may describe by index.
+SHEET_CELLS = 20
+# Stands in for removed quotes and paths: whitespace to the citation parser,
+# never part of a padding claim, so removed content cannot be ignored there.
+REMOVED = '\x1f'
+
+_EMPTY = (r'(?:(?:black|blank|empty|unused|unfilled|unpopulated|vacant|padding|padded|filler|absent)\b|'
+          r'(?:no|without)[ \t]+(?:(?:any|more|further|other|additional|actual|real|visible|video)[ \t]+)*'
+          r'(?:frames?|content|images?|tiles?|data|footage)\b|'
+          r'not[ \t]+(?:used|filled|populated|present|applicable|determined)\b|do(?:es)?[ \t]+not[ \t]+exist\b|'
+          r'nothing(?:[ \t]+(?:visible|shown))?\b)')
+_EMPTY_NOUN = (r'(?:[ \t]+(?:(?:cells?|slots?|spaces?|positions?|placeholders?|padding|background|fill|tiles?|'
+               r'frames?|areas?|grid|only|here)\b|(?:of|in|on)[ \t]+(?:the|this)[ \t]+(?:contact[ \t]+)?(?:grid|sheet)\b))*')
+_EMPTY_LEAD = (r'(?:[ \t:,()=–—-]|(?:are|is|was|were|appears?|looks?|seems?|remains?|stays?|shows?|contains?|have|'
+               r'has|to|be|all|both|each|just|only|simply|entirely|completely|fully|totally|solid|plain|pure|'
+               r'purely|the|an?|left|onwards?)\b)*')
+_PAST_END = (r'(?:[ \t,(–—-]*(?:(?:because|since|as)[ \t]+)?(?:(?:past|beyond|after)[ \t]+(?:the[ \t]+)?end'
+             r'(?:[ \t]+of[ \t]+(?:the[ \t]+)?(?:video|window|clip|recording|cue))?|'
+             r'(?:the[ \t]+)?(?:video|window|clip|recording)[ \t]+(?:ends|ended))\b)?')
+_PADDING_AFTER = re.compile(
+    _EMPTY_LEAD + _EMPTY + _EMPTY_NOUN + r'(?:[ \t,()–—-]*(?:(?:and|or|with|as|(?:because|since)(?:[ \t]+there)?)\b)?' + _EMPTY_LEAD + _EMPTY
+    + _EMPTY_NOUN + r')*' + _PAST_END, re.I)
+_PADDING_BEFORE = re.compile(
+    r'[ \t(:-]*(?:(?:the|all|remaining|other|rest|bottom|lower|one|two|three|of|grid|sheet|rows?|cells?|slots?|'
+    r'positions?|are|is|just|only|and|while|but|solid|plain|an?)\b[ \t]*)*' + _EMPTY + _EMPTY_NOUN
+    + r'[ \t:(,–—-]*(?:(?:in|at|for|are|is|the)\b[ \t]*)*', re.I)
+_CLAIM_END = re.compile(
+    r'[ \t]*(?:$|[;|\n]|\.(?!\d)|[ \t,]*(?:(?:and|while|but|whereas|after|beyond|past|the)\b[ \t]*)*'
+    r'(?:tiles?|frames?)[ \t]*\#?\d)', re.I)
 
 spec = importlib.util.spec_from_file_location('visual', Path(__file__).resolve().with_name('visual-gather.py'))
 visual = importlib.util.module_from_spec(spec)
@@ -148,12 +178,36 @@ def unquoted_screen_text(finding):
     # A quote cannot close on a later line. Word-internal inch marks and
     # apostrophes are not openers; a label's opening quote is not a closer.
     quoted = r'''(?<!\w)"(?:\\.|[^"\\])*"(?!\w)|(?<!\w)'(?:\\.|[^'\\])*'(?!\w)|“[^”]*”|‘[^’]*’|`[^`]*`'''
-    return ''.join(re.sub(quoted, ' ', line) for line in finding.splitlines(keepends=True))
+    return ''.join(re.sub(quoted, REMOVED, line) for line in finding.splitlines(keepends=True))
 
 
 def reader_conflict(finding):
     unquoted = unquoted_screen_text(finding)
     return bool(re.search(r'\bCONFLICT\s*[:-]|(?m:^\s*CONFLICT\s*$)', unquoted))
+
+
+def describes_padding(before, after):
+    """True only when the whole claim about a citation is that its cells are empty.
+
+    Anything else in the claim (a control, a quote, "not blank", "black button")
+    fails closed, so an invented tile past the last frame is still rejected.
+    """
+    # A padding claim is short. Bound the text; a cut end or start fails closed.
+    before = before if len(before) <= 400 else 'x' + before[-400:]
+    after = after if len(after) <= 400 else after[:400] + 'x'
+    claim = _PADDING_AFTER.match(after)
+    if claim:
+        end, depth = claim.end(), 0
+        for char in claim[0]:
+            depth = depth + 1 if char == '(' else max(0, depth - (char == ')'))
+        while closing := re.match(r'[ \t]*\)', after[end:]):
+            if not depth:  # Closes a parenthesis opened before the citation.
+                return True
+            end, depth = end + closing.end(), depth - 1
+        return bool(_CLAIM_END.match(after[end:]))
+    clause = re.split(r'[.;|\n]|,[ \t]', before)[-1]
+    return bool(_PADDING_BEFORE.fullmatch(clause)
+                and _CLAIM_END.match(re.sub(r'^[ \t]*\)', '', after)))
 
 
 def validate(item, tile_count):
@@ -176,7 +230,7 @@ def validate_citations(item, tile_count):
                    r'eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|'
                    r'nineteen|twenty|thirty|forty|fifty|hundred|first|last|next|previous|'
                    r'second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|final)\b')
-    span = re.compile(number + r'(?:\s*(?:\.\.|-|–|to)\s*' + number + r')?', re.I)
+    span = re.compile(number + r'(?:\s*(?:\.\.|-|–|to|through|thru)\s*' + number + r')?', re.I)
     finding = '\n'.join(line for line in item['finding'].splitlines()
                         if not line.startswith('Coverage:'))
     # The helper echoes its input path, which can itself contain "frames".
@@ -185,10 +239,13 @@ def validate_citations(item, tile_count):
     if sheet:
         finding = '\n'.join(line.removeprefix(sheet + ':') for line in finding.splitlines())
     finding = unquoted_screen_text(finding)
+    # "black/empty" is two words, not a path.
+    finding = re.sub(r'(?<![\w/])(black|blank|empty|unused)/(?=(?:black|blank|empty|unused)\b(?!/))',
+                     r'\1 or ', finding, flags=re.I)
     finding = re.sub(r'''[^\s<>"'`]*[/\\][^\s<>"'`]*''',
-                     lambda m: ' ' if re.search(r'[a-zA-Z_]', m[0]) else m[0], finding)
+                     lambda m: REMOVED if re.search(r'[a-zA-Z_]', m[0]) else m[0], finding)
     finding = re.sub(r'\b[\w.-]+\.(?:jpe?g|png|gif|webp|bmp|heic|avif|tiff?)\b',
-                     ' ', finding, flags=re.I)
+                     REMOVED, finding, flags=re.I)
     for citation in label.finditer(finding):
         prefix = finding[:citation.start()]
         if re.search(r'\b(?:\d+(?:st|nd|rd|th)|first|last|next|previous|second|third|fourth|'
@@ -207,13 +264,12 @@ def validate_citations(item, tile_count):
         if citation[0].lower().startswith('frame') and re.match(
                 r':\s*x=\d+(?:[-–]\d+)?,\s*y=\d+(?:[-–]\d+)?(?=\s*(?:;|\.(?!\d)|$))', tail):
             continue
-        # "20 tiles" describes a count, not index 20. A parenthesized range
-        # still supplies indexes and must be checked, including 0..19 notation.
-        if re.search(r'\b\d+\s*$', prefix):
-            if re.match(r'\(\s*[-#\d]', tail):
-                tail = tail[1:].lstrip()
-            elif not re.match(r'[-#\d\[:]', tail):
-                continue
+        # A parenthesized range supplies indexes and must be checked, including
+        # 0..19 notation. "20 tiles" describes a count, not index 20.
+        if re.match(r'\(\s*[-#\d]', tail):
+            tail = tail[1:].lstrip()
+        elif re.search(r'\b\d+\s*$', prefix) and not re.match(r'[-#\d\[:]', tail):
+            continue
         # Bare nouns at the end of a sentence are not indexed citations.
         if not tail or (tail.startswith((';', '.')) and not re.match(r'[;.]\s*\d', tail)):
             continue
@@ -230,13 +286,14 @@ def validate_citations(item, tile_count):
             if re.match(attempt, tail, re.I):
                 malformed = True
             continue
+        cited = []
         while match:
             lo = citation_number(match[1])
             hi = citation_number(match[2]) if match[2] is not None else lo
             if hi < lo:
                 malformed = True
                 break
-            intervals.append((lo, hi))
+            cited.append((lo, hi))
             tail = tail[match.end():]
             separator = re.match(r'\s*(?:,\s*(?:and\s+)?|and\s+)', tail, re.I)
             if not separator:
@@ -252,11 +309,16 @@ def validate_citations(item, tile_count):
                     malformed = True
                 break
             tail = rest
+        # Padding exists only between the last frame and the end of the grid.
+        limit = tile_count or 0
+        if 0 < limit < SHEET_CELLS and any(hi >= limit for _, hi in cited) and describes_padding(prefix, tail):
+            limit = SHEET_CELLS
+        intervals.extend((lo, hi, limit) for lo, hi in cited)
     if intervals and tile_count is None:
         return dict(item, state='FAILED', ok=False, offending_indexes=[], cause='tile count unavailable')
     offending_intervals = []
-    for lo, hi in intervals:
-        for start, end in ((lo, min(hi, -1)), (max(lo, tile_count or 0), hi)):
+    for lo, hi, limit in intervals:
+        for start, end in ((lo, min(hi, -1)), (max(lo, limit), hi)):
             if start <= end:
                 offending_intervals.append([start, end])
                 # Small violations list every index. Huge intervals remain exact
