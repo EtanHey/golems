@@ -43,14 +43,16 @@ except ImportError:
     pyc_source_hash = None
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
-         'unreleased-bundle', 'verified-archive', 'worktree-scratch')
+         'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run')
+SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
 UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'authority_line'}
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
              'retired-checkout': {'bundles', 'patches'},
-             'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'}}
+             'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
+             'ignored-eval-run': {'ruling_file'}}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
 # Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
@@ -629,9 +631,14 @@ def validate_entry(entry, home):
     rel_folded = fold(rel.as_posix())
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
-            if root == '.t3' and kind == 'worktree-scratch' and t3_scratch_checkout(home, rel) is not None:
+            if root == '.t3' and kind in SCRATCH_KINDS and t3_scratch_checkout(home, rel) is not None:
                 continue
             raise Refused(f'path is inside protected root ~/{root}')
+    if kind == 'ignored-eval-run':
+        if target.parts[-4:-2] != ('docs.local', 'evals'):
+            raise Refused('ignored-eval-run: expected docs.local/evals/<set>/<name> inside a linked worktree')
+        if not clean_absolute(entry['ruling_file']):
+            raise Refused('ignored-eval-run: ruling_file must be an absolute, normalized path')
     rel_posix = rel.as_posix()
     if kind == 'retired-checkout':
         allow = Path(__file__).resolve().parent / 'lib/retired-checkouts.txt'
@@ -1755,11 +1762,16 @@ def staged_root(manifest, pack, scan, source):
     return Path(stage)
 
 
-def read_bound_file(path, limit=MAX_RECEIPT_BYTES):
+def read_bound_file(path, limit=MAX_RECEIPT_BYTES, *, stable=False):
     """A regular proof file's bytes, reached from / without symlinks, up to limit."""
     target = Path(path)
     fd = open_parent(target)
     try:
+        if stable:
+            info = os.stat(target.name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                raise ValueError('not a regular file within the size cap')
+            return read_regular(fd, target.name, info, limit, stable=True)
         handle = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
     finally:
         os.close(fd)
@@ -2586,7 +2598,7 @@ def t3_scratch_main(repo):
     return main, gitdir
 
 
-def scratch_git(target, ids, t3_repo=None):
+def scratch_git(target, ids, t3_repo=None, ignored_eval=False):
     """Confirm registration, index/status and ancestry using only local Git metadata."""
     if t3_repo is None:
         top = retirement_git(target.parent, 'rev-parse', '--show-toplevel').removesuffix(b'\n')
@@ -2610,6 +2622,16 @@ def scratch_git(target, ids, t3_repo=None):
     if not record or any(line == b'prunable' or line.startswith(b'prunable ') for line in record):
         raise Refused('worktree-scratch: target is not in a registered linked worktree')
 
+    relative_path = target.relative_to(repo)
+    if ignored_eval:
+        if len(relative_path.parts) != 4 or relative_path.parts[:2] != ('docs.local', 'evals'):
+            raise Refused('ignored-eval-run: expected docs.local/evals/<set>/<name> at the worktree root')
+        if t3_repo is None:
+            _, gitdir = t3_scratch_main(repo)
+            observed = retirement_git(target.parent, 'rev-parse', '--absolute-git-dir').removesuffix(b'\n')
+            if observed != os.fsencode(gitdir):
+                raise Refused('ignored-eval-run: worktree gitdir changed during verification')
+
     ref = retirement_git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD').strip()
     if ref not in (b'refs/remotes/origin/main', b'refs/remotes/origin/master'):
         raise Refused('worktree-scratch: origin/HEAD must select origin/main or origin/master')
@@ -2625,7 +2647,7 @@ def scratch_git(target, ids, t3_repo=None):
         raise Refused(f'worktree-scratch: HEAD is not reachable from {short_ref} (local ref)')
 
     # Read the index and status after the ancestry walk, closest to possible removal.
-    relative = target.relative_to(repo).as_posix()
+    relative = relative_path.as_posix()
     folded = fold(relative)
     # Status omits clean children, and the index omits staged deletions. Check both sets
     # of tracked paths, including APFS aliases that a literal status pathspec cannot find.
@@ -2635,6 +2657,15 @@ def scratch_git(target, ids, t3_repo=None):
         path = fold(os.fsdecode(raw))
         if path == folded or path.startswith(folded + '/') or folded.startswith(path + '/'):
             raise Refused('worktree-scratch: target is or contains a tracked or staged path')
+    if ignored_eval:
+        query = os.fsencode(relative) + b'\0'
+        try:
+            ignored = retirement_git(repo, 'check-ignore', '--stdin', '-z', data=query)
+        except Refused:
+            raise Refused('ignored-eval-run: Git did not prove the target is ignored') from None
+        if ignored != query:
+            raise Refused('ignored-eval-run: Git did not prove the target is ignored')
+        return short_ref, 0
     status = retirement_git(repo, '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
                             '--untracked-files=all', '--ignored=matching', '--no-renames',
                             '--ignore-submodules=none', '--', relative).split(b'\0')[:-1]
@@ -2657,12 +2688,12 @@ def scratch_git(target, ids, t3_repo=None):
     return short_ref, ignored_count
 
 
-def inspect_worktree_scratch(bound, home):
+def inspect_worktree_scratch(bound, home, *, ignored_eval=False):
     """Shared preview and removal gate. It never removes or fetches anything."""
     ids = {}
     size, digest = inspect_tree(bound, home, None, scratch_ids=ids)
     t3_repo = t3_scratch_checkout(home, bound.target.relative_to(home))
-    ref, ignored_count = scratch_git(bound.target, ids, t3_repo)
+    ref, ignored_count = scratch_git(bound.target, ids, t3_repo, ignored_eval)
     confirm_root(bound)
     if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
         raise Refused('worktree-scratch: target changed during verification')
@@ -2685,14 +2716,29 @@ def bind_unused_scratch(target, home):
     return bound
 
 
-def recheck_worktree_scratch(bound, home, plan):
+def recheck_worktree_scratch(bound, home, plan, *, ignored_eval=False):
     """After the busy check, require the previewed object and a fresh scratch proof."""
     if bound.root_id() != plan.get('root'):
         raise Refused('worktree-scratch: target replaced since preview')
-    _, digest, ids, _, _ = inspect_worktree_scratch(bound, home)
+    _, digest, ids, _, _ = inspect_worktree_scratch(bound, home, ignored_eval=ignored_eval)
     if digest != plan['tree_sha256']:
         raise Refused('worktree-scratch: tree changed right before deletion')
     return ids
+
+
+def check_eval_ruling(entry, bound):
+    """Bind the exact target line and hash the proof bytes without printing them."""
+    path = entry['ruling_file']
+    try:
+        data = read_bound_file(path, limit=MAX_AUTHORITY_BYTES, stable=True)
+        if os.path.samestat(os.stat(path, follow_symlinks=False), bound.info) or inside_by_identity(path, bound.info):
+            raise Refused('ignored-eval-run: ruling_file is inside or is the target')
+    except (OSError, ValueError):
+        raise Refused('ignored-eval-run: ruling_file must be a readable regular file without symlinks and within the '
+                      'size cap') from None
+    if not any(line.removesuffix(b'\r') == os.fsencode(bound.target) for line in data.split(b'\n')):
+        raise Refused('ignored-eval-run: ruling_file must name the exact target on its own line')
+    return sha256_bytes(data)
 
 
 def archive_stamp(path, bound):
@@ -2926,6 +2972,8 @@ def manifest_proofs(entries, targets):
                 blind.append((index, folder))
         elif entry['kind'] == 'unreleased-bundle':
             proofs.append((index, 'authority file', entry['authority_file']))
+        elif entry['kind'] == 'ignored-eval-run':
+            proofs.append((index, 'ruling file', entry['ruling_file']))
     return proofs, folders, blind
 
 
@@ -3135,17 +3183,27 @@ def evaluate(entries, home, releases):
                 result.update(verdict='ELIGIBLE', why='all checks passed')
                 files.append(result)
                 continue
-            if entry['kind'] == 'worktree-scratch':
+            if entry['kind'] in SCRATCH_KINDS:
+                ignored_eval = entry['kind'] == 'ignored-eval-run'
                 with bind_unused_scratch(target, home) as bound:
                     require_bound_as_checked(bound, idents, index)
-                    result['bytes'], result['tree_sha256'], _, ref, ignored = inspect_worktree_scratch(bound, home)
+                    result['bytes'], result['tree_sha256'], _, ref, ignored = inspect_worktree_scratch(
+                        bound, home, ignored_eval=ignored_eval)
+                    if ignored_eval:
+                        result['ruling_sha256'] = check_eval_ruling(entry, bound)
                     result['root'] = bound.root_id()
-                caches = count_of(ignored, 'ignored build/cache directory', 'ignored build/cache directories')
+                if ignored_eval:
+                    git_status = 'ignored with no tracked or staged paths, exact target named by ruling_file'
+                    cache_note = ''
+                else:
+                    git_status = 'untracked with no tracked children'
+                    caches = count_of(ignored, 'ignored build/cache directory', 'ignored build/cache directories')
+                    cache_note = f', {caches} allowed'
                 result.update(verdict='ELIGIBLE',
-                              why=f'inside a registered linked worktree, untracked with no tracked children, '
+                              why=f'inside a registered linked worktree, {git_status}, '
                                   f'HEAD reachable from {ref} (local ref; no fetch), no nested Git metadata, '
                                   'links stay inside, protected path and name and size checks passed '
-                                  f'(including entry count), unused, {caches} allowed')
+                                  f'(including entry count), unused{cache_note}')
                 continue
             checks = None
             if entry['kind'] == 'unreleased-bundle':
@@ -3337,10 +3395,16 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
             archive_require(file_identity(now) == file_identity(bound.info), 'file changed before unlink')
             os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
-    if entry['kind'] == 'worktree-scratch':
+    if entry['kind'] in SCRATCH_KINDS:
         target = validate_entry(entry, home)
         with bind_unused_scratch(target, home) as bound:
-            ids = recheck_worktree_scratch(bound, home, plan)
+            if entry['kind'] == 'ignored-eval-run':
+                ids = recheck_worktree_scratch(bound, home, plan, ignored_eval=True)
+                if check_eval_ruling(entry, bound) != plan.get('ruling_sha256'):
+                    raise Refused('ignored-eval-run: ruling_file changed since the preview')
+                confirm_root(bound)
+            else:
+                ids = recheck_worktree_scratch(bound, home, plan)
             if stat.S_ISDIR(bound.info.st_mode):
                 remove_bound(bound, ids, digest_file=scratch_digest)
             else:
@@ -3444,11 +3508,13 @@ def caller():
 
 def row(mode, entry, result, preview_id):
     entry = entry if isinstance(entry, dict) else {}
+    ruling = ({'ruling_file': entry.get('ruling_file'), 'ruling_sha256': result.get('ruling_sha256')}
+              if result.get('kind') == 'ignored-eval-run' else {})
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
             'bytes': result.get('bytes'), 'verdict': result['verdict'], 'why': result.get('why'),
-            **unreleased_fields(entry, result)}
+            **unreleased_fields(entry, result), **ruling}
 
 
 def unreleased_fields(entry, result):
@@ -3487,7 +3553,9 @@ def preview(raw, entries, home, state):
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256'),
-                           'proof_sha256': r.get('proof_sha256')} for r in results]}
+                           'proof_sha256': r.get('proof_sha256'),
+                           **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] == 'ignored-eval-run' else {})}
+                          for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
     receipts = Receipts(state)
     with receipts.open() as log:
@@ -3542,7 +3610,8 @@ def apply(raw, entries, home, state, preview_id):
              if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
                                                     or r.get('root') != p.get('root')
                                                     or r.get('authority_sha256') != p.get('authority_sha256')
-                                                    or r.get('proof_sha256') != p.get('proof_sha256'))]
+                                                    or r.get('proof_sha256') != p.get('proof_sha256')
+                                                    or r.get('ruling_sha256') != p.get('ruling_sha256'))]
     receipts = Receipts(state)
     status = 0
     with receipts.open() as log:

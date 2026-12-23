@@ -42,7 +42,7 @@ def watch_manifest(
                     active.append(name)
                     continue
                 identity = worker.get("process")
-                if isinstance(identity, dict) and process_identity_alive(identity):
+                if identity is not None and process_identity_alive(identity):
                     active.append(name)
                     continue
             except CodexWorkflowError as exc:
@@ -50,10 +50,14 @@ def watch_manifest(
             else:
                 exited.append(name)
 
+        failed: list[str] = []
         for name in exited:
-            finalize_worker(manifest_path, name)
-        if uncertain:
-            raise CodexWorkflowError("\n".join(uncertain))
+            try:
+                finalize_worker(manifest_path, name)
+            except OSError as exc:
+                failed.append(f"worker {name}: could not finalize: {exc}")
+        if uncertain or failed:
+            raise CodexWorkflowError("\n".join(uncertain + failed))
 
         data = load_manifest(manifest_path)
         states = [worker.get("status") for worker in data["workers"].values()]
@@ -104,7 +108,7 @@ def harvest_manifest(
     harvested: dict[str, list[str]] = {}
     for name, worker in data["workers"].items():
         identity = worker.get("process")
-        if isinstance(identity, dict) and process_identity_alive(identity):
+        if identity is not None and process_identity_alive(identity):
             raise CodexWorkflowError(f"worker is still running: {name}")
         if worker.get("status") not in TERMINAL_STATES:
             raise CodexWorkflowError(f"worker is not terminal: {name}")

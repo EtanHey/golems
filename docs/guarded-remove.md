@@ -52,7 +52,7 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 ## Manifest
 
 A JSON list. Each entry names one directory, except for `verified-archive` (one file) and
-`worktree-scratch` (one directory or one regular file).
+`worktree-scratch` and `ignored-eval-run` (one directory or one regular file each).
 
 ```json
 [{
@@ -75,8 +75,9 @@ duplicate of, or nests inside, another entry is refused, compared the way APFS c
 names (case-folded, NFC), so a parent folder can never sweep the entries below it.
 
 A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's bundles and
-patches, a `verified-archive` row's six receipt files and its `receipt_dir`, and an
-`unreleased-bundle` row's `authority_file`. Before any row's own checks, one pass over the whole
+patches, a `verified-archive` row's six receipt files and its `receipt_dir`, an
+`unreleased-bundle` row's `authority_file`, and an `ignored-eval-run` row's `ruling_file`.
+Before any row's own checks, one pass over the whole
 manifest compares every target with every other row's proofs: a target that is another row's
 proof file (the same device and inode, so a hard link counts), contains one or that row's
 `receipt_dir`, or is a file inside another row's `receipt_dir` is a conflict. Every row in every
@@ -90,6 +91,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). |
+| `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -573,6 +575,21 @@ POSIX leaves a window for changes between the last stat and the unlink.
 Keep writers and Git operations stopped while applying a preview.
 
 After removing the scratch, run plain `git worktree remove <worktree>` without `--force`.
+
+## `ignored-eval-run`
+
+List each file or directory separately at `<worktree>/docs.local/evals/<set>/<name>`.
+Git must report the exact path as ignored, and the index and HEAD must have no tracked
+or staged paths at or below it. The main checkout is refused. The linked worktree must
+have matching Git registration in both directions and a HEAD reachable from the local
+remote default ref. The scratch deny lists, size and entry caps, link checks and
+credential scan apply at preview and immediately before removal.
+
+Set `ruling_file` to the absolute path of a regular file outside every removal target.
+The file must be at most 16 MiB, reached without symlinks, and contain the exact absolute
+target path on a line by itself. The preview record and receipt store its SHA-256 as
+`ruling_sha256`. Apply refuses if the ruling bytes change. Reports omit the ruling's
+contents.
 
 ## `unreleased-bundle`: five checks
 
