@@ -6,13 +6,15 @@
 // Read: tracked and new text under skills/golem-powers (not evals, tests,
 // fixtures or _archive), plus the `default=` of a `--watch-timeout` option in
 // its Python. A wait is what follows timeout_ms, timeoutMs, yield_time_ms,
-// delaySeconds, timeout_seconds or --watch-timeout. Names ending in ms are
-// milliseconds, the others seconds.
+// delaySeconds, timeout_seconds or --watch-timeout: directly, after : or =,
+// after "to", "of", "is" or "at", or in the next table cell. Names ending in ms
+// are milliseconds, the others seconds.
 //
 // Value: numbers joined by * or ×, with parentheses, $(( )), quotes and line
-// breaks, is read whole. A value that starts as a number and goes on some other
-// way (+, a name, a unit) fails as unreadable, never half read. A value that
-// starts as a name or placeholder is not a literal and is left alone.
+// breaks, is read whole, and a range (1200-1800, "to", "..") as its upper end.
+// A value that starts as a number and goes on some other way (+, a name, a unit)
+// fails as unreadable. A value that starts as a name or placeholder is not a
+// literal and is left alone.
 //
 // Seat: <skill>/adapters/codex.md is read by a Codex seat. cmux-agents is the
 // exception: its adapters are named for the CLI being driven, and the seat that
@@ -38,7 +40,8 @@ const NAMED = new RegExp(
   String.raw`(?<key>--watch-timeout|[A-Za-z0-9_]*(?:timeout[-_]?ms|yield_time_ms|delay[-_]?seconds|timeout[-_]?seconds|watch_timeout))` +
   String.raw`(?![A-Za-z0-9_])` +
   '[`"\']*(?:\\*\\*)?[`"\']*\\]?' +
-  String.raw`(?:\s*(?::[ \t]*(?:float|int)[ \t]*=|[:=])\s*|(?:[ \t]|\\\r?\n)+)`,
+  // : or =, a table bar, a joining word in the same paragraph, or plain space.
+  String.raw`(?:\s*[:=]\s*|[ \t]*\|[ \t]*|(?:(?!\n[ \t]*\n)\s)+(?:to|of|is|at)\s+|(?:[ \t]|\\\r?\n)+)`,
   'gi',
 );
 
@@ -46,12 +49,13 @@ const NUMBER = /\d{1,3}(?:,\d{3})+(?![\d_])|\d[\d_]*(?:\.\d+)?/y;
 const GAP = /(?:\s|\\\r?\n)*/y;
 const OPENER = /\$\(\(|\(|["'`]/y;
 const OPERATOR = /((?:\s|\\\r?\n)*)(\*\*|<<|\|\||&&|\?\?|[*×+\-/%^]|x(?=[ \t]*\d))((?:\s|\\\r?\n)*)/y;
+// What joins the two ends of a range, bold or not, when a number follows.
+const RANGE = /\*{0,2}(?:[ \t]*(?:[-–—]|\.\.)[ \t]*|\s+to\s+)\*{0,2}(?=["'`]*\d|\(+\d|\$\(\()/y;
 // A parenthesis opening with two plain words is prose, not a term.
 const OPERAND = /[\d$]|["']\d|\((?![A-Za-z]+[ \t]+[A-Za-z])/y;
-// What follows an operator that starts a new line, when it is still the same
-// expression and not a list bullet.
-const CONTINUES = /\d[\d_.,]*[ \t]*(?=$|[*×+,;)}\]])|\(\s*\d|\$\(\(/my;
-const ONE_NAME = /[A-Za-z_][\w.]*[ \t]*(?=$|[*,;)}\]])/my;
+// A lone number or name after an operator that starts a new line: the same
+// expression, not a list bullet.
+const CONTINUES = /(?:\d[\d_.,]*|[A-Za-z_][\w.]*)[ \t]*(?=$|[*×+,;)}\]])|\(\s*\d|\$\(\(/my;
 // A spelled-out unit that would make the number far longer than the name says.
 const LONGER_UNIT = /[ \t]+(?:h|hr|hrs|hours?|mins?|minutes?)\b/iy;
 const UNREADABLE = Symbol('unreadable');
@@ -95,6 +99,8 @@ function readValue(text, start, code = false) {
   function expression(depth) {
     let value = term(depth);
     for (;;) {
+      // The larger end, so a subtraction is never read as less than it is.
+      if (eat(RANGE)) return Math.max(value, expression(depth));
       const operator = peek(OPERATOR);
       if (!operator) return value;
       const [whole, before, sign, after] = operator;
@@ -105,33 +111,31 @@ function readValue(text, start, code = false) {
       if (depth === 0) {
         if (!before && sign === emphasis && !peek(OPERAND, at + sign.length)) return value;
         if (/\n/.test(before.replace(/\\\r?\n/g, ''))) {
-          if (times && peek(CONTINUES, rest)) { at = rest; value *= term(depth); continue; }
-          if ((times || sign === '+') && (peek(CONTINUES, rest) || peek(ONE_NAME, rest))) stop();
+          if (!(times || sign === '+') || !peek(CONTINUES, rest)) return value;
+          if (!times) stop();
+        } else if (!(times && operand)) {
+          // `**` with no term after it closes bold text.
+          if (sign === '**' && !before && !operand) return value;
+          if (times) {
+            // A file glob, or the closing mark of italic text.
+            const italic = text.slice(text.lastIndexOf('\n', start) + 1, start).split('*').length % 2 === 0;
+            const prose = before ? !after && /[./]/.test(next) : italic || !/[A-Za-z_$<{#]/.test(next);
+            if (sign === '*' && prose) return value;
+            stop();
+          }
+          if (sign === '+' || sign === '**') stop();
+          if (['||', '&&', '??'].includes(sign) ? /\d/.test(next) : operand) stop();
+          if ((sign === '-' || sign === '/') && !before && !after && /[A-Za-z_]/.test(next)) stop();
           return value;
         }
-        if (times && operand) { at = rest; value *= term(depth); continue; }
-        // `**` with no term after it closes bold text.
-        if (sign === '**' && !before && !operand) return value;
-        if (times) {
-          const glob = sign === '*' && before && !after && /[./]/.test(next);
-          const italic = text.slice(text.lastIndexOf('\n', start) + 1, start).split('*').length % 2 === 0;
-          const mark = sign === '*' && !before && (italic || !/[A-Za-z_$<{#]/.test(next));
-          if (glob || mark) return value;
-          stop();
-        }
-        if (sign === '+' || sign === '**') stop();
-        if (['||', '&&', '??'].includes(sign) ? /\d/.test(next) : operand) stop();
-        if ((sign === '-' || sign === '/') && !before && !after && /[A-Za-z_]/.test(next)) stop();
-        return value;
-      }
-      if (!times) stop();
+      } else if (!times) stop();
       at = rest;
       value *= term(depth);
     }
   }
 
   try {
-    emphasis = eat(/\*{1,2}(?=[\d("'$])/y)?.[0] ?? '';
+    emphasis = eat(/\*{1,2}(?=[\d("'$`])/y)?.[0] ?? '';
     const value = expression(0);
     if (peek(LONGER_UNIT)) stop();
     if (code && !peek(/(?:\s|#[^\n]*\n)*[,)]/y)) stop();
@@ -146,7 +150,7 @@ function readValue(text, start, code = false) {
 // "never poll; use …" or "never forget to …" do not count as forbidding it.
 const PROHIBITION = new RegExp(
   String.raw`\b(?:never|do not|don['’]t|must not|mustn['’]t|should not|shouldn['’]t)[ \t]+(?:ever[ \t]+)?` +
-  '(?:add|arm|call|choose|configure|copy|create|execute|give|invoke|issue|launch|pass|pick|request|run|schedule|set|spawn|start|use|wait|write)' +
+  '(?:add|arm|call|choose|configure|copy|create|execute|give|invoke|issue|launch|pass|pick|raise|request|run|schedule|set|spawn|start|use|wait|write)' +
   String.raw`[ \t]+(?:(?:a|an|the|it|this|that)[ \t]+)?` +
   String.raw`(?:\x60?(?:Monitor|ScheduleWakeup|wakeup|timer|watch|watcher|wait|command|flag)\x60?[ \t]+)?` +
   String.raw`(?:(?:with|of)[ \t]+)?`,
@@ -174,7 +178,7 @@ const closingParen = (text, open) => {
 
 // Where the code span, call or command starting at `from` ends, if `wait` is in
 // it; otherwise -1.
-function governedEnd(text, from, wait, waits, followed = false) {
+function governedEnd(text, from, wait) {
   const at = from + /^[*"']*/.exec(text.slice(from, from + 8))[0].length;
   if (text[at] === '`') {
     const close = text.indexOf('`', at + 1);
@@ -182,8 +186,7 @@ function governedEnd(text, from, wait, waits, followed = false) {
     if (wait.index < close) return close + 1;
     // "never run `the command` with `the flag`"
     const link = /^[ \t]+(?:with|of)[ \t]+/.exec(text.slice(close + 1, close + 20));
-    if (followed || !link || waits.some(other => other.index > at && other.index < close)) return -1;
-    return governedEnd(text, close + 1 + link[0].length, wait, waits, true);
+    return link ? governedEnd(text, close + 1 + link[0].length, wait) : -1;
   }
   const call = /[A-Za-z_][\w.]*\(/y;
   call.lastIndex = at;
@@ -205,8 +208,10 @@ function forbiddenExamples(text, waits) {
     const from = head.index + head[0].length;
     const first = waits.find(wait => wait.index >= from);
     if (!first) continue;
-    const end = governedEnd(text, from, first, waits);
-    if (end >= 0 && !CONDITION.test(text.slice(end, end + 40))) exempt.add(first.index);
+    const end = governedEnd(text, from, first);
+    // The value can sit after the span that names it: "`timeout_ms` to 3600000".
+    const past = Math.max(end, first.end);
+    if (end >= 0 && !CONDITION.test(text.slice(past, past + 40))) exempt.add(first.index);
   }
   return exempt;
 }

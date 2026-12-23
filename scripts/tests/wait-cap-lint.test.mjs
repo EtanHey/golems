@@ -147,7 +147,11 @@ test('a number that goes on in a way the check cannot work out fails', () => {
     'timeout_ms: 0x36EE80',
     'delaySeconds: 2 ** 12',
     'delaySeconds: 7200 / 2',
-    'delaySeconds: 3600 - 0',
+    'delaySeconds: 1200-N',
+    'timeout_ms: 1800000-slack',
+    'timeout_ms: 1800000/DIVISOR',
+    'timeout_ms: 1800000 || 3600000',
+    'timeout_ms: 1800000 ?? 3600000',
     'delaySeconds: 1 << 12',
     'timeout_ms: (3600000',
     '--watch-timeout "3600 0"',
@@ -189,6 +193,7 @@ test('placeholders, prose after a number and shell syntax are not arithmetic', (
     '**arm with timeout_ms: 1800000** and wait',
     'timeout_ms: 1800000* (see below)',
     '--watch-timeout 3000 *.log',
+    '--watch-timeout 3000 && $NEXT_STEP',
   ]) assert.deepEqual(verdict(text), [], text);
 });
 
@@ -211,6 +216,7 @@ test('a verb that governs a span, call or command forbids the wait inside it', (
     'Don’t call ScheduleWakeup({delaySeconds: 3600}).',
     'Never use --timeout-ms 3600000.',
     'Never call `ScheduleWakeup` with `delaySeconds: 3600`.',
+    'Do not pass the flag `--watch-timeout 3600`.',
   ]) assert.deepEqual(verdict(text), [], text);
 });
 
@@ -240,6 +246,86 @@ test('the exemption ends with that span or call', () => {
     'Never run `x.sh`, then run `x.sh --watch-timeout 3600`.',
     'Never run x.sh watch --run-id demo. Use --watch-timeout 3600.',
   ]) assert.deepEqual(verdict(text), ['over'], text);
+});
+
+test('a value joined to the name by a small word or a table cell is read', () => {
+  for (const text of [
+    'Set `timeout_ms` to 3600000.',
+    'Use a `timeout_ms` of 3600000.',
+    '| `timeout_ms` | 3600000 |',
+    // held out
+    '`timeout_ms` is 3600000',
+    'Keep `delaySeconds` at 3600.',
+    'Raise **timeout_ms** to **3600000**.',
+    'Set **`timeout_ms`** to **`3600000`**.',
+    '"delaySeconds" is "3600"',
+    '| delaySeconds | `3600` |',
+    '| `--watch-timeout` | **3600** |',
+    'Set `delaySeconds` to\n3600.',
+    'Set `timeout_ms` to 60 * 60 * 1000.',
+    'Never set timeout_ms to 3600000 without a lead.',
+    'Never set `timeout_ms` to 3600000 unless asked.',
+    'Never set timeout_ms to 1000; set timeout_ms to 3600000.',
+    'Never forget to set `timeout_ms` to 3600000.',
+  ]) assert.deepEqual(verdict(text), ['over'], text);
+  for (const text of [
+    'Set `timeout_ms` to 1800000.',
+    'Use a `timeout_ms` of 3000000.',
+    '| `timeout_ms` | 3000000 |',
+    'Never set timeout_ms to 3600000.',
+    'Never set `timeout_ms` to 3600000.',
+    'Never set **timeout_ms** to 3600000.',
+    'Never use a `timeout_ms` of 3600000.',
+    'Never raise `timeout_ms` to 3600000.',
+    'never raise timeout_ms past 50 min (3000000)',
+    '| `timeout_ms` | ms to wait |',
+    '`timeout_ms` is the cap',
+    '### delaySeconds\n\nAt 3600 s the cache is cold.',
+    'delaySeconds: **1800** (30 min)',
+    'delaySeconds: *1800* (30 min)',
+    'Never run codex-workflows.sh watch with --watch-timeout 3600.',
+  ]) assert.deepEqual(verdict(text), [], text);
+});
+
+test('a range is read as its upper end', () => {
+  for (const text of [
+    'delaySeconds: 1200-3600',
+    'delaySeconds: 1200–3600',
+    'delaySeconds: 1200 to 3600',
+    'delaySeconds: 1200..3600',
+    // held out
+    'delaySeconds: 1200 - 3600',
+    'delaySeconds: 1200—3600',
+    'delaySeconds: `1200`-`3600`',
+    'delaySeconds: **1200**–**3600**',
+    'delaySeconds: **1200-3600**',
+    'delaySeconds (1200–3600)',
+    'delaySeconds: 60 * 20 to 60 * 60',
+    'delaySeconds: 1200 to\n3600',
+    'delaySeconds: 3600 - 0',
+    'delaySeconds: 600-1200-3600',
+    'timeout_ms: 1200000-3600000',
+    'Set `delaySeconds` to 1200-3600.',
+    '| `delaySeconds` | 1200–3600 |',
+  ]) assert.deepEqual(verdict(text), ['over'], text);
+  for (const text of [
+    'delaySeconds: 1200-1800',
+    'delaySeconds: 1200–1800',
+    'delaySeconds: 1200 to 1800',
+    'delaySeconds: 1200..1800',
+    // held out
+    'delaySeconds: 1200 - 1800',
+    'delaySeconds: **1200-1800**',
+    'delaySeconds: `1200`–`1800`',
+    'delaySeconds (1200–1800)',
+    'delaySeconds: 60 * 20 to 60 * 30',
+    'timeout_ms: 1200000..1800000.',
+    'Set `delaySeconds` to 1200-1800.',
+    'delaySeconds: 1800 - then 5 retries',
+    'timeout_ms: 1800000... then stop',
+  ]) assert.deepEqual(verdict(text), [], text);
+  assert.equal(over(codex, 'delaySeconds: 1200-1800').length, 1);
+  assert.deepEqual(verdict('delaySeconds: 1200 to 60 minutes'), ['unreadable']);
 });
 
 test('the report says when a value cannot be read', () => {
