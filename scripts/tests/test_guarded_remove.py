@@ -1221,6 +1221,131 @@ class GuardedRemoveTests(unittest.TestCase):
         (cache / '.env').touch()
         self.assert_scratch_refused(self.scratch, 'contains secret (__pycache__/.env)')
 
+    def test_scratch_preview_refuses_credentials_by_content(self):
+        self.t3_scratch_worktree(home=self.home)
+        self.repo_git('config', 'core.excludesFile', str(self.home / 'ignore'))
+        (self.home / 'ignore').write_text('node_modules/\n')
+        cache = self.scratch / 'node_modules'
+        cache.mkdir()
+        fixture = b'fixture' + b'material0123456789'
+        pem_label = b'OPENSSH ' + b'PRIVATE KEY'
+        pem = b'-----BEGIN ' + pem_label + b'-----\n' + fixture + b'\n-----END ' + pem_label + b'-----'
+        for name, data, kind in (
+            ('service-account.json', json.dumps({'type': 'service_account', 'private_key': fixture.decode()}).encode(),
+             'JSON private key'),
+            ('bundle.dat', b'\x00\xff' + pem, 'PEM private key'),
+            ('response.dat', b'\x00' + b'gh' + b'p_' + fixture, 'provider token'),
+        ):
+            with self.subTest(name=name):
+                child = cache / name
+                child.write_bytes(data)
+                try:
+                    code, output, _ = self.scratch_preview(self.scratch)
+                    self.assertTrue(fixture.decode() not in output, 'credential bytes leaked')
+                    self.assertIn(f'contains {kind} (node_modules/{name})', output)
+                    self.assertEqual(code, 1)
+                finally:
+                    child.unlink()
+
+    def test_scratch_preview_accepts_public_material_and_source(self):
+        self.scratch_worktree()
+        for name, label in (('public.txt', b'PUBLIC KEY'), ('cert.txt', b'CERTIFICATE')):
+            (self.scratch / name).write_bytes(b'-----BEGIN ' + label + b'-----\nfixture\n-----END ' +
+                                             label + b'-----')
+        (self.scratch / 'example.py').write_text('# A private key belongs outside the checkout.\n')
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+
+    def test_scratch_single_file_refuses_private_key_formats(self):
+        self.scratch_worktree()
+        target = self.scratch / 'note'
+        material = b'AbC01234' * 8
+        header = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY-----'
+        footer = b'-----END ' + b'RSA PRIVATE' + b' KEY-----'
+        pgp = b'-----BEGIN ' + b'PGP PRIVATE' + b' KEY BLOCK-----'
+        putty = b'PuTTY-User-' + b'Key-File-3: ssh-ed25519'
+        for name, data, kind in (
+            ('bare header', header, 'PEM private key'),
+            ('space-joined PEM', b' '.join((header, material, footer)), 'PEM private key'),
+            ('commented PEM', b'# ' + b'\n# '.join((header, material, footer)), 'PEM private key'),
+            ('split string PEM', b'"' + b'\\n" +\n  "'.join((header, material, footer)) + b'"',
+             'PEM private key'),
+            ('twice-escaped PEM', b'\\\\n'.join((header, material, footer)), 'PEM private key'),
+            ('PGP block', pgp + b'\n\n' + material, 'PEM private key'),
+            ('PuTTY escaped lines', putty + b'\\nEncryption: none\\n' + material, 'PuTTY private key'),
+        ):
+            with self.subTest(name=name):
+                target.write_bytes(b'padding\n' * 10_000 + data)
+                code, output, _ = self.scratch_preview(target)
+                self.assertTrue(material.decode() not in output, 'private key bytes leaked')
+                self.assertIn(f'contains {kind} (note)', output)
+                self.assertEqual(code, 1)
+
+    def test_scratch_preview_scans_repeated_headers_quickly(self):
+        self.scratch_worktree()
+        target = self.scratch / 'note'
+        unit = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY-----\nX: '
+        size = 128 * 1024
+        target.write_bytes((unit * (size // len(unit) + 1))[:size])
+        started = time.monotonic()
+        code, output, _ = self.scratch_preview(target)
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(code, 1, output)
+        self.assertIn('contains PEM private key (note)', output)
+
+    def test_scratch_single_file_refuses_provider_token_families_and_escapes(self):
+        self.scratch_worktree()
+        target = self.scratch / 'note'
+        material = b'AbC01234' * 6
+        prefixes = [b'gh' + suffix + b'_' for suffix in (b'p', b'o', b'u', b's', b'r')]
+        prefixes += [b'xox' + suffix + b'-' for suffix in (b'b', b'a', b'p', b'r', b's')]
+        prefixes += [b'github_' + b'pat_', b'sb' + b'p_', b'AK' + b'IA', b'AS' + b'IA',
+                     b's' + b'k-']
+        sk = prefixes[-1]
+        prefixes += [sk + family for family in (b'ant-', b'proj-', b'svcacct-', b'admin-', b'or-v1-')]
+        cases = [(b'=', prefix + material) for prefix in prefixes]
+        cases += [(delimiter, prefixes[0] + material) for delimiter in (b'\\n', b'\\t', b'\\u0022', b'%22')]
+        cases += [(b'=', credential) for credential in (
+            sk + b'None-' + material, sk + material[:16], sk + material + b'-',
+        )]
+        for index, (delimiter, credential) in enumerate(cases):
+            with self.subTest(case=index):
+                target.write_bytes(b'log' + delimiter + credential)
+                code, output, _ = self.scratch_preview(target)
+                self.assertTrue(credential.decode() not in output, 'provider token bytes leaked')
+                self.assertIn('contains provider token (note)', output)
+                self.assertEqual(code, 1)
+
+    def test_scratch_preview_refuses_unreadable_child(self):
+        self.scratch_worktree()
+        patch = mock.patch.object(self.module, 'read_regular', side_effect=PermissionError)
+        code, output, _ = self.scratch_preview(self.scratch, patches=[patch])
+        self.assertEqual(code, 1, output)
+        self.assertIn('cannot read file (note)', output)
+
+    def test_scratch_preview_refuses_child_changed_during_read(self):
+        self.scratch_worktree()
+        child = self.scratch / 'note'
+        original = child.stat()
+        fstat = os.fstat
+        checks = 0
+
+        def rewrite_at_post_read_stat(fd):
+            nonlocal checks
+            info = fstat(fd)
+            if os.path.samestat(info, original):
+                checks += 1
+                if checks == 2:
+                    child.write_bytes(b'x' * original.st_size)
+                    os.utime(child, ns=(original.st_atime_ns, original.st_mtime_ns))
+                    return fstat(fd)
+            return info
+
+        patch = mock.patch.object(os, 'fstat', rewrite_at_post_read_stat)
+        code, output, _ = self.scratch_preview(self.scratch, patches=[patch])
+        self.assertEqual(code, 1, output)
+        self.assertIn('file changed while it was read (note)', output)
+
     def test_scratch_ignored_cache_with_escaping_symlink(self):
         self.t3_scratch_worktree()
         cache = self.scratch / '__pycache__'
@@ -1414,6 +1539,7 @@ class GuardedRemoveTests(unittest.TestCase):
         outside = self.home / 'outside'
         outside.write_text('outside the worktree')
         os.link(outside, self.scratch / 'outside-link')
+        os.link(outside, self.scratch / 'outside-link-copy')
         before = set(self.repo.iterdir())
 
         result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')])
@@ -1518,6 +1644,55 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn('file changed before unlink', result.stderr)
         self.assertEqual(target.read_text(), 'synthetic scratch late write')
         self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_scratch_apply_refuses_child_write_after_final_recheck(self):
+        self.t3_scratch_worktree(home=self.home)
+        target = self.scratch / 'note'
+        before = target.stat()
+        updated = 'x' * before.st_size
+        recheck = self.module.recheck_worktree_scratch
+
+        def write_after_recheck(*args):
+            ids = recheck(*args)
+            target.write_text(updated)
+            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+            now = target.stat()
+            self.assertEqual((now.st_ino, now.st_size, now.st_mtime_ns),
+                             (before.st_ino, before.st_size, before.st_mtime_ns))
+            return ids
+
+        patch = mock.patch.object(self.module, 'recheck_worktree_scratch', write_after_recheck)
+        result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')], patches=[patch])
+
+        self.assertTrue(target.exists(), 'late write was unlinked')
+        self.assertEqual(target.read_text(), updated)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('tree changed during removal: note', result.stderr)
+
+    def test_scratch_apply_refuses_changed_hard_link_after_first_unlink(self):
+        self.t3_scratch_worktree(home=self.home)
+        first, alias = self.scratch / 'note', self.scratch / 'twin'
+        os.link(first, alias)
+        original = alias.stat()
+        updated = b'x' * original.st_size
+        unlink = os.unlink
+
+        def rewrite_after_unlink(name, *args, **kwargs):
+            unlink(name, *args, **kwargs)
+            if name == first.name and kwargs.get('dir_fd') is not None:
+                alias.write_bytes(updated)
+                os.utime(alias, ns=(original.st_atime_ns, original.st_mtime_ns))
+                now = alias.stat()
+                self.assertEqual((now.st_ino, now.st_size, now.st_mtime_ns, now.st_nlink),
+                                 (original.st_ino, original.st_size, original.st_mtime_ns, 1))
+
+        patch = mock.patch.object(os, 'unlink', rewrite_after_unlink)
+        result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')], patches=[patch])
+        self.assertFalse(first.exists())
+        self.assertTrue(alias.is_file(), 'rewritten hard link was unlinked')
+        self.assertEqual(alias.read_bytes(), updated)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('tree changed during removal: twin', result.stderr)
 
     def test_scratch_apply_refuses_stage_after_apply_evaluation(self):
         self.t3_scratch_worktree(home=self.home)

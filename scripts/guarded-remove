@@ -185,6 +185,16 @@ PYC_NAME = re.compile(r'([^.]+)\.[^.]+(?:\.opt-[12])?\.pyc')
 LARGE_BIN = 100 * 1024 * 1024
 MAX_SCRATCH_BYTES = 100 * 1024 * 1024
 MAX_SCRATCH_ENTRIES = 10_000
+# Byte patterns adapt the credential forms in the publication-boundary policy.
+SCRATCH_CREDENTIALS = (
+    ('JSON private key', re.compile(rb'"private_key"\s*:\s*"[^"\s]')),
+    ('PEM private key', re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----')),
+    ('PuTTY private key', re.compile(rb'PuTTY-User-Key-File-[1-3]: ')),
+    ('provider token', re.compile(
+        rb'(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=%[0-9a-fA-F]{2}))'
+        rb'(?:sk-|gh[pousr]_|github_pat_|sbp_|xox[baprs]-|AKIA|ASIA)[A-Za-z0-9_./+\-]{16,}'
+    )),
+)
 MAX_ZIP_BYTES = 4 * 1024 ** 3
 PREVIEW_MAX_AGE = 24 * 3600
 PREVIEW_VERSION = 2
@@ -267,7 +277,7 @@ def never_exempt(name, is_file):
     return 'database' if is_file and NEVER_EXEMPT_DATABASE.fullmatch(folded) else None
 
 
-def read_regular(dir_fd, name, info, limit):
+def read_regular(dir_fd, name, info, limit, *, stable=False):
     """At most limit + 1 bytes of the regular file name, opened without following links; it must
     be the file info describes."""
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
@@ -275,7 +285,13 @@ def read_regular(dir_fd, name, info, limit):
         now = os.fstat(handle.fileno())
         if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now):
             raise Refused(f'{name} changed while it was read')
-        return handle.read(limit + 1)
+        if stable and unlink_key(now) != unlink_key(info):
+            raise Refused(f'{name} changed while it was read')
+        data = handle.read(limit + 1)
+        if stable and (len(data) != info.st_size or unlink_key(os.fstat(fd)) != unlink_key(info)
+                       or unlink_key(os.stat(name, dir_fd=dir_fd, follow_symlinks=False)) != unlink_key(info)):
+            raise Refused(f'{name} changed while it was read')
+        return data
 
 
 def is_site_path_file(dir_fd, name, info):
@@ -1191,6 +1207,25 @@ def pnpm_store_dependents(bound, home):
         raise Refused(f'in use: {total} link{"s" if total != 1 else ""} from {", ".join(names[:2])}{more} into the store')
 
 
+def check_scratch_file(fd, name, info, rel):
+    # The tree walk has already charged the file's entire size to the scratch cap.
+    try:
+        data = read_regular(fd, name, info, info.st_size, stable=True)
+    except Refused:
+        raise Refused(f'worktree-scratch: file changed while it was read ({rel})') from None
+    except OSError:
+        raise Refused(f'worktree-scratch: cannot read file ({rel})') from None
+    for kind, pattern in SCRATCH_CREDENTIALS:
+        if pattern.search(data):
+            raise Refused(f'worktree-scratch: contains {kind} ({rel})')
+    digest = hashlib.sha512(data).hexdigest() if info.st_nlink > 1 else None
+    return (*entry_id(info), (unlink_key(info), digest))
+
+
+def scratch_digest(fd, name, info):
+    return hashlib.sha512(read_regular(fd, name, info, info.st_size, stable=True)).hexdigest()
+
+
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
                  scratch_ids=None):
@@ -1203,7 +1238,7 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     symlinks. cache (kind cache) lets a uv cache's package RECORD rows clear the files they prove
     of the name deny classes. Asset copies keep the full deny lists and are hashed in the same
     walk that records their identity. For worktree scratch, collect checked entry IDs in
-    scratch_ids and check the scratch caps and link destinations in that same walk."""
+    scratch_ids and check the scratch caps, credentials and link destinations in that same walk."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
@@ -1217,6 +1252,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     logical_size = 0 if is_directory else root_info.st_size
     if scratch_ids is not None and logical_size > MAX_SCRATCH_BYTES:
         raise Refused('worktree-scratch: scratch size limit exceeded')
+    if scratch_ids is not None and not is_directory:
+        check_scratch_file(bound.parent_fd, bound.name, root_info, bound.name)
     for rel, info, fd, name in (walk_fd(bound.root_fd) if is_directory else ()):
         mode = info.st_mode
         parts = rel.split('/')
@@ -1237,7 +1274,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                 raise Refused(f'contains {label} ({rel})')
             if stat.S_ISLNK(mode):
                 check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd))
-            scratch_ids[rel] = entry_id(info)
+            scratch_ids[rel] = (check_scratch_file(fd, name, info, rel) if stat.S_ISREG(mode)
+                                else entry_id(info))
         if store_proof is not None and parts[0] == 'projects' and len(parts) > 1 and not stat.S_ISLNK(mode):
             raise Refused(f'contains more than symlinks in the pnpm store projects folder ({rel})')
         if release_tree is None:
@@ -3180,9 +3218,9 @@ def drift(rel):
                    'stopped, nothing more removed')
 
 
-def require_checked(ids, rel, info, fd=None, name=None, unlinked=None):
+def require_checked(ids, rel, info, fd=None, name=None, unlinked=None, digest_file=store_digest):
     """info must be the checked entry ids[rel]: (st_dev, st_ino, file type), plus, when ids carries one,
-    the (unlink_key, sha512) the content proof read (a pnpm store file), so a rewrite in place stops the
+    the (unlink_key, sha512) the content proof read, so a rewrite in place stops the
     run too.
 
     unlinked counts, per (st_dev, st_ino) planned under more than one name, the names this run already
@@ -3207,7 +3245,7 @@ def require_checked(ids, rel, info, fd=None, name=None, unlinked=None):
     if now[:5] != key[:5] or now[6] != key[6] - gone or digest is None:
         raise drift(rel)
     try:
-        fresh = store_digest(fd, name, info)
+        fresh = digest_file(fd, name, info)
         after = os.stat(name, dir_fd=fd, follow_symlinks=False)
     except (Refused, OSError):
         raise drift(rel) from None
@@ -3215,7 +3253,7 @@ def require_checked(ids, rel, info, fd=None, name=None, unlinked=None):
         raise drift(rel)
 
 
-def remove_contents(fd, prefix, ids, unlinked=None):
+def remove_contents(fd, prefix, ids, unlinked=None, digest_file=store_digest):
     """Empty the open directory fd, accepting only entries in ids (the checked tree).
 
     Each entry is stat'ed through fd and must be the checked entry at that relative path, or the
@@ -3227,7 +3265,7 @@ def remove_contents(fd, prefix, ids, unlinked=None):
     """
     for name in sorted(os.listdir(fd)):
         rel = prefix + name
-        require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False), fd, name, unlinked)
+        require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False), fd, name, unlinked, digest_file)
         if ids[rel][2] != stat.S_IFDIR:
             os.unlink(name, dir_fd=fd)
             if unlinked and ids[rel][:2] in unlinked:
@@ -3239,7 +3277,7 @@ def remove_contents(fd, prefix, ids, unlinked=None):
             raise drift(rel) from None
         try:
             require_checked(ids, rel, os.fstat(child))
-            remove_contents(child, rel + '/', ids, unlinked)
+            remove_contents(child, rel + '/', ids, unlinked, digest_file)
             now = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not os.path.samestat(now, os.fstat(child)):
                 raise drift(rel)
@@ -3248,14 +3286,14 @@ def remove_contents(fd, prefix, ids, unlinked=None):
             os.close(child)
 
 
-def remove_bound(bound, ids):
+def remove_bound(bound, ids, *, digest_file=store_digest):
     """Remove the checked tree through its open fds, never by re-resolving the path.
 
     The contents go through the bound root fd, entry by entry against ids, so neither a directory
     swapped in at the path nor a child swapped in below it is opened or emptied. The final rmdir is
     by name inside the bound parent and runs only while that name is still the bound root; rmdir
     cannot remove a non-empty directory, so a late swap loses nothing.
-    Before the first unlink, the planned pnpm store files (ids entries carrying an unlink key) are
+    Before the first unlink, the planned files whose ids carry an unlink key are
     grouped by inode; only an inode planned under two or more names gets a count of names unlinked, and
     such a group refuses here when any of its names has no sha512 from the proof to be held to.
     """
@@ -3271,7 +3309,7 @@ def remove_bound(bound, ids):
             raise Refused(f'{rel} shares its inode with another name in the store and the content proof did not '
                           'hash it; nothing removed')
     confirm_root(bound)
-    remove_contents(bound.root_fd, '', ids, unlinked)
+    remove_contents(bound.root_fd, '', ids, unlinked, digest_file)
     now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
     if not os.path.samestat(now, os.fstat(bound.root_fd)):
         raise Refused('the path was replaced during removal; the checked tree was emptied, '
@@ -3304,7 +3342,7 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
         with bind_unused_scratch(target, home) as bound:
             ids = recheck_worktree_scratch(bound, home, plan)
             if stat.S_ISDIR(bound.info.st_mode):
-                remove_bound(bound, ids)
+                remove_bound(bound, ids, digest_file=scratch_digest)
             else:
                 now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
                 if unlink_key(now) != unlink_key(bound.info):
