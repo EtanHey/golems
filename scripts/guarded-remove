@@ -3729,6 +3729,7 @@ HUB_USER_PREFIXES = ('models--', 'datasets--', 'spaces--')
 HUB_API = 'https://huggingface.co'
 HUB_TIMEOUT = 30
 HUB_MAX_PAGES = 100
+HUB_MAX_HOPS = 5
 HUB_MAX_LISTING_BYTES = 64 * 1024 * 1024
 HUB_HASH_BLOCK = 8 * 1024 * 1024
 HUB_HEX40 = re.compile('[0-9a-f]{40}')
@@ -3836,15 +3837,18 @@ def hub_next_page(links, base, where):
     return None
 
 
-def hub_open(url, where, method='GET'):
-    """(status, headers, body) of one request with no token, cookie or login header and no redirect
-    followed (a 3xx comes back as its status). A network failure refuses."""
+def hub_open(url, where, ranged=False):
+    """(status, headers, body) of one GET with no token, cookie or login header and no redirect followed (a
+    3xx comes back as its status). ranged asks for the first byte only and reads no body. A network failure
+    refuses."""
     opener = urllib.request.build_opener(_RefuseRedirect)
-    request = urllib.request.Request(url, method=method, headers={'Accept': 'application/json',
-                                                                  'User-Agent': 'golems-guarded-remove'})
+    headers = {'Accept': '*/*' if ranged else 'application/json', 'User-Agent': 'golems-guarded-remove'}
+    if ranged:
+        headers['Range'] = 'bytes=0-0'
+    request = urllib.request.Request(url, method='GET', headers=headers)
     try:
         with opener.open(request, timeout=HUB_TIMEOUT) as response:
-            data = response.read(HUB_MAX_LISTING_BYTES + 1) if method == 'GET' else b''
+            data = b'' if ranged else response.read(HUB_MAX_LISTING_BYTES + 1)
             return response.status, response.headers, data
     except urllib.error.HTTPError as error:
         error.close()
@@ -3901,10 +3905,68 @@ def hub_listing(org, name, commit, cache):
     return rows
 
 
-def hub_access(org, name, commit, paths, cache):
+def hub_etag(headers, key):
+    """The value of an ETag-like header with any W/ prefix and quotes removed, or None."""
+    value = (headers.get(key) or '').strip()
+    value = value[2:] if value.startswith('W/') else value
+    return value.strip('"') or None
+
+
+def hub_full_size(status, headers):
+    """The whole file's size an answer states: the total of Content-Range (bytes a-b/total, or bytes */total
+    on a 416), or Content-Length on a 200. None when it states none."""
+    match = re.fullmatch(r'bytes (?:\d+-\d+|\*)/(\d+)', (headers.get('Content-Range') or '').strip())
+    if match and status in (206, 416):
+        return int(match.group(1))
+    length = (headers.get('Content-Length') or '').strip()
+    return int(length) if status == 200 and length.isdigit() else None
+
+
+def hub_download(org, name, commit, path, row):
+    """Prove anyone can fetch exactly this file at exactly this commit: a GET of its resolve URL for byte 0,
+    with no login header, redirects followed here (at most HUB_MAX_HOPS, https only, each Location required).
+    The hub's own first answer must name the commit (X-Repo-Commit) and the file's blob id (X-Linked-Etag, or
+    ETag when it serves the file itself); the last answer must be 200 or 206 and state the file's full size.
+    An empty file is settled by the hub's etag and a stated size of 0 (a 416 for byte 0 then is right)."""
+    where = f'the download of {path} at {commit[:12]}'
+    hub = urllib.parse.urlsplit(HUB_API)
+    url = f'{HUB_API}/{hub_quote(org)}/{hub_quote(name)}/resolve/{commit}/{hub_quote(path, safe="/")}'
+    for hop in range(HUB_MAX_HOPS + 1):
+        status, headers, _ = hub_open(url, where, ranged=True)
+        if hop == 0:
+            if status not in (200, 206, 301, 302, 303, 307, 308) and not (status == 416 and row['size'] == 0):
+                raise Refused(f'hub-model: {where} answered HTTP {status} with no login; a copy only a login can '
+                              'fetch again stays')
+            if (headers.get('X-Repo-Commit') or '').strip() != commit:
+                raise Refused(f'hub-model: {where} does not answer for commit {commit[:12]} (X-Repo-Commit)')
+            etag = hub_etag(headers, 'X-Linked-Etag') or hub_etag(headers, 'ETag')
+            if etag != row['blob']:
+                raise Refused(f'hub-model: {where} names another file (etag {etag}, the listing says '
+                              f'{row["blob"]})')
+        if status in (301, 302, 303, 307, 308):
+            location = headers.get('Location')
+            if not location:
+                raise Refused(f'hub-model: {where} redirects ({status}) with no Location')
+            url = urllib.parse.urljoin(url, location.strip())
+            target = urllib.parse.urlsplit(url)
+            if target.scheme != 'https' and (target.scheme, target.netloc) != (hub.scheme, hub.netloc):
+                raise Refused(f'hub-model: {where} redirects to an address that is not https ({target.scheme})')
+            continue
+        if status not in (200, 206) and not (status == 416 and row['size'] == 0):
+            raise Refused(f'hub-model: {where} ends at HTTP {status} with no login; a copy only a login can fetch '
+                          'again stays')
+        size = hub_full_size(status, headers)
+        if size != row['size']:
+            raise Refused(f'hub-model: {where} ends at an answer that does not state {row["size"]} bytes (it '
+                          f'states {size}); a login page or another page proves nothing')
+        return
+    raise Refused(f'hub-model: {where} redirects more than {HUB_MAX_HOPS} times')
+
+
+def hub_access(org, name, commit, rows, cache):
     """Anyone can download these files at exactly this commit, with no login: the revision says private,
-    gated and disabled are each exactly false (anything else, or missing, refuses), and a HEAD of each file's
-    resolve URL, redirects not followed, answers 200 or 302, or 307 or 308 back to the hub itself."""
+    gated and disabled are each exactly false (anything else, or missing, refuses), and each file (rows maps
+    path to its listing row) passes hub_download."""
     where = f'the public page of {org}/{name} at {commit[:12]}'
     if (org, name, commit) not in cache:
         info, _ = hub_json(f'{HUB_API}/api/models/{hub_quote(org)}/{hub_quote(name)}/revision/{commit}', where)
@@ -3917,37 +3979,36 @@ def hub_access(org, name, commit, paths, cache):
         if info.get('sha', commit) != commit:
             raise Refused(f'hub-model: {where} answers for another commit')
         cache[org, name, commit] = set()
-    hub = urllib.parse.urlsplit(HUB_API)
-    for path in sorted(set(paths) - cache[org, name, commit]):
-        url = f'{HUB_API}/{hub_quote(org)}/{hub_quote(name)}/resolve/{commit}/{hub_quote(path, safe="/")}'
-        status, headers, _ = hub_open(url, f'the download of {path} at {commit[:12]}', method='HEAD')
-        if status in (307, 308):
-            target = urllib.parse.urlsplit(urllib.parse.urljoin(url, headers.get('Location') or ''))
-            if (target.scheme, target.netloc) != (hub.scheme, hub.netloc):
-                raise Refused(f'hub-model: the download of {path} at {commit[:12]} redirects ({status}) away from '
-                              'the hub')
-        elif status not in (200, 302):
-            raise Refused(f'hub-model: the download of {path} at {commit[:12]} answered HTTP {status} with no '
-                          'login; a copy only a login can fetch again stays')
+    for path in sorted(set(rows) - cache[org, name, commit]):
+        hub_download(org, name, commit, path, rows[path])
         cache[org, name, commit].add(path)
 
 
 def hub_tree_cache(raw, rel, rows):
     """trees/<commit>.json, the client's copy of a listing: format_version 1 and only rows that match the public
-    listing for that commit by path, size, oid and (for a large file) sha256, size and xet hash."""
+    listing for that commit by path, size, oid and (for a large file) sha256, size and xet hash. Every held row
+    is an object for a listed path; a key twice in any object refuses (a reader could take either copy)."""
+    def unique(pairs):
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise Refused(f'hub-model: {rel} holds a key twice in one object')
+        return dict(pairs)
+
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=unique)
     except (ValueError, UnicodeDecodeError):
         raise Refused(f'hub-model: {rel} is not JSON') from None
-    if not isinstance(data, dict) or set(data) != {'format_version', 'files'} or data['format_version'] != 1 \
+    if not isinstance(data, dict) or set(data) != {'format_version', 'files'} \
+            or type(data['format_version']) is not int or data['format_version'] != 1 \
             or not isinstance(data['files'], dict):
         raise Refused(f'hub-model: {rel} is not a format_version 1 tree cache')
     for path, held in data['files'].items():
         row = rows.get(path)
-        want = None if row is None else {'blob_id': row['oid'], 'size': row['size']}
-        if row is not None and row['lfs']:
+        if row is None or not isinstance(held, dict):
+            raise Refused(f'hub-model: {rel} holds a row that does not match the public listing ({path})')
+        want = {'blob_id': row['oid'], 'size': row['size']}
+        if row['lfs']:
             want.update(lfs_sha256=row['lfs'], lfs_size=row['size'], xet_hash=row['xet'])
-        if held != want:
+        if json.dumps(held, sort_keys=True) != json.dumps(want, sort_keys=True):  # true is not 1, 1.0 is not 1
             raise Refused(f'hub-model: {rel} holds a row that does not match the public listing ({path})')
 
 
@@ -4017,9 +4078,11 @@ def inspect_hub_model(bound, home, cache):
     org, name = hub_repo_id(bound.target.relative_to(home))
     root_info, hashes = bound.info, cache['hash']
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
-    blobs, links, commits, unlink_keys, seen, trees, blob_ids = {}, [], set(), {}, {}, {}, set()
+    blobs, links, commits, unlink_keys, seen, trees = {}, [], set(), {}, {}, {}
+    owned_ids = {(root_info.st_dev, root_info.st_ino)}  # the folder and every name in it: all of it goes
     for rel, info, fd, entry_name in walk_fd(bound.root_fd):
         identity.append(identity_row(rel, info))
+        owned_ids.add((info.st_dev, info.st_ino))
         previous = seen.get((info.st_dev, info.st_ino), (info, 0))
         seen[info.st_dev, info.st_ino] = (info, previous[1] + 1)
         mode, parts = info.st_mode, rel.split('/')
@@ -4034,8 +4097,6 @@ def inspect_hub_model(bound, home, cache):
             raise Refused(f'hub-model: contains {label} ({rel}); key and login names are never lifted')
         unknown = f'hub-model: unknown entry ({rel})'
         top = parts[0]
-        if top == 'blobs':
-            blob_ids.add((info.st_dev, info.st_ino))
         if len(parts) == 1:
             if top not in HUB_TOP or not is_dir:
                 raise Refused(f'{unknown}; a model folder holds only the folders {", ".join(HUB_TOP)}')
@@ -4114,7 +4175,7 @@ def inspect_hub_model(bound, home, cache):
         finally:
             os.close(blobs_fd)
     for commit in sorted(commits | set(trees)):  # gated, private or disabled refuses before any listing row is read
-        hub_access(org, name, commit, (), cache['access'])
+        hub_access(org, name, commit, {}, cache['access'])
     listings = {commit: hub_listing(org, name, commit, cache['listing']) for commit in sorted(commits | set(trees))}
     reached, downloads = set(), {}
     for commit, path, blob, rel in links:
@@ -4125,17 +4186,17 @@ def inspect_hub_model(bound, home, cache):
         if why := hub_fits(row, blob, blobs[blob]):
             raise Refused(f'hub-model: {rel} differs from the public listing: {why}')
         reached.add(blob)
-        downloads.setdefault(commit, set()).add(path)
+        downloads.setdefault(commit, {})[path] = row
     for blob in sorted(set(blobs) - reached):
         fits = [(commit, path) for commit, rows in sorted(listings.items()) for path, row in sorted(rows.items())
                 if hub_fits(row, blob, blobs[blob]) is None]
         if not fits:
             raise Refused(f'hub-model: blobs/{blob} is reached by no snapshot and fits no row of a listed commit')
-        downloads.setdefault(fits[0][0], set()).add(fits[0][1])
+        downloads.setdefault(fits[0][0], {})[fits[0][1]] = listings[fits[0][0]][fits[0][1]]
     for commit, (rel, raw) in sorted(trees.items()):
         hub_tree_cache(raw, rel, listings[commit])
-    for commit, paths in sorted(downloads.items()):
-        hub_access(org, name, commit, paths, cache['access'])
+    for commit, rows in sorted(downloads.items()):
+        hub_access(org, name, commit, rows, cache['access'])
     digest = sha256_bytes(canonical_json(identity))
     if tree_identity(bound)[0] != digest:
         raise Refused('hub-model: tree changed during verification')
@@ -4145,7 +4206,7 @@ def inspect_hub_model(bound, home, cache):
     hub_info = os.fstat(bound.parent_fd)
     proof = [sorted([c, p, b] for c, p, b, _ in links), sorted([b, h['size'], h['shared']] for b, h in blobs.items())]
     return {'bytes': size, 'tree': digest, 'shared': shared, 'unlink_keys': unlink_keys, 'folder': bound.name,
-            'hub_id': (hub_info.st_dev, hub_info.st_ino), 'proof': proof, 'files': len(links), 'blob_ids': blob_ids,
+            'hub_id': (hub_info.st_dev, hub_info.st_ino), 'proof': proof, 'files': len(links), 'owned_ids': owned_ids,
             'blobs': len(blobs), 'commits': sorted(commits)}
 
 
@@ -4172,29 +4233,43 @@ def hub_busy(target, hub, home):
 
 
 def hub_link_hops(directory, text):
-    """lstat of each place a link chain passes, starting at text read in directory, one link at a time (at most
-    MAX_SYMLINK_HOPS). Read only; stops where the chain leaves existing names."""
-    path = os.path.normpath(os.path.join(directory, text))
-    for _ in range(MAX_SYMLINK_HOPS):
+    """lstat of every name the kernel passes resolving the link text read in directory (a path with no link in
+    it), name by name: each link met is spliced in (at most MAX_SYMLINK_HOPS), and '..' steps back from the
+    real folder reached, as the kernel does. Read only; stops where the chain leaves existing names."""
+    current, pending, hops = ('/' if text.startswith('/') else directory), text.split('/'), 0
+    while pending:
+        part = pending.pop(0)
+        if part in ('', '.'):
+            continue
+        if part == '..':
+            current = os.path.dirname(current)
+            continue
+        path = os.path.join(current, part)
         try:
             info = os.lstat(path)
         except OSError:
             return
         yield info
         if not stat.S_ISLNK(info.st_mode):
-            return
+            current = path
+            continue
+        hops += 1
         try:
-            path = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+            link = os.readlink(path)
         except OSError:
             return
+        if hops > MAX_SYMLINK_HOPS:
+            return
+        current, pending = ('/' if link.startswith('/') else current), link.split('/') + pending
 
 
 def hub_scan(hub_fd, users, owned=None, hub_path=None):
     """Add to users[(st_dev, st_ino)] every models--*, datasets--* or spaces--* folder under the hub with a link
     that resolves (the kernel resolving it from the link's own folder) to that file. Links are never opened;
-    a link that resolves nowhere uses nothing. owned maps (st_dev, st_ino) of each entry in a row's own blobs/
-    to that row's folder; a link from any other folder whose chain passes one is returned as
-    {owner folder: ['<folder>/<link>', ...]}: it would dangle once the row goes."""
+    a link that resolves nowhere uses nothing. owned maps (st_dev, st_ino) of a row's folder and of every name in
+    it (folders, links, files) to that row's folder; a link from any other folder whose chain passes one is
+    returned as {owner folder: ['<folder>/<link>', ...]}: it would dangle once the row goes. hub_path is the
+    hub's real path (no link in it). A link to a shared file in the hub's blobs/ passes no owned name."""
     count, into = 0, {}
     for folder in sorted(os.listdir(hub_fd)):
         if not fold(folder).startswith(HUB_USER_PREFIXES):
@@ -4247,12 +4322,12 @@ def settle_hub_shares(results, entries, targets, hub_rows, home):
         return
     manifest = {fold(Path(targets[i]).name): i for i in targets if entries[i]['kind'] == 'hub-model'}
     wanted = {proof['id'] for i in hub_rows for proof in results[i]['hub']['shared'].values()}
-    owned = {key: results[i]['hub']['folder'] for i in hub_rows for key in results[i]['hub']['blob_ids']}
+    owned = {key: results[i]['hub']['folder'] for i in hub_rows for key in results[i]['hub']['owned_ids']}
     try:
         users = {key: set() for key in wanted}
         hub_fd = open_root(home.joinpath(*HUB_DIR))
         try:
-            into = hub_scan(hub_fd, users, owned, str(home.joinpath(*HUB_DIR)))
+            into = hub_scan(hub_fd, users, owned, os.path.realpath(home.joinpath(*HUB_DIR)))
         finally:
             os.close(hub_fd)
     except (Refused, OSError) as error:
@@ -4264,7 +4339,7 @@ def settle_hub_shares(results, entries, targets, hub_rows, home):
     for i in list(hub_rows):
         if links := into.get(results[i]['hub']['folder']):
             results[i].update(verdict='REFUSED', bytes=None, why=f'hub-model: {listing(sorted(links), 3)} links into '
-                                                                 "this model's blobs/ and would dangle")
+                                                                 "this model's folder and would dangle")
             hub_rows.remove(i)
     for i in hub_rows:
         result, hub = results[i], results[i]['hub']

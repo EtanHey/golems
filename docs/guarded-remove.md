@@ -709,15 +709,31 @@ The row is eligible only when all of these hold. Anything the tool cannot judge 
    need a login that accepted its terms. So, also with no login, the tool reads
    `https://huggingface.co/api/models/<org>/<name>/revision/<commit>` for each commit and requires
    `private`, `gated` and `disabled` to be exactly `false` (missing, `"auto"`, `"manual"` or anything else
-   refuses), and sends one HEAD for each file's `https://huggingface.co/<org>/<name>/resolve/<commit>/<path>`
-   without following redirects. 200 and 302 (the CDN for a large file) count; a 307 or 308 counts only when it
-   points back to `huggingface.co` (the hub's own resolve cache, for a small file); 401, 403, 404 and anything
-   else refuse. A copy that only a login can fetch again stays.
+   refuses). Then it proves the download itself, file by file: a GET of
+   `https://huggingface.co/<org>/<name>/resolve/<commit>/<path>` for byte 0 only (`Range: bytes=0-0`), with
+   no login header at any hop, following redirects itself (at most 5, each with a `Location`, https only).
+   - The hub's own first answer must name the commit (`X-Repo-Commit`) and the file (`X-Linked-Etag`: the
+     git oid of a small file, the sha256 of a large one; `ETag` when the hub serves the file itself).
+   - The last answer must be 200 or 206 and state the file's exact full size: the total of `Content-Range`
+     (`bytes 0-0/<size>`), or `Content-Length` on a 200.
+   - An empty file is settled by the hub's etag (the empty git blob) and a stated size of 0; a 416 with
+     `bytes */0` is the right answer for byte 0 of nothing.
+   - A 401, 403 or 404, a missing `Location`, a redirect to plain http, a sixth redirect, a login page or
+     another host's page (which do not state the file's size), another commit or another etag all refuse.
+     A copy that only a login can fetch again stays.
+
+   As measured on a public model (23 Dec 2026): a small file's resolve answers 307 to the hub's own
+   `/api/resolve-cache/...`, which answers 206 with `ETag` = the git oid; a large file's answers 302 to a
+   CDN host, which answers 206 with `ETag` = its Xet hash (not the sha256, so the CDN's etag is not
+   compared; the hub's `X-Linked-Etag` is). Each answer reads no body beyond what the server sends for one
+   byte.
 
    The client's own small files are read before they go. `trees/<commit>.json` must parse as
-   `{"format_version": 1, "files": {...}}` and hold only rows that match the public listing for that
-   commit: `size` and `blob_id` (the `oid`), plus `lfs_sha256`, `lfs_size` and `xet_hash` for a large file,
-   and no other field. A tree cache for a commit with no snapshot is checked against that commit's
+   `{"format_version": 1, "files": {...}}`, with no key twice in any object at any depth (a reader could
+   take either copy), and hold only rows that are objects for a path of the public listing for that commit
+   and match it: `size` and `blob_id` (the `oid`), plus `lfs_sha256`, `lfs_size` and `xet_hash` for a large
+   file, and no other field, compared with their JSON types (`true` is not `1`). A `null` row, or a row for
+   a path the listing does not have, refuses. A tree cache for a commit with no snapshot is checked against that commit's
    listing. A shared file's `.lock` must be empty, and every line of its `.refs` must be
    `<models|datasets|spaces>--<name>/blobs/<blob name>`, each ending in a newline. Anything else refuses the
    row and names the file.
@@ -729,9 +745,12 @@ The row is eligible only when all of these hold. Anything the tool cannot judge 
    STAYS and the row is still eligible; the reason says how many shared files and bytes stay and for whom.
    When two rows in one manifest share a file, it goes with the last of them, and only when every one of
    them is eligible (and, at apply, removed first). Its `.lock` and `.refs` go with it.
-   The same scan follows each link from another folder one hop at a time: a link whose chain passes
-   through this model's own `blobs/` refuses the row (`... links into this model's blobs/ and would
-   dangle`), because that folder would break when this one goes.
+   The same scan resolves each link from another folder name by name, as the kernel does (each link met
+   spliced in, `..` taken from the real folder reached): a link whose chain passes this model's folder or
+   any name in it (a folder, a link, a file: `snapshots/<commit>`, `refs/main`, a blob, the folder itself)
+   refuses the row (`... links into this model's folder and would dangle`), because that link would break
+   when this folder goes. A link to a shared file in the hub's own `blobs/` passes no name of the folder:
+   that use is the shared-file rule above, and the row stays eligible.
    - What `.refs` means: one line per link that uses the file, as `<folder>/blobs/<name>`. It is not
      trusted alone: on the M4, three `.refs` files name folders that no longer exist (their shared files are
      gone too), so it can be stale in both directions.
@@ -755,7 +774,7 @@ Bytes: the preview counts the folder's allocated blocks plus every shared file t
 its `.lock` and `.refs`, so the number can be compared with `df` after apply. A shared file that stays, or
 that goes with a later row, is not counted on this row.
 
-Apply reruns everything in its own preview pass (the listings, the revision and the download HEADs are read
+Apply reruns everything in its own preview pass (the listings, the revision and the download proofs are read
 again and every file is hashed again), and refuses the whole apply if any row is no longer eligible (a
 model that turned gated or private after the preview) or its proof, or the set of shared files that go with
 it, changed: a new user of a shared file that appeared after the preview keeps it. Then, per row: the busy
@@ -766,7 +785,9 @@ hard link or that changed since its proof stays, and the receipt says so (`1 sha
 Each shared file and its `.lock` and `.refs` are unlinked through held descriptors.
 
 Cost: every file is read once per run, in 8 MiB blocks, and a shared file used by two rows is hashed once.
-On the M4, a 4.3 GiB model previews in about 6 s.
+The download proof is one ranged GET per hop (two for most files), one file at a time. On the M4 (23 Dec
+2026), a preview of five rows (three eligible models of 4.6 GiB with 70 files, two refused) took 39 s, nearly
+all of it network round trips; hashing the 4.3 GiB model takes a few seconds of that.
 
 ## `unreleased-bundle`: five checks
 
@@ -1120,7 +1141,7 @@ seen.
 `hub-model` needs network access to `huggingface.co` and a Python that can verify its certificate. A
 python.org framework build with no CA file installed cannot; the refusal then names the interpreter
 (`cannot verify the TLS certificate ... with the Python at <path>`). Homebrew's
-`/opt/homebrew/bin/python3` can. A link to a shared file or into a model's `blobs/` from outside the hub's
+`/opt/homebrew/bin/python3` can. A link to a shared file or into a model's folder from outside the hub's
 `models--*`, `datasets--*` and `spaces--*` folders (for example an old `local_dir` download that linked into
 the cache) is not scanned. A folder that
 starts to link a shared file in the instant between the last scan and the unlink is not seen.
