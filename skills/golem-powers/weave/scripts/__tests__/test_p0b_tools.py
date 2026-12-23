@@ -277,11 +277,12 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
         self.assertNotIn('code-a',json.dumps(blind))
 
     def test_team_score_cli_overlap_unique_and_metrics(self):
+        # Team names keep a hyphen: a random temp folder name never has one, so it cannot contain a team name.
         teams = self.wd / 'teams'
         teams.mkdir()
         common = dict(claim='shared', quote='synthetic', source_path=str(self.wd/'source'),line_start=10,line_end=12)
-        for name, rows in [('abc', [dict(common, id='abc-1'), dict(common, id='abc-2',claim='unique', line_start=30,line_end=30), dict(common,id='abc-3',claim='supporting unique',line_start=30,line_end=31)]),
-                           ('xyz', [dict(common,id='xyz-1',source_path='../../source',line_start=12,line_end=14)])]:
+        for name, rows in [('team-abc', [dict(common, id='team-abc-1'), dict(common, id='team-abc-2',claim='unique', line_start=30,line_end=30), dict(common,id='team-abc-3',claim='supporting unique',line_start=30,line_end=31)]),
+                           ('team-xyz', [dict(common,id='team-xyz-1',source_path='../../source',line_start=12,line_end=14)])]:
             folder = teams/name
             folder.mkdir()
             (folder/'findings.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
@@ -292,12 +293,12 @@ print(json.dumps(dict(result=p['unit'],processed=1,total=1)))
         self.cli('team-score.py', '--teams-dir', teams, '--out', self.wd/'score', '--seed', 0)
         result = json.loads((self.wd/'score/scores.json').read_text())
         self.assertEqual([r['classification'] for r in result['findings']], ['found-by-all','found-by-one-team-only'])
-        self.assertEqual(result['teams']['abc']['unique_count'], 1)
-        self.assertEqual(result['teams']['xyz']['cost_pct'], 3)
-        self.assertEqual(result['teams']['xyz']['wall_seconds'], 60)
+        self.assertEqual(result['teams']['team-abc']['unique_count'], 1)
+        self.assertEqual(result['teams']['team-xyz']['cost_pct'], 3)
+        self.assertEqual(result['teams']['team-xyz']['wall_seconds'], 60)
         blind = (self.wd/'score/adjudicate.jsonl').read_text()
-        self.assertNotIn('abc', blind)
-        self.assertNotIn('xyz', blind)
+        self.assertNotIn('team-abc', blind)
+        self.assertNotIn('team-xyz', blind)
         self.assertEqual(len(blind.splitlines()), 1)
         self.assertEqual(len(json.loads(blind)['evidence']),2)
         self.assertEqual(result['adjudication_seed'],0)

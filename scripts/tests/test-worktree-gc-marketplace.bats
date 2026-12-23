@@ -405,6 +405,31 @@ os.unlink = slow
   [ -d "$(MP)/marketplace-backup-6h" ]
 }
 
+@test "marketplace: only literal fp. marks an open Darwin fileport" {
+  for h in 3 4 5 6 7; do backup "marketplace-backup-${h}h" "$h"; done
+  export held_file="$(MP)/marketplace-backup-6h/sub/file"
+  export lock_file="$TEST_ROOT/mp.lock"
+  cat > "$TEST_ROOT/fake-lsof" <<'LSOF'
+#!/bin/bash
+printf 'p%s\0\nf3\0n%s\0\nf%s\0n%s\0\n' "$PPID" "$lock_file" "$fd" "$held_file"
+LSOF
+  chmod +x "$TEST_ROOT/fake-lsof"
+  export fd
+  for fd in fp fp.. fpx fp.1; do
+    run_helper --lsof "$TEST_ROOT/fake-lsof"
+    echo "$fd: $output"
+    [[ "$output" == *'removed=0 kept=5 '*'malformed lsof output'* ]] || false
+    [ -f "$held_file" ]
+    [ -f "$(MP)/marketplace-backup-7h/sub/file" ]
+  done
+  fd=fp.
+  run_helper --lsof "$TEST_ROOT/fake-lsof"
+  echo "$fd: $output"
+  [[ "$output" == *'removed=1 kept=3 '*'skipped_open=1'* ]] || false
+  [ -f "$held_file" ]
+  [ ! -e "$(MP)/marketplace-backup-7h" ]
+}
+
 @test "marketplace r2 P2: a valid lock proof does not excuse a malformed lsof listing" {
   mkdir -p "$(MP)"
   for h in 3 4 5 6; do backup "marketplace-backup-${h}h" "$h"; done

@@ -24,26 +24,40 @@ def watch_manifest(
     while True:
         data = load_manifest(manifest_path)
         active: list[str] = []
+        exited: list[str] = []
+        uncertain: list[str] = []
         for name, worker in data["workers"].items():
             status = worker.get("status")
             if status in TERMINAL_STATES:
                 continue
-            if status == "preparing":
-                owner = worker.get("preparation_process")
-                if not isinstance(owner, dict) or not process_identity_alive(owner):
-                    # Setup may have spawned a child before publishing its identity.
-                    # Never infer worker exit from the launcher's exit alone.
-                    raise CodexWorkflowError(
-                        f"worker preparation owner missing or exited: {name}; "
-                        "reconcile the manifest and any child process before watching"
-                    )
-                active.append(name)
-                continue
-            identity = worker.get("process")
-            if isinstance(identity, dict) and process_identity_alive(identity):
-                active.append(name)
-                continue
-            finalize_worker(manifest_path, name)
+            try:
+                if status == "preparing":
+                    owner = worker.get("preparation_process")
+                    if not isinstance(owner, dict) or not process_identity_alive(owner):
+                        # Setup may have spawned a child before publishing its identity.
+                        raise CodexWorkflowError(
+                            "preparation owner missing or exited; "
+                            "reconcile the manifest and any child process before watching"
+                        )
+                    active.append(name)
+                    continue
+                identity = worker.get("process")
+                if identity is not None and process_identity_alive(identity):
+                    active.append(name)
+                    continue
+            except CodexWorkflowError as exc:
+                uncertain.append(f"worker {name}: {exc}")
+            else:
+                exited.append(name)
+
+        failed: list[str] = []
+        for name in exited:
+            try:
+                finalize_worker(manifest_path, name)
+            except OSError as exc:
+                failed.append(f"worker {name}: could not finalize: {exc}")
+        if uncertain or failed:
+            raise CodexWorkflowError("\n".join(uncertain + failed))
 
         data = load_manifest(manifest_path)
         states = [worker.get("status") for worker in data["workers"].values()]
@@ -94,7 +108,7 @@ def harvest_manifest(
     harvested: dict[str, list[str]] = {}
     for name, worker in data["workers"].items():
         identity = worker.get("process")
-        if isinstance(identity, dict) and process_identity_alive(identity):
+        if identity is not None and process_identity_alive(identity):
             raise CodexWorkflowError(f"worker is still running: {name}")
         if worker.get("status") not in TERMINAL_STATES:
             raise CodexWorkflowError(f"worker is not terminal: {name}")
