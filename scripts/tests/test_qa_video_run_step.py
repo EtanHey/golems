@@ -39,6 +39,9 @@ class RunStepTests(unittest.TestCase):
                 os.killpg(group, 0)
             except ProcessLookupError:
                 return
+            except PermissionError:
+                # macOS can still reserve the group for unreaped processes.
+                pass
             time.sleep(0.01)
         self.fail(f"group not reaped: {group}")
 

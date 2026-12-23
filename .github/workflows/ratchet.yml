@@ -12,7 +12,7 @@ on:
     - cron: "17 * * * *"
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
   push:
     branches: [master]
 
@@ -32,6 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -49,6 +50,9 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: node scripts/ci/pr-loop-record.mjs
+
+      - name: Test reviewed changes on temporary repositories
+        run: python3 -m unittest scripts.tests.test_review_head
 
       # A PR touching UI files must name both design skills (pr-loop § Design skills).
       # merge-preflight runs the same checker on every repo's merge gate. PR text stays in env.
@@ -73,6 +77,32 @@ jobs:
           PR_CHANGED_FILES=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
           export PR_CHANGED_FILES
           node skills/golem-powers/pr-loop/scripts/visual-proof-check.mjs
+
+      - name: Check the reviewed change
+        if: github.event.pull_request.draft == false && github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          source_sha="$BASE_SHA"
+          checker_unavailable() {
+            echo 'The review checker is unavailable, so restore it and get a fresh review of the current head.' >&2
+            exit 1
+          }
+          { checker=$(git ls-tree "$BASE_SHA" -- scripts/ci/review-head.mjs); } 2>/dev/null || checker_unavailable
+          if [[ -z "$checker" ]]; then source_sha="$HEAD_SHA"; fi
+          gate=$(mktemp -d "$RUNNER_TEMP/review-head.XXXXXXXX")
+          git show "$source_sha:scripts/ci/review-head.mjs" > "$gate/review-head.mjs" 2>/dev/null || checker_unavailable
+          git show "$source_sha:scripts/ci/pr-loop-record.mjs" > "$gate/pr-loop-record.mjs" 2>/dev/null || checker_unavailable
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" |
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
+              select(type == "array" and length > 0 and all(.[]; type == "array")) |
+              $event[0].pull_request as $pr |
+              {body: $pr.body, base: $pr.base.sha, head: $pr.head.sha, comments: add}' |
+            node "$gate/review-head.mjs"
 
   ratchet:
     name: ratchet

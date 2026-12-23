@@ -10,6 +10,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import unicodedata
 from pathlib import Path
 
@@ -249,18 +250,35 @@ class SecretList:
                     return True
         return False
 
-    def roots(self) -> list[str]:
+    def roots(self, *, literal_parents=True) -> list[str]:
         """Fixed directory prefixes of the absolute patterns (for recursive searches)."""
         out = []
         for pattern in self.paths:
             if not pattern.startswith("/"):
                 continue
             fixed = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
-            root = fixed if fixed.endswith("/") else os.path.dirname(fixed)
+            if fixed.endswith("/") or (not literal_parents and fixed == pattern):
+                root = fixed
+            else:
+                root = os.path.dirname(fixed)
             root = os.path.normpath(root)
             if root not in out and root != "/":
                 out.append(root)
         return out
+
+    def literal_file_ids(self) -> set[tuple[int, int]]:
+        """File identities for existing literal paths in the policy list."""
+        identities = set()
+        for path in self.paths:
+            if not os.path.isabs(path) or re.search(r"[*?\[]", path):
+                continue
+            try:
+                info = os.stat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                identities.add((info.st_dev, info.st_ino))
+        return identities
 
 
 def _parts_reach(wanted, rest, itself, shell):

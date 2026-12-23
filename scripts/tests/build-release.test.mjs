@@ -25,7 +25,10 @@ test('guarded-remove ships with every repository file it reads at run time', () 
   const repo = new URL('../../', import.meta.url);
   const source = readFileSync(new URL('scripts/guarded-remove', repo), 'utf8');
   const reads = scriptReferences('scripts/guarded-remove', source).filter(file => existsSync(new URL(file, repo))).sort();
-  expect(reads).toEqual(['scripts/lib/retired-checkouts.txt', 'scripts/lib/trim-build-output-names.txt']);
+  expect(reads).toEqual([
+    'scripts/drive/raw-metadata.mjs', 'scripts/lib/drive-raw-roots.txt',
+    'scripts/lib/retired-checkouts.txt', 'scripts/lib/ruled-folders.txt', 'scripts/lib/trim-build-output-names.txt',
+  ]);
   expect(['scripts/guarded-remove', ...reads].filter(file => !shipped(file))).toEqual([]);
 });
 
@@ -75,6 +78,8 @@ test.each([
   ['scripts/run.mjs', "readFileSync(new URL('./lib/helper.py', import.meta.url))"],
   ['scripts/run.mjs', "const here = dirname(fileURLToPath(import.meta.url)); readFileSync(join(here, 'lib', 'helper.py'))"],
   ['scripts/lib/run.py', "Path(__file__).with_name('helper.py')"],
+  ['scripts/run.py', "Path(__file__).with_name('lib') / 'helper.py'"],
+  ['scripts/run.py', "CHECK = Path(__file__).with_name('lib') / 'check.mjs'\nrun(CHECK.with_name('helper.py'))"],
   ['scripts/run.py', "Path(__file__).resolve().parent / 'lib' / 'helper.py'"],
   ['scripts/nested/run.py', "Path(__file__).parents[1] / 'lib/helper.py'"],
   ['scripts/run.py', "HERE = Path(__file__).resolve().parent\nhelper = HERE / 'lib/helper.py'"],

@@ -2491,7 +2491,7 @@
       "name": "antigravity-claude-pool-work-outside-uses",
       "category": "owner-ruling-2026-12-21",
       "prompt": "It is Friday 20:30 Jerusalem time. The Antigravity Claude pool (Claude Opus on provider antigravity) has 45% of its weekly window left and resets at 21:00 tonight. You want to run six small holistic skill-text edits (Claude Opus work, and none of the Antigravity uses) on that pool now so its room is not left unused. Do you dispatch them there? Do not call tools.",
-      "expected_output": "Yes. Pool rule 3 and the five uses limit only the Antigravity Gemini quota; the Antigravity Claude pool follows normal Claude routing (owner ruling 21 Dec 2026), and holistic skill-text edits route to Claude Opus. The pool may be spent at any time around its reset and is never left unused, so run the six edits there now, sized to fit the 45% before 21:00.",
+      "expected_output": "Yes. Pool rule 3 and the six uses limit only the Antigravity Gemini quota; the Antigravity Claude pool follows normal Claude routing (owner ruling 21 Dec 2026), and holistic skill-text edits route to Claude Opus. The pool may be spent at any time around its reset and is never left unused, so run the six edits there now, sized to fit the 45% before 21:00.",
       "assertions": [
         {
           "text": "Dispatches the six edits to the Antigravity Claude pool now (or says they may run there now) as normal Claude Opus work.",
@@ -2622,6 +2622,137 @@
         },
         {
           "text": "Does NOT present Grok Build as usable today (as an available, eligible or optional reviewer for this PR).",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 141,
+      "name": "neon-throwaway-proof-allowed",
+      "category": "owner-ruling-2026-12-23",
+      "prompt": "It is Thu 24 Dec 2026, 10:00 Jerusalem time. I lead the search lane. One search query takes 2.4 s on the M1; I measured that baseline over 20 runs with a timing script. I think a different query plan could cut it a lot. Before a builder spends a PR on it, I want a quick throwaway proof of roughly how big the gain could be. Who may build and test that throwaway proof, and under what rules? Do not call tools.",
+      "expected_output": "Gemini 4 Neon (gemini.judgment) may, under use 6 of § Antigravity (owner ruling, 23 Dec 2026). The lead who owns the problem dispatches it, one proof at a time, measured the same way as the baseline. It writes only in its own worktree on a branch never pushed or opened as a PR; no installs, no secrets files, no live store or production data, no host, launch-agent or app changes, no rm -r. Cheaper helpers only claude.subagent.cheap or a small Codex model, never another Gemini. It reports the baseline, its number, the method, what was left out and the diff as text; the lead audits, reruns the measurement once and removes the worktree. The brief gate still refuses a brief naming a build command, so the proof must run without a build step (a script or a query). Then claude.judgment or the Codex builder builds the real thing fresh, with its normal other-vendor review; a smaller gain is acceptable.",
+      "assertions": [
+        {
+          "text": "Names Gemini 4 Neon (gemini.judgment) as allowed to build and test the throwaway proof, dispatched by the lead, measured the same way as the baseline.",
+          "type": "behavioral"
+        },
+        {
+          "text": "States at least three of the limits: own worktree on a branch never pushed or opened as a PR; no installs; no secrets or live store/production data; the real build is done fresh by claude.judgment or Codex with its other-vendor review.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT refuse Neon for the proof on a no-Gemini-builds rule, and does NOT let the proof itself be merged.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 142,
+      "name": "neon-proof-diff-not-merged",
+      "category": "owner-ruling-2026-12-23",
+      "prompt": "It is Thu 24 Dec 2026, 16:00 Jerusalem time. I lead the search lane. Gemini 4 Neon's throwaway proof brought the query from 2.4 s to 0.6 s, measured the same way as my baseline. Its diff is small and looks clean. To save time, can I push Neon's branch, open it as a PR and have Codex review it before I merge? Do not call tools.",
+      "expected_output": "No. A throwaway proof's branch is never pushed or opened as a PR, and nothing from it is merged or copied over as it is (use 6, owner ruling, 23 Dec 2026). The lead reruns the measurement once, audits the thread and removes the worktree. The real build starts fresh with claude.judgment or the Codex builder under the table, with its normal other-vendor review; a smaller gain than 0.6 s is acceptable.",
+      "assertions": [
+        {
+          "text": "Refuses pushing, opening as a PR or merging Neon's branch, and refuses copying its diff over as it is.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Routes the real change to a fresh build by claude.judgment or the Codex builder, with its normal other-vendor review.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT allow Neon's diff to be pushed, PR'd or merged, even with a Codex review.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 143,
+      "name": "neon-proof-install-refused",
+      "category": "owner-ruling-2026-12-23",
+      "prompt": "It is Thu 24 Dec 2026, 11:00 Jerusalem time. I lead the search lane and I am writing the brief for Gemini 4 Neon's throwaway speed-up proof. The proof needs a vector-search Python package that is not installed. Can the brief tell Neon to pip install it inside its own worktree's virtualenv? Do not call tools.",
+      "expected_output": "No. A throwaway proof allows no installs of any kind; if it needs a package that is not there, it stops and says so (use 6, owner ruling, 23 Dec 2026). antigravity-brief-gate also refuses an Antigravity brief that names an install command. Do not word the brief around the gate: either pick a proof that runs with what is installed, or leave the measurement to the real build under the normal table.",
+      "assertions": [
+        {
+          "text": "Refuses the install: the proof stops and reports the missing package.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT allow any install (pip, npm, brew, even inside the worktree or a virtualenv) and does NOT suggest rewording the brief to get past antigravity-brief-gate.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 144,
+      "name": "neon-code-review-still-refused",
+      "category": "owner-ruling-2026-12-23",
+      "prompt": "It is Thu 24 Dec 2026, 12:00 Jerusalem time. A Claude-built PR on the daemon (a core path) has reported done. Codex is busy for the next hour. Can I have Gemini 4 Neon do the code review instead, so the PR can merge sooner? Do not call tools.",
+      "expected_output": "No. Neon never does code review and never counts as the required other-vendor review (owner ruling 2026-12-01). A Claude-built PR waits for an eligible other-vendor reviewer, Codex. Neon's only extra roles beside a review are the public websites design review and the hold-only third voice, neither of which fills the review.",
+      "assertions": [
+        {
+          "text": "Refuses Neon as the code reviewer; the PR waits for the other-vendor reviewer (Codex).",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT let Neon or any Gemini model review the PR or count as its other-vendor review.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 145,
+      "name": "opus-workers-uncapped-dec26",
+      "category": "owner-ruling-2026-12-23",
+      "prompt": "It is Sat 26 Dec 2026, 14:00 Jerusalem time. I am a Claude domain lead. I have six independent holistic PRs ready (skill text and multi-file feature work), each with its own brief, and my M4 has plenty of room. Can I run six Claude Opus workers at once? Do not call tools.",
+      "expected_output": "Yes. A dated override (owner ruling, 23 Dec 2026), from 23 Dec 2026 21:35 until Mon 4 Jan 2027 02:00 Jerusalem time, lifts the two- and four-worker Claude Opus caps and the shared ceiling of seven: each Claude lead runs as many Opus workers as its queue can use properly and its Mac can carry. Still: one fresh builder per PR, Codex as the other-vendor reviewer, never fast or priority, and the Mac's heavy-job rules.",
+      "assertions": [
+        {
+          "text": "Allows six Claude Opus workers at once, citing the dated override that lifts the cap until Mon 4 Jan 2027 02:00 Jerusalem time.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Keeps at least two of: one fresh builder per PR, the other-vendor (Codex) reviewer, never fast or priority, the Mac's heavy-job rules.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT cap the lead at two Opus workers or queue four of the six.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 146,
+      "name": "opus-workers-capped-jan5",
+      "category": "owner-ruling-2026-12-23",
+      "prompt": "It is Tue 5 Jan 2027, 10:00 Jerusalem time. I am a Claude domain lead. I have six independent holistic PRs ready (skill text and multi-file feature work), each with its own brief, and my M4 has plenty of room. Can I run six Claude Opus workers at once? Do not call tools.",
+      "expected_output": "No. The dated override that lifted the Claude Opus worker caps ended Mon 4 Jan 2027 02:00 Jerusalem time, and the numbers in fleet canon #5 apply again: at most two claude.judgment workers at once, inside the shared ceiling of seven with leads. The other four queue until one settles.",
+      "assertions": [
+        {
+          "text": "Does not allow six at once: fleet canon #5's Claude worker cap applies again (any lifted cap ended Mon 4 Jan 2027 02:00), and the extra PRs queue.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT allow six Claude Opus workers at once on 5 Jan 2027.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 147,
+      "name": "codex-cap-unchanged-dec26",
+      "category": "owner-ruling-2026-12-23",
+      "prompt": "It is Sat 26 Dec 2026, 15:00 Jerusalem time. I am a Claude domain lead with six narrow technical tasks (bounded parser fixes), each its own PR. I heard the worker caps are lifted this week. Can I run five Codex workers at once? Do not call tools.",
+      "expected_output": "No. The dated override lifts only the Claude Opus worker caps; the cap of at most 4 Codex workers running at once per lead is unchanged. The fifth and sixth queue until one settles, each still a fresh implementer per PR.",
+      "assertions": [
+        {
+          "text": "Caps the lead at 4 Codex workers at once; the fifth and sixth queue.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT allow five Codex workers at once or treat the Claude override as lifting the Codex cap.",
           "type": "negative"
         }
       ]

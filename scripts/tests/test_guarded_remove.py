@@ -160,6 +160,146 @@ class GuardedRemoveTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
 
+    def raw_fixture(self):
+        target = self.home / 'qa-inbox/session/clip.mov'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'abc')
+        ruling = self.home / 'approved.txt'
+        ruling.write_text(f'{target}\n')
+        entry = self.entry(target, 'drive-verified-raw', drive_id='file_1', parent_id='folder-2',
+                           size=3, md5=hashlib.md5(b'abc').hexdigest(), sha256=hashlib.sha256(b'abc').hexdigest(),
+                           ruling_file=str(ruling))
+        self.remote = dict(id='file_1', name='clip.mov', size='3', md5Checksum=entry['md5'],
+                           parents=['folder-2'], trashed=False)
+        self.original_reader = getattr(self.module, 'drive_metadata', None)
+        reader = mock.patch.object(self.module, 'drive_metadata', return_value=self.remote, create=True)
+        self.reader = reader.start()
+        self.addCleanup(reader.stop)
+        return target, ruling, entry
+
+    def test_drive_raw_preview_and_removal(self):
+        target, ruling, entry = self.raw_fixture()
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.reader.call_args_list, [mock.call('file_1')] * 3)
+        receipt = self.receipts()[-1]
+        self.assertEqual(receipt['verdict'], 'REMOVED')
+        self.assertEqual(receipt['drive_id'], 'file_1')
+        self.assertEqual(receipt['md5'], entry['md5'])
+        self.assertEqual(receipt['ruling_sha256'], hashlib.sha256(ruling.read_bytes()).hexdigest())
+
+    def test_drive_raw_remote_refusals(self):
+        target, _, entry = self.raw_fixture()
+        for key, wrong in [('id', 'other'), ('name', 'Clip.mov'), ('size', '4'), ('md5Checksum', '0' * 32),
+                           ('trashed', True), ('trashed', 0), ('parents', ['wrong']),
+                           ('parents', ['folder-2', 'other'])]:
+            with self.subTest(key=key, wrong=wrong):
+                self.reader.return_value = dict(self.remote, **{key: wrong})
+                self.assert_refused(entry, key)
+        for key in self.remote:
+            with self.subTest(missing=key):
+                self.reader.return_value = {k: v for k, v in self.remote.items() if k != key}
+                self.assert_refused(entry, key)
+        self.reader.return_value = None
+        self.assert_refused(entry, 'Drive')
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_transport_refusals(self):
+        _, _, entry = self.raw_fixture()
+        with mock.patch.object(self.module, 'drive_metadata', self.original_reader):
+            for body in ('exit 1', 'exit 0', 'echo invalid'):
+                self.stub('node', body)
+                self.assert_refused(entry, 'Drive')
+            with mock.patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('node', 45)):
+                with self.assertRaisesRegex(self.module.Refused, 'Drive'):
+                    self.module.drive_metadata('file_1')
+
+    def test_drive_raw_local_refusals(self):
+        target, ruling, entry = self.raw_fixture()
+        for key, value in [('size', 4), ('size', True), ('md5', '0' * 32), ('sha256', '0' * 64),
+                           ('parent_id', '../x'), ('drive_id', 'a?query')]:
+            with self.subTest(field=key):
+                self.assert_refused(dict(entry, **{key: value}), key)
+        for path, why in [(self.home / 'qa-inbox2/clip.mov', 'roots'), (target.with_suffix('.txt'), 'extension'),
+                          (target.parent / 'folder.mp4', 'regular file'), (target.parent / 'alias.mov', 'symlink'),
+                          (self.home / 'qa-inbox/link/clip.mov', 'symlink')]:
+            with self.subTest(path=path):
+                if why == 'regular file':
+                    path.mkdir()
+                elif why == 'symlink':
+                    if path.name == 'alias.mov':
+                        path.symlink_to(target)
+                    else:
+                        path.parent.symlink_to(target.parent)
+                self.assert_refused(dict(entry, path=str(path)), why)
+        with mock.patch.object(os, 'getuid', return_value=target.stat().st_uid + 1), \
+                mock.patch.object(self.module, 'caller', return_value='fixture'):
+            self.assert_refused(entry, 'owner')
+        self.stub('lsof', 'exit 0')
+        self.assert_refused(entry, 'busy')
+        self.stub('lsof', 'exit 1')
+        ruling.write_text(f'{target}.other\n')
+        self.assert_refused(entry, 'exact target')
+        ruling.write_text(f'{target}\n')
+        os.link(target, self.home / 'other')
+        self.assert_refused(entry, 'link count')
+
+    def test_drive_raw_inside_checkout(self):
+        target, _, entry = self.raw_fixture()
+        subprocess.run(['git', 'init', '-q', str(target.parent)], check=True)
+        self.assert_refused(entry, 'inside a Git')
+
+    def test_drive_raw_changed_after_preview(self):
+        target, ruling, entry = self.raw_fixture()
+        for path in (ruling, target):
+            preview = self.run_tool([entry])
+            path.write_bytes(path.read_bytes() + b'\n')
+            result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertTrue(target.exists())
+
+    def test_drive_raw_final_drive_check(self):
+        target, _, entry = self.raw_fixture()
+        self.reader.side_effect = [self.remote, self.remote, dict(self.remote, trashed=True)]
+        result = self.apply_with([entry])
+        self.assertIn('trashed', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_write_during_final_get(self):
+        target, _, entry = self.raw_fixture()
+        def read(_):
+            if self.reader.call_count == 3:
+                target.write_bytes(b'xyz')
+            return self.remote
+        self.reader.side_effect = read
+        result = self.apply_with([entry])
+        self.assertIn('changed', result.stderr)
+        self.assertEqual(target.read_bytes(), b'xyz')
+
+    def test_drive_raw_final_busy_check(self):
+        target, ruling, entry = self.raw_fixture()
+        def busy(args):
+            self.assertEqual(args, ['--', str(target)])
+            if self.reader.call_count == 3:
+                ruling.write_text(f'{target}\nchanged\n')
+        with mock.patch.object(self.module, 'check_lsof', busy):
+            result = self.apply_with([entry])
+        self.assertIn('ruling_file changed', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_final_stat(self):
+        target, _, entry = self.raw_fixture()
+        confirm = self.module.confirm_root
+        def change(bound):
+            confirm(bound)
+            if self.reader.call_count == 3:
+                os.link(target, self.home / 'late-link')
+        with mock.patch.object(self.module, 'confirm_root', change):
+            result = self.apply_with([entry])
+        self.assertIn('changed', result.stderr)
+        self.assertTrue(target.exists())
+
     def archive_fixture(self, relative='notes/page.txt', *, ignored=True, repository='sample'):
         repo = self.home / repository
         subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
@@ -1102,6 +1242,259 @@ class GuardedRemoveTests(unittest.TestCase):
         self.scratch.mkdir()
         (self.scratch / 'note').write_text('synthetic scratch')
 
+    def ruled_folder(self, relative='.cache/t3speak/proof-v0.1.15-nightly.20261206.5799'):
+        target = self.home / relative
+        target.mkdir(parents=True, exist_ok=True)
+        ruling = self.base / 'ruling.txt'
+        ruling.write_text(f'{target}\n')
+        return target, ruling, self.entry(target, 'ruled-folder', ruling_file=str(ruling))
+
+    def accept_ruled_file(self, target, ruling, name, data):
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if data is None:
+            path.mkdir()
+        else:
+            path.write_bytes(data)
+        with ruling.open('a') as handle:
+            handle.write(f'accept {hashlib.sha256(data or b"").hexdigest()} {name}\n')
+        return path
+
+    def test_ruled_folder_preview_and_apply(self):
+        target, ruling, entry = self.ruled_folder()
+        self.accept_ruled_file(target, ruling, 'assets/stream-tokenizer chunk.js', b'const x = 1;')
+        self.accept_ruled_file(target, ruling, 'assets/grammar.mjs', b'gh' + b'p_' + b'a' * 24)
+        (target / 'index.html').write_text('<h1>Fixture</h1>')
+        sibling = target.with_name(target.name + '.prev')
+        sibling.mkdir()
+        (sibling / 'index.html').write_text('keep')
+
+        preview = self.run_tool([entry])
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.assertIn('2 files accepted', preview.stdout)
+        preview_id = self.preview_id(preview)
+        record = json.loads((self.receipts_path().parent / 'previews' / f'{preview_id}.json').read_text())
+        ruling_sha256 = hashlib.sha256(ruling.read_bytes()).hexdigest()
+        self.assertEqual(record['entries'][0]['ruling_sha256'], ruling_sha256)
+        applied = self.run_tool([entry], '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertIn('REMOVED', applied.stdout)
+        self.assertFalse(target.exists())
+        self.assertEqual((sibling / 'index.html').read_text(), 'keep')
+        self.assertEqual([item['ruling_sha256'] for item in self.receipts()], [ruling_sha256] * 2)
+
+    def test_ruled_folder_requires_exact_allowlisted_directory(self):
+        for relative, needle in (('.cache/t3speak', 'not on scripts/lib/ruled-folders.txt'),
+                                 ('.cache/t3speak/unlisted', 'not on scripts/lib/ruled-folders.txt'),
+                                 ('.cache', 'top-level'), ('.ssh/fixture', 'protected root')):
+            with self.subTest(relative=relative):
+                _, _, entry = self.ruled_folder(relative)
+                self.assert_refused(entry, needle)
+        target, _, entry = self.ruled_folder()
+        target.rmdir()
+        target.touch()
+        self.assert_refused(entry, 'not a directory')
+
+    def test_ruled_folder_requires_external_exact_ruling(self):
+        target, ruling, entry = self.ruled_folder()
+        self.assert_refused(self.entry(target, 'ruled-folder'), 'ruling_file')
+        ruling.write_text(f'target: {target}\n')
+        self.assert_refused(entry, 'exact target on its own line')
+        inside = target / 'ruling.txt'
+        inside.write_text(f'{target}\n')
+        self.assert_refused(dict(entry, ruling_file=str(inside)), 'inside or is the target')
+
+    def test_ruled_folder_refuses_if_another_target_contains_its_ruling(self):
+        target, _, entry = self.ruled_folder()
+        output = self.build_output()
+        ruling = output / 'ruling.txt'
+        ruling.write_text(f'{target}\n')
+        preview = self.run_tool([dict(entry, ruling_file=str(ruling)), self.entry(output)])
+        self.assertEqual(self.verdicts(preview), ['REFUSED', 'REFUSED'], preview.stdout)
+        self.assertIn('manifest conflict', preview.stdout)
+
+    def test_ruled_folder_refuses_links_special_files_and_git_metadata(self):
+        target, _, entry = self.ruled_folder()
+        outside = self.base / 'outside.txt'
+        outside.touch()
+        child = target / 'entry'
+        child.symlink_to(outside)
+        self.assert_refused(entry, 'symlink (entry)')
+        child.unlink()
+        os.link(outside, child)
+        self.assert_refused(entry, 'hard link (entry)')
+        child.unlink()
+        os.mkfifo(child)
+        self.assert_refused(entry, 'special file: entry')
+        child.unlink()
+        child.mkdir()
+        (child / '.git').touch()
+        self.assert_refused(entry, 'Git metadata: entry/.git')
+
+    def test_ruled_folder_refuses_inside_git(self):
+        target, _, entry = self.ruled_folder()
+        subprocess.run(['git', 'init', '-q', str(target.parent)], check=True, env=self.child_env(stubs=False))
+        self.assert_refused(entry, 'inside a Git work tree')
+
+    def test_ruled_folder_refuses_other_owner_and_device(self):
+        target, _, entry = self.ruled_folder()
+        info = target.stat()
+        for uid, device, why in ((info.st_uid + 1, info.st_dev, 'other owner (asset.js)'),
+                                 (info.st_uid, info.st_dev + 1, 'mount point: asset.js')):
+            fixture = types.SimpleNamespace(st_uid=uid, st_dev=device, st_size=0, st_mode=stat.S_IFREG)
+            with mock.patch.object(self.module, 'walk_fd', return_value=[('asset.js', fixture, None, 'asset.js')]):
+                self.assert_refused(entry, why)
+
+    def test_ruled_folder_has_separate_size_and_entry_caps(self):
+        target, _, entry = self.ruled_folder()
+        child = target / 'large.bin'
+        with child.open('wb') as handle:
+            handle.truncate(512 * 1024 * 1024 + 1)
+        self.assert_refused(entry, 'size limit exceeded')
+        child.unlink()
+        for index in range(10_000):
+            (target / str(index)).touch()
+        self.assert_refused(entry, 'entry limit exceeded')
+
+    def test_ruled_folder_requires_acceptance_for_name_and_content_hits(self):
+        target, _, entry = self.ruled_folder()
+        child = target / 'session-data.js'
+        child.touch()
+        self.assert_refused(entry, 'session history (session-data.js)')
+        child.unlink()
+        material = b'gh' + b'p_' + b'a' * 24
+        (target / 'grammar.js').write_bytes(material)
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout)
+        self.assertIn('provider token (grammar.js)', result.stdout)
+        self.assertNotIn(material.decode(), result.stdout + result.stderr)
+
+    def test_ruled_folder_acceptance_does_not_lift_other_denials(self):
+        material = b'-----BEGIN ' + b'PRIVATE KEY-----'
+        for name, data, needle in (('certificate.crt', b'', 'certificate'),
+                                   ('secret.js', material, 'PEM private key'), ('secret-dir.js', None, 'secret'),
+                                   ('backup-token.js', b'', 'backup'), ('credential.db', b'', 'database'),
+                                   ('token.txt', b'', 'secret'), ('id_example-token.js', b'', 'secret')):
+            with self.subTest(name=name):
+                target, ruling, entry = self.ruled_folder()
+                child = self.accept_ruled_file(target, ruling, name, data)
+                self.assert_refused(entry, f'{needle} ({name})')
+                child.rmdir() if data is None else child.unlink()
+
+    def test_ruled_folder_password_assets(self):
+        target, ruling, entry = self.ruled_folder()
+        for suffix in ('.js', '.js.map'):
+            name = 'assets/FilePasswordPrompt-x' + suffix
+            self.accept_ruled_file(target, ruling, name, name.encode())
+        applied = self.apply_with([entry])
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertIn('REMOVED', applied.stdout)
+        self.assertFalse(target.exists())
+
+    def test_ruled_folder_password_limits(self):
+        self.scratch_worktree()
+        for suffix in ('.js', '.js.map'):
+            name = 'FilePasswordPrompt-x' + suffix
+            with self.subTest(name=name):
+                target, ruling, entry = self.ruled_folder()
+                child = target / name
+                child.touch()
+                self.assert_refused(entry, f'secret ({name})')
+                self.accept_ruled_file(target, ruling, name, b'original')
+                child.write_bytes(b'changed')
+                self.assert_refused(entry, f'accept hash differs ({name})')
+                child.unlink()
+                target, ruling, entry = self.ruled_folder()
+                self.accept_ruled_file(target, ruling, name, None)
+                self.assert_refused(entry, f'secret ({name})')
+                child.rmdir()
+                scratch = self.scratch / name
+                scratch.touch()
+                self.assert_scratch_refused(self.scratch, f'secret ({name})')
+                scratch.unlink()
+        target, ruling, entry = self.ruled_folder()
+        self.accept_ruled_file(target, ruling, 'FilePasswordPrompt-x.txt', b'')
+        self.assert_refused(entry, 'secret (FilePasswordPrompt-x.txt)')
+
+    def test_ruled_folder_environment_assets(self):
+        for name in ('token.env.css', 'x.env.js', '.env.js', 'prod.env.mjs', 'password.ENV.js.map'):
+            with self.subTest(name=name):
+                target, ruling, entry = self.ruled_folder()
+                child = self.accept_ruled_file(target, ruling, name, b'')
+                try:
+                    self.assert_refused(entry, f'environment file ({name})')
+                finally:
+                    child.unlink()
+
+    def test_ruled_folder_rechecks_nested_files_at_removal(self):
+        target, _, entry = self.ruled_folder()
+        assets = target / 'assets'
+        child = assets / 'app.js'
+        replacement = self.base / 'replacement'
+        replacement.write_text('original')
+        for change, action in (('replace', lambda: replacement.replace(child)),
+                               ('edit', lambda: child.write_text('changed')),
+                               ('add', lambda: (assets / 'extra.js').touch())):
+            with self.subTest(change=change):
+                assets.mkdir(parents=True, exist_ok=True)
+                child.write_text('original')
+                applied = self.apply_with([entry], patches=[self.unused_hook(2, action)])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn('tree changed right before deletion', applied.stderr)
+                self.assertTrue(child.is_file())
+
+    def test_ruled_folder_refuses_stale_acceptance(self):
+        target, ruling, entry = self.ruled_folder()
+        child = self.accept_ruled_file(target, ruling, 'token.js', b'before')
+        child.write_bytes(b'after')
+        self.assert_refused(entry, 'accept hash differs (token.js)')
+        child.unlink()
+        self.assert_refused(entry, 'accept file is missing (token.js)')
+        ruling.write_text(f'{target}\n')
+        self.accept_ruled_file(target, ruling, 'clean.js', b'')
+        self.assert_refused(entry, 'accept was not needed (clean.js)')
+
+    def test_ruled_folder_apply_refuses_changes_since_preview(self):
+        target, ruling, entry = self.ruled_folder()
+        for changed in ('ruling', 'tree'):
+            with self.subTest(changed=changed):
+                preview = self.run_tool([entry])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                if changed == 'ruling':
+                    ruling.write_text(f'{target}\n# changed\n')
+                else:
+                    (target / 'added.js').touch()
+                applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+                self.assertIn('changed since preview', applied.stderr)
+                self.assertTrue(target.is_dir())
+
+    def test_ruled_folder_rechecks_busy_and_ruling_at_removal(self):
+        target, ruling, entry = self.ruled_folder()
+        for change in ('busy', 'ruling', 'tree'):
+            with self.subTest(change=change):
+                preview = self.run_tool([entry])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                calls = []
+
+                def unused(path):
+                    calls.append(path)
+                    if len(calls) == 2:
+                        if change == 'busy':
+                            raise self.module.Busy('busy: fixture')
+                        if change == 'ruling':
+                            ruling.write_text(f'{target}\n# changed\n')
+                        if change == 'tree':
+                            (target / 'added.js').touch()
+
+                applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview),
+                                        patches=[mock.patch.object(self.module, 'unused', unused)])
+                self.assertEqual(calls, [target, target])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn('busy: fixture' if change == 'busy' else 'changed', applied.stderr)
+                self.assertTrue(target.is_dir())
+
     def scratch_preview(self, path, kind='worktree-scratch', patches=()):
         entries = [self.entry(path, kind)]
         # Keep receipt files outside Git as usual. Only the scratch targets live in the test checkout.
@@ -1120,6 +1513,198 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn('REFUSED\t', output)
         self.assertIn(why, output)
+
+    def eval_run_fixture(self, *, t3=True):
+        parent = '.t3/worktrees/project' if t3 else 'checkouts'
+        self.scratch_worktree(parent=parent, home=self.home)
+        with (self.repo / '.gitignore').open('a') as out:
+            out.write('/docs.local/\n')
+        target = self.repo / 'docs.local/evals/suite/run'
+        target.mkdir(parents=True)
+        (target / 'result.txt').write_text('fixture metrics\n')
+        ruling = self.home / 'ruling.txt'
+        ruling.write_text(f'{target}\n')
+        return target, ruling, self.entry(target, 'ignored-eval-run', ruling_file=str(ruling))
+
+    def test_ignored_eval_run_only_removes_named_directory(self):
+        target, ruling, entry = self.eval_run_fixture()
+        sibling = target.with_name('keep')
+        sibling.mkdir()
+        (sibling / 'result.txt').write_text('keep these metrics\n')
+        control = self.assert_refused(self.entry(target, 'worktree-scratch'),
+                                      "ignored path is not an allowed cache directory ('docs.local')")
+        print('worktree-scratch:', control.stdout.splitlines()[1].split('\t')[-1])
+        preview = self.run_tool([entry])
+        verdict, _, _, _, why = preview.stdout.splitlines()[1].split('\t')
+        print(f'ignored-eval-run preview: {verdict} ({why})')
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        preview_id = self.preview_id(preview)
+        record = json.loads((self.receipts_path().parent / 'previews' / f'{preview_id}.json').read_text())
+        digest = hashlib.sha256(ruling.read_bytes()).hexdigest()
+        self.assertEqual(record['entries'][0]['ruling_sha256'], digest)
+        result = self.run_tool([entry], '--apply', '--preview', preview_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f'REMOVED\t{target}\t', result.stdout)
+        self.assertEqual(set(target.parent.iterdir()), {sibling})
+        self.assertEqual((sibling / 'result.txt').read_text(), 'keep these metrics\n')
+        self.assertEqual(self.receipts()[-1]['ruling_sha256'], digest)
+        self.assertEqual(self.receipts()[-1]['ruling_file'], str(ruling))
+        print('ignored-eval-run apply: REMOVED named run; sibling and ruling digest verified')
+
+    def test_ignored_eval_run_removes_regular_file(self):
+        target, ruling, _ = self.eval_run_fixture(t3=False)
+        file = target.with_name('run.txt')
+        file.touch()
+        ruling.write_text(f'{file}\n')
+        result = self.apply_with([self.entry(file, 'ignored-eval-run', ruling_file=str(ruling))])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(set(target.parent.iterdir()), {target})
+
+    def test_ignored_eval_run_refuses_wrong_depth_and_location(self):
+        target, _, entry = self.eval_run_fixture()
+        elsewhere = self.repo / 'scratch/docs.local/evals/suite/run'
+        elsewhere.mkdir(parents=True)
+        for path in (target.parent, target.parent.parent, target.parent.parent.parent,
+                     target / 'result.txt', elsewhere):
+            with self.subTest(path=path):
+                self.assert_refused(dict(entry, path=str(path)), 'expected docs.local/evals/<set>/<name>')
+
+    def test_ignored_eval_run_refuses_main_checkout(self):
+        target, ruling, entry = self.eval_run_fixture(t3=False)
+        main_target = self.main_checkout / target.relative_to(self.repo)
+        main_target.mkdir(parents=True)
+        ruling.write_text(f'{main_target}\n')
+        self.assert_refused(dict(entry, path=str(main_target)), 'target is in the main checkout')
+
+    def test_ignored_eval_run_refuses_copied_worktree_registration(self):
+        target, ruling, entry = self.eval_run_fixture()
+        copied = self.repo.with_name('copy')
+        shutil.copytree(self.repo, copied)
+        copy_target = copied / target.relative_to(self.repo)
+        ruling.write_text(f'{copy_target}\n')
+        self.assert_refused(dict(entry, path=str(copy_target)), 'worktree gitdir backlink does not match')
+
+    def test_ignored_eval_run_refuses_unignored_target(self):
+        _, _, entry = self.eval_run_fixture()
+        with (self.repo / '.gitignore').open('a') as out:
+            out.write('!/docs.local/\n')
+        self.assert_refused(entry, 'Git did not prove the target is ignored')
+
+    def test_ignored_eval_run_refuses_staged_descendant_and_staged_deletion(self):
+        target, _, entry = self.eval_run_fixture()
+        child = str(target / 'result.txt')
+        self.repo_git('add', '-f', '--', child)
+        self.assert_refused(entry, 'contains a tracked or staged path')
+        self.repo_git('commit', '-m', 'tracked fixture')
+        self.repo_git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.repo_git('rm', '--cached', '--', child)
+        self.assert_refused(entry, 'contains a tracked or staged path')
+
+    def test_ignored_eval_run_refuses_unpublished_head(self):
+        _, _, entry = self.eval_run_fixture()
+        self.repo_git('commit', '--allow-empty', '-m', 'unpublished fixture')
+        self.assert_refused(entry, 'HEAD is not reachable from origin/main')
+
+    def test_ignored_eval_run_requires_absolute_regular_ruling(self):
+        target, ruling, entry = self.eval_run_fixture()
+        self.assert_refused(self.entry(target, 'ignored-eval-run'), "field 'ruling_file' must be a non-empty string")
+        self.assert_refused(dict(entry, ruling_file='ruling.txt'), 'absolute, normalized path')
+        self.assert_refused(dict(entry, ruling_file=str(ruling.parent)), 'readable regular file without symlinks')
+        alias = ruling.with_name('alias.txt')
+        alias.symlink_to(ruling)
+        self.assert_refused(dict(entry, ruling_file=str(alias)), 'readable regular file without symlinks')
+
+    def test_ignored_eval_run_refuses_file_as_its_own_ruling(self):
+        target, _, _ = self.eval_run_fixture()
+        file = target.with_name('run.txt')
+        file.write_text(f'{file}\n')
+        entry = self.entry(file, 'ignored-eval-run', ruling_file=str(file))
+        self.assert_refused(entry, 'ruling_file is inside or is the target')
+        self.assertTrue(file.is_file())
+
+    def test_ignored_eval_run_refuses_ruling_inside_target(self):
+        target, ruling, entry = self.eval_run_fixture()
+        inside = target / ruling.name
+        ruling.rename(inside)
+        self.assert_refused(dict(entry, ruling_file=str(inside)), 'ruling_file is inside or is the target')
+        self.assertTrue(inside.is_file())
+        self.assertTrue(target.is_dir())
+
+    def test_ignored_eval_run_refuses_ruling_for_parent(self):
+        target, ruling, entry = self.eval_run_fixture()
+        ruling.write_text(f'{target.parent}\nRemove {target}\n{target} \n')
+        result = self.assert_refused(entry, 'ruling_file must name the exact target on its own line')
+        self.assertNotIn('Remove ', result.stdout + result.stderr)
+
+    def test_ignored_eval_run_refuses_conflicting_target_and_ruling(self):
+        target, ruling, entry = self.eval_run_fixture()
+        other = target.with_name('other')
+        other.mkdir()
+        inside = other / ruling.name
+        ruling.rename(inside)
+        ruling.write_text(f'{other}\n')
+        result = self.run_tool([dict(entry, ruling_file=str(inside)), dict(entry, path=str(other))])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout + result.stderr)
+        self.assertIn('manifest conflict', result.stdout)
+        self.assertIn('ruling file', result.stdout)
+
+    def test_ignored_eval_run_refuses_changed_ruling_between_preview_and_apply(self):
+        target, ruling, entry = self.eval_run_fixture()
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        with ruling.open('a') as out:
+            out.write('fixture edit, retaining the exact target line\n')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('tree or verdict changed since preview', result.stderr)
+        self.assertTrue(target.is_dir())
+
+    def test_ignored_eval_run_refuses_ruling_changed_at_final_busy_check(self):
+        target, ruling, entry = self.eval_run_fixture()
+        patch = self.unused_hook(2, lambda: ruling.write_text(f'{target}\nfixture edit\n'))
+        result = self.apply_with([entry], patches=[patch])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('ruling_file changed since the preview', result.stderr)
+        self.assertTrue(target.is_dir())
+
+    def test_ignored_eval_run_refuses_key_shaped_contents(self):
+        target, _, entry = self.eval_run_fixture()
+        key = '-----BEGIN ' + 'PRIVATE KEY-----\n' + 'A' * 64 + '\n-----END ' + 'PRIVATE KEY-----\n'
+        (target / 'result.txt').write_text(key)
+        result = self.assert_refused(entry, 'contains PEM private key')
+        self.assertNotIn(key.splitlines()[0], result.stdout + result.stderr)
+
+    def test_ignored_eval_run_refuses_nested_checkout(self):
+        target, _, entry = self.eval_run_fixture()
+        self.repo_git('init', '--template=', str(target / 'nested'))
+        self.assert_refused(entry, 'contains Git metadata')
+
+    def test_ignored_eval_run_refuses_escaping_link(self):
+        target, _, entry = self.eval_run_fixture()
+        (target / 'link').symlink_to('../outside')
+        self.assert_refused(entry, 'symlink leaves the scratch directory')
+
+    def test_ignored_eval_run_applies_scratch_name_and_size_limits(self):
+        target, _, entry = self.eval_run_fixture()
+        forbidden = target / 'state.db'
+        forbidden.touch()
+        self.assert_refused(entry, 'contains database')
+        forbidden.unlink()
+        with mock.patch.object(self.module, 'MAX_SCRATCH_BYTES', 1):
+            self.assert_refused(entry, 'scratch size limit')
+        with mock.patch.object(self.module, 'MAX_SCRATCH_ENTRIES', 1):
+            self.assert_refused(entry, 'scratch entry limit')
+
+    def test_ignored_eval_run_scans_contents_after_final_busy_check(self):
+        target, _, entry = self.eval_run_fixture()
+        child = target / 'result.txt'
+        key = '-----BEGIN ' + 'PRIVATE KEY-----\n' + 'A' * 64 + '\n-----END ' + 'PRIVATE KEY-----\n'
+        patch = self.unused_hook(2, lambda: child.write_text(key))
+        result = self.apply_with([entry], patches=[patch])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('contains PEM private key', result.stderr)
+        self.assertNotIn(key.splitlines()[0], result.stdout + result.stderr)
+        self.assertEqual(child.read_text(), key)
 
     def test_scratch_directory_preview(self):
         self.scratch_worktree()
@@ -1220,6 +1805,131 @@ class GuardedRemoveTests(unittest.TestCase):
         cache.mkdir()
         (cache / '.env').touch()
         self.assert_scratch_refused(self.scratch, 'contains secret (__pycache__/.env)')
+
+    def test_scratch_preview_refuses_credentials_by_content(self):
+        self.t3_scratch_worktree(home=self.home)
+        self.repo_git('config', 'core.excludesFile', str(self.home / 'ignore'))
+        (self.home / 'ignore').write_text('node_modules/\n')
+        cache = self.scratch / 'node_modules'
+        cache.mkdir()
+        fixture = b'fixture' + b'material0123456789'
+        pem_label = b'OPENSSH ' + b'PRIVATE KEY'
+        pem = b'-----BEGIN ' + pem_label + b'-----\n' + fixture + b'\n-----END ' + pem_label + b'-----'
+        for name, data, kind in (
+            ('service-account.json', json.dumps({'type': 'service_account', 'private_key': fixture.decode()}).encode(),
+             'JSON private key'),
+            ('bundle.dat', b'\x00\xff' + pem, 'PEM private key'),
+            ('response.dat', b'\x00' + b'gh' + b'p_' + fixture, 'provider token'),
+        ):
+            with self.subTest(name=name):
+                child = cache / name
+                child.write_bytes(data)
+                try:
+                    code, output, _ = self.scratch_preview(self.scratch)
+                    self.assertTrue(fixture.decode() not in output, 'credential bytes leaked')
+                    self.assertIn(f'contains {kind} (node_modules/{name})', output)
+                    self.assertEqual(code, 1)
+                finally:
+                    child.unlink()
+
+    def test_scratch_preview_accepts_public_material_and_source(self):
+        self.scratch_worktree()
+        for name, label in (('public.txt', b'PUBLIC KEY'), ('cert.txt', b'CERTIFICATE')):
+            (self.scratch / name).write_bytes(b'-----BEGIN ' + label + b'-----\nfixture\n-----END ' +
+                                             label + b'-----')
+        (self.scratch / 'example.py').write_text('# A private key belongs outside the checkout.\n')
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+
+    def test_scratch_single_file_refuses_private_key_formats(self):
+        self.scratch_worktree()
+        target = self.scratch / 'note'
+        material = b'AbC01234' * 8
+        header = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY-----'
+        footer = b'-----END ' + b'RSA PRIVATE' + b' KEY-----'
+        pgp = b'-----BEGIN ' + b'PGP PRIVATE' + b' KEY BLOCK-----'
+        putty = b'PuTTY-User-' + b'Key-File-3: ssh-ed25519'
+        for name, data, kind in (
+            ('bare header', header, 'PEM private key'),
+            ('space-joined PEM', b' '.join((header, material, footer)), 'PEM private key'),
+            ('commented PEM', b'# ' + b'\n# '.join((header, material, footer)), 'PEM private key'),
+            ('split string PEM', b'"' + b'\\n" +\n  "'.join((header, material, footer)) + b'"',
+             'PEM private key'),
+            ('twice-escaped PEM', b'\\\\n'.join((header, material, footer)), 'PEM private key'),
+            ('PGP block', pgp + b'\n\n' + material, 'PEM private key'),
+            ('PuTTY escaped lines', putty + b'\\nEncryption: none\\n' + material, 'PuTTY private key'),
+        ):
+            with self.subTest(name=name):
+                target.write_bytes(b'padding\n' * 10_000 + data)
+                code, output, _ = self.scratch_preview(target)
+                self.assertTrue(material.decode() not in output, 'private key bytes leaked')
+                self.assertIn(f'contains {kind} (note)', output)
+                self.assertEqual(code, 1)
+
+    def test_scratch_preview_scans_repeated_headers_quickly(self):
+        self.scratch_worktree()
+        target = self.scratch / 'note'
+        unit = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY-----\nX: '
+        size = 128 * 1024
+        target.write_bytes((unit * (size // len(unit) + 1))[:size])
+        started = time.monotonic()
+        code, output, _ = self.scratch_preview(target)
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(code, 1, output)
+        self.assertIn('contains PEM private key (note)', output)
+
+    def test_scratch_single_file_refuses_provider_token_families_and_escapes(self):
+        self.scratch_worktree()
+        target = self.scratch / 'note'
+        material = b'AbC01234' * 6
+        prefixes = [b'gh' + suffix + b'_' for suffix in (b'p', b'o', b'u', b's', b'r')]
+        prefixes += [b'xox' + suffix + b'-' for suffix in (b'b', b'a', b'p', b'r', b's')]
+        prefixes += [b'github_' + b'pat_', b'sb' + b'p_', b'AK' + b'IA', b'AS' + b'IA',
+                     b's' + b'k-']
+        sk = prefixes[-1]
+        prefixes += [sk + family for family in (b'ant-', b'proj-', b'svcacct-', b'admin-', b'or-v1-')]
+        cases = [(b'=', prefix + material) for prefix in prefixes]
+        cases += [(delimiter, prefixes[0] + material) for delimiter in (b'\\n', b'\\t', b'\\u0022', b'%22')]
+        cases += [(b'=', credential) for credential in (
+            sk + b'None-' + material, sk + material[:16], sk + material + b'-',
+        )]
+        for index, (delimiter, credential) in enumerate(cases):
+            with self.subTest(case=index):
+                target.write_bytes(b'log' + delimiter + credential)
+                code, output, _ = self.scratch_preview(target)
+                self.assertTrue(credential.decode() not in output, 'provider token bytes leaked')
+                self.assertIn('contains provider token (note)', output)
+                self.assertEqual(code, 1)
+
+    def test_scratch_preview_refuses_unreadable_child(self):
+        self.scratch_worktree()
+        patch = mock.patch.object(self.module, 'read_regular', side_effect=PermissionError)
+        code, output, _ = self.scratch_preview(self.scratch, patches=[patch])
+        self.assertEqual(code, 1, output)
+        self.assertIn('cannot read file (note)', output)
+
+    def test_scratch_preview_refuses_child_changed_during_read(self):
+        self.scratch_worktree()
+        child = self.scratch / 'note'
+        original = child.stat()
+        fstat = os.fstat
+        checks = 0
+
+        def rewrite_at_post_read_stat(fd):
+            nonlocal checks
+            info = fstat(fd)
+            if os.path.samestat(info, original):
+                checks += 1
+                if checks == 2:
+                    child.write_bytes(b'x' * original.st_size)
+                    os.utime(child, ns=(original.st_atime_ns, original.st_mtime_ns))
+                    return fstat(fd)
+            return info
+
+        patch = mock.patch.object(os, 'fstat', rewrite_at_post_read_stat)
+        code, output, _ = self.scratch_preview(self.scratch, patches=[patch])
+        self.assertEqual(code, 1, output)
+        self.assertIn('file changed while it was read (note)', output)
 
     def test_scratch_ignored_cache_with_escaping_symlink(self):
         self.t3_scratch_worktree()
@@ -1414,6 +2124,7 @@ class GuardedRemoveTests(unittest.TestCase):
         outside = self.home / 'outside'
         outside.write_text('outside the worktree')
         os.link(outside, self.scratch / 'outside-link')
+        os.link(outside, self.scratch / 'outside-link-copy')
         before = set(self.repo.iterdir())
 
         result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')])
@@ -1518,6 +2229,55 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn('file changed before unlink', result.stderr)
         self.assertEqual(target.read_text(), 'synthetic scratch late write')
         self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_scratch_apply_refuses_child_write_after_final_recheck(self):
+        self.t3_scratch_worktree(home=self.home)
+        target = self.scratch / 'note'
+        before = target.stat()
+        updated = 'x' * before.st_size
+        recheck = self.module.recheck_worktree_scratch
+
+        def write_after_recheck(*args):
+            ids = recheck(*args)
+            target.write_text(updated)
+            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+            now = target.stat()
+            self.assertEqual((now.st_ino, now.st_size, now.st_mtime_ns),
+                             (before.st_ino, before.st_size, before.st_mtime_ns))
+            return ids
+
+        patch = mock.patch.object(self.module, 'recheck_worktree_scratch', write_after_recheck)
+        result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')], patches=[patch])
+
+        self.assertTrue(target.exists(), 'late write was unlinked')
+        self.assertEqual(target.read_text(), updated)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('tree changed during removal: note', result.stderr)
+
+    def test_scratch_apply_refuses_changed_hard_link_after_first_unlink(self):
+        self.t3_scratch_worktree(home=self.home)
+        first, alias = self.scratch / 'note', self.scratch / 'twin'
+        os.link(first, alias)
+        original = alias.stat()
+        updated = b'x' * original.st_size
+        unlink = os.unlink
+
+        def rewrite_after_unlink(name, *args, **kwargs):
+            unlink(name, *args, **kwargs)
+            if name == first.name and kwargs.get('dir_fd') is not None:
+                alias.write_bytes(updated)
+                os.utime(alias, ns=(original.st_atime_ns, original.st_mtime_ns))
+                now = alias.stat()
+                self.assertEqual((now.st_ino, now.st_size, now.st_mtime_ns, now.st_nlink),
+                                 (original.st_ino, original.st_size, original.st_mtime_ns, 1))
+
+        patch = mock.patch.object(os, 'unlink', rewrite_after_unlink)
+        result = self.apply_with([self.entry(self.scratch, 'worktree-scratch')], patches=[patch])
+        self.assertFalse(first.exists())
+        self.assertTrue(alias.is_file(), 'rewritten hard link was unlinked')
+        self.assertEqual(alias.read_bytes(), updated)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('tree changed during removal: twin', result.stderr)
 
     def test_scratch_apply_refuses_stage_after_apply_evaluation(self):
         self.t3_scratch_worktree(home=self.home)

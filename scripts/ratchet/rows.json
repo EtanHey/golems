@@ -2,6 +2,28 @@
   "schema": 1,
   "rows": [
     {
+      "id": "guards-daily-refusal-accounting",
+      "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "22cea5ec113ffc63519c12e5df13ad40bdf86ea9",
+      "fix_sha": "1428b3d6ff8425b67fc66c5fb948cee510509071",
+      "command": "node scripts/guards/check-daily.mjs"
+    },
+    {
+      "id": "heavy-run-dead-slot-recovery",
+      "metric": "real heavy-run alarms once for a killed holder and verifies safe manual release across a forced slot takeover race",
+      "kind": "real",
+      "runner": "mac",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "113ab5130c5c40f2057678a62245cb925e5fbaca",
+      "fix_sha": "9a6dfa0ab20db056ba087760c0cd1c24827538cd",
+      "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_dead_slot_alarm_and_release LaneTests.test_dead_release_rechecks_claim_after_new_holder LaneTests.test_alarm_retries_until_settings_file_is_available"
+    },
+    {
       "id": "publication-boundary-vocabulary",
       "metric": "added-line guard allows session prose and refuses structured records and private path shapes",
       "kind": "real",
@@ -353,6 +375,18 @@
       "timeout_s": 60
     },
     {
+      "id": "secret-read-literal-data",
+      "metric": "Real source hook accepts literal report writes and clear docs searches while refusing the execution and secret-file controls",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "0c0200a4cddab13c513b32dad9338ad1d156dc1e",
+      "fix_sha": "90cb5e68a1bc9234450dbe2dc91d7da42155a973",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_data_writes.py",
+      "timeout_s": 60
+    },
+    {
       "id": "owner-catalog-skill-links",
       "metric": "Synthetic owner catalog links: real parity CLI fails before linking and passes after; incomplete receipts refuse LIVE",
       "kind": "real",
@@ -473,7 +507,7 @@
       "kind": "real",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 495,
+      "ceiling": 494,
       "bug_sha": "1f4af5a347268b0d0e7c233083dbef96a244524b",
       "fix_sha": "948c5f1f68209f96c41e517a196c358b0bcac481",
       "command": "python3 -B scripts/ratchet/test-subprocess-env.py",

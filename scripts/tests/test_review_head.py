@@ -1,0 +1,265 @@
+"""Exercise both ready gates with synthetic comments and real Git objects."""
+from contextlib import redirect_stdout
+import io
+from itertools import combinations
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+RECORD = 'Loop-record: implementer=codex/model/medium reviewer=claude/model rounds=1/0 defects=0 role=worker'
+
+
+class ReviewHead(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.repo = Path(temp.name)
+        self.env = {'HOME': temp.name, 'PATH': os.environ['PATH']}
+        self.git('init', '-q', '-b', 'main')
+        self.git('config', 'user.name', 'Test')
+        self.git('config', 'user.email', 'test@example.org')
+        self.base = self.commit('base')
+        self.git('switch', '-qc', 'topic')
+        self.head = self.commit('feature')
+
+    def git(self, *args):
+        return subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, path):
+        (self.repo / path).write_text(path)
+        self.git('add', path)
+        self.git('commit', '-qm', path)
+        return self.git('rev-parse', 'HEAD')
+
+    def verdict(self, kind='APPROVE', n=1, head=None):
+        return f'Review-verdict: {kind} head={head or self.head} reviewer=claude/model round={n}'
+
+    def check(self, *lines, body=RECORD, association='OWNER', error=None, failure=False):
+        comments = [dict(body=line, author_association=association,
+                         created_at=f'2026-01-01T00:00:0{i}Z') for i, line in enumerate(lines)]
+        data = dict(body=body, comments=comments[::-1], head=self.head, base=self.base)
+        script = ROOT / 'scripts/ci/review-head.mjs'
+        result = subprocess.run(['node', str(script)],
+                                cwd=self.repo, env={**self.env, 'PR_BODY': body}, text=True,
+                                input=json.dumps(data), capture_output=True)
+        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        scope = preflight.__globals__
+        before = dict(headRefOid=self.head, baseRefOid=self.base, baseRefName='main',
+                      state='OPEN', isDraft=False, body=body, author={'login': 'builder'})
+        def api(*args):
+            if failure:
+                raise ValueError('offline')
+            return data['comments']
+        scope['watch'].update(gh_json=lambda *a, **kw: before, api_list=api,
+                              read_required_policy=lambda *a: ([], False),
+                              read_checks=lambda *a: [], latest_checks=lambda rows: rows)
+        scope.update(ui_skills_gate=lambda *a: True, classify_checks=lambda *a: (True, []),
+                     codex_hooks_gate=lambda *a: True)
+        out = io.StringIO()
+        previous = Path.cwd()
+        try:
+            os.chdir(self.repo)
+            with redirect_stdout(out), patch.dict(os.environ, self.env, clear=True):
+                status = preflight('EtanHey/golems', 1, self.head)
+        finally:
+            os.chdir(previous)
+        print(self._testMethodName, result.stdout.strip() or result.stderr.strip(), out.getvalue().splitlines()[-1])
+        if not failure:
+            self.assertEqual(result.returncode, int(bool(error)), result.stderr)
+            if error:
+                self.assertIn(error, result.stderr)
+        self.assertEqual(status, int(bool(error)), out.getvalue())
+        if error:
+            self.assertIn(error, out.getvalue())
+
+    def test_tests_only(self):
+        approval = self.verdict()
+        self.head = self.commit('tests')
+        self.check(approval, error='diff changed')
+
+    def test_none(self):
+        self.check(self.verdict(), body=RECORD.replace('claude/model', 'none').replace('1/0', '0/0'),
+                   error='Name a reviewer')
+
+    def test_zero(self):
+        self.check(self.verdict(), body=RECORD.replace('1/0', '0/0'), error='at least one')
+
+    def test_approval(self):
+        self.check(self.verdict(), association='COLLABORATOR')
+
+    def test_automation_only_implements(self):
+        body = RECORD.replace('codex/model/medium', 'automation/upstream-sync/default')
+        for reviewer in ('codex', 'claude'):
+            with self.subTest(reviewer=reviewer):
+                self.check(self.verdict().replace('claude', reviewer), body=body.replace('claude', reviewer))
+        self.check(self.verdict().replace('claude', 'automation'),
+                   body=RECORD.replace('claude', 'automation'), error='Unknown vendor')
+        self.check(self.verdict(), body=body.replace('automation', 'unknown'), error='Unknown vendor')
+
+    def test_missing_reviewed_commit(self):
+        self.check(self.verdict(head='f' * 40), error='get a fresh review of the current head')
+
+    def test_workflow_missing_checker(self):
+        workflow = (ROOT / '.github/workflows/ratchet.yml').read_text()
+        step = workflow.split('- name: Check the reviewed change', 1)[1].split('run: |', 1)[1].split('\n\n', 1)[0]
+        result = subprocess.run(['bash', '-c', step], cwd=self.repo, text=True, capture_output=True,
+                                env={**self.env, 'BASE_SHA': self.base, 'HEAD_SHA': self.head,
+                                     'RUNNER_TEMP': str(self.repo)})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.splitlines(), [
+            'The review checker is unavailable, so restore it and get a fresh review of the current head.'])
+
+    def test_flattened_head_restores_reverted_base_change(self):
+        self.git('switch', '-q', 'main')
+        upstream = self.commit('upstream')
+        self.git('switch', '-q', 'topic')
+        self.git('merge', '--no-edit', 'main')
+        self.head = self.commit('reviewed')
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        self.git('revert', '--no-edit', upstream)
+        self.git('switch', '-qc', 'flat', self.base)
+        self.git('merge', '--squash', 'topic')
+        self.git('commit', '-qm', 'flatten onto original base')
+        self.base = self.git('rev-parse', 'main')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.git('rev-parse', 'topic^{tree}'), self.git('rev-parse', 'HEAD^{tree}'))
+        self.check(approval, error='diff changed')
+
+    def test_head_repeats_base_change_without_merge(self):
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        self.base = self.commit('upstream')
+        self.git('switch', '-q', 'topic')
+        self.head = self.commit('upstream')
+        self.check(approval)
+
+    def test_head_already_landed(self):
+        self.git('switch', '-q', 'main')
+        self.commit('other')
+        self.base = self.commit('feature')
+        self.check(self.verdict(), error='empty')
+
+    def test_head_conflicts_with_base(self):
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        self.base = self.commit('upstream')
+        self.git('switch', '-q', 'topic')
+        (self.repo / 'upstream').write_text('different')
+        self.git('add', 'upstream')
+        self.git('commit', '-qm', 'conflicting edit')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(approval, error='conflicts')
+
+    def test_base_merge(self):
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        self.base = self.commit('other')
+        self.git('switch', '-q', 'topic')
+        self.git('merge', '--no-commit', 'main')
+        self.git('commit', '-qm', 'clean')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(approval)
+        (self.repo / 'feature').write_text('edited during merge')
+        self.git('commit', '-qam', 'edited', '--amend')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(approval, error='diff changed')
+
+    def test_lead(self):
+        old = self.head
+        self.head = self.commit('fix')
+        changes = self.verdict('CHANGES', 2, old)
+        lead = self.verdict('LEAD-CHECK', 2)
+        body = RECORD.replace('1/0', '2/0')
+        self.check(changes, lead, body=body)
+        self.check(changes, self.verdict('LEAD-CHECK', 2, old), body=body, error='diff changed')
+        self.check(self.verdict('CHANGES'), lead, body=body, error='only after')
+        self.check(lead, body=body, error='only after')
+
+    def test_invalid_approvals(self):
+        approval = self.verdict()
+        self.check(approval, self.verdict('CHANGES'), error='latest CHANGES')
+        self.check(approval, association='NONE', error='owner or a collaborator')
+        self.check(approval.replace('claude/model', 'claude/other'), error='reviewer named')
+        self.check(approval, failure=True, error='read all PR comments')
+        self.check(approval, body=RECORD.replace('1/0', '3/0'), error='only one or two')
+        for a, b in [('codex', 'openai'), ('anthropic', 'claude'), ('cursor', 'grok')]:
+            self.check(approval, body=RECORD.replace('codex', a).replace('claude', b), error='shares')
+
+    def test_examples_are_not_verdicts(self):
+        approval = self.verdict()
+        for line in ['> ' + approval, '    ' + approval, f'```text\n{approval}\n```', f'~~~\n{approval}\n~~~',
+                     f'<pre>\n{approval}\n</pre>', f'<!--\n{approval}\n-->']:
+            self.check(line, error='owner or a collaborator')
+        self.check(approval + '\n' + approval, error='exactly one')
+
+    def test_same_file(self):
+        path = self.repo / 'shared'
+        lines = [f'{i}\n' for i in range(40)]
+        path.write_text(''.join(lines))
+        self.git('add', 'shared')
+        self.git('commit', '-qm', 'shared baseline')
+        self.git('branch', '-f', 'main')
+        path.write_text(''.join(lines[:-1] + ['topic\n']))
+        self.git('commit', '-qam', 'topic edit')
+        self.head = self.git('rev-parse', 'HEAD')
+        approval = self.verdict()
+        changes = self.verdict('CHANGES', 2, self.git('rev-parse', 'HEAD^'))
+        lead = self.verdict('LEAD-CHECK', 2)
+        body = RECORD.replace('1/0', '2/0')
+        self.git('switch', '-q', 'main')
+        path.write_text(''.join(['base\n'] + lines[1:]))
+        self.git('commit', '-qam', 'base edit')
+        self.base = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', 'topic')
+        self.git('merge', '--no-edit', 'main')
+        self.head = self.git('rev-parse', 'HEAD')
+        with self.subTest('approval'):
+            self.check(approval)
+        with self.subTest('lead'):
+            self.check(changes, lead, body=body)
+        with self.subTest('repeat'):
+            self.check(changes, lead, self.verdict('LEAD-CHECK', 2), body=body)
+        path.write_text('hidden edit')
+        self.git('commit', '--amend', '-qam', 'extra change')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(approval, error='diff changed')
+        self.check(changes, lead, body=body, error='diff changed')
+
+    def test_aliases(self):
+        for group in ['codex openai gpt chatgpt', 'claude anthropic claude-code',
+                      'cursor grok grok-build xai', 'gemini google antigravity']:
+            for a, b in combinations(group.split(), 2):
+                with self.subTest(a=a, b=b):
+                    self.check(self.verdict().replace('claude', b), error='shares',
+                               body=RECORD.replace('claude', b).replace('codex', a))
+        self.check(self.verdict(), body=RECORD.replace('codex', 'unknown'), error='Unknown vendor')
+
+    def test_hidden(self):
+        self.check(f'Looks fine <!--\n{self.verdict()}\n-->', error='owner or a collaborator')
+
+    def test_empty(self):
+        self.git('switch', '-q', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'empty')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(self.verdict(head=self.base), error='empty')
+
+    def test_conflict(self):
+        approval = self.verdict()
+        self.git('switch', '-q', 'main')
+        path = self.repo / 'feature'
+        path.write_text('upstream')
+        self.git('add', 'feature')
+        self.git('commit', '-qm', 'upstream version')
+        self.base = self.git('rev-parse', 'HEAD')
+        path.write_text('resolved')
+        self.git('commit', '-qam', 'resolution')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.check(approval, error='conflicts')

@@ -6,7 +6,7 @@ const fields = ['Desktop before', 'Desktop after', '390 px before', '390 px afte
 const body = '## Visual proof\n' + fields.map(x => `${x}: [proof](https://github.com/user-attachments/assets/example)`).join('\n');
 function run(PR_BODY = body, PR_LABELS = '["visual"]', PR_CHANGED_FILES = '') {
   return spawnSync(process.execPath, ['skills/golem-powers/pr-loop/scripts/visual-proof-check.mjs'], {
-    env: { ...process.env, PR_BODY, PR_LABELS, PR_CHANGED_FILES }, encoding: 'utf8',
+    env: { PR_BODY, PR_LABELS, PR_CHANGED_FILES }, encoding: 'utf8',
   });
 }
 test('non-visual passes', () => assert.equal(run('', '[]').status, 0));
@@ -46,7 +46,10 @@ test('required job supplies event inputs safely and reacts to labels', () => {
     'PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}',
     'git diff --name-only "$BASE_SHA...$HEAD_SHA"',
     'node skills/golem-powers/pr-loop/scripts/visual-proof-check.mjs']) assert.ok(job.includes(expected), expected);
-  assert.ok(!job.split('        run: |')[1].includes('${{'));
+  for (const step of job.split('      - name: ')) {
+    const run = step.split('        run: ')[1];
+    if (run) assert.ok(!run.includes('${{'));
+  }
 });
 
 test('label events rerun real gates without job-level label skips', () => {
