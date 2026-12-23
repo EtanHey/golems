@@ -435,13 +435,14 @@ test("routing check covers model names, assignments, clause boundaries and gener
 });
 
 // Owner ruling, 23 Dec 2026: routing lives only in /agent-routing. Skill files get the skill rules;
-// lead ruling on #1753 round 1: no false alarms first, misses second.
+// lead ruling on #1753 round 1: no false alarms first, misses second; round 2: when in doubt a
+// rule does not fire.
 const fixtureDir = path.join(here, "fixtures", "routing-restatement");
 const skillScan = (text, file = "/repo/skills/sample/SKILL.md") => scanRouting(text, file, 0, { skill: true });
 
 test("skill rules name each restated route, one fixture line at a time", () => {
   const lines = readFileSync(path.join(fixtureDir, "restated.md"), "utf8").split("\n").filter(line => line.includes(" | ") && !line.startsWith("#"));
-  expect(lines.length).toBe(19);
+  expect(lines.length).toBe(22);
   for (const line of lines) {
     const cut = line.lastIndexOf(" | ");
     const [text, rule] = [line.slice(0, cut).replaceAll("\\n", "\n"), line.slice(cut + 3)];

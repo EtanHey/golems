@@ -150,9 +150,11 @@ const routingHome = "routing lives in /agent-routing; models in standards/model-
 // take shapes that are almost never innocent (lead ruling on #1753, round 1):
 //   1. a table row or label that pairs a kind of work with a vendor or role id;
 //   2. a role id given a job;
-//   3. a vendor as the plain present-tense subject of builds/implements/reviews/gathers, or as the
+//   3. a vendor as the plain present-tense subject of implements/gathers, or starting the clause
+//      before builds/reviews plus an object with an article ("Codex builds the fix"), or as the
 //      target of assign/send/delegate/route ... to, also across one line break;
-//   4. a cap that counts the workers themselves.
+//   4. a cap that counts the workers themselves, with the crew noun ending the phrase.
+// When in doubt a rule does not fire (lead ruling on #1753, round 2).
 // A citation in the same sentence excuses nothing; a line is history only when it opens as history.
 // Letters outside escapes and classes match either case, so the verbs stay case-blind while vendor stays exact.
 const anyCase = source => source.replace(/\\.|\[[^\]]*\]|[a-z]/g, part => /^[a-z]$/.test(part) ? `[${part}${part.toUpperCase()}]` : part);
@@ -175,12 +177,28 @@ const workCell = new RegExp(String.raw`\b${anyCase(work)}\b`);
 // Sending a prompt or a file to a product is tool use.
 const workObject = String.raw`(?:fix(?:es)?|tasks?|work|QA|chores?|jobs?|PRs?|pull${gap}requests?|reviews?|builds?|implementation|gathers?|recon|slices?|phases?|lanes?|bugs?|issues?|tickets?|it|them|everything)`;
 const filler = String.raw`(?:${gap}[\w/'’,-]+){0,3}?`;
+const adverb = String.raw`(?:${gap}${anyCase("(?:always|only|also|then|now|still|never)")})?`;
+// The start of a clause: a line (after any list, quote, table or bold marker), a sentence end,
+// or a clause word such as "then" or "when". A vendor after any other word ("Download Codex
+// builds") is a modifier, not a subject.
+const clauseStart = String.raw`(?<=(?:^|\n)[ \t]*(?:(?:[-*+>|]|\d+[.)])[ \t]+)?(?:\*\*)?|[.;:!?|][ \t]+(?:\*\*)?|\b${anyCase("(?:then|so|but|while|where|when|once|if)")}${gap})`;
+// An object that opens with an article, a quantifier or a possessive.
+const determiner = anyCase("(?:the|a|an|this|that|these|those|each|every|all|any|both|its|their|our|your|his|her|my)");
 const skillRules = [
-  // "Codex builds are available" and "Claude reviews were advisory" use the word as a noun.
-  ["vendor does work", new RegExp(String.raw`${who}(?:${gap}${anyCase("(?:always|only|also|then|now|still|never)")})?${gap}${anyCase("(?:builds|implements|reviews|gathers)")}\b(?!${gap}(?:are|were|is|was|have|had|ship(?:ped)?|land(?:ed)?|fail(?:ed)?|of|from|and|or|page|list)\b|[.!?](?:\s|$))`, "g")],
+  // "implements" and "gathers" are almost never nouns after a vendor; "Codex implements are"
+  // still reads as a noun and stays legal.
+  ["vendor does work", new RegExp(String.raw`${who}${adverb}${gap}${anyCase("(?:implements|gathers)")}\b(?!${gap}(?:are|were|is|was|have|had|ship(?:ped)?|land(?:ed)?|fail(?:ed)?|of|from|and|or|page|list)\b|[.!?](?:\s|$))`, "g")],
+  // "builds" and "reviews" are common nouns after a vendor ("Download Codex builds", "Claude
+  // reviews were advisory"), so they count only with the vendor starting the clause and an
+  // object with an article or possessive after them: "Codex builds the fix".
+  ["vendor does work", new RegExp(String.raw`${clauseStart}${who}${adverb}${gap}${anyCase("(?:builds|reviews)")}${gap}${determiner}\b(?!${gap}${anyCase("same")}\b)${gap}\w`, "g")],
   ["vendor does work", new RegExp(String.raw`\b${anyCase("use")}${gap}${who}${gap}${anyCase("to")}${gap}${anyCase("(?:build|implement|review|gather)")}\b`, "g")],
   ["work sent to a vendor", new RegExp(String.raw`\b${anyCase(String.raw`(?:assign(?:s|ed|ing)?|send(?:s|ing)?|delegat(?:e|es|ed|ing)|rout(?:e|es|ed|ing))`)}\b(?:${filler}${gap}${anyCase(workObject)}\b${filler})?${gap}${anyCase("to")}${gap}(?:${anyCase("(?:a|an|the|one|fresh|new|cheap|visible)")}${gap})*${who}`, "g")],
-  ["worker cap", new RegExp(String.raw`(?:\b${anyCase("(?:at most|max(?:imum)?|up to|no more than)")}${gap}|≤\s*|<=\s*)${anyCase(count)}${gap}(?:${anyCase(crewModifier)}${gap}){0,2}${anyCase(crew)}\b`, "g")],
+  // The count must be of the agents themselves: the crew noun ends the phrase (punctuation, an
+  // opening parenthesis, a line end, a paragraph end) or is followed by "at once", "at a time",
+  // "in parallel", "running", "per <unit>" or "in one message". "two worker retries" and
+  // "two worker logs" count something else.
+  ["worker cap", new RegExp(String.raw`(?:\b${anyCase("(?:at most|max(?:imum)?|up to|no more than)")}${gap}|≤\s*|<=\s*)${anyCase(count)}${gap}(?:${anyCase(crewModifier)}${gap}){0,2}${anyCase(crew)}\b(?=[ \t]*(?:[.,;:!?()\]|—]|\n[ \t]*\n|\n?[ \t]*$)|${gap}${anyCase(String.raw`(?:(?:run(?:ning)?${gap})?(?:at once|at a time|in parallel)|running|per${gap}\w|in${gap}(?:one|a|each|the same)${gap}(?:message|turn|batch|wave)\b)`)})`, "g")],
 ];
 const roleJob = /\b(?:build\w*|plumbing|record(?:er|ers|ing)|tester|readers?|verifiers?|judges?|gather\w*|taste|recon\w*)\b/i;
 // Only a line that opens as history records the past ("Historical ...", "Superseded ...",

@@ -19,3 +19,6 @@ Parser fixes are delegated to Codex, and the reviews routed to Claude. | work se
 Run at most four Codex workers per lead. | worker cap
 - At most 2 verifier children run at once. | worker cap
 Keep up to 3 concurrent Codex children. | worker cap
+Send at most two brain-worker sub-agents in one message with the questions split. | worker cap
+Run at most 2 concurrent verifier children (see the queue below). | worker cap
+If the plan changes, then Codex builds the parser again. | vendor does work

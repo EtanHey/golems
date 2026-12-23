@@ -34,6 +34,13 @@ On 2026-11-02 the Codex build broke the parser and the fix was reverted.
 The log said "Codex builds fail on arm64", so pin the older binary.
 Show the remaining Codex quota in the status line.
 
+## Probes from the round-2 review that must not fail
+
+Download Codex builds for your platform.
+Pin Codex builds by version before testing.
+Allow up to two worker retries before escalation.
+Keep at most two worker logs per run.
+
 ## Words that only look like routes
 
 The cursor targets the button and the gatherers read each window in order.
