@@ -19,17 +19,31 @@ class _ProcessNotObservable(CodexWorkflowError):
 
 
 def _ps_value(pid: int, field: str) -> str:
-    completed = subprocess.run(
-        ["ps", "-p", str(pid), "-o", f"{field}="],
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
-    )
-    if completed.returncode != 0:
-        return ""
-    return completed.stdout.strip()
+    error = f"cannot read process identity for PID {pid}; reconcile the manifest before retrying"
+    try:
+        completed = subprocess.run(
+            ["ps", "-p", str(pid), "-o", f"{field}="],
+            check=False,
+            text=True,
+            capture_output=True,
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+        )
+    except (OSError, UnicodeError) as exc:
+        raise CodexWorkflowError(error) from exc
+
+    value = completed.stdout.strip()
+    if completed.returncode == 0 and value:
+        return value
+    if pid > 0 and (completed.returncode, completed.stdout, completed.stderr) == (1, "", ""):
+        # BSD ps and procps both report a missing PID this way. Confirm it
+        # with a signal-0 existence check in case ps failed silently.
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return ""
+        except (OSError, OverflowError) as exc:
+            raise CodexWorkflowError(error) from exc
+    raise CodexWorkflowError(error)
 
 
 def _linux_start_ticks(pid: int) -> str:
@@ -81,7 +95,10 @@ def process_identity_alive(identity: dict[str, Any]) -> bool:
     if kind is None:
         # Old manifests stored local/locale-dependent lstart. A mismatch cannot
         # distinguish clock/TZ drift from same-command PID reuse: never finalize.
-        if _ps_value(current["pid"], "lstart") == identity.get("start_time"):
+        start_time = _ps_value(current["pid"], "lstart")
+        if not start_time:
+            return False
+        if start_time == identity.get("start_time"):
             return True
         raise CodexWorkflowError(f"legacy process identity for PID {current['pid']} is ambiguous; reconcile the manifest after verifying worker exit")
     return current["start_time"] == identity.get("start_time")

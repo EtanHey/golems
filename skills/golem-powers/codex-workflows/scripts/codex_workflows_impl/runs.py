@@ -24,6 +24,7 @@ def watch_manifest(
     while True:
         data = load_manifest(manifest_path)
         active: list[str] = []
+        exited: list[str] = []
         for name, worker in data["workers"].items():
             status = worker.get("status")
             if status in TERMINAL_STATES:
@@ -43,6 +44,10 @@ def watch_manifest(
             if isinstance(identity, dict) and process_identity_alive(identity):
                 active.append(name)
                 continue
+            exited.append(name)
+
+        # An uncertain identity aborts the sweep before any manifest writes.
+        for name in exited:
             finalize_worker(manifest_path, name)
 
         data = load_manifest(manifest_path)

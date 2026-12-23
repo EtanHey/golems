@@ -1,5 +1,12 @@
 from .common import *  # noqa: F403
 
+
+def reaped_pid():
+    with subprocess.Popen(["/bin/sh", "-c", "exit 0"], env={}) as child:
+        child.wait(timeout=5)
+        return child.pid
+
+
 class Cases01:
     def test_discovers_master_from_remote_show_instead_of_assuming_main(self):
         module = load_module()
@@ -202,7 +209,7 @@ class Cases01:
         )
 
         verdict = module.verify_launch(
-            pid=999999,
+            pid=reaped_pid(),
             log_path=path,
             initial_size=0,
             timeout=0,
@@ -218,7 +225,7 @@ class Cases01:
         path.write_text("fatal: couldn't find remote ref main\n", encoding="utf-8")
 
         verdict = module.verify_launch(
-            pid=999999,
+            pid=reaped_pid(),
             log_path=path,
             initial_size=0,
             timeout=0,
@@ -234,7 +241,7 @@ class Cases01:
         path.write_text('{"status":"TASK_DONE"}\n', encoding="utf-8")
 
         verdict = module.verify_launch(
-            pid=999999,
+            pid=reaped_pid(),
             log_path=path,
             initial_size=0,
             timeout=0,
