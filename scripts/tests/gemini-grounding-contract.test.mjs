@@ -15,10 +15,40 @@ const template = () => read("gemini-research", "references", "prompt-template.md
 const drive = () => read("drive-filing", "SKILL.md");
 const lifecycle = () => read("research-lifecycle", "SKILL.md");
 
-test("rule 1: each research gets its own bounded folder, agents prepare it, ONLY those docs", () => {
-  assert.match(gemini(), /own Drive folder of only the documents it needs/);
-  assert.match(gemini(), /Agents prepare it, never Etan/);
-  assert.match(gemini(), /use ONLY them/);
+// Prose wraps, so compare sentences with line breaks folded to spaces.
+const flat = (text) => text.replace(/\s+/g, " ");
+const lineWith = (text, start) => {
+  const line = text.split("\n").find((l) => l.startsWith(start));
+  assert.ok(line, `missing line: ${start}`);
+  return line;
+};
+
+// The folder is the record; attaching its files is how Deep Research reads them. The skill's
+// measured Drive-connected runs read none, so "Gemini pulls the folder itself" is retired.
+test("rule 1: agents prepare one curated folder, the owner attaches it with Drive off, ONLY those docs", () => {
+  for (const [name, text] of [["gemini-research", gemini()], ["drive-filing", drive()], ["research-lifecycle", lifecycle()]]) {
+    assert.match(flat(text), /Agents prepare ONE folder holding exactly the curated grounding files/, name);
+    assert.match(flat(text), /owner attaches them when he starts the run with Drive source off/, name);
+  }
+  const rule = lineWith(gemini(), "- **Curated, bounded set:**");
+  assert.match(rule, /agents prepare ONE folder holding exactly the curated grounding files/);
+  assert.match(rule, /owner attaches the prepared set when starting the run with Drive source off/);
+  assert.match(rule, /not a Deep Research access route/);
+  assert.match(rule, /names the exact files and says to use ONLY them/);
+  assert.match(gemini(), /do not emit a prompt that asks Etan to collect files/);
+});
+
+test("one hand-off: the owner gets a single attach block, Drive stays an agent-only note", () => {
+  const g = gemini();
+  const blocks = [...g.matchAll(/```text\n([\s\S]*?)```/g)]
+    .map((m) => m[1])
+    .filter((b) => /Drive source (ON|OFF)/i.test(b));
+  assert.equal(blocks.length, 1, "exactly one owner hand-off block");
+  assert.match(blocks[0], /^Prepared folder: .*\nFiles to attach \(<N>\): /);
+  assert.match(blocks[0], /Turn the Drive source OFF/);
+  assert.match(g, /Never offer the owner a second route/);
+  assert.match(g, /^### Drive route — agent-only note, never offered to the owner$/m);
+  assert.match(flat(lifecycle()), /the ONE hand-off the owner gets \(its Drive route is an agent-only note/);
 });
 
 test("rule 2: drive-filing owns the folder contract; both skills point at it", () => {
@@ -38,9 +68,13 @@ test("rule 3: admission table with a hard stop, plus the plan-repair sentence", 
 
 test("r2 B1: no path grounds on the shared corpus; all point at the research's own folder", () => {
   assert.doesNotMatch(gemini(), /exact document names from `Brain Drive\/03_RESEARCH\/Active\/<project>\/context\//);
-  assert.match(gemini(), /own curated folder .*R\{NN\}-grounding/);
-  assert.doesNotMatch(template(), /<canonical Drive project folder>/);
-  assert.match(template(), /own curated folder/);
+  assert.match(gemini(), /curated provenance set in `Brain Drive\/03_RESEARCH\/Active\/<project>\/R\{NN\}-grounding\/`/);
+  assert.match(gemini(), /Do not use the shared `<project>\/context\/` corpus/);
+  // The researcher only sees attached files, so the template names them, not a Drive folder.
+  const t = flat(template());
+  assert.doesNotMatch(t, /<canonical Drive project folder>|via the connected Drive workspace/);
+  assert.match(t, /Files supplied with this run; Drive source off\. Use ONLY the documents named below/);
+  assert.match(t, /Do not read the shared project corpus/);
 });
 
 test("r2 B2: stop fires on any non-affirmative row, in template and plan-repair sentence", () => {
