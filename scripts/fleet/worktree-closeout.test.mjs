@@ -20,6 +20,14 @@ function fixture(t) {
   const run = (...args) => {if(!args.includes('--triage'))ageTree(wt);return spawnSync(process.execPath,[cli,...args],{encoding:'utf8',env:{...process.env,PATH:bin+path.delimiter+process.env.PATH}});};
   return {repo,wt,git,run};
 }
+test('keeps an ignored dirty nested worktree in place', t => {
+ const f=fixture(t), child=path.join(f.wt,'docs.local','child'), note=path.join(child,'wip');
+ f.git('worktree','add','--detach',child);
+ fs.writeFileSync(note,'dirty');
+ const r=f.run(f.wt,'--json');
+ assert.equal(fs.readFileSync(note,'utf8'),'dirty',r.stderr);
+ assert.match(r.stderr,/Nested repository in docs.local/);
+});
 test('clean pushed external worktree removed with bytes receipt', t => {
  const f=fixture(t); fs.mkdirSync(path.join(f.wt,'node_modules')); fs.writeFileSync(path.join(f.wt,'node_modules','output'),'x'.repeat(2048));
  const r=f.run(f.wt,'--json'); assert.equal(r.status,0,r.stderr); assert.ok(JSON.parse(r.stdout).bytesFreed>=2048); assert.ok(!fs.existsSync(f.wt));
