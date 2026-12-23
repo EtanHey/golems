@@ -101,7 +101,12 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
   const proof = config().roles['gemini.judgment'];
   assert.match(proof.never_for, /build \(the throwaway speed-up proof is the one exception: never pushed, never a PR, never merged or copied over\)/);
   assert.match(proof.use_for, /branch never pushed or opened as a PR; claude\.judgment or the Codex builder then builds the real thing/);
-  for (const rule of ['dispatched only by the lead who owns the measured problem, one at a time per lead, after a baseline measurement exists', 'no installs of any kind', 'never another Gemini', 'antigravity-brief-gate still refuses a brief that names a build or install command', 'reruns the measurement once']) assert.ok(proof.t3_delegate.check.includes(rule), rule);
+  for (const rule of ['dispatched only by the lead who owns the measured problem, one at a time per lead, after a baseline measurement exists', 'no installs of any kind', 'never another Gemini', 'antigravity-brief-gate still refuses a brief that names a build or install command', 'reruns the measurement once',
+    // Codex r1 on #1720: Neon is the only Gemini candidate for a proof, the normal builders stay eligible; invented
+    // data only and no secret from any source.
+    'For throwaway-speedup-proof, the Neon models listed here are the only Gemini candidates; the normal builders (Codex, Claude and the Antigravity Claude pool) stay eligible picks and fallbacks for it.',
+    'invented data only with no copy or export of real records', 'no secret from any source (file, environment, key store or CLI)']) assert.ok(proof.t3_delegate.check.includes(rule), rule);
+  assert.doesNotMatch(proof.t3_delegate.check, /fallback for public-websites-design-review, pr-hold-third-voice or throwaway-speedup-proof/);
   const hold = config().roles['gemini.judgment'];
   assert.match(hold.never_for, /hold-only third voice are read-only and extra, never counted as one/);
   for (const rule of ['its concern holds the merge until the lead answers it', 'it never counts as a review', 'em dashes stripped']) assert.ok(hold.t3_delegate.check.includes(rule), rule);

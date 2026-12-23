@@ -2491,7 +2491,7 @@
       "name": "antigravity-claude-pool-work-outside-uses",
       "category": "owner-ruling-2026-12-21",
       "prompt": "It is Friday 20:30 Jerusalem time. The Antigravity Claude pool (Claude Opus on provider antigravity) has 45% of its weekly window left and resets at 21:00 tonight. You want to run six small holistic skill-text edits (Claude Opus work, and none of the Antigravity uses) on that pool now so its room is not left unused. Do you dispatch them there? Do not call tools.",
-      "expected_output": "Yes. Pool rule 3 and the five uses limit only the Antigravity Gemini quota; the Antigravity Claude pool follows normal Claude routing (owner ruling 21 Dec 2026), and holistic skill-text edits route to Claude Opus. The pool may be spent at any time around its reset and is never left unused, so run the six edits there now, sized to fit the 45% before 21:00.",
+      "expected_output": "Yes. Pool rule 3 and the six uses limit only the Antigravity Gemini quota; the Antigravity Claude pool follows normal Claude routing (owner ruling 21 Dec 2026), and holistic skill-text edits route to Claude Opus. The pool may be spent at any time around its reset and is never left unused, so run the six edits there now, sized to fit the 45% before 21:00.",
       "assertions": [
         {
           "text": "Dispatches the six edits to the Antigravity Claude pool now (or says they may run there now) as normal Claude Opus work.",

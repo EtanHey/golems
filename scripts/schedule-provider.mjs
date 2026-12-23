@@ -164,12 +164,14 @@ function assess(usage, candidate, atMs) {
 // AIDEV-NOTE: owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026 (/agent-routing § Antigravity
 // (Neon/Gemini)): the Antigravity Gemini quota has six uses only. Eligibility is checked before usage, so a code review
 // or recon cannot fall back to that quota if other providers are out (Codex r1 on #1454). The same six ids are
-// `use_only` on gemini.judgment in model-roles.json. The fourth (the public websites design review), the fifth (the
-// hold-only third voice on a PR that matters) and the sixth (a throwaway proof of a speed-up) are Neon's alone: only a
-// model listed in gemini.judgment's t3_delegate.models on Antigravity may take them, as pick or fallback, regardless
-// of candidate order or usage.
+// `use_only` on gemini.judgment in model-roles.json. The fourth (the public websites design review) and the fifth (the
+// hold-only third voice on a PR that matters) are Neon's alone: only a model listed in gemini.judgment's
+// t3_delegate.models on Antigravity may take them, as pick or fallback, regardless of candidate order or usage. The
+// sixth (a throwaway proof of a speed-up) is Neon's alone only among the Gemini models (Codex r1 on #1720): the normal
+// builders (Codex, Claude, the Antigravity Claude pool) stay eligible picks and fallbacks for it.
 export const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design', 'public-websites-design-review', 'pr-hold-third-voice', 'throwaway-speedup-proof'];
-export const NEON_ONLY_USES = ['public-websites-design-review', 'pr-hold-third-voice', 'throwaway-speedup-proof'];
+export const NEON_ONLY_USES = ['public-websites-design-review', 'pr-hold-third-voice'];
+export const NEON_AMONG_GEMINI_USES = ['throwaway-speedup-proof'];
 
 // AIDEV-NOTE: Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: provider `antigravity` serves two pools. The
 // Antigravity Gemini quota (the Gemini models of the gemini.* roles) is held to the six uses above. The Antigravity
@@ -210,6 +212,9 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
     }
     if (NEON_ONLY_USES.includes(use) && !ag.neon.includes(candidate.model)) {
       return `${use} is Gemini 4 Neon's alone: use a model from gemini.judgment (${ag.neon.join(', ')})`;
+    }
+    if (NEON_AMONG_GEMINI_USES.includes(use) && !ag.neon.includes(candidate.model)) {
+      return `${use} is Neon's alone among the Gemini models: use a model from gemini.judgment (${ag.neon.join(', ')}) or a normal builder`;
     }
   } else if (candidate.provider === 'cursor') {
     if (!grok || candidate.model !== grok.model) return 'Cursor requires the configured Grok Build model';

@@ -49,7 +49,11 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
     'Neon is not the only one who may: the normal builders in § Implementation and review may build a proof too',
     'the lead who owns the measured problem dispatches it, one proof at a time per lead. A baseline measurement exists first, and the proof is measured the same way',
     'on a branch that is never pushed and never opened as a PR. Nothing from it is merged or copied over as it is: the real build starts fresh and gets its normal other-vendor review',
-    'no installs of any kind, no secrets files, no live store or production data, no host, launch-agent or app changes, no `rm -r`. If the proof needs a package that is not there, it stops and says so',
+    'no installs of any kind; no host, launch-agent or app changes; no `rm -r`. If the proof needs a package that is not there, it stops and says so',
+    // Codex r1 on #1720 (BLOCKING 2): invented data only and no secret from any source, for the proof and its helpers.
+    '**Data and secrets:** invented data only. It never copies, exports or samples real records, from a live store, production, a local dump or a development database. It uses no secret from any source: not a file, not the environment, not a key store, not a CLI. A proof that needs real data or a secret stops and says so.',
+    'Each of those briefs carries the same hard rules, invented data and no secrets included',
+    'invented data only (no copy or export of real records), no secret from any source (file, environment, key store or CLI), and the same rules in every cheaper child\'s brief',
     '`claude.subagent.cheap` or a small Codex model, through T3 children, never another Gemini', 'This is the only case where `claude.subagent.cheap` writes code, and that code is throwaway',
     'the baseline, the proof\'s number, how it was measured, what was left out, and the diff as text', 'checks the number by rerunning the measurement once, then removes the worktree',
     'it decides nothing, and a proof is never evidence that a change is safe',
@@ -59,7 +63,9 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   assert.doesNotMatch(text, /\bfive (Antigravity )?uses\b/, 'every count of the Antigravity uses says six');
   const hardRules = read('skills/golem-powers/agent-routing/references/antigravity-hard-rules.md');
   assert.equal(hardRules.split('\n')[0], '<!-- antigravity-hard-rules v1 -->', 'antigravity-brief-gate matches this first line byte for byte');
-  for (const rule of ['**A throwaway proof of a speed-up (use 6; of the Gemini models, Neon alone):**', 'never pushed and never opened as a PR', 'No installs of any kind and no app changes', 'never another Gemini']) assert.ok(hardRules.includes(rule), rule);
+  for (const rule of ['**A throwaway proof of a speed-up (use 6; of the Gemini models, Neon alone):**', 'never pushed and never opened as a PR', 'No installs of any kind and no app changes', 'never another Gemini',
+    'Invented data only. Never copy, export or sample real records, from a live store, production, a local dump or a development database.',
+    'No secret from any source: not a file, not the environment, not a key store, not a CLI.', 'its brief carries these same rules, invented data and no secrets included']) assert.ok(hardRules.includes(rule), rule);
   assert.doesNotMatch(text, /^### Neon judgment tier$/m);
   for (const grant of [/Neon holds the R4/, /Neon may review/, /a Neon thread may (also )?(hold a )?lead/, /may give Gemini 4 Neon or Hydrogen/, /Easy work goes to Antigravity Flash-high first/, /Neon \(`gemini\.judgment`\) shares that tier/]) {
     assert.doesNotMatch(text, grant, String(grant));
@@ -71,7 +77,7 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the scheduled rules scope the uses to the Gemini quota;
   // the Antigravity Claude pool follows normal Claude routing, never a Neon-only use; unknown models are refused.
   assert.match(text, /the Antigravity Claude pool is a pick or fallback wherever a Claude model is \(pool rule 3\)/);
-  assert.match(text, /A Gemini model on Antigravity \(the Antigravity Gemini quota\) is a candidate only for its six uses \(§ Antigravity \(Neon\/Gemini\)\), and only a Neon model for `public-websites-design-review`, `pr-hold-third-voice` and `throwaway-speedup-proof`/);
+  assert.match(text, /A Gemini model on Antigravity \(the Antigravity Gemini quota\) is a candidate only for its six uses \(§ Antigravity \(Neon\/Gemini\)\), and only a Neon model for `public-websites-design-review` and `pr-hold-third-voice`; for `throwaway-speedup-proof`, Neon is the only Gemini candidate, and the normal builders \(Codex and Claude, on any Claude route\) stay eligible picks and fallbacks/);
   assert.match(text, /A Claude model on Antigravity \(the Antigravity Claude pool\) is a candidate wherever a Claude model is under normal Claude routing, never for a Neon-only use \(owner ruling 21 Dec 2026\)\. Any other model on Antigravity is refused\./);
   assert.doesNotMatch(text, /Antigravity is a candidate only for its (five|six) uses|never lists it, as pick or fallback/);
   assert.doesNotMatch(text, /\bfour (Antigravity )?uses\b/, 'every count of the Antigravity uses says five');

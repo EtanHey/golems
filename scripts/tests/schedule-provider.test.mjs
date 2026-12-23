@@ -205,7 +205,7 @@ test('eligibility: with Codex out and Antigravity available, a review is never r
 
 test('eligibility: each of the six uses may pick Antigravity; any other use or a missing use may not', () => {
   const usage = { 'codex-worker': { state: 'exhausted', resets_at: null }, antigravity: { state: 'ok' } };
-  const shared = sp.ANTIGRAVITY_USES.filter(use => !sp.NEON_ONLY_USES.includes(use));
+  const shared = sp.ANTIGRAVITY_USES.filter(use => !sp.NEON_ONLY_USES.includes(use) && !sp.NEON_AMONG_GEMINI_USES.includes(use));
   assert.equal(shared.length, 3);
   for (const use of shared) assert.deepEqual(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).pick, flash, use);
   // Owner ruling 2026-12-16: the public websites design review is Neon's alone; Flash is skipped, Neon is picked.
@@ -236,6 +236,30 @@ test('eligibility: each of the six uses may pick Antigravity; any other use or a
   assert.throws(() => pickScheduleProvider(usage, [codex, flash], FIRE), /antigravity candidate needs a use/);
   assert.deepEqual(pickScheduleProvider({}, [codex], FIRE).pick, codex, 'no Antigravity candidate needs no use');
   assert.deepEqual(sp.ANTIGRAVITY_USES, JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles['gemini.judgment'].use_only);
+});
+
+// Codex r1 on #1720 (BLOCKING 1): the throwaway speed-up proof is Neon's alone only among the Gemini models. With
+// healthy Codex and Claude candidates the normal builders are the pick and the fallback; a non-Neon Gemini is refused.
+test('eligibility: the throwaway proof keeps the normal builders as picks and fallbacks; only Neon among Gemini', () => {
+  const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+  const agOpus = { provider: 'antigravity', model: 'claude-opus-5-5' };
+  const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
+  const use = 'throwaway-speedup-proof';
+  const normal = pickScheduleProvider(healthy, [codex, opus], FIRE, { use });
+  assert.equal(normal.ok, true, 'healthy Codex and Claude may take a proof');
+  assert.deepEqual(normal.pick, codex);
+  assert.deepEqual(normal.fallback, opus);
+  assert.deepEqual(normal.skipped, []);
+  assert.deepEqual(pickScheduleProvider(healthy, [opus, agOpus], FIRE, { use }).fallback, agOpus, 'the Antigravity Claude pool is a normal builder');
+  const mixed = pickScheduleProvider(healthy, [flash, codex, neon], FIRE, { use });
+  assert.deepEqual(mixed.pick, codex);
+  assert.deepEqual(mixed.fallback, neon);
+  assert.deepEqual(mixed.skipped.map(s => [s.model, s.state]), [['gemini-3.8-flash', 'ineligible']]);
+  assert.match(mixed.skipped[0].reason, /Neon's alone among the Gemini models/);
+  assert.equal(pickScheduleProvider(healthy, [flash], FIRE, { use }).ok, false, 'Flash alone is refused');
+  assert.deepEqual(sp.NEON_AMONG_GEMINI_USES, [use]);
+  assert.ok(!sp.NEON_ONLY_USES.includes(use), 'uses 4 and 5 stay exclusive; use 6 is not');
+  assert.deepEqual(sp.NEON_ONLY_USES, ['public-websites-design-review', 'pr-hold-third-voice']);
 });
 
 // Check each Neon-only use before ranking, regardless of candidate usage or order.

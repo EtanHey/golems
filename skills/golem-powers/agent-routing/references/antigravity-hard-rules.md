@@ -20,6 +20,8 @@ The brief says what the child may write. Beyond that:
 
 - Work on a branch that is never pushed and never opened as a PR. Nothing you write is merged or copied over as it is.
 - No installs of any kind and no app changes. If the proof needs a package that is not there, stop and say so.
+- Invented data only. Never copy, export or sample real records, from a live store, production, a local dump or a development database. If the proof needs real data, stop and say so.
+- No secret from any source: not a file, not the environment, not a key store, not a CLI. If the proof needs a secret, stop and say so.
 - Measure the proof the same way as the baseline the brief gives you.
-- Any part you hand to a cheaper model goes to `claude.subagent.cheap` or a small Codex model through a T3 child, never another Gemini. That child works in this same worktree and its brief carries these same rules.
+- Any part you hand to a cheaper model goes to `claude.subagent.cheap` or a small Codex model through a T3 child, never another Gemini. That child works in this same worktree and its brief carries these same rules, invented data and no secrets included.
 - Report the baseline, the proof's number, how it was measured, what was left out, and the diff as text. You decide nothing, and the proof is never evidence that a change is safe.
