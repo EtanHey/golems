@@ -4,12 +4,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import publish from './container-state.cjs';
 
 const cli = resolve('scripts/docker/container-teardown.mjs');
 const compose = 'com.docker.compose.project=fixture';
 const supabase = 'com.supabase.cli.project=fixture';
 const stub = String.raw`
 const fs = require('node:fs'), path = require('node:path');
+const publish = require('./container-state.cjs');
 const root = process.env.FIXTURE, args = process.argv.slice(2);
 const log = value => fs.appendFileSync(path.join(root, 'calls'), JSON.stringify([Date.now(), ...value]) + '\n');
 const tool = path.basename(process.argv[1]);
@@ -62,7 +64,7 @@ if (process.env.HANG_COMMAND === kind) {
     const label = (tool === 'supabase' ? 'com.supabase.cli.project=' : 'com.docker.compose.project=') + 'fixture';
     for (const file of fs.readdirSync(path.join(root, 'state'))) {
       const p = path.join(root, 'state', file), c = JSON.parse(fs.readFileSync(p));
-      if (c.label === label && !process.env.SURVIVORS) fs.writeFileSync(p, JSON.stringify({...c, running: false}));
+      if (c.label === label && !process.env.SURVIVORS) publish(root, {...c, running: false});
     }
     log(['stub', 'stopped']);
   };
@@ -76,12 +78,13 @@ if (process.env.HANG_COMMAND === kind) {
 const childSource = String.raw`
 import fs from 'node:fs';
 import path from 'node:path';
+import publish from './container-state.cjs';
 const root = process.env.FIXTURE;
 const log = value => fs.appendFileSync(path.join(root, 'calls'), JSON.stringify([Date.now(), ...value]) + '\n');
 log(['child', 'start']);
 const mode = process.argv[2];
 const create = id => {
-  fs.writeFileSync(path.join(root, 'state', id), JSON.stringify({ label: process.env.SELECTOR, name: id, running: true }));
+  publish(root, { label: process.env.SELECTOR, name: id, running: true });
   log(['child', 'create', id]);
 };
 if (mode === 'hook' || mode === 'hook-vanish') {
@@ -93,7 +96,7 @@ if (mode === 'hook' || mode === 'hook-vanish') {
   if (mode === 'vanish') create('vanishing');
   if (mode === 'removing') {
     const id = 'd'.repeat(12);
-    fs.writeFileSync(path.join(root, 'state', id), JSON.stringify({ label: process.env.SELECTOR, name: id, running: false }));
+    publish(root, { label: process.env.SELECTOR, name: id, running: false });
   }
   await new Promise(done => setTimeout(done, mode === 'create' ? 3200 : 1900));
 } else if (mode === 'signal' || mode === 'stubborn') {
@@ -111,12 +114,13 @@ async function fixture(fn, { selector = compose, ...env } = {}) {
   mkdirSync(resolve('docs.local'), { recursive: true });
   const root = mkdtempSync(resolve('docs.local/container-test-'));
   mkdirSync(join(root, 'bin')); mkdirSync(join(root, 'state'));
+  symlinkSync(resolve('scripts/tests/container-state.cjs'), join(root, 'container-state.cjs'));
   writeFileSync(join(root, 'calls'), '');
   writeFileSync(join(root, 'stub.cjs'), `#!${process.execPath}\n${stub}`, { mode: 0o755 });
   for (const tool of ['docker', 'supabase']) symlinkSync('../stub.cjs', join(root, 'bin', tool));
   writeFileSync(join(root, 'child.mjs'), childSource);
   const calls = () => readFileSync(join(root, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
-  const seed = (id, label = selector, running = true) => writeFileSync(join(root, 'state', id), JSON.stringify({ label, name: id, running }));
+  const seed = (id, label = selector, running = true, write) => publish(root, { label, name: id, running }, write);
   const environment = { ...process.env, CI: 'false', FAIL_UPDATE: '', FAIL_STOP: '', SURVIVORS: '', CHILD_EXIT: '',
     VANISH_ON_UPDATE: '', RACE_VANISH_ON_UPDATE: '', MIXED_ERROR: '', MISSING_BUT_PRESENT: '', GROUP_INTERRUPT: '',
     MARKED_REMOVAL: '', HANG_COMMAND: '', ESCALATE_SIGNALS: '', GOLEMS_DOCKER_TEARDOWN_TIMEOUT_MS: '',
@@ -153,6 +157,25 @@ async function fixture(fn, { selector = compose, ...env } = {}) {
   }
 }
 const index = (calls, tool, command) => calls.findIndex(c => c[1] === tool && c[2] === command);
+
+test('docker ps sees the last complete state during publication', () => fixture(({ root, environment, seed }) => {
+  const running = () => {
+    const result = spawnSync(join(root, 'bin', 'docker'),
+      ['ps', '--filter', `label=${compose}`, '--format', '{{.Names}}'], { env: environment, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const snapshots = [];
+  const interruptedWrite = (file, data) => {
+    writeFileSync(file, '');
+    snapshots.push(running());
+    writeFileSync(file, data);
+  };
+  seed('created', compose, true, interruptedWrite);
+  seed('created', compose, false, interruptedWrite);
+  assert.deepEqual(snapshots, ['', 'created']);
+  assert.equal(running(), '');
+}));
 
 test('preflight protects all stale containers and stops before starting the child', () => fixture(async ({ run, seed, calls }) => {
   seed('stale'); seed('stopped', compose, false); seed('unrelated', 'com.docker.compose.project=other');
