@@ -19,7 +19,7 @@ const FIRE = '2026-11-19T20:00:00.000Z';
 const codex = { provider: 'codex-worker', model: 'gpt-6.1-sol' };
 const opus = { provider: 'claudeAgent', model: 'claude-opus-5-5' };
 const flash = { provider: 'antigravity', model: 'gemini-3.8-flash' };
-// Antigravity candidates need one of its five uses (owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026); usage tests use narration.
+// Antigravity candidates need one of its six uses (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026); usage tests use narration.
 const NARRATION = { use: 'narration-scripts' };
 
 function account(over = {}) {
@@ -191,7 +191,7 @@ const withVendors = vendors => ({ ...tokenlayer([account()]), vendors });
 const pickFrom = (usage, candidates, at = FIRE) => pickScheduleProvider(usageFromTokenlayer(usage, at), candidates, at, NARRATION);
 
 // AIDEV-NOTE: Codex r1 on #1454: with Codex out and Antigravity available, the usage-only selector picked
-// Antigravity for any work. Eligibility now runs first: Antigravity serves only its five uses.
+// Antigravity for any work. Eligibility now runs first: Antigravity serves only its six uses.
 test('eligibility: with Codex out and Antigravity available, a review is never routed to Gemini', () => {
   const usage = withVendors({ codex: fullCodex('2026-11-20T00:02:00.000Z'), antigravity: vendor({ source: 't3-cache:antigravity' }) });
   const only = pickScheduleProvider(usageFromTokenlayer(usage, FIRE), [codex, flash], FIRE, { use: 'review' });
@@ -203,7 +203,7 @@ test('eligibility: with Codex out and Antigravity available, a review is never r
   assert.equal(withClaude.fallback, null, 'Antigravity is never the fallback for recon');
 });
 
-test('eligibility: each of the five uses may pick Antigravity; any other use or a missing use may not', () => {
+test('eligibility: each of the six uses may pick Antigravity; any other use or a missing use may not', () => {
   const usage = { 'codex-worker': { state: 'exhausted', resets_at: null }, antigravity: { state: 'ok' } };
   const shared = sp.ANTIGRAVITY_USES.filter(use => !sp.NEON_ONLY_USES.includes(use));
   assert.equal(shared.length, 3);
@@ -222,8 +222,14 @@ test('eligibility: each of the five uses may pick Antigravity; any other use or 
   assert.equal(hold.fallback, null, 'Flash is never the fallback for the hold');
   assert.match(hold.skipped[1].reason, /Neon's alone/);
   assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use: 'pr-hold-third-voice' }).ok, false);
-  // Neither the design review nor the hold makes Antigravity a candidate for a code review.
-  for (const use of ['review', 'core-pr-review', 'non-core-pr-review']) assert.equal(pickScheduleProvider(usage, [codex, neon], FIRE, { use }).ok, false, use);
+  // Owner ruling, 23 Dec 2026: the throwaway speed-up proof is Neon's alone too.
+  const proof = pickScheduleProvider(usage, [codex, flash, neon], FIRE, { use: 'throwaway-speedup-proof' });
+  assert.deepEqual(proof.pick, neon);
+  assert.equal(proof.fallback, null, 'Flash is never the fallback for the proof');
+  assert.match(proof.skipped[1].reason, /Neon's alone/);
+  assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use: 'throwaway-speedup-proof' }).ok, false);
+  // None of the design review, the hold or the proof makes Antigravity a candidate for a code review or a real build.
+  for (const use of ['review', 'core-pr-review', 'non-core-pr-review', 'build']) assert.equal(pickScheduleProvider(usage, [codex, neon], FIRE, { use }).ok, false, use);
   for (const use of ['review', 'build', 'council', 'lead', 'gather', 'recon']) {
     assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).ok, false, use);
   }
@@ -279,7 +285,7 @@ test('eligibility: the Antigravity Claude pool follows normal Claude routing; un
   const agOpus = { provider: 'antigravity', model: 'claude-opus-5-5' };
   const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
   const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
-  // The reviewer's command: Claude work outside the five uses runs on the Antigravity Claude pool.
+  // The reviewer's command: Claude work outside the six uses runs on the Antigravity Claude pool.
   const cli = spawnSync('node', [join(root, 'scripts/schedule-provider.mjs'), '--at', '2026-12-21T10:00:00Z',
     '--use', 'skill-text-edits', 'antigravity:claude-opus-5-5'], { encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stdout + cli.stderr);
