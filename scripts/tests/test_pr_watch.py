@@ -56,6 +56,11 @@ if sys.argv[1] == 'api':
             print(json.dumps({key: chunk} if key else chunk)); sys.exit(0)
     if '/rules/branches/' in url.path:
         print('[]'); sys.exit(0)
+    if url.path == 'graphql':
+        print(json.dumps({'data': {'repository': {'pullRequest': {'reviewThreads': {
+            'nodes': [], 'pageInfo': {'hasNextPage': False}}}}}})); sys.exit(0)
+    if url.path.endswith('/files'):
+        print('[]'); sys.exit(0)
     if '/protection' in url.path:
         print('{"message":"Branch not protected","documentation_url":"https://docs.github.com/rest/branches/branch-protection#get-branch-protection","status":"404"}')
         sys.stderr.write('gh: Branch not protected (HTTP 404)\\n'); sys.exit(1)
@@ -169,14 +174,97 @@ print(json.dumps(step))
         self.assertEqual(event['sha'], HEAD)
         return result, event
 
-    def rest_fixture(self, checks, runs=None, jobs=None):
+    def rest_fixture(self, checks, runs=None, jobs=None, required=None):
         base = 'repos/owner/repo'
         api = {f'{base}/commits/{HEAD}/check-runs': {'check_runs': checks},
                f'{base}/actions/runs': {'workflow_runs': runs or []},
                f'{base}/commits/{HEAD}/statuses': []}
         api.update({f'{base}/actions/runs/{run_id}/jobs': {'jobs': rows}
                     for run_id, rows in (jobs or {}).items()})
+        if required:
+            api.update(self.rules(required))
         (self.home / 'api').write_text(json.dumps(api))
+
+    @staticmethod
+    def rules(context, **binding):
+        return {'repos/owner/repo/rules/branches/master': [dict(type='required_status_checks',
+                parameters=dict(required_status_checks=[dict(context=context, **binding)]))]}
+
+    def require(self, context, **binding):
+        (self.home / 'api').write_text(json.dumps(self.rules(context, **binding)))
+
+    def run_preflight(self, rows, **changes):
+        pr = dict(snapshot(rows), changedFiles=0, isDraft=False, mergeStateStatus='UNSTABLE')
+        (self.home / 'steps').write_text(json.dumps([pr, dict(pr, **changes)]))
+        return subprocess.run([str(SCRIPT.with_name('merge-preflight')), 'owner/repo', '42', '--head', HEAD],
+                              env=dict(FIXTURE_DIR=str(self.home), PATH=f'{self.home}:{os.environ["PATH"]}'),
+                              capture_output=True, text=True, timeout=8)
+
+    def test_optional_failures_named_by_both_commands(self):
+        self.require('build')
+        rows = [dict(id=1, context='build', state='SUCCESS'),
+                dict(id=2, context='DeepSource: Python', state='failure'),
+                dict(id=3, name='Docs', status='completed', conclusion='failure'),
+                dict(id=4, name='Recovered', status='completed', conclusion='failure'),
+                dict(id=5, name='Recovered', status='completed', conclusion='success')]
+        preflight = self.run_preflight(rows)
+        self.assertEqual(preflight.returncode, 0, (preflight.stdout, preflight.stderr))
+        self.assertEqual(preflight.stdout.splitlines()[-1], 'READY-WITH-NOTE DeepSource: Python, Docs')
+        self.assertNotIn('NOT READY', preflight.stdout)
+        result, event = self.run_watch([snapshot(rows)])
+        self.assertEqual((result.returncode, event['event']), (0, 'READY'))
+        self.assertEqual(event['optional_failures'], ['DeepSource: Python', 'Docs'])
+
+    def test_empty_requirements_are_distinct_from_unread_protection(self):
+        rows = [dict(context='Docs', state='failure')]
+        ready = self.run_preflight(rows)
+        self.assertEqual(ready.returncode, 0, ready.stdout)
+        self.assertIn('READY-WITH-NOTE Docs', ready.stdout)
+        result, event = self.run_watch([snapshot(rows)])
+        self.assertEqual((result.returncode, event['optional_failures']), (0, ['Docs']))
+        (self.home / 'api').write_text(json.dumps({
+            'repos/owner/repo/branches/master/protection': {'error': 'unavailable'}}))
+        blocked = self.run_preflight(rows)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn('NOT READY', blocked.stderr)
+        result, event = self.run_watch([snapshot(rows)])
+        self.assertEqual((result.returncode, event['event']), (30, 'GH_ERROR'))
+
+    def test_optional_failure_cannot_mask_head_change(self):
+        self.require('build')
+        rows = [dict(context='build', state='success'), dict(context='Docs', state='failure')]
+        result = self.run_preflight(rows, headRefOid='b' * 40)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('head/base/state/draft changed', result.stdout)
+        self.assertIn('Docs', result.stdout)
+
+    def test_optional_red_never_covers_a_required_gap(self):
+        self.require('build')
+        optional = dict(context='Docs', state='failure')
+        build = dict(id=1, name='build', status='completed', conclusion='success')
+        for rows in [[], [build, dict(build, id=2, status='queued', conclusion=None)],
+                     [build, dict(context='build', state='error')],
+                     *[[dict(build, conclusion=value)] for value in
+                       ['failure', 'cancelled', 'skipped', 'neutral', 'unknown']]]:
+            with self.subTest(rows=rows):
+                result = self.run_preflight([optional, *rows])
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn('NOT-OK build', result.stdout)
+                self.assertIn('NOTE non-required red: Docs', result.stdout)
+                self.assertEqual(result.stdout.splitlines()[-1], 'NOT READY')
+
+    def test_app_binding_limits_which_failures_block(self):
+        self.require('build', integration_id=7)
+        good = dict(id=10, name='build', app={'id': 7}, status='completed', conclusion='success')
+        other = dict(good, id=11, app={'id': 8}, conclusion='failure')
+        ready = self.run_preflight([good, other])
+        self.assertEqual(ready.returncode, 0, ready.stdout)
+        self.assertIn('READY-WITH-NOTE build', ready.stdout)
+        self.assertEqual(self.run_preflight([other]).returncode, 1)
+        self.require('build')
+        blocked = self.run_preflight([good, other])
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn('NOT-OK build', blocked.stdout)
 
     def test_required_ruleset_context_absent_is_pending(self):
         (self.home / 'api').write_text(json.dumps({
@@ -238,8 +326,10 @@ print(json.dumps(step))
         self.assertEqual((self.home / 'argv').read_text().count('/rules/branches/master?'), 1)
 
     def test_green_window_refreshes_manifest_after_pending(self):
-        pending = snapshot([dict(context='ci', state='PENDING')])
-        green = snapshot([dict(context='ci', state='SUCCESS')])
+        self.require('ci')
+        optional = dict(context='Docs', state='failure')
+        pending = snapshot([dict(context='ci', state='PENDING'), optional])
+        green = snapshot([dict(context='ci', state='SUCCESS'), optional])
         result, event = self.run_watch([pending, green], settle='200ms')
         self.assertEqual((result.returncode, event['event']), (0, 'READY'))
         self.assertEqual((self.home / 'argv').read_text().count('/rules/branches/master?'), 2)
@@ -350,19 +440,24 @@ print(json.dumps(step))
         result, event = self.run_watch([snapshot(state='MERGED')], deadline='2s')
         self.assertEqual((result.returncode, event['event'], event['checks']), (12, 'MERGED', 'pending'))
 
-    def test_newer_startup_failure_without_jobs_is_failed(self):
+    def test_newer_startup_failure_without_jobs_cannot_reuse_required_success(self):
         check = dict(id=101, app={'id': 15368}, check_suite={'id': 10}, name='A',
                      status='completed', conclusion='success')
         runs = [dict(id=rid, head_sha=HEAD, check_suite_id=suite, workflow_id=1,
                      name='ci', status='completed', conclusion=conclusion)
                 for rid, suite, conclusion in [(10, 10, 'success'), (20, 20, 'startup_failure')]]
+        self.rest_fixture([check], runs, {20: []}, required='A')
+        blocked = self.run_preflight([])
+        self.assertEqual(blocked.returncode, 1, blocked.stdout)
+        self.assertIn('NOT-OK A app=None: MISSING', blocked.stdout)
+        self.assertIn('NOTE non-required red: ci', blocked.stdout)
         self.rest_fixture([check], runs, {20: []})
         result, event = self.run_watch([snapshot()])
-        self.assertEqual((result.returncode, event['event'], event['checks']), (10, 'FAILED', 'failed'))
+        self.assertEqual((result.returncode, event['event'], event['optional_failures']), (0, 'READY', ['ci']))
 
     def test_same_named_checks_from_different_apps_do_not_hide_failure(self):
         self.rest_fixture([dict(id=i, app={'id': app}, name='shared', status='completed', conclusion=result)
-                           for i, app, result in [(101, 1, 'failure'), (102, 2, 'success')]])
+                           for i, app, result in [(101, 1, 'failure'), (102, 2, 'success')]], required='shared')
         result, event = self.run_watch([snapshot()])
         self.assertEqual((result.returncode, event['event']), (10, 'FAILED'))
 
@@ -430,7 +525,7 @@ print(json.dumps(step))
             with self.subTest(label=label):
                 (self.home / 'calls').unlink(missing_ok=True)
                 (self.home / 'argv').unlink(missing_ok=True)
-                api = {f'{base}/commits/{HEAD}/check-runs': {'check_runs': cr},
+                api = {**self.rules('late'), f'{base}/commits/{HEAD}/check-runs': {'check_runs': cr},
                        f'{base}/actions/runs': {'workflow_runs': wr},
                        f'{base}/commits/{HEAD}/statuses': statuses}
                 api.update({f'{base}/actions/runs/{run["id"]}/jobs': {'jobs': jr if run['id'] == 101 else []} for run in wr})
@@ -466,6 +561,7 @@ print(json.dumps(step))
         self.assertGreater(int((self.home / 'calls').read_text()), 1)
 
     def test_failed_is_not_ready_even_with_pending(self):
+        self.require('check-0')
         result, event = self.run_watch([snapshot([dict(status='COMPLETED', conclusion='FAILURE'),
                                                   dict(status='IN_PROGRESS')])])
         self.assertEqual((result.returncode, event['event']), (10, 'FAILED'))

@@ -21,8 +21,8 @@ Each invocation emits exactly one terminal JSON line with `event`, pinned `sha`,
 
 | Code | Event | Meaning |
 |---|---|---|
-| 0 | READY | Open PR on the pinned head with required contexts present and all latest checks green for the settle window |
-| 10 | FAILED | A latest failed check on an open PR, or PR closed without merging |
+| 0 | READY | Open PR on the pinned head with required sources successful and optional checks settled for the quiet window |
+| 10 | FAILED | A latest required source failed on an open PR, or the PR closed without merging |
 | 11 | HEAD_MOVED | Head differs; re-arm with the new head |
 | 12 | MERGED | PR already merged on the pinned head; `checks` reports its CI verdict |
 | 20 | DEADLINE | Deadline reached, including while gh is blocked |
@@ -41,7 +41,7 @@ App bindings (`integration_id` or `app_id`) are honored when present. A missing
 required context stays pending until DEADLINE. Merged PRs report their observed
 check verdict without applying today's branch requirements retroactively.
 
-An empty rollup is never READY. The quiet window starts at the first all-green
+An empty rollup is never READY. The quiet window starts at the first eligible
 snapshot. New checks, jobs, workflow runs or run attempts reset it, as do a
 pending poll or an API error. The required manifest is fetched
 once per unchanged green settle window; window resets and base changes discard
@@ -54,10 +54,10 @@ Checks, workflow runs, workflow jobs, and legacy commit statuses are paginated
 with 100 rows per page. Only the latest check per app ID plus name plus stable workflow ID (not display name), and latest
 legacy status per context, counts. Numeric IDs order queued reruns before they
 have start timestamps; timestamps break ties or order rows without IDs.
-Jobs are read for the latest run of each workflow; older check runs still undergo
-per-check deduplication. The newest run of every workflow also contributes its
-own status/conclusion: unfinished runs remain pending even with partial green
-jobs, and completed startup failures count even without jobs.
+Jobs and associated checks come from the latest run of each workflow. An older
+run cannot supply a missing required job. The latest workflow itself contributes
+its status and conclusion. Unfinished runs remain pending even with partial green
+jobs. A failed workflow is named even when it produced no jobs.
 Each open-PR poll costs one PR read, checks/runs/statuses pages, and one jobs
 read per latest workflow plus extra pages (100 rows/page); terminal results
 add a PR confirmation read.
@@ -69,6 +69,11 @@ MERGED is distinct from READY, even when checks are green. Null review decisions
 are emitted as an empty string. A second PR read confirms the head and state
 before READY, FAILED, or MERGED is emitted.
 Required checks must complete with SUCCESS; NEUTRAL and SKIPPED count as green only for optional checks. Unknown, missing or pending required checks keep waiting.
+For an open PR, `checks: "green"` means all required sources passed and no
+checks are pending or unknown. When optional sources failed, `optional_failures`
+lists their distinct names. A confirmed empty manifest makes every check optional.
+An unavailable manifest is an error. The separate merge preflight also checks
+security analyzers and unresolved review threads.
 The command never merges, reruns checks, or writes to GitHub.
 
 `--poll-seconds` defaults to 30. `--max-gh-retries` defaults to 3: API errors
