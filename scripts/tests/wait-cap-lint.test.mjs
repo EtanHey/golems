@@ -103,6 +103,156 @@ test('Python counts only what a seat gets when it leaves --watch-timeout out', (
   assert.deepEqual(over(py, 'def watch(timeout_seconds=7200): pass'), []);
 });
 
+const verdict = text => scanText(skill, text).filter(wait => wait.over || wait.unreadable)
+  .map(wait => (wait.unreadable ? 'unreadable' : 'over'));
+
+test('the whole literal expression is read, not its first factor', () => {
+  for (const text of [
+    'Monitor({ timeout_ms: (60 * 60) * 1000 })',
+    'ScheduleWakeup({delaySeconds: 60 * (60)})',
+    'timeout_ms: 60 *\n60 * 1000',
+    '--watch-timeout "$((60 * 60))"',
+    "--watch-timeout ' 3600 '",
+    // held out
+    'timeout_ms: ((60) * (60)) * (1000)',
+    'timeout_ms: (\n  60 *\n  60 *\n  1000\n)',
+    'delaySeconds: 60\n  * 60',
+    'timeout_ms: 60 × (60 × 1000)',
+    '--watch-timeout $((60*60))',
+    '--watch-timeout $(( 2 * (30 * 60) ))',
+    '--watch-timeout \\\n  "$((60 * \\\n  60))"',
+    '"timeout_ms": " 3600000 "',
+    "timeout_ms: '60 * 60 * 1000'",
+    'timeout_ms=$((60 * 60 * 1000))',
+    'delaySeconds: **3600**',
+    '**timeout_ms**: 3600000',
+    'Monitor with timeout_ms (3600000)',
+    'timeout_ms: 1800000 * 2',
+  ]) assert.deepEqual(verdict(text), ['over'], text);
+});
+
+test('a number that goes on in a way the check cannot work out fails', () => {
+  for (const text of [
+    'delaySeconds: 3000 + 600',
+    'timeout_ms: 1800000 +\n  1800000',
+    'timeout_ms: 1800000\n  + 1800000',
+    'timeout_ms: 1800000\n  + extra',
+    'timeout_ms: 60 * MINUTE',
+    'timeout_ms: (60 * minutes) * 1000',
+    '--watch-timeout $((60 * N))',
+    '--watch-timeout "60 * ${HOUR}"',
+    'delaySeconds: 1h',
+    'delaySeconds: 60s',
+    'timeout_ms: 36e5',
+    'timeout_ms: 0x36EE80',
+    'delaySeconds: 2 ** 12',
+    'delaySeconds: 7200 / 2',
+    'delaySeconds: 3600 - 0',
+    'delaySeconds: 1 << 12',
+    'timeout_ms: (3600000',
+    '--watch-timeout "3600 0"',
+    'delaySeconds: 60 x 60',
+    'delaySeconds: 1 hour',
+    'delaySeconds: 60 minutes',
+    'delaySeconds: 60* MINUTE',
+    'delaySeconds: 60 × the factor',
+    'delaySeconds: 60 * # minutes\n  60',
+    'timeout_ms: 1000\n  * MINUTE',
+  ]) assert.deepEqual(verdict(text), ['unreadable'], text);
+});
+
+test('placeholders, prose after a number and shell syntax are not arithmetic', () => {
+  for (const text of [
+    'timeout_ms: (50 * 60) * 1000',
+    '--watch-timeout "$((50 * 60))"',
+    "--watch-timeout ' 3000 '",
+    'timeout_ms: 50 *\n60 * 1000',
+    'timeout_ms: 1800000 (30 min)',
+    'timeout_ms: 1800000, then re-arm',
+    'timeout_ms: 1800000 and no persistent field',
+    'timeout_ms: **1800000**',
+    'arm with timeout_ms: 1800000.',
+    'delaySeconds: <seconds>',
+    'delaySeconds: $DELAY',
+    'delaySeconds: {{delay}}',
+    '--watch-timeout "$WATCH_TIMEOUT"',
+    'timeout_ms: $((MINUTES * 60000))',
+    '--watch-timeout 3000 -v',
+    '--watch-timeout 3000 && echo ok',
+    '--watch-timeout 3000 2>&1 | tee log',
+    'timeout_ms: 1800000\n- 5 retries at most',
+    'timeout_ms: 1800000\n* Re-arm on expiry',
+    'delaySeconds: 300 - then check again',
+    '| `timeout_ms: 1800000` | cap |',
+    'Monitor({ timeout_ms: 1800000 }))',
+    '*arm with timeout_ms: 1800000* and wait',
+    '**arm with timeout_ms: 1800000** and wait',
+    'timeout_ms: 1800000* (see below)',
+    '--watch-timeout 3000 *.log',
+  ]) assert.deepEqual(verdict(text), [], text);
+});
+
+test('a verb that governs a span, call or command forbids the wait inside it', () => {
+  for (const text of [
+    'Do not call ScheduleWakeup({delaySeconds: 3600}).',
+    'Never run `codex-workflows.sh watch --run-id demo --watch-timeout 3600`.',
+    // held out
+    'Never run codex-workflows.sh watch --run-id demo --watch-timeout 3600.',
+    'Never run python3 scripts/codex_workflows.py watch --run-id demo --watch-timeout 3600',
+    "Don't start `codex-workflows.sh pipeline --spec s.json --watch-timeout 3600`.",
+    'Do not invoke Monitor({ command, timeout_ms: 3600000 }).',
+    'Never call `ScheduleWakeup({delaySeconds: 3600})` for a PR.',
+    'Never add `timeout_ms: 3600000` to a Monitor.',
+    'Never run `codex-workflows.sh watch` with `--watch-timeout 3600`.',
+    'You must not launch a Monitor with timeout_ms=3600000.',
+    'Do not ever call ScheduleWakeup({\n  delaySeconds: 3600,\n}).',
+    'Do not execute `wait_for({ agent_id, timeout_ms: 3600000 })`.',
+    'Never issue `--watch-timeout=3600`.',
+    'Don’t call ScheduleWakeup({delaySeconds: 3600}).',
+    'Never use --timeout-ms 3600000.',
+    'Never call `ScheduleWakeup` with `delaySeconds: 3600`.',
+  ]) assert.deepEqual(verdict(text), [], text);
+});
+
+test('the exemption ends with that span or call', () => {
+  for (const text of [
+    'Do not call ScheduleWakeup({delaySeconds: 3600}), call ScheduleWakeup({delaySeconds: 3600}).',
+    'Never run `a.sh --watch-timeout 3600`; run `a.sh --watch-timeout 3600`.',
+    'Never call Monitor({ timeout_ms: 3600000 }); use timeout_ms: 3600000 instead.',
+    'Never use `timeout_ms: 1000`, use `timeout_ms: 3600000` instead.',
+    'Never call Monitor({ timeout_ms: 3600000, delaySeconds: 3600 }).',
+    'Never forget to run `x.sh --watch-timeout 3600`.',
+    'Never run `codex-workflows.sh watch` without `--watch-timeout 3600`.',
+    'Never run codex-workflows.sh watch without --watch-timeout 3600.',
+    'Never run codex-workflows.sh watch; pass --watch-timeout 3600.',
+    'Never run codex-workflows.sh watch then pass --watch-timeout 3600.',
+    'Never call `stop()` and use `timeout_ms: 3600000`.',
+    'Never call Monitor() twice; timeout_ms: 3600000 is the value.',
+    'Never set it below `timeout_ms: 3600000`.',
+    'Never use less than `timeout_ms: 3600000`.',
+    'Always call ScheduleWakeup({delaySeconds: 3600}).',
+    'Never stop. Call ScheduleWakeup({delaySeconds: 3600}).',
+    'Never run `x.sh --watch-timeout 3600` without a lead.',
+    'Never call ScheduleWakeup({delaySeconds: 3600}) unless asked.',
+    'Never run x.sh --watch-timeout 3600 without a lead.',
+    'Never call Monitor({ timeout_ms: 3600000 }) before a push.',
+    'Never call `ScheduleWakeup` with anything but `delaySeconds: 3600`.',
+    'Never run `x.sh`, then run `x.sh --watch-timeout 3600`.',
+    'Never run x.sh watch --run-id demo. Use --watch-timeout 3600.',
+  ]) assert.deepEqual(verdict(text), ['over'], text);
+});
+
+test('the report says when a value cannot be read', () => {
+  const tree = [{ path: skill, text: 'timeout_ms: 60 * MINUTE\n' }];
+  const [hit] = lint(tree).violations;
+  assert.deepEqual([hit.unreadable, hit.value, hit.line], [true, '60 * MINUTE', 1]);
+  const py = 'skills/golem-powers/demo/scripts/cli.py';
+  for (const value of ['3000 + 600', '3000 if quick else 7200']) {
+    const [wait] = scanText(py, `p.add_argument("--watch-timeout", type=float, default=${value})`);
+    assert.equal(wait.unreadable, true, value);
+  }
+});
+
 test('the report names file, line, value and limit', () => {
   const { violations } = lint([{ path: codex, text: '# Codex\n\ntimeout_ms: 1800000\n' }]);
   assert.deepEqual(violations.map(({ path, line, seconds, limit }) => [path, line, seconds, limit]), [[codex, 3, 1800, 1500]]);
