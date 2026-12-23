@@ -94,7 +94,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
     def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=(),
-               encode_row=json.dumps):
+               encode_row=json.dumps, folders=None):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -126,6 +126,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     edges_sha256=digest(inv / "edges.jsonl"), prior=str(prior), prior_sha256=digest(prior),
                     scripts={p.name: digest(p) for p in (S / (n+".py") for n in SCRIPTS) if p.exists()},
                     root=str(self.root), scanner_versions=self.versions, index=self.index)
+        if folders is not None:
+            info["folders"] = folders
         pin.write_text(json.dumps(info))
         result = subprocess.run([sys.executable, "-I", "-B", CLI, *flags, pin, digest(pin), self.output],
                                 capture_output=True, timeout=45)
@@ -170,6 +172,9 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         result = message("user", [dict(type="tool_result", tool_use_id="a", content="sun"*1800)])
         events = self.invoke(ASK, call, result, ANSWER)
         self.assertEqual([e["kind"] for e in events], ["ask", "call", "result", "outcome"])
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertNotIn("moves", checks)
+        self.assertNotIn("folder_rows", checks)
         self.assertEqual(events[1]["call_id"], events[2]["call_id"])
         self.assertEqual(json.loads(events[1]["text"]), query)
         self.assertEqual(events[2]["text"], "sun"*1800)
@@ -954,6 +959,37 @@ print(obj if"""))
 
     def test_other_cwd(self):
         self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), reason="other_cwd")
+
+    def test_folder_moves_private(self):
+        missing = dict(ANSWER)
+        del missing["cwd"]
+        events = self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), missing, ASK, folders="any")
+        self.assertEqual([e["native_line"] for e in events], [1, 2, 3, 4])
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertEqual(checks["folder_rows"], {"/sample": 2, "/elsewhere": 1})
+        self.assertEqual(checks["moves"], [
+            {"line": 2, "from": "/sample", "to": "/elsewhere"},
+            {"line": 4, "from": "/elsewhere", "to": "/sample"},
+        ])
+        for path in self.output.rglob("*"):
+            if path.is_file() and path.name != "checks.json":
+                self.assertNotIn(b"/elsewhere", path.read_bytes(), path)
+        self.assertNotIn(b"/elsewhere", self.stdout)
+        self.assertNotIn("moves", self.report)
+        self.assertNotIn("folder_rows", self.report)
+
+    def test_folder_holds(self):
+        self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders=True, reason="scope")
+        self.invoke(ASK, dict(ANSWER, cwd="relative"), folders="any", reason="uncertainty")
+        for cwd in (None, False, "", "/bad\nname", "/bad\x7f", "/bad\x85"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), folders="any", reason="other_cwd")
+                self.assertNotIn(b"/bad", self.stdout)
+        for fields, reason in ((dict(session_id="other"), "identity"),
+                               (dict(message=dict(content=[dict(type="image")])), "media")):
+            with self.subTest(reason=reason):
+                self.invoke(ASK, dict(ANSWER, cwd="/elsewhere", **fields), folders="any", reason=reason)
+                self.assertNotIn(b"/elsewhere", self.stdout)
 
     def test_bad_block(self):
         self.invoke(ASK, message("assistant", [dict(type="text", text="x"), dict(type="future")]),
