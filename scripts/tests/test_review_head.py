@@ -94,6 +94,28 @@ class ReviewHead(unittest.TestCase):
     def test_approval(self):
         self.check(self.verdict(), association='COLLABORATOR')
 
+    def test_automation_only_implements(self):
+        body = RECORD.replace('codex/model/medium', 'automation/upstream-sync/default')
+        for reviewer in ('codex', 'claude'):
+            with self.subTest(reviewer=reviewer):
+                self.check(self.verdict().replace('claude', reviewer), body=body.replace('claude', reviewer))
+        self.check(self.verdict().replace('claude', 'automation'),
+                   body=RECORD.replace('claude', 'automation'), error='Unknown vendor')
+        self.check(self.verdict(), body=body.replace('automation', 'unknown'), error='Unknown vendor')
+
+    def test_missing_reviewed_commit(self):
+        self.check(self.verdict(head='f' * 40), error='get a fresh review of the current head')
+
+    def test_workflow_missing_checker(self):
+        workflow = (ROOT / '.github/workflows/ratchet.yml').read_text()
+        step = workflow.split('- name: Check the reviewed change', 1)[1].split('run: |', 1)[1].split('\n\n', 1)[0]
+        result = subprocess.run(['bash', '-c', step], cwd=self.repo, text=True, capture_output=True,
+                                env={**self.env, 'BASE_SHA': self.base, 'HEAD_SHA': self.head,
+                                     'RUNNER_TEMP': str(self.repo)})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.splitlines(), [
+            'The review checker is unavailable, so restore it and get a fresh review of the current head.'])
+
     def test_flattened_head_restores_reverted_base_change(self):
         self.git('switch', '-q', 'main')
         upstream = self.commit('upstream')
@@ -166,7 +188,6 @@ class ReviewHead(unittest.TestCase):
         self.check(approval, self.verdict('CHANGES'), error='latest CHANGES')
         self.check(approval, association='NONE', error='owner or a collaborator')
         self.check(approval.replace('claude/model', 'claude/other'), error='reviewer named')
-        self.check(self.verdict(head='f' * 40), error='fetch the base')
         self.check(approval, failure=True, error='read all PR comments')
         self.check(approval, body=RECORD.replace('1/0', '3/0'), error='only one or two')
         for a, b in [('codex', 'openai'), ('anthropic', 'claude'), ('cursor', 'grok')]:
