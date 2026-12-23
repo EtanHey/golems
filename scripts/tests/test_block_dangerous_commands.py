@@ -10,7 +10,11 @@ import json
 import os
 import re
 import subprocess
+import sys
+import time
 from pathlib import Path
+
+import pytest
 
 HOOK = Path(__file__).resolve().parents[2] / ".claude" / "hooks" / "block-dangerous-commands.py"
 
@@ -18,28 +22,48 @@ HOOK = Path(__file__).resolve().parents[2] / ".claude" / "hooks" / "block-danger
 def _repo(tmp_path, branch):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    subprocess.run(["git", "init", "-q", "-b", branch], cwd=repo, env=env, check=True)
+    _git(repo, "init", "-q", "-b", branch)
     return repo
 
 
-def _run(repo, tool_name, tool_input):
-    env = {k: v for k, v in os.environ.items() if k not in ("AUTONOMOUS", "CLAUDE_WORKER")}
-    return subprocess.run(
-        ["python3", str(HOOK)],
-        input=json.dumps({"tool_name": tool_name, "tool_input": tool_input}),
-        capture_output=True, text=True, cwd=repo, env=env, check=False,
-    )
+@pytest.fixture
+def _run(tmp_path):
+    def run(repo, tool_name, tool_input):
+        return subprocess.run(
+            [sys.executable, "-B", str(HOOK)],
+            input=json.dumps({"tool_name": tool_name, "tool_input": tool_input}),
+            capture_output=True, text=True, cwd=repo, check=False,
+            env={"PATH": os.defpath, "HOME": str(tmp_path),
+                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": str(tmp_path.parent),
+                 "BLOCK_DANGEROUS_COMMANDS_LEDGER": str(tmp_path / "refusals.jsonl")},
+        )
+    return run
 
 
-def test_style_rules_no_longer_block(tmp_path):
+def test_refusal_uses_only_the_test_ledger(tmp_path, monkeypatch, _run):
+    inherited = tmp_path / "sentinel"
+    inherited.write_text("unchanged")
+    monkeypatch.setenv("BLOCK_DANGEROUS_COMMANDS_LEDGER", str(inherited))
+    result = _run(_repo(tmp_path, "main"), "Bash", {"command": "git push"})
+    assert result.returncode == 2
+
+    # The hook flushes its decision before the recording child appends.
+    ledger = tmp_path / "refusals.jsonl"
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not (ledger.exists() and ledger.stat().st_size):
+        time.sleep(0.02)
+    assert json.loads(ledger.read_text())["rule"] == "bdc.push-unnamed-branch"
+    assert inherited.read_text() == "unchanged"
+
+
+def test_style_rules_no_longer_block(tmp_path, _run):
     repo = _repo(tmp_path, "feature")
     for command in ("npm run smoke:gate", "npm install", "python script.py", "python", "git status -uall"):
         result = _run(repo, "Bash", {"command": command})
         assert result.returncode == 0, (command, result.stdout)
 
 
-def test_safety_rules_still_block(tmp_path):
+def test_safety_rules_still_block(tmp_path, _run):
     main = _repo(tmp_path, "main")
     for tool_name, tool_input in (
         ("Bash", {"command": "git push origin main"}),
@@ -52,7 +76,7 @@ def test_safety_rules_still_block(tmp_path):
         assert json.loads(result.stdout)["decision"] == "block"
 
 
-def test_feature_branch_push_is_allowed(tmp_path):
+def test_feature_branch_push_is_allowed(tmp_path, _run):
     repo = _repo(tmp_path, "feature")
     assert _run(repo, "Bash", {"command": "git push origin feature"}).returncode == 0
     assert _run(repo, "Bash", {"command": "git push -u origin feature"}).returncode == 0
@@ -82,7 +106,7 @@ def _detached(tmp_path):
     return repo
 
 
-def test_detached_push_to_named_feature(tmp_path):
+def test_detached_push_to_named_feature(tmp_path, _run):
     repo = _detached(tmp_path)
     for destination in ("refs/heads/topic/sample", "topic/sample"):
         result = _run(repo, "Bash", {"command": f"git push origin HEAD:{destination}"})
@@ -90,13 +114,13 @@ def test_detached_push_to_named_feature(tmp_path):
         assert json.loads(result.stdout) == {}
 
 
-def test_detached_push_requires_one_literal_feature_destination(tmp_path, monkeypatch):
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+def test_detached_push_requires_one_literal_feature_destination(tmp_path, _run):
     detached = _detached(tmp_path / "detached")
     main = _repo(tmp_path / "main", "main")
     master = _repo(tmp_path / "master", "master")
     for repo in (detached, main, master):
-        for target in ("main", "master", "refs/heads/main", "refs/heads/master"):
+        for target in ("main", "master", "refs/heads/main", "refs/heads/master",
+                       "heads/main", "heads/master", "Main", "refs/heads/MASTER", "HEAD", "head"):
             result = _run(repo, "Bash", {"command": f"git push origin HEAD:{target}"})
             assert result.returncode == 2
             assert json.loads(result.stdout)["decision"] == "block"
@@ -126,7 +150,7 @@ def _detached_at_b(tmp_path):
     return repo, _git(repo, "rev-parse", "HEAD")
 
 
-def test_detached_advice_never_drops_the_detached_commit(tmp_path):
+def test_detached_advice_never_drops_the_detached_commit(tmp_path, _run):
     # Round 1 #1: `git switch <your-feature-branch>` put HEAD back on A, so a
     # push left B behind. Round 2 #2: "switch only after git rev-parse <branch>
     # matches HEAD" passed on the tag at B, then the switch landed on A.
@@ -150,7 +174,7 @@ def test_detached_advice_never_drops_the_detached_commit(tmp_path):
         assert _git(repo, "branch", "--contains", b), (route, reason)  # B is on a branch
 
 
-def test_empty_quoted_argument_still_blocks(tmp_path):
+def test_empty_quoted_argument_still_blocks(tmp_path, _run):
     # Round 2 #1: "" survived the lexer and word[0] raised IndexError, so the
     # hook exited 1 with no JSON and lost its block decision.
     for repo in (_detached(tmp_path / "detached"), _repo(tmp_path / "main", "main")):
@@ -160,7 +184,7 @@ def test_empty_quoted_argument_still_blocks(tmp_path):
             assert json.loads(result.stdout)["decision"] == "block", (command, result.stdout)
 
 
-def test_push_with_no_branch_named_says_name_the_branch(tmp_path):
+def test_push_with_no_branch_named_says_name_the_branch(tmp_path, _run):
     # W67, 20 Dec: a bare push from a detached HEAD was refused with a message
     # about main/master and AUTONOMOUS=1. Keep the refusal; say what to type.
     detached = _detached(tmp_path / "detached")
@@ -179,7 +203,7 @@ def test_push_with_no_branch_named_says_name_the_branch(tmp_path):
             assert "AUTONOMOUS" not in reason, (command, reason)
 
 
-def test_push_naming_a_branch_keeps_its_main_message(tmp_path):
+def test_push_naming_a_branch_keeps_its_main_message(tmp_path, _run):
     main = _repo(tmp_path, "main")
     for command in ("git push origin main", "git push -u origin main", "git push --repo=origin main",
                     "git push origin main 2>&1", "git push origin main; echo pushed",
