@@ -1,4 +1,4 @@
-import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, realpathSync, readdirSync, lstatSync, unlinkSync, rmdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, realpathSync, readdirSync, lstatSync, renameSync, unlinkSync, rmdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -97,6 +97,12 @@ function patchPlist(file, launcher, id, label, program) {
   if (!associations.includes(id)) associations.push(id);
   return command('/usr/bin/plutil', ['-replace', 'AssociatedBundleIdentifiers', '-json', JSON.stringify(associations), '-o', '-', '--', '-'], { input: text });
 }
+function requireAbsent(destination) {
+  // Also refuse empty directories (which rename could replace) and dangling links.
+  if (lstatSync(destination, { throwIfNoEntry: false })) {
+    throw Object.assign(Error(`EEXIST: refusing to replace ${destination}`), { code: 'EEXIST' });
+  }
+}
 export function buildJobApp(args) {
   const o = parse(args);
   if (process.platform !== 'darwin') throw Error('macOS with Command Line Tools, plutil, sips and codesign required');
@@ -109,21 +115,22 @@ export function buildJobApp(args) {
     if (actual.CFBundleIdentifier !== id || actual.JobLauncherProgram !== o['--program']) throw Error('existing app metadata differs');
     return patchPlist(absolute(o['--plist-patch'], 'plist'), launcher, id, o['--label'], o['--program']);
   }
-  // No replacement: a failed build stays for diagnosis and must use a fresh output.
   mkdirSync(o['--out'], { recursive: true });
-  mkdirSync(app);
-  mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true });
-  const resources = path.join(app, 'Contents/Resources'); mkdirSync(resources);
-  // Keep compiler temporary files out of the system temporary directory.
+  requireAbsent(app);
+  // Stage the entire bundle on the destination filesystem, inside the cleanup boundary.
   const build = mkdtempSync(path.join(o['--out'], '.job-build-'));
   return withBuildCleanup(build, () => {
+    const staged = path.join(build, path.basename(app));
+    const stagedLauncher = path.join(staged, 'Contents/MacOS/JobLauncher');
+    mkdirSync(path.dirname(stagedLauncher), { recursive: true });
+    const resources = path.join(staged, 'Contents/Resources'); mkdirSync(resources);
     // Octal-escape each UTF-8 byte: quotes, backslashes, trigraphs and Unicode are data.
     const literal = [...Buffer.from(o['--program'])].map(b => '\\' + b.toString(8).padStart(3, '0')).join('');
     const source = path.join(build, 'JobLauncher.c');
     writeFileSync(source, `static const char target[] = "${literal}";\n${readFileSync(path.join(here, 'JobLauncher.c'), 'utf8')}`);
-    command('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', '-O2', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0', source, '-o', launcher], { env: { ...process.env, TMPDIR: build } });
+    command('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', '-O2', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0', source, '-o', stagedLauncher], { env: { ...process.env, TMPDIR: build } });
     const fields = { CFBundleIdentifier: id, CFBundleName: o['--name'], CFBundleDisplayName: o['--name'], CFBundleExecutable: 'JobLauncher', CFBundlePackageType: 'APPL', CFBundleVersion: '1', CFBundleShortVersionString: '1.0', CFBundleIconFile: 'JobIcon.icns', JobLauncherProgram: o['--program'], ...(o['--for-host'] ? { JobLauncherTargetHost: o['--for-host'] } : {}), LSMinimumSystemVersion: '11.0' };
-    writeFileSync(path.join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(fields).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}<key>LSUIElement</key><true/></dict></plist>\n`);
+    writeFileSync(path.join(staged, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(fields).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}<key>LSUIElement</key><true/></dict></plist>\n`);
     const icon = path.join(resources, 'JobIcon.icns');
     if (o['--icon']?.toLowerCase().endsWith('.icns')) copyFileSync(o['--icon'], icon);
     else {
@@ -133,8 +140,11 @@ export function buildJobApp(args) {
       const header = Buffer.alloc(16); header.write('icns'); header.writeUInt32BE(bytes.length + 16, 4); header.write('ic07', 8); header.writeUInt32BE(bytes.length + 8, 12);
       writeFileSync(icon, Buffer.concat([header, bytes]));
     }
-    command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], app]);
-    command('/usr/bin/codesign', ['--verify', '--strict', app]);
+    command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], staged]);
+    command('/usr/bin/codesign', ['--verify', '--strict', staged]);
+    requireAbsent(app);
+    // A valid bundle that wins even this last race is nonempty, so rename cannot replace it.
+    renameSync(staged, app);
     if (o['--for-host']) return `Bundle identifier: ${id}\nTarget host: ${o['--for-host']} (Info.plist JobLauncherTargetHost); fixed target: ${JSON.stringify(o['--program'])}\nBuild only: copy the sealed app to ${o['--for-host']}, then run adopt-job-app.mjs ${o['--label']} --host ${o['--for-host']} there\n`;
     return `Bundle identifier: ${id}\nAdoption: ProgramArguments[0] := ${JSON.stringify(launcher)}; AssociatedBundleIdentifiers += ${JSON.stringify(id)}\n`;
   });
