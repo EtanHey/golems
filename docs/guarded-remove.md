@@ -89,8 +89,8 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list). In practice this kind fits `.build`, `DerivedData`, `dist` and `.venv`; a real `node_modules` almost always holds a package named `*token*` (`js-tokens`, `gtoken`) and is refused by the secret deny list. For build output inside a worktree, including `node_modules`, use `scripts/trim-builds`, which also proves it is Git-ignored. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
-| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): it sits in a Git checkout that ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` no longer refuses the folder. For build output inside a worktree, `scripts/trim-builds` remains the route. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
+| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache's own index `manifests/manifest.db` (with its `-wal` and `-shm`) is not a database for the database list, at that exact cache path only, the way pnpm's `index.db` is. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
@@ -301,6 +301,79 @@ The rule lives in the remover, not in `scripts/lib/trim-build-output-names.txt`.
 `trim-builds` (which protects `.build.noindex` and every `.build*` name but `.build`) and
 `scripts/lib/worktree-archive.py`, whose strict close drops a listed name whole when it sits at the checkout
 top. Listing `.build.noindex` there would drop a mixed parent, evidence included. A test keeps the name off that file.
+
+## `node_modules` and `.next` must be regenerable
+
+A `node_modules` or `.next` removed as `build-output` must be one that an install or build makes again
+(owner ruling, 23 Dec 2026). The remover checks, with Git, from the folder's parent:
+
+- the parent is inside a Git checkout (`git rev-parse --show-toplevel`); a folder outside any checkout is refused;
+- Git tracks no file in the folder and lists no unignored file in it, and it ignores the folder;
+- a manifest or lockfile sits beside it as a regular file: `package.json`, `package-lock.json`,
+  `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` or `bun.lockb`.
+
+Other `build-output` names (`.build`, `dist`, `.venv` and the rest) have no such check.
+
+## Names judged by place (`build-output` and `cache`)
+
+A real `node_modules`, `.next`, `.venv`, SwiftPM `.build` or tool cache holds hundreds of package files whose
+names contain `token`, `secret`, `credential` or `password` (`postcss/lib/tokenize.js`,
+`@ai-sdk/gateway/src/redact-gateway-request-credentials.ts`, `cc-1.11.3/src/parallel/job_token.rs`,
+`NSURLCredential.h-…` index records) and certifi's public `cacert.pem`. In these two kinds a name is judged by where
+it sits and what kind of file it is, not by the word alone (owner ruling, 23 Dec 2026). The uv caches and the pnpm
+store keep their own proofs instead ([uv](#refusals-the-whole-entry-nothing-removed), [pnpm](#the-pnpm-store-v11-only)),
+and no other kind changes.
+
+- **A file** whose name hits only the word patterns `*token*`, `*secret*`, `*credential*` or `*password*` is cleared
+  of them when both hold:
+  - its name ends in a source, declaration, map, bytecode, header or documentation ending from a closed list
+    (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `.flow`, `.vue`, `.svelte`, `.css`, `.scss`,
+    `.less`, `.py`, `.pyi`, `.pyx`, `.pxd`, `.pyc`, `.rs`, `.go`, `.swift`, `.c`, `.h`, `.hh`, `.hpp`, `.hxx`, `.cc`,
+    `.cpp`, `.cxx`, `.m`, `.mm`, `.java`, `.kt`, `.rb`, `.php`, `.lua`, `.zig`, `.map`, `.md`, `.mdx`, `.rst`), so
+    `.d.ts` and `.js.map` count;
+  - it sits in a dependency folder known by its structure. Only the innermost marker above the file counts:
+    `node_modules/<pkg>` or `node_modules/@scope/<pkg>` holding a `package.json` (npm, bun's
+    `node_modules/.bun/…/node_modules/<pkg>`, pnpm's `node_modules/.pnpm/<id>/node_modules/<pkg>`); a bun cache
+    folder `<pkg>@<version>@@@<n>` holding a `package.json`; a crate `registry/src/<index>/<crate>` holding a
+    `Cargo.toml`; or `site-packages/<top>` in a `site-packages` holding a `*.dist-info`. Or it is in a `chunks`
+    folder of a Next.js `.next` build, where the bundler names chunks after the modules in them.
+
+  A SwiftPM index record `…/v5/records/<BB>/<name>-<hash>` or unit `…/v5/units/<name>-<hash>` (the shape
+  [above](#build-output-inside-buildnoindex)) is cleared the same way, wherever the `.build` sits: at a checkout root
+  or in a package subfolder.
+- **A folder** with such a name is cleared when it is a package folder: a package slot (`node_modules/<pkg>`,
+  `node_modules/@scope/<pkg>`) or a bun cache package holding a `package.json`; a package with its own
+  `package.json` vendored inside another (`next/dist/compiled/jsonwebtoken`, `effect/Secret`); a crate holding a
+  `Cargo.toml`; a `site-packages` top folder holding `__init__.py`, or a `*.dist-info` holding `RECORD` or
+  `METADATA`; a pnpm entry `node_modules/.pnpm/<id>` holding nothing but `node_modules`; a `@scope` folder holding
+  nothing but package folders; or a bun cache folder holding nothing but `<version>@@@<n>` links. Everything inside is
+  still checked.
+- **A deeper folder inside a package** with such a name (`css-tree/lib/tokenizer`, a crate's
+  `src/…/Security/Credentials`) is cleared too, and every file below it, whatever its own name, must then be a file
+  the first rule clears: it needs a listed ending, and its bytes get the scan below. A data file there refuses
+  (`contains secret (css-tree/lib/tokenizer): a folder named like a secret is cleared …`). A folder in a package slot
+  that is not a package (no `package.json`) is not cleared.
+- **A link** with such a name in a package slot (pnpm's and bun's `node_modules/js-tokens -> …`) is cleared: a link
+  holds no bytes and the remover unlinks it without following it.
+- **A `*.pem` file** is cleared only when its content is certificates alone, whatever its name: at most 4 MiB, no NUL
+  byte, at least one `-----BEGIN CERTIFICATE-----` block and no other PEM block, each block's base64 decoding to a
+  certificate's outer shape (a SEQUENCE of tbsCertificate, signature algorithm and signature BIT STRING; a private
+  key opens with an INTEGER and fails). Text outside the blocks, such as certifi's `# Issuer:` lines, is allowed.
+  `*.crt` is not on the deny list.
+- **The credential scan.** Every file cleared by these rules is read (at most 16 MiB; a larger one refuses) and
+  refuses on the scratch credential forms: a PEM, PGP or PuTTY private key, a JSON `private_key` field or a provider
+  token. Package files do hold fake keys. On the M4 on 23 Dec 2026 the scan refused, among files the name rules
+  would otherwise clear: `bun-types/docs/runtime/secrets.mdx` (a provider-token example; one copy per installed
+  `bun-types`) and `google/oauth2/gdch_credentials.py` (a JSON `private_key` field in code). The scan is not
+  weakened for them. Apply runs the scan again and then unlinks each scanned file only while its stat still
+  matches what that scan read, ctime included, so a rewrite in place after the scan (even one that puts the size
+  and mtime back) stops the run, as in [the pnpm store](#the-pnpm-store-v11-only).
+
+Never cleared, wherever they sit: a data file with such a name (`token.json`, `credentials.yml`, `secrets.txt`, a
+name with no ending), the never-exempt names (`.env*`, `.netrc`, `.npmrc`, `.pypirc`, `auth.json`, `id_rsa*` and the
+other key names, `*.keychain*`, `*.kdbx`, `*.p12`, `*.pfx`), `id_*`, `*.key`, and every other deny class (database,
+model, backup, session history). A `Backup` folder in the Homebrew cache still refuses; the refusal says to look at
+what it holds and have the owner remove that one folder by hand before the cache goes.
 
 ## `release-asset-copy`: copies of published files
 
@@ -739,8 +812,9 @@ The `*` patterns are real wildcards: `state.sqlite4`, `state.sqlite.tmp`, `x.mlm
 `x.mlpackage` are all refused.
 
 Two exceptions take a regular file out of deny classes. A file that meets neither keeps every
-check (apart from the SwiftPM names [inside `.build.noindex`](#build-output-inside-buildnoindex) and
-pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only)).
+check (apart from the SwiftPM names [inside `.build.noindex`](#build-output-inside-buildnoindex),
+pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only), and the
+[names judged by place](#names-judged-by-place-build-output-and-cache) in `build-output` and `cache`).
 
 - **A Python site path file is not a model.** `*.pth` is PyTorch's weights suffix and also the
   suffix of the path files Python's `site` reads (`_editable_impl_<pkg>.pth` from an editable
@@ -865,11 +939,13 @@ pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm
   checkout never get this exception.
 
 The deny lists apply in full, apart from the two exceptions above, to `build-output` (except also the SwiftPM
-build-database and index-store names [inside `.build.noindex`](#build-output-inside-buildnoindex)), `cache`
+build-database and index-store names [inside `.build.noindex`](#build-output-inside-buildnoindex) and the
+[names judged by place](#names-judged-by-place-build-output-and-cache)), `cache`
 (except also pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only),
-never for a file ending in a database suffix or the key and credential names listed there),
+never for a file ending in a database suffix or the key and credential names listed there, the SwiftPM cache's
+`manifests/manifest.db`, and the names judged by place),
 `retired-checkout` and `release-asset-copy`. A `node_modules` tree with
-a file such as `token.js` is refused. For `app-bundle-with-release` the content lists are
+a file such as `token.js` directly in it (outside any package) is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
 asset, so removing the copy loses nothing that cannot be downloaded again. One extra,

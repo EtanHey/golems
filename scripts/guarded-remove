@@ -115,10 +115,13 @@ CACHE_DIRS = frozenset((
 # The pnpm 11 content store. Only this exact cache entry gets the content proof (pnpm_store_proof).
 PNPM_STORE = 'Library/pnpm/store/v11'
 # The database files a listed cache may hold, by cache path: the cache tool's own regenerable index.
-# Exact on-disk names, at the cache root only, regular files only; every other database name refuses.
-# pnpm 11 keeps its content index in SQLite (WAL mode) at the store root and rebuilds it on install.
+# Exact on-disk paths relative to the cache, regular files only; every other database name refuses.
+# pnpm 11 keeps its content index in SQLite (WAL mode) at the store root and rebuilds it on install. SwiftPM keeps
+# its manifest-loading index in manifests/manifest.db (WAL mode) and rebuilds it on the next resolve.
 CACHE_OWN_DATABASES = {
     PNPM_STORE: frozenset(('index.db', 'index.db-wal', 'index.db-shm')),
+    'Library/Caches/org.swift.swiftpm': frozenset(('manifests/manifest.db', 'manifests/manifest.db-wal',
+                                                   'manifests/manifest.db-shm')),
 }
 # A pnpm content file is files/<2 hex>/<126 hex>[-exec]: the bucket and the name spell its sha512.
 PNPM_BUCKET = re.compile('[0-9a-f]{2}')
@@ -203,6 +206,29 @@ SCRATCH_CREDENTIALS = (
         rb'(?:sk-|gh[pousr]_|github_pat_|sbp_|xox[baprs]-|AKIA|ASIA)[A-Za-z0-9_./+\-]{16,}'
     )),
 )
+# Kinds build-output and cache judge a secret-looking name by where it sits and what kind of file it is, not by the
+# word alone (owner ruling, 23 Dec 2026; NameRules). The uv caches and the pnpm store keep their own proofs instead.
+NAME_RULE_KINDS = frozenset(('build-output', 'cache'))
+WORD_PATTERNS = frozenset(('*token*', '*secret*', '*credential*', '*password*'))
+CERT_PATTERN = '*.pem'
+# Closed list of endings a word-named file may have: source, declaration, map, bytecode, header and documentation.
+# Data endings (.json, .yml, .txt, .env, no ending) are not here, so token.json and secrets.txt still refuse.
+CODE_SUFFIXES = (
+    '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.flow', '.vue', '.svelte', '.css', '.scss',
+    '.less', '.py', '.pyi', '.pyx', '.pxd', '.pyc', '.rs', '.go', '.swift', '.c', '.h', '.hh', '.hpp', '.hxx', '.cc',
+    '.cpp', '.cxx', '.m', '.mm', '.java', '.kt', '.rb', '.php', '.lua', '.zig', '.map', '.md', '.mdx', '.rst',
+)
+# bun's install cache names each package folder <name>@<version>@@@<n>.
+BUN_PACKAGE = re.compile(r'.+@@@[0-9]+')
+MAX_NAME_SCAN_BYTES = 16 * 1024 * 1024
+MAX_CERT_BYTES = 4 * 1024 * 1024
+PEM_BLOCK = re.compile(rb'-----BEGIN ([^\r\n-]*)-----\r?\n(.*?)-----END \1-----', re.DOTALL)
+# A node_modules or .next removed as build-output must be regenerable: Git-ignored in its checkout, nothing tracked
+# inside, and one of these beside it.
+REGENERABLE_OUTPUT = frozenset(('node_modules', '.next'))
+JS_MANIFESTS = ('package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml',
+                'bun.lock', 'bun.lockb')
+HOMEBREW_CACHE = 'Library/Caches/Homebrew'
 MAX_ZIP_BYTES = 4 * 1024 ** 3
 PREVIEW_MAX_AGE = 24 * 3600
 PREVIEW_VERSION = 2
@@ -573,6 +599,256 @@ class PackageRecords:
             return None, None
         finally:
             os.close(fd)
+
+
+def der_elements(data, start, end):
+    """(tag, content start, content end) for each DER element in data[start:end], or None when it does not parse."""
+    elements, at = [], start
+    while at < end:
+        if at + 2 > end:
+            return None
+        tag, length, at = data[at], data[at + 1], at + 2
+        if length & 0x80:
+            count = length & 0x7f
+            if not 1 <= count <= 4 or at + count > end:
+                return None
+            length, at = int.from_bytes(data[at:at + count], 'big'), at + count
+        if at + length > end:
+            return None
+        elements.append((tag, at, at + length))
+        at += length
+    return elements
+
+
+def is_certificate(der):
+    """An X.509 certificate's outer shape: SEQUENCE { tbsCertificate SEQUENCE { [0] version or INTEGER serial, ... },
+    signatureAlgorithm SEQUENCE, signature BIT STRING }. A private key (PKCS#1, PKCS#8, SEC 1) opens with an INTEGER."""
+    outer = der_elements(der, 0, len(der))
+    if not outer or len(outer) != 1 or outer[0][0] != 0x30:
+        return False
+    inner = der_elements(der, outer[0][1], outer[0][2])
+    if not inner or [tag for tag, _, _ in inner] != [0x30, 0x30, 0x03]:
+        return False
+    tbs = der_elements(der, inner[0][1], inner[0][2])
+    return bool(tbs) and tbs[0][0] in (0xa0, 0x02)
+
+
+def certificates_only(data):
+    """True when the bytes hold one or more PEM CERTIFICATE blocks and no other PEM block, each decoding to a
+    certificate. Text outside the blocks (certifi's # Issuer: comments) is allowed."""
+    if b'\0' in data:
+        return False
+    blocks = list(PEM_BLOCK.finditer(data))
+    if not blocks or data.count(b'-----BEGIN ') != len(blocks):
+        return False
+    for block in blocks:
+        if block[1] != b'CERTIFICATE':
+            return False
+        try:
+            der = base64.b64decode(b''.join(block[2].split()), validate=True)
+        except ValueError:
+            return False
+        if not is_certificate(der):
+            return False
+    return True
+
+
+class NameRules:
+    """Kinds build-output and cache (not the uv caches or the pnpm store, which keep their own proofs): a name that
+    hits only the word patterns (WORD_PATTERNS) is cleared of them when it is a source, declaration, map, bytecode,
+    header or documentation file (CODE_SUFFIXES) inside a dependency folder known by its structure, or a SwiftPM
+    index record. A folder with such a name is cleared when it is a package folder; one deeper inside a package is
+    cleared too, and every file below it must then be such a file. A link with such a name is cleared in a package
+    slot (pnpm and bun link dependencies by name). A *.pem file is cleared when it holds certificates alone. Every
+    cleared file's bytes get the credential scan. Folder parts are relative to the walked root; base (the root's
+    home-relative parts) only shows the structure above it."""
+
+    def __init__(self, root_fd, base, kind, homebrew=False):
+        self.root_fd, self.base, self.kind, self.homebrew = root_fd, tuple(base), kind, homebrew
+        self.files, self.listings = {}, {}
+        self.lifted = set()  # inner folders cleared by name: every file below must be a cleared kind of file
+        # rel -> (unlink_key, sha512 or None) of each file the scan read: apply unlinks it only while it is still
+        # exactly that file (require_checked), so a rewrite in place after the scan stops the run.
+        self.proofs = {}
+
+    def is_file(self, dirs, name):
+        key = (*dirs, name)
+        if key not in self.files:
+            try:
+                info = os.stat('/'.join(key), dir_fd=self.root_fd, follow_symlinks=False)
+            except OSError:
+                self.files[key] = False
+            else:
+                self.files[key] = stat.S_ISREG(info.st_mode)
+        return self.files[key]
+
+    def listing(self, dirs):
+        """{name: mode} for a folder inside the root ((), the root itself), read without following links."""
+        key = tuple(dirs)
+        if key not in self.listings:
+            entries = None
+            try:
+                fd = os.open('/'.join(key) or '.', DIR_FLAGS, dir_fd=self.root_fd)
+            except OSError:
+                fd = None
+            if fd is not None:
+                try:
+                    entries = {name: os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode for name in os.listdir(fd)}
+                except OSError:
+                    entries = None
+                finally:
+                    os.close(fd)
+            self.listings[key] = entries
+        return self.listings[key]
+
+    def has_dist_info(self, dirs):
+        entries = self.listing(dirs) or {}
+        return any(name.endswith('.dist-info') and stat.S_ISDIR(mode) for name, mode in entries.items())
+
+    @staticmethod
+    def in_slot(full, at):
+        """full[at] sits where a package manager puts one package: in node_modules, node_modules/@scope or
+        node_modules/.pnpm. A folder there is a package (or pnpm entry) or nothing."""
+        parent = full[at - 1] if at else ''
+        return parent in ('node_modules', '.pnpm') or (parent.startswith('@') and at >= 2
+                                                       and full[at - 2] == 'node_modules')
+
+    def in_package(self, dirs):
+        """The innermost dependency marker above the folder dirs names a proven package root inside the walk:
+        node_modules/<pkg> or node_modules/@scope/<pkg> with a package.json, a bun cache <pkg>@<v>@@@<n> with a
+        package.json, a crate registry/src/<index>/<crate> with a Cargo.toml, or site-packages/<top> beside a
+        *.dist-info. Only the innermost marker counts."""
+        full, base = self.base + tuple(dirs), len(self.base)
+        for at in range(len(full) - 1, -1, -1):
+            part = full[at]
+            if part == 'node_modules':
+                root = at + 1 + (at + 1 < len(full) and full[at + 1].startswith('@'))
+                manifest = 'package.json'
+            elif BUN_PACKAGE.fullmatch(part):
+                root, manifest = at, 'package.json'
+            elif part == 'src' and at and full[at - 1] == 'registry':
+                root, manifest = at + 2, 'Cargo.toml'
+            elif part == 'site-packages':
+                root, manifest = at + 1, None
+            else:
+                continue
+            if root >= len(full) or root < base or (manifest is None and at < base):
+                return False
+            if manifest is None:
+                return self.has_dist_info(full[base:at + 1])
+            return self.is_file(full[base:root + 1], manifest)
+        return False
+
+    def next_chunk(self, dirs):
+        """Inside a chunks folder of a Next.js .next build: the bundler names chunks after the modules in them."""
+        full, base = self.base + tuple(dirs), len(self.base)
+        if '.next' not in full:
+            return False
+        start = max(len(full) - 1 - full[::-1].index('.next') + 1, base)
+        return 'chunks' in full[start:]
+
+    def index_record(self, dirs, name):
+        full = self.base + tuple(dirs)
+        match = INDEX_FILE.fullmatch(name)
+        return bool(match) and ((full[-3:-1] == ('v5', 'records') and full[-1:] == (match[1][-2:],))
+                                or full[-2:] == ('v5', 'units'))
+
+    @staticmethod
+    def bun_versions(entries):
+        """bun's cache keeps <name>/ (or @scope/<name>/) holding only links named <version>@@@<n> to the packages."""
+        return bool(entries) and all(stat.S_ISLNK(mode) and BUN_PACKAGE.fullmatch(entry)
+                                     for entry, mode in entries.items())
+
+    def package_folder(self, dirs, name):
+        """The folder is itself a package folder (or a container of nothing but package folders)."""
+        inside = (*dirs, name)
+        full = self.base + inside
+        at = len(full) - 1
+        entries = self.listing(inside)
+        if entries is None:
+            return False
+        if self.bun_versions(entries):
+            return True
+        if at >= 2 and full[at - 1] == '.pnpm' and full[at - 2] == 'node_modules':
+            return set(entries) == {'node_modules'} and stat.S_ISDIR(entries['node_modules'])
+        if name.startswith('@'):
+            return bool(entries) and all(stat.S_ISDIR(mode) and (self.is_file((*inside, entry), 'package.json')
+                                                                 or self.bun_versions(self.listing((*inside, entry))))
+                                         for entry, mode in entries.items())
+        if self.in_slot(full, at) or BUN_PACKAGE.fullmatch(name):
+            return stat.S_ISREG(entries.get('package.json', 0))
+        if self.in_package(dirs) and stat.S_ISREG(entries.get('package.json', 0)):
+            return True  # a package vendored or re-exported inside another (next/dist/compiled/<pkg>, effect/Secret)
+        if at >= 3 and full[at - 2] == 'src' and full[at - 3] == 'registry':
+            return stat.S_ISREG(entries.get('Cargo.toml', 0))
+        if at >= 1 and full[at - 1] == 'site-packages' and len(dirs) >= 1 and self.has_dist_info(dirs):
+            if name.endswith('.dist-info'):
+                return stat.S_ISREG(entries.get('RECORD', 0)) or stat.S_ISREG(entries.get('METADATA', 0))
+            return stat.S_ISREG(entries.get('__init__.py', 0))
+        return False
+
+    def holder(self, dirs):
+        for depth in range(len(dirs), 0, -1):
+            folder = '/'.join(dirs[:depth])
+            if folder in self.lifted:
+                return folder
+        return None
+
+    def clear(self, rel, parts, info, name):
+        """(patterns, scan): the name patterns this entry is cleared of, and the content check its bytes then owe
+        ('credentials', 'certificate' or None). Raises Refused for a file in a cleared folder that is not code."""
+        # Only WORD_PATTERNS and CERT_PATTERN are ever cleared, so a never-exempt name (.env*, id_*, *.keychain*, ...)
+        # still hits its own pattern and refuses.
+        dirs, mode, folded = parts[:-1], info.st_mode, name.casefold()
+        words =frozenset(pattern for pattern in WORD_PATTERNS if fnmatch.fnmatchcase(folded, pattern))
+        if stat.S_ISDIR(mode):
+            if not words:
+                return frozenset(), None
+            if self.package_folder(dirs, name):
+                return words, None
+            full = self.base + tuple(parts)
+            if not self.in_slot(full, len(full) - 1) and self.in_package(dirs):
+                self.lifted.add(rel)
+                return words, None
+            return frozenset(), None
+        if stat.S_ISLNK(mode):
+            # pnpm and bun link each dependency into a package slot under its package name (js-tokens); a link holds
+            # no bytes and removing it never follows it.
+            full = self.base + tuple(parts)
+            return (words, None) if words and self.in_slot(full, len(full) - 1) else (frozenset(), None)
+        if not stat.S_ISREG(mode):
+            return frozenset(), None
+        holder = self.holder(dirs) if self.lifted else None
+        cleared, scan = set(), None
+        if words or holder:
+            code = folded.endswith(CODE_SUFFIXES) and (self.in_package(dirs) or self.next_chunk(dirs))
+            if code or self.index_record(dirs, name):
+                cleared |= words
+                scan = 'credentials'
+            elif holder:
+                raise Refused(f'contains secret ({holder}): a folder named like a secret is cleared inside a package '
+                              f'only while it holds source, declaration or documentation files, and {rel} is not one')
+        if fnmatch.fnmatchcase(folded, CERT_PATTERN):
+            cleared.add(CERT_PATTERN)
+            scan = 'certificate'
+        return frozenset(cleared), scan
+
+    def scan(self, fd, name, info, rel, scan):
+        limit = MAX_CERT_BYTES if scan == 'certificate' else MAX_NAME_SCAN_BYTES
+        if info.st_size > limit:
+            raise Refused(f'contains secret ({rel}): over {limit >> 20} MiB, too large for the credential scan')
+        data = read_scanned_file(fd, name, info, rel, self.kind)
+        if hit := credential_hit(data):
+            raise Refused(f'contains {hit} ({rel})')
+        if scan == 'certificate' and not certificates_only(data):
+            raise Refused(f'contains secret ({rel}): a .pem file passes only when it holds certificates alone')
+        self.proofs[rel] = (unlink_key(info), hashlib.sha512(data).hexdigest() if info.st_nlink > 1 else None)
+
+    def advice(self, label, name, mode):
+        if self.homebrew and label == 'backup' and stat.S_ISDIR(mode) and name.casefold() == 'backup':
+            return ('; a Backup folder is never cleared, not even in the Homebrew cache: look at what it holds, have '
+                    'the owner remove that one folder by hand if nothing in it is needed, then preview the cache again')
+        return ''
 
 
 def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
@@ -1312,7 +1588,7 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
-                 scratch_ids=None, ruled_accepts=None):
+                 scratch_ids=None, ruled_accepts=None, name_rules=None, scan_proofs=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -1323,11 +1599,17 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     of the name deny classes. Asset copies keep the full deny lists and are hashed in the same
     walk that records their identity. For worktree scratch, collect checked entry IDs in
     scratch_ids and check the scratch caps, credentials and link destinations in that same walk.
-    A ruled-folder uses the same walk and checked IDs, with its own caps and exact-file rulings."""
+    A ruled-folder uses the same walk and checked IDs, with its own caps and exact-file rulings. name_rules (a kind
+    in NAME_RULE_KINDS) judges secret-looking names by place and file kind (NameRules), except where a uv RECORD,
+    the pnpm store proof or a SwiftPM lift already decides; scan_proofs, when given, receives the unlink keys of
+    the files its scan read."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
     packages = PackageRecords(bound.root_fd, depth) if depth else None
+    names = None
+    if name_rules in NAME_RULE_KINDS and packages is None and store_proof is None and lift is None:
+        names = NameRules(bound.root_fd, ancestors, name_rules, homebrew='/'.join(ancestors) == HOMEBREW_CACHE)
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     ruled = ruled_accepts is not None
     if ruled:
@@ -1384,11 +1666,14 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             lifted = lift(parts, mode) if lift else frozenset()
             if lifted:
                 labels = (DENY_CLASSES if labels is None else labels) - lifted
-            label = content_deny(name, ancestors + tuple(folders), info, labels, skip, (fd, rel, packages))
+            cleared, scan = names.clear(rel, parts, info, name) if names else (frozenset(), None)
+            label = content_deny(name, ancestors + tuple(folders), info, labels, skip | cleared, (fd, rel, packages))
             if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
                 label = None
             if label:
-                raise Refused(f'contains {label} ({rel})')
+                raise Refused(f'contains {label} ({rel})' + (names.advice(label, name, mode) if names else ''))
+            if scan:
+                names.scan(fd, name, info, rel, scan)
         if asset_release is not None and not stat.S_ISREG(mode):
             raise Refused(f'release-asset-copy: {rel} is not a regular file')
         if release_tree is not None or asset_release is not None:
@@ -1401,6 +1686,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         seen[key] = (info, previous[1] + 1)
     if packages is not None:
         packages.finish()
+    if names is not None and scan_proofs is not None:
+        scan_proofs.update(names.proofs)
     for info, links in seen.values():
         if stat.S_ISDIR(info.st_mode) or info.st_nlink <= links:
             size += info.st_blocks * 512
@@ -1593,6 +1880,44 @@ def swiftpm_git(target):
         raise Refused('build-output: this folder holds files Git does not ignore')
     if git('check-ignore', '-q', '--', rel + '/', codes=(0, 1)).returncode:
         raise Refused('build-output: Git does not ignore this folder')
+
+
+def regenerable_checkout(target):
+    """A node_modules or .next going as build-output can be made again: it sits in a Git checkout that ignores it,
+    Git tracks and lists no file inside it, and a manifest or lockfile (JS_MANIFESTS) sits beside it."""
+    parent, name = target.parent, target.name
+    hint = f'a {name} goes as build-output only from a Git checkout that ignores it'
+
+    def git(*args, codes=(0,)):
+        try:
+            result = subprocess.run(['git', '-C', str(parent), '-c', 'core.fsmonitor=false', *args],
+                                    capture_output=True, timeout=60, env=git_env())
+        except (OSError, subprocess.SubprocessError):
+            raise Refused('build-output: cannot run git') from None
+        if result.returncode not in codes or result.stderr:
+            if NOT_A_REPO in os.fsdecode(result.stderr):
+                raise Refused(f'build-output: {name} is outside any Git checkout; {hint}')
+            raise Refused(f'build-output: git {args[0]} failed or warned (exit {result.returncode}); {hint}')
+        return result
+
+    top = Path(os.fsdecode(git('rev-parse', '--show-toplevel').stdout.removesuffix(b'\n')))
+    if not target.is_relative_to(top) or target == top:
+        raise Refused(f'build-output: {name} is not inside the Git checkout at its parent; {hint}')
+    spec = ':(literal,icase)' + name
+    if git('ls-files', '-z', '--', spec).stdout:
+        raise Refused(f'build-output: Git tracks files in this {name}')
+    if git('ls-files', '-z', '--others', '--exclude-standard', '--', spec).stdout:
+        raise Refused(f'build-output: this {name} holds files Git does not ignore')
+    if git('check-ignore', '-q', '--', name + '/', codes=(0, 1)).returncode:
+        raise Refused(f'build-output: Git does not ignore this {name}')
+    for manifest in JS_MANIFESTS:
+        try:
+            if stat.S_ISREG(os.lstat(parent / manifest).st_mode):
+                return
+        except OSError:
+            continue
+    raise Refused(f'build-output: nothing beside this {name} says how to make it again '
+                  f'(expected one of {", ".join(JS_MANIFESTS)})')
 
 
 def swiftpm_lift(parts, mode):
@@ -3364,6 +3689,8 @@ def evaluate(entries, home, releases):
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
                     swiftpm_git(target)
                     lift = swiftpm_lift
+                if entry['kind'] == 'build-output' and target.name in REGENERABLE_OUTPUT:
+                    regenerable_checkout(target)
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)
                     release_tree = releases.tree(entry['release'])
@@ -3373,7 +3700,7 @@ def evaluate(entries, home, releases):
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
-                own_databases, store_proof = frozenset(), None
+                own_databases, store_proof, scan_proofs = frozenset(), None, {}
                 if entry['kind'] == 'cache':
                     own_databases = CACHE_OWN_DATABASES.get(target.relative_to(home).as_posix(), frozenset())
                     if target.relative_to(home).as_posix() == PNPM_STORE:
@@ -3383,7 +3710,10 @@ def evaluate(entries, home, releases):
                         store_proof, result['proof_sha256'], result['unlink_keys'] = pnpm_store_proof(bound)
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
-                    own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache')
+                    own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache',
+                    name_rules=entry['kind'], scan_proofs=scan_proofs)
+                if scan_proofs:
+                    result['scan_proofs'] = scan_proofs  # kept in memory only, like unlink_keys
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:
@@ -3519,7 +3849,7 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan, work_root, unlink_keys=None):
+def remove_entry(entry, home, plan, work_root, unlink_keys=None, scan_proofs=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -3599,6 +3929,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
         if pnpm_store:  # a regular file the proof did not read gets None, which no stat matches
             ids = {rel: ident + (unlink_keys.get(rel),) if ident[2] == stat.S_IFREG else ident
                    for rel, ident in ids.items()}
+        elif scan_proofs:  # a file the name rules cleared goes only while it is still the file their scan read
+            ids = {rel: ident + (scan_proofs[rel],) if rel in scan_proofs else ident for rel, ident in ids.items()}
         remove_bound(bound, ids)
 
 
@@ -3795,7 +4127,7 @@ def apply(raw, entries, home, state, preview_id):
                 status = 1
                 continue
             try:
-                remove_entry(entry, home, plan, state / 'work', result.get('unlink_keys'))
+                remove_entry(entry, home, plan, state / 'work', result.get('unlink_keys'), result.get('scan_proofs'))
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
