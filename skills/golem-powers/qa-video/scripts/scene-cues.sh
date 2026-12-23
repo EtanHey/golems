@@ -26,10 +26,15 @@ command -v ffmpeg >/dev/null 2>&1 || { echo "scene-cues: ffmpeg not found on PAT
 # Stream the measurements and publish only the cue rows after a clean decode.
 rows="$(
   {
-    ffmpeg -v error -nostdin -xerror -i "$VIDEO" -an \
-      -vf "metadata=delete,select='gte(scene,0)',scdet=100,settb=AVTB,metadata=print:file=-" \
-      -f null - && echo complete
-  } | awk -F '[ =:]+' -v threshold="$THRESHOLD" '
+    # FD 3 feeds only measurements and the success marker to the parser.
+    # The null muxer can complain even on success. Keep the diagnostic tail
+    # as complete comment lines since run-step combines stderr and the TSV.
+    {
+      ffmpeg -v error -nostdin -xerror -i "$VIDEO" -an \
+        -vf "metadata=delete,select='gte(scene,0)',scdet=100,settb=AVTB,metadata=print:file=-" \
+        -f null - 2>&1 >&3 && echo complete >&3
+    } | tail -n 5 | awk '{ gsub(/[[:cntrl:]]/, " "); print "# ffmpeg: " $0 }' >&2
+  } 3>&1 | awk -F '[ =:]+' -v threshold="$THRESHOLD" '
     /^frame:/ { t = $4 / 1000000; frames++ }
     /^lavfi.scene_score=/ { score = $2 + 0; scores++ }
     /^lavfi.scd.mafd=/ {

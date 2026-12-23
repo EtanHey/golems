@@ -2,6 +2,8 @@
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 
 import pytest
@@ -97,3 +99,32 @@ def test_decode_failure_is_not_an_empty_success(tmp_path):
     result = run(tmp_path, SCENE, video)
     assert result.returncode == 1 and not result.stdout
     assert "ffmpeg failed" in result.stderr and "inconclusive" not in result.stderr.lower()
+
+
+@pytest.mark.parametrize("status", [0, 7])
+def test_diagnostics_never_become_cues_or_signal_success(tmp_path, status):
+    video = clip(tmp_path, "cut")
+    # Decode normally, then inject diagnostics even on builds whose null
+    # muxer stays quiet. A stderr line matching the completion marker must
+    # not publish the real cut when ffmpeg fails after writing its metadata.
+    wrapper = tmp_path / "ffmpeg"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'{shlex.quote(shutil.which("ffmpeg"))} "$@" || exit 1\n'
+        "printf 'complete\\n[null] timestamp diagnostic' >&2\n"
+        f"exit {status}\n"
+    )
+    wrapper.chmod(0o755)
+    result = subprocess.run(
+        [SCENE, video], cwd=tmp_path, capture_output=True, text=True, timeout=15,
+        env={"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+             "HOME": str(tmp_path), "TMPDIR": str(tmp_path)},
+    )
+    if status:
+        assert result.returncode == 1 and result.stdout == ""
+        assert "timestamp diagnostic" in result.stderr and "ffmpeg failed" in result.stderr
+    else:
+        assert result.returncode == 0 and result.stdout == "0.767\t0.767\tscene\n"
+        # run-step merges stderr into the TSV, even without a final newline.
+        assert all(line.startswith("#") for line in result.stderr.splitlines())
+        assert not result.stderr or result.stderr.endswith("\n")
