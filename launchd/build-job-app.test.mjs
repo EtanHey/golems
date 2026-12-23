@@ -103,6 +103,7 @@ test('native sealed bundle, execution, signals and print-only adoption', { skip:
   assert.match(preserved.stdout, /<date>2026-01-01T00:00:00Z<\/date>/);
   assert.match(preserved.stdout, /YWJj/);
   assert.notEqual(run(args).status, 0, 'must refuse replacing an existing app');
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
   // Metadata is covered by the signature, rather than a mutable sidecar.
   writeFileSync(path.join(app, 'Contents/Info.plist'), 'tampered');
   assert.notEqual(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
@@ -250,4 +251,80 @@ test('--for-host needs --allow-interpreter for a manifest interpreter job even w
   const plain = runForHost(forHost(dir, { '--label': 'com.example.plain', '--name': 'Plain (Example)', '--program': '/opt/remote-example/bin/python3' }).filter(a => a !== '--allow-interpreter'));
   assert.notEqual(plain.status, 0); assert.match(plain.stderr, /bare interpreter/, 'an interpreter name is still caught');
   assert.equal(existsSync(dir), false);
+});
+
+// Intercept only in the child builder. On macOS run the real tools up to the
+// fault. Linux CI can still exercise failure cleanup without native tools.
+function faultBuild(args, fault, app) {
+  const preload = path.join(root, 'fault.cjs');
+  writeFileSync(preload, `
+    const cp = require('node:child_process');
+    const fs = require('node:fs');
+    const native = process.platform === 'darwin';
+    if (!native) Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const spawn = cp.spawnSync;
+    const fault = ${JSON.stringify(fault)};
+    cp.spawnSync = (file, args, options) => {
+      const stage = file === '/usr/bin/xcrun' ? 'compile'
+        : file === '/usr/bin/sips' ? 'icon'
+        : file === '/usr/bin/codesign' ? (args.includes('--sign') ? 'sign' : 'verify') : null;
+      if (stage === fault) return { status: 1, stderr: 'injected ' + fault };
+      if (stage === 'sign' && fault === 'kill') process.kill(process.pid, 'SIGKILL');
+      if (!native) {
+        if (stage === 'icon') fs.writeFileSync(args.at(-1), 'stub');
+        return { status: 0, stdout: '' };
+      }
+      const result = spawn(file, args, options);
+      if (stage === 'verify' && fault === 'race' && result.status === 0)
+        fs.mkdirSync(${JSON.stringify(app)});
+      return result;
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  return spawnSync(process.execPath, ['--require', preload, cli, ...args], { encoding: 'utf8' });
+}
+
+for (const fault of ['compile', 'icon', 'sign', 'verify', 'kill']) {
+  test(`retry after ${fault} interruption`, { skip: process.platform === 'darwin' && nativeReason }, () => {
+    const dir = path.join(root, fault);
+    const app = path.join(dir, 'Test & Job.app');
+    const args = [...base, '--out', dir, '--adhoc-for-test'];
+    const failed = faultBuild(args, fault, app);
+    if (fault === 'kill') assert.equal(failed.signal, 'SIGKILL', failed.stderr);
+    else {
+      assert.equal(failed.status, 1);
+      assert.match(failed.stderr, new RegExp('injected ' + fault));
+    }
+    assert.equal(existsSync(app), false, 'failure left a bundle at the destination');
+    if (fault === 'kill') assert.ok(readdirSync(dir).some(n => n.startsWith('.job-build-')));
+    else assert.deepEqual(readdirSync(dir), []);
+    if (nativeReason) return;
+    const retry = run(args);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.ok(retry.stdout.includes(JSON.stringify(path.join(app, 'Contents/MacOS/JobLauncher'))));
+    assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
+  });
+}
+
+test('refuses a legacy partial before compilation and explains recovery', { skip: process.platform === 'darwin' && nativeReason }, () => {
+  const dir = path.join(root, 'legacy');
+  const app = path.join(dir, 'Test & Job.app');
+  mkdirSync(path.join(app, 'Contents'), { recursive: true });
+  const inode = lstatSync(app).ino;
+  const result = faultBuild([...base, '--out', dir, '--adhoc-for-test'], 'compile', app);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(app));
+  assert.match(result.stderr, /partial.*inspect.*--out/i);
+  assert.equal(lstatSync(app).ino, inode);
+  assert.deepEqual(readdirSync(app), ['Contents']);
+});
+
+test('an empty destination created during verification wins publication', { skip: nativeReason }, () => {
+  const dir = path.join(root, 'race');
+  const app = path.join(dir, 'Test & Job.app');
+  const result = faultBuild([...base, '--out', dir, '--adhoc-for-test'], 'race', app);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /File exists|EEXIST/);
+  assert.deepEqual(readdirSync(app), []);
+  assert.deepEqual(readdirSync(dir), ['Test & Job.app']);
 });
