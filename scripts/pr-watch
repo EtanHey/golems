@@ -148,6 +148,10 @@ def read_checks(args, deadline):
             raise GhCommandError('missing or invalid check suite from gh\n')
         identity = workflows.get(suite.get('id'))
         if identity:
+            # A replacement workflow can omit a job entirely. Its predecessor's
+            # check must not supply the missing required result.
+            if suite['id'] != latest_runs[identity[0]]['check_suite_id']:
+                continue
             check['workflow_id'], check['workflowName'] = identity
         check['workflowName'] = check.get('workflowName') or ''
         row = jobs.pop(check.get('id'), check)
@@ -225,14 +229,15 @@ def read_pr(args, remaining, checks=True, required_cache=None):
                 raise GhCommandError('missing or invalid PR base branch from gh\n')
             if required_cache is None:
                 required_cache = {}
-            green = checks_verdict(data) == 'green'
             cached = required_cache.get(branch)
-            # Pending polls share a manifest; refresh when checks turn green
-            # so a new settle window starts with current requirements.
-            if cached is None or (green and not cached[1]):
+            if cached:
+                data['requiredChecks'] = cached[0]
+            # Evaluate the transition with the cached policy. An optional red
+            # can coexist with the start of a new green settle window.
+            if not cached or (not cached[1] and checks_verdict(data) == 'green'):
                 required_cache.clear()
-                required_cache[branch] = (read_required_checks(args, branch, deadline), green)
-            data['requiredChecks'] = required_cache[branch][0]
+                data['requiredChecks'] = read_required_checks(args, branch, deadline)
+            required_cache[branch] = (data['requiredChecks'], checks_verdict(data) == 'green')
     return data
 
 
@@ -271,30 +276,57 @@ def check_success(check):
             and str(check.get('conclusion')).lower() == 'success')
 
 
-def required_sources(checks, context, app_id):
-    """Latest per source, never compare check-run IDs with status IDs."""
-    return [check for check in latest_checks(checks) if check.get('_kind') != 'workflow'
+def required_sources(latest, context, app_id):
+    """Match a requirement against the deduplicated sources from latest_checks."""
+    return [check for check in latest if check.get('_kind') != 'workflow'
             and check.get('context', check.get('name')) == context
             and (app_id is None or (check.get('app') or {}).get('id') == app_id)]
 
 
-def checks_verdict(data):
+def check_name(row):
+    if row.get('_kind') == 'workflow':
+        return row.get('workflowName') or row['name']
+    return row.get('context', row.get('name'))
+
+
+def check_result(row):
+    if 'status' in row:
+        result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
+    else:
+        result = row.get('state')
+    return str(result or '').upper()
+
+
+def check_summary(data):
     checks = data.get('statusCheckRollup')
     if not isinstance(checks, list):
         raise GhCommandError('missing or invalid check rollup from gh\n')
-    results = []
     latest = latest_checks(checks)
-    for check in latest:
-        result = check.get('conclusion') if str(check.get('status')).upper() == 'COMPLETED' else check.get('state')
-        results.append(str(result or '').upper())
-    if any(result in RED for result in results):
-        return 'failed'
-    for context, app_id in data.get('requiredChecks', []):
-        matching = required_sources(checks, context, app_id)
-        # Different apps/workflows and status contexts are independent evidence.
-        if not matching or not all(check_success(check) for check in matching):
-            return 'pending'
-    return 'green' if results and all(result in GREEN for result in results) else 'pending'
+    required = data.get('requiredChecks')
+    required_ids = set()
+    pending = not latest
+    for context, app_id in required or ():
+        matching = required_sources(latest, context, app_id)
+        required_ids.update(id(row) for row in matching)
+        if not matching or not all(check_success(row) for row in matching):
+            pending = True
+    failed, optional = False, set()
+    for row in latest:
+        result = check_result(row)
+        if result in RED:
+            # Merged snapshots have no policy. Only a known manifest (even
+            # an empty one) can establish that a source is optional.
+            if required is None or id(row) in required_ids:
+                failed = True
+            else:
+                optional.add(' '.join(check_name(row).splitlines()))
+        elif result not in GREEN:
+            pending = True
+    return ('failed' if failed else 'pending' if pending else 'green'), sorted(optional)
+
+
+def checks_verdict(data):
+    return check_summary(data)[0]
 
 
 def registrations(data):
@@ -312,7 +344,7 @@ def verdict(data, head):
         return 'HEAD_MOVED'
     if data['state'] == 'CLOSED':
         return 'FAILED'
-    data['checks'] = checks_verdict(data)
+    data['checks'], data['optional_failures'] = check_summary(data)
     if data['state'] == 'MERGED':
         return 'MERGED'
     if data['checks'] == 'failed':
@@ -328,6 +360,8 @@ def emit(event, args, data=None):
         payload.update(observed_sha=data['headRefOid'], pr_state=data['state'],
                        review_decision=data.get('reviewDecision') or '',
                        checks=data.get('checks', 'unknown'))
+        if data.get('optional_failures'):
+            payload['optional_failures'] = data['optional_failures']
     print(json.dumps(payload, sort_keys=True), flush=True)
     return CODES[event]
 

@@ -44,6 +44,20 @@ class RequiredCheckTests(unittest.TestCase):
     def test_optional_skipped_control(self):
         self.assertEqual(self.verdict([self.row(), dict(id=2, name='optional', status='completed', conclusion='skipped')]), 'green')
 
+    def test_optional_red_does_not_change_required_verdict(self):
+        optional = dict(context='Docs', state='ERROR')
+        for expected, rows in [
+            ('green', [self.row()]), ('pending', []), ('pending', [self.row('skipped')]),
+            ('pending', [self.row('neutral')]), ('pending', [self.row('unknown')]),
+            ('pending', [self.row(), self.row(None, 'queued', 2)]),
+            ('failed', [self.row('cancelled')]), ('failed', [self.row('failure')]),
+            ('failed', [self.row(), dict(id=2, context='suite', state='failure')]),
+            ('failed', [dict(self.row('failure'), workflow_id=1), dict(self.row(id=2), workflow_id=2)]),
+            ('green', [self.row('failure'), self.row(id=2)]),
+        ]:
+            with self.subTest(rows=rows):
+                self.assertEqual(self.verdict([optional, *rows]), expected)
+
 
 class PreflightTests(unittest.TestCase):
     def test_fixture_states_and_head_confirmation(self):
@@ -184,10 +198,13 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertEqual(lines[-1], 'READY-WITH-NOTE Example Analyzer (ruling: ruling-X)')
         self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
 
-    def test_advisory_red_without_ruling_is_not_ready(self):
-        rc, lines, err = self.gate([self.ADVISORY])
+    def test_advisory_red_without_ruling_still_checks_threads(self):
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page()])
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
+        self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page((False, 'User', 'reviewer'))])
         self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
-        self.assertTrue(any('--advisory-ruling' in line for line in lines), lines)
+        self.assertTrue(any('unresolved' in line and 'reviewer' in line for line in lines), lines)
 
     def test_advisory_bot_unresolved_thread_on_later_page_blocks(self):
         pages = [self.page(cursor='page-2'), self.page((False, 'Bot', 'example-analyzer'))]
