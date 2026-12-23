@@ -257,6 +257,11 @@ jobs:
                    ./skills/golem-powers/drive-filing/scripts \
                    ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
 
+      - name: Check every skill ships evals
+        run: |
+          node --test scripts/tests/check-skill-evals.test.mjs
+          node scripts/ci/check-skill-evals.mjs
+
       - name: Check canon routing SSOT
         run: |
           scans=()
