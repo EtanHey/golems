@@ -47,7 +47,12 @@ test('whole-tree pre-push selection collects tests and works from a T3 checkout'
   assert.deepEqual(empty, [], `selected files collect zero tests: ${empty.join(', ')}`);
 
   // Temporary checkout exercises the real Git/T3 path guards; fixture state stays in ~/.cache.
-  const scratch = mkdtempSync(join(tmpdir(), 'prepush-selection-'));
+  // A caller's TMPDIR can be inside a managed worktree. Keep both the
+  // checkout and pytest's synthetic lane repo outside that tree.
+  const tempRoot = process.platform === 'darwin'
+    ? run(['getconf', 'DARWIN_USER_TEMP_DIR']).trim()
+    : process.platform === 'linux' ? '/tmp' : tmpdir();
+  const scratch = mkdtempSync(join(tempRoot, 'prepush-selection-'));
   const checkout = join(scratch, '.t3/worktrees/golems/t3-ratchet');
   try {
     mkdirSync(dirname(checkout), { recursive: true });
@@ -55,9 +60,11 @@ test('whole-tree pre-push selection collects tests and works from a T3 checkout'
     // Dependencies are shared read-only; the detached checkout owns all test output.
     symlinkSync(modules, join(checkout, 'node_modules'), 'dir');
     assert.deepEqual(list(checkout), selection, 'selection differs under a T3 checkout path');
-    run([python, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+    const result = run([python, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+      '--basetemp', join(scratch, 'pytest'),
       'scripts/tests/test_workspace_lane.py::test_consumer_refuses_close_without_touching_contents',
       'scripts/tests/test_workspace_shared_holds.py::test_other_closing_lease_blocks_begin_close'], checkout, 120_000);
+    assert.match(result, /\b2 passed\b/);
   } finally {
     run(['git', 'worktree', 'remove', '--force', checkout]);
     rmSync(scratch, { recursive: true, force: true });
