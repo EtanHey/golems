@@ -49,9 +49,9 @@ export function pythonProblem(python) {
 
 // Retain the stable PATH spelling (e.g. ~/.local/bin/node), not process.execPath's
 // versioned realpath. Once installed, PATH never selects the hook runtime again.
-export function resolveHookNode(entries, hooksDir, settingsPath, status, override) {
+export function resolveHookNode(entries, hooksDir, settingsPath, status, override, hasClones = false) {
   const managed = entries.filter(e => e.command?.includes("{node}"));
-  if (!managed.length && !override) return null;
+  if (!managed.length && !override && !hasClones) return null;
   const recordPath = path.join(hooksDir, "golems-hook-node.json");
   let recorded;
   if (!override && existsSync(recordPath)) {
@@ -87,6 +87,16 @@ export function resolveHookNode(entries, hooksDir, settingsPath, status, overrid
   if (!/^v\d+\.\d+\.\d+$/.test(version)) return { ...result, problem: `${node} version unknown` };
   if (status && recorded && version !== recorded.version) {
     return { ...result, problem: `${node} version changed: recorded ${recorded.version}, actual ${version} (re-run --apply to acknowledge)` };
+  }
+  if (hasClones) {
+    // Clone wrappers pin process.execPath, which can differ from the registered
+    // symlink or version manager shim. Ask the validated Node before any writes.
+    const executable = spawnSync(node, ["-p", "process.execPath"], { encoding: "utf8", timeout: 10_000 });
+    const resolved = executable.stdout?.trim();
+    if (executable.status !== 0 || !resolved || !path.isAbsolute(resolved) || /[\r\n\0]/.test(resolved)) {
+      return { ...result, problem: "cannot resolve the registered Node executable" };
+    }
+    result.cloneNode = resolved;
   }
   return { ...result, version };
 }
