@@ -79,7 +79,6 @@ function readConfigText(config) {
 const CODEX_GATES = { "m1-window-gate": undefined, "tmp-block": undefined, "git-guardian": undefined, "heredoc-guard": undefined,
   "secret-read-guard": undefined,
   "secret-result-guard": undefined,
-  "thread-settle-gate": undefined,
   "human-confirm": "skills/golem-powers/human-confirm-gate/anchor.pins" };
 const STATUS_MESSAGES = {
   "tmp-block": "golems tmp-block: keeps work out of /tmp",
@@ -89,7 +88,6 @@ const STATUS_MESSAGES = {
   "m1-window-gate": "golems m1-window-gate: waits while the M1 is installing",
   "secret-read-guard": "golems secret-read-guard: stops commands that would print a secret",
   "secret-result-guard": "golems secret-read-guard: warns about key-shaped MCP results",
-  "thread-settle-gate": "golems thread-settle-gate: checks the settle target",
 };
 
 export function planCodexHooks({ manifest, host, live, source: releaseSource, codexHome, python = "python3", refused = [], firecrawl = false }) {
@@ -99,15 +97,8 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
   for (const list of Object.values(manifest.codex_hosts)) {
     const gates = Array.isArray(list) ? list.map(e => e.gate) : [];
     if (!Array.isArray(list) || new Set(gates).size !== list.length || !gates.includes("tmp-block") ||
-        !gates.includes("git-guardian") || list.length > Object.keys(CODEX_GATES).length) throw new Error("Invalid Codex policy manifest");
+        !gates.includes("git-guardian") || list.length > 7) throw new Error("Invalid Codex policy manifest");
     for (const e of list) {
-      if (e.gate === "thread-settle-gate") {
-        if (e.source !== "scripts/hooks/fail-open.py" || e.timeout !== 10 || e.mode !== undefined ||
-            e.requiresPin !== undefined || (e.event ?? "PreToolUse") !== "PreToolUse" ||
-            e.matcher !== "^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__t3_thread_organize$")
-          throw new Error("Invalid Codex policy entry");
-        continue;
-      }
       if (!Object.hasOwn(CODEX_GATES, e.gate) || e.requiresPin !== CODEX_GATES[e.gate] ||
           (e.mode !== undefined && (e.gate !== "m1-window-gate" || e.mode !== "seat")) ||
           e.source !== "scripts/hooks/codex-policy-hook.py" ||

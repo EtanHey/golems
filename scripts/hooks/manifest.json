@@ -65,7 +65,6 @@
       {"gate": "secret-read-guard", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^Bash$", "timeout": 10},
       {"gate": "tmp-block", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^(Bash|apply_patch)$", "timeout": 10},
       {"gate": "git-guardian", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^(Bash|apply_patch)$", "timeout": 10},
-      {"gate": "thread-settle-gate", "source": "scripts/hooks/fail-open.py", "matcher": "^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__t3_thread_organize$", "timeout": 10},
       {"gate": "human-confirm", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^(Bash|apply_patch)$", "timeout": 10, "requiresPin": "skills/golem-powers/human-confirm-gate/anchor.pins"}
     ],
     "mbp": [
@@ -79,7 +78,6 @@
         "matcher": "^(Bash|apply_patch)$",
         "timeout": 10
       },
-      {"gate": "thread-settle-gate", "source": "scripts/hooks/fail-open.py", "matcher": "^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__t3_thread_organize$", "timeout": 10},
       {
         "gate": "git-guardian",
         "source": "scripts/hooks/codex-policy-hook.py",

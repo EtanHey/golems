@@ -147,7 +147,6 @@ for (const host of Object.keys(realManifest.codex_hosts)) {
       "m1-window-gate": "golems m1-window-gate: waits while the M1 is installing",
       "secret-read-guard": "golems secret-read-guard: stops commands that would print a secret",
       "secret-result-guard": "golems secret-read-guard: warns about key-shaped MCP results",
-      "thread-settle-gate": "golems thread-settle-gate: checks the settle target",
     };
     expect(groups.map(g => g.hooks[0].statusMessage)).toEqual(realManifest.codex_hosts[host].map(e => names[e.gate]));
     expect(groups.map(g => g.matcher)).toEqual(realManifest.codex_hosts[host].map(e => e.matcher));

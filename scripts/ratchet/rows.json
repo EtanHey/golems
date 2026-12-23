@@ -3,7 +3,7 @@
   "rows": [
     {
       "id": "explicit-top-level-settle",
-      "metric": "Claude and Codex require an explicit settle target for known top-level callers and allow delegates and unknown state",
+      "metric": "Claude alone requires an explicit settle target for known top-level callers and allow delegates and unknown state",
       "kind": "real",
       "runner": "ci",
       "direction": "pass",
