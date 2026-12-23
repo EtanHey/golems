@@ -206,9 +206,14 @@ at deadline permit only PARTIAL with coverage gaps. Late evidence is a dated add
 **The judge judges.** Gatherer text with frame refs is the evidence the judge judges, not a verdict
 (gatherers never form a verdict): the judge joins it with `frames.tsv` and the transcript, connects
 it over time (what changed across a cue, whether an element's state carries across windows) and
-decides each finding. **Spot-check:** for each finding it reports, the judge Reads at most 2 full-size
-frames — the cited before and after — one image per call, and logs each with
-`scripts/inspected.sh <workdir> <frame> 'spot: before' F4`. Why 2: a spot-check can catch a wrong frame reference
+decides each finding. **Spot-check:** for each finding it reports, the judge checks at most 2 frames
+— the cited before and after — one image per call. Reading the full-size frame or a `crop.sh` crop
+of it checks that frame; two crops of one frame are one frame checked. Log each image you read with
+`scripts/inspected.sh <workdir> <frame-or-crop> 'spot: before' F4`, under every finding it supports.
+Finalize asks for no other read of a finding: its `FINDING` row passes when the frame it cites, or a crop of that
+frame, was logged for that finding; a cited crop must itself be logged. The crop, its recorded parent
+frame and their bytes must still match the ledger. Mandatory reads (below) are separate: they need
+the full-size frame, and a crop never replaces one. Why 2: a spot-check can catch a wrong frame reference
 or a misread; Flash-high's 44/44 visual bench (0 fabrications) supports trying this bounded policy, not a
 guarantee of reader accuracy. **Mandatory pointer exception:** the judge opens every must-read
 full-size cue-time frame itself (±0.5s optional), logs `inspected.sh ... 'judge: pointer ...' <srt_index>`,
@@ -318,10 +323,10 @@ If a provenance tool or column is missing, keep reading the frames directly, say
   (`repeat_of` set) frames distinct. Sampling above the source rate
   (`scripts/source-fps.sh <video>`; dense-windows.sh warns) repeats frames and
   adds no information; a repeat is never a second observation.
-- **Inspected ledger.** Log every frame you look at with
-  `scripts/inspected.sh <workdir> <frame> <why> [finding-id]`. The report's
+- **Inspected ledger.** Log every frame or crop you look at with
+  `scripts/inspected.sh <workdir> <frame-or-crop> <why> [finding-id]`. The report's
   coverage line is the pasted output of `scripts/coverage-count.sh <workdir>`: `inspected` counts
-  spot-checks; historical pre-sort artifacts are counted separately and cannot earn gathering evidence;
+  frames checked (a crop counts as its source frame); historical pre-sort artifacts are counted separately and cannot earn gathering evidence;
   For `gathered=N/M (batches b1..bK)`, N is `verified_reads` from
   `visual/verified-reads.json`, which finalize writes after re-deriving every receipt,
   and M sums the admitted image counts for those windows. A window the ledger marks

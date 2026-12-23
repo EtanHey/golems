@@ -215,9 +215,10 @@ carries from one window to the next. For each window (sheet), state from the gat
 at most 2 spot-check frames per reported finding. Append each finding to the text ledger as you go,
 so a stop loses no evidence; stop with honest partial coverage before the deadline.
 
-**Spot-check, then cite or label.** For each finding you report, Read at most 2 full-size frames (the
-cited before and after), one image per call, and log each with
-`scripts/inspected.sh "$MEDIADIR" <frame> 'spot: before' <finding-id>` (it accepts only frames recorded in
+**Spot-check, then cite or label.** For each finding you report, check at most 2 frames (the
+cited before and after) under the Spot-check rule in [SKILL.md](../SKILL.md), which says when a crop counts.
+One image per call; log each with
+`scripts/inspected.sh "$MEDIADIR" <frame-or-crop> 'spot: before' <finding-id>` (it accepts only images recorded in
 that ledger). A disagreeing spot-check sends the window back to a gatherer; a second disagreement is NOT
 DETERMINED. **Too small to read:** cut a crop with `scripts/crop.sh <frame> <x> <y> <w> <h> <out>`
 (`<out>` must be `.png`) or re-densify, and gather the crop. **Measurements** (bar height/length/colour,
@@ -234,7 +235,7 @@ without a frame citation is transcript-only and must be labelled
 **Coverage honesty.** The coverage line is the pasted output of
 `scripts/coverage-count.sh "$MEDIADIR"` (`extracted= unique= repeated= inspected=
 pre-sorted-only=`), counted from `frames.tsv` and `inspected.tsv`, never
-estimated: `inspected` = your spot-checks, `pre-sorted-only` = historical pre-sort artifacts, never current gathering proof.
+estimated: `inspected` = frames you checked (a crop counts as its source frame), `pre-sorted-only` = historical pre-sort artifacts, never current gathering proof.
 For `gathered=N/M (batches b1..bK)`, N is `verified_reads` in
 `visual/verified-reads.json`, written by finalize after it re-derives every
 receipt, and M sums the admitted image counts for those windows. A window the

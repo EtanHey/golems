@@ -23,8 +23,8 @@ or video-gems seats return NEEDS_READERS to their parent with complete ordered
 window manifests. Without dispatch anywhere, stop with TOOLING FAILURE; no
 single-reader or shell inference fallback. One judge connects the returned text.
 The worker owns deterministic extraction and reader coordination in its own shell.
-Never use --presort in any mode. The judge spot-checks <=2 full-size frames per finding;
-mandatory pointer/level evidence remains governed by SKILL.md.
+Never use --presort in any mode. The judge spot-checks <=2 frames per finding;
+that rule and mandatory pointer/level evidence are governed by SKILL.md.
 
 Only when Etan **explicitly** asks for a **visible Gemini worker**, the lead opens a
 Gemini worker using `agy --agent video-qa` (golems#563). That worker owns the

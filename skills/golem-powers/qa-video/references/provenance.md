@@ -9,7 +9,7 @@ bash scripts/coverage.sh "$VIDEO" "$WORKDIR"
 bash scripts/dense-windows.sh "$VIDEO" cues.tsv "$WORKDIR/dense" 50
 QA_FRAME_SOURCE=refine bash scripts/dense-windows.sh "$VIDEO" refine.tsv "$WORKDIR/refine" 20 1 2
 bash scripts/crop.sh "$FRAME" 100 200 300 400 "$WORKDIR/detail.png"
-bash scripts/inspected.sh "$WORKDIR" "$FRAME" before F1
+bash scripts/inspected.sh "$WORKDIR" "$FRAME" 'spot: before' F1
 bash scripts/coverage-count.sh "$WORKDIR"
 ```
 
@@ -67,9 +67,10 @@ after actually viewing the full-size image or crop, never for merely extracting 
 
 `coverage-count.sh` prints exactly `extracted=N unique=N repeated=N inspected=N
 pre-sorted-only=N` on one line. Unique means non-repeat rows. Inspected counts
-distinct recorded frame paths whose inspection digest matches both the recorded
-digest and current file bytes, so rechecks do not inflate it. Missing or changed
-files and legacy inspection rows without a digest do not count; inspect again
+distinct recorded frames whose inspection digest matches both the recorded
+digest and current file bytes, so rechecks do not inflate it. An inspected crop
+counts as the frame it was cut from. Missing or changed files, crops without a
+matching recorded parent, contact sheets and legacy inspection rows without a digest do not count; inspect again
 after viewing the recorded bytes.
 Pre-sorted-only counts recorded frames on successful (`ok: true`) helper sheets
 in `visual/findings.jsonl`, excluding inspected paths; unread/unprocessed frames

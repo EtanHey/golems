@@ -64,7 +64,8 @@ They make no provider calls. Evidence rows are plain TAB-separated lines in qa-r
 
 5. Put **all findings** under exactly one `## Findings` section, as rows:
    `FINDING<TAB>id<TAB>item-id<TAB>defect-class<TAB>frame<TAB>pts_s<TAB>judge's observed description`.
-   Every finding needs a current judge inspection of that full-size frame. A
+   `frame` is a recorded full-size frame or `crop.sh` crop, checked under the
+   Spot-check rule in [SKILL.md](../SKILL.md). A
    gatherer-only class may appear only under `## Unverified gatherer claims`;
    never call it a finding or "low confidence". The canonical Findings section
    allows rows or empty content, no unsupported prose. The checker validates

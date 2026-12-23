@@ -86,24 +86,62 @@ def plan(work):
         old.append(f'{min(s["start_s"] for s in segments):.3f}\t{max(s["end_s"] for s in segments):.3f}\tnarrated-span')
         cues.write_text('\n'.join(old)+'\n')
 
+def inspections(work):
+    ledger = work/'inspected.tsv'
+    if not ledger.exists():
+        return []
+    with ledger.open() as stream:
+        return [r for r in csv.reader(stream, delimiter='\t') if len(r) == 5]
+
 def judged(work, frame, pts=None, full=False):
     frame = str(Path(frame).resolve())
     rec = next((r for r in p.rows(work) if r['frame'] == frame), None)
-    if not rec or (full and rec['source'] == 'crop') or rec['sheet_file'] == frame:
+    if not rec or (full and p.is_crop(rec)) or rec['sheet_file'] == frame:
         raise ValueError('registered full-size judge frame required: '+frame)
     if pts is not None and number(pts) != number(rec['pts_s']):
         raise ValueError('citation PTS differs from ledger')
     digest = hashlib.sha256(Path(frame).read_bytes()).hexdigest()
     if digest != rec['sha256']:
         raise ValueError('cited frame bytes changed')
-    ledger = work/'inspected.tsv'
-    inspected = []
-    if ledger.exists():
-        with ledger.open() as stream:
-            inspected = list(csv.reader(stream, delimiter='\t'))
-    if not any(len(r) == 5 and r[1] == frame and r[2].startswith('judge:') and r[4] == digest for r in inspected):
+    if not any(r[1] == frame and r[2].startswith('judge:') and r[4] == digest for r in inspections(work)):
         raise ValueError('judge inspection missing: '+frame)
     return rec
+
+def spot_checked(work, finding, cited, pts):
+    """Require a judge read of a finding's cited frame or crop (SKILL.md, Spot-check).
+
+    A cited crop must itself be read; a cited frame is also covered by a read crop of it.
+    """
+    data = p.rows(work)
+    recorded = {}
+    for row in data:
+        recorded.setdefault(row['frame'], row)
+    cited = str(Path(cited).resolve())
+    rec = recorded.get(cited)
+    if not rec:
+        raise ValueError('finding must cite a recorded frame or crop: '+cited)
+    if number(pts) != number(rec['pts_s']):
+        raise ValueError('citation PTS differs from ledger')
+    p.source_frame(data, rec)
+    for _, image, why, logged_for, digest in inspections(work):
+        seen = recorded.get(image)
+        if not seen or digest != seen['sha256']:
+            continue
+        if image == cited and why.startswith('judge:'):
+            return
+        # A spot-check, or a crop standing in for its frame, vouches only for the finding it was logged for.
+        if not why.startswith(('judge:', 'spot:')) or logged_for not in ('', finding):
+            continue
+        if image == cited:
+            return
+        if not p.is_crop(rec) and p.is_crop(seen):
+            try:
+                if p.source_frame(data, seen) == cited:
+                    return
+            except (OSError, ValueError):
+                continue  # A damaged crop covers nothing; another read may still cover the frame.
+    raise ValueError(f'judge inspection missing: {cited} (log the image you read: '
+                     f"inspected.sh <workdir> <frame-or-crop> 'spot: ...' {finding})")
 
 def first_pointer(work, item):
     text, _, items, _ = source(work)
@@ -223,7 +261,7 @@ def check_findings(work, report):
     for r in lines(report, 'FINDING'):
         if len(r) != 7 or not all(r[1:]) or 'low confidence' in '\t'.join(r).lower():
             raise ValueError('invalid finding or low-confidence gatherer speculation')
-        judged(work, r[4], r[5], full=True)
+        spot_checked(work, r[1], r[4], r[5])
         if len(r[6].strip()) < 15:
             raise ValueError('judge must describe observed defect in the cited frame')
 

@@ -102,6 +102,39 @@ def crop(frame, x, y, w, h, out):
             '-frames:v', '1', str(out)], out.with_suffix('.log'))
     record(work, [(out, row['pts_s'], 'crop', '', '', str(Path(frame).resolve()))])
 
+def is_crop(row):
+    return row['source'] == 'crop' or bool(row['crop_of'])
+
+def source_frame(data, row):
+    """The full-size frame a ledger row shows: itself, or the frame its crop was cut from.
+
+    Raises unless every image on the way back is recorded with unchanged bytes and one PTS.
+    """
+    recorded = {}
+    for r in data:
+        recorded.setdefault(r['frame'], r)
+    # A sheet name is relative to the directory that also holds its frames.
+    sheets = {str(Path(r['frame']).parent/r['sheet']) for r in data if r['sheet']}
+    seen = set()
+    while True:
+        frame = row['frame']
+        if frame in seen:
+            raise ValueError('crop is its own ancestor: '+frame)
+        seen.add(frame)
+        if hashlib.sha256(Path(frame).read_bytes()).hexdigest() != row['sha256']:
+            raise ValueError('cited frame bytes changed: '+frame)
+        if not is_crop(row):
+            break
+        parent = recorded.get(row['crop_of'])
+        if parent is None:
+            raise ValueError('crop has no recorded parent frame: '+frame)
+        if parent['pts_s'] != row['pts_s']:
+            raise ValueError('crop PTS differs from its parent frame: '+frame)
+        row = parent
+    if frame in sheets:
+        raise ValueError('a contact sheet is not a frame: '+frame)
+    return frame
+
 def inspect(work, frame, why, finding=''):
     work = Path(work).resolve()
     frame = str(Path(frame).resolve())
@@ -117,17 +150,15 @@ def counts(work):
     data = rows(work)
     inspected = set()
     if (work/'inspected.tsv').exists():
-        recorded = {r['frame']: r['sha256'] for r in data}
+        recorded = {r['frame']: r for r in data}
         with (work/'inspected.tsv').open() as stream:
             for r in csv.reader(stream, delimiter='\t'):
-                if len(r) != 5 or not r[4] or recorded.get(r[1]) != r[4]:
+                if len(r) != 5 or not r[4] or r[1] not in recorded or recorded[r[1]]['sha256'] != r[4]:
                     continue
                 try:
-                    digest = hashlib.sha256(Path(r[1]).read_bytes()).hexdigest()
-                except OSError:
+                    inspected.add(source_frame(data, recorded[r[1]]))
+                except (OSError, ValueError):
                     continue
-                if digest == r[4]:
-                    inspected.add(r[1])
     presorted = set()
     for log in work.rglob('visual/findings.jsonl'):
         for line in log.read_text().splitlines():
