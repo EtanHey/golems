@@ -37,7 +37,7 @@ import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
 import { planCheckoutCodex, applyCodexHooks, assertCodexConfig, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
 import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython,
-  resolveHookNode, recordHookNode } from "./hook-interpreters.mjs";
+  resolveCheckoutNode, recordHookNode, reportHookNodeStatus } from "./hook-interpreters.mjs";
 export { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonVersion, resolveHookPython } from "./hook-interpreters.mjs";
 
 // Hooks deleted by E1 (hooks-audit.md, 2026-09-24). Matched as substrings of the
@@ -140,10 +140,7 @@ function context(o, sha) {
   const hooksDir = path.join(homedir(), ".claude", "hooks");
   const live = path.join(o.repo, ".worktrees", "hooks-live");
   const settingsPath = path.join(homedir(), ".claude", "settings.json");
-  // Clone wrappers need a recorded Node even on a profile with no {node} commands.
-  const root = path.join(homedir(), "Gits");
-  const hasClones = existsSync(root) && readdirSync(root).some(name => existsSync(path.join(root, name, ".git")));
-  const hookNode = resolveHookNode(entries, hooksDir, settingsPath, o.status, o.node, hasClones);
+  const { hookNode, cloneRoot } = resolveCheckoutNode(entries, hooksDir, settingsPath, o);
   if (hookNode?.problem && !o.status) die(`hook-node BAD: ${hookNode.problem}; refusing installation; repair with --node <path> (absolute executable Node)`);
   const node = hookNode?.path ?? "";
   // --python overrides the candidates for this run; it is validated the same way.
@@ -168,7 +165,7 @@ function context(o, sha) {
   const codexContext = planCheckoutCodex(manifest, o.host, { live, hookPython, refused: codexRefused });
   return { ...codexContext, fleetJobs: manifest.fleet_hosts?.includes(o.host) === true,
     entries, golems, wrapped, hooksDir, live, hookPython, hookNode, settingsPath,
-    cloneRoot: hasClones ? root : null, driftPaths: hookDriftPaths(manifest) };
+    cloneRoot, driftPaths: hookDriftPaths(manifest) };
 }
 
 export function readSettings(settingsPath) {
@@ -731,9 +728,7 @@ async function status(o) {
   const drift = current && master ? git(o.repo, "rev-list", "--count", `${current}..${master}`, "--", ...ctx.driftPaths) ?? "?" : "?";
   const stray = !current && existsSync(ctx.live);
   console.log(`hooks-live=${current ?? (stray ? "NOT-A-WORKTREE" : "absent")} master=${master ?? "unknown"} drift=${drift} behind=${behind}`);
-  let bad = stray || Boolean(ctx.hookNode?.problem);
-  if (ctx.hookNode) console.log(ctx.hookNode.problem ? `hook-node BAD: ${ctx.hookNode.problem}`
-    : `hook-node=${ctx.hookNode.path} (${ctx.hookNode.version})${ctx.hookNode.legacy ? " legacy registration; version baseline recorded on --apply" : ""}`);
+  let bad = reportHookNodeStatus(ctx.hookNode) || stray;
   if (ctx.hookPython) console.log(`hook-python=${ctx.hookPython.python} (${ctx.hookPython.version})`);
   else {
     bad = true;

@@ -1,6 +1,7 @@
 // Host interpreter resolution and the persisted owner hook Node choice.
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 
 // AIDEV-NOTE: every hook command carries an ABSOLUTE interpreter, never a bare
@@ -45,6 +46,14 @@ export function pythonProblem(python) {
   const v = pythonVersion(python);
   if (!v) return "version unknown";
   return pythonOk(v) ? null : `${v.join(".")} is below ${MIN_HOOK_PYTHON.join(".")}`;
+}
+
+// Clone wrappers need a recorded Node even on a profile with no {node} commands.
+export function resolveCheckoutNode(entries, hooksDir, settingsPath, { status, node }) {
+  const root = path.join(homedir(), "Gits");
+  const hasClones = existsSync(root) && readdirSync(root).some(name => existsSync(path.join(root, name, ".git")));
+  const hookNode = resolveHookNode(entries, hooksDir, settingsPath, status, node, hasClones);
+  return { hookNode, cloneRoot: hasClones ? root : null };
 }
 
 // Retain the stable PATH spelling (e.g. ~/.local/bin/node), not process.execPath's
@@ -99,6 +108,13 @@ export function resolveHookNode(entries, hooksDir, settingsPath, status, overrid
     result.cloneNode = resolved;
   }
   return { ...result, version };
+}
+
+export function reportHookNodeStatus(node) {
+  if (!node) return false;
+  console.log(node.problem ? `hook-node BAD: ${node.problem}`
+    : `hook-node=${node.path} (${node.version})${node.legacy ? " legacy registration; version baseline recorded on --apply" : ""}`);
+  return Boolean(node.problem);
 }
 
 export function recordHookNode(node) {
