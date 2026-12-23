@@ -27,6 +27,7 @@ const FIX = "install uv so the ratchet can build its pinned environment from scr
 export const INDIRECT_PYTHON_ROWS = new Set([
   "worktree-close-scope-and-owner", // test-worktree-close.bats runs python3 fixtures
   "prepush-selection", // runs python3 -m pytest --collect-only
+  "boundary-installer-node-status", // scratch --update --apply runs the Python regression gate
   "private-gate-count", // mac/count.sh reads the manifest with python3
   "disk-free-floor", // mac/disk-free-floor.sh runs worktree-disk-floor.py
   "owner-catalog-skill-links", // catalog-skill-links.test.mjs spawns python3
@@ -47,7 +48,7 @@ export const HOST_INTERPRETER_INSPECTION = new Map([
   // codex-hooks-install.mjs: the Codex config read (tomllib) and, where the host manages
   // Firecrawl, `sync-m1.py --plan-firecrawl-config`. Both inspect the host's installation, which is
   // what those rows measure. Python workloads (the private regression gate, the disk-floor check)
-  // run only under --apply, which no ratchet row passes.
+  // run only under --apply, whose installer row is explicitly listed above.
   ["scripts/hooks/install-hooks.mjs", "--status inspects the host hook interpreter; workloads run only under --apply"],
   ["scripts/hooks/codex-hooks-install.mjs", "reads the host's Codex config with the host hook interpreter (-I, stdlib only)"],
 ]);
