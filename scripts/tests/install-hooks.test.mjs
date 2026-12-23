@@ -2327,6 +2327,80 @@ test("M1 window gate registers both T3 spellings and status reports absent confi
   expect(run(fx, "--status").out).toContain("m1-window-gate seat (procedure lock checked per call)");
 });
 
+test('clone status uses the installed Node across different CLI executables', () => {
+  const fx = fixture({ ownerLayout: true, privateSuite: false });
+  addWrappedStopHook(fx);
+  const manifest = JSON.parse(readFileSync(fx.manifest, 'utf8'));
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  const cli = path.join(path.dirname(installer), 'install-hooks.sh');
+  const nodeA = path.join(fx.root, 'a/node');
+  const nodeB = path.join(fx.root, 'b/node');
+  const registered = path.join(fx.root, 'bin/node');
+  mkdirSync(path.dirname(registered));
+  symlinkSync(nodeA, registered);
+  const runtime = spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim();
+  // Symlinks and shell shims alone would give both calls the same process.execPath.
+  for (const node of [nodeA, nodeB]) {
+    mkdirSync(path.dirname(node));
+    cpSync(runtime, node);
+  }
+  fx.host = 'm1';
+  function invoke(node, ...args) {
+    fx.env = { PATH: `${path.dirname(node)}:${process.env.PATH}`, GOLEMS_HEAVY_MAX_LOAD: '1000' };
+    const r = spawnSync('bash', [cli, '--repo', fx.repo, '--manifest', fx.manifest, '--host', fx.host, ...args],
+      { env: fixtureEnv(fx), encoding: 'utf8' });
+    return { status: r.status, out: r.stdout + r.stderr };
+  }
+  const applied = invoke(registered, '--update', '--apply');
+  expect(applied.status, applied.out).toBe(0);
+  const hooks = path.join(fx.repo, '.git/golems-boundary-hooks');
+  const push = path.join(hooks, 'pre-push');
+  const commit = path.join(hooks, 'pre-commit');
+  const record = path.join(fx.home, '.claude/hooks/golems-hook-node.json');
+  expect(JSON.parse(readFileSync(record, 'utf8')).path).toBe(registered);
+  const original = readFileSync(push, 'utf8');
+  expect(original).toContain(`'${nodeA}'`);
+  function check(exit, message) {
+    const snapshot = () => [push, commit, record, fx.settingsPath].map(file =>
+      existsSync(file) ? [readFileSync(file, 'utf8'), statSync(file).mtimeMs] : null);
+    const before = snapshot();
+    for (const node of [nodeA, nodeB]) {
+      const status = invoke(node, '--status');
+      expect(status.status, status.out).toBe(exit);
+      expect(status.out).toContain(message);
+      expect(snapshot()).toEqual(before);
+    }
+  }
+  check(0, 'boundary-prepush-drift=0 clones=1');
+  const reapplied = invoke(nodeB, '--apply');
+  expect(reapplied.status, reapplied.out).toBe(0);
+  expect(readFileSync(push, 'utf8')).toBe(original);
+  const marker = path.join(fx.root, 'ran-wrapper');
+  writeFileSync(push, `touch '${marker}'\n` + original);
+  check(1, 'boundary-prepush-drift=1 clones=1');
+  expect(existsSync(marker)).toBe(false);
+  writeFileSync(push, original.replaceAll(nodeA, nodeB));
+  const originalCommit = readFileSync(commit, 'utf8');
+  writeFileSync(commit, originalCommit.replaceAll(nodeA, nodeB));
+  check(1, 'boundary-prepush-drift=1 clones=1');
+  writeFileSync(push, original);
+  writeFileSync(commit, originalCommit);
+  renameSync(commit, commit + '.saved');
+  check(1, 'boundary-prepush-drift=1 clones=1');
+  renameSync(commit + '.saved', commit);
+  chmodSync(push, 0o644);
+  check(1, 'boundary-prepush-drift=1 clones=1');
+  chmodSync(push, 0o755);
+  renameSync(registered, registered + '.saved');
+  check(1, 'missing or not executable');
+  renameSync(registered + '.saved', registered);
+  renameSync(record, record + '.saved');
+  check(0, 'boundary-prepush-drift=0 clones=1'); // Legacy absolute registration.
+  writeFileSync(record, 'invalid');
+  check(1, 'hook-node BAD: invalid Node record');
+}, 120_000);
+
 for (const hookName of ['pre-commit', 'pre-push']) {
 test(`${hookName} clone installer status is red after removal and green after repair`, () => {
   const fx = fixture({ ownerLayout: true, privateSuite: false });
