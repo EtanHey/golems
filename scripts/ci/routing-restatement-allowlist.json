@@ -1,5 +1,5 @@
 {
-  "description": "CX37 reviewed baseline. Exact trimmed hit-line markers; counts cap repeated content. POINTER rows are temporary ssot-sweep debt removed by 3b/3c; other classes are permanent with reasons. No whole-file exemptions.",
+  "description": "Reviewed baseline. Exact trimmed hit-line markers; counts cap repeated content. DATA, FUNCTIONAL and FALSE POSITIVE rows are text that is not a live route, each with its reason. MOVE rows (tag agent-routing-move) are live routes that /agent-routing does not hold yet; each is listed in the PR that added it and goes when its rule moves into /agent-routing. No whole-file exemptions.",
   "exclusions": [
     {
       "file": "skills/golem-powers/agada-bench/workflows/build-new-domain.md",
@@ -1360,14 +1360,6 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/weave/references/verification-and-discharge.md",
-      "marker": "(gather = `/agent-routing` \u00a7 Gathering, 2026-11-27 21:09: Codex Terra low/medium; a Haiku child for pure file lookups; bounded Claude recall/verifiers =",
-      "class": "POINTER",
-      "reason": "Existing recall workflow restatement updated to the owner-approved Terra/Haiku gather ruling; tracked SSOT sweep debt.",
-      "count": 1,
-      "tag": "ssot-sweep"
-    },
-    {
       "file": "skills/golem-powers/golem-install/work-machine/evals/guide-run-2026-12-07.md",
       "marker": "- Requested model: gpt-6.2-sol. Effective model from API response: gpt-6.2-sol",
       "class": "DATA",
@@ -1449,6 +1441,167 @@
       "marker": "| branch (run 3) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |",
       "class": "DATA",
       "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/cmux-agents/references/delivery-and-recovery.md",
+      "marker": "> \"Codex being high instead of xhigh on default is nice, but leads need to know that they should",
+      "class": "DATA",
+      "reason": "Dated owner quote (2026-09-05) behind the effort-per-phase rule /large-plan owns; it assigns no vendor.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/pr-loop/references/dispatch-and-handoffs.md",
+      "marker": "> \"Codex being high instead of xhigh on default is nice, but leads need to know that they should",
+      "class": "DATA",
+      "reason": "Dated owner quote (2026-09-05) behind the effort-per-phase rule /large-plan owns; it assigns no vendor.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/never-fabricate/SKILL.md",
+      "marker": "- Claude reported \"review is clean\" without reading review comments",
+      "class": "DATA",
+      "reason": "Recorded fabrication incident; not a review assignment.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/skill-creator/references/placement-vs-wording.md",
+      "marker": "- **E3 gemini-research body:** the skill loaded, but its § Grounding prep (\"check whether the question needs current project state…\") was the first action in 0/16 loaded runs on the cheapest Claude tier and 0/12 on the mid Claude tier. Rewritten as the first action with a done condition, a preparation dispatch as the first relevant action (judged by the pinned semantic judge; loading /research-lifecycle yourself does not count) went 0/30 → 6/30 on the cheapest Claude tier and 0/30 → 9/30 on the mid Claude tier (observations: effort not recorded). Loading was unchanged (the mid Claude tier 12/30 → 13/30). On **the Claude lead tier** with effort high recorded (comparable), the same change took it from 0/30 to 12/30 (+40pp, Fisher p=0.00012), with loading unchanged (21/30 → 20/30) and the web-only branch completing 3/3 in both arms (structural check).",
+      "class": "DATA",
+      "reason": "Measured eval results with the effort each run recorded; not an effort rule.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/golem-install/references/wizard.md",
+      "marker": "through the model-role resolver: parent/recon use `codex.implement`; the default child/packet",
+      "class": "FUNCTIONAL",
+      "reason": "Describes which roles the installer writes into the rendered Codex config; changing it would misdescribe the tool.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/pr-loop/references/pr-creation.md",
+      "marker": "builder may write `frontend-design`, which is its route to the same skill.",
+      "class": "FUNCTIONAL",
+      "reason": "Design-skills section parser contract: the validator accepts the pinned frontend-design name a Codex build cites.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/pr-loop/adapters/codex.md",
+      "marker": "| No native review-bot tool | Can't invoke Codex Cloud through a built-in agent tool | Use `gh pr comment` shell commands after the PR opens, filtered by the repo's bot policy |",
+      "class": "FALSE POSITIVE",
+      "reason": "Codex Cloud is the review bot product; the row is about how to summon it, not who reviews.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/skill-creator/workflows/mine-session.md",
+      "marker": "N digests exist, hand the directory to Gemini for the unified roll-up —",
+      "class": "FALSE POSITIVE",
+      "reason": "Gemini in Brain Drive (the braindrive tool) summarising files, not an agent route.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/weave/references/run-lifecycle.md",
+      "marker": "- **Headless fan-out must announce itself.** Etan: \"I dont see a weave.\" A codex-workflows (no-pane) gather is legitimate under §2c, but the lead posts \"this fan-out is headless/invisible; N workers; manifests at <path>\" at launch — the operator must never discover it by asking who spawned a pane.",
+      "class": "FALSE POSITIVE",
+      "reason": "codex-workflows is the fan-out tool's name; the rule is about announcing headless runs.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/whats-new/references/products-and-targets.md",
+      "marker": "- **Rate limits / quotas** -- Codex hit OpenAI usage limit (confirmed Mar 30). Track quota changes.",
+      "class": "FALSE POSITIVE",
+      "reason": "Changelog tracking item about a vendor's published limits; no pool-use rule.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/pr-loop/references/merge-and-verification.md",
+      "marker": "4. **Route visual QA of menu-bar apps to Codex computer-use** — Codex has driven",
+      "class": "MOVE",
+      "tag": "agent-routing-move",
+      "reason": "Menu-bar visual QA goes to Codex computer use; /agent-routing has no menu-bar rule yet (rules to move, owner ruling 23 Dec 2026).",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/weave/references/outputs-and-coordination.md",
+      "marker": "So route visual/functional QA of menu-bar apps to Codex CU.",
+      "class": "MOVE",
+      "tag": "agent-routing-move",
+      "reason": "Same menu-bar computer-use rule as pr-loop; /agent-routing has no menu-bar rule yet.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/weave/references/run-lifecycle.md",
+      "marker": "| Plan-mode | Claude | **xhigh** |",
+      "class": "MOVE",
+      "tag": "agent-routing-move",
+      "reason": "Plan-mode effort row of the weave design spec; /agent-routing has no plan-mode effort rule yet.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/research-lifecycle/SKILL.md",
+      "marker": "When research links arrive, the receiver's **FIRST dispatch is ONE coordinator child** for the whole batch, including already-filed reports. Use `delegate_task` with `role: \"research\"`, `target.providerInstanceId: \"codex-worker\"`, high effort/default tier, and label its brief `codex.research.coordinator`. Pass [the workflow](references/coordinator.md), all links and the verifier parameter. Omit `isolation` (shared checkout). Then **end the turn**. The receiver does no harvesting, splitting, verifying or filing. A non-research link does not take this route. Children briefed by a coordinator (the coordinator itself and its Drive harvest child) skip this route.",
+      "class": "MOVE",
+      "tag": "agent-routing-move",
+      "reason": "Research coordinator route (Codex worker, high effort); the research roles are not in /agent-routing yet.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/research-lifecycle/SKILL.md",
+      "marker": "2. Send all WRONG/HALLUCINATED verdicts, a random audit of 85 VERIFIED claims (all if fewer), and a separate decision-critical UNVERIFIABLE queue to ONE adjudicator using [its rubric](references/adjudicator.md). Default adjudicator role: `codex.research.adjudicator`, effort high, service tier default. Use the other model family; Codex verifiers therefore switch it to `claude.judgment` (high, never fast). Only the lead named as step owner in the brief can override the cross-family rule, in which case double the VERIFIED audit to 170 (all if fewer).",
+      "class": "MOVE",
+      "tag": "agent-routing-move",
+      "reason": "Research adjudicator route and cross-family rule; not in /agent-routing yet.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/research-lifecycle/references/coordinator.md",
+      "marker": "Run at most 2 concurrent verifier children (fleet canon #5); queue the rest and",
+      "class": "MOVE",
+      "tag": "agent-routing-move",
+      "reason": "Research verifier concurrency cap; /agent-routing has no research verifier cap yet.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/research-lifecycle/references/coordinator.md",
+      "marker": "serviceTier default and high effort. Switch adjudicator family as required.",
+      "class": "MOVE",
+      "tag": "agent-routing-move",
+      "reason": "Effort for a Codex-family research verifier override; not in /agent-routing yet.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/convention-audit/SKILL.md",
+      "marker": "The runner fans out raw `codex exec` workers across six concept lenses, then sends their candidates through a separate synthesis worker. Every worker resolves `codex.implement` through `scripts/model-roles.mjs --stable` with `max` reasoning. It may fall back to `xhigh` only when Codex explicitly rejects `max`; all other pin failures stop the run. A successful preflight must accept the requested model and effort, and its raw startup banner is retained in `pin-preflight.log`. That banner is acceptance evidence from the CLI, not independent server-side model telemetry. repoGolem aliases are forbidden because they can drop model and effort.",
+      "class": "FUNCTIONAL",
+      "reason": "Describes the pin the convention-audit runner script applies and checks at preflight; changing it needs a runner change, not a text edit.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/human-confirm-gate/SKILL.md",
+      "marker": "It holds exactly one plain key for `human` and at most one for `lead`.",
+      "class": "FALSE POSITIVE",
+      "reason": "Counts confirmation keys per signer, not workers.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/orc/SKILL.md",
+      "marker": "Re-enumerate agents after topology changes, never send to yourself, and never borrow another workspace's agent. Evidence (operator corrections, paraphrased): one task was sent to the orchestrator itself and the other to no one; both tasks were handed to a Codex that did not belong to the workspace. Run the 7-step Pre-send safety check below before every `send_to`; if any check fails, `spawn_agent` in your workspace.",
+      "class": "DATA",
+      "reason": "Paraphrased incident evidence about a wrong-workspace send; no route is assigned.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/qa-video/SKILL.md",
+      "marker": "`claude.judgment` image helpers and `claude.subagent.mechanical` frame verifiers are retired from the default.",
+      "class": "DATA",
+      "reason": "Names retired qa-video defaults so readers do not revive them; assigns no current route.",
+      "count": 1
+    },
+    {
+      "file": "skills/golem-powers/repogolem/SKILL.md",
+      "marker": "| Reasoning effort | `-E <effort>` | Explicit Codex effort | — | `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |",
+      "class": "FUNCTIONAL",
+      "reason": "Lists the values the launcher's -E flag accepts; it does not say which effort to use.",
       "count": 1
     }
   ]

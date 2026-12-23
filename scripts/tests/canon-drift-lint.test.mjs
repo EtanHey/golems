@@ -21,7 +21,7 @@ function routingFixture() {
   const scanned = path.join(routingRoot, file);
   mkdirSync(path.dirname(scanned), { recursive: true });
   writeFileSync(scanned, "# Rules\nCodex implements.\n");
-  const row = { file, marker: "Codex implements.", class: "POINTER", reason: "Pending SSOT pointer replacement", tag: "ssot-sweep", count: 1 };
+  const row = { file, marker: "Codex implements.", class: "MOVE", reason: "Live route /agent-routing does not hold yet", tag: "agent-routing-move", count: 1 };
   const routingAllowlistPath = path.join(routingRoot, "allowlist.json");
   const allow = (rows = [row]) => writeFileSync(routingAllowlistPath, JSON.stringify({ exclusions: rows }));
   allow();
@@ -64,6 +64,11 @@ test("routing allowlist validates reasons, classes, counts, tags and duplicate r
     { ...row, class: "anything" }, { ...row, count: 0 }, { ...row, count: 1.5 },
     { ...row, tag: undefined }, { ...row, class: "DATA" }, { ...row, file: "../other.md" },
   ]) {
+    allow([invalid]);
+    expect(() => lintCanonDrift(options)).toThrow(/routing allowlist/);
+  }
+  // The temporary POINTER class is gone: a restatement is replaced by a pointer, not allowlisted.
+  for (const invalid of [{ ...row, class: "POINTER", tag: "ssot-sweep" }, { ...row, tag: "ssot-sweep" }]) {
     allow([invalid]);
     expect(() => lintCanonDrift(options)).toThrow(/routing allowlist/);
   }
@@ -415,6 +420,48 @@ test("routing check covers model names, assignments, clause boundaries and gener
     writeFileSync(canonPath, `${CANON_START}\n${text}\n${CANON_END}`);
     expect(lintCanonDrift({ canonPath, installedPath, check: true }).exitCode, text).toBe(0);
   }
+});
+
+// Owner ruling, 23 Dec 2026: routing lives only in /agent-routing. Skill files get wider rules.
+const fixtureDir = path.join(here, "fixtures", "routing-restatement");
+const skillScan = (text, file = "/repo/skills/sample/SKILL.md") => scanRouting(text, file, 0, { skill: true });
+
+test("wider skill rules name each restated route, one fixture line at a time", () => {
+  const lines = readFileSync(path.join(fixtureDir, "restated.md"), "utf8").split("\n").filter(line => line.includes(" | ") && !line.startsWith("#"));
+  expect(lines.length).toBe(11);
+  for (const line of lines) {
+    const cut = line.lastIndexOf(" | ");
+    const [text, rule] = [line.slice(0, cut), line.slice(cut + 3)];
+    const hits = skillScan(`# Skill\n\n${text}\n`);
+    expect(hits.length, text).toBe(1);
+    expect(hits[0].rules ?? [], text).toContain(rule);
+    expect(hits[0].message, text).toContain(`restated route (`);
+    // The canon block keeps the base rules only, so the wider rules never reach it.
+    if (!/review/i.test(text)) expect(scanRouting(`# Skill\n\n${text}\n`, "/repo/skills/sample/SKILL.md"), text).toHaveLength(0);
+  }
+});
+
+test("pointers, run-time text, dated history and look-alike words stay legal", () => {
+  expect(skillScan(readFileSync(path.join(fixtureDir, "legal.md"), "utf8"))).toEqual([]);
+  // A pointer only covers its own sentence; recorded data paths skip the wider rules.
+  expect(skillScan("Routing: see `/agent-routing`. Codex builds the parsers.\n")).toHaveLength(1);
+  expect(skillScan("Codex builds the parsers.\n", "/repo/skills/sample/evals/RESULTS.md")).toEqual([]);
+  // History marks only its own line or the quote right under it, not the next live line.
+  expect(skillScan("Historical: Codex built it.\n\nCodex builds the parsers.\n")).toHaveLength(1);
+});
+
+test("CLI fails a skill file that restates a route and passes its pointer rewrite", () => {
+  const { scanned, options, allow } = routingFixture();
+  allow([]);
+  const run = () => spawnSync("node", [scriptPath, "--check", "--canon", options.canonPath,
+    "--installed", options.installedPath, "--routing-allowlist", options.routingAllowlistPath,
+    "--routing-scan", scanned], { encoding: "utf8" });
+  writeFileSync(scanned, "# Rules\nRun at most four Codex workers per lead.\n");
+  const failed = run();
+  expect(failed.status).toBe(1);
+  expect(JSON.parse(failed.stdout).routing.hits[0].rules).toEqual(["worker cap"]);
+  writeFileSync(scanned, "# Rules\nCodex concurrency: `/agent-routing` § Lead Topology #5.\n");
+  expect(run().status).toBe(0);
 });
 
 // #1576 review r1 NB2: Astra became the Codex default (owner ruling 2026-12-14), so it is a routing model name too.

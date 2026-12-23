@@ -18,8 +18,8 @@ Every spawn pins its model explicitly (canon #5).
 
 For managed visible `spawn_agent` / repoGolem launches, use `claude.judgment` through the
 bare launcher at 1M; verify its pin against the resolved role. Do not pass a managed model
-parameter that overrides the launcher pin. `claude.subagent.cheap` is for bounded in-process
-children or permitted headless one-shots, never full panes, synthesis, or PR-gating reviews.
+parameter that overrides the launcher pin. `claude.subagent.cheap` never runs a full pane (canon #5);
+what it may take: `/agent-routing` § Cheap sub-agents.
 Resolve from the golems checkout with `node scripts/model-roles.mjs <role> --field alias`.
 Choose effort per `/large-plan` phase with a why and pass it explicitly at dispatch.
 

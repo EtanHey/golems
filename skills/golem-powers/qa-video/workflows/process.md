@@ -24,7 +24,7 @@ command reference and troubleshooting notes.
 
 ## Execution Contract: Agent-Owned Iterative Loop
 
-Default pipeline: one `claude.judgment` judge, a delegate child of the requesting seat, for QA/debrief/review
+Default pipeline: one judge, a delegate child of the requesting seat, for QA/debrief/review
 (on the machine holding the recording; SKILL.md § Execution routing gives the exact calls), and
 `Agent(video-gems)` for gems. The judge is "the QA seat" and "you" below. It runs the packaged
 extraction scripts in its **own shell** (a script, not a read), then gathers: gatherers read every

@@ -145,14 +145,95 @@ function compareCanonDrift(options = {}) {
 
 const routingHome = "routing lives in /agent-routing; models in standards/model-roles.json";
 
-export function scanRouting(text, filePath, offset = 0) {
+// Skill instruction files (--routing-scan) get the wider rules below; the canon block keeps
+// the base rules. Each rule is [name, anchor, extra clause test]; the anchor's line is reported.
+// Letters outside escapes and classes match either case, so the verbs stay case-blind while vendor stays exact.
+const anyCase = source => source.replace(/\\.|\[[^\]]*\]|[a-z]/g, part => /^[a-z]$/.test(part) ? `[${part}${part.toUpperCase()}]` : part);
+// Case matters: "the cursor targets" or "sol" in prose is not a vendor; role ids stay lowercase.
+const vendor = /\b(?:Claude|Codex|Cursor|Gemini|Grok|Neon|Antigravity|Opus|Sonnet|Haiku|Fable|Sol|Astra|Terra|Luna|Hydrogen|Argon|Daybreak|CLAUDE|CODEX|CURSOR|GEMINI|GROK|NEON|claude|codex|gemini|agy|cursor(?=\.[a-z]))\b/;
+const count = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)`;
+const crew = String.raw`(?:workers?|child(?:ren)?|seats?|leads?|lead tracks?|sub-?agents?|reviewers?|slots?|agents?)`;
+const skillRules = [
+  ["builder or gatherer", /\b(?:builds|builders?|\w+-built|built by|gather(?:s|ers?|ed|ing)?|recons?(?!-))\b/gi, clause => vendor.test(clause)],
+  ["role given work", /\b(?:claude|codex|gemini|cursor)\.[a-z]+(?:\.[a-z]+)*\b/g,
+    clause => /\b(?:build\w*|plumbing|record(?:er|ers|ing)|tester|readers?|verifiers?|judges?|gather\w*|taste|recon\w*)\b/i.test(clause)],
+  ["work sent to a vendor", new RegExp(anyCase(String.raw`\b(?:delegat\w*|rout(?:e|es|ed|ing)|goes|hand(?:s|ed)?|dispatch(?:es|ed)?)\b(?:\s+[\w/'-]+){0,6}?\s+to\s+(?:(?:a|an|the|one|fresh|new|cheap|visible)\s+)*`) + vendor.source, "g"), () => true],
+  ["worker cap", new RegExp(String.raw`(?:\b(?:at most|max(?:imum)?|up to|no more than)\s+|≤\s*|<=\s*)${count}\s+(?:[\w.\`-]+\s+){0,3}${crew}\b|\b${count}[- ](?:worker|seat|lead|child|reviewer)[- ]cap\b|\b${count}\s+(?:[\w.\`-]+\s+){0,2}${crew}\s+(?:at once|at a time|in parallel|concurrently)\b`, "gi"), () => true],
+  ["pool use", /\b(?:pools?|quotas?|allowance)\b|usage\.json|\b(?:weekly|5-hour|five-hour) (?:window|meter|room)\b/gi, clause => vendor.test(clause)],
+  ["effort per vendor", /\bat (?:low|medium|high|xhigh)\b|\b(?:low|medium|high|xhigh|max)[- ](?:effort|reasoning)\b|\beffort[\s:=]+["'`]?(?:low|medium|high|xhigh|max)\b|\bxhigh\b/gi, clause => vendor.test(clause)],
+  ["effort per vendor", /\beffort (?:caps?|ladder)\b/gi, clause => vendor.test(clause), "named"],
+];
+// A pointer sentence may name a topic ("Codex effort caps: /agent-routing ...") but never a
+// concrete cap or effort level: only these rules stay on inside it.
+const concreteInPointer = new Set(["worker cap", "effort per vendor"]);
+// A line that says it is history, or a quote under such a line, records the past, not a live route.
+// Evidence and Why lines count only when they open the line ("Evidence (...):", "Why: ...").
+const historical = /\b(?:historical|history|superseded|withdrawn)\b|^\s*(?:[-*>]\s*)?\**(?:evidence\b|why:)/i;
+const pointer = /\/agent-routing\b|agent-routing\/SKILL\.md/;
+// Recorded data (eval results, fixtures, vendored skills) is not a live instruction.
+const dataPath = /\/(?:evals|fixtures)\/|\/skills\/vendor\//;
+
+function skillText(text) {
+  // Blank out what the wider rules never read: frontmatter, fences, inline code (role ids stay),
+  // history lines and quotes under them. Lengths are kept so offsets still map to lines.
+  const blank = s => s.replace(/[^\n]/g, " ");
+  const lines = text.split("\n");
+  let fence = null, quotedHistory = false, front = lines[0] === "---";
+  return lines.map((line, index) => {
+    if (front) { if (index > 0 && line === "---") front = false; return blank(line); }
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence) { if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null; return blank(line); }
+    if (marker) { fence = marker[1]; return blank(line); }
+    const quote = /^\s*>/.test(line);
+    if (!quote && line.trim()) quotedHistory = historical.test(line); // a blank line keeps the quote's intro
+    if (historical.test(line) || (quote && quotedHistory)) return blank(line);
+    // A command, path, flag or assignment in backticks is run-time text; a lone word or number
+    // (a role id, `4`, `xhigh`) is read as prose so a policy literal cannot hide in backticks.
+    return line.replace(/`([^`\n]*)`/g, (span, inner) =>
+      /^[A-Za-z0-9][\w.+-]*$/.test(inner) && !inner.includes("_") && !/\.(?:md|json|jsonl|m?js|ts|py|sh|toml|ya?ml|txt)$/i.test(inner) ? ` ${inner} ` : blank(span));
+  }).join("\n");
+}
+
+// Sentences for the wider rules: a block line (table row, heading, list item, quote) or a blank
+// line starts a new one; a sentence end needs following space, so `usage.json` stays whole.
+function skillClauses(text) {
+  const clauses = [];
+  let start = 0;
+  const lines = text.split("\n");
+  let index = 0;
+  lines.forEach((line, i) => {
+    const next = lines[i + 1];
+    const breaks = next === undefined || !next.trim() || !line.trim() || /^\s*(?:\||#|[-*+]\s|\d+[.)]\s|>)/.test(next);
+    index += line.length + 1;
+    if (breaks) { clauses.push(...splitSentences(text.slice(start, index), start)); start = index; }
+  });
+  return clauses;
+}
+function splitSentences(block, base) {
+  const out = [];
+  let start = 0;
+  for (const end of block.matchAll(/[.;!?](?=\s|$)/g)) {
+    out.push({ text: block.slice(start, end.index + 1), index: base + start });
+    start = end.index + 1;
+  }
+  if (block.slice(start).trim()) out.push({ text: block.slice(start), index: base + start });
+  return out;
+}
+
+export function scanRouting(text, filePath, offset = 0, { skill = false } = {}) {
   const normalized = canonicalPath(filePath).replaceAll("\\", "/");
   if (/\/skills\/golem-powers\/agent-routing\//.test(normalized) ||
       /\/standards\/model-roles[^/]*\.json$/.test(normalized)) return [];
   const hits = new Map();
-  const add = (index) => {
-    const line = text.slice(0, index).split("\n").length + offset;
-    hits.set(line, { path: filePath, line, message: `${filePath}:${line}: ${routingHome}` });
+  const lineOf = index => text.slice(0, index).split("\n").length;
+  const add = (index, rule) => {
+    const line = lineOf(index) + offset;
+    const hit = hits.get(line) ?? { path: filePath, line, message: `${filePath}:${line}: ${routingHome}`, rules: [] };
+    if (rule && !hit.rules.includes(rule)) {
+      hit.rules.push(rule);
+      hit.message = `${filePath}:${line}: restated route (${hit.rules.join(", ")}); ${routingHome}`;
+    }
+    hits.set(line, hit);
   };
   const models = /\b(?:Opus|Sonnet|Haiku|Fable|Sol|Astra|Luna|Terra|Daybreak)\b|\bgpt-\d|\bclaude-(?:opus|sonnet|haiku|fable)\b|\bBlue\b(?=[^\n.;]*\bmodel\b)|\bmodel\b[^\n.;]*\bBlue\b/gi;
   for (const match of text.matchAll(models)) add(match.index);
@@ -163,7 +244,25 @@ export function scanRouting(text, filePath, offset = 0) {
       add(clause.index + actor.index);
     }
   }
-  return [...hits.values()].sort((a, b) => a.line - b.line);
+  if (skill && !dataPath.test(normalized)) {
+    for (const clause of skillClauses(skillText(text))) {
+      // A sentence that points at /agent-routing is the legal pointer, not a restatement,
+      // unless it also states a concrete cap or effort level.
+      const pointing = pointer.test(text.slice(clause.index, clause.index + clause.text.length));
+      const actor = vendor.exec(clause.text);
+      // A role id such as codex.implement or gemini.gather.text names a role; its own words
+      // (implement, gather, verifier) do not say who does a kind of work. Same length keeps offsets.
+      const words = clause.text.replace(/\b(claude|codex|gemini|cursor)(\.[a-z]+(?:\.[a-z]+)*)/g,
+        (_, name, rest) => name + " ".repeat(rest.length));
+      if (!pointing && actor && /\b(?:implement\w*|review\w*)\b/i.test(words)) add(clause.index + actor.index, "builder or reviewer");
+      for (const [rule, anchor, also, named] of skillRules) {
+        if (pointing && (named || !concreteInPointer.has(rule))) continue;
+        const subject = rule === "role given work" ? clause.text : words;
+        for (const match of subject.matchAll(anchor)) if (also(words)) add(clause.index + match.index, rule);
+      }
+    }
+  }
+  return [...hits.values()].sort((a, b) => a.line - b.line).map(({ rules, ...hit }) => rules.length ? { ...hit, rules } : hit);
 }
 
 function routingAllowlist(options) {
@@ -176,10 +275,10 @@ function routingAllowlist(options) {
         row.file.split("/").some(part => part === ".." || part === "." || !part) || row.file.includes("\\") ||
         typeof row.marker !== "string" || !row.marker.trim() || /[\r\n]/.test(row.marker) ||
         row.marker !== row.marker.trim() || typeof row.reason !== "string" || !row.reason.trim() ||
-        !["POINTER", "DATA", "FUNCTIONAL", "FALSE POSITIVE"].includes(row.class) ||
+        !["MOVE", "DATA", "FUNCTIONAL", "FALSE POSITIVE"].includes(row.class) ||
         !Number.isSafeInteger(row.count) || row.count < 1 ||
-        (row.class === "POINTER" ? row.tag !== "ssot-sweep" : row.tag !== undefined)) {
-      throw new Error("routing allowlist requires a skill file, exact line marker, reason, class, positive count and POINTER tag ssot-sweep only");
+        (row.class === "MOVE" ? row.tag !== "agent-routing-move" : row.tag !== undefined)) {
+      throw new Error("routing allowlist requires a skill file, exact line marker, reason, class, positive count and MOVE tag agent-routing-move only");
     }
     const key = JSON.stringify([row.file, row.marker]);
     if (seen.has(key)) throw new Error(`routing allowlist duplicate: ${row.file}: ${row.marker}`);
@@ -205,7 +304,7 @@ export function lintCanonDrift(options = {}) {
   for (const filePath of files) {
     const text = readFileSync(filePath, "utf8");
     const lines = text.split("\n");
-    for (const hit of scanRouting(text, filePath)) {
+    for (const hit of scanRouting(text, filePath, 0, { skill: true })) {
       const marker = lines[hit.line - 1].trim();
       const row = allowlist.find(row => row.path === filePath && row.marker === marker && row.used < row.count);
       if (row) {

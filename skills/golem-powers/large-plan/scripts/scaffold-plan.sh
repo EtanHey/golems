@@ -65,7 +65,7 @@ For Claude/Codex, \`default\` means omit the effort flag; do not invent a level.
 Codex phases choose a concrete level for their explicit dispatch flag.
 Low is only for known-output mechanical work; medium suits mechanical splits/refactors.
 High/xhigh suit open-ended implementation, hard debugging or contradictory evidence;
-security uses high. Evidence: skill-creator cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
+security effort: \`/agent-routing\` § Implementation and review. Evidence: skill-creator cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
 Every Codex dispatch passes \`-E\` / \`effort:\` explicitly with the phase's reason.
 Codex caps win over these rungs: \`/agent-routing\` § Codex seats, rule D.
 
