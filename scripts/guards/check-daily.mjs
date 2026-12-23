@@ -74,6 +74,38 @@ function checkAmbiguity() {
   ambiguous(score("refuse"), 2);
 }
 
+function checkCoverage(guards) {
+  const folder = join(dir, "coverage");
+  mkdirSync(folder);
+  for (const guard of guards) writeFileSync(join(folder, guard + "-ledger.jsonl"), "");
+  const ledger = join(folder, "heredoc-guard-ledger.jsonl");
+  const file = join(folder, "rulings.json");
+  const read = (...args) => JSON.parse(runIn(folder, "--account", "coverage", ...args));
+  const verify = (name, result, incomplete, { bad = 0, unmatched = [], right = 1, unresolved = 0 } = {}) => {
+    assert.deepEqual(result.missing, []);
+    assert.equal(result.bad, bad);
+    assert.deepEqual(result.unmatched, unmatched);
+    assert.deepEqual(result.totals, { count: right + unresolved, right, wrong: 0, unresolved });
+    assert.equal(result.incomplete, incomplete, name);
+  };
+  assert.equal(runIn(folder, "--total"), "0");
+  verify("empty day", read(), true, { right: 0 });
+  const line = JSON.stringify({ ts: day + "T09:00:00", rule: "parse-error" });
+  writeFileSync(ledger, line);
+  const pending = read();
+  verify("unresolved alone", pending, true, { right: 0, unresolved: 1 });
+  const ruling = { id: pending.decisions[0].id, expected: "refuse" };
+  const scored = () => read("--rulings", file);
+  writeFileSync(file, JSON.stringify([ruling]));
+  verify("complete day", scored(), false);
+  writeFileSync(ledger, line + "\nbroken");
+  verify("bad line alone", scored(), true, { bad: 1 });
+  writeFileSync(ledger, line);
+  const outside = "0".repeat(64);
+  writeFileSync(file, JSON.stringify([ruling, { id: outside, expected: "allow" }]));
+  verify("unmatched ruling alone", scored(), true, { unmatched: [outside] });
+}
+
 try {
   const lines = new Map([["git-guardian", []], ["human-confirm-gate", []]]);
   for (const [guard, rule, count] of baseline) {
@@ -107,6 +139,7 @@ try {
   assert.equal(short.totals.count, 91);
   assert.throws(() => check(short), assert.AssertionError);
   checkAmbiguity();
+  checkCoverage([...lines.keys(), "block-dangerous-commands"]);
   console.log("Replayed 92 decisions. Rejected a 91-decision undercount.");
 } finally {
   rmSync(dir, { recursive: true });
