@@ -87,17 +87,18 @@ def capture_process_identity(pid: int) -> dict[str, Any]:
 
 def process_identity_alive(identity: dict[str, Any]) -> bool:
     """Return true only for the same live, non-zombie process."""
+    recovery = 'Set "process": null only after confirming the original worker exited, then retry.'
     if not isinstance(identity, dict):
-        raise CodexWorkflowError("malformed process identity: expected an object")
+        raise CodexWorkflowError(f"malformed process identity: expected an object. {recovery}")
     raw_pid = identity.get("pid")
     if type(raw_pid) not in (int, str):
-        raise CodexWorkflowError("malformed process identity: expected a positive PID")
+        raise CodexWorkflowError(f"malformed process identity: expected a positive PID. {recovery}")
     try:
         pid = int(raw_pid)
     except ValueError as exc:
-        raise CodexWorkflowError("malformed process identity: expected a positive PID") from exc
+        raise CodexWorkflowError(f"malformed process identity: expected a positive PID. {recovery}") from exc
     if not 0 < pid <= 2**31 - 1:
-        raise CodexWorkflowError("malformed process identity: PID out of range")
+        raise CodexWorkflowError(f"malformed process identity: PID out of range. {recovery}")
     kind = identity.get("start_kind")
     # An unobserved launch records only the PID and kind so a confirmed exit
     # can still be detected.
@@ -105,7 +106,9 @@ def process_identity_alive(identity: dict[str, Any]) -> bool:
         for field in ("command", "start_time"):
             value = identity.get(field)
             if not isinstance(value, str) or not value:
-                raise CodexWorkflowError(f"malformed process identity for PID {pid}: missing or invalid {field}")
+                raise CodexWorkflowError(
+                    f"malformed process identity for PID {pid}: missing or invalid {field}. {recovery}"
+                )
     try:
         current = capture_process_identity(pid)
     except _ProcessNotObservable:

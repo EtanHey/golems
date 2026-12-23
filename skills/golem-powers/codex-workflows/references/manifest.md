@@ -67,8 +67,17 @@ inspect process state and macOS start time with
 `-o command=` to compare the full command with the manifest entry. On Linux,
 count the fields of `/proc/<pid>/stat` after the last `)` because the process
 name can contain spaces. State is the first field after it and start ticks are
-the twentieth (field 22 overall). Correct the entry only after you can verify
-which process belongs to the worker or confirm that the original exited.
+the twentieth (field 22 overall).
+
+To reconcile a worker's `process` entry:
+
+- If you have confirmed the original worker exited, set `"process": null`
+  and run the same command again. Check first: setting it to `null` while the
+  worker is still alive lets the tool treat it as finished.
+- If the original worker is still running, leave the entry alone or fill in
+  all five fields from the verified process: `pid`, `stat`, `start_time`,
+  `start_kind`, and `command`. Use the platform-specific start field and
+  kind described above.
 
 `preparing` records include the launcher's `preparation_process` identity. Watch
 waits while that owner is alive; a dead or missing owner (including legacy records)

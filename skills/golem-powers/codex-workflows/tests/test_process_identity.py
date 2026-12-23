@@ -290,7 +290,9 @@ def test_watch_reports_finalization_and_identity_errors(
     assert "worker b-unobserved: unsupported process identity kind" in result.stderr
 
 
-@pytest.mark.parametrize("invalid", [{"pid": "abc"}, {}, {"pid": 1}, []])
+@pytest.mark.parametrize("invalid", [
+    {"pid": "abc"}, {}, {"pid": 1}, [], {"pid": 0, "start_kind": "unobserved"},
+])
 def test_watch_keeps_malformed_identity(workflow, tmp_path, invalid):
     manifest = tmp_path / "manifest.json"
     log = tmp_path / "worker.log"
@@ -311,6 +313,7 @@ def test_watch_keeps_malformed_identity(workflow, tmp_path, invalid):
     assert result.returncode == 1
     assert after == before
     assert "worker malformed: malformed process identity" in result.stderr
+    assert 'Set "process": null only after confirming the original worker exited' in result.stderr
 
 
 def test_harvest_process_read_failure_advises_retry(workflow, live_pid, tmp_path):
