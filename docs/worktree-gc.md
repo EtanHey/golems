@@ -1,5 +1,15 @@
 # Worktree cleanup safety
 
+## Keep a worktree until a deadline
+
+In the private Git directory (`git rev-parse --absolute-git-dir`), set
+`golems-keep.json` fields `who` (owner), `why` (reason) and `expires`
+(UTC `YYYY-MM-DDTHH:MM:SSZ`, at most 14 days ahead).
+
+Nightly GC, fleet sweeping and closeout, lifecycle retirement, `trim-builds`
+and `settle-worktree` honor the marker. Active, malformed or unreadable markers
+stop trimming and filing at settle. Expiry is reported and normal checks resume.
+
 ## Close one owned worktree
 
 After merge and after all consumers release, the authorized parent runs

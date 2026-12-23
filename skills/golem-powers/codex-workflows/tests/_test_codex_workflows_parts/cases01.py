@@ -1,5 +1,20 @@
 from .common import *  # noqa: F403
 
+
+def exited_identity(module, marker):
+    # Keep the child alive until its identity is sampled. The unique argument
+    # also distinguishes it from another copy of the shell if its PID is reused.
+    with subprocess.Popen(
+        ["/bin/sh", "-c", "read -r line", str(marker)], stdin=subprocess.PIPE, env={},
+    ) as child:
+        try:
+            identity = module.capture_process_identity(child.pid)
+        finally:
+            child.stdin.close()
+            child.wait(timeout=5)
+    return identity
+
+
 class Cases01:
     def test_discovers_master_from_remote_show_instead_of_assuming_main(self):
         module = load_module()
@@ -201,14 +216,13 @@ class Cases01:
             ]
         )
 
+        identity = exited_identity(module, path)
         verdict = module.verify_launch(
-            pid=999999,
-            log_path=path,
-            initial_size=0,
-            timeout=0,
+            pid=identity["pid"], identity=identity, log_path=path, initial_size=0, timeout=0,
         )
 
         self.assertTrue(verdict["ok"])
+        self.assertEqual(verdict["state"], "completed_fast")
         self.assertEqual(verdict["evidence"], "codex_event")
 
 
@@ -217,11 +231,9 @@ class Cases01:
         path = self.temp_dir / "fetch-failure.log"
         path.write_text("fatal: couldn't find remote ref main\n", encoding="utf-8")
 
+        identity = exited_identity(module, path)
         verdict = module.verify_launch(
-            pid=999999,
-            log_path=path,
-            initial_size=0,
-            timeout=0,
+            pid=identity["pid"], identity=identity, log_path=path, initial_size=0, timeout=0,
         )
 
         self.assertFalse(verdict["ok"])
@@ -233,11 +245,9 @@ class Cases01:
         path = self.temp_dir / "unrelated.log"
         path.write_text('{"status":"TASK_DONE"}\n', encoding="utf-8")
 
+        identity = exited_identity(module, path)
         verdict = module.verify_launch(
-            pid=999999,
-            log_path=path,
-            initial_size=0,
-            timeout=0,
+            pid=identity["pid"], identity=identity, log_path=path, initial_size=0, timeout=0,
         )
 
         self.assertFalse(verdict["ok"])
