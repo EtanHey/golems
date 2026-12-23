@@ -427,6 +427,8 @@ def test_near_argmax_native_response_is_complete(spawn, reserve):
         if not executable.exists():
             executable = Path(sys.executable).resolve()
         link = target / 'python'
+        # One spare byte cannot fit both a separator and a directory name.
+        assert len(os.fsencode(link)) >= limit - 1
         link.symlink_to(executable)
         args = [b'p', b'-c', READY, b'x' * (os.sysconf('SC_ARG_MAX') - len(READY) - reserve)]
         launcher = r'''
