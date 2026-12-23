@@ -8,7 +8,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 // SKILL_RECIPES_SCRIPT points the suite at another copy of the script, so the
 // same tests can be shown failing on an older revision.
 const script = process.env.SKILL_RECIPES_SCRIPT ?? path.join(repo, "scripts/guards/skill-recipes.mjs");
-const { blockCommands, fillPlaceholders, shellBlocks } = await import(script);
+const { blockCommands, fillPlaceholders, shellBlocks, verdict } = await import(script);
 const fixtures = path.join(repo, "scripts/guards/fixtures/skill-recipes");
 const scratch = path.join(repo, "docs.local", "skill-recipes-tests");
 mkdirSync(scratch, { recursive: true });
@@ -51,6 +51,32 @@ test("a shell fence inside a blockquote counts", () => {
 test("a shell fence shown inside a longer fence is not a shell block", () => {
   const md = ["````text", "```bash", "pgrep -fl shown-only", "```", "````", "```bash", "echo real", "```"].join("\n");
   expect(commandsOf(md)).toEqual(["echo real"]);
+});
+
+test("a quoted text fence ends when the quote ends, so a real bash block after it counts", () => {
+  const md = ["> ```text", "> shown only", "", "```bash", "echo real", "```"].join("\n");
+  expect(commandsOf(md)).toEqual(["echo real"]);
+});
+
+test("a quoted shell fence ends when the quote ends and keeps its own lines", () => {
+  const md = ["> ```bash", "> pgrep -f a", "plain text", "```bash", "echo b", "```"].join("\n");
+  expect(shellBlocks(md).map(b => blockCommands(b).map(c => c.command))).toEqual([["pgrep -f a"], ["echo b"]]);
+});
+
+test("a body line starting with > in an unquoted shell block stays code", () => {
+  const md = ["```bash", "cat <<EOF > note.txt", "> quoted line", "EOF", "```"].join("\n");
+  expect(commandsOf(md)).toEqual(["cat <<EOF > note.txt\n> quoted line\nEOF"]);
+});
+
+// Only a plain-object answer with known decision values can be an allow.
+test("an exit-0 answer that is not a plain object or has an unknown decision is a hook error", () => {
+  expect(verdict(0, "{}").verdict).toBe("allowed");
+  for (const body of ["[]", "5", '{"decision":"approve"}', '{"hookSpecificOutput":{"permissionDecision":"allow"}}',
+    '{"hookSpecificOutput":"deny"}', '{"hookSpecificOutput":[]}']) {
+    expect([body, verdict(0, body).verdict]).toEqual([body, "error"]);
+  }
+  expect(verdict(0, '{"decision":"block","reason":"r"}').verdict).toBe("refused");
+  expect(verdict(2, "[]").verdict).toBe("refused");
 });
 
 // C3: heredoc bodies are data; comments are not code.

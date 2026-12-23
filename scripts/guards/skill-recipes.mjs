@@ -72,25 +72,41 @@ function markdownFiles(dir, out = []) {
   return out;
 }
 
+// How many blockquote markers (`>`) a line starts with.
+const quoteDepth = line => (BLOCKQUOTE.exec(line)?.[0].match(/>/g) ?? []).length;
+// The line with its first `depth` blockquote markers removed.
+function unquote(line, depth) {
+  let rest = line;
+  for (let d = 0; d < depth; d++) rest = rest.replace(/^[ \t]{0,3}>[ \t]?/, "");
+  return rest;
+}
+
 // Fenced shell blocks: [{line, lines: [{n, text}]}], line numbers 1-based.
-// A fence closes on the same character, at least as long, with nothing after it.
+// A fence closes on the same character, at least as long, with nothing after
+// it. A fence opened inside a blockquote also ends at the first line that no
+// longer carries that quote prefix; that line is then read as a new line. Only
+// a fence opened inside a quote has `>` markers removed from its body, so a
+// body line starting with `>` in an unquoted block stays code.
 export function shellBlocks(text) {
   const blocks = [];
   let open = null;
+  const close = () => { if (open.block) blocks.push(open.block); open = null; };
   text.split("\n").forEach((raw, i) => {
-    const line = raw.replace(BLOCKQUOTE, "");
-    const fence = FENCE.exec(line);
+    if (open && open.depth > 0 && quoteDepth(raw) < open.depth) close();
     if (open) {
-      const closes = fence && fence[2][0] === open.char && fence[2].length >= open.len && fence[3].trim() === "";
-      if (closes) { if (open.block) blocks.push(open.block); open = null; return; }
+      const line = unquote(raw, open.depth);
+      const fence = FENCE.exec(line);
+      if (fence && fence[2][0] === open.char && fence[2].length >= open.len && fence[3].trim() === "") { close(); return; }
       if (open.block) {
         const body = line.startsWith(open.indent) ? line.slice(open.indent.length) : line.trimStart();
         open.block.lines.push({ n: i + 1, text: body });
       }
       return;
     }
+    const depth = quoteDepth(raw);
+    const fence = FENCE.exec(unquote(raw, depth));
     if (!fence || (fence[2][0] === "`" && fence[3].includes("`"))) return;
-    open = { char: fence[2][0], len: fence[2].length, indent: fence[1],
+    open = { char: fence[2][0], len: fence[2].length, indent: fence[1], depth,
       block: SHELL_INFO.test(fence[3]) ? { line: i + 1, lines: [] } : null };
   });
   if (open?.block) blocks.push(open.block);
@@ -219,18 +235,33 @@ export function collect(skillsDir) {
   return recipes;
 }
 
+// The only decision values the four guards write (checked in their hooks):
+// `decision: "block"` and `hookSpecificOutput.permissionDecision: "deny"`.
+// Any other value is a hook error, never an allow.
+const KNOWN_DECISION = new Set(["block"]);
+const KNOWN_PERMISSION = new Set(["deny"]);
+const plainObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
+
 // One hook answer: {verdict: "refused" | "allowed" | "error", reason}.
+// Exit 2 is a refusal whatever the body says.
 export function verdict(code, stdout) {
   const text = stdout.trim();
-  let parsed = null;
-  try { parsed = JSON.parse(text.split("\n").pop()); } catch { parsed = null; }
+  let parsed;
+  try { parsed = JSON.parse(text.split("\n").pop()); } catch { parsed = undefined; }
   if (code !== 0 && code !== 2) return { verdict: "error", reason: `hook error: exit ${code}` };
-  if (parsed === null || typeof parsed !== "object") {
-    return code === 2 ? { verdict: "refused", reason: "exit 2" } : { verdict: "error", reason: "hook error: unreadable answer" };
+  const answer = plainObject(parsed) ? parsed : null;
+  const hso = answer && "hookSpecificOutput" in answer ? answer.hookSpecificOutput : {};
+  const reason = (answer && (answer.reason || (plainObject(hso) && hso.permissionDecisionReason))) || "";
+  if (code === 2) return { verdict: "refused", reason: reason || "exit 2" };
+  if (!answer) return { verdict: "error", reason: "hook error: answer is not a JSON object" };
+  if (!plainObject(hso)) return { verdict: "error", reason: "hook error: hookSpecificOutput is not an object" };
+  if ("decision" in answer && !KNOWN_DECISION.has(answer.decision)) {
+    return { verdict: "error", reason: `hook error: unknown decision ${JSON.stringify(answer.decision)}` };
   }
-  const hso = parsed.hookSpecificOutput ?? {};
-  const reason = parsed.reason || hso.permissionDecisionReason || "";
-  if (code === 2 || parsed.decision === "block" || hso.permissionDecision === "deny") return { verdict: "refused", reason: reason || `exit ${code}` };
+  if ("permissionDecision" in hso && !KNOWN_PERMISSION.has(hso.permissionDecision)) {
+    return { verdict: "error", reason: `hook error: unknown permissionDecision ${JSON.stringify(hso.permissionDecision)}` };
+  }
+  if (answer.decision === "block" || hso.permissionDecision === "deny") return { verdict: "refused", reason: reason || "exit 0" };
   const advisory = [hso.additionalContext, parsed.systemMessage].filter(Boolean).join(" ");
   if (/hook error|could not (run|check)|couldn't (run|check)/i.test(advisory)) return { verdict: "error", reason: `hook error advisory: ${advisory}` };
   return { verdict: "allowed" };
