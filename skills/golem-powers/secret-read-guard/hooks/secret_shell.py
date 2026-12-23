@@ -115,6 +115,7 @@ _AG = _spec(("-A", "-B", "-C", "-G", "-m", "--depth", "--file-search-regex", "--
             always_recursive=True)
 # No quiet form: `sed -i '' 'w /dev/stdout' f` prints from an in-place edit.
 _SED = _spec(("-l",), (), True, ("-e", "--expression"), ("-f", "--file"), prog_files=("-f", "--file"))
+_BSD_SED = {**_SED, "values": frozenset(("-i", "-I"))}
 _AWK = _spec(("-F", "-v", "--assign", "--field-separator"), (), True, (), ("-f", "--file"),
              prog_files=("-f", "--file"))
 _JQ = _spec(("--indent", "-L"), (), True, (), ("-f", "--from-file"),
@@ -378,6 +379,10 @@ def _expand_vars(ctx, word, cwds, depth=0):
     return out
 
 
+class _SedLiteral(str):
+    """Single-quoted sed text that another dialect may treat as a file."""
+
+
 def _word_patterns(ctx, word, cwds):
     """[(absolute path, has glob)] a word names before pathname expansion, or
     None when it only exists at run time."""
@@ -385,6 +390,11 @@ def _word_patterns(ctx, word, cwds):
         return None
     if not isinstance(word, str) or not word:
         return []
+    if isinstance(word, _SedLiteral):
+        bases = [""] if os.path.isabs(word) else cwds
+        if None in bases:
+            return None
+        return [(os.path.normpath(os.path.join(base, word)), False) for base in bases]
     if word.startswith("~"):
         if word == "~" or word.startswith("~/"):
             word = ctx.home + word[1:]
@@ -423,6 +433,19 @@ def resolve(ctx, word, cwds):
         else:
             out.append(path)
     return out
+
+
+def _printer_inputs(ctx, cmd, spec, words, targets=None):
+    if spec is not _SED:
+        return _option_parse(spec, words, targets)
+    # GNU -i takes only an attached suffix. BSD -i/-I consume the next
+    # word too, even when empty. Check every possible input on either host.
+    files, _, _ = _option_parse(_SED, words)
+    if cmd == "sed":
+        files += _option_parse(_BSD_SED, words)[0]
+    literal = ctx.parser._tokens._SingleQuotedWord
+    return [(_SedLiteral(_unmark_braces(ctx, w)) if isinstance(w, literal) else w)
+            for w in files], False, False
 
 
 def _option_parse(spec, words, targets=None):
@@ -474,6 +497,8 @@ def _option_parse(spec, words, targets=None):
                 quiet = True
             for j, char in enumerate(word[1:], 1):
                 flag = "-" + char
+                if spec is _SED and flag == "-i":
+                    break  # The rest of the cluster is a GNU backup suffix.
                 if flag in spec["quiet"] and "=" not in word:  # -color=never is no count flag
                     quiet = True
                 if flag in spec["recursive"]:
@@ -827,7 +852,7 @@ def _private_reason(ctx, cmd, raw, args, redirects, cwds):
     spec = PRINTERS.get(cmd)
     if spec is not None:
         targets = []
-        files, _quiet, recursive = _option_parse(spec, args, targets)
+        files, _quiet, recursive = _printer_inputs(ctx, cmd, spec, args, targets)
         for word in files:
             reason = _private_paths_reason(ctx, word, cwds, f"{cmd} {word}")
             if reason:
@@ -1330,7 +1355,17 @@ def _code_element(toks, i):
     return "".join(parts) if parts else None, i
 
 
-def _code_call(toks, i):
+def _python_keyword(toks, i):
+    """The tokenizer keeps '=' attached to adjacent words, but not strings."""
+    kind, name, _ = toks[i]
+    if kind != "word":
+        return False
+    if name.isidentifier() and i + 1 < len(toks) and toks[i + 1][0] == "word":
+        return bool(re.match(r"=(?!=)", toks[i + 1][1]))
+    return bool(re.match(r"\w+=(?!=)", name))
+
+
+def _code_call(toks, i, *, python_process=False):
     """The command a call runs, its arguments starting at toks[i]: ("shell", text),
     ("argv", words), or None when the program is not a literal (a variable)."""
     if i < len(toks) and toks[i][0] == "word" and re.fullmatch(r"\w+=", toks[i][1]):
@@ -1347,19 +1382,26 @@ def _code_call(toks, i):
         return None
     if not in_list and re.search(r"\s|[;&|<>$`]", program):
         return "shell", program
+    # A method named run may take (program, *args). Preserve the full argv
+    # unless every argument after the command is a Python keyword option.
+    single_command = python_process and not in_list
     words, depth = [program], 1 if in_list else 0
     while i < len(toks):
         kind, value, _ = toks[i]
         if kind == "punct" and value == ",":
             i += 1
         elif kind == "punct" and value == "[" and not in_list and depth == 0:
+            single_command = False
             depth, i = 1, i + 1
         elif kind == "punct" and value in (")", "]", "}", ";"):
             break
         else:
+            single_command = single_command and _python_keyword(toks, i)
             word, i = _code_element(toks, i)
             if word is not None:
                 words.append(word)
+    if single_command:
+        return "shell", program
     # os.execvp('gh', ['gh', 'auth', 'token']): the list repeats argv[0].
     if not in_list and len(words) > 1 and os.path.basename(words[1]) == os.path.basename(program):
         del words[1]
@@ -1421,8 +1463,11 @@ def _code_exec_reason(ctx, text, cwds, depth):
 
     # Ruby, Perl and PHP run backticks, %x{} and qx{} as shell; in JavaScript
     # a backtick is a template string. Unknown interpreter: judged as shell.
-    shell_texts = _qx_bodies(plain)
-    if not re.match(r"(node|nodejs|bun|deno|ts-node|tsx)$", lang):
+    # Python comments and strings can contain Markdown or examples of
+    # other languages. Only actual process calls below supply shell text.
+    python = _entry_family(lang) == "python"
+    shell_texts = [] if python else _qx_bodies(plain)
+    if not python and not re.match(r"(node|nodejs|bun|deno|ts-node|tsx)$", lang):
         shell_texts += [value for kind, value, start in toks
                         if kind == "str" and plain[start:start + 3].lstrip("rRbBuUfF")[:1] == "`"]
     for shell_text in shell_texts:
@@ -1446,7 +1491,8 @@ def _code_exec_reason(ctx, text, cwds, depth):
         bare = nxt is not None and nxt[0] == "str"
         if name in EXEC_NAMES and (paren or bare):
             # system("gh", "auth"), and paren-less Ruby/Perl: system "gh", "auth", "token"
-            call = _code_call(toks, k + 2 if paren else k + 1)
+            process = python and name in ("run", "call", "check_call", "check_output", "Popen", "popen", "system")
+            call = _code_call(toks, k + 2 if paren else k + 1, python_process=process)
             if call is None:
                 unparsed = True
                 continue
@@ -2208,7 +2254,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         var = _protected_var_name(ctx, args)
         if var:
             return REASON_ENV.format(what=var), cwds, False
-        files, quiet, recursive = _option_parse(spec, args)
+        files, quiet, recursive = _printer_inputs(ctx, cmd, spec, args)
         if quiet:
             return None, cwds, False
         if recursive and not [f for f in files if f is not DYNAMIC]:
