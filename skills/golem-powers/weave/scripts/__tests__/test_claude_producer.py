@@ -94,7 +94,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
     def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=(),
-               encode_row=json.dumps, folders=None):
+               encode_row=json.dumps, folders=None, pin_cwd="/sample", tools=None):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -104,7 +104,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             rows = [dict(r, isSidechain=True, agentId="a") for r in rows]
         path.write_text("".join(encode_row(row) + "\n" for row in rows))
         config = self.root / "domain"
-        config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"], tools={}, commands={})))
+        config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"],
+                                          tools=tools or {}, commands={})))
         for folder, args in [("prior", []), ("domain-out", ["--domain", "sample", "--as-of", END,
                                                            "--domain-config", config])]:
             subprocess.run([sys.executable, "-B", S / "condense.py", "inventory-census",
@@ -121,7 +122,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             coverage.write_text(json.dumps(dict(json.loads(coverage.read_bytes()), sha256=digest(units))))
         pin = self.root / "pin"
         prior = self.root / "prior/session-inventory.jsonl"
-        info = dict(unit="U0001", unit_id=unit["unit_id"], cwd="/sample", domain="sample",
+        info = dict(unit="U0001", unit_id=unit["unit_id"], cwd=pin_cwd, domain="sample",
                     inventory=str(inv), coverage_sha256=digest(inv / "coverage.json"),
                     edges_sha256=digest(inv / "edges.jsonl"), prior=str(prior), prior_sha256=digest(prior),
                     scripts={p.name: digest(p) for p in (S / (n+".py") for n in SCRIPTS) if p.exists()},
@@ -977,6 +978,30 @@ print(obj if"""))
         self.assertNotIn(b"/elsewhere", self.stdout)
         self.assertNotIn("moves", self.report)
         self.assertNotIn("folder_rows", self.report)
+
+    def test_folder_pin_absent(self):
+        self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders="any",
+                    pin_cwd="/never-visited", reason="other_cwd")
+        for path in (b"/never-visited", b"/sample", b"/elsewhere"):
+            self.assertNotIn(path, self.stdout)
+
+    def test_folder_pin_once(self):
+        events = self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders="any", pin_cwd="/elsewhere")
+        self.assertEqual([e["text"] for e in events], ["garden", "rain"])
+
+    def test_no_observed_folders(self):
+        # Select by tool so the census needs no working directory.
+        call = dict(type="tool_use", id="a", name="lookup", input={})
+        rows = [message("assistant", [call]), message("user", [dict(type="tool_result", tool_use_id="a",
+                                                                   content="sun")])]
+        for row in rows:
+            del row["cwd"]
+        baseline = self.invoke(*rows, tools={"lookup": "build"})
+        self.output = self.output.with_name("opt-in")
+        self.assertEqual(self.invoke(*rows, tools={"lookup": "build"}, folders="any"), baseline)
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertEqual(checks["moves"], [])
+        self.assertEqual(checks["folder_rows"], {})
 
     def test_folder_holds(self):
         self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders=True, reason="scope")

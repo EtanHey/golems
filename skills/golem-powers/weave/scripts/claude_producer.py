@@ -822,6 +822,8 @@ def project_pin(unit, copy, old, info, counts):
     need("folders" not in info or info["folders"] == "any", "scope")
     history = FolderHistory() if "folders" in info else None
     projected, links = project(unit, copy, old, info["cwd"], counts, history=history)
+    if history is not None and history.rows:
+        need(info["cwd"] in history.rows, "other_cwd")
     private = {} if history is None else dict(moves=history.moves, folder_rows=history.rows)
     return projected, links, private
 
