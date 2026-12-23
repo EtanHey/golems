@@ -295,7 +295,7 @@ def cleanup_worker(
     except KeyError as exc:
         raise CodexWorkflowError(f"worker not found: {worker_name}") from exc
     identity = worker.get("process")
-    if isinstance(identity, dict) and process_identity_alive(identity):
+    if identity is not None and process_identity_alive(identity):
         raise CodexWorkflowError(f"worker is still running: {worker_name}")
     if not worker.get("harvested_at"):
         raise CodexWorkflowError(f"harvest required before cleanup: {worker_name}")

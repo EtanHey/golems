@@ -130,7 +130,7 @@ def test_unreadable_linux_identity_is_uncertain_not_dead(workflow, live_pid, tmp
     original_path = workflow._process.Path
     monkeypatch.setattr(workflow._process, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(workflow._process, "Path", lambda value: stat if str(value) == f"/proc/{live_pid}/stat" else original_path(value))
-    with pytest.raises(workflow.CodexWorkflowError, match="cannot read process identity.*reconcile"):
+    with pytest.raises(workflow.CodexWorkflowError, match="cannot read process identity.*run the same command again"):
         workflow.process_identity_alive(identity)
 
 
@@ -192,7 +192,7 @@ def test_watch_preserves_live_worker_when_ps_fails(workflow, tmp_path, finished_
         assert f"cannot read process identity for PID {child.pid}" in result.stderr
         assert workers[finished_name]["status"] == "completed"
         assert live_name in result.stderr
-        assert "run watch again" in result.stderr
+        assert "run the same command again" in result.stderr
         assert worktree.is_dir()
 
         assert subprocess.run(watch, capture_output=True, timeout=5, env=watch_env).returncode == 124
@@ -244,6 +244,92 @@ def test_ps_failure_is_a_process_identity_error(workflow, live_pid, tmp_path, mo
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(workflow.CodexWorkflowError, match=f"cannot read process identity for PID {live_pid}"):
         workflow._ps_value(live_pid, "stat")
+
+
+@pytest.mark.parametrize("missing_name, finished_name", [
+    ("a-missing-log", "c-finished"),
+    ("c-missing-log", "a-finished"),
+], ids=["missing-first", "finished-first"])
+def test_watch_reports_finalization_and_identity_errors(
+    workflow, live_pid, tmp_path, missing_name, finished_name,
+):
+    manifest = tmp_path / "manifest.json"
+    log = tmp_path / "finished.log"
+    log.write_text('{"type":"item.completed","item":{"id":"final","type":"agent_message","text":"TASK_DONE"}}\n'
+                   '{"type":"turn.completed"}\n')
+    with subprocess.Popen(["/bin/sleep", "30"], env={}) as child:
+        try:
+            exited = workflow.capture_process_identity(child.pid)
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+    workflow.create_manifest(manifest, "fixture", str(tmp_path), "lead")
+    workflow.update_worker(manifest, missing_name, {
+        "status": "running", "log": str(tmp_path / "missing.log"), "process": exited,
+    })
+    workflow.update_worker(manifest, finished_name, {
+        "status": "running", "log": str(log), "process": exited,
+    })
+    workflow.update_worker(manifest, "b-unobserved", {
+        "status": "running", "process": {"pid": live_pid, "start_kind": "unobserved"},
+    })
+    before = workflow.load_manifest(manifest)["workers"]
+    result = subprocess.run(
+        [sys.executable, workflow.__file__, "watch", "--manifest", str(manifest), "--timeout", "10"],
+        capture_output=True, text=True, timeout=5, env={"PATH": os.defpath, "HOME": str(tmp_path)},
+    )
+
+    workers = workflow.load_manifest(manifest)["workers"]
+    print(f"watch exit={result.returncode}; {finished_name}={workers[finished_name]['status']}; "
+          f"missing_named={missing_name in result.stderr}; uncertain_named={'b-unobserved' in result.stderr}")
+    assert result.returncode == 1
+    assert workers[missing_name] == before[missing_name]
+    assert workers["b-unobserved"] == before["b-unobserved"]
+    assert workers[finished_name]["status"] == "completed"
+    assert f"worker {missing_name}: could not finalize" in result.stderr
+    assert "worker b-unobserved: unsupported process identity kind" in result.stderr
+
+
+@pytest.mark.parametrize("invalid", [
+    {"pid": "abc"}, {}, {"pid": 1}, [], {"pid": 0, "start_kind": "unobserved"},
+])
+def test_watch_keeps_malformed_identity(workflow, tmp_path, invalid):
+    manifest = tmp_path / "manifest.json"
+    log = tmp_path / "worker.log"
+    log.write_text("")
+    workflow.create_manifest(manifest, "fixture", str(tmp_path), "lead")
+    workflow.update_worker(manifest, "malformed", {
+        "status": "running", "process": invalid, "log": str(log),
+    })
+    before = workflow.load_manifest(manifest)["workers"]
+    result = subprocess.run(
+        [sys.executable, workflow.__file__, "watch", "--manifest", str(manifest), "--timeout", "0"],
+        capture_output=True, text=True, timeout=5, env={"PATH": os.defpath, "HOME": str(tmp_path)},
+    )
+
+    after = workflow.load_manifest(manifest)["workers"]
+    print(f"watch exit={result.returncode}; malformed={after['malformed']['status']}; "
+          f"malformed_named={'worker malformed:' in result.stderr}")
+    assert result.returncode == 1
+    assert after == before
+    assert "worker malformed: malformed process identity" in result.stderr
+    assert 'Set "process": null only after confirming the original worker exited' in result.stderr
+
+
+def test_harvest_process_read_failure_advises_retry(workflow, live_pid, tmp_path):
+    manifest = tmp_path / "manifest.json"
+    workflow.create_manifest(manifest, "fixture", str(tmp_path), "lead")
+    workflow.update_worker(manifest, "worker", {
+        "status": "completed", "process": workflow.capture_process_identity(live_pid),
+    })
+    result = subprocess.run(
+        [sys.executable, workflow.__file__, "harvest", "--manifest", str(manifest)],
+        capture_output=True, text=True, timeout=5, env={"PATH": str(tmp_path), "HOME": str(tmp_path)},
+    )
+
+    print(f"harvest exit={result.returncode}; {result.stderr.strip()}")
+    assert result.returncode == 1
+    assert "run the same command again" in result.stderr
 
 
 def legacy_identity(workflow, pid):

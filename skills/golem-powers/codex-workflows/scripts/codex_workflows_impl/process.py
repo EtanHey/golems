@@ -18,11 +18,14 @@ class _ProcessNotObservable(CodexWorkflowError):
     """The PID disappeared, rather than an identity sample being uncertain."""
 
 
-def _ps_value(pid: int, field: str) -> str:
-    error = (
-        f"cannot read process identity for PID {pid}; run watch again. "
+def _identity_read_error(pid: int) -> CodexWorkflowError:
+    return CodexWorkflowError(
+        f"cannot read process identity for PID {pid}; run the same command again. "
         "If the same worker keeps failing, check its process by hand and correct its manifest entry."
     )
+
+
+def _ps_value(pid: int, field: str) -> str:
     try:
         completed = subprocess.run(
             ["ps", "-p", str(pid), "-o", f"{field}="],
@@ -32,7 +35,7 @@ def _ps_value(pid: int, field: str) -> str:
             env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
         )
     except (OSError, UnicodeError) as exc:
-        raise CodexWorkflowError(error) from exc
+        raise _identity_read_error(pid) from exc
 
     value = completed.stdout.strip()
     if completed.returncode == 0 and value:
@@ -45,8 +48,8 @@ def _ps_value(pid: int, field: str) -> str:
         except ProcessLookupError:
             return ""
         except (OSError, OverflowError) as exc:
-            raise CodexWorkflowError(error) from exc
-    raise CodexWorkflowError(error)
+            raise _identity_read_error(pid) from exc
+    raise _identity_read_error(pid)
 
 
 def _linux_start_ticks(pid: int) -> str:
@@ -62,7 +65,7 @@ def _linux_start_ticks(pid: int) -> str:
     except (FileNotFoundError, ProcessLookupError) as exc:
         raise _ProcessNotObservable(f"process is not observable: {pid}") from exc
     except (OSError, ValueError, IndexError) as exc:
-        raise CodexWorkflowError(f"cannot read process identity for PID {pid}; reconcile the manifest before retrying") from exc
+        raise _identity_read_error(pid) from exc
 
 
 def capture_process_identity(pid: int) -> dict[str, Any]:
@@ -84,13 +87,34 @@ def capture_process_identity(pid: int) -> dict[str, Any]:
 
 def process_identity_alive(identity: dict[str, Any]) -> bool:
     """Return true only for the same live, non-zombie process."""
+    recovery = 'Set "process": null only after confirming the original worker exited, then retry.'
+    if not isinstance(identity, dict):
+        raise CodexWorkflowError(f"malformed process identity: expected an object. {recovery}")
+    raw_pid = identity.get("pid")
+    if type(raw_pid) not in (int, str):
+        raise CodexWorkflowError(f"malformed process identity: expected a positive PID. {recovery}")
     try:
-        current = capture_process_identity(int(identity["pid"]))
-    except (KeyError, TypeError, ValueError, _ProcessNotObservable):
+        pid = int(raw_pid)
+    except ValueError as exc:
+        raise CodexWorkflowError(f"malformed process identity: expected a positive PID. {recovery}") from exc
+    if not 0 < pid <= 2**31 - 1:
+        raise CodexWorkflowError(f"malformed process identity: PID out of range. {recovery}")
+    kind = identity.get("start_kind")
+    # An unobserved launch records only the PID and kind so a confirmed exit
+    # can still be detected.
+    if kind != "unobserved":
+        for field in ("command", "start_time"):
+            value = identity.get(field)
+            if not isinstance(value, str) or not value:
+                raise CodexWorkflowError(
+                    f"malformed process identity for PID {pid}: missing or invalid {field}. {recovery}"
+                )
+    try:
+        current = capture_process_identity(pid)
+    except _ProcessNotObservable:
         return False
     if current["stat"].upper().startswith("Z"):
         return False
-    kind = identity.get("start_kind")
     if kind is not None and kind != current["start_kind"]:
         raise CodexWorkflowError(f"unsupported process identity kind: {kind!r}; reconcile the manifest after verifying worker exit")
     if current["command"] != identity.get("command"):
