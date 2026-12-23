@@ -181,8 +181,9 @@ time.sleep(10)
     def test_refused_native_read_uses_one_ps_fallback(self):
         from unittest.mock import patch
         refused = PermissionError(errno.EPERM, 'proc_pid_rusage failed')
-        live = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read(1)'], stdin=subprocess.PIPE)
-        gone = subprocess.Popen([sys.executable, '-c', 'pass']); gone.wait()
+        live = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read(1)'], stdin=subprocess.PIPE,
+                                env={'PATH': os.defpath, 'LANG': 'C'})
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'], env={'PATH': os.defpath, 'LANG': 'C'}); gone.wait()
         try:
             with patch.object(watchdog, 'physical_footprint', side_effect=refused):
                 size, metric = watchdog.read_memory(live.pid)
@@ -205,7 +206,7 @@ time.sleep(10)
             live.communicate(b'x', timeout=10)
 
     def test_exited_process_is_skipped_not_failed(self):
-        gone = subprocess.Popen([sys.executable, '-c', 'pass']); gone.wait()
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'], env={'PATH': os.defpath, 'LANG': 'C'}); gone.wait()
         self.assertIsNone(watchdog.read_memory(gone.pid))
         total, rows = watchdog.measure(FakeTree([os.getpid(), gone.pid]))
         self.assertEqual([row.pid for row, *_ in rows], [os.getpid()])
@@ -271,8 +272,8 @@ time.sleep(10)
     def run_patched(self, patch_source, source, limit='.2', timeout=30):
         (ROOT / 'docs.local').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory:
-            env = {k: v for k, v in os.environ.items() if not k.startswith('GOLEMS_HEAVY_')}
-            env.update(HOME=directory, GOLEMS_HEAVY_SUITE_SLOTS='1')
+            env = {'PATH': os.defpath, 'LANG': 'C', 'TMPDIR': directory, 'HOME': directory,
+                   'GOLEMS_HEAVY_SUITE_SLOTS': '1'}
             helper = str(HOOKS/'heavy-suite.py')
             bootstrap = (f'import runpy,sys; sys.path.insert(0,{str(HOOKS)!r}); import heavy_watchdog as w\n'
                 f'{patch_source}\nrunpy.run_path({helper!r},run_name="__main__")')
