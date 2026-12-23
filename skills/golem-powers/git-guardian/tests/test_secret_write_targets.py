@@ -23,9 +23,9 @@ def sandbox(tmp_path):
     return home, repo
 
 
-def hook(command, sandbox, variables=None):
+def hook(command, sandbox, variables=None, *, env=None):
     home, repo = sandbox
-    environment = {key: value for key, value in os.environ.items()
+    environment = dict(env) if env is not None else {key: value for key, value in os.environ.items()
                    if key not in {'GIT_GUARDIAN_LIB', 'CLAUDE_WORKER', 'AUTONOMOUS'}
                    and not key.startswith('GIT_')}
     environment['HOME'] = str(home)
@@ -166,7 +166,62 @@ def test_local_policy_and_git_secret_targets_are_refused(sandbox, target, shape)
                                     'git worktree remove .worktrees/skills-w12b-base',
                                     'git worktree remove -- --force'])
 def test_safe_git_and_report_controls(sandbox, command):
+    subprocess.run(['git', 'init', '-q'], cwd=sandbox[1], check=True,
+                   env={'HOME': str(sandbox[0]), 'PATH': os.defpath})
     assert hook(command, sandbox) == (0, {})
+
+
+def test_nested_worktree_hook(sandbox):
+    home, repo = sandbox
+    env = {'HOME': str(home), 'PATH': os.defpath, 'GIT_CONFIG_NOSYSTEM': '1'}
+
+    def git(*args):
+        subprocess.run(['git', *args], cwd=repo, env=env, check=True)
+
+    git('init', '-q')
+    (repo / '.gitignore').write_text('.worktrees/\n')
+    git('add', '.gitignore')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base')
+    parent = home / 'wt-a'
+    child = parent / '.worktrees' / 'child'
+    for path in (parent, home / 'wt-a2', child, child.parent / 'second'):
+        git('worktree', 'add', '-q', '--detach', str(path))
+    note = child / 'unfinished'
+    note.write_text('work')
+    (home / 'alias').symlink_to(parent)
+    def check(command):
+        return hook(command, sandbox, env=env)
+
+    code, decision = check('git worktree remove ../../wt-a')
+    if code == 0:
+        git('worktree', 'remove', '../../wt-a')
+    assert note.exists(), 'hook allowed removal and Git deleted uncommitted nested work'
+    assert code == 2 and str(child) in decision['reason'] and 'second' in decision['reason']
+    for command in ('git worktree remove ../../alias', 'git worktree remove wt-a',
+                    'git worktree remove "$TARGET_DIR"', 'git worktree remove "$(echo wt-a)"',
+                    'git status; git -C reports worktree remove ../../../wt-a',
+                    'cd reports && git worktree remove ../../../wt-a'):
+        assert check(command)[0] == 2, command
+    if (home / 'WT-A').exists():
+        assert check('git worktree remove ../../WT-A')[0] == 2
+    assert check('git worktree remove ../../wt-a2') == (0, {})
+    assert check('git worktree remove ../../wt-a/.worktrees/child') == (0, {})
+    child.rename(home / 'gone')
+    git('worktree', 'remove', str(child.parent / 'second'))
+    assert check('git worktree remove ../../wt-a') == (0, {})
+    assert check('git worktree remove "$TARGET_DIR"') == (0, {})
+    assert 'list worktrees' in check('git -C missing worktree remove wt-a')[1]['reason']
+    assert check("git branch --format='[%(refname)]'; git reset --hard")[0] == 2
+    assert check("git branch --format='[%(refname)]'; git update-ref HEAD HEAD")[0] == 2
+
+
+@pytest.mark.parametrize('command', [
+    "cat > one <<'EOF'\ngit reset --hard\nEOF\ncat > two <<'EOF'\n`git reset --hard`\nEOF",
+    "git branch -a --format='%(refname:short) [%(upstream:track)]'",
+    "git branch --list 'fix/*' && git status",
+])
+def test_read_only_reset_controls(sandbox, command):
+    assert hook(command, sandbox, env={'PATH': os.defpath}) == (0, {})
 
 
 def test_inherited_safe_value_cannot_hide_a_guarded_assignment(sandbox, monkeypatch):
