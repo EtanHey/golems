@@ -87,6 +87,7 @@ def start_server(test, tls=None):
     server.routes, server.seen, server.methods = {}, [], []
     if tls:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(*tls)
         server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -102,13 +103,16 @@ class HubModelTests(unittest.TestCase):
     def setUpClass(cls):
         """A throwaway self-signed certificate for 127.0.0.1: the CDN stand-in is a second host over https, as the
         real one is. Only the test's patched context trusts it."""
-        if shutil.which('openssl') is None:
+        openssl = shutil.which('openssl')
+        if openssl is None:
             raise unittest.SkipTest('openssl is needed to make the test certificate')
         cls.certs = tempfile.TemporaryDirectory(prefix='guarded-remove-hub-tls-')
         cls.tls = (os.path.join(cls.certs.name, 'cert.pem'), os.path.join(cls.certs.name, 'key.pem'))
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj',
+        # A small explicit environment: openssl needs no more than a PATH and a home of its own.
+        subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj',
                         '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-out', cls.tls[0], '-keyout',
-                        cls.tls[1]], check=True, capture_output=True)
+                        cls.tls[1]], check=True, capture_output=True,
+                       env={'PATH': '/usr/bin:/bin', 'HOME': cls.certs.name, 'LANG': 'C'})
 
     @classmethod
     def tearDownClass(cls):
@@ -295,6 +299,14 @@ class HubModelTests(unittest.TestCase):
                     held.update(lfs_sha256=row['lfs']['oid'], lfs_size=row['size'], xet_hash=row['xetHash'])
                 files[row['path']] = held
         return {'format_version': 1, 'files': files}
+
+    @staticmethod
+    def own_bytes(folder):
+        """Allocated bytes of the folder itself and everything below it, by lstat (no link followed)."""
+        total = os.lstat(folder).st_blocks * 512
+        for parent, dirs, files in os.walk(folder):
+            total += sum(os.lstat(os.path.join(parent, name)).st_blocks * 512 for name in dirs + files)
+        return total
 
     def shared_path(self, data):
         return self.hub / 'blobs' / xet_hash(data)[:2] / xet_hash(data)
@@ -893,6 +905,8 @@ class HubModelTests(unittest.TestCase):
         second, _ = self.model(name='two', files={'w.safetensors': WEIGHTS}, shared=('w.safetensors',))
         path = self.shared_path(WEIGHTS)
         blocks = os.stat(path).st_blocks * 512
+        # A folder's own bytes, measured before the preview: ext4 counts 4096 for each folder, APFS counts 0.
+        own_first, own_second = self.own_bytes(first), self.own_bytes(second)
         with self.subTest('both eligible: the file goes with the last row, counted once'):
             manifest = [self.entry(first), self.entry(second)]
             preview = self.run_tool(manifest)
@@ -901,8 +915,8 @@ class HubModelTests(unittest.TestCase):
             self.assertIn('1 shared file go with row 1', rows[0][4])
             self.assertIn('1 shared file', rows[1][4])
             self.assertIn('go with this row', rows[1][4])
-            self.assertLess(int(rows[0][1]), blocks)
-            self.assertGreater(int(rows[1][1]), blocks)
+            self.assertLess(int(rows[0][1]), own_first + blocks)
+            self.assertGreaterEqual(int(rows[1][1]), own_second + blocks)
         with self.subTest('the other row refused: the file stays'):
             (second / 'stray.txt').write_text('x')
             preview = self.run_tool(manifest)
