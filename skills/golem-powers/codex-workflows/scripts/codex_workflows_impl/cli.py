@@ -86,7 +86,7 @@ def build_parser(default_runs_dir: Path) -> argparse.ArgumentParser:
         "--watch-timeout",
         dest="timeout",
         type=float,
-        default=3600.0,
+        default=3000.0,
     )
 
     status = subparsers.add_parser("status", help="print a run manifest")
@@ -107,13 +107,13 @@ def build_parser(default_runs_dir: Path) -> argparse.ArgumentParser:
     parallel.add_argument("--run-id", required=True)
     parallel.add_argument("--run-dir", default=str(default_runs_dir))
     parallel.add_argument("--watch", action="store_true")
-    parallel.add_argument("--watch-timeout", type=float, default=3600.0)
+    parallel.add_argument("--watch-timeout", type=float, default=3000.0)
 
     pipeline = subparsers.add_parser("pipeline", help="run ordered parallel stages")
     pipeline.add_argument("--spec", required=True)
     pipeline.add_argument("--run-id", required=True)
     pipeline.add_argument("--run-dir", default=str(default_runs_dir))
-    pipeline.add_argument("--watch-timeout", type=float, default=3600.0)
+    pipeline.add_argument("--watch-timeout", type=float, default=3000.0)
     return parser
 
 

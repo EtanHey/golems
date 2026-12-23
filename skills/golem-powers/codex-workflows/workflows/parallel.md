@@ -48,7 +48,7 @@ skills/golem-powers/codex-workflows/scripts/codex-workflows.sh parallel \
   --spec /absolute/path/parallel.json \
   --run-id fanout-r1 \
   --watch \
-  --watch-timeout 3600
+  --watch-timeout 3000
 ```
 
 With `--watch`, exit 0 requires every worker to finish with an exact assistant

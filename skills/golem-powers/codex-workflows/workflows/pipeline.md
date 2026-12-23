@@ -36,7 +36,7 @@ stage launch in parallel; `stages[N+1]` does not launch until every worker in
 skills/golem-powers/codex-workflows/scripts/codex-workflows.sh pipeline \
   --spec /absolute/path/pipeline.json \
   --run-id pipeline-r1 \
-  --watch-timeout 3600
+  --watch-timeout 3000
 ```
 
 The default is fail-closed: a failed launch, worker failure, timeout, parser

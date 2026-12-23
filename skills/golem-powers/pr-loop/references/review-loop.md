@@ -296,9 +296,9 @@ another watcher already holds this state file: a watcher is already armed; do no
 re-arm. The message includes its PID (or `unknown`) for diagnosis only.
 The 30-minute Monitor expiry precedes the 2h --deadline; re-arm on expiry, since
 re-arming restarts the deadline and the settle window. Cancel the old Monitor with TaskStop
-before re-arming at expiry or after compaction. Never raise `timeout_ms` past 50 min (3000000) on a
-Claude seat: a wake past the ~60-min cache window re-reads the whole context uncached (cache audit
-2026-10-19). Each re-arm costs one model turn. If the wait will
+before re-arming at expiry or after compaction.
+`timeout_ms` obeys the [timer-wait cap](../../collab-monitor/SKILL.md#timer-wait-cap) (checked by `scripts/ci/wait-cap-lint.mjs`).
+Each re-arm costs one model turn. If the wait will
 need more than one, move it to the T3 watch or a bounded mechanical child instead. READY remains a CI
 fact; read the exact-head review before an authorized merge. Never route Codex's output through a
 cmuxlayer file watch.

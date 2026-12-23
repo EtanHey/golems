@@ -146,10 +146,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
   `task_status`, schedule a wakeup, or spawn a watcher or collab monitor for it.
 - "No polling turns. No collab-monitor wakes in Codex, and no "watch #410" loops. Use T3 completion
   notifications or a single bounded check." (Etan 2026-10-18, via orc collab)
-- If a timer wake is unavoidable (a Monitor `timeout_ms`, `ScheduleWakeup` `delaySeconds`, a cron or
-  background-watcher interval), keep the delay inside the seat's cache window: ≤50 min on a Claude
-  seat, ≤25 min on a Codex seat. Never 3600 s: wakes past the window cost Claude 7.4M tokens a week
-  (20 busts; 35 Monitor arms at 3600 s, cache audit 2026-10-19). Prefer the completion notification. A one-shot `schedule_task` for a duty at a set time is not a polling timer and is outside this delay cap.
+- Unavoidable timer wakes obey the [timer-wait cap](../../collab-monitor/SKILL.md#timer-wait-cap) (checked by `scripts/ci/wait-cap-lint.mjs`).
 - Reading a finished child yourself uses up its wake. When its final result reaches you through
   `task_status`, a `delegate_task` wait, or a `t3_thread_read` page that shows it, T3 marks the task
   read (`acknowledged`) and sends no completion wake for it. A wake already queued drops that child,

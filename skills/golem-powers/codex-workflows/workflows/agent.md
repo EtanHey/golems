@@ -45,7 +45,7 @@ The repository common Git directory and the brief directory are passed through
 ```bash
 skills/golem-powers/codex-workflows/scripts/codex-workflows.sh watch \
   --run-id example-r1 \
-  --watch-timeout 3600
+  --watch-timeout 3000
 
 skills/golem-powers/codex-workflows/scripts/codex-workflows.sh harvest \
   --run-id example-r1

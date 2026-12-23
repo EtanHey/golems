@@ -266,6 +266,9 @@ jobs:
           node scripts/ci/canon-drift-lint.mjs --check \
             --routing-allowlist scripts/ci/routing-restatement-allowlist.json "${scans[@]}"
 
+      - name: Check skill-text timer waits against the prompt-cache window
+        run: node scripts/ci/wait-cap-lint.mjs
+
       - name: node suites
         run: |
           node --test launchd/build-job-app.test.mjs
@@ -303,6 +306,7 @@ jobs:
           node --test scripts/tests/ratchet-guarded-set.test.mjs
           node --test scripts/tests/prune-runs.test.mjs
           node --test scripts/tests/pr-wait-hygiene.test.mjs
+          node --test scripts/tests/wait-cap-lint.test.mjs
           node --test scripts/tests/install-receipt.test.mjs \
                       scripts/tests/t3-mcp-holders.test.mjs \
                       scripts/tests/golems-receipt-core.test.mjs \
