@@ -230,15 +230,19 @@ and it also gets the provider-value scan from "What it refuses" over its whole
 input, context and removed lines included, wherever it writes.
 
 The credential-named rule (only that rule) skips a value that is a number
-(floats and exponents too), a hostname, or a scheme name after
-`Authorization` (`AWS4-HMAC-SHA256`), and a key whose credential word is
+(floats and exponents too), a hostname (all lower or all upper case, digit-only
+labels and a root dot allowed, the last label letters only), or a scheme name
+after `Authorization` (`AWS4-HMAC-SHA256`), and a key whose credential word is
 followed by `_id`, `_name`, `_domain`, `_url`, `_uri`, `_type`, `_hint`,
-`_count` or a `_per_` (`clientId`, `CookieName` too). `token` counts only as a
-whole word of the key name, so `tokenizer` does not. A provider format, a
-private key or a URL password is refused under every key name.
+`_count`, `_address`, `_contract`, `_cache` or a `_per_` (`clientId`,
+`CookieName`, `tokenAddress`, `authCacheKey` too). `token` counts only as a
+whole word of the key name, so `tokenizer` does not. A value with a JWT shape
+(three parts, an `eyJ` header), after `Bearer` too, is left to the JWT rule. A
+provider format, a private key or a URL password is refused under every key
+name.
 
 Not credentials: `$VAR`, `<your-key>`, `process.env.X`, empty names, hex
-hashes and commit ids, and invented keys: the placeholder form above, a body
+hashes, commit ids and `0x` hex addresses, and invented keys: the placeholder form above, a body
 holding one of the words example, fake, dummy, placeholder, redacted, your,
 here, changeme, replace, sample, mock, invalid, xxxx or test (any case), a
 `...` cut, few distinct characters (a short unit repeated), a run of six

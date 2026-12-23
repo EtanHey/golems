@@ -100,6 +100,21 @@ def add_file(path, text):
     return "\n".join([f"*** Add File: {path}", *("+" + line for line in text.split("\n"))])
 
 
+def b64(length):
+    """A base64-looking body (letters, digits, + and /)."""
+    return "".join(_RNG.choice(string.ascii_letters + string.digits + "+/") for _ in range(length))
+
+
+_PEM_LINES = [b64(64) for _ in range(4)]
+KEY_JSON = ('{"type": "service_account", "private_key": "-----BEGIN ' + 'PRIVATE KEY-----\\n'
+            + "\\n".join(_PEM_LINES) + '\\n-----END ' + 'PRIVATE KEY-----\\n"}\n')
+KEY_WITH_HEADERS = ("-----BEGIN RSA " + "PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,"
+                    + HEX40[:32].upper() + "\n\n" + "\n".join(_PEM_LINES) + "\n")
+KEY_BLOCK = ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\nVersion: demo 1\n\n" + "\n".join(_PEM_LINES) + "\n")
+JWT_HEAD = "eyJ" + invented(30) + ".eyJ" + invented(40)
+SIGNED_JWT = JWT_HEAD + "." + invented(43)
+
+
 # --- Refused: every covered write form ---------------------------------------
 
 REFUSED = {
@@ -158,6 +173,21 @@ REFUSED = {
         "*** Update File: notes.txt", "*** Move to: config/.env", "@@", "-notes", "+DEMO=1")}),
     "codex-shell-patch": ("codex", "Bash", lambda w: {
         "command": "apply_patch <<'EOF'\n" + patch(add_file("auth.json", "{}")) + "\nEOF"}),
+    # More private-key and token layouts, under any key name.
+    "private-key-json": ("claude", "Write", lambda w: {"file_path": str(w["repo"] / "config/service.json"),
+                                                       "content": KEY_JSON}),
+    "codex-private-key-json": ("codex", "apply_patch", lambda w: {"command": patch(
+        add_file("config/service.json", KEY_JSON))}),
+    "private-key-headers": ("claude", "Write", lambda w: {"file_path": str(w["repo"] / "config/legacy.pem"),
+                                                          "content": KEY_WITH_HEADERS}),
+    "private-key-block": ("claude", "Write", lambda w: {"file_path": str(w["repo"] / "config/signing.asc"),
+                                                        "content": KEY_BLOCK}),
+    "codex-private-key-block": ("codex", "apply_patch", lambda w: {"command": patch(
+        add_file("config/signing.asc", KEY_BLOCK.rstrip("\n")))}),
+    "jwt-after-equals": ("claude", "Write", lambda w: {"file_path": str(w["repo"] / "src/env.sh"),
+                                                       "content": f"export SERVICE_ROLE={SIGNED_JWT}\n"}),
+    "codex-jwt-after-equals": ("codex", "apply_patch", lambda w: {"command": patch(
+        add_file("src/env.sh", f"export SERVICE_ROLE={SIGNED_JWT}"))}),
 }
 
 
@@ -265,7 +295,8 @@ def test_mcp_config_with_a_real_token_is_still_refused(world):
     assert decide(world, "Write", {"file_path": str(world["repo"] / ".mcp.json"), "content": content})[0] == "deny"
 
 
-@pytest.mark.parametrize("unit", ["a.", "token=", "auth: ", "sk_live_"])
+@pytest.mark.parametrize("unit", ["a.", "token=", "auth: ", "sk_live_", "-----BEGIN " + "PRIVATE KEY-----\na: \\n",
+                                  "=eyJ", "a.b."])
 def test_large_adversarial_writes_stay_linear(world, unit):
     # Found while building: a scheme regex backtracked on `a.a.a...` (hung) and
     # `token=token=...` re-read every value (16 s per MiB). Bound: the 5 s hook timeout.
@@ -312,17 +343,29 @@ NAME_RULE_SKIPS = {
     "hint": ("id_token_hint", KEY),
     "count": ("api_key_count", KEY),
     "per": ("cost_per_token", KEY),
+    # Review round 2.
+    "hostname-upper": ("auth_host", "TENANT7K2.EU1.AUTHHOST9.IO"),
+    "hostname-root-dot": ("auth_host", "tenant7k2.eu1.authhost9.io."),
+    "hostname-digit-label": ("auth_host", "3.us1.region9host2.io"),
+    "hex-address": ("token_ref", "0x" + "".join(c.upper() if i % 3 else c for i, c in enumerate(HEX40))),
+    "address": ("tokenAddress", KEY),
+    "contract": ("token_contract", KEY),
+    "cache": ("authCacheKey", "v2-CacheClient427us2025"),
+    "cache-session": ("authCacheKey", "v2-session-k3m9q2x7"),
 }
 STRIPE_SHAPE = "sk_" + "live_" + KEY
 
 
-@pytest.mark.parametrize("host", ["claude", "codex"])
+@pytest.mark.parametrize("host", ["claude", "claude-edit", "codex"])
 @pytest.mark.parametrize("case", sorted(NAME_RULE_SKIPS))
 def test_name_rule_skip_allows(world, case, host):
     name, value = NAME_RULE_SKIPS[case]
     text = f'{name}: "{value}"'
     if host == "claude":
         result = decide(world, "Write", {"file_path": str(world["repo"] / "src/settings.yaml"), "content": text + "\n"})
+    elif host == "claude-edit":
+        result = decide(world, "Edit", {"file_path": str(world["repo"] / "src/app.ts"),
+                                        "old_string": "export const x = 1;", "new_string": text})
     else:
         result = decide(world, "apply_patch", {"command": patch(add_file("src/settings.yaml", text))}, "codex")
     assert result[0] == "allow", (case, host)
@@ -346,5 +389,25 @@ def test_refusal_text_by_rule(world):
     _, by_name = decide(world, "Write", {"file_path": str(world["repo"] / ".env"), "content": "DEMO=1\n"})
     _, by_content = decide(world, "Write", {"file_path": str(world["repo"] / "src/k.py"), "content": f"token={KEY}"})
     assert "Invented keys" not in by_name and "inside a Git working tree" in by_name
-    assert "wrong refusal: report it to the lead" in by_content
+    assert "A value that is not a credential is a wrong refusal: report it to the lead" in by_content
+    assert "A file that is not a credential is a wrong refusal: report it to the lead" in by_name
     assert "rename" not in (by_name + by_content).lower()
+
+
+def test_a_mixed_case_value_with_dots_is_no_hostname(world):
+    text = 'auth_host: "aB3xK9mP2.Qw7rT5.zz"\n'
+    assert decide(world, "Write", {"file_path": str(world["repo"] / "src/h.yaml"), "content": text})[0] == "deny"
+
+
+# A JWT-shaped Bearer value is left to the JWT rule: a made-up signature
+# passes, a signed one is refused.
+@pytest.mark.parametrize("host", ["claude", "codex"])
+@pytest.mark.parametrize("signature,expected", [("not_a_real_sig", "allow"), ("signed", "deny")])
+def test_bearer_jwt_is_left_to_the_jwt_rule(world, host, signature, expected):
+    token = SIGNED_JWT if signature == "signed" else JWT_HEAD + "." + signature
+    text = f'let auth = "Bearer {token}";'
+    if host == "claude":
+        result = decide(world, "Write", {"file_path": str(world["repo"] / "tests/proxy.rs"), "content": text + "\n"})
+    else:
+        result = decide(world, "apply_patch", {"command": patch(add_file("tests/proxy.rs", text))}, "codex")
+    assert result[0] == expected, (host, signature)

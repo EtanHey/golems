@@ -43,9 +43,11 @@ INVENTED_ADVICE = (
     "repeated filler character (the sk-ant- prefix, then EXAMPLE, then AAAA...), or a key assembled at run time "
     "('ghp_' + 'z' * 36)"
 )
-WRONG_REFUSAL = "A value that is no credential is a wrong refusal: report it to the lead"
-NAME_REASON = "it writes {what} to {path}, inside a Git working tree; " + ADVICE
-CONTENT_REASON = NAME_REASON + ". " + INVENTED_ADVICE + ". " + WRONG_REFUSAL
+WRONG_REFUSAL = "A {thing} that is not a credential is a wrong refusal: report it to the lead"
+NAME_REASON = ("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
+               + WRONG_REFUSAL.format(thing="file"))
+CONTENT_REASON = ("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
+                  + INVENTED_ADVICE + ". " + WRONG_REFUSAL.format(thing="value"))
 
 # --- Credential shapes -------------------------------------------------------
 
@@ -57,7 +59,7 @@ _SECRET_WORD = re.compile(
     r"credential|auth(?!or(?!i[sz]))|bearer|cookie", re.I)
 _NAME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
 _VALUE_CHARS = re.compile(r"[A-Za-z0-9+/=_.~-]+")
-_HEXISH = re.compile(r"[0-9a-fA-F-]+")  # hashes, git commit ids, UUIDs
+_HEXISH = re.compile(r"(?:0x)?[0-9a-fA-F-]+")  # hashes, git commit ids, UUIDs, 0x addresses
 _DIGEST = re.compile(r"(?i)(?:sha\d*|md5|blake2?b?)[-:_]")
 # Invented-key words, any case: `<your-key>` style text, docs and fixtures.
 _INVENTED = re.compile(r"(?i)example|fake|dummy|placeholder|redacted|your|here|changeme|replace|"
@@ -71,7 +73,11 @@ _PREFIXED = tuple((name, re.compile(pattern)) for name, pattern in (
     ("GitLab token", r"(?<![A-Za-z0-9_])glpat-(?P<body>[A-Za-z0-9_-]{20,})"),
     ("Supabase token", r"(?<![A-Za-z0-9_])(?:sbp_|sb_secret_)(?P<body>[A-Za-z0-9_-]{16,})"),
     ("Google API key", r"(?<![A-Za-z0-9_])AIza(?P<body>[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])"),
-    ("private key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\s*(?P<body>[A-Za-z0-9+/=\s]{64,})"),
+    # Real or escaped (`\n` in JSON) line breaks, and `Name: value` header
+    # lines (Proc-Type, DEK-Info, PGP Version) before the body.
+    ("private key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+                    r"(?:(?:\\n|[ \t\r\n])*[A-Za-z][A-Za-z-]*: [^\n\\]*)*"
+                    r"(?P<body>(?:[A-Za-z0-9+/=\s]|\\n){64,})"),
 ))
 # Anchored at each literal `://` (a scheme scan from the left would backtrack
 # quadratically on `a.a.a...`); both sides are bounded.
@@ -138,10 +144,12 @@ _PAIR_WORDS = {("api", "key"), ("access", "key"), ("private", "key")}
 # A credential word followed by one of these names something about the key,
 # not the key: client_id, CookieName, auth.domain, id_token_hint.
 _ABOUT_WORDS = frozenset("id ids name names domain domains url urls uri uris type types hint hints "
-                         "count counts".split())
+                         "count counts address addresses contract contracts cache".split())
 _NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _SCHEME_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+")  # AWS4-HMAC-SHA256
-_HOSTNAME = re.compile(r"(?=[^.]*[a-z])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}")
+# Any letter case, a root dot, digit-only labels; the last label is letters
+# only, and the whole name is one case, so `aB3xK9.Qw7.zz` is no hostname.
+_HOSTNAME = re.compile(r"(?i)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}\.?")
 
 
 def _credential_name(name: str) -> bool:
@@ -164,7 +172,7 @@ def _credential_name(name: str) -> bool:
 
 def _named_value_skip(name: str, value: str) -> bool:
     """Values that are no credential under any name (name rule only)."""
-    if _NUMBER.fullmatch(value) or _HOSTNAME.fullmatch(value):
+    if _NUMBER.fullmatch(value) or (_HOSTNAME.fullmatch(value) and value in (value.lower(), value.upper())):
         return True
     return "authoriz" in name.lower() and bool(_SCHEME_NAME.fullmatch(value))
 
@@ -206,6 +214,17 @@ def _assigned_values(text: str):
         yield text[start:end], value
 
 
+_JWT_AFTER_EQUALS = re.compile(
+    r"(?<==)(?P<body>eyJ[A-Za-z0-9_-]{9,}={0,2}\.eyJ[A-Za-z0-9_-]{9,}={0,2}\.[A-Za-z0-9_-]{16,}={0,2})"
+    r"(?![A-Za-z0-9_=-])")
+
+
+def _jwt_shaped(value: str) -> bool:
+    """Three parts with an `eyJ` header: the JWT rules decide it alone."""
+    parts = value.split(".")
+    return len(parts) == 3 and parts[0].startswith("eyJ")
+
+
 def credential_kind(text: str) -> str | None:
     """The kind of the first real-looking credential in `text`, never the value."""
     if not text:
@@ -215,18 +234,24 @@ def credential_kind(text: str) -> str | None:
         return kind
     for name, pattern in _PREFIXED:
         for match in pattern.finditer(text):
-            if not _invented(re.sub(r"\s", "", match["body"])):
+            if not _invented(re.sub(r"\s|\\n", "", match["body"])):
                 return name
     for value in _url_passwords(text):
         if real_looking(value):
             return "password in a URL"
+    # The shared JWT scan skips a token right after `=`; here it counts
+    # under every name (NAME=<jwt>, ?id_token_hint=<jwt>).
+    for match in _JWT_AFTER_EQUALS.finditer(text) if "=eyJ" in text else ():
+        if not secret_values._placeholder(match["body"], jwt=True):
+            return "JWT format"
     # Provider shapes, private keys and URL passwords above count under every
     # key name; the skips below belong to the name-based rule only.
     for name, value in _assigned_values(text):
-        if _credential_name(name) and not _named_value_skip(name, value) and real_looking(value):
+        if (_credential_name(name) and not _named_value_skip(name, value) and not _jwt_shaped(value)
+                and real_looking(value)):
             return "credential-named value"
     for match in re.finditer(r"(?i)\bbearer\s+([A-Za-z0-9+/=_.~-]{16,})", text):
-        if real_looking(match.group(1)):
+        if real_looking(match.group(1)) and not _jwt_shaped(match.group(1)):
             return "bearer token"
     return None
 
