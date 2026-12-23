@@ -118,6 +118,92 @@ setup() {
   [ "$output" = "$(printf '2.000\t2.000\tscene')" ]
 }
 
+# Slide a low-contrast grid by two pixels per frame. Lossless encoding keeps
+# compression changes from looking like cuts in the stationary control.
+grid_clip() {
+  ffmpeg -v error -f lavfi -i "color=black:s=640x480:r=30:d=2,drawgrid=w=80:h=80:t=4:c=0x202020,crop=320:240:$1:$2" \
+    -vf "${3:-null}" -c:v ffv1 "$WORK/grid.mkv"
+}
+
+@test "scene-cues: static content produces zero TSV rows" {
+  grid_clip 0 0
+  "$SCENE" "$WORK/grid.mkv" > "$WORK/static.tsv"
+  [ ! -s "$WORK/static.tsv" ]
+}
+
+scene_to_dense() {
+  RUN_STEP_FOREGROUND=1 bash "$SCRIPTS/run-step.sh" "$WORK" scene -- bash "$SCENE" "$1"
+  awk '!/^#/' "$WORK/logs/scene.log" >> "$CUES"
+  "$DENSE" "$1" "$CUES" "$WORK/out" 2
+  [ -s "$WORK/out/index.tsv" ]
+}
+
+@test "scene-cues: empty result warns without becoming a cue in a merged step log" {
+  grid_clip 0 0
+  printf '0.5\t1.0\ttranscript\n' > "$CUES"
+  scene_to_dense "$WORK/grid.mkv"
+  grep -Fx '# no cues detected (not evidence of no interaction)' "$WORK/logs/scene.log"
+  [ "$(cat "$CUES")" = "$(printf '0.5\t1.0\ttranscript')" ]
+}
+
+@test "scene-cues: recoverable decode errors do not break the dense pass" {
+  clip="$WORK/damaged.ts"
+  ffmpeg -v error -f lavfi -i testsrc2=s=320x240:r=30:d=6 -c:v libx264 -threads 1 -g 30 "$clip"
+  dd if=/dev/zero of="$clip" bs=1 seek=$(( $(wc -c < "$clip") / 2 )) count=3000 conv=notrunc
+  # Require actual decoder diagnostics and a successful decode.
+  run ffmpeg -v error -nostdin -i "$clip" -f null -
+  [ "$status" -eq 0 ]
+  [ -n "$output" ]
+  : > "$CUES"
+  scene_to_dense "$clip"
+  awk -F '\t' 'NF != 3 || $1 != $2 || $3 != "scene" { exit 1 } END { if (!NR) exit 1 }' "$CUES"
+}
+
+@test "scene-cues: one isolated grid shift is not sustained motion" {
+  grid_clip '2*gte(n\,30)' 0
+  "$SCENE" "$WORK/grid.mkv" > "$WORK/shift.tsv"
+  [ ! -s "$WORK/shift.tsv" ]
+}
+
+@test "scene-cues: a long still interval separates grid shifts" {
+  grid_clip '2*floor(n/20)' 0
+  "$SCENE" "$WORK/grid.mkv" > "$WORK/spaced.tsv"
+  [ ! -s "$WORK/spaced.tsv" ]
+}
+
+@test "scene-cues: a small blinking patch stays below the noise floor" {
+  grid_clip 0 0 "drawbox=w=16:h=16:c=gray:t=fill:enable='mod(n,2)'"
+  "$SCENE" "$WORK/grid.mkv" > "$WORK/noise.tsv"
+  [ ! -s "$WORK/noise.tsv" ]
+}
+
+check_pan() {
+  grid_clip "$@"
+  run "$SCENE" "$WORK/grid.mkv"
+  [ "$status" -eq 0 ]
+  printf 'cues: %s\n' "$output"
+  [[ "$output" =~ ^[0-9]+\.[0-9]+$'\t' ]] || false
+  printf '%s\n' "$output" | awk -F '\t' '
+    NF != 3 || $1 != $2 || $1 <= 0 || $1 >= 2 || $3 != "scene" { exit 1 }
+    END { if (NR > 2) exit 1 }'
+}
+
+@test "scene-cues: horizontal swipe produces cues" {
+  check_pan '2*n' 0
+}
+
+@test "scene-cues: vertical scroll produces cues" {
+  check_pan 0 '2*n'
+}
+
+@test "scene-cues: duplicated horizontal swipe frames produce cues" {
+  check_pan '2*n' 0 fps=60
+}
+
+@test "scene-cues: duplicated vertical scroll frames produce cues" {
+  check_pan 0 '2*n' fps=60
+}
+
 @test "scene-cues: fails cleanly on a missing video" {
   run "$SCENE" "$WORK/nope.mp4"
   [ "$status" -eq 1 ]

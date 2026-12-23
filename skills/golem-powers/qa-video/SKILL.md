@@ -446,8 +446,9 @@ bash "$SCRIPTS/run-step.sh" "$WORKDIR" extract -- bash "$SCRIPTS/extract.sh" "$V
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" coverage -- bash "$SCRIPTS/coverage.sh" "$VIDEO" "$WORKDIR"
 # Wait for coverage.exit=0. Read SRT; write chosen transcript hotspots to cues.tsv, then add scene cues.
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" scene -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
-# After logs/scene.exit exists and is 0, append the scene TSV output:
-cat "$WORKDIR/logs/scene.log" >> "$WORKDIR/cues.tsv"
+# After logs/scene.exit is 0, report any "no cues detected (not evidence of no interaction)"
+# warning. Keep transcript, click and coverage checks even when there are no scene rows.
+awk '!/^#/' "$WORKDIR/logs/scene.log" >> "$WORKDIR/cues.tsv"
 python3 "$SCRIPTS/must-read.py" plan "$WORKDIR"
 python3 "$SCRIPTS/narration-evidence.py" plan "$WORKDIR"
 python3 "$SCRIPTS/must-read.py" extract "$VIDEO" "$WORKDIR"

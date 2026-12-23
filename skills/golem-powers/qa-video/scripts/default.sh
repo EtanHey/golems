@@ -52,7 +52,8 @@ EOF
   bash "$SCRIPTS/run-step.sh" "$WORKDIR" extract -- bash "$SCRIPTS/extract.sh" "$VIDEO" "$WORKDIR"
   bash "$SCRIPTS/run-step.sh" "$WORKDIR" coverage -- bash "$SCRIPTS/coverage.sh" "$VIDEO" "$WORKDIR"
   bash "$SCRIPTS/run-step.sh" "$WORKDIR" scene -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
-  (read the SRT; write cues.tsv from transcript hotspots + logs/scene.log)
+  (read the SRT; write cues.tsv from transcript hotspots + non-comment rows of logs/scene.log)
+  If there are no scene rows, report "no cues detected (not evidence of no interaction)" and continue coverage.
   python3 "$SCRIPTS/must-read.py" plan "$WORKDIR"
   python3 "$SCRIPTS/narration-evidence.py" plan "$WORKDIR"
   python3 "$SCRIPTS/must-read.py" extract "$VIDEO" "$WORKDIR"

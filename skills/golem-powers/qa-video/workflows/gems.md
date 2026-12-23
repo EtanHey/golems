@@ -62,7 +62,9 @@ empty transcript is a mode switch, not a reason to end the visual pass.
 2. Reuse existing frames and their decoded-PTS ledger. Otherwise run `coverage.sh`
    first, then `scene-cues.sh` and `dense-windows.sh` over visual changes; for a
    short silent clip sample the whole duration at 2 fps initially. Plan from
-   metadata, not image loading. List every extracted frame in ordered batches.
+   metadata, not image loading. If the scene list is empty, report “no cues
+   detected (not evidence of no interaction)” and keep the coverage pass.
+   List every extracted frame in ordered batches.
 3. Split across gatherer batches (debrief/review) or at least two image-reading helpers (gems), **at most six full-size
    frames per helper task, including adjacent-boundary overlap**. Create more
    tasks, never larger batches; schedule waves within the parent's concurrency

@@ -148,7 +148,8 @@ Decision #2), then:
 SCRIPTS="<qa-video skill dir>/scripts"
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" "scene${SUFFIX}" -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
 # Poll logs/scene${SUFFIX}.exit; require 0, then append its TSV:
-cat "$WORKDIR/logs/scene${SUFFIX}.log" >> "$WORKDIR/cues.tsv"
+# Report "no cues detected (not evidence of no interaction)" for an empty scene list.
+awk '!/^#/' "$WORKDIR/logs/scene${SUFFIX}.log" >> "$WORKDIR/cues.tsv"
 if [ "$WORKDIR" != "$MEDIADIR" ]; then cp "$WORKDIR/cues.tsv" "$MEDIADIR/cues.tsv"; fi
 python3 "$SCRIPTS/must-read.py" plan "$MEDIADIR"
 python3 "$SCRIPTS/narration-evidence.py" plan "$MEDIADIR"
