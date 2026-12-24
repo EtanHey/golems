@@ -23,35 +23,37 @@ import time
 from collections import defaultdict, deque
 
 from secret_paths import canon as _canon
+from secret_write import Refusal, shown_text
 
 DYNAMIC = object()  # an operand whose value only exists at run time
 
-REASON_FILE = "it would print a file that holds a secret ({path})"
-REASON_DYNAMIC = ("it prints a file whose name is only known when it runs ({word}), so it can't be checked; "
-                  "run the lookup first, then name the file literally")
-REASON_HELPER = "it runs {name}, whose output is a live secret"
-REASON_TOKEN = ("it runs {what}, which prints a stored {family} token. To use a key, load it for one "
-                "command in a subshell: ( set -a; . ~/.config/golems/<name>.env; set +a; <command> )")
-REASON_KEYCHAIN = "it would print a keychain password (security {sub} {flag})"
-REASON_ENV = "it would print environment variables, which can hold secrets ({what})"
-REASON_CODE = ("inline {lang} code here touches the environment or names a secret file ({what}); "
-               "code that needs a key belongs in a script file")
-REASON_COPY = "it copies a secret file to a place the secret list does not cover ({path})"
-REASON_SEARCH = "it searches a folder that holds secret files and prints matching lines ({path})"
+# Every template with a field is a Refusal: a credential inside a path or a word never shows.
+REASON_FILE = Refusal("it would print a file that holds a secret ({path})")
+REASON_DYNAMIC = Refusal("it prints a file whose name is only known when it runs ({word}), so it can't be checked; "
+                         "run the lookup first, then name the file literally")
+REASON_HELPER = Refusal("it runs {name}, whose output is a live secret")
+REASON_TOKEN = Refusal("it runs {what}, which prints a stored {family} token. To use a key, load it for one "
+                       "command in a subshell: ( set -a; . ~/.config/golems/<name>.env; set +a; <command> )")
+REASON_KEYCHAIN = Refusal("it would print a keychain password (security {sub} {flag})")
+REASON_ENV = Refusal("it would print environment variables, which can hold secrets ({what})")
+REASON_CODE = Refusal("inline {lang} code here touches the environment or names a secret file ({what}); "
+                      "code that needs a key belongs in a script file")
+REASON_COPY = Refusal("it copies a secret file to a place the secret list does not cover ({path})")
+REASON_SEARCH = Refusal("it searches a folder that holds secret files and prints matching lines ({path})")
 REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be checked and fails closed; "
                "split it, or write long content to a file and pass it by path")
-REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
-REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
-REASON_PRIVATE = ("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
-                  "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
-                  "for past sessions, ask BrainLayer or a brain-worker sub-agent")
-REASON_PRIVATE_SEARCH = ("it searches {path}, which holds the agent session folder {folder}. Past sessions' logs "
-                         "are off limits to agents; search a narrower folder, or ask BrainLayer or a brain-worker "
-                         "sub-agent")
-REASON_ARGS = ("it would print whole process command lines, which carry any key passed as an argument ({what}). "
-               "Safe forms: pgrep -x <name> or pgrep -f <pattern> (pids only), pgrep -l <name> without -f/-a "
-               "(pid and name), ps -axo pid,ppid,stat,etime,comm (no args column), or the masked listing "
-               "python3 {reader} --ps [filter] (command lines with credential shapes redacted)")
+REASON_LINK = Refusal("it links or moves a secret file, which would let a later read skip this check ({path})")
+REASON_ALIAS = Refusal("it reads {path}, which this same command links or copies from a file it can't vouch for")
+REASON_PRIVATE = Refusal("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
+                         "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
+                         "for past sessions, ask BrainLayer or a brain-worker sub-agent")
+REASON_PRIVATE_SEARCH = Refusal("it searches {path}, which holds the agent session folder {folder}. Past sessions' "
+                                "logs are off limits to agents; search a narrower folder, or ask BrainLayer or a "
+                                "brain-worker sub-agent")
+REASON_ARGS = Refusal("it would print whole process command lines, which carry any key passed as an argument "
+                      "({what}). Safe forms: pgrep -x <name> or pgrep -f <pattern> (pids only), pgrep -l <name> "
+                      "without -f/-a (pid and name), ps -axo pid,ppid,stat,etime,comm (no args column), or the "
+                      "masked listing python3 {reader} --ps [filter] (command lines with credential shapes redacted)")
 
 # ps keywords that print a process's arguments (BSD and procps spellings).
 PS_ARG_COLUMNS = frozenset(("args", "command", "cmd"))
@@ -783,9 +785,9 @@ _WALKERS = {
 for _alias, _name in (("gtar", "tar"), ("bsdtar", "tar"), ("gcp", "cp"), ("gmv", "mv"), ("gln", "ln"),
                       ("gls", "ls"), ("gdu", "du")):
     _WALKERS[_alias] = _WALKERS[_name]
-REASON_PRIVATE_WALK = ("it walks {path} ({cmd}), which holds the agent session folder {folder}. Past sessions' "
-                       "logs are off limits to agents; name a narrower folder, or ask BrainLayer or a brain-worker "
-                       "sub-agent")
+REASON_PRIVATE_WALK = Refusal("it walks {path} ({cmd}), which holds the agent session folder {folder}. Past sessions' "
+                              "logs are off limits to agents; name a narrower folder, or ask BrainLayer or a "
+                              "brain-worker sub-agent")
 
 
 def _private_walk_reason(ctx, cmd, args, cwds):
@@ -893,9 +895,9 @@ def _private_reason(ctx, cmd, raw, args, redirects, cwds):
     return None
 
 
-REASON_PRIVATE_FIND = ("it lists names under {path} ({cmd}), which holds the agent session folder {folder}. Past "
-                       "sessions' file names are off limits to agents; start in a narrower folder, keep -maxdepth "
-                       "above it, or prune it first (-path '*/{name}' -prune -o ...)")
+REASON_PRIVATE_FIND = Refusal("it lists names under {path} ({cmd}), which holds the agent session folder {folder}. Past "
+                              "sessions' file names are off limits to agents; start in a narrower folder, keep "
+                              "-maxdepth above it, or prune it first (-path '*/{name}' -prune -o ...)")
 _FD_VALUES = frozenset(("-e", "--extension", "-E", "--exclude", "-t", "--type", "-d", "--max-depth", "--maxdepth",
                         "--min-depth", "--exact-depth", "-S", "--size", "--changed-within", "--changed-before",
                         "--change-newer-than", "--change-older-than", "-o", "--owner", "--max-results", "-j",
@@ -2633,7 +2635,8 @@ def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
 def _args_reason(cmd, args):
     from secret_paths import MASKED_READER
     what = " ".join([cmd] + [w if isinstance(w, str) else "<run-time input>" for w in args])
-    return REASON_ARGS.format(what=what[:120], reader=MASKED_READER)
+    # Hidden before the cut: half a credential no longer looks like one.
+    return REASON_ARGS.format(what=shown_text(what)[:120], reader=MASKED_READER)
 
 
 def _ps_prints_args(args):

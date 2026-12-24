@@ -15,7 +15,9 @@ that is already there, invented keys in tests.
 
 AIDEV-NOTE: one entry point, `reason_for(payload)`, called once from the
 PreToolUse hook. Kept in its own file so other changes to the guard don't
-collide with it. Messages never quote any part of a matched value.
+collide with it. Messages never quote any part of a matched value, and
+`Refusal` (used by every refusal of this guard that shows a path or a word
+from the input) hides a credential that is part of one.
 """
 from __future__ import annotations
 
@@ -32,6 +34,49 @@ import secret_values  # noqa: E402
 
 RULE = "secret-in-repo"
 
+# --- What a refusal may repeat from the input ---------------------------------
+
+HIDDEN = "<redacted>"
+_SHOWN_LIMIT = 4096  # PATH_MAX on Linux: nothing longer is a usable path
+
+
+def _hides_credential(word: str) -> bool:
+    """One path part or shell word that is, or contains, a real-looking
+    credential by this module's own checks. Joined words are also judged piece
+    by piece, so plain words around a value do not carry it through. Hex ids
+    are no credential (see _HEXISH), also when joined to a short word: the
+    worktree folder t3-<8 hex>-<16 hex> still shows. Nor is a joined word
+    without one piece of 5+ characters mixing letters and digits:
+    2026-12-24-r2-review.md."""
+    if len(word) > 255 or credential_kind(word):
+        return True
+    for run in _VALUE_CHARS.findall(word):
+        pieces = [p for p in re.split(r"[._/+=~-]+", run) if not (len(p) >= 8 and _HEXISH.fullmatch(p))]
+        mixed = any(len(p) >= 5 and re.search(r"[0-9]", p) and re.search(r"[A-Za-z]", p) for p in pieces)
+        if any(real_looking(piece) for piece in pieces) or (mixed and real_looking("-".join(pieces))):
+            return True
+    return False
+
+
+def shown_text(text: str) -> str:
+    """`text` (a path, or command words) as a refusal may show it: every part
+    that looks like a credential becomes a fixed placeholder. The caller knows
+    the input, so the rest is enough to say which file is meant."""
+    if len(text) > _SHOWN_LIMIT:
+        return HIDDEN
+    parts = re.split(r"([/\s()'\"`]+)", text)
+    shown = "".join(HIDDEN if part and _hides_credential(part) else part for part in parts)
+    return HIDDEN if credential_kind(shown) else shown
+
+
+class Refusal(str):
+    """A refusal template. Whatever fills it from the input goes through
+    `shown_text`; `reader` is the guard's own masked-reader path."""
+
+    def format(self, *, reader="", **values):
+        return super().format(reader=reader, **{name: shown_text(str(value)) for name, value in values.items()})
+
+
 ADVICE = (
     "a secret never lives inside a repo folder, not even in a git-ignored file. "
     "Keep it outside, in ~/.config/<tool>/<name>.env, and load it per command in a subshell: "
@@ -44,10 +89,10 @@ INVENTED_ADVICE = (
     "('ghp_' + 'z' * 36)"
 )
 WRONG_REFUSAL = "A {thing} that is not a credential is a wrong refusal: report it to the lead"
-NAME_REASON = ("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
-               + WRONG_REFUSAL.format(thing="file"))
-CONTENT_REASON = ("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
-                  + INVENTED_ADVICE + ". " + WRONG_REFUSAL.format(thing="value"))
+NAME_REASON = Refusal("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
+                      + WRONG_REFUSAL.format(thing="file"))
+CONTENT_REASON = Refusal("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
+                         + INVENTED_ADVICE + ". " + WRONG_REFUSAL.format(thing="value"))
 
 # --- Credential shapes -------------------------------------------------------
 

@@ -15,10 +15,12 @@ function registration(host) {
   const entry = manifest.hosts[host].find(e => e.id === "thread-settle-gate" && e.event === "PreToolUse" && new RegExp(e.matcher).test(tool));
   if (!entry) return;
   expect(entry.command).not.toContain("--fail-closed");
+  // Paths reach the shell as arguments ($1..$3), never as command text: a checkout path may hold shell syntax.
   return { matcher: entry.matcher, command: entry.command
-    .replace("{python}", JSON.stringify(python))
-    .replace("{hooks}/golems-fail-open.py", JSON.stringify(path.join(live, "scripts/hooks/fail-open.py")))
-    .replace("{hooks}/" + entry.link, JSON.stringify(path.join(live, entry.source))) };
+    .replace("{python}", () => '"$1"')
+    .replace("{hooks}/golems-fail-open.py", () => '"$2"')
+    .replace("{hooks}/" + entry.link, () => '"$3"'),
+    args: [python, path.join(live, "scripts/hooks/fail-open.py"), path.join(live, entry.source)] };
 }
 
 test("Claude prevents accidental top-level settle and allows uncertain calls", () => {
@@ -38,7 +40,7 @@ test("Claude prevents accidental top-level settle and allows uncertain calls", (
       if (!entry || !new RegExp(entry.matcher).test(name)) return [0, "", ""];
       const event = { hook_event_name: "PreToolUse", session_id: "fixture", cwd: home,
         tool_name: name, tool_input: input };
-      const r = spawnSync("/bin/sh", ["-c", entry.command], { encoding: "utf8",
+      const r = spawnSync("/bin/sh", ["-c", entry.command, "sh", ...entry.args], { encoding: "utf8",
         env: { HOME: home, PATH: process.env.PATH, T3CODE_THREAD_ID: caller },
         input: typeof input === "string" ? input : JSON.stringify(event) });
       return [r.status, r.stdout, r.stderr];
