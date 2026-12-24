@@ -109,21 +109,26 @@ export function buildJobApp(args) {
     if (actual.CFBundleIdentifier !== id || actual.JobLauncherProgram !== o['--program']) throw Error('existing app metadata differs');
     return patchPlist(absolute(o['--plist-patch'], 'plist'), launcher, id, o['--label'], o['--program']);
   }
-  // No replacement: a failed build stays for diagnosis and must use a fresh output.
   mkdirSync(o['--out'], { recursive: true });
-  mkdirSync(app);
-  mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true });
-  const resources = path.join(app, 'Contents/Resources'); mkdirSync(resources);
-  // Keep compiler temporary files out of the system temporary directory.
+  // Never replace or remove an existing app: good, partial, a file, a symlink or an empty folder.
+  const exists = () => Error(`EEXIST: ${app} already exists and may be a partial build; it was left as it is. Inspect it before moving it aside, or choose a fresh --out directory.`);
+  if (lstatSync(app, { throwIfNoEntry: false })) throw exists();
   const build = mkdtempSync(path.join(o['--out'], '.job-build-'));
   return withBuildCleanup(build, () => {
+    const staged = path.join(build, path.basename(app));
+    const stagedLauncher = path.join(staged, 'Contents/MacOS/JobLauncher');
+    mkdirSync(path.dirname(stagedLauncher), { recursive: true });
+    const resources = path.join(staged, 'Contents/Resources'); mkdirSync(resources);
+    const compiler = { env: { ...process.env, TMPDIR: build } };
+    const publish = path.join(build, 'publish');
+    command('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', '-O2', path.join(here, 'publish-job-app.c'), '-o', publish], compiler);
     // Octal-escape each UTF-8 byte: quotes, backslashes, trigraphs and Unicode are data.
     const literal = [...Buffer.from(o['--program'])].map(b => '\\' + b.toString(8).padStart(3, '0')).join('');
     const source = path.join(build, 'JobLauncher.c');
     writeFileSync(source, `static const char target[] = "${literal}";\n${readFileSync(path.join(here, 'JobLauncher.c'), 'utf8')}`);
-    command('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', '-O2', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0', source, '-o', launcher], { env: { ...process.env, TMPDIR: build } });
+    command('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', '-O2', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0', source, '-o', stagedLauncher], compiler);
     const fields = { CFBundleIdentifier: id, CFBundleName: o['--name'], CFBundleDisplayName: o['--name'], CFBundleExecutable: 'JobLauncher', CFBundlePackageType: 'APPL', CFBundleVersion: '1', CFBundleShortVersionString: '1.0', CFBundleIconFile: 'JobIcon.icns', JobLauncherProgram: o['--program'], ...(o['--for-host'] ? { JobLauncherTargetHost: o['--for-host'] } : {}), LSMinimumSystemVersion: '11.0' };
-    writeFileSync(path.join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(fields).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}<key>LSUIElement</key><true/></dict></plist>\n`);
+    writeFileSync(path.join(staged, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(fields).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}<key>LSUIElement</key><true/></dict></plist>\n`);
     const icon = path.join(resources, 'JobIcon.icns');
     if (o['--icon']?.toLowerCase().endsWith('.icns')) copyFileSync(o['--icon'], icon);
     else {
@@ -133,8 +138,11 @@ export function buildJobApp(args) {
       const header = Buffer.alloc(16); header.write('icns'); header.writeUInt32BE(bytes.length + 16, 4); header.write('ic07', 8); header.writeUInt32BE(bytes.length + 8, 12);
       writeFileSync(icon, Buffer.concat([header, bytes]));
     }
-    command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], app]);
-    command('/usr/bin/codesign', ['--verify', '--strict', app]);
+    command('/usr/bin/codesign', ['--force', '--options', 'runtime', ...(o['--adhoc-for-test'] ? ['--timestamp=none'] : ['--timestamp']), '--sign', o['--adhoc-for-test'] ? '-' : o['--sign'], staged]);
+    command('/usr/bin/codesign', ['--verify', '--strict', staged]);
+    // Publish only the verified bundle, and only if nothing appeared at the destination meanwhile.
+    try { command(publish, [staged, app]); }
+    catch (error) { throw lstatSync(app, { throwIfNoEntry: false }) ? exists() : error; }
     if (o['--for-host']) return `Bundle identifier: ${id}\nTarget host: ${o['--for-host']} (Info.plist JobLauncherTargetHost); fixed target: ${JSON.stringify(o['--program'])}\nBuild only: copy the sealed app to ${o['--for-host']}, then run adopt-job-app.mjs ${o['--label']} --host ${o['--for-host']} there\n`;
     return `Bundle identifier: ${id}\nAdoption: ProgramArguments[0] := ${JSON.stringify(launcher)}; AssociatedBundleIdentifiers += ${JSON.stringify(id)}\n`;
   });
