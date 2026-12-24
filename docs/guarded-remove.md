@@ -925,18 +925,23 @@ TLC, the TLA+ model checker, writes its whole state graph to disk when it runs w
 - **The place.** The file is at any depth below `.build.noindex` at the top of its nearest Git checkout or linked
   worktree. Git ignores it, and no checkout around it tracks it. It is a regular file of the current user with one
   link, and no symlink leads to it.
-- **The content, not the name.** At most 1 MiB is read from the start, and 128 bytes from the end of a `.json`:
+- **The name.** A `.json` is named `graph.json` or ends in `-graph.json`; `run.json`, a states list or a trace refuses
+  whatever it holds. A `.dot` may have any name, because whoever runs TLC picks it. The [name
+  lists](#refusals-the-whole-entry-nothing-removed) apply to both, so a graph named after a `Token` model refuses.
+- **The content.** Each check reads at most 1 MiB from the start, and 128 bytes from the end of a `.json`. Apply checks
+  again, so it reads them again.
   - `.dot`: the exact header TLC writes, then a first state with a numeric id and `/\ variable = value` text. The
     `_liveness.dot` graph TLC writes beside it for temporal properties has its own first-state form, which is
-    accepted too. Any other Graphviz file refuses. A dump from a run that was stopped is accepted.
+    accepted too. Any other Graphviz file refuses. A dump from a run that was stopped is accepted when its first state
+    is complete within that first 1 MiB.
   - `.json`: that graph as a script saves it with Python's `json.dumps`: `{"nodes": {id: text}, "edges": [[id, id]]}`,
     with numeric ids and the same text, and nothing after the edges. A plain list of states refuses, because the trace
     of a failed check looks the same, and a trace is evidence.
-- **Not in use, not changing.** No process has it open, and its inode, size, modification time and change time are the
-  same at the preview, before the lsof check and right before the unlink.
-- **The name lists** [below](#refusals-the-whole-entry-nothing-removed) apply to the file's own name, so a graph named
-  after a `Token` model refuses.
+- **Not in use, not changing.** lsof runs last of the slow checks, after Git, and must find no process with the file
+  open. That is a snapshot: a process that opens the file just after it is not seen. Right after lsof, the inode, size,
+  modification time and change time must be the ones the content check read, and at apply the preview's too.
 
+The graph of a model that fails its check is accepted too. The counterexample stays in the run's log, not in the graph.
 A model with one variable has no `/\` in its state text, so its graph refuses. The middle of the file is not read: a
 file that starts as a graph and holds something else later is not noticed.
 

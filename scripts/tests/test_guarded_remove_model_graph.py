@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -136,20 +137,25 @@ class ModelGraphTests(unittest.TestCase):
     def test_an_unfinished_dump_is_still_a_graph(self):
         self.removed(self.write('Killed.dot', 'strict ' + HEADER + FIRST + '-42 -> 7'))
 
-    def test_reads_only_a_bounded_part(self):
+    def test_reads_exactly_the_start_and_for_json_the_end(self):
+        size = 5 * 1024 ** 3
         with self.target.open('ab') as handle:
-            handle.truncate(5 * 1024 ** 3)  # sparse: takes no space on disk
-        read, real = [], os.pread
+            handle.truncate(size)  # sparse: takes no space on disk
+        graph = self.write('big-graph.json', GRAPH)
+        with graph.open('r+b') as handle:
+            handle.seek(size - len(GRAPH))
+            handle.write(GRAPH.encode())
+        start = (1024 * 1024, 0)
+        for target, expected in ((self.target, [start]), (graph, [start, (128, size - 128)])):
+            read, real = [], os.pread
 
-        def counted(fd, count, offset):
-            read.append(count)
-            return real(fd, count, offset)
-        self.preview_with(mock.patch.object(self.module.os, 'pread', counted))
-        self.assertTrue(0 < sum(read) <= 2 * 1024 ** 2, read)
-
-    def preview_with(self, patch):
-        result = self.run_tool(self.target, patches=(patch,))
-        self.assertEqual(result.returncode, 0, result.text)
+            def recorded(fd, count, offset):
+                read.append((count, offset))
+                return real(fd, count, offset)
+            with self.subTest(target.name):
+                result = self.run_tool(target, patches=(mock.patch.object(self.module.os, 'pread', recorded),))
+                self.assertEqual(result.returncode, 0, result.text)
+                self.assertEqual(read, expected)
 
     # ------------------------------------------------------------ content
     def test_refuses_a_dot_file_tlc_did_not_write(self):
@@ -172,13 +178,18 @@ class ModelGraphTests(unittest.TestCase):
                                        'does not end like a saved state graph')}
         for name, (text, why) in cases.items():
             with self.subTest(name):
-                self.refused(self.write('other.json', text), why)
+                self.refused(self.write('other-graph.json', text), why)
+
+    def test_refuses_a_graph_in_json_under_another_name(self):
+        for name in ('run.json', 'fixed-states.json', 'counterexample-trace.json', 'fixedgraph.json', 'Fixed-Graph.json'):
+            with self.subTest(name):
+                self.refused(self.write(name, GRAPH), 'a .json must be named graph.json or end in -graph.json')
+        self.removed(self.write('graph.json', GRAPH))
 
     def test_refuses_other_file_types_whatever_they_hold(self):
         for name in ('Fixed.log', 'Fixed.tla', 'Fixed.cfg', 'Fixed', 'Fixed.dot.gz'):
             with self.subTest(name):
                 self.refused(self.write(name, DOT), 'expected one .dot or .json file')
-        self.refused(self.write('run.json', '{"complete": true}'), WRONG_START)
 
     # ------------------------------------------------------------ place
     def test_refuses_a_graph_outside_the_build_folder_of_its_checkout(self):
@@ -219,7 +230,7 @@ class ModelGraphTests(unittest.TestCase):
                 self.module.check_path(self.target, self.home, graph=True)
 
     def test_common_name_refusals_stay_on(self):
-        for name, label in (('token.dot', 'secret'), ('credentials.json', 'secret'), ('old-backup.dot', 'backup')):
+        for name, label in (('token.dot', 'secret'), ('credentials-graph.json', 'secret'), ('old-backup.dot', 'backup')):
             with self.subTest(name):
                 self.refused(self.write(name, GRAPH if name.endswith('.json') else DOT), f'the {label} deny list')
 
@@ -236,6 +247,46 @@ class ModelGraphTests(unittest.TestCase):
             self.assertEqual(holder.stdout.readline(), b'open\n')
             self.refused(self.target, 'busy: a process has a file open')
             holder.stdin.close()
+
+    def opened_during_git(self):
+        """Another process opens the graph while Git is asked: lsof says busy from then on."""
+        flag, real = self.base / 'opened', self.module.tracked_inside
+        self.lsof(f'[ -e "{flag}" ] && echo reader && exit 0; exit 1')
+
+        def slow(target):
+            flag.touch()
+            return real(target)
+        return mock.patch.object(self.module, 'tracked_inside', slow)
+
+    def test_preview_sees_a_reader_that_came_during_the_git_checks(self):
+        result = self.run_tool(self.target, patches=(self.opened_during_git(),))
+        self.assertEqual(result.returncode, 1, result.text)
+        self.assertIn('busy: a process has a file open', result.stdout)
+
+    def test_the_removal_sees_a_reader_that_came_during_the_git_checks(self):
+        preview_id = self.preview(self.target)
+        real, opened = self.module.remove_entry, self.opened_during_git()
+
+        def removal(*args, **kwargs):
+            with opened:
+                return real(*args, **kwargs)
+        result = self.run_tool(self.target, '--apply', '--preview', preview_id,
+                               patches=(mock.patch.object(self.module, 'remove_entry', removal),))
+        self.assertEqual(result.returncode, 1, result.text)
+        self.assertIn('busy: a process has a file open', result.text)
+        self.assertTrue(self.target.exists())
+
+    def test_a_failed_stat_while_binding_leaks_no_descriptor(self):
+        real, before = os.fstat, len(os.listdir('/dev/fd'))
+
+        def failing(fd):
+            info = real(fd)
+            if stat.S_ISREG(info.st_mode):
+                raise OSError(5, 'invented')
+            return info
+        with mock.patch.object(self.module.os, 'fstat', failing), self.assertRaisesRegex(OSError, 'invented'):
+            self.module.check_path(self.target, self.home, graph=True)
+        self.assertEqual(len(os.listdir('/dev/fd')), before)
 
     def test_apply_refuses_a_graph_replaced_since_the_preview(self):
         preview_id = self.preview(self.target)

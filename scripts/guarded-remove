@@ -129,6 +129,8 @@ GRAPH_HEADER = (rb'digraph DiskGraph \{\nnode \[shape=box,style=rounded\]\n(?:ed
                 rb'nodesep=0\.35;\nsubgraph cluster_graph \{\ncolor="white";\n')
 # The .json is that graph as a script saves it with json.dumps: {"nodes": {fingerprint: text}, "edges": [[from, to]]}.
 # Its start and its end are both checked. A plain list of states is not a graph: a failed check's trace looks the same.
+# Anyone can save that JSON shape, so its name must say graph too (validate_entry). Any .dot name is right: whoever runs
+# TLC picks it (-dump dot <name>; TLC.java getDumpFile only adds .dot), and the header is one only TLC's writers use.
 GRAPH_HEADS = {
     '.dot': re.compile(rb'(?:strict ' + GRAPH_HEADER + rb'-?[0-9]{1,19} \[label="' + GRAPH_STATE
                        + rb'",style = filled\]\n|' + GRAPH_HEADER + rb'"(-?[0-9]{1,19}\.[0-9]+)" \[style = filled\] '
@@ -1163,6 +1165,9 @@ def validate_entry(entry, home):
                       f'folder directly inside {NOINDEX}')
     if kind == 'model-graph' and (target.suffix not in GRAPH_HEADS or NOINDEX not in rel.parts[1:-1]):
         raise Refused(f'model-graph: expected one .dot or .json file below <checkout>/{NOINDEX}/')
+    if kind == 'model-graph' and target.suffix == '.json' and not (
+            target.name == 'graph.json' or target.name.endswith('-graph.json')):
+        raise Refused('model-graph: a .json must be named graph.json or end in -graph.json')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
     if kind == 'hub-model':
@@ -1395,8 +1400,9 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
     except BaseException:
         os.close(parent_fd)
         raise
-    bound = Bound(target, parent_fd, root_fd, os.fstat(root_fd))
+    bound = Bound(target, parent_fd, root_fd, info)
     try:
+        bound.info = os.fstat(root_fd)  # in the try: an error here must close both fds too
         if not os.path.samestat(info, bound.info):
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
@@ -3926,8 +3932,8 @@ def graph_content(bound):
 
 @contextmanager
 def proven_graph(entry, home, *, plan=None, idents=None, index=None):
-    """Like verified_raw: prove the content, close our own file, run lsof, then bind the file again, ask Git, and
-    compare the identity last, so nothing slow follows it."""
+    """Like verified_raw: prove the content and close our own file, ask Git, run lsof last of the slow checks, then bind
+    the file again and compare its identity at once."""
     target = validate_entry(entry, home)
     with check_path(target, home, graph=True) as bound:
         if plan is None:
@@ -3937,9 +3943,9 @@ def proven_graph(entry, home, *, plan=None, idents=None, index=None):
         if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest):
             raise Refused('model-graph: file changed since preview')
         graph_content(bound)
+    graph_place(target)
     check_lsof(['--', str(target)])
     with check_path(target, home, graph=True) as bound:
-        graph_place(target)
         confirm_root(bound)
         now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
         if file_identity(bound.info) != identity or file_identity(now) != identity:
