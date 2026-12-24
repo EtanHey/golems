@@ -15,9 +15,10 @@ that is already there, invented keys in tests.
 
 AIDEV-NOTE: one entry point, `reason_for(payload)`, called once from the
 PreToolUse hook. Kept in its own file so other changes to the guard don't
-collide with it. Messages never quote any part of a matched value, and
-`Refusal` (used by every refusal of this guard that shows a path or a word
-from the input) hides a credential that is part of one.
+collide with it. A write refusal repeats nothing from the input: it says what
+was found and, for a patch, the position of the file ("file 2 of 3 in this
+patch"). `Refusal` serves the read rules, which do show a path or a word from
+the input: it hides a credential that is part of one.
 """
 from __future__ import annotations
 
@@ -89,10 +90,13 @@ INVENTED_ADVICE = (
     "('ghp_' + 'z' * 36)"
 )
 WRONG_REFUSAL = "A {thing} that is not a credential is a wrong refusal: report it to the lead"
-NAME_REASON = Refusal("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
-                      + WRONG_REFUSAL.format(thing="file"))
-CONTENT_REASON = Refusal("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
-                         + INVENTED_ADVICE + ". " + WRONG_REFUSAL.format(thing="value"))
+# A write refusal repeats nothing from the input. `where` is empty, or the
+# file's position in a patch, counted here; `kind` is one of our fixed labels.
+_TARGET = "; the target{where} is inside a Git working tree; "
+NAME_REASON = ("it writes a secret file by name" + _TARGET + ADVICE + ". "
+               + WRONG_REFUSAL.format(thing="file"))
+CONTENT_REASON = ("it writes a real-looking credential ({kind})" + _TARGET + ADVICE + ". "
+                  + INVENTED_ADVICE + ". " + WRONG_REFUSAL.format(thing="value"))
 
 # --- Credential shapes -------------------------------------------------------
 
@@ -345,18 +349,20 @@ def _secret_name(secrets, path: str) -> bool:
     return any(secrets.name_mentioned(p) for p in spellings)
 
 
-def judge_target(secrets, home: str, path: str, text: str | None, *, emptying_ok=True) -> str | None:
-    """Refusal for writing `text` (None: content unknown) to absolute `path`."""
+def judge_target(secrets, home: str, path: str, text: str | None, *, emptying_ok=True,
+                 where: str = "") -> str | None:
+    """Refusal for writing `text` (None: content unknown) to absolute `path`.
+    The path never goes into the refusal; `where` is the caller's own words."""
     root = repo_root(path, home)
     if root is None:
         return None
     if _secret_name(secrets, path):
         if emptying_ok and text is not None and not text.strip() and os.path.isfile(path):
             return None  # emptying a secret file that is already there
-        return NAME_REASON.format(what=f"a secret file by name ({os.path.basename(path)})", path=path)
+        return NAME_REASON.format(where=where)
     kind = credential_kind(text) if text else None
     if kind:
-        return CONTENT_REASON.format(what=f"a real-looking credential ({kind})", path=path)
+        return CONTENT_REASON.format(kind=kind, where=where)
     return None
 
 
@@ -385,7 +391,7 @@ def judge_patch(secrets, home: str, cwd: str, patch: str) -> str | None:
             continue
         if current is not None and line.startswith("+"):
             current["added"].append(line[1:])
-    for section in sections:
+    for number, section in enumerate(sections, 1):
         if section["op"] == "Delete":
             continue
         text = "\n".join(section["added"])
@@ -394,8 +400,9 @@ def judge_patch(secrets, home: str, cwd: str, patch: str) -> str | None:
             path = _abs(cwd, target)
             if not section["added"] and not moved_onto and section["op"] == "Update":
                 continue  # only removed lines
+            place = f"{'the new place of ' if moved_onto else ''}file {number} of {len(sections)} in this patch"
             reason = judge_target(secrets, home, path, text if section["added"] else None,
-                                  emptying_ok=False)
+                                  emptying_ok=False, where=f", {place},")
             if reason:
                 return reason
     return None

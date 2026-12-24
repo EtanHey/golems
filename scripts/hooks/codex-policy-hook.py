@@ -496,7 +496,7 @@ def guardian_batch():
     return result
 
 
-def secret_patch_denial(items):
+def patch_write_denial(items):
     """secret-read-guard's value scan and secret-in-repo write check for a patch.
 
     Codex registers secret-read-guard on Bash only, and a new codex_hosts entry
@@ -509,7 +509,7 @@ def secret_patch_denial(items):
     if patch is None:
         return None
     raw = json.dumps(patch)
-    module = load_parser(TARGETS["secret-read-guard"], "codex_secret_patch")
+    module = load_parser(TARGETS["secret-read-guard"], "codex_patch_write")
     values = load_parser("skills/golem-powers/_shared/secret_values.py", "codex_patch_value_kinds")
     output = StringIO()
     with redirect_stdout(output):
@@ -580,7 +580,7 @@ def evaluate():
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
     if gate == "tmp-block":
-        refused = secret_patch_denial(items)
+        refused = patch_write_denial(items)
         if refused:
             return refused
     for item in items:
