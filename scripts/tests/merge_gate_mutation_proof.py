@@ -65,6 +65,30 @@ MUTANTS = [
     ('more than one PR allowed', "    if len(positional) > 1:\n", "    if False:\n"),
     ('missing option value allowed', "                        problem = problem or f'{arg} has no value'\n",
      "                        pass\n"),
+    # The Codex (--static) path's preflight receipt.
+    ('static merge without a receipt', "        problem = receipt_problem(repo, number, merge.sha, base_commit)\n",
+     "        problem = None\n"),
+    ('receipt for another repo accepted', "receipt.get('repo') != repo.lower() or ", ""),
+    ('receipt PR number of any type', "type(receipt.get('pr')) is not int or ", ""),
+    ('receipt for another PR accepted', " or receipt['pr'] != number:\n", ":\n"),
+    ('receipt for another head accepted', "    if receipt.get('head') != sha:\n", "    if False:\n"),
+    ('red receipt accepted', "    if receipt.get('verdict') not in GREEN:\n", "    if False:\n"),
+    ('receipt time of any type', "    if type(stamp) not in (int, float) or stamp != stamp:\n", "    if stamp != stamp:\n"),
+    ('NaN receipt time accepted', "    if type(stamp) not in (int, float) or stamp != stamp:\n",
+     "    if type(stamp) not in (int, float):\n"),
+    ('future receipt accepted', "    if age < -RECEIPT_CLOCK_SLACK:\n", "    if False:\n"),
+    ('old receipt accepted', "    if age > RECEIPT_MAX_AGE:\n", "    if False:\n"),
+    ('receipt from another script accepted', " or script != os.path.realpath(installed):", ":"),
+    ('receipt without an installed script accepted', "    if not installed.is_file() or script", "    if script"),
+    ('receipt for an older base accepted', "    if base_commit and receipt.get('base_commit') != base_commit:\n",
+     "    if False:\n"),
+    ('base commit not read', "'number,url,baseRefName,baseRefOid,headRefOid'", "'number,url,baseRefName,headRefOid'"),
+    ('symlinked receipt followed', "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
+    ('FIFO receipt blocks the check', "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NOFOLLOW"),
+    ('oversized receipt read', "    if len(raw) > RECEIPT_MAX_BYTES:\n", "    if False:\n"),
+    ('non-object receipt read', "    if not isinstance(data, dict):\n", "    if False:\n"),
+    # No mutant for catching RecursionError: a 4 KiB nested receipt raises it only on older
+    # Pythons (3.9); 3.12 and later parse it, so the suite cannot tell the catch is gone.
 ]
 
 

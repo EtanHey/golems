@@ -130,7 +130,13 @@ class CollisionTests(unittest.TestCase):
 
 
 class AdvisoryPreflightTests(unittest.TestCase):
-    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo'):
+    def setUp(self):
+        import tempfile
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)  # main() writes its receipt under HOME: never the real one
+
+    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo', read_checks=None):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
         from unittest.mock import patch
@@ -153,8 +159,9 @@ class AdvisoryPreflightTests(unittest.TestCase):
             argv.extend(['--advisory-ruling', ruling])
         with patch.dict(ns['watch'], {**NO_FILES, 'gh_json': gh_json,
                 'read_required_policy': lambda *a: ([('suite', None)], True),
-                'read_checks': lambda *a: [self.check('suite', required), *extra]}), \
-                patch('sys.argv', argv), redirect_stdout(out), redirect_stderr(err):
+                'read_checks': read_checks or (lambda *a: [self.check('suite', required), *extra])}), \
+                patch('sys.argv', argv), patch.dict(os.environ, {'HOME': str(self.home)}), \
+                redirect_stdout(out), redirect_stderr(err):
             try:
                 rc = ns['main']()
             except SystemExit as error:
@@ -255,6 +262,72 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertEqual(rc, 0, (lines, err))
         self.assertEqual(lines[-1],
                          'MERGE-READY (CI and UI gates passed; routed review and authority still required)')
+
+    # ---- the receipt file merge-gate --static reads --------------------------------
+
+    def receipt_file(self, repo='owner/repo'):
+        return self.home / '.golems' / 'preflight-receipts' / f'{repo.lower().replace("/", "+")}+1.json'
+
+    def receipt(self, repo='owner/repo'):
+        import json
+        return json.loads(self.receipt_file(repo).read_text())
+
+    def test_receipt_records_a_green_run(self):
+        import stat
+        import time
+        rc, lines, err = self.gate(repo='Owner/Repo')
+        self.assertEqual((rc, err), (0, ''), lines)
+        receipt = self.receipt('Owner/Repo')
+        self.assertLess(abs(receipt.pop('time') - time.time()), 30)
+        self.assertEqual(receipt, dict(repo='owner/repo', pr=1, head='a' * 40, base='master', base_commit=None,
+                                       verdict='MERGE-READY', script=os.path.realpath(ROOT / 'scripts/merge-preflight')))
+        self.assertEqual(stat.S_IMODE(self.receipt_file().stat().st_mode), 0o600)
+        self.assertEqual([p.name for p in self.receipt_file().parent.iterdir()], [self.receipt_file().name])
+
+    def test_receipt_records_ready_with_note(self):
+        rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', [self.page()])
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertEqual(self.receipt()['verdict'], 'READY-WITH-NOTE')
+
+    def test_a_later_red_run_or_error_replaces_the_green(self):
+        self.gate()
+        self.assertEqual(self.receipt()['verdict'], 'MERGE-READY')
+        rc, lines, _ = self.gate(required='failure')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'))
+        self.assertEqual(self.receipt()['verdict'], 'NOT READY')
+        self.gate()
+        rc, _, err = self.gate([self.ADVISORY], 'ruling-X', [{'errors': [{'message': 'unavailable'}]}])
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(self.receipt()['verdict'], 'NOT READY')
+
+    def test_a_killed_run_leaves_no_green(self):
+        self.gate()
+        self.assertTrue(self.receipt_file().exists())
+
+        def killed(*a):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.gate(read_checks=killed)
+        self.assertFalse(self.receipt_file().exists())
+
+    def test_an_unwritable_receipt_never_changes_the_verdict(self):
+        (self.home / '.golems').mkdir()
+        (self.home / '.golems' / 'preflight-receipts').write_text('a file where the folder goes')
+        rc, lines, err = self.gate()
+        self.assertEqual((rc, lines[-1]), (0, 'MERGE-READY (CI and UI gates passed; routed review and authority '
+                                               'still required)'))
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertIn('could not write the receipt', err)
+        rc, lines, err = self.gate(required='failure')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'))
+        self.assertIn('could not write the receipt', err)
+
+    def test_an_old_green_that_cannot_be_cancelled_is_said(self):
+        self.receipt_file().mkdir(parents=True)  # neither unlink nor replace can touch it
+        rc, lines, err = self.gate()
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertIn('could not cancel the earlier receipt', err)
+        self.assertIn('was not cancelled either', err)
 
 
 class AdminReceiptTests(unittest.TestCase):

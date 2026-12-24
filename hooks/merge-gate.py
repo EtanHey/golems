@@ -13,8 +13,15 @@ and treats echo/printf/grep/heredoc bodies as data. This hook only records the
 gh argv that reader reaches; it adds no shell parser of its own. A `for` loop
 over literal words is checked once per word.
 
---static (the Codex path, inside a 10 s hook): every rule except running
-preflight, because preflight takes 12-17 s on a ready golems PR.
+--static (the Codex path, inside a 10 s hook): every rule, but preflight is not
+run here, because it takes 12-17 s on a ready golems PR. Instead a merge into the
+default branch needs the receipt the installed preflight leaves behind
+(~/.golems/preflight-receipts/): this repo, PR and pinned head, MERGE-READY or
+READY-WITH-NOTE, at most 15 minutes old, written by the installed script, and for
+the PR's current base commit. So preflight runs first, in a separate call. The
+receipt stops a skipped step, not a forger: any local process can write it.
+--admin stays refused on this path. The Claude path runs preflight itself and
+never reads a receipt.
 """
 
 import os
@@ -63,6 +70,10 @@ RULING_VAR = 'MERGE_PREFLIGHT_ADVISORY_RULING'
 OWNER_VAR = 'MERGE_PREFLIGHT_CODEX_HOOKS_OWNER_PRESENT'
 ENV_KEYS = (RULING_VAR, OWNER_VAR, 'GH_REPO', 'GH_HOST')
 PREFLIGHT_HINT = '~/.golems/current/scripts/merge-preflight'
+RECEIPT_MAX_AGE = 15 * 60
+RECEIPT_MAX_BYTES = 4096
+RECEIPT_CLOCK_SLACK = 1.0  # same machine and clock; only float rounding and tiny clock steps
+GREEN = ('MERGE-READY', 'READY-WITH-NOTE')
 LOOP_HINT = ('Write the PR numbers out, one check per number: '
              'for n in 10 11; do gh pr merge "$n" -R <owner/repo> --merge; done '
              '(a merge into the default branch also needs its own --match-head-commit, so give it its own command)')
@@ -739,7 +750,7 @@ def folder(merge, event_cwd, named):
 
 
 def target(merge, deadline, event_cwd):
-    """(repo, number, base, head, default) for an EtanHey merge, or None to allow."""
+    """(repo, number, base, head, default, base commit) for an EtanHey merge, or None to allow."""
     selector, repo, number = merge.selector, merge.repo, merge.number
     url = URL.fullmatch(selector or '')
     if url:
@@ -759,19 +770,21 @@ def target(merge, deadline, event_cwd):
         if (repo_owner(repo) or '').casefold() != OWNER:
             return None
         default = (node['repository'].get('defaultBranchRef') or {}).get('name') or None
-        return repo, number, node.get('baseRefName') or None, node.get('headRefOid'), default
+        # No base commit here: on Codex a GraphQL merge is refused by human-confirm before this gate.
+        return repo, number, node.get('baseRefName') or None, node.get('headRefOid'), default, None
     if not repo and where is None:
         raise Refuse('Blocked: the merge check cannot tell which repository this merge is in. '
                      'Name it: gh pr merge <N> -R <owner/repo> --merge --match-head-commit <head SHA>.')
     view = ['pr', 'view'] + ([str(number)] if number else [selector] if selector else []) + (['-R', repo] if repo else [])
-    data = json.loads(gh(view + ['--json', 'number,url,baseRefName,headRefOid'], where, deadline))
+    data = json.loads(gh(view + ['--json', 'number,url,baseRefName,baseRefOid,headRefOid'], where, deadline))
     found = URL.fullmatch(data.get('url') or '')
     if not found:
         raise Refuse('Blocked: the merge check could not read the PR URL from GitHub. Retry the merge.')
     repo, number = f'{found[1]}/{found[2]}', int(data['number'])
     if found[1].casefold() != OWNER:
         return None
-    return repo, number, data.get('baseRefName') or None, data.get('headRefOid'), default_branch(repo, where, deadline)
+    return (repo, number, data.get('baseRefName') or None, data.get('headRefOid'),
+            default_branch(repo, where, deadline), data.get('baseRefOid'))
 
 
 def folder_repo(merge, deadline, event_cwd):
@@ -828,8 +841,64 @@ def next_merge(merge, repo, number, head):
     return f'gh pr merge {number} -R {repo} --merge --match-head-commit {head}'
 
 
+def installed_preflight():
+    """The only merge-preflight the gate runs or trusts a receipt from."""
+    return Path.home() / '.golems' / 'current' / 'scripts' / 'merge-preflight'
+
+
+def receipt_path(repo, number):
+    """The file scripts/merge-preflight writes for this repo and PR (same name there)."""
+    owner, name = repo.lower().split('/')
+    return Path.home() / '.golems' / 'preflight-receipts' / f'{owner}+{name}+{number}.json'
+
+
+def read_receipt(path):
+    """The receipt as a dict; OSError/ValueError for missing, a symlink, a folder, too big or not JSON.
+    O_NONBLOCK: a FIFO in its place reads empty instead of hanging the hook."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as handle:
+        raw = handle.read(RECEIPT_MAX_BYTES + 1)
+    if len(raw) > RECEIPT_MAX_BYTES:
+        raise ValueError('too big')
+    data = json.loads(raw.decode('utf-8'))
+    if not isinstance(data, dict):
+        raise ValueError('not an object')
+    return data
+
+
+def receipt_problem(repo, number, sha, base_commit):
+    """None when a fresh green receipt covers this merge, else what is wrong with it."""
+    path = receipt_path(repo, number)
+    try:
+        receipt = read_receipt(path)
+    except FileNotFoundError:
+        return 'there is no preflight receipt for this PR'
+    except (OSError, ValueError, RecursionError):
+        return 'its receipt is unreadable (not a plain, small JSON file)'
+    installed = installed_preflight()
+    stamp, script = receipt.get('time'), receipt.get('script')
+    if receipt.get('repo') != repo.lower() or type(receipt.get('pr')) is not int or receipt['pr'] != number:
+        return 'its receipt is for another PR'
+    if receipt.get('head') != sha:
+        return f'its receipt is for another head ({str(receipt.get("head"))[:40]})'
+    if receipt.get('verdict') not in GREEN:
+        return f'its last run said {str(receipt.get("verdict"))[:40]}'
+    if type(stamp) not in (int, float) or stamp != stamp:
+        return 'its receipt has no readable time'
+    age = time.time() - stamp
+    if age < -RECEIPT_CLOCK_SLACK:
+        return 'its receipt is dated in the future'
+    if age > RECEIPT_MAX_AGE:
+        return f'its receipt is {int(age // 60)} minutes old (at most {RECEIPT_MAX_AGE // 60})'
+    if not installed.is_file() or script != os.path.realpath(installed):  # preflight records its real path
+        return f'its receipt was not written by the installed merge-preflight ({PREFLIGHT_HINT})'
+    if base_commit and receipt.get('base_commit') != base_commit:
+        return 'its receipt is for an older base commit'
+    return None
+
+
 def run_preflight(repo, number, sha, env, deadline):
-    preflight = Path.home() / '.golems' / 'current' / 'scripts' / 'merge-preflight'
+    preflight = installed_preflight()
     if not preflight.is_file():
         raise Refuse(f'Blocked: the installed merge-preflight is missing ({PREFLIGHT_HINT}). Ask the lead to reinstall golems, then retry.')
     extra = []
@@ -896,7 +965,7 @@ def decide(merge, deadline, static, event_cwd):
     found = target(merge, deadline, event_cwd)
     if found is None:
         return
-    repo, number, base, head, default = found
+    repo, number, base, head, default, base_commit = found
     if base is None:
         raise Refuse(f'Blocked: GitHub\'s answer for {repo}#{number} had no base branch, so the merge check cannot '
                      'tell where it merges. Retry once GitHub answers fully.')
@@ -930,6 +999,12 @@ def decide(merge, deadline, static, event_cwd):
         if merge.admin:
             raise Refuse('Blocked: --admin needs merge-preflight to say ADMIN-ELIGIBLE, and this seat cannot run '
                          'preflight inside its hook time. Update the branch instead, or merge from a Claude seat.')
+        problem = receipt_problem(repo, number, merge.sha, base_commit)
+        if problem:
+            raise Refuse(f'Blocked: this seat cannot run merge-preflight inside its hook time, so a merge into {repo} '
+                         f'{shown} needs a fresh MERGE-READY from it, and {problem}. Run {PREFLIGHT_HINT} {repo} '
+                         f'{number} --head {merge.sha} in a separate call (not chained with the merge: this check '
+                         f'runs before either), then repeat the merge: {nxt}')
         return
     code, lines = run_preflight(repo, number, merge.sha, merge.env, deadline)
     ready = code == 0 and any(line.startswith(('MERGE-READY', 'READY-WITH-NOTE')) for line in lines)

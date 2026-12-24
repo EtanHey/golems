@@ -35,11 +35,11 @@ repo = None
 while args and args[0] in ('-R', '--repo'):
     repo, args = args[1], args[2:]
 if args[:2] == ['pr', 'view']:
-    rest, sel = args[2:], None
+    rest, sel, fields = args[2:], None, []
     i = 0
     while i < len(rest):
         if rest[i] in ('-R', '--repo'): repo = rest[i + 1]; i += 2; continue
-        if rest[i] == '--json': i += 2; continue
+        if rest[i] == '--json': fields = rest[i + 1].split(','); i += 2; continue
         sel = rest[i]; i += 1
     if sel and sel.startswith('https://'):
         parts = sel.split('/'); repo, number = parts[3] + '/' + parts[4], int(parts[6])
@@ -51,8 +51,9 @@ if args[:2] == ['pr', 'view']:
     pr = state['prs'].get('%s#%d' % (repo, number))
     if pr is None:
         sys.stderr.write('no pull requests found\n'); sys.exit(1)
-    print(json.dumps({'number': number, 'url': 'https://github.com/%s/pull/%d' % (repo, number),
-                      'baseRefName': pr['base'], 'headRefOid': pr['head']}))
+    answer = {'number': number, 'url': 'https://github.com/%s/pull/%d' % (repo, number),
+              'baseRefName': pr['base'], 'headRefOid': pr['head'], 'baseRefOid': pr.get('base_oid')}
+    print(json.dumps({k: v for k, v in answer.items() if k in fields}))  # gh answers only what --json asks
 elif args[:2] == ['repo', 'view']:
     print(state['cwd_repo'])
 elif args[:1] == ['api'] and args[1] == 'graphql':
@@ -128,6 +129,17 @@ class Fixture:
         spec.write_text(json.dumps(self.preflight))
         return {'PATH': f'{self.bin}:/usr/bin:/bin', 'HOME': str(self.home),
                 'FAKE_GH_STATE': str(state), 'FAKE_PREFLIGHT': str(spec)}
+
+    def receipt(self, number=5, repo='etanhey/golems', **fields):
+        """The receipt merge-preflight leaves, fresh and green unless fields say otherwise."""
+        path = self.home / '.golems' / 'preflight-receipts' / f'{repo.replace("/", "+")}+{number}.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        receipt = {'repo': repo, 'pr': number, 'head': HEAD, 'base': 'master', 'base_commit': None,
+                   'verdict': 'MERGE-READY', 'time': time.time(),
+                   'script': os.path.realpath(self.home / '.golems' / 'current' / 'scripts' / 'merge-preflight')}
+        receipt.update(fields)
+        path.write_text(json.dumps(receipt))
+        return path
 
     def gh_calls(self):
         return [json.loads(line) for line in self.gh_log.read_text().splitlines()]
@@ -776,11 +788,152 @@ class Codex(Base):
         self.assertDenied(self.codex(f'cd {self.fx.work} && gh pr merge 5 --auto --match-head-commit {HEAD}'), 'Auto-merge')
 
     def test_pinned_merge_passes_for_codex_without_running_preflight(self):
+        self.fx.receipt()
         self.assertAllowed(self.codex(f'gh pr merge 5 --merge --match-head-commit {HEAD}'))
         self.assertNoPreflight()
 
     def test_admin_is_refused_for_codex(self):
+        self.fx.receipt()
         self.assertDenied(self.codex(f'gh pr merge 5 --merge --admin --match-head-commit {HEAD}'), 'ADMIN-ELIGIBLE')
+
+
+class CodexReceipt(Base):
+    """The Codex path cannot run preflight in its hook time, so it merges into the default
+    branch only on the installed preflight's fresh green receipt for this PR and head."""
+    MERGE = f'gh pr merge 5 --merge --match-head-commit {HEAD}'
+
+    def refused(self, *needles):
+        result = self.codex(self.MERGE)
+        self.assertDenied(result, 'fresh MERGE-READY', *needles)
+        self.assertIn(f'merge-preflight EtanHey/golems 5 --head {HEAD} in a separate call', result[1])
+        self.assertIn(f'gh pr merge 5 -R EtanHey/golems --merge --match-head-commit {HEAD}', result[1])
+        self.assertNoPreflight()
+
+    def test_a_fresh_green_receipt_is_allowed(self):
+        for verdict in ('MERGE-READY', 'READY-WITH-NOTE'):
+            with self.subTest(verdict=verdict):
+                self.fx.receipt(verdict=verdict)
+                self.assertAllowed(self.codex(self.MERGE))
+        self.assertNoPreflight()
+
+    def test_no_receipt(self):
+        self.refused('no preflight receipt')
+
+    def test_another_head(self):
+        self.fx.receipt(head=OTHER)
+        self.refused('another head')
+
+    def test_not_ready(self):
+        self.fx.receipt(verdict='NOT READY')
+        self.refused('said NOT READY')
+
+    def test_too_old(self):
+        self.fx.receipt(time=time.time() - 15 * 60 - 5)
+        self.refused('minutes old')
+
+    def test_from_the_future(self):
+        self.fx.receipt(time=time.time() + 60)
+        self.refused('in the future')
+
+    def test_another_pr(self):
+        self.fx.receipt(number=6)  # only PR 6 has a receipt
+        self.refused('no preflight receipt')
+        self.fx.receipt(pr=6)  # PR 5's file, written for PR 6
+        self.refused('another PR')
+        self.fx.receipt(repo='etanhey/brainlayer', number=5).rename(
+            self.fx.home / '.golems' / 'preflight-receipts' / 'etanhey+golems+5.json')
+        self.refused('another PR')
+
+    def test_malformed(self):
+        path = self.fx.receipt()
+        for text in ('{', '[]', '"MERGE-READY"', json.dumps({'verdict': 'MERGE-READY'}), '\xff\xfe',
+                     '[' * 2000 + ']' * 2000, json.dumps(dict(json.loads(self.fx.receipt().read_text()), pr='5')),
+                     json.dumps(dict(json.loads(self.fx.receipt().read_text()), pr=True)),
+                     json.dumps(dict(json.loads(self.fx.receipt().read_text()), time='now')),
+                     json.dumps(dict(json.loads(self.fx.receipt().read_text()), script=None))):
+            with self.subTest(text=text[:40]):
+                path.write_bytes(text.encode('latin-1') if text == '\xff\xfe' else text.encode())
+                self.assertDenied(self.codex(self.MERGE), 'fresh MERGE-READY', 'in a separate call')
+
+    def test_a_nan_time(self):
+        self.fx.receipt(time=float('nan'))
+        self.refused('no readable time')
+
+    def test_a_boolean_pr_number_for_pr_1(self):
+        self.fx.state['prs']['EtanHey/golems#1'] = {'base': 'master', 'head': HEAD}
+        self.fx.receipt(number=1, pr=True)
+        result = self.codex(f'gh pr merge 1 --merge --match-head-commit {HEAD}')
+        self.assertDenied(result, 'another PR')
+        self.fx.receipt(number=1)
+        self.assertAllowed(self.codex(f'gh pr merge 1 --merge --match-head-commit {HEAD}'))
+
+    def test_a_fifo_never_hangs_the_check(self):
+        path = self.fx.receipt()
+        path.unlink()
+        os.mkfifo(path)
+        started = time.monotonic()
+        self.refused('unreadable')
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_oversized(self):
+        path = self.fx.receipt()
+        receipt = json.loads(path.read_text())
+        for size, allowed in ((4096, True), (4097, False), (6000, False)):  # whole, valid JSON at each size
+            with self.subTest(size=size):
+                padding = size - len(json.dumps(dict(receipt, padding='')))
+                path.write_text(json.dumps(dict(receipt, padding='x' * padding)))
+                self.assertEqual(path.stat().st_size, size)
+                if allowed:
+                    self.assertAllowed(self.codex(self.MERGE))
+                else:
+                    self.refused('unreadable')
+
+    def test_symlink(self):
+        real = self.fx.receipt(number=9)
+        path = real.with_name('etanhey+golems+5.json')
+        real.write_text(real.read_text().replace('"pr": 9', '"pr": 5'))
+        path.symlink_to(real)
+        self.refused('unreadable')
+
+    def test_not_a_file(self):
+        (self.fx.home / '.golems' / 'preflight-receipts' / 'etanhey+golems+5.json').mkdir(parents=True)
+        self.refused('unreadable')
+
+    def test_written_by_another_copy_of_the_script(self):
+        self.fx.receipt(script=str(self.fx.work / 'scripts' / 'merge-preflight'))
+        self.refused('not written by the installed merge-preflight')
+
+    def test_the_installed_script_is_gone(self):
+        self.fx.receipt()
+        (self.fx.home / '.golems' / 'current' / 'scripts' / 'merge-preflight').unlink()
+        self.refused('not written by the installed merge-preflight')
+
+    def test_an_older_base_commit(self):
+        self.fx.state['prs']['EtanHey/golems#5']['base_oid'] = OTHER
+        rest = f'gh api -X PUT repos/EtanHey/golems/pulls/5/merge -f sha={HEAD}'
+        self.fx.receipt(base_commit='1' * 40)
+        self.refused('older base commit')
+        self.assertDenied(self.codex(rest), 'older base commit')
+        self.fx.receipt(base_commit=OTHER)
+        for command in (self.MERGE, rest):
+            with self.subTest(command=command):
+                self.assertAllowed(self.codex(command))
+
+    def test_preflight_chained_with_the_merge_is_refused(self):
+        result = self.codex(f'~/.golems/current/scripts/merge-preflight EtanHey/golems 5 --head {HEAD} && {self.MERGE}')
+        self.assertDenied(result, 'no preflight receipt', 'in a separate call')
+
+    def test_side_branch_and_other_owner_need_no_receipt(self):
+        for command in (f'gh pr merge 6 --merge --match-head-commit {HEAD}',
+                        f'gh pr merge 3 -R octo/widgets --merge --match-head-commit {HEAD}'):
+            with self.subTest(command=command):
+                self.assertAllowed(self.codex(command))
+
+    def test_claude_runs_preflight_and_ignores_the_receipt(self):
+        self.fx.receipt()
+        self.fx.preflight.update(rc=1, out=NOT_READY)
+        self.assertDenied(self.claude(command=self.MERGE), 'NOT-OK ci app=1: MISSING')
+        self.assertInstalledPreflight('EtanHey/golems', '5', '--head', HEAD)
 
     def test_text_side_branch_and_other_owner_pass_for_codex(self):
         for command in ('git commit -m "gh pr merge 5 --auto"', 'gh pr merge 6 --merge -d',

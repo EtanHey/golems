@@ -296,6 +296,40 @@ class HistoryTests(unittest.TestCase):
         self.assertIn('MERGE-READY', proc.stdout)
         self.assertEqual(self.gate(), '')
 
+    def codex(self):
+        """The same pinned merge from a Codex seat: the adapter's human-confirm entry, merge-gate --static."""
+        event = dict(session_id='t', hook_event_name='PreToolUse', cwd=str(self.root), tool_name='Bash',
+                     model='gpt', turn_id='1', tool_input=dict(
+                         command=f'gh pr merge 5 -R EtanHey/golems --merge --match-head-commit {self.head}'))
+        proc = subprocess.run([sys.executable, '-I', '-B', str(REPO / 'scripts/hooks/codex-policy-hook.py'),
+                               'human-confirm'], input=json.dumps(event), capture_output=True, text=True,
+                              cwd=self.root, env=self.env, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout).get('hookSpecificOutput', {}).get('permissionDecisionReason', '')
+
+    def test_codex_merges_after_a_green_preflight_run_and_not_after_a_red_one(self):
+        self.github()
+        self.assertIn('no preflight receipt', self.codex())
+        proc = self.preflight()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('MERGE-READY', proc.stdout)
+        self.assertEqual(self.codex(), '')
+        self.reviewed = 'f' * 40  # the review now names another commit: the next run is red
+        self.github()
+        proc = self.preflight()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        reason = self.codex()
+        self.assertIn('its last run said NOT READY', reason)
+        self.assertIn(f'merge-preflight EtanHey/golems 5 --head {self.head} in a separate call', reason)
+
+    def test_codex_refuses_a_green_receipt_once_the_base_moves(self):
+        self.github()
+        self.assertEqual(self.preflight().returncode, 0)
+        self.assertEqual(self.codex(), '')
+        self.base = '1' * 40  # GitHub now reports a newer base commit for the PR
+        self.github()
+        self.assertIn('older base commit', self.codex())
+
     def test_unusable_history_folder_refuses_with_its_own_sentence(self):
         self.history.mkdir()
         self.assertRegex(self.said(self.review()), r'^Git could not compare the commits in .* delete that folder')
