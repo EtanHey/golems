@@ -55,18 +55,48 @@ function takesNoEffort(instance, model) {
   return entries.length > 0 && entries.every((ids) => !ids.some((id) => EFFORT_OPTIONS.includes(id)));
 }
 
-// T3 also takes a target sent as JSON text. Anything else that is not an object (another
-// string, null, an array) cannot be read, so it counts as naming nothing.
+// A selection that is not an object (a string that was not JSON, null, a list) cannot be read,
+// so it counts as naming nothing.
 function readSelection(selection) {
-  if (typeof selection === "string") {
-    try {
-      const parsed = JSON.parse(selection);
-      return isObject(parsed) ? parsed : {};
-    } catch {
-      return {};
-    }
-  }
   return isObject(selection) ? selection : {};
+}
+
+function parsedObject(value) {
+  if (typeof value !== "string") return null;
+  try {
+    const parsed = JSON.parse(value);
+    return isObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// T3 also takes a target or modelSelection sent as JSON text. Parse it once, at the entry, so every
+// rule sees the same object. Text that is not a JSON object is left as it is (and counts as unpinned).
+// delegateTargetWasText lets the Fable-seat rule keep its old answer for a text target.
+export function parseTextSelections(payload) {
+  const none = { payload, delegateTargetWasText: false };
+  if (!isObject(payload)) return none;
+  const tool = t3Tool(payload.tool_name ?? payload.toolName);
+  const key = payload.tool_input != null ? "tool_input" : "toolInput";
+  const input = payload[key];
+  if (!tool || !isObject(input)) return none;
+  const field = tool === "t3_thread_launch" ? "modelSelection" : "target";
+  if (tool === "create_threads") {
+    if (!Array.isArray(input.threads)) return none;
+    const threads = input.threads.map((t) => {
+      const target = isObject(t) ? parsedObject(t.target) : null;
+      return target ? { ...t, target } : t;
+    });
+    return { payload: { ...payload, [key]: { ...input, threads } }, delegateTargetWasText: false };
+  }
+  if (tool !== "delegate_task" && tool !== "t3_thread_launch") return none;
+  const selection = parsedObject(input[field]);
+  if (!selection) return none;
+  return {
+    payload: { ...payload, [key]: { ...input, [field]: selection } },
+    delegateTargetWasText: tool === "delegate_task",
+  };
 }
 
 // One spawn's selection: what is missing, and the exact fields to add.

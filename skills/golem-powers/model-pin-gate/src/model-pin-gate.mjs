@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { recentAssistantModel } from "../lib/transcript.mjs";
-import { checkSpawnPins } from "./spawn-pins.mjs";
+import { checkSpawnPins, parseTextSelections } from "./spawn-pins.mjs";
 
 const RAW_SPAWN_TOOLS = new Set(["Agent", "Task", "Workflow"]);
 const T3_DELEGATE_TOOLS = new Set(["mcp__t3-code__delegate_task", "mcp__t3_code__delegate_task"]);
@@ -455,7 +455,7 @@ export function weeklyResetPassed(payload, resetAt = WEEKLY_RESET_AT) {
   return now >= at;
 }
 
-function detectFablePolicy(payload, context) {
+function detectFablePolicy(payload, context, options = {}) {
   const result = emptyResult();
   if (!isObject(payload)) return result;
 
@@ -484,14 +484,22 @@ function detectFablePolicy(payload, context) {
   // No dynamic provider catalog is available to this offline hook. Unknown
   // instance aliases might use claudeAgent too, so require a pin for those.
   const knownOtherDriver = new Set(["codex", "codex-worker", "cursor", "antigravity"]).has(provider);
-  if (t3Delegate && isFableModel(seatModel) && !pinnedModel && !knownOtherDriver) {
+  const inherits = !pinnedModel && !knownOtherDriver;
+  // The gate used to read a target sent as JSON text as no target, so a Fable seat's text target was
+  // always refused. That stays, except a Fable target from an apex lead, which gets the object's answer.
+  const textRefused = Boolean(options.delegateTargetWasText) && !(apexSeat && isFableModel(pinnedModel));
+  if (t3Delegate && isFableModel(seatModel) && (inherits || textRefused)) {
     return {
       ...result,
       verdict: "FLAG",
       violations: [{
         code: "MODELPIN_DELEGATE_UNPINNED",
-        evidence: "Fable-seat delegate_task has no explicit target.model and may inherit Fable",
-        action: `pin target.model to the intended worker model; ${FABLE_ROUTE}`,
+        evidence: inherits
+          ? "Fable-seat delegate_task has no explicit target.model and may inherit Fable"
+          : "Fable-seat delegate_task sends its target as JSON text, which this gate counts as unpinned",
+        action: inherits
+          ? 'add target.model: "<model>" to this delegate_task'
+          : 'send target as an object, with target.model: "<model>", in this delegate_task',
       }],
     };
   }
@@ -561,8 +569,9 @@ function detectFablePolicy(payload, context) {
   // cmux Fable seat spawn from an apex seat: Fable entering as a SEAT is the one allowed path.
   if (fableTarget && apexSeat) return result;
 
-  // Every seat pins its Agent/Task model; an unreadable seat model is no exception.
-  if ((tool === "Agent" || tool === "Task") && !pinnedModel) {
+  // Every seat pins its Agent/Task model; an unreadable seat model is no exception. Only the
+  // tool's own `model` field counts here; the alias fields still feed the Fable checks above.
+  if ((tool === "Agent" || tool === "Task") && !stringValue(input.model)) {
     return {
       ...result,
       verdict: "FLAG",
@@ -610,8 +619,9 @@ function detectFablePolicy(payload, context) {
 // The Fable policy above plus the T3 spawn pins. A spawn-pin gap is added to any other
 // finding, so the caller sees every missing field in one refusal.
 export function detectModelPin(payload, context = {}) {
-  const result = detectFablePolicy(payload, context);
-  const gap = checkSpawnPins(payload);
+  const { payload: parsed, delegateTargetWasText } = parseTextSelections(payload);
+  const result = detectFablePolicy(parsed, context, { delegateTargetWasText });
+  const gap = checkSpawnPins(parsed);
   if (!gap) return result;
   return { ...result, verdict: "FLAG", violations: [...result.violations, gap] };
 }

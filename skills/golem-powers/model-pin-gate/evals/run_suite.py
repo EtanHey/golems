@@ -228,8 +228,11 @@ def verify_dispatch_check() -> tuple[bool, str]:
 SEATS = {
     "opus seat": [{"type": "assistant", "message": {"model": "claude-opus-5-5"}}],
     "sonnet seat": [{"type": "assistant", "message": {"model": "claude-sonnet-5-5"}}],
+    "fable seat": [{"type": "assistant", "message": {"model": "claude-fable-5-2"}}],
     "unreadable seat": None,
 }
+FABLE_SEAT = {"transcript": SEATS["fable seat"]}
+MISSING_TRANSCRIPT = {"transcript_path": "/nonexistent-model-pin-gate/transcript.jsonl"}
 REPORT = "Report to /collab.md, not to the lead thread."
 CLAUDE_TARGET = {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": {"effort": "medium"}}
 CODEX_TARGET = {"providerInstanceId": "codex-worker", "model": "gpt-6.3-astra",
@@ -287,6 +290,37 @@ def spawn_cases() -> list[tuple[str, str, dict, str | None]]:
     cases.append(("delegate_task target as JSON text, pinned", name, {"tool_input": tool_input}, None))
     legacy = {"title": "skills-w1", "message": REPORT, "modelSelection": {"provider": "claudeAgent", "model": "claude-opus-5-5", "options": {"effort": "low"}}}
     cases.append(("t3_thread_launch legacy modelSelection.provider", "mcp__t3-code__t3_thread_launch", {"tool_input": legacy}, None))
+    # Only the tool's own `model` field pins an Agent/Task call; an alias still feeds the Fable rules.
+    for tool in ("Agent", "Task"):
+        cases.append((f"{tool} with only modelName", tool, {"tool_input": {"modelName": "sonnet", "prompt": "x"}}, "MODELPIN_AGENT_UNPINNED"))
+    cases.append(("Agent Fable alias below the apex", "Agent",
+                  {"seat_id": "skillcreatorWorker", "tool_input": {"modelName": "claude-fable-5", "prompt": "x"}}, "MODELPIN_FABLE_BELOW_APEX"))
+    # A target sent as JSON text gets the object's answer from the Fable rules too.
+    fable_text = json.dumps({**CLAUDE_TARGET, "model": "claude-fable-5-2"})
+    name, tool_input = spawn("delegate_task", fable_text)
+    cases.append(("Fable target as JSON text below the apex", name, {"transcript": SEATS["opus seat"], "tool_input": tool_input}, "MODELPIN_FABLE_BELOW_APEX"))
+    # What the gate refused before for a text target from a Fable seat stays refused.
+    for label, target in (("Claude", CLAUDE_TARGET), ("Codex", CODEX_TARGET)):
+        name, tool_input = spawn("delegate_task", json.dumps(target))
+        cases.append((f"Fable seat, pinned {label} target as JSON text", name, {**FABLE_SEAT, "tool_input": tool_input}, "MODELPIN_DELEGATE_UNPINNED"))
+    for tool in ("t3_thread_launch", "create_threads"):
+        pinned = CODEX_TARGET if tool == "create_threads" else CLAUDE_TARGET
+        name, tool_input = spawn(tool, pinned)
+        key = "modelSelection" if tool == "t3_thread_launch" else None
+        if key:
+            tool_input[key] = json.dumps(tool_input[key])
+        else:
+            tool_input["threads"][0]["target"] = json.dumps(tool_input["threads"][0]["target"])
+        cases.append((f"{tool} pinned, sent as JSON text", name, {"tool_input": tool_input}, None))
+    # A transcript that cannot be read hides only the seat: every seat-independent rule still refuses.
+    for tool in ("Agent", "Task", "delegate_task", "t3_thread_launch", "create_threads"):
+        if tool == "Task":
+            name, tool_input = "Task", {"prompt": "x"}
+        else:
+            name, tool_input = spawn(tool, {} if tool != "Agent" else {"prompt": "x"})
+        code = "MODELPIN_AGENT_UNPINNED" if tool in ("Agent", "Task") else "MODELPIN_SPAWN_UNPINNED"
+        cases.append((f"{tool} unpinned, transcript unreadable", name, {**MISSING_TRANSCRIPT, "tool_input": tool_input},
+                      (code, "could not run its Fable-seat rules")))
     name, tool_input = spawn("delegate_task", {**CLAUDE_TARGET, "options": "effort=medium"})
     cases.append(("delegate_task unreadable options", name, {"tool_input": tool_input}, "options.<effort option>"))
     name, tool_input = spawn("t3_thread_launch", "claudeAgent")
@@ -326,12 +360,25 @@ def verify_spawn_pins() -> tuple[bool, str]:
         except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
             failed.append(f"{name}: {exc}")
             continue
+        parts = refusal if isinstance(refusal, tuple) else (refusal,)
         if refusal is None and (parsed.get("decision") == "block" or "systemMessage" in parsed):
             failed.append(f"{name}: expected allow, got {parsed!r}")
-        elif refusal and (parsed.get("decision") != "block" or refusal not in parsed.get("reason", "")):
+        elif refusal and (parsed.get("decision") != "block" or any(p not in parsed.get("reason", "") for p in parts)):
             failed.append(f"{name}: expected a refusal naming {refusal!r}")
-        elif refusal and "model:'" in parsed.get("reason", ""):
+        elif refusal and any(s in parsed.get("reason", "") for s in ("model:'", "when Etan asked for it")) \
+                and refusal != "MODELPIN_FABLE_BELOW_APEX":
             failed.append(f"{name}: the refusal suggests a model")
+    # A pinned call whose transcript cannot be read is allowed, with the advisory.
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", **MISSING_TRANSCRIPT, "tool_input": {"model": "sonnet", "prompt": "x"}}
+    try:
+        proc = subprocess.run([NODE, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
+                              env=child_env(), timeout=TIMEOUT_SECONDS, check=False)
+        parsed = json.loads(proc.stdout)
+        if parsed.get("decision") == "block" or "could not run" not in parsed.get("systemMessage", ""):
+            failed.append(f"pinned Agent, transcript unreadable: expected allow with advisory, got {parsed!r}")
+    except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+        failed.append(f"pinned Agent, transcript unreadable: {exc}")
+    cases.append(("pinned Agent, transcript unreadable", "Agent", {}, None))
     if os.environ.get("MODEL_PIN_GATE_LIST_FAILURES"):
         for line in failed:
             print(f"spawn-pins FAIL {line}", file=sys.stderr)

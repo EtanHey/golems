@@ -405,6 +405,19 @@ test("T3 lead identity needs matching actual cwd and exact apex root", () => {
   ]) expect(detectModelPin(payload, context).verdict).toBe("FLAG");
 });
 
+test("the agent-routing Fable advisor example passes from an authorized lead", () => {
+  const routing = readFileSync(path.join(here, "../../agent-routing/SKILL.md"), "utf8");
+  const shown = /Fable advisor as a separate T3 `delegate_task` child \(`target: (\{.*?\})`\)/.exec(routing);
+  expect(shown).not.toBeNull();
+  const target = JSON.parse(shown[1].replace(/([{,]\s*)([A-Za-z_]+):/g, '$1"$2":'));
+  const fx = structuredClone(greens.find((g) => g.specimen === "14-t3-lead-delegate"));
+  fx.payload.tool_input.target = target;
+  fx.payload.transcript = [{ type: "assistant", message: { model: "claude-fable-5-2" } }];
+  const result = replay(fx);
+  expect(result.violations).toEqual([]);
+  expect(result.verdict).toBe("PASS");
+});
+
 test("T3 delegate matcher and nested pin are enforced for both MCP spellings", () => {
   const manifest = JSON.parse(readFileSync(path.join(here, "../../../../scripts/hooks/manifest.json"), "utf8"));
   const matchers = Object.values(manifest.hosts).flatMap(host => host).filter(entry => entry.id === "model-pin-gate").map(entry => entry.matcher);

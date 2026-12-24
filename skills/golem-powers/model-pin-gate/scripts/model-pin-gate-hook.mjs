@@ -22,13 +22,15 @@ const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const MAX_JSONL_LINES = 240;
 const PIN_CHECK_FAILED = "MODEL-PIN-GATE advisory: the model safety check could not run; allowing this action. Ask the lead to check the hook installation and transcript input.";
 const PIN_CHECK_FAILED_BLOCKED = "MODEL-PIN-GATE advisory: the model safety check could not run either, so this call's model was not checked. Ask the lead to check the hook installation and transcript input.";
+const SEAT_UNREAD = "MODEL-PIN-GATE advisory: the transcript could not be read, so the model safety check could not run its Fable-seat rules; the other rules ran and passed, allowing this action. Ask the lead to check the hook installation and transcript input.";
+const SEAT_UNREAD_BLOCKED = "MODEL-PIN-GATE advisory: the transcript could not be read, so the model safety check could not run its Fable-seat rules; the other rules ran. Ask the lead to check the hook installation and transcript input.";
 
 function emit(output) {
   process.stdout.write(JSON.stringify(output));
 }
 
 // Missing-pin rules name the fields to add and no model; the Fable rules keep their text.
-const PIN_FIELD_CODES = new Set(["MODELPIN_AGENT_UNPINNED", "MODELPIN_SPAWN_UNPINNED"]);
+const PIN_FIELD_CODES = new Set(["MODELPIN_AGENT_UNPINNED", "MODELPIN_DELEGATE_UNPINNED", "MODELPIN_SPAWN_UNPINNED"]);
 
 function pinBlockReason(result) {
   const codes = result.violations.map((v) => v.code).join(", ");
@@ -121,12 +123,23 @@ function runDispatchCheck(parsed) {
   }
 }
 
+// A transcript that cannot be read hides only the seat's model. The advisory stays for the
+// Fable-seat rules; the rules that do not need the seat still run on the original payload.
 function runPinCheck(parsed) {
   try {
-    const payload = enrichPayload(parsed);
+    let payload;
+    let seatUnread = false;
+    try {
+      payload = enrichPayload(parsed);
+    } catch {
+      payload = parsed;
+      seatUnread = true;
+    }
     if (payload == null) return {};
     const result = detectModelPin(payload, { threadId: process.env.T3CODE_THREAD_ID ?? "", cwd: process.cwd(), home: homedir() });
-    if (result.verdict === "FLAG") return { reason: pinBlockReason(result) };
+    const unread = seatUnread ? { failed: true, failedNote: SEAT_UNREAD_BLOCKED } : {};
+    if (result.verdict === "FLAG") return { reason: pinBlockReason(result), ...unread };
+    if (seatUnread) return { failed: true, message: SEAT_UNREAD, failedNote: SEAT_UNREAD_BLOCKED };
     if (result.verdict === "ADVISORY") return { message: pinAdvisory(result) };
     return {};
   } catch {
@@ -147,9 +160,10 @@ function main() {
     if (reasons.length) {
       // On a blocked call only the reason is documented to reach the agent, so
       // everything it needs goes there. systemMessage still reaches the user.
-      if (pin.failed) reasons.push(PIN_CHECK_FAILED_BLOCKED);
+      const failedNote = pin.failedNote ?? PIN_CHECK_FAILED_BLOCKED;
+      if (pin.failed) reasons.push(failedNote);
       if (note) reasons.push(note);
-      const message = pin.failed ? PIN_CHECK_FAILED_BLOCKED : pin.message;
+      const message = pin.failed ? failedNote : pin.message;
       return emit({ decision: "block", reason: reasons.join(" "), ...(message ? { systemMessage: message } : {}) });
     }
     const output = {};
