@@ -254,6 +254,39 @@ not loaded gets its plist adopted and stays unloaded. On the M4 every job withou
 an owner installer was adopted this way (Dec 2026), except the `needs-loader` ones
 and the deferred `com.tokenlayer.ship`.
 
+### Change the program an adopted job starts
+
+The program is compiled into the signed launcher, so an owner's plist template
+that names a new program does not reach an adopted job. `--reprogram` does it:
+
+```sh
+node launchd/adopt-job-app.mjs com.example.worker --reprogram /opt/homebrew/bin/bun --dry-run
+node launchd/adopt-job-app.mjs com.example.worker --reprogram /opt/homebrew/bin/bun
+```
+
+It works only on a job whose plist already starts its own verified app. The path
+must be absolute and name an existing executable file outside the jobs app
+folders. A symlink is fine and is recorded as given. The dry run prints the old
+program, the new program and whether the job would restart. The same program again
+changes nothing.
+
+The new app is built, signed and checked in a staging folder beside the old one.
+The plist and the old app are saved together in the backups folder
+(`<label>.<stamp>.reprogram.backup.plist` and `.app.zip`). Then the apps are
+exchanged in the same transaction as an adoption: a loaded job is reloaded, an
+unloaded one stays unloaded, and a failure puts the old app and the old loaded
+state back and says so. The one exception is another writer changing the plist
+mid-run: the old app comes back, the newer plist stays, and the job is left
+unloaded with that in the message. The launcher path does not change, so the plist
+is never rewritten.
+
+`--rollback` afterwards restores the app saved by the newest reprogram. It prints
+both programs, and refuses if the archive is missing or the old program is gone.
+The replaced app is archived beside the replaced plist. The exchange is two
+renames: if the Mac dies between them the app is missing, and `--rollback`
+restores it (first remove the stale lock by hand; afterwards remove the leftover
+`.reprogram-*` folder in the apps folder).
+
 ### Retire a job's launcher app
 
 VoiceBar supervises its speech daemon on port 8880, so
