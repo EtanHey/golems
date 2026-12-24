@@ -23,6 +23,24 @@ Read this after mining, when aggregating the ledger, re-scoring prior work, fact
   that receipt; skipped checks never certify application. The aggregator validates
   recorded fields, not live state; live `rescore` checks receipts. Receipt reuse
   across distinct deduped findings is reported separately.
+- **Skill text alone does not close a finding.** An applied row that has ever been
+  labelled `SKILL-EDIT` or `SKILL-NEW` (first label, final label, or one an update
+  replaced) stays open unless its `applied_receipt` holds exactly one of:
+  - `guard`: `{"kind": "test|ratchet|gate|lint", "artifact": "<merged PR URL or
+    repo path>", "failed_before": true, "passes_after": true}`, a check that now
+    guards the rule. A `.md` path is refused: text cannot fail, so name the test that
+    runs it. The receipt's own `check` only says the edit was applied.
+  - `no_guard`: `{"reason": "...", "date": "YYYY-MM-DD", "by": "..."}`, why no
+    check is possible.
+
+  Both reports list the two groups apart, with every reason, so challenge weak ones.
+  Live `rescore` holds any other converting label to the same rule when its merged
+  PR changed only `.md` files. **Gaps:** the ledger checks a guard's fields, not that
+  its PR merged or its test ran. The aggregator and `--offline` cannot see a PR's
+  files. A file list `gh` cut off, or an installed receipt under another label, lands
+  and is listed as unknown. The aggregator does not fold update rows: score a ledger
+  with updates through `rescore`. There is no exemption for old weaves: one scored before
+  this rule reads lower when re-scored.
 - **token cost per acted-on finding** = weave tokens ÷ converged (`--tokens N`).
   Report **tok/converted WITH the verification machinery in the denominator** —
   red-team + re-score + boss cost is part of the weave, not free. [g1:101 → 2026-06-06-evening.md:56]
@@ -254,7 +272,7 @@ SKILL-NEW item** in the weave doc's skill-candidates/edits section (the §3 (run
 
 | State | Required proof |
 |---|---|
-| **APPLIED** | Verified merged-PR or installed-artifact receipt with proof and an executed passing check; an open PR is DISPATCHED only with an acknowledged owner (collab link), otherwise TRACKED |
+| **APPLIED** | Verified merged-PR or installed-artifact receipt with proof and an executed passing check, plus the §4 `guard` or `no_guard`; without one the edit is live but the finding stays open; an open PR is DISPATCHED only with an acknowledged owner (collab link), otherwise TRACKED |
 | **DISPATCHED** | Named owner + collab/inbox link where the owner acknowledged the item |
 | **TRACKED** | Ledger row with `confidence` + `evidence_count`, plus the exact evidence references that future weaves can re-check |
 

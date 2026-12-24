@@ -30,6 +30,15 @@ Convergence also requires `applied_receipt`: {"kind": "merged-pr",
   Missing, skipped or failed checks leave the finding open. A verified receipt
   certifies every deduped finding citing it; receipt reuse is reported separately.
   FOLLOW-UP or DEEP-RESEARCH rows convert when their follow-up landed, not when proposed.
+Skill text alone does not close a finding. When any label a row has carried (first,
+  final, or replaced by an update) is SKILL-EDIT or SKILL-NEW, the receipt must also
+  hold exactly one of (otherwise the row stays open, with the reason):
+    "guard": {"kind": "test|ratchet|gate|lint", "artifact": "<merged PR URL or repo path, not .md>",
+              "failed_before": true, "passes_after": true}
+    "no_guard": {"reason": "<why no check is possible>", "date": "YYYY-MM-DD", "by": "<who>"}
+  Live rescore holds any other label to this too when its merged PR changed only
+  .md files. The aggregator and --offline cannot see a PR's files, and say so.
+  The aggregator does not fold update rows: score a ledger with updates through rescore.
 
 Usage:
   python3 weave-ledger.py --findings-dir DIR [--out-dir DIR]
@@ -45,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import datetime
 import glob
 import json
 import os
@@ -75,6 +85,10 @@ DISPOSITION_CLASS = {
     "DUPLICATE": "dropped",
     "KEEP": "confirm",
 }
+SKILL_TEXT = {"SKILL-EDIT", "SKILL-NEW"}
+GUARD_KINDS = {"test", "ratchet", "gate", "lint"}
+FILES_NOT_CHECKED = ("PR files not checked: a row with another label may rest on a .md-only PR; "
+                     "only a live rescore can tell")
 KNOWN_DISPOSITIONS = sorted(DISPOSITION_CLASS)
 
 # Tracks seed the gen-10 large-plan lanes; "cross-cutting" is the catch-all.
@@ -83,6 +97,15 @@ TRACKS = [
     "WhatsApp-alert", "skill-creator", "dashboard", "plans", "collab",
     "cross-cutting",
 ]
+
+
+def drop_derived(row):
+    """Remove fields only this script may set, so an input row cannot state its own result."""
+    for field in ("closed_by", "held_open", "files_scope", "prior_labels"):
+        row.pop(field, None)
+    if isinstance(row.get("applied_receipt"), dict):
+        row["applied_receipt"].pop("files_scope", None)
+    return row
 
 
 def load_findings(find_dir: str):
@@ -106,23 +129,35 @@ def load_findings(find_dir: str):
                 o.setdefault("importance", 5)
                 o.setdefault("type", "unknown")
                 o.setdefault("recurring", False)
+                if isinstance(o["disposition"], (list, dict)):
+                    o["disposition"] = json.dumps(o["disposition"])  # reported as unknown
                 o["_src_file"] = os.path.basename(fp)
-                rows.append(o)
+                rows.append(drop_derived(o))
         if not had_content:
             empty += 1
     return rows, malformed, files, empty
 
 
 def dedup(rows):
-    """Dedup by track/title; prefer proved application, then highest importance."""
-    seen = {}
+    """Dedup by track/title; prefer proved application, then highest importance.
+    A skill-text winner that cannot close yields to a copy that can, if the whole title matches."""
+    seen, closing = {}, {}
+
+    def same_finding(key, r):
+        return key, r.get("title", "").strip().casefold()
+
     for r in rows:
         key = (r.get("track"), (r.get("title", "")[:50]).lower().strip())
         rank = (applied_receipt_key(r) is not None, r.get("importance", 0))
         if key not in seen or rank > (
                 applied_receipt_key(seen[key]) is not None, seen[key].get("importance", 0)):
             seen[key] = r
-    return list(seen.values())
+        same = same_finding(key, r)
+        if is_skill_text(r) and settle(r)[0] and (
+                same not in closing or r.get("importance", 0) > closing[same].get("importance", 0)):
+            closing[same] = r
+    return [closing.get(same_finding(key, r), r) if is_skill_text(r) and not settle(r)[0] else r
+            for key, r in seen.items()]
 
 
 def conversion_class(disp: str) -> str:
@@ -148,17 +183,114 @@ def applied_receipt_key(row):
     return kind, receipt["artifact"].strip()
 
 
+def labels_carried(row):
+    """Every label the row has had: first, final, and those fold_updates saw replaced."""
+    prior = row.get("prior_labels")
+    labels = [*(prior if isinstance(prior, list) else []),
+              row.get("disposition"), row.get("fable_final_disposition")]
+    return list(dict.fromkeys(label for label in labels if isinstance(label, str)))
+
+
+def is_skill_text(row):
+    return not SKILL_TEXT.isdisjoint(labels_carried(row))
+
+
+def guard_problem(receipt):
+    """Return (closed_by, None) or (None, why this receipt leaves skill text unguarded)."""
+    guard, reason = receipt.get("guard"), receipt.get("no_guard")
+    if guard is None and reason is None:
+        return None, "skill text only: applied_receipt has neither guard nor no_guard"
+    if guard is not None and reason is not None:
+        return None, "applied_receipt has both guard and no_guard; give one"
+
+    def text(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    if guard is not None:
+        if not isinstance(guard, dict):
+            return None, "guard must be an object"
+        if not isinstance(guard.get("kind"), str) or guard["kind"] not in GUARD_KINDS:
+            return None, "guard.kind must be one of " + ", ".join(sorted(GUARD_KINDS))
+        artifact = guard.get("artifact")
+        if not text(artifact) or not (
+                re.fullmatch(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/[0-9]+", artifact) if "://" in artifact
+                else not artifact.startswith(("/", "~")) and ".." not in artifact.split("/")):
+            return None, "guard.artifact must be a PR URL or a path inside the repo"
+        if artifact.strip().lower().endswith(".md"):
+            return None, "guard.artifact is a .md file, which cannot fail; name the check that runs"
+        for field in ("failed_before", "passes_after"):
+            if guard.get(field) is not True:
+                return None, f"guard.{field} must be true"
+        return "guard", None
+    if not isinstance(reason, dict):
+        return None, "no_guard must be an object"
+    for field in ("reason", "by"):
+        if not text(reason.get(field)):
+            return None, f"no_guard.{field} must be non-empty"
+    date = reason.get("date")
+    try:
+        if not isinstance(date, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date):
+            raise ValueError
+        datetime.date.fromisoformat(date)
+    except ValueError:
+        return None, "no_guard.date must be a real YYYY-MM-DD date"
+    return "dated-reason", None
+
+
+def settle(row):
+    """Shared by build and rescore: (landed, closed_by, why it is held open).
+
+    closed_by is set only for rows the skill-text rule covers; a row without an
+    accepted receipt is open with no reason here, since the receipt is the gap.
+    """
+    if applied_receipt_key(row) is None:
+        return False, None, None
+    receipt = row["applied_receipt"]
+    if not is_skill_text(row) and receipt.get("files_scope") != "text-only":
+        return True, None, None
+    closed_by, problem = guard_problem(receipt)
+    if problem and not is_skill_text(row):
+        problem = "PR changed only .md files; " + problem
+    return closed_by is not None, closed_by, problem
+
+
+def skill_text_groups(rows):
+    """Rows the skill-text rule closed or held, for both reports and their metrics."""
+    groups = dict(guard=[r for r in rows if r.get("closed_by") == "guard"],
+                  reason=[r for r in rows if r.get("closed_by") == "dated-reason"],
+                  held=[r for r in rows if r.get("held_open")])
+    metrics = dict(closed_with_guard=len(groups["guard"]),
+                   closed_with_dated_reason=len(groups["reason"]),
+                   skill_text_held_open=len(groups["held"]))
+    return groups, metrics
+
+
+def skill_text_lines(groups):
+    def flat(value):
+        return " ".join(str(value).split())
+
+    lines = ["## Skill-text findings", "", f"### Closed with a guard ({len(groups['guard'])})", ""]
+    for r in groups["guard"]:
+        guard = r["applied_receipt"]["guard"]
+        lines.append(f"- {r.get('id', '?')}: {guard['kind']} | {flat(guard['artifact'])}")
+    lines += ["", f"### Closed with a dated reason, no check ({len(groups['reason'])})", ""]
+    for r in groups["reason"]:
+        why = r["applied_receipt"]["no_guard"]
+        lines.append(f"- {r.get('id', '?')}: {flat(why['reason'])} ({why['date']}, {flat(why['by'])})")
+    lines += ["", f"### Applied but held open ({len(groups['held'])})", ""]
+    lines += [f"- {r.get('id', '?')}: {r['held_open']}" for r in groups["held"]]
+    return lines + [""]
+
+
 def classify_findings(findings):
     """Keep proposed dispositions intact; count each certified finding once."""
     classes = collections.Counter()
     for row in findings:
         cls = conversion_class(row["disposition"])
         if cls in ("converged", "open") and row["disposition"] in DISPOSITION_CLASS:
-            receipt = applied_receipt_key(row)
-            if receipt is None:
-                cls = "open"
-            else:
-                cls = "converged"
+            landed, closed_by, held = settle(row)
+            cls = "converged" if landed else "open"
+            row.update(closed_by=closed_by, held_open=held)
         row["conversion_class"] = cls
         classes[cls] += 1
     return classes
@@ -191,6 +323,7 @@ def build(find_dir, out_dir, title, tokens, strict):
         applied_receipt_key(r) for r in findings if r["conversion_class"] == "converged"
     )
     reused_receipts = sum(count > 1 for count in receipt_counts.values())
+    groups, guard_metrics = skill_text_groups(findings)
     recurring = [r for r in findings if r.get("recurring")]
     high = sorted(
         [r for r in findings if r.get("importance", 0) >= 8],
@@ -240,6 +373,8 @@ def build(find_dir, out_dir, title, tokens, strict):
             round(cost_per_converted) if cost_per_converted else None
         ),
         "disposition_violations": len(violations),
+        **guard_metrics,
+        "pr_files_checked": False,
     }
 
     os.makedirs(out_dir, exist_ok=True)
@@ -287,6 +422,8 @@ def build(find_dir, out_dir, title, tokens, strict):
             "unknown disposition or DROPPED without a reason. See ledger.json `violations`. "
             "Every finding MUST route to a tracked disposition; a drop MUST state why.\n"
         )
+    L += skill_text_lines(groups)
+    L.append(f"_{FILES_NOT_CHECKED}._\n")
     L.append("\n## Metrics\n")
     L.append("- **By track:** " + " · ".join(f"{k}:{v}" for k, v in by_track.most_common()) + "\n")
     L.append("- **By type:** " + " · ".join(f"{k}:{v}" for k, v in by_type.most_common()) + "\n")
@@ -334,6 +471,8 @@ def build(find_dir, out_dir, title, tokens, strict):
     print(f"RECEIPTS COVERING MORE THAN ONE FINDING: {reused_receipts}")
     if cost_per_converted:
         print(f"TOKENS-PER-CONVERTED: ~{round(cost_per_converted):,}")
+    print(f"SKILL TEXT: {guard_metrics}")
+    print(f"NOTE: {FILES_NOT_CHECKED}")
     print(f"by_track: {dict(by_track)}")
     print(f"by_disposition: {dict(by_disp)}")
     if violations:
@@ -356,7 +495,7 @@ def read_rows(paths, source_dirs=None):
                     item = json.loads(line)
                     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
                         raise ValueError(f"{path}:{number}: row needs an id")
-                    rows.append(item)
+                    rows.append(drop_derived(item))
                     if source_dirs is not None:
                         source_dirs[item["id"]] = Path(path).resolve().parent
     return rows
@@ -375,14 +514,15 @@ def fold_updates(rows):
         base = update.get("base_row_id")
         if base not in bases:
             raise ValueError(f"update {update['id']} has missing base: {base}")
+        prior = labels_carried(bases[base])
         bases[base].update({k: v for k, v in update.items()
-                            if k not in {"id", "update", "base_row_id"}})
+                            if k not in {"id", "update", "base_row_id"}}, prior_labels=prior)
     return list(bases.values()), len(updates)
 
 
 def read_pr(url):
     try:
-        result = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeCommit,baseRefName"],
+        result = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeCommit,baseRefName,files,changedFiles"],
                                 capture_output=True, text=True, timeout=30)
         answer = json.loads(result.stdout) if result.returncode == 0 else {}
         if not isinstance(answer, dict):
@@ -396,6 +536,17 @@ def read_pr(url):
         return answer
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {}
+
+
+def files_scope(answer):
+    """text-only, other or unknown. gh lists at most 100 files; changedFiles is the full count."""
+    files, total = answer.get("files"), answer.get("changedFiles")
+    if not isinstance(files, list) or not files or not all(
+            isinstance(f, dict) and isinstance(f.get("path"), str) for f in files):
+        return "unknown"
+    if not all(f["path"].lower().endswith(".md") for f in files):
+        return "other"
+    return "text-only" if total == len(files) else "unknown"
 
 
 def verify_application(receipt, directory, offline, answers):
@@ -444,7 +595,7 @@ def verify_application(receipt, directory, offline, answers):
         merge = answer.get("mergeCommit")
         if not isinstance(merge, dict) or merge.get("oid") != proof[3]:
             return checked, "PR merge SHA mismatch"
-        checked["state"] = "merged"
+        checked.update(state="merged", files_scope=files_scope(answer))
     else:
         return checked, "unknown applied_receipt kind"
     checked.update(verified=True, check={"executed": True, "result": "passed"})
@@ -464,7 +615,7 @@ def rescore(paths, landings_path, output, offline=False):
     out = Path(output)
     if any((out / name).resolve() in inputs for name in ("convergence.json", "CONVERGENCE.md")):
         raise ValueError("output would overwrite a read-only input")
-    violations = []
+    violations, unknown_files = [], []
     counts = dict.fromkeys(("landed", "rejected", "open"), 0)
     owners, results, answers, receipts = collections.defaultdict(list), [], {}, collections.Counter()
     if not offline:
@@ -496,17 +647,25 @@ def rescore(paths, landings_path, output, offline=False):
             checked, reason = verify_application(applied, source_dirs[row["id"]], offline, answers)
             if applied is not None:
                 item["applied_receipt"] = checked
-            key = applied_receipt_key({"applied_receipt": checked})
-            state = "landed" if key else "open"
-            if key:
-                receipts[key] += 1
+            scored = dict(row, applied_receipt=checked)
+            landed, closed_by, held = settle(scored)
+            state, reason = "landed" if landed else "open", held or reason
+            item.update(closed_by=closed_by, held_open=held)
+            if landed:
+                receipts[applied_receipt_key(scored)] += 1
+                if not closed_by and not offline and checked.get("files_scope") != "other":
+                    unknown_files.append(row["id"])
         item.update(state=state, reason=reason)
         results.append(item)
         if state != "excluded":
             counts[state] += 1
         if state == "open":
             owners[owner].append(item)
-    report = dict(counts=counts, actionable=sum(counts.values()), raw=len(raw), total=len(rows),
+    groups, metrics = skill_text_groups(results)
+    metrics.update(pr_files_checked=not offline, landed_with_unknown_files=None if offline else len(unknown_files))
+    files_note = FILES_NOT_CHECKED if offline else (
+        "Landed, but whether only .md files changed is unknown: " + (", ".join(unknown_files) or "none"))
+    report = dict(counts=counts, metrics=metrics, files_note=files_note, actionable=sum(counts.values()), raw=len(raw), total=len(rows),
                   updates_folded=folded, receipts_covering_multiple_findings=sum(n > 1 for n in receipts.values()),
                   open_by_owner=dict(owners), rows=results, violations=violations)
     out.mkdir(parents=True, exist_ok=True)
@@ -515,9 +674,11 @@ def rescore(paths, landings_path, output, offline=False):
              f"Rows: {len(rows)}; updates folded: {folded}", "", "## Open by owner"]
     for owner in sorted(owners):
         lines += ["", f"### {owner}"] + [f"- {r['id']}: {r['reason']}" for r in owners[owner]]
-    lines += ["", "## Every row", ""] + [f"- {r['id']}: {r['state']} | {r['owner']} | {r['reason']}" for r in results]
+    lines += ["", *skill_text_lines(groups), files_note, "", "## Every row", ""] + [f"- {r['id']}: {r['state']} | {r['owner']} | {r['reason']}" for r in results]
     (out / "CONVERGENCE.md").write_text("\n".join(lines) + "\n")
     print(f"CONVERGENCE: {counts}; actionable={report['actionable']}; updates_folded={folded}")
+    print(f"SKILL TEXT: {metrics}")
+    print(f"NOTE: {files_note}")
     return 0
 
 
@@ -527,7 +688,7 @@ def main():
         p.add_argument("--rows", nargs="+", action="extend", required=True)
         p.add_argument("--landings", required=True)
         p.add_argument("--out", required=True)
-        p.add_argument("--offline", action="store_true", help="trust recorded applied_receipt fields; no live checks")
+        p.add_argument("--offline", action="store_true", help="trust recorded applied_receipt fields; no live checks, so a .md-only PR under another label is not caught")
         args = p.parse_args(sys.argv[2:])
         try:
             return rescore(args.rows, args.landings, args.out, args.offline)
