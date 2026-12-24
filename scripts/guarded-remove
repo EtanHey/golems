@@ -210,9 +210,9 @@ SCRATCH_CREDENTIALS = (
 # word alone (owner ruling, 23 Dec 2026; NameRules). The uv caches and the pnpm store keep their own proofs instead.
 NAME_RULE_KINDS = frozenset(('build-output', 'cache'))
 WORD_PATTERNS = frozenset(('*token*', '*secret*', '*credential*', '*password*'))
-# A package file named *backup* (lucide's cloud-backup.js) or id_* (google's id_token.py) comes back with a package
-# install like the four words do (owner ruling, 23 Dec 2026), so they are judged under the same conditions. A folder
-# named exactly Backup or backups is never cleared, and a never-exempt name (id_rsa*, id_ed25519*, ...) never is.
+# A package file named *backup* (lucide's cloud-backup.js) or id_* (google's id_token.py) is judged under the same
+# conditions as the four words (owner ruling, 23 Dec 2026). A folder named exactly Backup or backups is never cleared,
+# and a never-exempt name (id_rsa*, id_ed25519*, ...) never is.
 PLACE_PATTERNS = WORD_PATTERNS | frozenset(('*backup*', 'id_*'))
 NEVER_CLEARED_FOLDERS = frozenset(('backup', 'backups'))
 CERT_PATTERN = '*.pem'
@@ -225,9 +225,22 @@ CODE_SUFFIXES = (
 )
 # bun's install cache names each package folder <name>@<version>@@@<n>.
 BUN_PACKAGE = re.compile(r'.+@@@[0-9]+')
-MAX_NAME_SCAN_BYTES = 16 * 1024 * 1024
+# Every file the name rules clear is read in full, in chunks; a match may straddle a chunk edge by up to the overlap.
+SCAN_CHUNK = 1024 * 1024
+SCAN_OVERLAP = 64 * 1024
+# Certificate files (*.pem, *.crt, *.cer) in kinds build-output and cache pass only when they hold certificates alone
+# (certificate_problem). A whole certificate bundle is read into memory, so it has a bound.
+CERT_SUFFIXES = ('.pem', '.crt', '.cer')
 MAX_CERT_BYTES = 4 * 1024 * 1024
 PEM_BLOCK = re.compile(rb'-----BEGIN ([^\r\n-]*)-----\r?\n(.*?)-----END \1-----', re.DOTALL)
+PRIVATE_KEY_WORDS = re.compile(rb'private[\s_-]*key', re.IGNORECASE)
+# Extra live-token shapes the scan knows for cleared files only (the other kinds keep SCRATCH_CREDENTIALS as it is):
+# Stripe live secret and restricted keys, npm tokens, Hugging Face tokens.
+CLEARED_TOKENS = (
+    ('provider token', re.compile(rb'(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{16,}')),
+    ('provider token', re.compile(rb'(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])')),
+    ('provider token', re.compile(rb'(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,}')),
+)
 # A node_modules or .next removed as build-output must be regenerable: Git-ignored in its checkout, nothing tracked
 # inside, and one of these beside it.
 REGENERABLE_OUTPUT = frozenset(('node_modules', '.next'))
@@ -626,8 +639,11 @@ def der_elements(data, start, end):
 
 
 def is_certificate(der):
-    """An X.509 certificate's outer shape: SEQUENCE { tbsCertificate SEQUENCE { [0] version or INTEGER serial, ... },
-    signatureAlgorithm SEQUENCE, signature BIT STRING }. A private key (PKCS#1, PKCS#8, SEC 1) opens with an INTEGER."""
+    """The bytes start like an X.509 certificate (not a full parse): SEQUENCE { tbsCertificate, signatureAlgorithm,
+    signature BIT STRING }, where tbsCertificate is SEQUENCE { [0] version (optional), INTEGER serial, SEQUENCE
+    signature, SEQUENCE issuer, SEQUENCE validity, SEQUENCE subject, SEQUENCE subjectPublicKeyInfo, ... }, the
+    signature algorithm opens with an OID and the signature is not empty. A private key (PKCS#1, PKCS#8, SEC 1)
+    opens with an INTEGER and fails at once."""
     outer = der_elements(der, 0, len(der))
     if not outer or len(outer) != 1 or outer[0][0] != 0x30:
         return False
@@ -635,46 +651,70 @@ def is_certificate(der):
     if not inner or [tag for tag, _, _ in inner] != [0x30, 0x30, 0x03]:
         return False
     tbs = der_elements(der, inner[0][1], inner[0][2])
-    return bool(tbs) and tbs[0][0] in (0xa0, 0x02)
+    tags = [tag for tag, _, _ in tbs or ()]
+    if tags[:1] == [0xa0]:
+        tags = tags[1:]
+    algorithm = der_elements(der, inner[1][1], inner[1][2])
+    return (tags[:6] == [0x02, 0x30, 0x30, 0x30, 0x30, 0x30] and bool(algorithm) and algorithm[0][0] == 0x06
+            and inner[2][2] - inner[2][1] >= 2)
 
 
-def certificates_only(data):
-    """True when the bytes hold one or more PEM CERTIFICATE blocks and no other PEM block, each decoding to a
-    certificate. Text outside the blocks (certifi's # Issuer: comments) is allowed."""
+def certificate_problem(data):
+    """None when the bytes hold certificates alone, else why not. PEM: one or more CERTIFICATE blocks, each decoding to
+    bytes that start like a certificate (is_certificate), no other block, and outside the blocks only blank lines and
+    lines starting with # (certifi's # Issuer: comments). The words PRIVATE KEY anywhere, in any armor or case, refuse
+    (an RFC 4716 '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' has no five-dash BEGIN). A file with no PEM armor
+    must be one DER certificate."""
+    if PRIVATE_KEY_WORDS.search(data):
+        return 'names a private key'
+    if b'-----BEGIN' not in data:
+        return None if is_certificate(data) else 'is neither PEM certificate blocks nor one DER certificate'
     if b'\0' in data:
-        return False
+        return 'holds a NUL byte'
     blocks = list(PEM_BLOCK.finditer(data))
-    if not blocks or data.count(b'-----BEGIN ') != len(blocks):
-        return False
+    if not blocks:
+        return 'holds no complete certificate block'
+    if data.count(b'-----BEGIN ') != len(blocks):
+        return 'holds an unterminated PEM block or PEM armor outside a block'
     for block in blocks:
         if block[1] != b'CERTIFICATE':
-            return False
+            return f'holds a {block[1].decode("ascii", "replace")} block, not a certificate'
         try:
             der = base64.b64decode(b''.join(block[2].split()), validate=True)
         except ValueError:
-            return False
+            return 'holds a certificate block that is not base64'
         if not is_certificate(der):
-            return False
-    return True
+            return 'holds a block that does not decode to a certificate'
+    for line in PEM_BLOCK.sub(b'', data).splitlines():
+        line = line.strip()
+        if line and not line.startswith(b'#'):
+            return 'holds text outside the certificate blocks that is not a # comment line'
+    return None
 
 
 class NameRules:
     """Kinds build-output and cache (not the uv caches or the pnpm store, which keep their own proofs): a name that
     hits only the place patterns (PLACE_PATTERNS) is cleared of them when it is a source, declaration, map, bytecode,
     header or documentation file (CODE_SUFFIXES) inside a dependency folder known by its structure, or a SwiftPM
-    index record. A folder with such a name is cleared when it is a package folder; one deeper inside a package is
-    cleared too, and every file below it must then be such a file. A link with such a name is cleared in a package
-    slot (pnpm and bun link dependencies by name). A *.pem file is cleared when it holds certificates alone. Every
-    cleared file's bytes get the credential scan. Folder parts are relative to the walked root; base (the root's
-    home-relative parts) only shows the structure above it."""
+    index record. A folder with such a name is cleared when it is a package folder, and every file below it is then
+    scanned; one deeper inside a package is cleared too, and every file below it must then be such a file. A link with
+    such a name is cleared in a package slot (pnpm and bun link dependencies by name). A certificate file (*.pem,
+    *.crt, *.cer) passes only when it holds certificates alone. Every cleared file is read in full and gets the
+    credential scan (plus CLEARED_TOKENS); its sha512 goes into the preview (digest) and its unlink key binds it at
+    removal, with every other name of the same inode in the tree. Folder parts are relative to the walked root; base
+    (the root's home-relative parts) only shows the structure above it."""
 
     def __init__(self, root_fd, base, kind, homebrew=False):
         self.root_fd, self.base, self.kind, self.homebrew = root_fd, tuple(base), kind, homebrew
         self.files, self.listings = {}, {}
         self.lifted = set()  # inner folders cleared by name: every file below must be a cleared kind of file
-        # rel -> (unlink_key, sha512 or None) of each file the scan read: apply unlinks it only while it is still
-        # exactly that file (require_checked), so a rewrite in place after the scan stops the run.
+        self.below = set()  # package folders cleared by name: every file below is scanned, whatever its name
+        self.cleared = set()  # files and links this rule newly clears (Git must not track them)
+        # rel -> (unlink_key, sha512) of each file the scan read: apply unlinks it only while it is still exactly that
+        # file (require_checked), so a rewrite in place after the scan stops the run.
         self.proofs = {}
+        self.by_inode = {}  # (dev, ino) -> (unlink_key, sha512, scan): one read per inode
+        self.inode_names = {}  # (dev, ino) -> every walked name of a regular file with more than one link
 
     def is_file(self, dirs, name):
         key = (*dirs, name)
@@ -745,18 +785,25 @@ class NameRules:
         return False
 
     def next_chunk(self, dirs):
-        """Inside a chunks folder of a Next.js .next build: the bundler names chunks after the modules in them."""
-        full, base = self.base + tuple(dirs), len(self.base)
-        if '.next' not in full:
-            return False
-        start = max(len(full) - 1 - full[::-1].index('.next') + 1, base)
-        return 'chunks' in full[start:]
+        """Inside a chunks folder of the Next.js build being removed (the walked root is the .next): the bundler names
+        chunks after the modules in them."""
+        return self.base[-1:] == ('.next',) and 'chunks' in dirs
 
     def index_record(self, dirs, name):
+        """A SwiftPM index record <...>/.build/.../index/store/v<N>/records/<BB>/<name>-<hash> or unit
+        .../index/store/v<N>/units/<name>-<hash>: a real index store inside a .build."""
         full = self.base + tuple(dirs)
         match = INDEX_FILE.fullmatch(name)
-        return bool(match) and ((full[-3:-1] == ('v5', 'records') and full[-1:] == (match[1][-2:],))
-                                or full[-2:] == ('v5', 'units'))
+        if not match:
+            return False
+        if len(full) >= 5 and full[-2] == 'records' and full[-1] == match[1][-2:]:
+            store = full[:-2]
+        elif len(full) >= 4 and full[-1] == 'units':
+            store = full[:-1]
+        else:
+            return False
+        return (store[-3:-1] == ('index', 'store') and re.fullmatch(r'v[0-9]+', store[-1]) is not None
+                and '.build' in store[:-3])
 
     @staticmethod
     def bun_versions(entries):
@@ -792,10 +839,12 @@ class NameRules:
             return stat.S_ISREG(entries.get('__init__.py', 0))
         return False
 
-    def holder(self, dirs):
+    @staticmethod
+    def holder(dirs, folders):
+        """The innermost folder of folders that holds the folder dirs, or None."""
         for depth in range(len(dirs), 0, -1):
             folder = '/'.join(dirs[:depth])
-            if folder in self.lifted:
+            if folder in folders:
                 return folder
         return None
 
@@ -805,6 +854,8 @@ class NameRules:
         # Only PLACE_PATTERNS and CERT_PATTERN are ever cleared. id_* would also clear the never-exempt key names
         # (id_rsa*, id_ed25519*, ...), so a never-exempt name clears nothing.
         dirs, mode, folded = parts[:-1], info.st_mode, name.casefold()
+        if stat.S_ISREG(mode) and info.st_nlink > 1:
+            self.inode_names.setdefault((info.st_dev, info.st_ino), []).append(rel)
         if never_exempt(name, stat.S_ISREG(mode)):
             return frozenset(), None
         words = frozenset(pattern for pattern in PLACE_PATTERNS if fnmatch.fnmatchcase(folded, pattern))
@@ -812,6 +863,7 @@ class NameRules:
             if not words or folded in NEVER_CLEARED_FOLDERS:
                 return frozenset(), None
             if self.package_folder(dirs, name):
+                self.below.add(rel)
                 return words, None
             full = self.base + tuple(parts)
             if not self.in_slot(full, len(full) - 1) and self.in_package(dirs):
@@ -822,34 +874,69 @@ class NameRules:
             # pnpm and bun link each dependency into a package slot under its package name (js-tokens); a link holds
             # no bytes and removing it never follows it.
             full = self.base + tuple(parts)
-            return (words, None) if words and self.in_slot(full, len(full) - 1) else (frozenset(), None)
+            if words and self.in_slot(full, len(full) - 1):
+                self.cleared.add(rel)
+                return words, None
+            return frozenset(), None
         if not stat.S_ISREG(mode):
             return frozenset(), None
-        holder = self.holder(dirs) if self.lifted else None
+        lifted = self.holder(dirs, self.lifted) if self.lifted else None
         cleared, scan = set(), None
-        if words or holder:
+        if words or lifted:
             code = folded.endswith(CODE_SUFFIXES) and (self.in_package(dirs) or self.next_chunk(dirs))
             if code or self.index_record(dirs, name):
                 cleared |= words
                 scan = 'credentials'
-            elif holder:
-                raise Refused(f'contains secret ({holder}): a folder named like a secret is cleared inside a package '
+            elif lifted:
+                raise Refused(f'contains secret ({lifted}): a folder named like a secret is cleared inside a package '
                               f'only while it holds source, declaration or documentation files, and {rel} is not one')
-        if fnmatch.fnmatchcase(folded, CERT_PATTERN):
-            cleared.add(CERT_PATTERN)
+        if self.below and self.holder(dirs, self.below):
+            scan = 'credentials'  # master refused the whole package through its folder name: every file is read
+        if folded.endswith(CERT_SUFFIXES):
+            if fnmatch.fnmatchcase(folded, CERT_PATTERN):
+                cleared.add(CERT_PATTERN)
             scan = 'certificate'
+        if scan:
+            self.cleared.add(rel)
         return frozenset(cleared), scan
 
     def scan(self, fd, name, info, rel, scan):
-        limit = MAX_CERT_BYTES if scan == 'certificate' else MAX_NAME_SCAN_BYTES
-        if info.st_size > limit:
-            raise Refused(f'contains secret ({rel}): over {limit >> 20} MiB, too large for the credential scan')
-        data = read_scanned_file(fd, name, info, rel, self.kind)
-        if hit := credential_hit(data):
-            raise Refused(f'contains {hit} ({rel})')
-        if scan == 'certificate' and not certificates_only(data):
-            raise Refused(f'contains secret ({rel}): a .pem file passes only when it holds certificates alone')
-        self.proofs[rel] = (unlink_key(info), hashlib.sha512(data).hexdigest() if info.st_nlink > 1 else None)
+        """Read the whole file once per inode; refuse a credential (SCRATCH_CREDENTIALS, CLEARED_TOKENS) or, for a
+        certificate file, anything but certificates. Records (unlink_key, sha512) for rel."""
+        inode = (info.st_dev, info.st_ino)
+        known = self.by_inode.get(inode)
+        if known is not None and known[0] == unlink_key(info) and (known[2] == scan or known[2] == 'certificate'):
+            self.proofs[rel] = known[:2]
+            return
+        if scan == 'certificate':
+            if info.st_size > MAX_CERT_BYTES:
+                raise Refused(f'contains secret ({rel}): a certificate file over {MAX_CERT_BYTES >> 20} MiB is not '
+                              'read, so it cannot pass')
+            data = read_scanned_file(fd, name, info, rel, self.kind)
+            hit = cleared_credential(data)
+            if hit:
+                raise Refused(f'contains {hit} ({rel})')
+            if why := certificate_problem(data):
+                raise Refused(f'contains secret ({rel}): a certificate file passes only when it holds certificates '
+                              f'alone; this one {why}')
+            digest = hashlib.sha512(data).hexdigest()
+        else:
+            digest = scan_stream(fd, name, info, rel, self.kind)
+        self.by_inode[inode] = (unlink_key(info), digest, scan)
+        self.proofs[rel] = (unlink_key(info), digest)
+
+    def finish(self):
+        """Bind every walked name of a scanned inode (hard links in the same tree), so apply counts the names it
+        unlinks and never stops half way. Returns the preview digest of the cleared files: sha256 over each
+        (rel, sha512) in order, or None when nothing was read."""
+        for inode, rels in self.inode_names.items():
+            proof = next((self.proofs[rel] for rel in rels if rel in self.proofs), None)
+            if proof is not None:
+                for rel in rels:
+                    self.proofs.setdefault(rel, proof)
+        if not self.proofs:
+            return None
+        return sha256_bytes(canonical_json(sorted([rel, digest] for rel, (_, digest) in self.proofs.items())))
 
     def advice(self, label, name, mode):
         if self.homebrew and label == 'backup' and stat.S_ISDIR(mode) and name.casefold() == 'backup':
@@ -1531,6 +1618,44 @@ def credential_hit(data):
     return None
 
 
+def cleared_credential(data, pos=0):
+    """credential_hit plus CLEARED_TOKENS, for the files the name rules clear. Matches start at pos or later; the
+    bytes before pos are context for the look-behinds only."""
+    for kind, pattern in SCRATCH_CREDENTIALS + CLEARED_TOKENS:
+        if pattern.search(data, pos):
+            return kind
+    return None
+
+
+def scan_stream(fd, name, info, rel, kind):
+    """Read the whole regular file name (opened without following links, and still the file info describes, before
+    and after) in SCAN_CHUNK pieces; refuse a cleared_credential hit, also one across a piece edge (SCAN_OVERLAP).
+    Returns the sha512 of the bytes read."""
+    context = 8  # bytes of the carried tail that only feed look-behinds: a match there was searched already
+    digest, tail, total, hit = hashlib.sha512(), b'', 0, None
+    changed = Refused(f'{kind}: file changed while it was read ({rel})')
+    try:
+        handle_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+        with os.fdopen(handle_fd, 'rb') as handle:
+            now = os.fstat(handle.fileno())
+            if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now) or unlink_key(now) != unlink_key(info):
+                raise changed
+            while not hit and (chunk := handle.read(SCAN_CHUNK)):
+                digest.update(chunk)
+                total += len(chunk)
+                buffer = tail + chunk
+                hit = cleared_credential(buffer, min(context, len(tail)))
+                tail = buffer[-(SCAN_OVERLAP + context):]
+            if not hit and (total != info.st_size or unlink_key(os.fstat(handle.fileno())) != unlink_key(info)
+                            or unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != unlink_key(info)):
+                raise changed
+    except OSError:
+        raise Refused(f'{kind}: cannot read file ({rel})') from None
+    if hit:
+        raise Refused(f'contains {hit} ({rel})')
+    return digest.hexdigest()
+
+
 def check_scratch_file(fd, name, info, rel):
     data = read_scanned_file(fd, name, info, rel, 'worktree-scratch')
     if hit := credential_hit(data):
@@ -1595,7 +1720,7 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
-                 scratch_ids=None, ruled_accepts=None, name_rules=None, scan_proofs=None):
+                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -1608,8 +1733,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     scratch_ids and check the scratch caps, credentials and link destinations in that same walk.
     A ruled-folder uses the same walk and checked IDs, with its own caps and exact-file rulings. name_rules (a kind
     in NAME_RULE_KINDS) judges secret-looking names by place and file kind (NameRules), except where a uv RECORD,
-    the pnpm store proof or a SwiftPM lift already decides; scan_proofs, when given, receives the unlink keys of
-    the files its scan read."""
+    the pnpm store proof or a SwiftPM lift already decides; name_out, when given, receives what its scan read:
+    'proofs' ({rel: (unlink_key, sha512)}), 'digest' (NameRules.finish) and 'cleared' (the rels it newly clears)."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
@@ -1693,8 +1818,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         seen[key] = (info, previous[1] + 1)
     if packages is not None:
         packages.finish()
-    if names is not None and scan_proofs is not None:
-        scan_proofs.update(names.proofs)
+    if names is not None and name_out is not None:
+        name_out.update(digest=names.finish(), proofs=names.proofs, cleared=names.cleared)
     for info, links in seen.values():
         if stat.S_ISDIR(info.st_mode) or info.st_nlink <= links:
             size += info.st_blocks * 512
@@ -1925,6 +2050,30 @@ def regenerable_checkout(target):
             continue
     raise Refused(f'build-output: nothing beside this {name} says how to make it again '
                   f'(expected one of {", ".join(JS_MANIFESTS)})')
+
+
+def untracked_cleared(target, cleared):
+    """Git tracks none of the files and links the name rules newly clear (cleared: rels inside target), in any build
+    folder or cache: a tracked file is someone's own and does not come back with a build. Outside any Git checkout
+    there is nothing tracked."""
+    parent, name = target.parent, target.name
+    try:
+        result = subprocess.run(['git', '-C', str(parent), '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--',
+                                 ':(literal,icase)' + name], capture_output=True, timeout=60, env=git_env())
+    except (OSError, subprocess.SubprocessError):
+        raise Refused('cannot run git to check that the files the name rules clear are untracked') from None
+    if result.returncode or result.stderr:
+        if NOT_A_REPO in os.fsdecode(result.stderr):
+            return
+        raise Refused(f'git ls-files failed or warned (exit {result.returncode}) while checking that the files the '
+                      'name rules clear are untracked')
+    wanted = {fold(rel): rel for rel in cleared}
+    prefix = fold(name) + '/'
+    for path in os.fsdecode(result.stdout).split('\0'):
+        folded = fold(path)
+        if folded.startswith(prefix) and folded[len(prefix):] in wanted:
+            raise Refused(f'Git tracks {wanted[folded[len(prefix):]]}, which only the name rules would clear: a '
+                          'tracked file is not build output')
 
 
 def swiftpm_lift(parts, mode):
@@ -3707,7 +3856,7 @@ def evaluate(entries, home, releases):
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
-                own_databases, store_proof, scan_proofs = frozenset(), None, {}
+                own_databases, store_proof, name_out = frozenset(), None, {}
                 if entry['kind'] == 'cache':
                     own_databases = CACHE_OWN_DATABASES.get(target.relative_to(home).as_posix(), frozenset())
                     if target.relative_to(home).as_posix() == PNPM_STORE:
@@ -3718,9 +3867,14 @@ def evaluate(entries, home, releases):
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
                     own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache',
-                    name_rules=entry['kind'], scan_proofs=scan_proofs)
-                if scan_proofs:
-                    result['scan_proofs'] = scan_proofs  # kept in memory only, like unlink_keys
+                    name_rules=entry['kind'], name_out=name_out)
+                if name_out.get('cleared'):
+                    untracked_cleared(target, name_out['cleared'])
+                if name_out.get('proofs'):
+                    # The proofs stay in memory only, like unlink_keys; the digest of the bytes read goes into the
+                    # preview, and apply's repeat scan must reach the same one (a rewrite that keeps size and time
+                    # stamp still refuses).
+                    result['scan_proofs'], result['proof_sha256'] = name_out['proofs'], name_out['digest']
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:
@@ -4134,7 +4288,8 @@ def apply(raw, entries, home, state, preview_id):
                 status = 1
                 continue
             try:
-                remove_entry(entry, home, plan, state / 'work', result.get('unlink_keys'), result.get('scan_proofs'))
+                remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
+                             scan_proofs=result.get('scan_proofs'))
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')

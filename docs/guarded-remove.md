@@ -312,7 +312,8 @@ A `node_modules` or `.next` removed as `build-output` must be one that an instal
 - a manifest or lockfile sits beside it as a regular file: `package.json`, `package-lock.json`,
   `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` or `bun.lockb`.
 
-Other `build-output` names (`.build`, `dist`, `.venv` and the rest) have no such check.
+Other `build-output` names (`.build`, `dist`, `.venv` and the rest) have no such check; in every one of them, the
+files the name rules newly clear must still be untracked ([below](#names-judged-by-place-build-output-and-cache)).
 
 ## Names judged by place (`build-output` and `cache`)
 
@@ -325,9 +326,8 @@ store keep their own proofs instead ([uv](#refusals-the-whole-entry-nothing-remo
 and no other kind changes.
 
 - **A file** whose name hits only the place patterns `*token*`, `*secret*`, `*credential*`, `*password*`, `*backup*`
-  or `id_*` is cleared of them when both hold (`*backup*` and `id_*` by a second owner ruling, 23 Dec 2026: such a
-  package file, `lucide-react/…/cloud-backup.js` or `google/oauth2/id_token.py`, comes back with a package install
-  like the others):
+  or `id_*` is cleared of them when both hold (`*backup*` and `id_*` by a second owner ruling, 23 Dec 2026, for
+  package files such as `lucide-react/…/cloud-backup.js` or `google/oauth2/id_token.py`):
   - its name ends in a source, declaration, map, bytecode, header or documentation ending from a closed list
     (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `.flow`, `.vue`, `.svelte`, `.css`, `.scss`,
     `.less`, `.py`, `.pyi`, `.pyx`, `.pxd`, `.pyc`, `.rs`, `.go`, `.swift`, `.c`, `.h`, `.hh`, `.hpp`, `.hxx`, `.cc`,
@@ -337,19 +337,22 @@ and no other kind changes.
     `node_modules/<pkg>` or `node_modules/@scope/<pkg>` holding a `package.json` (npm, bun's
     `node_modules/.bun/…/node_modules/<pkg>`, pnpm's `node_modules/.pnpm/<id>/node_modules/<pkg>`); a bun cache
     folder `<pkg>@<version>@@@<n>` holding a `package.json`; a crate `registry/src/<index>/<crate>` holding a
-    `Cargo.toml`; or `site-packages/<top>` in a `site-packages` holding a `*.dist-info`. Or it is in a `chunks`
-    folder of a Next.js `.next` build, where the bundler names chunks after the modules in them.
+    `Cargo.toml`; or `site-packages/<top>` in a `site-packages` holding a `*.dist-info`. The package root must sit
+    inside the folder being removed: a `package.json` above it proves nothing. Or it is in a `chunks` folder of the
+    `.next` being removed (the row's own path ends in `.next`), where the bundler names chunks after the modules in
+    them.
 
-  A SwiftPM index record `…/v5/records/<BB>/<name>-<hash>` or unit `…/v5/units/<name>-<hash>` (the shape
-  [above](#build-output-inside-buildnoindex)) is cleared the same way, wherever the `.build` sits: at a checkout root
-  or in a package subfolder.
+  A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
+  (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
+  `.build`, wherever the `.build` sits: at a checkout root or in a package subfolder.
 - **A folder** with such a name is cleared when it is a package folder: a package slot (`node_modules/<pkg>`,
   `node_modules/@scope/<pkg>`) or a bun cache package holding a `package.json`; a package with its own
   `package.json` vendored inside another (`next/dist/compiled/jsonwebtoken`, `effect/Secret`); a crate holding a
   `Cargo.toml`; a `site-packages` top folder holding `__init__.py`, or a `*.dist-info` holding `RECORD` or
   `METADATA`; a pnpm entry `node_modules/.pnpm/<id>` holding nothing but `node_modules`; a `@scope` folder holding
-  nothing but package folders; or a bun cache folder holding nothing but `<version>@@@<n>` links. Everything inside is
-  still checked.
+  nothing but package folders; or a bun cache folder holding nothing but `<version>@@@<n>` links. The previous rule
+  refused the whole folder by its name, so every file below it, whatever its own name (`js-tokens/index.js`
+  included), now gets the credential scan below and is bound like any cleared file.
 - **A deeper folder inside a package** with such a name (`css-tree/lib/tokenizer`, a crate's
   `src/…/Security/Credentials`) is cleared too, and every file below it, whatever its own name, must then be a file
   the first rule clears: it needs a listed ending, and its bytes get the scan below. A data file there refuses
@@ -358,19 +361,45 @@ and no other kind changes.
   `backups` (any case), wherever it sits.
 - **A link** with such a name in a package slot (pnpm's and bun's `node_modules/js-tokens -> …`) is cleared: a link
   holds no bytes and the remover unlinks it without following it.
-- **A `*.pem` file** is cleared only when its content is certificates alone, whatever its name: at most 4 MiB, no NUL
-  byte, at least one `-----BEGIN CERTIFICATE-----` block and no other PEM block, each block's base64 decoding to a
-  certificate's outer shape (a SEQUENCE of tbsCertificate, signature algorithm and signature BIT STRING; a private
-  key opens with an INTEGER and fails). Text outside the blocks, such as certifi's `# Issuer:` lines, is allowed.
-  `*.crt` is not on the deny list.
-- **The credential scan.** Every file cleared by these rules is read (at most 16 MiB; a larger one refuses) and
-  refuses on the scratch credential forms: a PEM, PGP or PuTTY private key, a JSON `private_key` field or a provider
-  token. Package files do hold fake keys. On the M4 on 23 Dec 2026 the scan refused, among files the name rules
-  would otherwise clear: `bun-types/docs/runtime/secrets.mdx` (a provider-token example; one copy per installed
-  `bun-types`) and `google/oauth2/gdch_credentials.py` (a JSON `private_key` field in code). The scan is not
-  weakened for them. Apply runs the scan again and then unlinks each scanned file only while its stat still
-  matches what that scan read, ctime included, so a rewrite in place after the scan (even one that puts the size
-  and mtime back) stops the run, as in [the pnpm store](#the-pnpm-store-v11-only).
+- **A certificate file** (`*.pem`, `*.crt`, `*.cer`), wherever it sits in these two kinds, passes only when it holds
+  certificates alone. `*.pem` is on the deny list and is cleared by this; `*.crt` and `*.cer` are not on it, and are
+  held to the same rule here all the same. The file is at most 4 MiB, gets the credential scan below, and:
+  - the words `PRIVATE KEY` appear nowhere in it, in any armor or case (a five-dash armor line in lower case, an RFC 4716
+    `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`, `PRIVATE_KEY`);
+  - with PEM armor: no NUL byte, one or more `-----BEGIN CERTIFICATE-----` blocks, no other block and no `-----BEGIN`
+    outside a complete block, and outside the blocks only blank lines and lines starting with `#` (certifi's
+    `# Issuer:` lines). A bundle with other text between its blocks refuses, and the message says why;
+  - each block, or the whole file when it has no armor (a DER `.cer`), decodes to bytes that start like a
+    certificate: a SEQUENCE of tbsCertificate, signature algorithm and a non-empty signature BIT STRING, where the
+    tbsCertificate opens (after an optional `[0]` version) with an INTEGER serial and five SEQUENCEs, and the
+    algorithm with an OID. This is a shape check, not a full X.509 parse; a private key opens with an INTEGER and
+    fails at once.
+- **The credential scan.** Every file cleared by these rules is read in full, with no size limit, in 1 MiB pieces
+  that overlap by 64 KiB, so a match across a piece edge is found; one read per inode. It refuses on the scratch
+  credential forms (a PEM, PGP or PuTTY private key, a JSON `private_key` field, a provider token starting `sk-`,
+  `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `sbp_`, `xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-`, `AKIA` or
+  `ASIA`) and, for these files only, on three more shapes: Stripe live keys `sk_live_` and `rk_live_`, npm tokens
+  `npm_` (36 characters) and Hugging Face tokens `hf_`. The other kinds keep their scan as it was. `secret-read-guard`
+  also masks `glpat-`, `sb_secret_`, `AIza`, `pk_` keys, JWTs (`eyJ…`) and long random words; those shapes live in
+  that skill's script, which the remover does not ship, and JWT and random-word shapes match ordinary minified code
+  and test fixtures, so they are not added. Package files do hold fake keys. On the M4 on 23 Dec 2026 the scan
+  refused, among files the name rules would otherwise clear: `bun-types/docs/runtime/secrets.mdx` (a provider-token
+  example; one copy per installed `bun-types`) and `google/oauth2/gdch_credentials.py` (a JSON `private_key` field in
+  code). The scan is not weakened for them.
+- **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512
+  (`proof_sha256`); apply scans again and refuses when the digest differs, so a cleared file with other bytes, even
+  with the same size and its time stamp put back, stops the apply before anything goes. Apply then unlinks each
+  cleared file only while its stat still matches what its own scan read, ctime included, as in
+  [the pnpm store](#the-pnpm-store-v11-only). Two names of one file (hard links) in the same tree are read once and
+  both bound, so apply counts the names it unlinks and never stops half way; a link into a package manager's store
+  outside the tree stays allowed and keeps the store's copy.
+- **Untracked.** Git must track none of the files and links these rules newly clear, in every build folder and cache
+  (`dist` and `.venv` included): the remover runs `git ls-files` from the folder's parent, and a tracked one refuses
+  (`Git tracks <path>, which only the name rules would clear`). Outside any Git checkout nothing is tracked.
+
+What is lost: a package-shaped folder goes whole, as a build folder always has for files with ordinary names. Hand edits to package files
+and files of your own placed inside a package folder go with it, `file:` and `workspace:` packages and patched
+packages included. This is a stated limit, not a refusal (owner ruling, 23 Dec 2026).
 
 Never cleared, wherever they sit: a file with such a name but no listed ending (`token.json`, `credentials.yml`,
 `secrets.txt`, `backup.sql`, `x.backup`, `backup.tar.gz`, `id_rsa`, a name with no ending), any such name outside a
