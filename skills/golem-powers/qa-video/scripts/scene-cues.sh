@@ -23,23 +23,25 @@ command -v ffmpeg >/dev/null 2>&1 || { echo "scene-cues: ffmpeg not found on PAT
 # One scdet pass gives both the cut score and the mean absolute frame
 # difference (MAFD, percent). At constant speed the cut score can fall to zero
 # while pixels keep changing, so MAFD catches that motion. scdet's score
-# times 0.0256, clipped to 1, is select's scene score (to its 3-decimal
-# print), so the threshold keeps its meaning; a second select pass would
-# double the run time.
+# times 0.0256, clipped to 1, is select's scene score; a second select pass
+# would double the run time.
 # Use integer microsecond PTS, even on long recordings.
 # Stream the measurements and publish only the cue rows after a clean decode.
 rows="$(
   {
-    # FD 3 feeds only measurements and the success marker to the parser.
-    # The null muxer can complain even on success, but any other error line
-    # (a truncated or damaged file the demuxer reads past, exit 0) fails the
-    # scan. Keep the diagnostic tail as complete comment lines since run-step
-    # combines stderr and the TSV.
+    # FD 3 feeds only measurements and the success markers to the parser.
+    # repeat+error prints every line with its own prefix. Output-side lines
+    # (null muxer, output stream) can appear on healthy files; any other
+    # line, such as a truncated or damaged file the demuxer reads past with
+    # exit 0, fails the scan. The check reports "clean" only when it saw
+    # none, so a lost report fails closed. Keep the diagnostic tail as
+    # complete comment lines since run-step combines stderr and the TSV.
     {
-      ffmpeg -v error -nostats -nostdin -xerror -i "$VIDEO" -an \
+      ffmpeg -v repeat+error -nostats -nostdin -xerror -i "$VIDEO" -an \
         -vf "metadata=delete,scdet=100,settb=AVTB,metadata=print:file=-" \
         -f null - 2>&1 >&3 && echo complete >&3
-    } | awk '!/^\[(out#|null)/ { print "damaged" > "/dev/fd/3" } { print }' \
+    } | awk '!/^\[(out#|null|vost#)/ { bad = 1 } { print }
+             END { if (!bad) print "clean" > "/dev/fd/3" }' \
       | tail -n 5 | awk '{ gsub(/[[:cntrl:]]/, " "); print "# ffmpeg: " $0 }' >&2
   } 3>&1 | awk -F '[ =:]+' -v threshold="$THRESHOLD" '
     /^frame:/ { t = $4 / 1000000; frames++ }
@@ -47,29 +49,33 @@ rows="$(
     /^lavfi.scd.score=/ {
       scores++
       if (t < 0) next
-      # Accumulate at most one second of changes, so a slow 30 px/s scroll
-      # adds up while a blinking cursor or spinner stays far below. Require
-      # more than one changed frame, so an isolated sub-threshold edit stays quiet.
-      if (t - first > 1) { total = 0; changes = 0 }
-      if (mafd > 0) {
-        if (!changes) first = t
-        changes++
-        total += mafd / 100
+      # Keep the changed frames of the last second (a rolling second), so a
+      # slow 30 px/s scroll adds up while a blinking cursor or spinner stays
+      # far below. A lone changed frame needs no rule of its own: its cut
+      # score is 2.56 times its share here, so it passes as a cut first.
+      if (mafd > 0) { at[tail] = t; diff[tail] = mafd / 100; total += diff[tail]; tail++ }
+      while (head < tail && t - at[head] > 1) {
+        total -= diff[head]; delete at[head]; delete diff[head]; head++
       }
+      if (head == tail) total = 0
       # Dense windows already have 1 s pre-roll and 2 s post-roll.
       # Thin motion cues only; a nearby cut still gets its exact PTS.
-      score = $2 * 0.0256
-      cut = (score > 1 ? 1 : score) > threshold
-      motion = mafd > 0 && changes >= 2 && threshold < 1 && total > threshold
+      # scdet prints its score to 3 decimals, so compare the highest score
+      # that prints as this one: a cut up to 0.00003 below the threshold may
+      # be listed, and none above it is missed. A printed 0 is never a cut.
+      score = ($2 + 0.0005) * 0.0256
+      cut = $2 > 0 && (score > 1 ? 1 : score) > threshold
+      motion = mafd > 0 && threshold < 1 && total > threshold
       if (cut || (motion && (!emitted || t - last >= 1))) {
         printf "%.3f\t%.3f\tscene\n", t, t
         emitted = 1; last = t
-        total = 0; changes = 0
+        while (head < tail) { delete at[head]; delete diff[head]; head++ }
+        total = 0
       }
     }
     /^complete$/ { ok = 1 }
-    /^damaged$/ { damaged = 1 }
-    END { if (!ok || damaged || !frames || frames != scores || frames != measures) exit 1 }
+    /^clean$/ { clean = 1 }
+    END { if (!ok || !clean || !frames || frames != scores || frames != measures) exit 1 }
   '
 )" || { echo "scene-cues: ffmpeg failed or missing frame measurements: $VIDEO" >&2; exit 1; }
 

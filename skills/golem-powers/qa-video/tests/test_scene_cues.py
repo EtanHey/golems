@@ -91,6 +91,9 @@ def test_static_is_inconclusive(tmp_path):
     # run-step combines stderr and stdout into a log appended to cues.tsv.
     assert "inconclusive" in result.stderr.lower()
     assert all(line.startswith("#") for line in result.stderr.splitlines())
+    # A score printed as zero is never a cut, even at threshold 0.
+    zero = run(tmp_path, SCENE, tmp_path / "silent static.mkv", "0")
+    assert zero.returncode == 0 and zero.stdout == ""
 
 
 def test_cut_and_threshold(tmp_path):
@@ -117,6 +120,91 @@ def test_threshold_matches_ffmpeg_scene_score(tmp_path):
     assert below.returncode == 0 and below.stdout == "0.767\t0.767\tscene\n"
     above = run(tmp_path, SCENE, video, f"{score + 0.001:.6f}")
     assert above.returncode == 0 and above.stdout == ""
+
+
+def test_cut_just_over_the_threshold_is_listed(tmp_path):
+    # ffmpeg scores this cut 0.020004, but scdet prints 0.781 (0.0199936
+    # once rescaled), so the printed value alone would lose it.
+    video = tmp_path / "edge.mkv"
+    source = ("color=white:s=1600x1600:r=2:d=2,"
+              "drawbox=x=0:y=0:w=148:h=158:c=black:t=fill:enable=gte(n\\,2)")
+    made = run(tmp_path, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", source,
+               "-c:v", "ffv1", "-threads", "1", video)
+    assert made.returncode == 0, made.stderr
+    probe = run(tmp_path, "ffmpeg", "-v", "error", "-i", video, "-vf",
+                "select='gte(scene,0)',metadata=print:key=lavfi.scene_score:file=-",
+                "-an", "-f", "null", "-")
+    score = max(float(s) for s in re.findall(r"lavfi.scene_score=(\S+)", probe.stdout))
+    assert 0.02 < score < 0.02003
+    result = run(tmp_path, SCENE, video)
+    assert result.returncode == 0 and result.stdout == "1.000\t1.000\tscene\n"
+
+
+def test_motion_straddling_an_old_window_start(tmp_path):
+    # One faint change at 0.1 s, then six at 0.9-1.4 s: together 2.3% within
+    # half a second, but a window opened at 0.1 s would reset at 1.1 s.
+    video = tmp_path / "straddle.mkv"
+    source = ("color=s=96x64:d=2:r=10,"
+              "geq=lum='30+gte(N,1)+min(6,max(0,N-8))':cb=128:cr=128")
+    made = run(tmp_path, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", source,
+               "-c:v", "ffv1", "-threads", "1", video)
+    assert made.returncode == 0, made.stderr
+    result = run(tmp_path, SCENE, video)
+    assert result.returncode == 0, result.stderr
+    times = [float(row.split("\t")[0]) for row in result.stdout.splitlines()]
+    assert len(times) == 1 and 0.9 <= times[0] <= 1.4
+
+
+def test_sparse_faint_changes_stay_quiet(tmp_path):
+    # One faint changed frame every half second for 5 s: never more than
+    # 1.2% within a second, so changes older than a second must drop out.
+    video = tmp_path / "sparse.mkv"
+    made = run(tmp_path, "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+               "color=s=96x64:d=5:r=10,geq=lum='30+floor(N/5)':cb=128:cr=128",
+               "-c:v", "ffv1", "-threads", "1", video)
+    assert made.returncode == 0, made.stderr
+    result = run(tmp_path, SCENE, video)
+    assert result.returncode == 0 and result.stdout == ""
+
+
+def test_rate_switch_with_repeated_muxer_notes_is_healthy(tmp_path):
+    # 30 fps for 4 s, then 60 fps from a cut. Every timestamp increases, but
+    # the null muxer repeats one dts note; that is not damage.
+    video = tmp_path / "switch.mov"
+    source = ("color=white:s=160x100:r=30:d=5,"
+              "drawbox=c=black:t=fill:enable=gte(n\\,120),settb=1/60000,"
+              "setpts='if(lt(N,120),N*2000,240000+(N-120)*1000)'")
+    made = run(tmp_path, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", source,
+               "-fps_mode", "vfr", "-enc_time_base", "1:60000",
+               "-c:v", "libx264", "-threads", "1", video)
+    assert made.returncode == 0, made.stderr
+    result = run(tmp_path, SCENE, video)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "4.000\t4.000\tscene\n"
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_lost_clean_signal_fails_closed(tmp_path, damaged):
+    # The stderr check reports through FD 3. If it cannot, the scan must
+    # fail rather than publish rows it never cleared.
+    video = clip(tmp_path, "cut")
+    if damaged:
+        whole = video.read_bytes()
+        video = tmp_path / "truncated.mkv"
+        video.write_bytes(whole[: len(whole) * 2 // 3])
+    shim = tmp_path / "awk"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in */dev/fd/3*) exec 3>&- ;; esac\n'
+        f'exec {shlex.quote(shutil.which("awk"))} "$@"\n'
+    )
+    shim.chmod(0o755)
+    result = subprocess.run(
+        [SCENE, video], cwd=tmp_path, capture_output=True, text=True, timeout=15,
+        env={"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+             "HOME": str(tmp_path), "TMPDIR": str(tmp_path)},
+    )
+    assert result.returncode == 1 and result.stdout == ""
 
 
 def test_cut_during_motion_cooldown(tmp_path):
@@ -148,6 +236,7 @@ def test_truncated_file_is_an_error_not_a_short_list(tmp_path):
 
 @pytest.mark.parametrize("status,diagnostic", [
     (0, "[null] timestamp diagnostic"),
+    (0, "[null @ 0x1] dts diagnostic\\n[vost#0:0 @ 0x1] output diagnostic"),
     (7, "complete\\n[null] timestamp diagnostic"),
     (0, "complete\\n[in#0/matroska,webm @ 0x1] File ended prematurely"),
 ])
