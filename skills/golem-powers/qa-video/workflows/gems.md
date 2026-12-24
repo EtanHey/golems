@@ -19,8 +19,11 @@ or wants durable insights/takeaways from a video instead of QA findings.
 Before any download or web fetch: if the source is a stream by a creator the stalker golem follows
 (the channel in `ProgramArguments` of `launchd/com.golems.stalker-live-guard.plist`), look in the main
 golems checkout's `docs.local/stalker-golem/<channel>-<date>-<time>/` (`LOG_DIR` in
-`scripts/stalker/stalker-live-guard.sh`). If that stream's folder has `transcript.md`, `gems.md` and
-`digest.md`, work from those and download nothing. Otherwise continue below.
+`scripts/stalker/stalker-live-guard.sh`). If that stream's folder has `.stalker-completion.json`, work from
+its `transcript.md`, `gems.md` and `digest.md`. Without that receipt, use only `transcript.md`, and only after
+checking that it reaches the end of the stream; if it does not, continue below.
+These files answer what was said. A request that needs frames still owes its frame reads: use the folder's
+`video.mp4` or `video.ts`, and download only if neither was kept.
 
 ## Execution Contract
 
