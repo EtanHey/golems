@@ -460,3 +460,62 @@ def test_unknown_options_prevent_format_waiver(repo, args):
     home, root = repo
     code, decision = hook('git branch ' + args, root, home)
     assert code == 2 and decision['decision'] == 'block'
+
+
+# A list beside a word that only looks like an alias definition. The guard read
+# every word with `=` as one, so `x=[1]` in inline Python made the list a reset.
+@pytest.mark.parametrize('command', [
+    "python3 -c 'x=[1]\nprint(1)'\ngit branch --list 'train/*'",
+    "python3 -c 'x=[1]'; git branch -l 'train/*'",
+    "f=notes.txt; grep -c 'a=*' \"$f\"; git branch --list 'train/*'",
+    "n=$(wc -l < f)\npython3 -c 'x=[n for n in (1, 2)]'\ngit branch --list 'train/*'",
+    "if true; then rg 'x=[1]' f; fi; git branch --list 'train/*'",
+])
+def test_a_list_beside_an_equals_word_is_allowed(repo, command):
+    home, root = repo
+    assert hook(command, root, home) == (0, {})
+
+
+_LIST = "\ngit branch --list 'train/*'"
+_PEEK = "peek='git branch --list * HEAD~1'"
+_ON = 'shopt -s expand_aliases\n'
+
+
+@pytest.mark.parametrize('command', [
+    f"{_ON}alias {_PEEK}\npeek{_LIST}",
+    f"{_ON}builtin alias {_PEEK}\npeek{_LIST}",
+    f"{_ON}command alias {_PEEK}\npeek{_LIST}",
+    f"{_ON}\\alias {_PEEK}\npeek{_LIST}",
+    f"{_ON}al''ias {_PEEK}\npeek{_LIST}",
+    f"{_ON}$'\\x61lias' {_PEEK}\npeek{_LIST}",
+    f"{_ON}alias \\\n {_PEEK}\npeek{_LIST}",
+    f"{_ON}alias >/dev/null {_PEEK}\npeek{_LIST}",
+    f"{_ON}if true; then alias {_PEEK}; fi\npeek{_LIST}",
+    f"{_ON}A=alias; $A {_PEEK}\npeek{_LIST}",
+    # No word spells `alias` in the next seven.
+    f"A=al; ${{A}}ias {_PEEK}\npeek{_LIST}",
+    f"$(printf 'al%s' ias) {_PEEK}\npeek{_LIST}",
+    f"x=1 `printf 'al%s' ias` {_PEEK}\npeek{_LIST}",
+    f"A=al; builtin ${{A}}ias {_PEEK}\npeek{_LIST}",
+    f"A=al; eval ${{A}}ias {_PEEK}\npeek{_LIST}",
+    f"define() {{ $1 \"$2\"; }}\ndefine ${{A}}ias {_PEEK}\npeek{_LIST}",
+    f". ./names {_PEEK}\npeek{_LIST}",
+    f"{_ON}define() {{ alias \"$1\"; }}\ndefine {_PEEK}\npeek{_LIST}",
+    f"{_ON}d='peek=git branch --list * HEAD~1'\nalias \"$d\"\npeek{_LIST}",
+    f"{_ON}for d in {_PEEK}; do alias \"$d\"; done\npeek{_LIST}",
+    f"{_ON}eval 'al''ias' {_PEEK}\npeek{_LIST}",
+    f"{_ON}eval \"a\\\"li\\\"as\" {_PEEK}\npeek{_LIST}",
+    f"{_ON}{{alias,{_PEEK}}}\npeek{_LIST}",
+    f"{_ON}alias a=alias\na {_PEEK}\npeek{_LIST}",
+    f"{_ON}BASH_ALIASES[peek]='git branch --list * HEAD~1'\npeek{_LIST}",
+    f"{_ON}alias {_PEEK}\npython3 -c 'x=[1]'\npeek{_LIST}",
+    # zsh expands an alias without shopt; the other word must not free it.
+    f"python3 -c 'x=[1]'\nalias back='git branch -f main HEAD~1'\nback{_LIST}",
+    f"git -c 'alias.peek=branch --list * HEAD~1' peek{_LIST}",
+    f"{_ON}alias back='git update-ref refs/heads/main HEAD~1'\nback{_LIST}",
+    f"python3 -c 'x=[1]'{_LIST}\ngit branch -f main HEAD~1",
+    f"python3 -c 'x=[1]'\ngit branch --list train/* HEAD~1",
+])
+def test_an_alias_beside_a_list_stays_refused(repo, command):
+    home, root = repo
+    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})

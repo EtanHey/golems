@@ -22,6 +22,7 @@ import stat
 import time
 from collections import defaultdict, deque
 
+from python_division import division_offsets
 from secret_paths import canon as _canon
 
 DYNAMIC = object()  # an operand whose value only exists at run time
@@ -1083,6 +1084,7 @@ def _private_code_reason(ctx, text, cwds):
     if s.private_exempt or not s.private_dirs:
         return None
     js = bool(JS_RUNNERS.fullmatch(getattr(text, "lang", "")))
+    code = text
     text = _without_own_transcript(ctx, str(text))
     joined = s.private_joined.search(text) if s.private_joined else None
     if joined:
@@ -1095,7 +1097,8 @@ def _private_code_reason(ctx, text, cwds):
             continue  # JSDoc `/** text */`; the comment's text and string literals are still judged
         if token and ("/" in token or token.startswith("~")):
             reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
-            if reason:
+            # Offsets hold only while the text is the code as written.
+            if reason and not (text == code and _divides_numbers(ctx, code, match.start(), token)):
                 return reason
     # String literals resolve against the shell's folder, as the code would.
     for kind, value, _ in _code_tokens(text):
@@ -1424,12 +1427,48 @@ def _qx_bodies(text):
 class _InlineCode(str):
     """Inline code with the interpreter that runs it (for backtick meaning)."""
     lang = ""
+    python = None  # (offset, program) of the Python program in this text
+    divisions = None  # offsets of the `/` that divide numbers in it, once asked
 
 
 def _inline(code, cmd):
     code = _InlineCode(code)
     code.lang = cmd
+    if _entry_family(cmd) == "python":
+        code.python = (0, str(code))
     return code
+
+
+def _inline_argv(args, cmd):
+    """An interpreter's argv as code. Only the program itself is Python: an
+    option before it or a script argument after it is not."""
+    code = _inline(" ".join(a for a in args if isinstance(a, str)), cmd)
+    if code.python:
+        kind, program = _entry_point(cmd, args)
+        found = kind == "code" and program and code.count(program) == 1
+        code.python = (code.find(program), program) if found else None
+    return code
+
+
+def _names_protected(ctx, program):
+    """Does the program name a listed secret file, or a folder that holds a
+    session folder (`.claude`)? Such a program keeps every refusal it had."""
+    homes = {name.split("/")[1] for name in ctx.secrets.private_names.values() if name.startswith("~/")}
+    folded = _canon(program)
+    tokens = (token.rstrip(".,") for token in PATHLIKE.findall(program))
+    return (any(_canon(home) in folded for home in homes)
+            or any(token and ctx.secrets.name_mentioned(token) for token in tokens))
+
+
+def _divides_numbers(ctx, code, start, token):
+    """Is every `/` of the `token` at `start` a division between numbers?"""
+    if getattr(code, "python", None) is None or "/" not in token:
+        return False
+    if code.divisions is None:
+        offset, program = code.python
+        found = () if _names_protected(ctx, program) else division_offsets(_unmark_braces(ctx, program))
+        code.divisions = {offset + at for at in found}
+    return all(start + k in code.divisions for k, char in enumerate(token) if char == "/")
 
 
 def _import_context(text, start):
@@ -1531,15 +1570,16 @@ def code_mentions(ctx, text, cwds, depth=0):
     reason = _code_exec_reason(ctx, text, cwds, depth)
     if reason:
         return _CodeToken(reason)
-    for token in PATHLIKE.findall(text):
-        token = token.rstrip(".,")
+    for match in PATHLIKE.finditer(text):
+        token = match.group(0).rstrip(".,")
         if not token:
             continue
         if s.is_helper(token) and re.search(
                 EXEC_CALL.pattern + r"[\s\S]*" + re.escape(token), text):
             return os.path.basename(token)
         paths = resolve(ctx, token, cwds) if ("/" in token or token.startswith("~")) else None
-        if paths and _first_protected_path(ctx, paths):
+        if (paths and _first_protected_path(ctx, paths)
+                and not _divides_numbers(ctx, text, match.start(), token)):
             return token
         if token.startswith("~/") and s.path_pattern_match(ctx.home + token[1:]):
             return token
@@ -1604,16 +1644,16 @@ def _inline_code(ctx, args, redirects, cmd="", cwds=()):
     """
     codes = []
     if _inline_mode(cmd, args):
-        codes.append(" ".join(a for a in args if isinstance(a, str)))
+        codes.append(_inline_argv(args, cmd))
     positional = [a for a in args if isinstance(a, str) and not a.startswith("-")]
     script = any(os.path.isfile(p) for word in positional[:1] for p in (resolve(ctx, word, list(cwds)) or []))
     for op, target in redirects:
         op = op.lstrip("0123456789")
         if op in HEREDOC_OPS and not script:
-            codes.append(_heredoc_body(getattr(ctx, "raw", "") or "", target, cmd))
+            codes.append(_inline(_heredoc_body(getattr(ctx, "raw", "") or "", target, cmd), cmd))
         elif op == "<<<" and not script:
-            codes.append(str(target))
-    return [_inline(code, cmd) for code in codes if code]
+            codes.append(_inline(str(target), cmd))
+    return [code for code in codes if code]
 
 
 _ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)

@@ -148,6 +148,34 @@ def literal_listing_patterns(api):
     if any(char in shell_parse._blank_quoted(active) for char in '*?['):
         return False
     # Alias definition quotes protect definition text, not its later execution.
-    tokens, _positions, _segments, _scopes = shell_parse._parse_bash(active)
+    tokens, positions, _segments, _scopes = shell_parse._parse_bash(active)
+    if not _may_define_alias(tokens, positions):
+        return True  # `x=[1]` in inline Python is data, not a definition
     return not any('=' in token and any(char in shell_parse._blank_quoted(token.split('=', 1)[1])
                                        for char in '*?[') for token in tokens)
+
+
+# Commands that run other words as shell text, or run a builtin under another word.
+_RUNS_WORDS = frozenset(('eval', 'source', 'trap', 'builtin', 'noglob', 'nocorrect'))
+# After these a new command starts, also in a function body nothing calls yet.
+_STARTS_COMMAND = frozenset((';', '&', '|', '(', '{', '!', 'then', 'else', 'elif', 'do', 'if', 'while', 'until'))
+
+
+def _may_define_alias(tokens, positions):
+    """Can this command define an alias, or hide that it does?
+
+    It can when a word spells `alias`, when a command name is only known once it
+    runs (a variable, a substitution, a glob), or when a command runs its words
+    as shell text. An alias argument may come from any word, so none is singled out.
+    """
+    for index, (token, active) in enumerate(zip(tokens, positions)):
+        previous = tokens[index - 1] if index else ';'
+        if 'alias' in re.sub(r"['\"\\]", '', token).lower() or token in _RUNS_WORDS:
+            return True
+        if active or previous in _STARTS_COMMAND:
+            if token == '.' or previous in (')$', ')`'):
+                return True
+            assignment = re.match(r'[A-Za-z_][A-Za-z0-9_]*\+?=', token)
+            if not assignment and token not in ('[', '[[', '{') and re.search(r'[$`*?\[{]', token):
+                return True
+    return False

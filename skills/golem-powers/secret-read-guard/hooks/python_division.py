@@ -1,0 +1,207 @@
+"""Which `/` in Python code divide numbers, and so name no path?
+
+Decided on the parsed code. A `/` counts only when one side is surely a number
+and neither side is a string or a pathlib value as far as the code shows (a
+path divided by a number is a TypeError). Everything else is left out, so the
+caller judges it as text: code that does not parse, code that defines a class or
+a division method (it may give `/` its own meaning), code that also builds a path
+with `/`, and a division nothing here can place.
+"""
+from __future__ import annotations
+
+import ast
+import re
+import sys
+import warnings
+
+NUMBER, UNKNOWN, TEXT = 0, 1, 2  # ordered: a value that may be either is the higher one
+
+_TEXT_NAMES = frozenset("""str repr ascii bytes bytearray chr input format open environ getenv environb sep
+Path PurePath PosixPath PurePosixPath WindowsPath PureWindowsPath cwd home getcwd gettempdir mkdtemp
+join joinpath expanduser expandvars abspath realpath normpath relpath dirname basename resolve absolute
+with_name with_suffix with_stem relative_to readlink read_text read_bytes read readline readlines
+strip lstrip rstrip replace lower upper decode encode glob iglob rglob iterdir listdir fspath
+parent parents name stem suffix root drive anchor argv executable""".split())
+_NUMBER_CALLS = frozenset(("int", "float", "len", "ord"))
+# What may stand around the operator: brackets, line joins and whole comments.
+_GAP = re.compile(r"(?:[\s()\\]|#[^\n]*\n)*(//?)(?:[\s()\\]|#[^\n]*\n)*")
+_ADDS = frozenset(("append", "appendleft", "extend", "add", "insert", "update", "setdefault"))
+_PASSES = 20
+
+
+class _Kinds:
+    """What each name and expression may hold: a number, text/a path, or unknown."""
+
+    def __init__(self, tree):
+        self.bound = {}  # name -> [an expression bound to it, or a kind]
+        self.params = {}  # function name -> its parameter names
+        nodes = list(ast.walk(tree))
+        for node in nodes:
+            self._collect(node)
+        for node in nodes:
+            if isinstance(node, ast.Call):
+                self._collect_call(node)
+        self.names = dict.fromkeys(self.bound, NUMBER)
+        for _ in range(_PASSES):
+            self.memo = {}
+            names = {name: max(map(self._value, values)) for name, values in self.bound.items()}
+            if names == self.names:
+                return
+            self.names = names
+        raise ValueError("bindings did not settle")
+
+    def _value(self, value):
+        return value if isinstance(value, int) else self.of(value)
+
+    def _bind(self, target, value):
+        if isinstance(target, ast.Name):
+            self.bound.setdefault(target.id, []).append(value)
+        elif isinstance(target, ast.Starred):
+            self._bind(target.value, value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for part in target.elts:
+                self._bind(part, value)
+        elif isinstance(target, (ast.Subscript, ast.Attribute)):
+            self._bind(target.value, value)  # x[0] = "a": x may hold text
+
+    def _collect(self, node):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                self._bind(target, node.value)
+        elif isinstance(node, (ast.AugAssign, ast.NamedExpr)):
+            self._bind(node.target, node.value)
+        elif isinstance(node, ast.AnnAssign):
+            self._bind(node.target, node.value or UNKNOWN)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            self._bind(node.target, node.iter)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    self._bind(item.optional_vars, item.context_expr)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            returns = [n.value for n in ast.walk(node)
+                       if isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) and n.value is not None]
+            self.bound.setdefault(node.name, []).extend(returns or [UNKNOWN])
+            self.params.setdefault(node.name, []).extend(self._arguments(node.args))
+        elif isinstance(node, ast.Lambda):
+            self._arguments(node.args)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                kind = TEXT if alias.name in _TEXT_NAMES else UNKNOWN
+                self.bound.setdefault(alias.asname or alias.name.split(".")[0], []).append(kind)
+
+    def _arguments(self, node):
+        names = [arg.arg for arg in node.posonlyargs + node.args + node.kwonlyargs + [node.vararg, node.kwarg] if arg]
+        for name in names:
+            self.bound.setdefault(name, []).append(UNKNOWN)
+            self.bound[name].extend(value for value in node.defaults + node.kw_defaults if value is not None)
+        return names
+
+    def _collect_call(self, node):
+        """A value added to a container, or passed to a function defined here (any parameter)."""
+        func = node.func
+        for value in node.args + [k.value for k in node.keywords]:
+            if isinstance(func, ast.Attribute) and func.attr in _ADDS:
+                self._bind(func.value, value)
+            elif isinstance(func, ast.Name):
+                for name in self.params.get(func.id, ()):
+                    self.bound[name].append(value)
+
+    def of(self, node):
+        kind = self.memo.get(id(node))
+        if kind is None:
+            kind = self.memo[id(node)] = self._of(node)
+        return kind
+
+    def _most(self, nodes):
+        return max(map(self.of, nodes), default=UNKNOWN)
+
+    def _of(self, node):
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (str, bytes)):
+                return TEXT
+            return NUMBER if isinstance(node.value, (int, float, complex)) else UNKNOWN
+        if isinstance(node, ast.JoinedStr):
+            return TEXT
+        if isinstance(node, ast.Name):
+            return self.names.get(node.id, TEXT if node.id in _TEXT_NAMES else UNKNOWN)
+        if isinstance(node, ast.BinOp):
+            left, right = self.of(node.left), self.of(node.right)
+            if TEXT in (left, right):
+                return TEXT
+            if isinstance(node.op, ast.Pow):
+                return NUMBER  # neither str nor a path has a power
+            if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Sub)):
+                return min(left, right)
+            return max(left, right)
+        if isinstance(node, ast.UnaryOp):
+            return self.of(node.operand)
+        if isinstance(node, ast.BoolOp):
+            return self._most(node.values)
+        if isinstance(node, ast.IfExp):
+            return self._most((node.body, node.orelse))
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return self._most(node.elts)  # a container counts as what it holds
+        if isinstance(node, ast.Dict):
+            return self._most(node.values)
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+            return self.of(node.elt)
+        if isinstance(node, ast.DictComp):
+            return self.of(node.value)
+        if isinstance(node, (ast.Subscript, ast.Starred, ast.Await, ast.NamedExpr)):
+            return self.of(node.value)
+        if isinstance(node, ast.Lambda):
+            return self.of(node.body)
+        if isinstance(node, ast.Attribute):
+            return TEXT if node.attr in _TEXT_NAMES else UNKNOWN
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in _NUMBER_CALLS and func.id not in self.names:
+                return NUMBER
+            return max(self.of(func), UNKNOWN) if isinstance(func, ast.Attribute) else self.of(func)
+        return UNKNOWN
+
+
+def _parse(code):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ast.parse(code)
+
+
+def division_offsets(code):
+    """Offsets of every `/` character that divides numbers; empty when unsure."""
+    try:
+        return _offsets(code, _parse(code))
+    except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError):
+        return frozenset()
+
+
+def _offsets(code, tree):
+    if "div__" in code or any(isinstance(node, ast.ClassDef) for node in ast.walk(tree)):
+        return frozenset()
+    kinds = _Kinds(tree)
+    # ast counts lines as Python does and columns in UTF-8 bytes.
+    raw = code.encode("utf-8")
+    starts = [0] + [m.end() for m in re.finditer(rb"\r\n|\r|\n", raw)]
+    out, stack = set(), [(tree, False)]
+    while stack:
+        # `numeric`: the value is used in a way no path supports.
+        node, numeric = stack.pop()
+        if isinstance(node, ast.FormattedValue) and sys.version_info < (3, 12):
+            continue  # older parsers misplace code inside an f-string
+        inner = False
+        division = isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.FloorDiv))
+        if division and kinds.of(node) == TEXT:
+            return frozenset()  # a path is built here
+        if isinstance(node, ast.BinOp) and kinds.of(node) != TEXT:
+            inner = True
+            if division:
+                inner =numeric or NUMBER in (kinds.of(node.left), kinds.of(node.right))
+                start = starts[node.left.end_lineno - 1] + node.left.end_col_offset
+                gap = raw[start:starts[node.right.lineno - 1] + node.right.col_offset].decode("utf-8")
+                match = _GAP.fullmatch(gap) if inner else None
+                if match:
+                    at = start if len(raw) == len(code) else len(raw[:start].decode("utf-8"))
+                    out.update(range(at + match.start(1), at + match.end(1)))
+        stack.extend((child, inner) for child in ast.iter_child_nodes(node))
+    return frozenset(out)
