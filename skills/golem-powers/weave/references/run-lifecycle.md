@@ -666,7 +666,9 @@ application without that receipt, including `PR-FILED` and `SKILL-EDIT`, or pend
 denominator) = `KEEP`. (`PR-FILED` = PR opened but not yet merged;
 `FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.) Skipped checks never
 certify application; the offline aggregator validates recorded fields, live
-`rescore` verifies state, and receipt reuse is reported separately.
+`rescore` verifies state, and receipt reuse is reported separately. An applied
+`SKILL-EDIT` or `SKILL-NEW` also needs a `guard` or a dated `no_guard` inside its
+receipt, or it stays open (verification-and-discharge.md §4).
 
 ### Re-score verified rows
 
@@ -686,7 +688,8 @@ Installed receipts require recorded `state: installed`, `verified: true`, and an
 executed passing check. Their proof must be an existing file inside the base
 finding's input-file directory; relative paths resolve there. Absolute paths
 and symlinks escaping it are refused. Existence cannot upgrade a failed receipt.
-`--offline` trusts recorded fields without network or filesystem proof checks.
+`--offline` trusts recorded fields without network or filesystem proof checks, so
+it cannot see that a PR changed only `.md` files, and says so.
 
 Each non-KEEP row is **landed**, **rejected with an explicit reason**, or **open
 with its owner** (landings owner, then track, then unassigned). Drop reasons use

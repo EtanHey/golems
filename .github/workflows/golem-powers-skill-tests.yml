@@ -182,6 +182,7 @@ jobs:
           python -m pytest scripts/tests/test_pr_watch.py -q
           python -m pytest scripts/tests/test_merge_required.py -q
           python -m pytest scripts/tests/test_merge_gate.py -q
+          python -m pytest scripts/tests/test_merge_gate_history.py -q
           python -m pytest scripts/tests/test_writer_locks.py -q
           python -m pytest scripts/tests/test_pyyaml_runtime.py -q
           python -m pytest scripts/tests/test_run_skill_tests.py -q
