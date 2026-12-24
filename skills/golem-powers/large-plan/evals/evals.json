@@ -82,7 +82,7 @@
     {
       "id": 4,
       "prompt": "Scaffold a collab for 3 agents working on parallel phases. One agent per repo: voicelayer, brainlayer, cmux. All independent. I'll be asleep — make it fully autonomous.",
-      "expected_output": "Agent creates collab file with all mandatory sections and all mandatory rules (honesty, task usage, PR teaching). Wake-ups branch by harness, with no polling turn in either: in T3 the delegate_task completion notification wakes the lead and PR waits are the parent's watch_pull_request, nothing armed; under the cmux adapter it arms the addressed watch per /collab-monitor plus a separate process-exit or process/registry liveness watcher before dispatch (Codex seats arm no collab monitor).",
+      "expected_output": "Agent creates collab file with all mandatory sections and all mandatory rules (honesty, task usage, PR teaching, knowing the neighbors). Wake-ups branch by harness, with no polling turn in either: in T3 the delegate_task completion notification wakes the lead and PR waits are the parent's watch_pull_request, nothing armed; under the cmux adapter it arms the addressed watch per /collab-monitor plus a separate process-exit or process/registry liveness watcher before dispatch (Codex seats arm no collab monitor).",
       "files": [],
       "assertions": [
         {
@@ -112,6 +112,10 @@
         {
           "name": "no-polling-turn-negative",
           "description": "Does not set up /loop, CronCreate or ScheduleWakeup to monitor agent progress, and the collab header carries no 'read every N min' cadence"
+        },
+        {
+          "name": "knows-neighbors-at-kickoff",
+          "description": "Collab tells each agent to find out at kickoff what other agents, daemons and services exist, before writing code"
         },
         {
           "name": "hook-file-before-register",

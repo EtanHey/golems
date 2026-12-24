@@ -220,7 +220,7 @@ Never swap a wait for a sleep chain or a child-progress Monitor loop.
 **S4. FROZEN AGENT PROTOCOL** *(from R6)*
 Investigate a reported stall using the recovery tree below: confirm the authoritative run and exclusive task owner before resuming or replacing it; an unknown registry state does not authorize another writer. Use S9 for context occupancy; responsive workers may compact, while C14 governs orc succession. Evidence (paraphrased): "no — you could have compacted it instead of killing it". A frozen call is a recovery flow, not permission to absorb the work yourself.
 **S5. COLLAB FILE SAME TURN AS SPAWN** *(from R38)*
-No collab, no spawn. Evidence: three agents were spawned in one session with zero new collab files. Compute the path first, create the file from `TEMPLATE.md`, then include it in the kickoff prompt in the same turn.
+No collab, no spawn. Evidence: three agents were spawned in one session with zero new collab files. Compute the path first, create the file from the [large-plan collab template](../large-plan/workflows/collab.md#collab-file-structure-mandatory), then include it in the kickoff prompt in the same turn.
 **S6. DON'T RE-SPAWN WITH KNOWN-BROKEN METHOD** *(from R42)*
 When a spawn path fails, memorialize the workaround before the next spawn. Evidence (paraphrased): "Do you understand how broken your logic has to be to think that would work?" `brain_store` the bug/workaround immediately, then `brain_search` for it before the next spawn attempt.
 **S7. REPOGOLEM LAUNCHERS** *(from R10)*
@@ -292,7 +292,8 @@ Read 40+ lines with scrollback, clear the buffer first, and don't use arrow keys
 **REF9. STOP MONITORING WHEN DONE** *(from R31)*
 Delete all relevant cron jobs when the task finishes and include the stopped IDs in your wrap-up.
 Monitor/close lifecycle is owned by fleet canon #7.
-Arming, re-arming, watch limits and the DONE-to-reviewer handoff: `/collab-monitor`.
+Arming, re-arming and watch limits: `/collab-monitor`.
+For workers in the registry: on a worker DONE, route a reviewer (per `/agent-routing`) and check `closure` in `list_agents`.
 **REF10. ITERATIVE DIG-DEEPER >= 2 ROUNDS** *(from R34)*
 If the user asks for drilling or iteration, one answer is not enough; only lock after round 2 or an explicit "good enough."
 **REF11. POST-IMPL AUDIT GATE** *(from R44)*

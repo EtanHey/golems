@@ -57,6 +57,16 @@ def test_t3_settle_detaches_provider_session(path, start, end):
         assert "Goal Contract" in site, f"{where} must point to the worktree caveat"
 
 
+@pytest.mark.parametrize("path,start,end", [SITES[3], SITES[4]], ids=["skill-step-6", "adapter-yaml"])
+def test_terminal_state_cancels_then_unwatches_then_settles(path, start, end):
+    site = normalized(site_text(path, start, end))
+    steps = ("terminal state (PR merged or handed off", "task_cancel its taskId",
+             "unwatch_pull_request its PR", 't3_thread_organize {action: "settle", threadId: <childThreadId>}')
+    found = [site.find(step) for step in steps]
+    assert -1 not in found, f"{path} must say {steps[found.index(-1)]!r}"
+    assert found == sorted(found), f"{path} must keep this order: {' -> '.join(steps)}"
+
+
 def test_dispatch_step_four_keeps_the_implementer_through_review():
     site = normalized(site_text(*SITES[0]))
     for clause in ("at the PR's terminal state", "merged or handed off", "never at the first DONE",

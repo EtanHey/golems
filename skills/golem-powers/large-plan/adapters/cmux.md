@@ -9,8 +9,8 @@ Read this before you dispatch a round into visible panes. In a T3 thread use SKI
 1. Create or update `collab.md` at the plan root from the [collab protocol](../workflows/collab.md), with its mandatory sections filled in (Goal, Agents, Task Board in `STATUS.md`, Constraints, Gates).
 2. Arm the addressed monitor **before dispatching any worker** per `/collab-monitor`: Claude uses native Monitor. Codex seats arm no collab monitor; their guard is the process-exit watch in step 3.
 3. Arm a process-exit or scheduled process/registry liveness watcher for every worker. The addressed-message collab monitor **MUST NOT be the only worker-liveness guard**.
-4. Spawn one agent per phase (Task tool or CLI agents) only after the native Monitor returns its task ID (Codex seats: once the process-exit watch is attached) and the separate liveness watchers are armed.
-5. Put the collab path and `Report to <collab path>, not to the lead thread, then end your task.` in every kickoff prompt. Require each agent to append either `### @<agent> → @<listen-name> — [ISO-timestamp] Phase N done: <summary>` or `### @<agent> → @<listen-name> — [ISO-timestamp] Phase N blocked: <need/from whom>`.
+4. Put the collab path and `Report to <collab path>, not to the lead thread, then end your task.` in every kickoff prompt. Require each agent to append either `### @<agent> → @<listen-name> — [ISO-timestamp] Phase N done: <summary>` or `### @<agent> → @<listen-name> — [ISO-timestamp] Phase N blocked: <need/from whom>`.
+5. Spawn one agent per phase (Task tool or CLI agents) only after the native Monitor returns its task ID (Codex seats: once the process-exit watch is attached) and the separate liveness watchers are armed.
 6. When every agent reports `done`, the lead first confirms every worker's CLEANUP RECEIPT and runs the prune step (SKILL.md § Close a phase), and only then advances rounds.
 
 ## Keep the watches

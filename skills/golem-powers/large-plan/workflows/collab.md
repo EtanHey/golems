@@ -354,6 +354,10 @@ RIGHT: "@coderabbitai This pattern uses INSERT OR IGNORE with content-hash dedup
         The duplicate is expected, not an error. Please learn this for future reviews."
 ```
 
+### KNOW YOUR NEIGHBORS
+
+**At kickoff, know what other agents, daemons and services exist before writing code.**
+
 ---
 
 ## Overnight Autonomous Work

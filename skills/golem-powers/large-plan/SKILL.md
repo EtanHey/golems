@@ -31,8 +31,8 @@ Check this at each dispatch, not only at scaffold time: a lane added later count
 **When a worker, lane or sub-agent is already running, or this turn dispatches 2+:**
 1. `collab.md` exists at the plan root. If not, write it now from [workflows/collab.md](workflows/collab.md); a short plan's collab is a few lines.
 2. This brief and the dispatch's task text both contain `Report to <collab path>, not to the lead thread.`, with the real path written out.
-3. STATUS.md lists the new lane.
-4. The brief matches the assignment: implementer/provider, model/effort, dependency base/head, writable outputs and report path. Record completed reviews as `rounds=0` until one occurs, and name the planned reviewer apart from an observed one. Every technical premise that matters cites the source/head you inspected, or is labelled HYPOTHESIS with the check that decides it. Implementers challenge an unsupported constraint before coding; the lead corrects it.
+3. The brief matches the assignment: implementer/provider, model/effort, dependency base/head, writable outputs and report path. Record completed reviews as `rounds=0` until one occurs, and name the planned reviewer apart from an observed one. Every technical premise that matters cites the source/head you inspected, or is labelled HYPOTHESIS with the check that decides it. Implementers challenge an unsupported constraint before coding; the lead corrects it.
+4. **Write the new lane into STATUS.md before calling the dispatch tool.**
 
 Done = all four are true before the `delegate_task` / `t3_thread_launch` / `Agent` call. Otherwise, don't dispatch yet.
 
@@ -74,7 +74,7 @@ Do this before ending a turn, and before any extended wait.
    - The sweep covers every project you manage: advance or close each actionable idle thread you own there.
    - Leave alone: a thread Etan snoozed himself (`/agent-routing` § T3-native dispatch #7); a scheduled-task thread snoozed to its next run; a lead whose DONE or CLOSED awaits your verification, which is not idle ([collab.md § Status and wakes](workflows/collab.md#status-and-wakes) item 7).
 2. **Give every unfinished mandatory item** an accountable owner and a next action tied to an authoritative event before you call the queue converged. Zero running children with ready mandatory work means act on that work.
-3. **Check your timed duties.** A timed duty needs a timed wake: before ending a turn that owes a reading, publish or cutoff at a set time, arm a T3 `schedule_task` for that time with the duty as its prompt, or arrange a send at that time from a seat that will be awake. Record in the plan which one carries each duty. A mail waiter alone does not arrange that send, and a snooze ending starts no turn, so neither carries a duty. List owned snoozed threads too (`snoozed: true`, same scope and pagination): one snoozed to a duty's time without its scheduled task or timed send is a miss to fix now.
+3. **Check your timed duties.** A timed duty needs a timed wake: before ending a turn that owes a reading, publish or cutoff at a set time, arm a T3 `schedule_task` for that time with the duty as its prompt, or arrange a send at that time from a seat that will be awake. Record in the plan which scheduled task or sending seat carries each duty, and its wake source. A mail waiter alone does not arrange that send, and a snooze ending starts no turn, so neither carries a duty. List owned snoozed threads too (`snoozed: true`, same scope and pagination): one snoozed to a duty's time without its scheduled task or timed send is a miss to fix now.
 4. **Then your own thread.** If nothing of your own is running (no running child, no background command of yours, no watcher armed for a result you still need), snooze your own lead thread to the earliest thing you expect (a child's ETA, a scheduled check, a stated deadline): `t3_thread_organize {action: "snooze", threadId: <your own threadId>, snoozedUntil: <ISO>}`.
    - Your standing addressed-mail waiter (canon #7; `/collab-monitor`) is not running work: it never keeps you awake, and it stays armed.
    - Snooze is sidebar state, not a wake: write the snooze time, the reason and your owned wake source (that mail waiter, or a schedule) in the plan. Snooze is not wake evidence ([waiting policy](../pr-loop/references/review-loop.md#waiting-policy-no-polling-turns)).
@@ -150,7 +150,7 @@ A bounded phase ends in `/pr-loop`. Before marking it done:
 Every /large-plan output that produces code, scripts, configs, or plist drafts **MUST** end with a Phase N+1: a separate evaluator invocation, never the producing agent grading its own work.
 
 - Hand it a verbatim copy of every pass criterion. It re-reads each cited file:line.
-- It must return SHIP at ≥8/10 with evidence for every mandatory criterion. Otherwise it returns ITERATE with specific fixes: fix, then evaluate again.
+- SHIP needs ≥8/10 with evidence for every mandatory criterion. ITERATE: fix, then evaluate again. BLOCK or REJECT: escalate for human review.
 - Until then the producer reports `TASK_NEEDS_EVALUATOR`, not `TASK_DONE`. This is your own rule to keep; no hook checks it.
 
 Dispatch prompt, rubric and verdict table: [workflows/phase-evaluator.md](workflows/phase-evaluator.md).
