@@ -11,10 +11,13 @@ import { fileURLToPath } from 'node:url';
 
 const unxml = s => s.replace(/&(lt|gt|quot|apos|amp);/g, (_, c) => ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' })[c]);
 
-/** The value of an XML plist made of dict, array, string, integer, true and false (all these jobs use). */
+/** The value of an XML plist made of dict, array, string, integer, true and false (all these jobs use).
+ *  The header, the doctype and a comment are each one token without a group, and are left out. Any other text between
+ *  the tokens, such as a comment that never ends, is an error. */
 export function readPlist(text) {
-  const tokens = [...text.replace(/<\?[^]*?\?>|<!DOCTYPE[^>]*>|<!--[^]*?-->/g, '')
-    .matchAll(/<(key|string|integer)>([^<]*)<\/\1>|<(\/?[a-z]+)(?:\s[^>]*)?(\/?)>/g)];
+  const tokens = [...text.matchAll(/<\?[^]*?\?>|<!DOCTYPE[^>]*>|<!--[^]*?-->|<(key|string|integer)>([^<]*)<\/\1>|<(\/?[a-z]+)(?:\s[^>]*)?(\/?)>|(\S)/g)]
+    .filter(([, leaf, , tag, , stray]) => leaf || tag || stray);
+  if (tokens.some(token => token[5])) throw Error('text outside the plist elements');
   let at = 0;
   const value = () => {
     const [, leaf, content, tag] = tokens[at++] ?? [];
