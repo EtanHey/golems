@@ -49,7 +49,7 @@ Fix, open the draft, babysit to green and merge are separate turns.
 7. **Findings.** Label each one **BLOCKING** (correctness, security, data loss, a broken contract, a missing required proof) or **NON-BLOCKING** (everything else).
    - Fix BLOCKING findings, push and request re-review. List NON-BLOCKING ones as follow-ups; they never open another round, and a round with none BLOCKING is an APPROVE.
    - Reply to every CRITICAL, MAJOR or HIGH finding: fixed, or why not. Investigate before you dismiss one, even as "by design" ([how](references/review-loop.md#investigate-before-dismissing-critical)).
-   - **Every real bug you fix gets a guard against its class:** a lint rule, a ratchet row (repos with a ratchet table) or a fail-first test on the real code; for an order-of-events bug, a fail-first race test or a TLA+ property. Name it in the PR body beside the Loop-record defect count. Skip it only for a concrete technical reason, never for effort or time.
+   - **Every real bug you fix gets a guard against its class:** a lint rule, a ratchet row (repos with a ratchet table) or a fail-first test on the real code; for an order-of-events bug, a fail-first race test or a TLA+ property. Name it in the PR body beside the Loop-record defect count. Leave it out only for a concrete technical reason that none of these kinds can catch this bug class. One kind failing means try the next; effort or time never counts.
    - A defect in this PR's own behaviour is fixed here, even outside the changed lines. An unrelated one, or one found after merge, is fixed in a NEW PR (canon #9).
 8. **Wait** by the [waiting policy](references/review-loop.md#waiting-policy-no-polling-turns), on every wait and every wake: name the success, the failure and a time bound. In T3 the parent lead arms the PR watch, checks its receipt and ends its turn; workers never watch. When a decision needs the state now, make one bounded read. Outside T3, use one cheap watcher, never a polling turn.
 9. **Merge or hand off** by [Hard Gates](#hard-gates), as your brief permits.
@@ -91,9 +91,15 @@ Before opening the PR, name the change kind and put its proof in the body. Proof
 | CI workflow or hosted tooling | One real run on the hosted service. For trigger, path-filter or test-discovery edits, read [CI proof](references/proof-validity.md#ci-workflow-proof) | Run links; an unstarted required workflow or a skipped real step is `NOT_RUN`, never a pass |
 | No behaviour change (docs, comments, typo, pure rename) | The repo's fast checks, nothing more | `Proof: none needed (no behaviour change)` |
 
-**Any proof:** take SHAs, arguments and the executed-case count from the checkout that ran. Zero cases, or only skips, is `INCONCLUSIVE`. "It fails on main too" needs the same command run at base and head under the same conditions.
+**Every proof pins what ran** ([full list](references/proof-validity.md#pin-what-ran)): take base and head SHAs, the source that was loaded, exact arguments, input hashes and the executed-case count from the checkout that ran, and name the assertion that tells old from new. If the test, a selector, a fixture or a helper changes after the failing run, run both sides again; the earlier receipt no longer counts. Zero cases, or only skips, is `INCONCLUSIVE`.
 
-Read [proof validity](references/proof-validity.md) first when a run touches a live service, archive or socket, a fresh worktree's full suite, a parity or relaxed-assertion claim, load or latency numbers, private data, or a substitute for proof you cannot get.
+**Before the run**, read the section that matches it:
+
+- It touches a service, archive, socket, journal, audio endpoint or data root, or runs a setup, type-generation, reset or seed script: [isolation](references/proof-validity.md#isolation-before-execution).
+- A fresh worktree's full suite, or a failure you think is the environment's or already on main: [setup and attribution](references/proof-validity.md#setup-and-attribution). "It fails on main too" needs the same command at base and head under the same conditions.
+- A parity claim, or a rewritten or relaxed assertion: [comparisons](references/proof-validity.md#nonempty-comparisons).
+- Load, race, latency or timeout changes: [numbers and load](references/proof-validity.md#numbers-and-load).
+- Private data: [private fixtures](references/proof-validity.md#private-fixtures). Proof you cannot get: [substitutes](references/proof-validity.md#unavailable-or-substituted-proof). A transport update: [transport](references/proof-validity.md#transport-updates).
 
 ## Visual proof
 
@@ -107,16 +113,17 @@ Reviewers open and cite the artifacts; a review that cites only code is INVALID 
 
 **Before every merge**
 
-- **Never merge with zero reviews.** Merge only after at least one review: the routed reviewer's verdict at the current head. Waiting does not waive the review gate. Golems CI enforces this; on other repos check it yourself, because merge-preflight only prints a note there.
+- **Never merge with zero reviews.** Merge only after at least one review: the routed reviewer's verdict, covering the current head. Waiting does not waive the review gate. Golems CI enforces this; on other repos check it yourself, because merge-preflight only prints a note there.
 - One clean review at headRefOid with required checks green may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.
 - Never merge a draft, or with an unreplied CRITICAL, MAJOR or HIGH finding.
+- **Check the head before you trust it.** First compare the PR's live `headRefOid` with the last commit the worker pushed, or with the authorised update from master. If they differ, stop: the PR may be stale or still changing. Then check that the review covers that head: a verdict on it, or one on the commit before a clean merge of master (no conflict resolution, no other commits). Then pin that head in the next step.
 - **Run `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <headRefOid>`** and merge only on `MERGE-READY` or `READY-WITH-NOTE`, with `gh pr merge <N> --merge --match-head-commit <that head>`. Every required check must be SUCCESS at that exact head: a run on an older SHA, SKIPPED, NEUTRAL, pending, cancelled and missing are not passes. After `gh pr ready`, wait for the suites the flip starts, then run it again.
-- `--admin` may skip only the up-to-date rule, and only after preflight printed `ADMIN-ELIGIBLE: BEHIND only`; paste that line into the DONE report. Never use it in a merge queue. Behind without that line? Update the branch.
+- `--admin` may skip only the up-to-date rule, and only after preflight printed `ADMIN-ELIGIBLE: BEHIND only`. The DONE report includes both the preflight OK lines for the required checks and that line. Never use it in a merge queue. Behind without that line? Update the branch.
 - Omit `--delete-branch`. Keep a stacked PR's base branch until its children are retargeted and mergeable.
 - Never merge or clean up from the linked worktree holding the active session. If local cleanup fails, check whether the remote merge already succeeded before any retry.
 - `BLOCKED` while every check is green: read [BLOCKED with every check green](references/merge-and-verification.md#blocked-with-every-check-green). A missing required approval needs an eligible reviewer, never `--admin`.
 - Missing Loop-record = not ready. A same-vendor review needs the [allowance](references/pr-creation.md#same-vendor-allowance).
-- Changing a Codex hook definition? Merge only while the owner is there to approve `/hooks` on each Mac; an agent never approves a hook. merge-preflight refuses until `--codex-hooks-owner-present`.
+- Adding or changing a Codex hook definition? Ask the owner first, and merge only while they are there. After the install, the owner approves it with `/hooks` in plain `codex` on each Mac; an agent never approves a hook. merge-preflight refuses until `--codex-hooks-owner-present`.
 - Never ask Etan to approve or merge a PR. Merge commits stay the default (R-010).
 
 **What you write on the PR**

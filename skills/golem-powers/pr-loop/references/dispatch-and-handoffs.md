@@ -85,5 +85,11 @@ RIGHT: gh pr create --draft → inner loop on the draft → gh pr ready <N> → 
 
 ## Lead Merge-Timing
 
-Merge only at the head the latest verdict names, with `--match-head-commit`. Never merge while the worker is still
-pushing fixes, or a CRITICAL/HIGH thread still waits for one.
+Never merge while the worker is still pushing fixes, or a CRITICAL/HIGH thread still waits for one. In this order:
+
+1. **Compare the head.** The PR's live `headRefOid` (`gh pr view <N> --json headRefOid,commits,reviewDecision`) must be
+   the last commit the worker pushed, or the authorised update from master. If not, stop and ask the worker. A verdict
+   on the PR's head does not show that the head is the worker's final push.
+2. **Check the review covers it.** The latest verdict names that head, or names the commit before a clean merge of
+   master ([what survives](review-loop.md#reading-review-comments)). After a fix commit, a new review is needed.
+3. **Pin it.** Pass that head to merge-preflight and to `--match-head-commit`.

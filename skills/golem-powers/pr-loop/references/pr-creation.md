@@ -253,7 +253,8 @@ Every PR has at least a table captioned `Desktop ...` and one captioned `390 px 
 plus one for each state the change is about. Use different picture URLs in every
 cell. Keep the field lines above too, each linked to its picture;
 `E2E screenshot diffs` links the diff pictures. Merge preflight checks the
-tables and names what is wrong.
+shape of the tables and names what is wrong. The reviewer opens the artifacts
+and checks the captures, the states they show and the commit named for each.
 
 ```markdown
 **Desktop 1440×900 light: <what this capture shows>**
@@ -276,8 +277,9 @@ Merge preflight also flags changed lines about motion or gestures in UI files, a
 patches that omit changed lines. Add a `GIF:` or `Recording:` link under
 `## Visual proof`. If motion and gestures did not change, add
 `Gesture/transition: no gesture/transition change — <specific reason, 6+ words>`
-on its own line there instead. The check reads changed lines only, so the
-reviewer still looks for an edit inside a keyframe.
+on its own line there instead. The reviewer checks that explanation against
+the diff. The check reads changed lines only, so the reviewer also looks for an
+edit inside a keyframe.
 
 ## Design skills template
 
@@ -293,7 +295,7 @@ UI PR without it is NOT READY.
 - `emil-design-eng`: <where it shaped a choice, for example: gave the copy button in Panel.tsx a 150ms ease-out press and exit>
 ```
 
-Not sure whether the diff counts as UI, or whether the section will pass? Run this before opening the PR:
+Run this before opening the PR, every time; it also tells you whether the diff counts as UI:
 `node <golems>/scripts/ci/ui-skills-check.mjs --base origin/<base> --head HEAD --body-file <body file>`.
 It exits 0 (pass, or not a UI diff), 1 (names each missing or refused bullet) or 2 (bad input).
 

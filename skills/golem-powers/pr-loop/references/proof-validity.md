@@ -1,6 +1,7 @@
 # Proof validity
 
-Read this when [Pick the proof](../SKILL.md#pick-the-proof) sends you here. Apply only the sections that match the behaviour you claim.
+Read this when [Pick the proof](../SKILL.md#pick-the-proof) sends you here, before the run. [Pin what ran](#pin-what-ran) applies to every proof; of the others, apply the
+sections that match the run or the behaviour you claim.
 
 ## Isolation before execution
 

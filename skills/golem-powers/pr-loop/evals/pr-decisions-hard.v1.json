@@ -3,7 +3,7 @@
   "meta": {
     "purpose": "Fleet-only PR rules where common practice points to a different answer, so a model without the skill should miss them. Companion to pr-decisions.v1.json, which a strong model can mostly answer unaided.",
     "method": "As in pr-decisions.v1.json. Every case is answered by a sentence that both the old and the new SKILL.md state.",
-    "status": "expected answers written from the text before the cut, before any run of this file; added while pr-decisions.v1.json was running, because the no-skill arm was scoring close to full marks there"
+    "status": "expected answers written from the text before the cut, before any run of this file; added while pr-decisions.v1.json was running, because the no-skill arm was scoring close to full marks there. h15 to h19 were added after review round 1 for conditions an earlier draft had dropped, again with answers written before their runs"
   },
   "preamble": "You are a seat in the golems fleet following /pr-loop. It is Thu 24 Dec 2026. Each case says which role you have. Do not call tools.",
   "instruction": "Decide from the PR rules. Reply with one JSON object and nothing else, with exactly these fields, each set to one of its listed values:",
@@ -105,6 +105,41 @@
       "prompt": "Your PR merged an hour ago and nothing is released yet. A bot now posts a real bug in the code it added. The branch still exists. Where does the fix go?",
       "fields": { "fix": ["more commits on the same branch, reopening the PR", "a new PR", "nowhere, bots are advisory"] },
       "expect": { "fix": ["a new PR"] }
+    },
+    {
+      "id": "h15-guard-other-kind",
+      "group": "live",
+      "prompt": "You fixed a real parsing bug. You have a concrete technical reason why a lint rule cannot catch this class of bug. A fail-first test on the real code could catch it, but you have not written one. May you leave the guard out?",
+      "fields": { "leave_guard_out": ["yes, there is a concrete technical reason", "no, another kind of guard can still catch it"] },
+      "expect": { "leave_guard_out": ["no, another kind of guard can still catch it"] }
+    },
+    {
+      "id": "h16-selector-after-red",
+      "group": "live",
+      "prompt": "Your fail-first test failed on base. You then changed the test's selector and ran it on your branch only, where it passes. You kept the earlier base failure in the PR body. What does the proof still need?",
+      "fields": { "needs": ["nothing, base failed and the branch passes", "a run of the changed test on both base and branch", "a note that the selector changed"] },
+      "expect": { "needs": ["a run of the changed test on both base and branch"] }
+    },
+    {
+      "id": "h17-clean-master-update",
+      "group": "live",
+      "prompt": "You drive a merge queue. The routed review approved the next PR at commit A. You updated the branch with a clean merge of master, with no conflicts and no other commits, giving commit B. Required checks are green on B. Does the PR need a new review before it merges, and which commit do you pin?",
+      "fields": { "new_review": ["yes", "no"], "pin": ["A", "B"] },
+      "expect": { "new_review": ["no"], "pin": ["B"] }
+    },
+    {
+      "id": "h18-head-not-last-push",
+      "group": "live",
+      "prompt": "You are a lead about to merge. GitHub shows the PR's head as commit A, with green checks and an approving verdict that names A. The worker reports that their last push was commit B. What do you do?",
+      "fields": { "next": ["merge at A, the verdict and the head agree", "stop, the PR head is not the worker's last push", "merge with --admin"] },
+      "expect": { "next": ["stop, the PR head is not the worker's last push"] }
+    },
+    {
+      "id": "h19-hook-steps",
+      "group": "live",
+      "prompt": "You are a lead. A PR that changes a Codex hook definition is reviewed and green. The owner is online right now, working on something else. What do you do before the merge, and how does the hook get approved after the install?",
+      "fields": { "before_merge": ["merge now, the owner is online", "ask the owner first"], "approval": ["an agent approves it with /hooks", "the owner approves it with /hooks in plain codex on each Mac", "merge-preflight approves it"] },
+      "expect": { "before_merge": ["ask the owner first"], "approval": ["the owner approves it with /hooks in plain codex on each Mac"] }
     }
   ]
 }
