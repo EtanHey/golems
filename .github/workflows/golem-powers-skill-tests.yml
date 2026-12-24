@@ -23,6 +23,7 @@ jobs:
   # Every packages/* test file. Before this job, 106 of the 108 ran in no workflow.
   package-tests:
     name: Package test suite (bun)
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -64,9 +65,16 @@ jobs:
         run: bun run test
 
   # Suites that sat in no workflow. Each list is explicit.
+  # The parts run side by side; the required check is script-tests-green below.
+  # Every part keeps the full setup: it is about 40 s of the job (run 51682351699).
   script-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Script test suites (bun, node, sh)
+    name: Script tests (${{ matrix.part }})
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [python-1, python-2, bun, node]
     # Pinned: ubuntu-latest moved to 26.04, which has no Python 3.9 for
     # hooks-interpreter-parity (macOS system python3 is 3.9).
     runs-on: ubuntu-24.04
@@ -108,18 +116,22 @@ jobs:
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
 
       - name: Regression gate contracts
+        if: matrix.part == 'python-1'
         run: python -m pytest scripts/tests/test_private_regression_gate.py scripts/tests/test_release_hook_bytecode.py -q
 
       - name: Workspace lifecycle guards and lane helper
+        if: matrix.part == 'python-1'
         run: >-
           python -m pytest -q scripts/tests/test_workspace_lease.py
           scripts/tests/test_workspace_lane.py scripts/tests/test_workspace_retire.py
           scripts/tests/test_workspace_preservation.py scripts/tests/test_workspace_regenerable_walk.py
 
       - name: Global instruction installer (synthetic HOME only)
+        if: matrix.part == 'python-1'
         run: python -m pytest scripts/tests/test_global_instructions.py -q
 
       - name: M1 sync offline guards (fake SSH only)
+        if: matrix.part == 'python-1'
         run: |
           python -B -m unittest discover -s scripts/tests -p test_m1_sync.py
           python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py
@@ -142,7 +154,10 @@ jobs:
           sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh
           git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master
 
+      # Cut in two so neither Python part passes about 12 min. test_guarded_remove.py
+      # alone took 198 s on a dev Mac; it opens the second half.
       - name: Additional Python script suites
+        if: matrix.part == 'python-1'
         run: |
           python -m pytest scripts/tests/test_agent_browser.py -q
           python -m pytest scripts/tests/test_block_dangerous_commands.py -q
@@ -166,6 +181,10 @@ jobs:
           python -m pytest scripts/tests/test_git_guardian_branch_moves.py -q
           python -m pytest scripts/tests/test_git_guardian_glob_move.py -q
           python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q
+
+      - name: Additional Python script suites (second half)
+        if: matrix.part == 'python-2'
+        run: |
           python -m pytest scripts/tests/test_guarded_remove.py -q
           python -m pytest scripts/tests/test_guarded_remove_hub_model.py -q
           python -m pytest scripts/tests/test_guarded_remove_model_graph.py -q
@@ -201,6 +220,7 @@ jobs:
           python -m pytest scripts/tests/test_worktree_disk_floor.py -q
 
       - name: bun suites
+        if: matrix.part == 'bun'
         run: |
           bun test ./scripts/tests/ratchet-codex-native.test.mjs
           bun test ./scripts/tests/refusal-count.test.mjs
@@ -267,6 +287,7 @@ jobs:
                    ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
 
       - name: Check canon routing SSOT
+        if: matrix.part == 'node'
         run: |
           scans=()
           while IFS= read -r -d '' file; do
@@ -276,6 +297,7 @@ jobs:
             --routing-allowlist scripts/ci/routing-restatement-allowlist.json "${scans[@]}"
 
       - name: node suites
+        if: matrix.part == 'node'
         run: |
           node --test launchd/build-job-app.test.mjs
           node --test launchd/adopt-job-app.test.mjs
@@ -330,14 +352,74 @@ jobs:
                       scripts/tests/check-telegram-retirement.test.mjs
 
       - name: shell suites
+        if: matrix.part == 'node'
         run: |
           bash scripts/tests/materialize-deep-security-plan.test.sh
           bash skills/golem-powers/gemini-research/scripts/__tests__/drive-sync.test.sh
           bash skills/golem-powers/claude-desktop-research/scripts/__tests__/migrate-obsidian-to-drive.test.sh
 
-  python-skill-tests:
+  # The required check "Script test suites (bun, node, sh)": green only when every
+  # part succeeded (scripts/ci/parts-green.py). always() so a failed part makes it
+  # red instead of skipped.
+  script-tests-green:
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    name: Script test suites (bun, node, sh)
+    needs: [script-tests]
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: scripts/ci/parts-green.py
+          sparse-checkout-cone-mode: false
+      - name: Every part succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/parts-green.py script-tests
+
+  # Decides once per run whether the semantic mutants are needed: PRs that touch
+  # their inputs, nightly master, or manual runs. "needed=false" is an explicit result.
+  mutant-inputs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Python skill test suites
+    name: Semantic mutant inputs
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.decide.outputs.needed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0 # the detector diffs against the PR base
+      - name: Detect mutation-proof inputs
+        id: mutant-paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/ci/mutant-inputs-changed.sh "$BASE_SHA" >> "$GITHUB_OUTPUT"
+      - name: Mutants needed
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEVANT: ${{ steps.mutant-paths.outputs.relevant }}
+          NEEDED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.ref == 'refs/heads/master') || (github.event_name == 'pull_request' && steps.mutant-paths.outputs.relevant == 'true') }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ "$RELEVANT" != true ] && [ "$RELEVANT" != false ]; then
+            echo "detector gave no relevant=true|false" >&2
+            exit 1
+          fi
+          echo "needed=$NEEDED" | tee -a "$GITHUB_OUTPUT"
+
+  # The mutants split over shards side by side: mutant i runs in the shard with
+  # i % N == K - 1 (pristine-harness.py --shard K/N), so each runs exactly once.
+  mutants:
+    needs: [mutant-inputs]
+    if: needs.mutant-inputs.outputs.needed == 'true'
+    name: Semantic mutants (${{ matrix.shard }}/${{ strategy.job-total }})
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -349,13 +431,46 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Cache apt downloads (zsh jq lsof ripgrep)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # Exclude root-owned locks and incomplete downloads.
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-mutants-zsh-jq-lsof-ripgrep-v1
+      # The launcher cases run golem-dispatch.zsh; ffmpeg and the pytest stack are not used here.
+      - name: Install launcher harness tools
+        timeout-minutes: 10
+        run: sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh jq lsof ripgrep
+      - name: Catch all required semantic policy mutants
+        run: python scripts/ci/pristine-harness.py mutation-proof --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
 
-      - name: Detect mutation-proof inputs
-        id: mutant-paths
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash scripts/ci/mutant-inputs-changed.sh "$BASE_SHA" >> "$GITHUB_OUTPUT"
+  # Python skill parts side by side; the required check is python-skill-tests-green.
+  python-skill-tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Python skill tests (${{ matrix.part }} ${{ matrix.shard }})
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: skills, shard: 1/3 }
+          - { part: skills, shard: 2/3 }
+          - { part: skills, shard: 3/3 }
+          - { part: pristine, shard: '' }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0 # pristine harness reads immutable base blobs
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -395,34 +510,57 @@ jobs:
         run: sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh jq lsof ffmpeg ripgrep
 
       - name: Run golem-powers Python skill suites
+        if: matrix.part == 'skills'
+        env:
+          RUN_SKILL_TESTS_SHARD: ${{ matrix.shard }}
         run: scripts/ci/run-skill-tests.sh
 
       - name: Install JEV test certificate dependency
+        if: matrix.part == 'pristine'
         run: python -m pip install certifi
 
       - name: JEV Python package tests
+        if: matrix.part == 'pristine'
         run: python -m pytest packages/shared/src/__tests__/test_jev.py -q
 
       - name: Preserve split comments and their locations
+        if: matrix.part == 'pristine'
         run: python scripts/ci/check-split-comments.py
 
       - name: Enforce Telegram retirement
+        if: matrix.part == 'pristine'
         run: node scripts/ci/check-telegram-retirement.mjs
 
       # These harness regressions belong with the full-history checkout above.
       - name: Pristine harness regression suites
+        if: matrix.part == 'pristine'
         run: python -m pytest scripts/tests/test_pristine_deltas.py scripts/tests/test_pristine_tmpblock_api.py -q
 
       - name: Pristine split baseline gate
+        if: matrix.part == 'pristine'
         run: python scripts/ci/pristine-harness.py check
 
       - name: Verify immutable Python and launcher goldens
+        if: matrix.part == 'pristine'
         run: python scripts/ci/pristine-harness.py verify-goldens
 
-      - name: Catch all required semantic policy mutants
-        # ~36 min: PRs that touch its inputs, nightly master, or manual runs.
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.ref == 'refs/heads/master') || (github.event_name == 'pull_request' && steps.mutant-paths.outputs.relevant == 'true')
-        run: python scripts/ci/pristine-harness.py mutation-proof
+  # The required check "Python skill test suites": every part, the mutant decision and
+  # every mutant shard succeeded, or the decision said the mutants are not needed.
+  python-skill-tests-green:
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    name: Python skill test suites
+    needs: [python-skill-tests, mutant-inputs, mutants]
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: scripts/ci/parts-green.py
+          sparse-checkout-cone-mode: false
+      - name: Every part succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/parts-green.py python-skill-tests mutant-inputs mutants --not-needed mutants:mutant-inputs
 
   shell-skill-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
