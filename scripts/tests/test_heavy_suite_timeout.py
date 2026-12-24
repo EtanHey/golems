@@ -450,16 +450,80 @@ def test_leader_look_unanswered_to_the_limit_still_stops_the_job(monkeypatch, tm
 
 
 @pytest.mark.parametrize('limit_gb', [None, 8])
-def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch, tmp_path, limit_gb):
+def test_cancel_during_a_failing_leader_look_is_recorded_as_the_cancel(monkeypatch, tmp_path, capfd, limit_gb):
+    m = load_module(); native, native_wait, looks, waits, at_cleanup = m.proc.same_process, m.runtime_wait, [], [], []
+    def look(snapshot):
+        looks.append(snapshot)
+        if not at_cleanup: raise m.proc.ProcIdentityUnavailable('injected')
+        return native(snapshot)
+    def wait(seconds):
+        waits.append(len(looks))
+        if len(waits) == 1: os.kill(os.getpid(), signal.SIGTERM)
+        native_wait(seconds)
+    monkeypatch.setattr(m.proc, 'same_process', look)
+    monkeypatch.setattr(m, 'runtime_wait', wait)
+    children = _spy_cleanup(monkeypatch, m, lambda child: at_cleanup.append(len(looks)))
+    command = [sys.executable, '-c', 'import time; time.sleep(60)']
+    assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 128 + signal.SIGTERM
+    assert waits[0] == 1 and at_cleanup == [3], 'the cancel came in the first retry wait, and every look failed'
+    assert len(children) == 1 and children[0].returncode is not None
+    receipt = _receipts(tmp_path)['json']
+    assert receipt['reason'] == 'cancelled'
+    assert (receipt['cleanup'], receipt['incomplete']) == ('failed', ['supervision-unavailable'])
+    assert 'CLEANUP FAILED; supervision unavailable' in capfd.readouterr().err
+
+
+def test_signal_between_the_gate_check_and_the_write_is_held_then_cancels(monkeypatch, tmp_path):
+    m = load_module(); native_write, native_scan, steps = os.write, m.SuiteTree.scan, []
+    def blocked(): return signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    def write(fd, data):
+        if data != b'1': return native_write(fd, data)
+        os.kill(os.getpid(), signal.SIGTERM)
+        steps.append(('write', signal.SIGTERM in signal.sigpending()))
+        return native_write(fd, data)
+    def scan(*args, **kwargs):
+        if len(steps) == 1: steps.append(('scan', signal.SIGTERM in signal.sigpending(), blocked() == during))
+        return native_scan(*args, **kwargs)
+    monkeypatch.setattr(m.os, 'write', write)
+    monkeypatch.setattr(m.SuiteTree, 'scan', scan)
+    command = [sys.executable, '-c', 'import time; time.sleep(60)']
+    # A signal the caller itself blocked is the caller's: it neither keeps the gate shut nor gets used up.
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP})
+    during = blocked()
+    try:
+        os.kill(os.getpid(), signal.SIGHUP)
+        result = m.run_command(command, timeout=5, grace=1)
+        assert signal.SIGHUP in signal.sigpending()
+    finally:
+        if signal.SIGHUP in signal.sigpending(): signal.sigwait({signal.SIGHUP})
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+    assert steps == [('write', True), ('scan', False, True)], 'held during the write, handled right after it'
+    assert result == 128 + signal.SIGTERM
+    receipt = _receipts(tmp_path)['cleanup.json']
+    assert (receipt['reason'], receipt['cleanup']) == ('cancelled', 'ok')
+
+
+@pytest.mark.parametrize('moment', ['child made', 'before the hold', 'held'])
+@pytest.mark.parametrize('limit_gb', [None, 8])
+def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch, tmp_path, limit_gb, moment):
     m = load_module(); native_popen, native_write, gate = subprocess.Popen, os.write, []
     trace = tmp_path / 'trace'
+    native_mask, holds = signal.pthread_sigmask, []
+    def set_mask(how, signals):
+        first = how == signal.SIG_BLOCK and not holds
+        if first: holds.append(signals)
+        if first and moment == 'before the hold': os.kill(os.getpid(), signal.SIGTERM)
+        previous = native_mask(how, signals)
+        if first and moment == 'held': os.kill(os.getpid(), signal.SIGTERM)
+        return previous
+    monkeypatch.setattr(m.signal, 'pthread_sigmask', set_mask)
     def popen(*args, **kwargs):
         suite_child = kwargs.get('start_new_session')
         # The watchdog's child ignores TERM once it has started. Start it that way, so the cleanup result does not
         # depend on whether TERM comes before or after its handlers are set.
         if suite_child and limit_gb: kwargs['preexec_fn'] = lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN)
         child = native_popen(*args, **kwargs)
-        if suite_child: os.kill(os.getpid(), signal.SIGTERM)
+        if suite_child and moment == 'child made': os.kill(os.getpid(), signal.SIGTERM)
         return child
     def write(fd, data):
         if data == b'1': gate.append(fd)

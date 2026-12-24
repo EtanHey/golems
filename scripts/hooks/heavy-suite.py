@@ -541,9 +541,15 @@ os.read(control, 1)
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
         if path: outer_record(save_run, path, record)
         deadline = time.monotonic() + timeout
-        # A job cancelled while its child was being made never runs: the gate stays shut, and the loop below
-        # reports the cancel and cleans up the waiting child.
-        if not pending: os.write(gate_write, b"1")
+        # AIDEV-NOTE: a job cancelled before this check never runs: the gate stays shut, and the loop below reports
+        # the cancel and cleans up the waiting child. The signals are held across the check and the write, so no
+        # handler can run between them; one that arrives in between cancels a job that has started. No child is
+        # made in here, so none inherits the mask. Signals the caller had blocked itself are not ours to act on.
+        caller_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        try:
+            held = signal.sigpending().intersection(signals).difference(caller_mask)
+            if not pending and not held: os.write(gate_write, b"1")
+        finally: signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
         next_memory = 0
         readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None
         while True:
@@ -613,6 +619,9 @@ os.read(control, 1)
             tree = tree or SuiteTree(None, suite_id, nested)
             tree.incomplete.add("supervision-unavailable")
             ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace)
+            # The record names the cancel, as the exit status does. The lost supervision stays in `incomplete`, and
+            # cleanup stays failed.
+            if pending and reason != "timeout": reason = "cancelled"
             if nested: save_inner_failure(record, tree, reason, survivors)
             if path:
                 record.update(reason=reason, cleanup="failed", members_seen=[vars(row) for row in tree.known.values()],
