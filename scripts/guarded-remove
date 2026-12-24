@@ -233,6 +233,7 @@ CODE_SUFFIXES = (
 )
 # bun's install cache names each package folder <name>@<version>@@@<n>.
 BUN_PACKAGE = re.compile(r'.+@@@[0-9]+')
+BUN_CACHE = '.bun/install/cache'
 # Every file the name rules clear is read in full, in chunks; a match may straddle a chunk edge by up to the overlap.
 SCAN_CHUNK = 1024 * 1024
 SCAN_OVERLAP = 64 * 1024
@@ -721,6 +722,7 @@ class NameRules:
         # rel -> (unlink_key, sha512) of each file the scan read: apply unlinks it only while it is still exactly that
         # file (require_checked), so a rewrite in place after the scan stops the run.
         self.proofs = {}
+        self.links = {}  # rel -> target bytes (hex) of each cleared link, for the preview digest
         self.by_inode = {}  # (dev, ino) -> (unlink_key, sha512, scan): one read per inode
         self.inode_names = {}  # (dev, ino) -> every walked name of a regular file with more than one link
 
@@ -766,6 +768,12 @@ class NameRules:
         return parent in ('node_modules', '.pnpm') or (parent.startswith('@') and at >= 2
                                                        and full[at - 2] == 'node_modules')
 
+    def bun_slot(self, full, at):
+        """full[at] sits where bun's install cache puts a package: directly in the cache, or in an @scope folder
+        there. Only the bun cache itself (BUN_CACHE, the walked root) has these slots."""
+        base = len(self.base)
+        return '/'.join(self.base) == BUN_CACHE and (at == base or (at == base + 1 and full[at - 1].startswith('@')))
+
     def in_package(self, dirs):
         """The innermost dependency marker above the folder dirs names a proven package root inside the walk:
         node_modules/<pkg> or node_modules/@scope/<pkg> with a package.json, a bun cache <pkg>@<v>@@@<n> with a
@@ -777,7 +785,7 @@ class NameRules:
             if part == 'node_modules':
                 root = at + 1 + (at + 1 < len(full) and full[at + 1].startswith('@'))
                 manifest = 'package.json'
-            elif BUN_PACKAGE.fullmatch(part):
+            elif BUN_PACKAGE.fullmatch(part) and self.bun_slot(full, at):
                 root, manifest = at, 'package.json'
             elif part == 'src' and at and full[at - 1] == 'registry':
                 root, manifest = at + 2, 'Cargo.toml'
@@ -827,15 +835,16 @@ class NameRules:
         entries = self.listing(inside)
         if entries is None:
             return False
-        if self.bun_versions(entries):
+        if self.bun_slot(full, at) and self.bun_versions(entries):
             return True
         if at >= 2 and full[at - 1] == '.pnpm' and full[at - 2] == 'node_modules':
             return set(entries) == {'node_modules'} and stat.S_ISDIR(entries['node_modules'])
-        if name.startswith('@'):
+        # An @scope folder, and bun's <name>@<v>@@@<n>, count only in a node_modules or at the bun cache root.
+        if name.startswith('@') and ((at and full[at - 1] == 'node_modules') or self.bun_slot(full, at)):
             return bool(entries) and all(stat.S_ISDIR(mode) and (self.is_file((*inside, entry), 'package.json')
                                                                  or self.bun_versions(self.listing((*inside, entry))))
                                          for entry, mode in entries.items())
-        if self.in_slot(full, at) or BUN_PACKAGE.fullmatch(name):
+        if self.in_slot(full, at) or (BUN_PACKAGE.fullmatch(name) and self.bun_slot(full, at)):
             return stat.S_ISREG(entries.get('package.json', 0))
         if self.in_package(dirs) and stat.S_ISREG(entries.get('package.json', 0)):
             return True  # a package vendored or re-exported inside another (next/dist/compiled/<pkg>, effect/Secret)
@@ -879,12 +888,16 @@ class NameRules:
                 return words, None
             return frozenset(), None
         if stat.S_ISLNK(mode):
-            # pnpm and bun link each dependency into a package slot under its package name (js-tokens); a link holds
-            # no bytes and removing it never follows it.
+            # pnpm and bun link each dependency into a package slot under its package name (js-tokens). Any other link
+            # below a folder cleared by its name goes only because of that folder. Either way the link is never
+            # followed: its target text is bound in the preview digest and Git must not track it.
             full = self.base + tuple(parts)
             if words and self.in_slot(full, len(full) - 1):
                 self.cleared.add(rel)
-                return words, None
+                return words, 'link'
+            if not words and (self.below or self.lifted) and self.holder(dirs, self.below | self.lifted):
+                self.cleared.add(rel)
+                return frozenset(), 'link'
             return frozenset(), None
         if not stat.S_ISREG(mode):
             return frozenset(), None
@@ -911,6 +924,16 @@ class NameRules:
     def scan(self, fd, name, info, rel, scan):
         """Read the whole file once per inode; refuse a credential (SCRATCH_CREDENTIALS, CLEARED_TOKENS) or, for a
         certificate file, anything but certificates. Records (unlink_key, sha512) for rel."""
+        if scan == 'link':
+            try:
+                target = os.fsencode(os.readlink(name, dir_fd=fd))
+                now = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                raise Refused(f'{self.kind}: cannot read link ({rel})') from None
+            if not stat.S_ISLNK(now.st_mode) or unlink_key(now) != unlink_key(info):
+                raise Refused(f'{self.kind}: link changed while it was read ({rel})')
+            self.links[rel] = target.hex()
+            return
         inode = (info.st_dev, info.st_ino)
         known = self.by_inode.get(inode)
         if known is not None and known[0] == unlink_key(info) and (known[2] == scan or known[2] == 'certificate'):
@@ -933,18 +956,26 @@ class NameRules:
         self.by_inode[inode] = (unlink_key(info), digest, scan)
         self.proofs[rel] = (unlink_key(info), digest)
 
+    def lift_exact(self, rel, scan):
+        """An exact-path lift (CACHE_OWN_DATABASES in a name-rule kind) ends where every cleared file does: read in
+        full, credential-scanned, in the digest, bound at unlink and checked in Git. Returns the scan it owes."""
+        self.cleared.add(rel)
+        return scan or 'credentials'
+
     def finish(self):
         """Bind every walked name of a scanned inode (hard links in the same tree), so apply counts the names it
-        unlinks and never stops half way. Returns the preview digest of the cleared files: sha256 over each
-        (rel, sha512) in order, or None when nothing was read."""
+        unlinks and never stops half way. Returns the preview digest of what the rules let through: sha256 over each
+        cleared file's (rel, sha512) and each cleared link's (rel, target), in order, or None when there is none."""
         for inode, rels in self.inode_names.items():
             proof = next((self.proofs[rel] for rel in rels if rel in self.proofs), None)
             if proof is not None:
                 for rel in rels:
                     self.proofs.setdefault(rel, proof)
-        if not self.proofs:
+        if not self.proofs and not self.links:
             return None
-        return sha256_bytes(canonical_json(sorted([rel, digest] for rel, (_, digest) in self.proofs.items())))
+        rows = [[rel, 'file', digest] for rel, (_, digest) in self.proofs.items()]
+        rows += [[rel, 'link', target] for rel, target in self.links.items()]
+        return sha256_bytes(canonical_json(sorted(rows)))
 
     def advice(self, label, name, mode):
         if self.homebrew and label == 'backup' and stat.S_ISDIR(mode) and name.casefold() == 'backup':
@@ -1829,6 +1860,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             label = content_deny(name, ancestors + tuple(folders), info, labels, skip | cleared, (fd, rel, packages))
             if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
                 label = None
+                if names:  # the SwiftPM cache's own index: an exact-path lift, so read, bound and Git-checked too
+                    scan = names.lift_exact(rel, scan)
             if label:
                 raise Refused(f'contains {label} ({rel})' + (names.advice(label, name, mode) if names else ''))
             if scan:
@@ -3977,11 +4010,13 @@ def evaluate(entries, home, releases):
                     name_rules=entry['kind'], name_out=name_out)
                 if name_out.get('cleared'):
                     untracked_cleared(target, name_out['cleared'])
-                if name_out.get('proofs'):
-                    # The proofs stay in memory only, like unlink_keys; the digest of the bytes read goes into the
-                    # preview, and apply's repeat scan must reach the same one (a rewrite that keeps size and time
-                    # stamp still refuses).
-                    result['scan_proofs'], result['proof_sha256'] = name_out['proofs'], name_out['digest']
+                if name_out.get('digest'):
+                    # The proofs stay in memory only, like unlink_keys; the digest of the bytes and link targets read
+                    # goes into the preview, and apply's repeat scan must reach the same one (a rewrite that keeps
+                    # size and time stamp, or a retargeted link, still refuses).
+                    result['proof_sha256'] = name_out['digest']
+                    if name_out['proofs']:
+                        result['scan_proofs'] = name_out['proofs']
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:

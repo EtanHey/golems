@@ -6771,6 +6771,91 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.put_tree(dist, {'package.json': '{}', 'token.js': 'x'})
         self.assert_refused(self.entry(dist), 'contains secret (token.js)')
 
+    # Review round 2 (fixes). Each case below passed on the round-2 head.
+    def test_names_swiftpm_cache_own_index_is_read_and_bound(self):
+        # The exact-path exception ends where every cleared file does: scan, digest, unlink binding.
+        for rel in ('manifests/manifest.db', 'manifests/manifest.db-wal', 'manifests/manifest.db-shm'):
+            with self.subTest(rel):
+                cache = self.home / 'Library/Caches/org.swift.swiftpm'
+                shutil.rmtree(cache, ignore_errors=True)
+                victim = self.put_tree(cache, {rel: b'SQLite format 3\x00' + b'only edit'}) / rel
+                entry = self.entry(cache, 'cache')
+                preview = self.run_tool([entry])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+                before = victim.stat()
+                with open(victim, 'r+b') as handle:
+                    handle.seek(-9, os.SEEK_END)
+                    handle.write(b'different')
+                os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+                applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertIn('tree or verdict changed since preview', applied.stdout + applied.stderr)
+                self.assertTrue(victim.exists(), 'an index with other bytes than the preview read was removed')
+        with self.subTest('a key in the index'):
+            cache = self.home / 'Library/Caches/org.swift.swiftpm'
+            shutil.rmtree(cache, ignore_errors=True)
+            self.put_tree(cache, {'manifests/manifest.db': b'SQLite format 3\x00' + self.KEY_PEM})
+            self.assert_refused(self.entry(cache, 'cache'), 'contains PEM private key (manifests/manifest.db)')
+
+    def test_names_links_below_a_cleared_folder_are_checked(self):
+        def package(rel, pkg):
+            dist = self.put_tree(self.js_checkout(rel, 'dist'), {
+                f'node_modules/{pkg}/package.json': '{}', f'node_modules/{pkg}/index.js': 'module.exports = 1;\n'})
+            os.symlink('index.js', dist / f'node_modules/{pkg}/current')
+            return dist
+
+        for index, pkg in enumerate(('js-tokens', '@alcalzone/ansi-tokenize')):
+            with self.subTest(f'a modified tracked link in {pkg}'):
+                dist = package(f'link-trk{index}', pkg)
+                subprocess.run(['git', '-C', str(dist.parent), 'add', '-f', f'dist/node_modules/{pkg}/current'],
+                               check=True, env=self.module.git_env())
+                (dist / f'node_modules/{pkg}/current').unlink()
+                os.symlink('package.json', dist / f'node_modules/{pkg}/current')
+                self.assert_refused(self.entry(dist), f'Git tracks node_modules/{pkg}/current')
+        with self.subTest('a retargeted untracked link changes the preview digest'):
+            dist = package('link-untracked', 'js-tokens')
+            link = dist / 'node_modules/js-tokens/current'
+
+            def digest():
+                out = {}
+                with self.module.check_path(dist, self.home) as bound:
+                    self.module.inspect_tree(bound, self.home, None, name_rules='build-output', name_out=out)
+                return out.get('digest')
+            first = digest()
+            link.unlink()
+            os.symlink('package.json', link)
+            self.assertNotEqual(digest(), first, 'a link target is not bound in the preview digest')
+        with self.subTest('apply stops on a retargeted untracked link'):
+            dist = package('link-apply', 'js-tokens')
+            entry = self.entry(dist)
+            preview = self.run_tool([entry])
+            self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+            link = dist / 'node_modules/js-tokens/current'
+            link.unlink()
+            os.symlink('package.json', link)
+            applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+            self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertTrue(dist.exists())
+
+    def test_names_bun_and_scope_shapes_count_only_in_their_slots(self):
+        cases = [
+            ('a word @scope folder in a dist', {'@secret-plans/mine/package.json': '{}', '@secret-plans/mine/plan.md': 'x'},
+             'contains secret (@secret-plans)'),
+            ('a bun-shaped word folder in a dist', {'secret-notes@1@@@1/package.json': '{}',
+                                                    'secret-notes@1@@@1/plan.md': 'x'},
+             'contains secret (secret-notes@1@@@1)'),
+            ('a word file in a bun-shaped folder in a dist', {'left@1@@@1/package.json': '{}', 'left@1@@@1/token.js': 'x'},
+             'contains secret (left@1@@@1/token.js)'),
+        ]
+        for index, (label, files, needle) in enumerate(cases):
+            with self.subTest(label):
+                self.assert_refused(self.entry(self.put_tree(self.home / f'shape{index}/dist', files)), needle)
+        with self.subTest('a word folder of bun version links in a dist'):
+            dist = self.put_tree(self.home / 'shape-links/dist', {'keep/package.json': '{}'})
+            (dist / 'secret-x').mkdir()
+            os.symlink('../keep', dist / 'secret-x/1.0.0@@@1')
+            self.assert_refused(self.entry(dist), 'contains secret (secret-x)')
+
     def test_names_rules_stay_off_other_kinds(self):
         # The same package tree, judged as another kind's content, keeps the word patterns.
         modules = self.node_modules_row('other-kind')

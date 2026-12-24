@@ -353,9 +353,13 @@ and no other kind changes.
   `package.json` vendored inside another (`next/dist/compiled/jsonwebtoken`, `effect/Secret`); a crate holding a
   `Cargo.toml`; a `site-packages` top folder holding `__init__.py`, or a `*.dist-info` holding `RECORD` or
   `METADATA`; a pnpm entry `node_modules/.pnpm/<id>` holding nothing but `node_modules`; a `@scope` folder holding
-  nothing but package folders; or a bun cache folder holding nothing but `<version>@@@<n>` links. The previous rule
-  refused the whole folder by its name, so every file below it, whatever its own name (`js-tokens/index.js`
-  included), now gets the credential scan below and is bound like any cleared file.
+  nothing but package folders; or a bun cache folder holding nothing but `<version>@@@<n>` links. A `@scope` folder
+  counts only directly in a `node_modules` or at the root of the bun cache (`~/.bun/install/cache`), and a bun
+  `<name>@<v>@@@<n>` package or a folder of `<version>@@@<n>` links only at the bun cache root or in a `@scope` folder
+  there: the same shapes in a `dist` are not cleared. The previous rule refused the whole folder by its name, so
+  every entry below it now goes only because of these rules: every file, whatever its own name (`js-tokens/index.js`
+  included), gets the credential scan below and is bound like any cleared file, and every link is checked in Git and
+  bound by its target text, never followed.
 - **A deeper folder inside a package** with such a name (`css-tree/lib/tokenizer`, a crate's
   `src/…/Security/Credentials`) is cleared too, and every file below it, whatever its own name, must then be a file
   the first rule clears: it needs a listed ending, and its bytes get the scan below. A data file there refuses
@@ -363,7 +367,8 @@ and no other kind changes.
   that is not a package (no `package.json`) is not cleared, and neither is a folder named exactly `Backup` or
   `backups` (any case), wherever it sits.
 - **A link** with such a name in a package slot (pnpm's and bun's `node_modules/js-tokens -> …`) is cleared: a link
-  holds no bytes and the remover unlinks it without following it.
+  holds no bytes and the remover unlinks it without following it. Its target text is bound in the preview digest and
+  Git must not track it.
 - **A certificate file** (`*.pem`, `*.crt`, `*.cer`), wherever it sits in these two kinds, passes only when it holds
   certificates alone. `*.pem` is on the deny list and is cleared by this; `*.crt` and `*.cer` are not on it, and are
   held to the same rule here all the same. The file is at most 4 MiB, gets the credential scan below, and:
@@ -371,7 +376,9 @@ and no other kind changes.
     `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`, `PRIVATE_KEY`);
   - with PEM armor: no NUL byte, one or more `-----BEGIN CERTIFICATE-----` blocks, no other block and no `-----BEGIN`
     outside a complete block, and outside the blocks only blank lines and lines starting with `#` (certifi's
-    `# Issuer:` lines). A bundle with other text between its blocks refuses, and the message says why;
+    `# Issuer:` lines). A bundle with other text between its blocks refuses, and the message says why. A `#` line is
+    allowed as it is and is not decoded, so the shape check never sees what it holds; only the `PRIVATE KEY` words and
+    the credential scan apply to it;
   - each block, or the whole file when it has no armor (a DER `.cer`), decodes to bytes that start like a
     certificate: a SEQUENCE of tbsCertificate, signature algorithm and a non-empty signature BIT STRING, where the
     tbsCertificate opens (after an optional `[0]` version) with an INTEGER serial and five SEQUENCEs, and the
@@ -389,9 +396,10 @@ and no other kind changes.
   refused, among files the name rules would otherwise clear: `bun-types/docs/runtime/secrets.mdx` (a provider-token
   example; one copy per installed `bun-types`) and `google/oauth2/gdch_credentials.py` (a JSON `private_key` field in
   code). The scan is not weakened for them.
-- **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512
-  (`proof_sha256`); apply scans again and refuses when the digest differs, so a cleared file with other bytes, even
-  with the same size and its time stamp put back, stops the apply before anything goes. Apply then unlinks each
+- **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512 and every
+  cleared link's path and target text (`proof_sha256`); apply scans again and refuses when the digest differs, so a
+  cleared file with other bytes, even with the same size and its time stamp put back, or a retargeted link, stops the
+  apply before anything goes. Apply then unlinks each
   cleared file only while its stat still matches what its own scan read, ctime included, as in
   [the pnpm store](#the-pnpm-store-v11-only). Two names of one file (hard links) in the same tree are read once and
   both bound, so apply counts the names it unlinks and never stops half way; a link into a package manager's store
@@ -399,6 +407,10 @@ and no other kind changes.
 - **Untracked.** Git must track none of the files and links these rules newly clear, in every build folder and cache
   (`dist` and `.venv` included): the remover runs `git ls-files` from the folder's parent, and a tracked one refuses
   (`Git tracks <path>, which only the name rules would clear`). Outside any Git checkout nothing is tracked.
+- **The exact-path exception ends the same way.** The SwiftPM cache's own index (`manifests/manifest.db`, `-wal`,
+  `-shm`, in the kinds table) is lifted from the database list at that path only, and is then read in full, scanned, put in the
+  digest, bound at unlink and checked in Git like every cleared file. A size limit (the certificates' 4 MiB) refuses;
+  nothing is ever skipped for its size.
 
 What is lost: a package-shaped folder goes whole, as a build folder always has for files with ordinary names. Hand edits to package files
 and files of your own placed inside a package folder go with it, `file:` and `workspace:` packages and patched
