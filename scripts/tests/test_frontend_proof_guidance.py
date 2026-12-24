@@ -13,7 +13,9 @@ def test_proof_and_review_contract():
     assert 'claude-opus-5-5' not in skill
 
 def test_ratified_routing():
-    text = (SKILLS / 'agent-routing/SKILL.md').read_text()
+    skill = (SKILLS / 'agent-routing/SKILL.md').read_text()
+    assert 'references/design-skills.md' in skill
+    text = skill + (SKILLS / 'agent-routing/references/design-skills.md').read_text()
     for required in ['Split: Claude for visual slices', 'frontend-design:frontend-design', 'emil-design-eng', 'red-team Claude', '2026-10-28', 'fastMode:false']:
         assert required in text
     assert 'DRAFT, pending Etan ratification' not in text
@@ -26,7 +28,7 @@ def test_visual_flow_preserves_cross_vendor_review():
     for required in ['never the implementer', 'frontend-design:frontend-design', 'emil-design-eng']:
         assert required in text
     assert 'Ratified sequence:' not in text
-    assert 'Sequence (lead guidance):' in text
+    assert 'Sequence (lead guidance):' in (SKILLS / 'agent-routing/references/design-skills.md').read_text()
 
 def test_no_live_cursor_routes_across_fleet_tree():
     """Scan live instruction/runtime surfaces; CURSOR_GUARD_REF replays a Git tree."""

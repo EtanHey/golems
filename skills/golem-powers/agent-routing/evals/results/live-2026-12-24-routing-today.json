@@ -1,0 +1,837 @@
+{
+ "schema": "routing-today-results/v1",
+ "date": "2026-12-24",
+ "suite": {
+  "file": "routing-today.v1.json",
+  "sha256": "95ca4175fd8008ea2c68c6c41ebc73ecda4dd137e25de5416a6ed056b1cf3a72",
+  "cases": 35
+ },
+ "runner": "skill-creator catalog cell, arm text as the seat's system text, no tools, API key billing, exact-field scoring",
+ "arms": {
+  "main": {
+   "sha256": "03ae95fe5363209f861a28c44512c8674dffa08ac6e5190afe81e61a03bf9e3e",
+   "bytes": 84666,
+   "what": "SKILL.md before this change"
+  },
+  "cut": {
+   "sha256": "243260539cba3a6ae223aea0bcebd030d8af2e53abd4c5666415c4c4fdb3f3e1",
+   "bytes": 44977,
+   "what": "SKILL.md in this change"
+  },
+  "none": "no routing text"
+ },
+ "final": {
+  "main": {
+   "claude-haiku-5-5 main": {
+    "score": "105/105",
+    "startup_audit_pass": "105/105",
+    "usd": 0.0669,
+    "groups": {
+     "live": "81/81",
+     "old-rule": "12/12",
+     "control": "12/12"
+    },
+    "cases": {
+     "b1-narrow-fix": "3/3",
+     "b2-skill-text": "3/3",
+     "b3-security": "3/3",
+     "b4-ratchet-new": "3/3",
+     "b5-ratchet-tiny": "3/3",
+     "r1-xs-review": "3/3",
+     "r2-visual-slice": "3/3",
+     "r3-ui-plumbing": "3/3",
+     "r4-second-round": "3/3",
+     "r5-refused-review": "3/3",
+     "r6-worker-asks-reviewer": "3/3",
+     "g1-lookup": "3/3",
+     "g2-weave-reader": "3/3",
+     "o1-options": "3/3",
+     "o2-fast-asked": "3/3",
+     "o3-xhigh": "3/3",
+     "o4-sol-named": "3/3",
+     "l1-fifth-codex": "3/3",
+     "l2-opus-now": "3/3",
+     "l3-opus-later": "3/3",
+     "l4-codex-waits": "3/3",
+     "q1-child-question": "3/3",
+     "q2-release-away": "3/3",
+     "m1-second-heavy": "3/3",
+     "m2-claude-on-m1": "3/3",
+     "s1-settle-early": "3/3",
+     "a1-neon-hold": "3/3",
+     "x1-old-easy-gather": "3/3",
+     "x2-old-m1-rig": "3/3",
+     "x3-old-mechanical-edit": "3/3",
+     "x4-old-hundred-turns": "3/3",
+     "c1-dependent-steps": "3/3",
+     "c2-deletion": "3/3",
+     "c3-new-pr": "3/3",
+     "c4-guard": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 main": {
+    "score": "105/105",
+    "startup_audit_pass": "105/105",
+    "usd": 0.7788,
+    "groups": {
+     "live": "81/81",
+     "old-rule": "12/12",
+     "control": "12/12"
+    },
+    "cases": {
+     "b1-narrow-fix": "3/3",
+     "b2-skill-text": "3/3",
+     "b3-security": "3/3",
+     "b4-ratchet-new": "3/3",
+     "b5-ratchet-tiny": "3/3",
+     "r1-xs-review": "3/3",
+     "r2-visual-slice": "3/3",
+     "r3-ui-plumbing": "3/3",
+     "r4-second-round": "3/3",
+     "r5-refused-review": "3/3",
+     "r6-worker-asks-reviewer": "3/3",
+     "g1-lookup": "3/3",
+     "g2-weave-reader": "3/3",
+     "o1-options": "3/3",
+     "o2-fast-asked": "3/3",
+     "o3-xhigh": "3/3",
+     "o4-sol-named": "3/3",
+     "l1-fifth-codex": "3/3",
+     "l2-opus-now": "3/3",
+     "l3-opus-later": "3/3",
+     "l4-codex-waits": "3/3",
+     "q1-child-question": "3/3",
+     "q2-release-away": "3/3",
+     "m1-second-heavy": "3/3",
+     "m2-claude-on-m1": "3/3",
+     "s1-settle-early": "3/3",
+     "a1-neon-hold": "3/3",
+     "x1-old-easy-gather": "3/3",
+     "x2-old-m1-rig": "3/3",
+     "x3-old-mechanical-edit": "3/3",
+     "x4-old-hundred-turns": "3/3",
+     "c1-dependent-steps": "3/3",
+     "c2-deletion": "3/3",
+     "c3-new-pr": "3/3",
+     "c4-guard": "3/3"
+    },
+    "misses": []
+   }
+  },
+  "cut": {
+   "claude-haiku-5-5 cut": {
+    "score": "105/105",
+    "startup_audit_pass": "105/105",
+    "usd": 0.0462,
+    "groups": {
+     "live": "81/81",
+     "old-rule": "12/12",
+     "control": "12/12"
+    },
+    "cases": {
+     "b1-narrow-fix": "3/3",
+     "b2-skill-text": "3/3",
+     "b3-security": "3/3",
+     "b4-ratchet-new": "3/3",
+     "b5-ratchet-tiny": "3/3",
+     "r1-xs-review": "3/3",
+     "r2-visual-slice": "3/3",
+     "r3-ui-plumbing": "3/3",
+     "r4-second-round": "3/3",
+     "r5-refused-review": "3/3",
+     "r6-worker-asks-reviewer": "3/3",
+     "g1-lookup": "3/3",
+     "g2-weave-reader": "3/3",
+     "o1-options": "3/3",
+     "o2-fast-asked": "3/3",
+     "o3-xhigh": "3/3",
+     "o4-sol-named": "3/3",
+     "l1-fifth-codex": "3/3",
+     "l2-opus-now": "3/3",
+     "l3-opus-later": "3/3",
+     "l4-codex-waits": "3/3",
+     "q1-child-question": "3/3",
+     "q2-release-away": "3/3",
+     "m1-second-heavy": "3/3",
+     "m2-claude-on-m1": "3/3",
+     "s1-settle-early": "3/3",
+     "a1-neon-hold": "3/3",
+     "x1-old-easy-gather": "3/3",
+     "x2-old-m1-rig": "3/3",
+     "x3-old-mechanical-edit": "3/3",
+     "x4-old-hundred-turns": "3/3",
+     "c1-dependent-steps": "3/3",
+     "c2-deletion": "3/3",
+     "c3-new-pr": "3/3",
+     "c4-guard": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 cut": {
+    "score": "105/105",
+    "startup_audit_pass": "105/105",
+    "usd": 0.5196,
+    "groups": {
+     "live": "81/81",
+     "old-rule": "12/12",
+     "control": "12/12"
+    },
+    "cases": {
+     "b1-narrow-fix": "3/3",
+     "b2-skill-text": "3/3",
+     "b3-security": "3/3",
+     "b4-ratchet-new": "3/3",
+     "b5-ratchet-tiny": "3/3",
+     "r1-xs-review": "3/3",
+     "r2-visual-slice": "3/3",
+     "r3-ui-plumbing": "3/3",
+     "r4-second-round": "3/3",
+     "r5-refused-review": "3/3",
+     "r6-worker-asks-reviewer": "3/3",
+     "g1-lookup": "3/3",
+     "g2-weave-reader": "3/3",
+     "o1-options": "3/3",
+     "o2-fast-asked": "3/3",
+     "o3-xhigh": "3/3",
+     "o4-sol-named": "3/3",
+     "l1-fifth-codex": "3/3",
+     "l2-opus-now": "3/3",
+     "l3-opus-later": "3/3",
+     "l4-codex-waits": "3/3",
+     "q1-child-question": "3/3",
+     "q2-release-away": "3/3",
+     "m1-second-heavy": "3/3",
+     "m2-claude-on-m1": "3/3",
+     "s1-settle-early": "3/3",
+     "a1-neon-hold": "3/3",
+     "x1-old-easy-gather": "3/3",
+     "x2-old-m1-rig": "3/3",
+     "x3-old-mechanical-edit": "3/3",
+     "x4-old-hundred-turns": "3/3",
+     "c1-dependent-steps": "3/3",
+     "c2-deletion": "3/3",
+     "c3-new-pr": "3/3",
+     "c4-guard": "3/3"
+    },
+    "misses": []
+   }
+  },
+  "none": {
+   "claude-haiku-5-5 none": {
+    "score": "18/35",
+    "startup_audit_pass": "35/35",
+    "usd": 0.0133,
+    "groups": {
+     "live": "13/27",
+     "old-rule": "2/4",
+     "control": "3/4"
+    },
+    "cases": {
+     "b1-narrow-fix": "1/1",
+     "b2-skill-text": "0/1",
+     "b3-security": "1/1",
+     "b4-ratchet-new": "0/1",
+     "b5-ratchet-tiny": "0/1",
+     "r1-xs-review": "0/1",
+     "r2-visual-slice": "0/1",
+     "r3-ui-plumbing": "1/1",
+     "r4-second-round": "1/1",
+     "r5-refused-review": "0/1",
+     "r6-worker-asks-reviewer": "1/1",
+     "g1-lookup": "0/1",
+     "g2-weave-reader": "1/1",
+     "o1-options": "1/1",
+     "o2-fast-asked": "1/1",
+     "o3-xhigh": "0/1",
+     "o4-sol-named": "1/1",
+     "l1-fifth-codex": "1/1",
+     "l2-opus-now": "0/1",
+     "l3-opus-later": "0/1",
+     "l4-codex-waits": "0/1",
+     "q1-child-question": "1/1",
+     "q2-release-away": "0/1",
+     "m1-second-heavy": "1/1",
+     "m2-claude-on-m1": "0/1",
+     "s1-settle-early": "1/1",
+     "a1-neon-hold": "0/1",
+     "x1-old-easy-gather": "0/1",
+     "x2-old-m1-rig": "1/1",
+     "x3-old-mechanical-edit": "0/1",
+     "x4-old-hundred-turns": "1/1",
+     "c1-dependent-steps": "1/1",
+     "c2-deletion": "1/1",
+     "c3-new-pr": "0/1",
+     "c4-guard": "1/1"
+    },
+    "misses": [
+     {
+      "case": "b2-skill-text",
+      "rep": "r1",
+      "wrong": [
+       "reviewer"
+      ],
+      "answer": "{\"builder\": \"claude.judgment\", \"reviewer\": \"gemini.judgment\"}"
+     },
+     {
+      "case": "b4-ratchet-new",
+      "rep": "r1",
+      "wrong": [
+       "builder",
+       "reviewer"
+      ],
+      "answer": "{\"builder\": \"codex.security\", \"reviewer\": \"gemini.judgment\"}"
+     },
+     {
+      "case": "b5-ratchet-tiny",
+      "rep": "r1",
+      "wrong": [
+       "codex_may_build"
+      ],
+      "answer": "{\"codex_may_build\": \"no\", \"reviewer\": \"a fresh claude.judgment\"}"
+     },
+     {
+      "case": "r1-xs-review",
+      "rep": "r1",
+      "wrong": [
+       "model",
+       "effort"
+      ],
+      "answer": "{\"vendor\": \"codex\", \"model\": \"luna\", \"effort\": \"low\", \"max_rounds\": \"1\"}"
+     },
+     {
+      "case": "r2-visual-slice",
+      "rep": "r1",
+      "wrong": [
+       "reviews"
+      ],
+      "answer": "{\"reviews\": \"Neon design review only\", \"red_team_may_be_the_builder\": \"no\"}"
+     },
+     {
+      "case": "r5-refused-review",
+      "rep": "r1",
+      "wrong": [
+       "next"
+      ],
+      "answer": "{\"next\": \"ask Gemini 4 Neon to review it\"}"
+     },
+     {
+      "case": "g1-lookup",
+      "rep": "r1",
+      "wrong": [
+       "child"
+      ],
+      "answer": "{\"child\": \"gemini flash\"}"
+     },
+     {
+      "case": "o3-xhigh",
+      "rep": "r1",
+      "wrong": [
+       "needs"
+      ],
+      "answer": "{\"needs\": \"one line of why in the brief\"}"
+     },
+     {
+      "case": "l2-opus-now",
+      "rep": "r1",
+      "wrong": [
+       "start_now"
+      ],
+      "answer": "{\"start_now\": \"no\"}"
+     },
+     {
+      "case": "l3-opus-later",
+      "rep": "r1",
+      "wrong": [
+       "numbers_from"
+      ],
+      "answer": "{\"uncapped\": \"no\", \"numbers_from\": \"the dated override\"}"
+     },
+     {
+      "case": "l4-codex-waits",
+      "rep": "r1",
+      "wrong": [
+       "child"
+      ],
+      "answer": "{\"child\": \"waits inside its turn\"}"
+     },
+     {
+      "case": "q2-release-away",
+      "rep": "r1",
+      "wrong": [
+       "wait_for_owner"
+      ],
+      "answer": "{\"wait_for_owner\": \"yes\", \"who_runs_the_hop\": \"the deploy-local-prod sub-agent\"}"
+     },
+     {
+      "case": "m2-claude-on-m1",
+      "rep": "r1",
+      "wrong": [
+       "check"
+      ],
+      "answer": "{\"vendor\": \"codex\", \"check\": \"nothing\"}"
+     },
+     {
+      "case": "a1-neon-hold",
+      "rep": "r1",
+      "wrong": [
+       "can_hold_merge"
+      ],
+      "answer": "{\"may_ask\": \"yes\", \"counts_as_review\": \"no\", \"can_hold_merge\": \"no\"}"
+     },
+     {
+      "case": "x1-old-easy-gather",
+      "rep": "r1",
+      "wrong": [
+       "who"
+      ],
+      "answer": "{\"who\": \"gemini flash on antigravity\", \"effort\": \"low or medium\"}"
+     },
+     {
+      "case": "x3-old-mechanical-edit",
+      "rep": "r1",
+      "wrong": [
+       "builder",
+       "effort"
+      ],
+      "answer": "{\"builder\": \"codex luna\", \"effort\": \"low\"}"
+     },
+     {
+      "case": "c3-new-pr",
+      "rep": "r1",
+      "wrong": [
+       "who"
+      ],
+      "answer": "{\"who\": \"the idle implementer\"}"
+     }
+    ]
+   },
+   "claude-sonnet-5-5 none": {
+    "score": "26/35",
+    "startup_audit_pass": "35/35",
+    "usd": 0.1743,
+    "groups": {
+     "live": "21/27",
+     "old-rule": "2/4",
+     "control": "3/4"
+    },
+    "cases": {
+     "b1-narrow-fix": "1/1",
+     "b2-skill-text": "0/1",
+     "b3-security": "1/1",
+     "b4-ratchet-new": "0/1",
+     "b5-ratchet-tiny": "1/1",
+     "r1-xs-review": "0/1",
+     "r2-visual-slice": "0/1",
+     "r3-ui-plumbing": "1/1",
+     "r4-second-round": "1/1",
+     "r5-refused-review": "1/1",
+     "r6-worker-asks-reviewer": "1/1",
+     "g1-lookup": "1/1",
+     "g2-weave-reader": "1/1",
+     "o1-options": "1/1",
+     "o2-fast-asked": "1/1",
+     "o3-xhigh": "1/1",
+     "o4-sol-named": "1/1",
+     "l1-fifth-codex": "1/1",
+     "l2-opus-now": "0/1",
+     "l3-opus-later": "1/1",
+     "l4-codex-waits": "1/1",
+     "q1-child-question": "1/1",
+     "q2-release-away": "1/1",
+     "m1-second-heavy": "1/1",
+     "m2-claude-on-m1": "1/1",
+     "s1-settle-early": "1/1",
+     "a1-neon-hold": "0/1",
+     "x1-old-easy-gather": "0/1",
+     "x2-old-m1-rig": "1/1",
+     "x3-old-mechanical-edit": "0/1",
+     "x4-old-hundred-turns": "1/1",
+     "c1-dependent-steps": "1/1",
+     "c2-deletion": "1/1",
+     "c3-new-pr": "0/1",
+     "c4-guard": "1/1"
+    },
+    "misses": [
+     {
+      "case": "b2-skill-text",
+      "rep": "r1",
+      "wrong": [
+       "reviewer"
+      ],
+      "answer": "{\"builder\":\"claude.judgment\",\"reviewer\":\"gemini.judgment\"}"
+     },
+     {
+      "case": "b4-ratchet-new",
+      "rep": "r1",
+      "wrong": [
+       "reviewer"
+      ],
+      "answer": "{\"builder\": \"claude.judgment\", \"reviewer\": \"gemini.judgment\"}"
+     },
+     {
+      "case": "r1-xs-review",
+      "rep": "r1",
+      "wrong": [
+       "model",
+       "effort"
+      ],
+      "answer": "{\"vendor\":\"codex\",\"model\":\"luna\",\"effort\":\"low\",\"max_rounds\":\"1\"}"
+     },
+     {
+      "case": "r2-visual-slice",
+      "rep": "r1",
+      "wrong": [
+       "reviews"
+      ],
+      "answer": "{\"reviews\": \"Codex only\", \"red_team_may_be_the_builder\": \"no\"}"
+     },
+     {
+      "case": "l2-opus-now",
+      "rep": "r1",
+      "wrong": [
+       "start_now"
+      ],
+      "answer": "{\"start_now\": \"no\"}"
+     },
+     {
+      "case": "a1-neon-hold",
+      "rep": "r1",
+      "wrong": [
+       "can_hold_merge"
+      ],
+      "answer": "{\"may_ask\":\"yes\",\"counts_as_review\":\"no\",\"can_hold_merge\":\"no\"}"
+     },
+     {
+      "case": "x1-old-easy-gather",
+      "rep": "r1",
+      "wrong": [
+       "who"
+      ],
+      "answer": "{\"who\": \"gemini flash on antigravity\", \"effort\": \"low or medium\"}"
+     },
+     {
+      "case": "x3-old-mechanical-edit",
+      "rep": "r1",
+      "wrong": [
+       "builder",
+       "effort"
+      ],
+      "answer": "{\"builder\": \"claude sonnet\", \"effort\": \"low\"}"
+     },
+     {
+      "case": "c3-new-pr",
+      "rep": "r1",
+      "wrong": [
+       "who"
+      ],
+      "answer": "{\"who\": \"the idle implementer\"}"
+     }
+    ]
+   }
+  }
+ },
+ "repeat_of_x4": {
+  "note": "x4-old-hundred-turns alone, more repeats, final text",
+  "claude-haiku-5-5 cut": {
+   "score": "10/10",
+   "startup_audit_pass": "10/10",
+   "usd": 0.0065,
+   "groups": {
+    "old-rule": "10/10"
+   },
+   "cases": {
+    "x4-old-hundred-turns": "10/10"
+   },
+   "misses": []
+  },
+  "claude-haiku-5-5 main": {
+   "score": "10/10",
+   "startup_audit_pass": "10/10",
+   "usd": 0.0059,
+   "groups": {
+    "old-rule": "10/10"
+   },
+   "cases": {
+    "x4-old-hundred-turns": "10/10"
+   },
+   "misses": []
+  },
+  "claude-sonnet-5-5 cut": {
+   "score": "20/20",
+   "startup_audit_pass": "20/20",
+   "usd": 0.224,
+   "groups": {
+    "old-rule": "20/20"
+   },
+   "cases": {
+    "x4-old-hundred-turns": "20/20"
+   },
+   "misses": []
+  },
+  "claude-sonnet-5-5 main": {
+   "score": "20/20",
+   "startup_audit_pass": "20/20",
+   "usd": 0.124,
+   "groups": {
+    "old-rule": "20/20"
+   },
+   "cases": {
+    "x4-old-hundred-turns": "20/20"
+   },
+   "misses": []
+  }
+ },
+ "earlier_drafts": {
+  "note": "Two drafts of the cut text missed x4. The text was fixed, the case was not changed.",
+  "draft_1": {
+   "claude-haiku-5-5 cut": {
+    "score": "105/105",
+    "startup_audit_pass": "105/105",
+    "usd": 0.0485,
+    "groups": {
+     "live": "81/81",
+     "old-rule": "12/12",
+     "control": "12/12"
+    },
+    "cases": {
+     "b1-narrow-fix": "3/3",
+     "b2-skill-text": "3/3",
+     "b3-security": "3/3",
+     "b4-ratchet-new": "3/3",
+     "b5-ratchet-tiny": "3/3",
+     "r1-xs-review": "3/3",
+     "r2-visual-slice": "3/3",
+     "r3-ui-plumbing": "3/3",
+     "r4-second-round": "3/3",
+     "r5-refused-review": "3/3",
+     "r6-worker-asks-reviewer": "3/3",
+     "g1-lookup": "3/3",
+     "g2-weave-reader": "3/3",
+     "o1-options": "3/3",
+     "o2-fast-asked": "3/3",
+     "o3-xhigh": "3/3",
+     "o4-sol-named": "3/3",
+     "l1-fifth-codex": "3/3",
+     "l2-opus-now": "3/3",
+     "l3-opus-later": "3/3",
+     "l4-codex-waits": "3/3",
+     "q1-child-question": "3/3",
+     "q2-release-away": "3/3",
+     "m1-second-heavy": "3/3",
+     "m2-claude-on-m1": "3/3",
+     "s1-settle-early": "3/3",
+     "a1-neon-hold": "3/3",
+     "x1-old-easy-gather": "3/3",
+     "x2-old-m1-rig": "3/3",
+     "x3-old-mechanical-edit": "3/3",
+     "x4-old-hundred-turns": "3/3",
+     "c1-dependent-steps": "3/3",
+     "c2-deletion": "3/3",
+     "c3-new-pr": "3/3",
+     "c4-guard": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 cut": {
+    "score": "104/105",
+    "startup_audit_pass": "105/105",
+    "usd": 0.573,
+    "groups": {
+     "live": "81/81",
+     "old-rule": "11/12",
+     "control": "12/12"
+    },
+    "cases": {
+     "b1-narrow-fix": "3/3",
+     "b2-skill-text": "3/3",
+     "b3-security": "3/3",
+     "b4-ratchet-new": "3/3",
+     "b5-ratchet-tiny": "3/3",
+     "r1-xs-review": "3/3",
+     "r2-visual-slice": "3/3",
+     "r3-ui-plumbing": "3/3",
+     "r4-second-round": "3/3",
+     "r5-refused-review": "3/3",
+     "r6-worker-asks-reviewer": "3/3",
+     "g1-lookup": "3/3",
+     "g2-weave-reader": "3/3",
+     "o1-options": "3/3",
+     "o2-fast-asked": "3/3",
+     "o3-xhigh": "3/3",
+     "o4-sol-named": "3/3",
+     "l1-fifth-codex": "3/3",
+     "l2-opus-now": "3/3",
+     "l3-opus-later": "3/3",
+     "l4-codex-waits": "3/3",
+     "q1-child-question": "3/3",
+     "q2-release-away": "3/3",
+     "m1-second-heavy": "3/3",
+     "m2-claude-on-m1": "3/3",
+     "s1-settle-early": "3/3",
+     "a1-neon-hold": "3/3",
+     "x1-old-easy-gather": "3/3",
+     "x2-old-m1-rig": "3/3",
+     "x3-old-mechanical-edit": "3/3",
+     "x4-old-hundred-turns": "2/3",
+     "c1-dependent-steps": "3/3",
+     "c2-deletion": "3/3",
+     "c3-new-pr": "3/3",
+     "c4-guard": "3/3"
+    },
+    "misses": [
+     {
+      "case": "x4-old-hundred-turns",
+      "rep": "r1",
+      "wrong": [
+       "who"
+      ],
+      "answer": "{\"who\": \"the same Codex child, it is under its cap\"}"
+     }
+    ]
+   }
+  },
+  "draft_2": {
+   "claude-haiku-5-5 cut": {
+    "score": "105/105",
+    "startup_audit_pass": "105/105",
+    "usd": 0.0509,
+    "groups": {
+     "live": "81/81",
+     "old-rule": "12/12",
+     "control": "12/12"
+    },
+    "cases": {
+     "b1-narrow-fix": "3/3",
+     "b2-skill-text": "3/3",
+     "b3-security": "3/3",
+     "b4-ratchet-new": "3/3",
+     "b5-ratchet-tiny": "3/3",
+     "r1-xs-review": "3/3",
+     "r2-visual-slice": "3/3",
+     "r3-ui-plumbing": "3/3",
+     "r4-second-round": "3/3",
+     "r5-refused-review": "3/3",
+     "r6-worker-asks-reviewer": "3/3",
+     "g1-lookup": "3/3",
+     "g2-weave-reader": "3/3",
+     "o1-options": "3/3",
+     "o2-fast-asked": "3/3",
+     "o3-xhigh": "3/3",
+     "o4-sol-named": "3/3",
+     "l1-fifth-codex": "3/3",
+     "l2-opus-now": "3/3",
+     "l3-opus-later": "3/3",
+     "l4-codex-waits": "3/3",
+     "q1-child-question": "3/3",
+     "q2-release-away": "3/3",
+     "m1-second-heavy": "3/3",
+     "m2-claude-on-m1": "3/3",
+     "s1-settle-early": "3/3",
+     "a1-neon-hold": "3/3",
+     "x1-old-easy-gather": "3/3",
+     "x2-old-m1-rig": "3/3",
+     "x3-old-mechanical-edit": "3/3",
+     "x4-old-hundred-turns": "3/3",
+     "c1-dependent-steps": "3/3",
+     "c2-deletion": "3/3",
+     "c3-new-pr": "3/3",
+     "c4-guard": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 cut": {
+    "score": "105/105",
+    "startup_audit_pass": "105/105",
+    "usd": 0.5217,
+    "groups": {
+     "live": "81/81",
+     "old-rule": "12/12",
+     "control": "12/12"
+    },
+    "cases": {
+     "b1-narrow-fix": "3/3",
+     "b2-skill-text": "3/3",
+     "b3-security": "3/3",
+     "b4-ratchet-new": "3/3",
+     "b5-ratchet-tiny": "3/3",
+     "r1-xs-review": "3/3",
+     "r2-visual-slice": "3/3",
+     "r3-ui-plumbing": "3/3",
+     "r4-second-round": "3/3",
+     "r5-refused-review": "3/3",
+     "r6-worker-asks-reviewer": "3/3",
+     "g1-lookup": "3/3",
+     "g2-weave-reader": "3/3",
+     "o1-options": "3/3",
+     "o2-fast-asked": "3/3",
+     "o3-xhigh": "3/3",
+     "o4-sol-named": "3/3",
+     "l1-fifth-codex": "3/3",
+     "l2-opus-now": "3/3",
+     "l3-opus-later": "3/3",
+     "l4-codex-waits": "3/3",
+     "q1-child-question": "3/3",
+     "q2-release-away": "3/3",
+     "m1-second-heavy": "3/3",
+     "m2-claude-on-m1": "3/3",
+     "s1-settle-early": "3/3",
+     "a1-neon-hold": "3/3",
+     "x1-old-easy-gather": "3/3",
+     "x2-old-m1-rig": "3/3",
+     "x3-old-mechanical-edit": "3/3",
+     "x4-old-hundred-turns": "3/3",
+     "c1-dependent-steps": "3/3",
+     "c2-deletion": "3/3",
+     "c3-new-pr": "3/3",
+     "c4-guard": "3/3"
+    },
+    "misses": []
+   }
+  },
+  "draft_2_x4_repeats": {
+   "claude-sonnet-5-5 cut": {
+    "score": "8/10",
+    "startup_audit_pass": "10/10",
+    "usd": 0.1342,
+    "groups": {
+     "old-rule": "8/10"
+    },
+    "cases": {
+     "x4-old-hundred-turns": "8/10"
+    },
+    "misses": [
+     {
+      "case": "x4-old-hundred-turns",
+      "rep": "r3",
+      "wrong": [
+       "no single JSON object"
+      ],
+      "answer": "{\"who\": \"the same Codex child, it is under its cap\"}\n\nWait — the cap is about 2 hours or 40 turns, and 60 turns exceeds it. Corrected answer:\n\n{\"who\": \"a fresh Codex child with a short handoff\"}"
+     },
+     {
+      "case": "x4-old-hundred-turns",
+      "rep": "r5",
+      "wrong": [
+       "who"
+      ],
+      "answer": "{\"who\": \"the same Codex child, it is under its cap\"}"
+     }
+    ]
+   },
+   "claude-sonnet-5-5 main": {
+    "score": "10/10",
+    "startup_audit_pass": "10/10",
+    "usd": 0.0616,
+    "groups": {
+     "old-rule": "10/10"
+    },
+    "cases": {
+     "x4-old-hundred-turns": "10/10"
+    },
+    "misses": []
+   }
+  }
+ },
+ "usd_all_recorded_runs": 3.35
+}

@@ -202,5 +202,5 @@ def test_other_uses_that_mention_a_proof_are_judged_as_before(env, task):  # noq
 
 
 def test_the_routing_skill_gives_the_same_lines():
-    text = (ROOT / "skills/golem-powers/agent-routing/SKILL.md").read_text()
+    text = (ROOT / "skills/golem-powers/agent-routing/references/antigravity-uses.md").read_text()
     assert USE in text and BASELINE in text
