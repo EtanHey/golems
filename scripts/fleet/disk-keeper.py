@@ -33,9 +33,10 @@ ALARM_GIB = {'large': 40, 'small': 25}
 INTERVAL_MINUTES = 30
 HEADROOM = 10 * GIB           # clearing stops this far above the work line
 CLEAN_SECONDS = 10 * 60       # nothing new starts after this
-LOOK_SECONDS = 5 * 60         # of which at most this long goes to finding candidates
-BACKSTOP_SECONDS = 20 * 60    # the slot tool ends a removal that is still going after this
-SLOT_WAIT_SECONDS = 2 * 60
+PRUNE_SECONDS = 3 * 60        # of which at most this long goes to each prune, waiting for the tool's own lock included
+LOOK_SECONDS = 3 * 60         # and at most this long to finding candidates
+RUN_SECONDS = 20 * 60         # a removal that is still going after this is stopped
+UV_LOCK_SECONDS = 30
 QUIET_SECONDS = 24 * 3600     # a worktree changed more recently than this keeps its build output
 POST_FREED = GIB
 ALARM_REPEAT_SECONDS = 6 * 3600
@@ -45,11 +46,8 @@ KEEP_PENDING = 20
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 PYTHON = [sys.executable, '-B']
-SELF = [*PYTHON, str(Path(__file__).resolve())]
 REMOVER = [*PYTHON, str(SCRIPTS / 'guarded-remove')]
-HEAVY_RUN = [*PYTHON, str(SCRIPTS / 'hooks/heavy-run')]
 KEEP_MARKER = [*PYTHON, str(SCRIPTS / 'lib/worktree-gc-state.py'), 'keep-marker']
-SLOT_TAKEN = 75               # heavy-run's answer when it got no slot in time
 OUTPUT_NAMES = frozenset((SCRIPTS / 'lib/trim-build-output-names.txt').read_text().split())
 NOINDEX = '.build.noindex'
 
@@ -59,8 +57,6 @@ CACHES = ('.npm/_cacache', '.bun/install/cache', '.cache/pip', 'Library/Caches/p
           'Library/Caches/node-gyp', 'Library/Caches/ms-playwright', 'Library/Developer/Xcode/DerivedData',
           '.t3/caches/worktree-checkouts', '.t3/caches/pull-requests')
 PRUNES = {'uv': ['uv', 'cache', 'prune'], 'pnpm': ['pnpm', 'store', 'prune']}
-# A running pnpm that only runs a script reads no store. Any other pnpm, and any uv at all, counts as an install.
-PNPM_HARMLESS = frozenset(('run', 'dev', 'start', 'exec', 'test'))
 CHECKOUTS = 'Gits'
 NEVER_REPOS = frozenset(('brainlayer', 'voicelayer'))
 # Reading these from a background job makes macOS ask the owner for access, so they are not measured.
@@ -146,12 +142,16 @@ def git(folder, *args, codes=(0,)):
     return os.fsdecode(result.stdout)
 
 
-def linked_worktrees(home):
+def linked_worktrees(home, until, missed):
     """(repository, worktree path, branch) for each registered worktree under ~/Gits that is on a branch and unlocked.
-    The first entry Git lists is the main checkout, which is never a target. The remover refuses all of ~/.t3."""
+    The first entry Git lists is the main checkout, which is never a target. The remover refuses all of ~/.t3.
+    A repository that is not reached in time goes on the missed list."""
     checkouts = home / CHECKOUTS
     for repo in sorted(checkouts.iterdir()) if checkouts.is_dir() else ():
         if not (repo / '.git').is_dir() or repo.is_symlink() or repo.name.casefold() in NEVER_REPOS:
+            continue
+        if time.monotonic() >= until:
+            missed.append(f'repository {repo.name}')
             continue
         try:
             origin = git(repo, 'config', '--get', 'remote.origin.url', codes=(0, 1)).strip()
@@ -269,13 +269,15 @@ class Remover:
             raise ValueError('the remover printed no preview id')
         return preview[1], [{**row, **verdicts[row['path']]} for row in rows]
 
-    def remove(self, row, timeout):
+    def remove(self, row, until):
         """The bytes removed, or None when the remover kept it."""
+        def left():
+            return max(1, until - time.monotonic())
         try:
-            preview, checked = self.preview('remove', [row], timeout)
+            preview, checked = self.preview('remove', [row], left())
             if checked[0]['verdict'] != 'ELIGIBLE':
                 raise Kept(checked[0]['why'])
-            result = self.call('remove', [row], '--apply', '--preview', preview)
+            result = self.call('remove', [row], '--apply', '--preview', preview, timeout=left())
         except Kept as why:
             log(f'kept {row["path"]}: {why}')
             return None
@@ -284,31 +286,20 @@ class Remover:
         return checked[0]['bytes']
 
 
-# ---------------------------------------------------------------- one clearing pass, inside the heavy slot
-
-def installing(tool):
-    """Whether a process of this tool is running that may be using its cache. Command lines are read, never shown."""
-    listed = subprocess.run(['ps', '-axo', 'args='], capture_output=True, text=True, timeout=30, check=True).stdout
-    for line in listed.splitlines():
-        words = [os.path.basename(word) for word in line.split()[:6]]
-        if tool == 'uv' and words[:1] and words[0] in ('uv', 'uvx'):
-            return True
-        for index, word in enumerate(words[:2]):  # pnpm itself, or node running it
-            if tool == 'pnpm' and re.fullmatch(r'pn(pm|px|x)(\.c?js)?', word):
-                verb = next((part for part in words[index + 1:] if not part.startswith('-')), '')
-                if verb not in PNPM_HARMLESS:
-                    return True
-    return False
-
+# ---------------------------------------------------------------- one clearing pass
 
 def prune(tool, home, timeout):
+    """The tool's own prune takes the tool's own lock, so a running install decides. It is never forced."""
     if not shutil.which(tool):
         return 0
-    if installing(tool):
-        log(f'{tool}: prune skipped, {tool} is running')
-        return 0
     before = disk(home)[0]
-    subprocess.run(PRUNES[tool], cwd=home, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=True)
+    result = subprocess.run(PRUNES[tool], cwd=home, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            timeout=timeout, env={**os.environ, 'UV_LOCK_TIMEOUT': str(UV_LOCK_SECONDS)})
+    if result.returncode and re.search(r'\block\b', result.stderr, re.I):
+        log(f'{tool}: not pruned, a running {tool} holds its lock')
+        return 0
+    if result.returncode:
+        raise ValueError(f'exit {result.returncode}: {result.stderr.strip()[-300:]}')
     freed = max(0, disk(home)[0] - before)
     log(f'{tool}: pruned with its own command, free space changed by {gib(freed)}')
     return freed
@@ -318,54 +309,70 @@ def short(path, home):
     return '~/' + os.path.relpath(path, home)
 
 
-def clean(home, folder, target, dry_run, record):
-    """Clear until free space reaches target or the time is up. record(removed, failed) after each removal."""
-    steps, removed, remover = Steps(), [], Remover(folder)
+def clean(home, folder, target, dry_run, steps, removed):
+    """Clear until free space reaches target or the time is up. What went is added to removed."""
+    remover, missed, eligible = Remover(folder), [], []
     start = time.monotonic()
-    deadline, look_until = start + CLEAN_SECONDS, start + LOOK_SECONDS
+    deadline = start + CLEAN_SECONDS
 
-    def left(until=deadline):
+    def left(until):
         return max(1, until - time.monotonic())
 
-    def done():
-        return time.monotonic() >= deadline or (not dry_run and disk(home)[0] >= target)
+    def late(until=deadline):
+        return time.monotonic() >= until
 
-    def note(name, size):
-        removed.append({'name': name, 'bytes': size})
-        record(removed, steps.failed)
+    def enough():
+        return not dry_run and disk(home)[0] >= target
+
+    def limited(name, step, *args, default=None):
+        """Run a step. One that ran out of time is not a failure: it goes on the missed list."""
+        def call():
+            try:
+                return step(*args)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                missed.append(name)
+                return default
+        return steps.run(name, call, default=default)
 
     for tool in PRUNES:
         if dry_run:
             log(f'{tool}: would run "{shlex.join(PRUNES[tool])}"' if shutil.which(tool) else f'{tool}: not found')
-        elif not done():
-            size = steps.run(f'{tool} prune', prune, tool, home, left(), default=0)
+        elif late():
+            missed.append(f'{tool} prune')
+        elif not enough():
+            size = limited(f'{tool} prune', prune, tool, home, min(left(deadline), PRUNE_SECONDS), default=0)
             if size:
-                note(f'{tool} prune', size)
-
-    eligible = []
+                removed.append({'name': f'{tool} prune', 'bytes': size})
+    look_until = min(deadline, time.monotonic() + LOOK_SECONDS)
 
     def look(name, paths, kind):
         """Ask the remover about these paths. The eligible ones wait in line with the size it measured."""
         began = time.monotonic()
-        rows = steps.run(f'preview of {name}', lambda: remover.preview(
+        rows = limited(f'preview of {name}', lambda: remover.preview(
             'found', [{'path': str(path), 'kind': kind} for path in paths], left(look_until))[1], default=[])
         for row in rows:
-            log(f'{row["verdict"]} {gib(row["bytes"])} {kind} {short(row["path"], home)}: {row["why"]}')
+            size = gib(row['bytes']) if row['verdict'] == 'ELIGIBLE' else '(not measured)'
+            log(f'{row["verdict"]} {size} {kind} {short(row["path"], home)}: {row["why"]}')
         log(f'preview of {name}: {len(rows)} rows in {time.monotonic() - began:.0f} s')
         eligible.extend(row for row in rows if row['verdict'] == 'ELIGIBLE')
 
     caches = [home / name for name in CACHES if (home / name).is_dir()]
-    if caches and not done():
+    if caches and late(look_until):
+        missed.append('caches')
+    elif caches and not enough():
         look('caches', caches, 'cache')
-    trees = steps.run('worktree list', lambda: list(linked_worktrees(home)), default=[])
+    trees = steps.run('worktree list', lambda: list(linked_worktrees(home, look_until, missed)), default=[])
     random.shuffle(trees)  # a pass that runs out of time must not skip the same worktrees every time
     skipped = {}
     for repo, tree, branch in trees:
-        if done() or time.monotonic() >= look_until:
-            log('looked at some of the worktrees only: the time or the space needed was reached')
-            break
         name = f'worktree {short(tree, home)}'
-        found, why = steps.run(name, worktree_outputs, tree, branch, look_until, default=([], 'could not be read'))
+        if late(look_until):
+            missed.append(name)
+            continue
+        if enough():
+            log('the space needed is there: stopped looking')
+            break
+        found, why = limited(name, worktree_outputs, tree, branch, look_until, default=([], 'could not be read'))
         if found:
             look(name, found, 'build-output')
         else:
@@ -375,38 +382,18 @@ def clean(home, folder, target, dry_run, record):
     eligible.sort(key=lambda row: row['bytes'], reverse=True)
     log(f'{len(eligible)} eligible, {gib(sum(row["bytes"] for row in eligible))}')
     for row in eligible if not dry_run else ():
-        if done():
+        if enough():
             break
         name = short(row['path'], home)
-        size = steps.run(f'removal of {name}', remover.remove, row, left())
+        if late():
+            missed.append(f'removal of {name} ({gib(row["bytes"])})')
+            continue
+        size = limited(f'removal of {name}', remover.remove, row, start + RUN_SECONDS)
         if size is not None:
             log(f'removed {gib(size)} {name}')
-            note(name, size)
-    record(removed, steps.failed)
-
-
-def clean_in_slot(folder, target, dry_run, lock):
-    """Run clean() as a child of the Mac's heavy slot tool. Returns what it recorded, or None when no slot was free."""
-    result = folder / 'disk-keeper.result.json'
-    result.unlink(missing_ok=True)
-    command = [*HEAVY_RUN, '--lane', 'disk-keeper', '--max-wait-seconds', str(SLOT_WAIT_SECONDS),
-               '--timeout-seconds', str(BACKSTOP_SECONDS), '--', *SELF, '--clean-to', str(target)]
-    # The slot tool holds the lock file too, so a run that dies here is not joined by a second one while it cleans.
-    slot = subprocess.Popen(command + ['--dry-run'] * dry_run, pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL)
-    try:
-        code = slot.wait()
-    except BaseException:
-        slot.terminate()  # it ends its own child and gives the slot back
-        slot.wait(15)
-        raise
-    if code == SLOT_TAKEN and not result.exists():
-        log(f'no heavy slot within {SLOT_WAIT_SECONDS} s; left to the next run')
-        return None
-    recorded = load(result)
-    if code or not recorded:
-        recorded.setdefault('failed', []).append(f'clearing (exit {code})')
-        log(f'step failed: clearing: exit {code}')
-    return recorded
+            removed.append({'name': name, 'bytes': size})
+    if missed:
+        log(f'cut short by the time limit after {time.monotonic() - start:.0f} s, not done: {", ".join(missed)}')
 
 
 # ---------------------------------------------------------------- the inbox line
@@ -499,7 +486,7 @@ def deliver(text, settings):
 
 # ---------------------------------------------------------------- one run
 
-def run(home, folder, dry_run, lock):
+def run(home, folder, dry_run):
     steps, state_file = Steps(), folder / 'disk-keeper.json'
     before, total = disk(home)
     settings = steps.run('config', config, home, default={})
@@ -507,17 +494,15 @@ def run(home, folder, dry_run, lock):
     state = steps.run('state', load, state_file, default={})
     if dry_run:
         log(f'dry run: {gib(before)} free, work line {gib(work)}, alarm line {gib(alarm)}')
-        recorded = steps.run('clearing', clean_in_slot, folder, 0, True, lock)
-        return int(bool(steps.failed) or bool((recorded or {}).get('failed')))
+        steps.run('clearing', clean, home, folder, 0, True, steps, [])
+        return int(bool(steps.failed))
     after, removed = before, []
     if before >= work:
         log(f'{gib(before)} free, at or above the work line ({gib(work)})')
         state.pop('alarm', None)  # recovered: the next time below the alarm line is a new alarm
     else:
         log(f'{gib(before)} free, below the work line ({gib(work)})')
-        recorded = steps.run('clearing', clean_in_slot, folder, int(work + HEADROOM), False, lock) or {}
-        removed = recorded.get('removed', [])
-        steps.failed += recorded.get('failed', [])
+        steps.run('clearing', clean, home, folder, int(work + HEADROOM), False, steps, removed)
         after = disk(home)[0]
         log(f'{gib(after)} free after the run, {gib(sum(row["bytes"] for row in removed))} freed')
     now, pending = time.time(), state.get('pending', [])
@@ -543,7 +528,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--dry-run', action='store_true', help='stop after the previews; no removal, no inbox line')
     parser.add_argument('--interval-seconds', action='store_true', help='print the interval for the installer')
-    parser.add_argument('--clean-to', type=int, help=argparse.SUPPRESS)  # the child that runs inside the heavy slot
     args = parser.parse_args(argv)
     home = Path.home()
     if args.interval_seconds:
@@ -551,17 +535,15 @@ def main(argv=None):
         return 0
     folder = home / '.golems/fleet'
     folder.mkdir(parents=True, exist_ok=True)
-    if args.clean_to is not None:
-        clean(home, folder, args.clean_to, args.dry_run,
-              lambda removed, failed: save(folder / 'disk-keeper.result.json', {'removed': removed, 'failed': failed}))
-        return 0
+    # The kernel drops this lock when its owner ends, however it ends. No child gets the open file, so a child that
+    # outlives a killed run does not hold it either.
     with open(folder / 'disk-keeper.lock', 'w') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             log('another run is still going; nothing done')
             return 0
-        return run(home, folder, args.dry_run, lock)
+        return run(home, folder, args.dry_run)
 
 
 if __name__ == '__main__':

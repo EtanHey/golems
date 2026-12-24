@@ -23,6 +23,8 @@
 		<string>-B</string>
 		<string>@HOME@/.golems/current/scripts/fleet/disk-keeper.py</string>
 	</array>
+	<key>ProcessType</key>
+	<string>Background</string>
 	<key>StartInterval</key>
 	<integer>@DISK_KEEPER_SECONDS@</integer>
 	<key>StandardErrorPath</key>

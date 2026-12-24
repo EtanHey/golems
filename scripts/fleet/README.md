@@ -92,20 +92,24 @@ no model. launchd runs it every 30 minutes from the installed release
 | Alarm line | 40 GiB | 25 GiB |
 
 At or above the work line it logs one line and stops. Free space is `statvfs` `f_bfree`,
-which leaves out purgeable space. Below the line it takes one `heavy-run` slot (it waits at
-most 2 minutes, then leaves the work to the next run) and does this until free space is 10 GiB above the
+which leaves out purgeable space. Below the line it does this until free space is 10 GiB above the
 work line or 10 minutes have passed:
 
-1. It runs `uv cache prune` and `pnpm store prune`. Each is skipped while that tool is
-   running. For uv that is any uv process. For pnpm a process that only runs a script does not count.
+1. It runs `uv cache prune` and `pnpm store prune`, at most 3 minutes each. A running install
+   decides through the tool's own lock: nothing is forced, and the prune is left to the next run.
 2. It writes the candidates to a manifest and previews them with `scripts/guarded-remove`.
-   Caches go in one manifest, and each worktree's build output in its own. At most 5 of the
+   Caches go in one manifest, and each worktree's build output in its own. At most 3 of the
    10 minutes go to looking.
 3. It takes the ELIGIBLE rows, largest first. Each row gets a second manifest of its own,
    a preview, and an apply with that preview's id. One row at a time, because apply
    refuses its whole manifest when one row changed.
 
-A removal that has started is not cut off at 10 minutes. The slot tool ends it after 20.
+A removal that has started is not cut off at 10 minutes, but is stopped after 20. A run that ran
+out of time says so in its log and names what it did not get to.
+
+A removal is not a heavy job: the run takes no `heavy-run` slot and has no load limit, so a
+busy Mac is cleaned too. launchd runs it at background priority instead (`ProcessType`
+Background, `LowPriorityIO` and `Nice` in the plist).
 
 The remover decides what goes. The job offers only kinds `cache` and `build-output`:
 
@@ -140,8 +144,8 @@ be sent goes out with the next run. The same file can change the constants on th
 `intervalMinutes` is read by the installer, so install the job again after changing it.
 
 A step that fails is logged by name, and the free-space line still comes. Log, state, lock and
-manifests are `~/.golems/fleet/disk-keeper*`. The lock belongs to the kernel, so a killed
-run leaves none behind.
+manifests are `~/.golems/fleet/disk-keeper*`. The lock lets one run work at a time. The kernel
+drops it when its owner ends, so a dead run never blocks the next one.
 
 ```sh
 ~/.golems/current/scripts/fleet/disk-keeper.py --dry-run   # previews only, whatever the free space
@@ -153,7 +157,7 @@ The release must carry the script before the job is installed. `--status` says
 `its script is missing` when it does not.
 
 Tests: `python3 -m pytest scripts/tests/test_disk_keeper.py`, a synthetic home with the real
-remover and the real slot tool.
+remover.
 
 ## Worktree sweeper
 

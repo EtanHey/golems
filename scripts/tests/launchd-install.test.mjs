@@ -121,6 +121,9 @@ describe("launchd installer lifecycle (stubbed launchctl)", () => {
       expect(calls).toContain(`bootstrap ${domain} ${file}`);
       const plist = readFileSync(file, "utf8");
       expect(plist).toMatch(/<key>StartInterval<\/key>\s*<integer>1800<\/integer>/);
+      // It takes no heavy slot, so it must stay out of the way of real work.
+      expect(plist).toMatch(/<key>ProcessType<\/key>\s*<string>Background<\/string>/);
+      expect(plist).toMatch(/<key>LowPriorityIO<\/key>\s*<true\/>/);
       expect(plist).toContain(`<string>${join(home, ".golems/current/scripts/fleet/disk-keeper.py")}</string>`);
       expect(plist).not.toContain(repoRoot);
       expect(existsSync(join(home, ".golems/fleet"))).toBe(true);

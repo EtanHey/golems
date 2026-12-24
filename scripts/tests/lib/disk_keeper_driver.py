@@ -1,7 +1,7 @@
-"""Runs the real scripts/fleet/disk-keeper.py, and through it the real remover and slot tool, in a synthetic home.
+"""Runs the real scripts/fleet/disk-keeper.py, and through it the real remover, in a synthetic home.
 
 Three stand-ins only: free space (free.json in the fixture folder), the passwd home the remover asks for, and
-constants a test shortens. The keeper starts this file again as its child, so the stand-ins hold there too.
+constants a test shortens. The keeper starts the remover through this file, so the stand-ins hold there too.
 """
 import importlib.machinery
 import importlib.util
@@ -36,7 +36,6 @@ def keeper(argv):
     for name, value in json.loads((FIXTURE / 'constants.json').read_text()).items():
         assert hasattr(module, name), name
         setattr(module, name, value)
-    module.SELF = [*module.PYTHON, __file__]
     module.REMOVER = [*module.PYTHON, __file__, 'remover']
 
     def disk(home):

@@ -1,8 +1,7 @@
-"""scripts/fleet/disk-keeper.py in a synthetic home, with the real guarded-remove and the real heavy-run."""
+"""scripts/fleet/disk-keeper.py in a synthetic home, with the real guarded-remove."""
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -29,20 +28,16 @@ class DiskKeeperTests(unittest.TestCase):
         self.inbox = self.base / 'inbox.md'
         self.inbox.write_text('')
         self.tools = self.base / 'tools.log'
-        # No file is open anywhere, no tool is running, and nothing here reaches the network.
+        # No file is open anywhere, and nothing here reaches the network.
         self.stub('lsof', 'exit 1')
-        self.processes('/sbin/launchd')
         self.stub('gh', 'echo "[]"')
         self.stub('sysctl', 'echo "total = 4096.00M  used = 1536.00M  free = 2560.00M  (encrypted)"')
         for tool in ('uv', 'pnpm'):
             self.stub(tool, f'echo "{tool} $*" >> "{self.tools}"')
         self.env = {'PATH': f'{self.bin}{os.pathsep}{os.environ.get("PATH", "/usr/bin:/bin")}', 'HOME': str(self.home),
                     'LANG': 'C.UTF-8', 'TMPDIR': str(self.base), 'DISK_KEEPER_FIXTURE': str(self.base),
-                    'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
-                    # The slot itself is real. How busy the test machine is must not decide a test.
-                    'GOLEMS_HEAVY_MAX_LOAD': '99999', 'GOLEMS_HEAVY_MIN_FREE_GB': '0',
-                    'GOLEMS_HEAVY_POLL_SECONDS': '0.1'}
-        self.constants(POST_FREED=1, SLOT_WAIT_SECONDS=20, FOLDER_SECONDS=2)
+                    'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
+        self.constants(POST_FREED=1, FOLDER_SECONDS=2)
         self.config()
         self.free(50)
 
@@ -51,11 +46,6 @@ class DiskKeeperTests(unittest.TestCase):
         path = self.bin / name
         path.write_text(f'#!/bin/sh\n{body}\n')
         path.chmod(0o755)
-
-    def processes(self, *commands):
-        """What the keeper's process question answers. The slot tool's own questions reach the real ps."""
-        listed = '; '.join(f'echo "{command}"' for command in commands)
-        self.stub('ps', f'[ "$*" = "-axo args=" ] || exec /bin/ps "$@"\n{listed}')
 
     def constants(self, **values):
         (self.base / 'constants.json').write_text(json.dumps(values))
@@ -122,8 +112,19 @@ class DiskKeeperTests(unittest.TestCase):
     def posts(self):
         return [line for line in self.inbox.read_text().splitlines() if line]
 
-    def slots_held(self):
-        return [name for name in SLOTS if (self.home / name).exists()]
+    def start_stalled(self, hold):
+        """A run that stalls in the remover's first lsof question. Later questions are answered at once.
+        Returns the run and its remover's pid."""
+        started = self.base / 'started'
+        started.unlink(missing_ok=True)
+        self.stub('lsof', f'[ -s "{started}" ] && exit 1\necho $PPID > "{started}"\n{hold}\nexit 1')
+        first = subprocess.Popen(self.command(), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True)
+        self.addCleanup(first.stdout.close)
+        deadline = time.monotonic() + 30
+        while not (started.exists() and started.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return first, int(started.read_text())
 
     def rewind(self, hours):
         """Make the last alarm this many hours older."""
@@ -165,7 +166,7 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertFalse((tree / 'node_modules').exists(), out)
         self.assertTrue((tree / 'feat.txt').exists())
         self.assertTrue(yarn.exists() and secret.exists(), out)
-        self.assertRegex(out, r'REFUSED .* ~/Library/Caches/Yarn: cache path is not on the closed cache list')
+        self.assertRegex(out, r'REFUSED \(not measured\) cache ~/Library/Caches/Yarn: cache path is not on the closed cache list')
         self.assertEqual(self.tools.read_text().splitlines(), ['uv cache prune', 'pnpm store prune'])
         receipts = [json.loads(line) for line in
                     (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()]
@@ -219,11 +220,15 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertIn('tree or verdict changed since preview', out)
         self.assertEqual(self.posts(), [])
 
-    def test_a_running_install_skips_that_prune_only(self):
-        self.processes('/opt/x/uv sync', 'node /opt/x/pnpm.cjs run dev')
+    def test_a_running_install_decides_through_the_tools_own_lock(self):
+        self.stub('uv', f'echo "uv $* after $UV_LOCK_TIMEOUT" >> "{self.tools}"\n'
+                        'echo "error: Timeout (30s) when waiting for lock on the cache" >&2; exit 2')
+        self.constants(POST_FREED=1, FOLDER_SECONDS=2, PRUNE_SECONDS=3)
+        self.stub('pnpm', f'echo "pnpm $*" >> "{self.tools}"; exec sleep 30')  # waits for its lock without an end
         out = self.keep()
-        self.assertIn('uv: prune skipped', out)
-        self.assertEqual(self.tools.read_text().splitlines(), ['pnpm store prune'])
+        self.assertIn('uv: not pruned, a running uv holds its lock', out)
+        self.assertRegex(out, r'cut short by the time limit after \d+ s, not done: pnpm prune')
+        self.assertEqual(self.tools.read_text().splitlines(), ['uv cache prune after 30', 'pnpm store prune'])
 
     def test_dry_run_stops_after_the_preview(self):
         cache, tree = self.cache(), self.worktree()
@@ -235,45 +240,63 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertEqual(self.posts(), [])
         self.assertFalse((self.home / '.golems/fleet/disk-keeper.json').exists())
 
-    # ------------------------------------------------------------ slot, lock, kill
-    def test_a_busy_slot_leaves_cleanly_and_still_reports_free_space(self):
+    # ------------------------------------------------------------ busy Mac, time limit, lock, kill
+    def test_a_busy_mac_still_gets_cleaned(self):
         cache = self.cache()
-        for name in SLOTS:
+        for name in SLOTS:  # every heavy slot is taken, and any load at all is too much for the slot tool
             (self.home / name).mkdir()
-        self.constants(SLOT_WAIT_SECONDS=1, FOLDER_SECONDS=1)
-        self.free(20)
-        out = self.keep()
-        self.assertIn('no heavy slot within 1 s; left to the next run', out)
-        self.assertTrue(cache.exists())
-        self.assertEqual(len(self.posts()), 1)
-        self.assertIn('BELOW THE ALARM LINE', self.posts()[0])
-
-    def test_one_run_at_a_time_and_a_kill_leaves_no_lock(self):
-        cache, started = self.cache(), self.base / 'started'
-        self.stub('lsof', f'touch "{started}"; sleep 30; exit 1')
-        for sent in (signal.SIGTERM, signal.SIGKILL):
-            started.unlink(missing_ok=True)
-            first = subprocess.Popen(self.command(), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            self.addCleanup(first.stdout.close)
-            deadline = time.monotonic() + 30
-            while not started.exists() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            self.assertTrue(started.exists())
-            self.assertEqual(len(self.slots_held()), 1)
-            self.assertIn('another run is still going', self.keep())
-            os.kill(first.pid, sent)
-            first.wait(30)
-            if sent == signal.SIGKILL:  # the slot tool outlives it, keeps the lock while it works, then gives both back
-                self.assertIn('another run is still going', self.keep())
-                owner = (self.home / self.slots_held()[0] / 'owner').read_text()
-                os.kill(int(re.search(r'^pid=(\d+)$', owner, re.M)[1]), signal.SIGTERM)
-                while self.slots_held() and time.monotonic() < deadline + 30:
-                    time.sleep(0.05)
-            self.assertEqual(self.slots_held(), [])
-            self.assertTrue(cache.exists())
-        self.stub('lsof', 'exit 1')
+        self.env |= {'GOLEMS_HEAVY_MAX_LOAD': '0', 'GOLEMS_HEAVY_MIN_FREE_GB': '99999'}
         out = self.keep()
         self.assertFalse(cache.exists(), out)
+
+    def test_a_run_out_of_time_says_what_it_did_not_look_at(self):
+        cache, tree = self.cache(), self.worktree()
+        self.constants(FOLDER_SECONDS=1, LOOK_SECONDS=2)
+        self.stub('lsof', 'exec sleep 30')
+        self.free(20)
+        out = self.keep()
+        self.assertRegex(out, r'cut short by the time limit after \d+ s, not done: preview of caches, '
+                              r'(repository app|worktree ~/Gits/app/\.worktrees/feat)\n')
+        self.assertTrue(cache.exists() and (tree / 'node_modules').exists())
+        self.assertIn('BELOW THE ALARM LINE', self.posts()[0])
+        self.constants(FOLDER_SECONDS=1, CLEAN_SECONDS=0)
+        out = self.keep()
+        self.assertRegex(out, r'not done: uv prune, pnpm prune, caches, repository app\n')
+        self.assertTrue(cache.exists())
+
+    def test_a_removal_that_hangs_is_stopped_and_named(self):
+        cache = self.cache()
+        second = self.home / '.golems/fleet/disk-keeper.remove.json'  # written once the removal begins
+        self.stub('lsof', f'[ -e "{second}" ] && exec sleep 30\nexit 1')
+        self.constants(FOLDER_SECONDS=1, RUN_SECONDS=1)
+        out = self.keep()
+        self.assertRegex(out, r'cut short by the time limit after \d+ s, not done: removal of ~/\.npm/_cacache\n')
+        self.assertTrue(cache.exists())
+
+    def test_two_runs_at_once_one_works_and_one_leaves_cleanly(self):
+        cache, go = self.cache(), self.base / 'go'
+        first, _ = self.start_stalled(f'while [ ! -e "{go}" ]; do sleep 0.1; done')
+        out = self.keep()
+        self.assertEqual(len(out.splitlines()), 1, out)
+        self.assertIn('another run is still going; nothing done', out)
+        self.assertTrue(cache.exists())
+        go.touch()
+        out = first.communicate(timeout=60)[0]
+        self.assertEqual(first.returncode, 0, out)
+        self.assertFalse(cache.exists(), out)
+
+    def test_a_lock_left_by_a_dead_run_does_not_block(self):
+        for sent in (signal.SIGTERM, signal.SIGKILL):
+            cache = self.cache()
+            first, remover = self.start_stalled('exec sleep 60')
+            os.kill(first.pid, sent)
+            first.wait(30)
+            self.assertTrue(cache.exists() and (self.home / '.golems/fleet/disk-keeper.lock').exists())
+            if sent == signal.SIGKILL:  # the remover it had started outlives it, and does not block either
+                self.addCleanup(os.kill, remover, signal.SIGKILL)
+                os.kill(remover, 0)
+            out = self.keep()
+            self.assertFalse(cache.exists(), out)
 
     # ------------------------------------------------------------ the inbox line
     def test_the_line_names_what_was_freed_and_is_not_sent_for_less(self):
