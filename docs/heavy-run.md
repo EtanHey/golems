@@ -72,8 +72,8 @@ record to the host's heavy log before it frees the slot.
 If the alarm cannot offer a release command, ask the golems lead to inspect it.
 
 When a job ends but something of it cannot be stopped or verified, its slot stays held and a `HELD` line names
-the PIDs. The next waiter takes the slot by itself once they are gone. For a PID that is not the job's, add
-`--ignore-pids 123,456` to the release command, naming every PID still listed. See
+the PIDs. The next waiter takes the slot by itself once they are gone. If they are not the job's, paste the
+release command that the `HELD` and `WAIT` lines print. See
 [Held slots](../scripts/hooks/heavy-suite.md#held-slots).
 
 A process that left the session and hides its marker cannot be seen, as with

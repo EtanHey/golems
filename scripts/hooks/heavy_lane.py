@@ -1,4 +1,5 @@
 """Interoperate with lane mkdir slots. Never reclaim a foreign directory."""
+from contextlib import suppress
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -70,13 +71,13 @@ def holder_status(path):
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
             data = regular_read(directory, 'owner', 4096)
-            held = read_held(directory)
+            held = heavy_queue.read_held(directory, HELD)
         record = read_owner(io.StringIO(data.decode()))
         pid = int(record.get('pid', ''))
         status = heavy_queue.identity_status(pid, record.get('pid_start'))
         if status != 'live' and held is not None:
-            return (f"held, its last job is not fully gone: {heavy_queue.still_running(held) or 'clearing now'}; "
-                    f'{heavy_queue.IGNORE_HINT}: heavy-run --release-dead {path.name}')
+            running = heavy_queue.still_running(held, heavy_queue.release_command('heavy-run', path.name))
+            return f"held, its last job is not fully gone: {running or 'clearing now'}"
         return f'pid={pid}' if status == 'live' else f'{status} owner'
     except (OSError, ValueError):
         return 'unverified owner'
@@ -114,22 +115,7 @@ def slot_owner(directory):
 
 
 HELD, HELD_NEW = 'held', 'held.new'  # Beside `owner`: what a job that did not end cleanly left running.
-
-
-def read_held(directory):
-    """The slot's hold, or None without a readable one (then only the run receipt can free the dead slot)."""
-    try:
-        held = json.loads(regular_read(directory, HELD, heavy_queue.HELD_BYTES))
-    except (OSError, ValueError, RecursionError):
-        return None
-    return held if isinstance(held, dict) and isinstance(held.get('processes'), list) else None
-
-
-def write_held(directory, held):
-    fd = os.open(HELD_NEW, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-    with os.fdopen(fd, 'w') as stream:
-        json.dump(held, stream)
-    os.rename(HELD_NEW, HELD, src_dir_fd=directory, dst_dir_fd=directory)
+# Without a readable one, only the run receipt can free the dead slot.
 
 
 def receipt_birth(value):
@@ -201,11 +187,11 @@ def verify_dead_workload(home, name, owner, ignore=()):
     if wrapper != 'stale':
         raise RetryLater(f'wrapper identity is {wrapper}')
     with heavy_queue.open_fd(home / name, os.O_RDONLY | os.O_DIRECTORY) as directory:
-        held = read_held(directory)
+        held = heavy_queue.read_held(directory, HELD)
     if held is not None:
-        running = heavy_queue.still_running(held, ignore)
+        running = heavy_queue.still_running(held, heavy_queue.release_command('heavy-run', name), ignore)
         if running:
-            raise RetryLater(f'its job is not fully gone: {running}; {heavy_queue.IGNORE_HINT}')
+            raise RetryLater(f'its job is not fully gone: {running}')
         return
     if ignore:
         raise ValueError('--ignore-pids applies only to a slot held for processes its job left running')
@@ -493,6 +479,7 @@ class LaneSlot:
         self.lane, self.command, self.notice = lane, command, notice
         self.path = self.fd = self.identity = self.owner_identity = None
         self.record_written = False
+        self.left = None
         self.token = uuid.uuid4().hex
         self.pid_start = None
         self.host = watchdog.lane_host()
@@ -554,11 +541,9 @@ class LaneSlot:
                                             break
                                     queue.leave()
                                     break
-                                if self.path is None:
-                                    detail = withheld or 'lane slots occupied'
-                                    if now >= next_notice:
-                                        holders = [f'{path.name}: {holder_status(path)}' for path in paths]
-                                        detail = '; '.join([withheld, *holders] if withheld else holders)
+                                if self.path is None:  # In full on every look: the last one goes into the time-out line.
+                                    holders = [f'{path.name}: {holder_status(path)}' for path in paths]
+                                    detail = '; '.join([withheld, *holders] if withheld else holders)
                     # A slow inbox must not hold the queue lock that every waiter needs.
                     self.deliver(due, queue.directory)
                     if self.path is not None:
@@ -628,7 +613,7 @@ class LaneSlot:
         was killed) stays for `--release-dead`: nobody looked at what that job left."""
         try:
             with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
-                if read_held(directory) is None:
+                if heavy_queue.read_held(directory, HELD) is None:
                     return False
             free_dead(path, self.host, self.notice)
             return True
@@ -661,8 +646,23 @@ class LaneSlot:
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
-    def release(self, held=None):
-        """Free the slot, or leave it held when the job left something running (`held`)."""
+    def keep(self, held, final=True):
+        """What the job left running, or None. The job's runner calls this while a cancel can only wait."""
+        self.left = held  # From here on no release frees the slot, stored or not: `owner` keeps it.
+        if held is None:
+            with suppress(OSError): os.unlink(HELD, dir_fd=self.fd)
+        if held is None or not final: return
+        command = heavy_queue.release_command('heavy-run', self.path.name)
+        try: heavy_queue.write_held(self.fd, HELD, held)
+        except (OSError, ValueError) as error:
+            self.log_message(heavy_queue.unwritten_line(self.path.name, held, error, 'The slot stays taken, but no '
+                             f'waiter can take it by itself. Once those processes are gone, free it: {command}'))
+        else:
+            self.log_event('held')
+            self.log_message(heavy_queue.held_line(self.path.name, held, command))
+
+    def release(self):
+        """Free the slot, unless the job left something running."""
         if self.path is None: return
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
@@ -679,12 +679,7 @@ class LaneSlot:
                 if self.record_written and (record.get('token') != self.token or record.get('pid') != str(os.getpid())
                                             or record.get('pid_start') != self.pid_start):
                     self.notice('WARNING foreign lane owner; refusing release'); return
-                if held is not None:
-                    try: write_held(self.fd, held)
-                    finally:  # Without the file the slot stays held too, as a dead slot.
-                        self.log_event('held')
-                        self.log_message(heavy_queue.held_line(self.path.name, held, f'heavy-run --release-dead {self.path.name}'))
-                    return
+                if self.left is not None: return
                 os.unlink('owner', dir_fd=self.fd)
             self.path.rmdir()  # Never recursive: unknown files keep the directory in place.
             self.log_event('released')
@@ -698,8 +693,7 @@ class LaneSlot:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
-def run(lane, command, poll, deadline, execute, notice, left=()):
-    # `left` is filled by execute: what the job left running, if anything. See run_command.
+def run(lane, command, poll, deadline, execute, notice):
     slot, last, result, leaving = None, None, None, False
 
     def cancel(signum, frame):
@@ -720,13 +714,13 @@ def run(lane, command, poll, deadline, execute, notice, left=()):
                     signal.pthread_sigmask(signal.SIG_SETMASK, entry_mask)
                     slot = LaneSlot(lane, command, notice)
                     notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host} max_wait={max(0, deadline - time.monotonic()):.0f}")
-                    result = execute(slot.acquire(poll, deadline))
+                    result = execute(slot.acquire(poll, deadline), slot.keep)
                 finally:
-                    if slot is not None: slot.release(*left)
+                    if slot is not None: slot.release()
             finally:
                 # A cancel can cut the first release short before it has blocked signals. After a finished release
                 # this does nothing, even if the next holder already owns the path.
-                if slot is not None: slot.release(*left)
+                if slot is not None: slot.release()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             notice(f'lane admission failed: {error}')  # Inside the outer try: a cancel can land in this print too.
             result = 75

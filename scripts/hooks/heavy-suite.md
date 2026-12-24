@@ -197,9 +197,18 @@ A slot goes to the next job only when nothing of the last one is known to be run
 cleanup the wrapper looks once more at every process it had recorded for the job, by PID and birth, and at
 any other process in the job's session or with its marker. If nothing is left, the slot is freed as usual.
 Otherwise the wrapper exits with its normal status and leaves the slot **held**, with the PID and birth of
-each such process stored in it (lane slot: a file `held` beside `owner`; flock slot: `"state": "held"` in
-the slot record). It writes one `HELD slot=... pids=...` line to stderr, and for a lane slot also to the
-heavy log. A process that cannot be verified counts as running.
+every such process stored for it, however many there are (lane slot: a file `held` beside `owner`; flock
+slot: `heavy-suite.slotN.held` beside its lock file). It writes one `HELD slot=... pids=...` line to stderr,
+and for a lane slot also to the heavy log. A process that cannot be verified counts as running. If the
+cleanup itself breaks, every process the wrapper knew of goes into the hold.
+
+The hold is on disk before a second cancel can act. If it cannot be written, for example on a full disk, the
+wrapper prints `HOLD NOT WRITTEN` with the PIDs instead of `HELD`:
+
+- A lane slot stays taken as a dead slot. Free it with `--release-dead` once those processes are gone.
+- For a flock slot, a note written before the job started (`heavy-suite.slotN.first`) takes the hold's place.
+  It keeps the slot for processes in the job's session or with its marker. For any other one the line says
+  `The slot is NOT kept for pids=...`.
 
 A hold ends in one of three ways:
 
@@ -207,10 +216,16 @@ A hold ends in one of three ways:
   processes are gone. A reused PID has another birth, so it holds nothing; neither does an entry that names
   no process. An entry whose birth could never be read holds for as long as its PID is in use.
 - **You stop the processes** named in the `HELD` or `WAIT` line, if they are the job's.
-- **You give the slot up** although they run, for a process that is not the job's:
-  `heavy-run --release-dead .m1-heavy.lock --ignore-pids 123,456`, or for a flock slot
-  `heavy-suite.py --release-dead 0 --ignore-pids 123,456`. It refuses until every PID still there is named,
-  and a lane release writes the ignored PIDs to the heavy log.
+- **You give the slot up** although they run, for processes that are not the job's. The `HELD` line, the
+  `WAIT` lines and the time-out line of a waiting job all print the command: `--release-dead SLOT
+  --ignore-pids 123,456` with the full paths, every PID still there and, where one is set, `GOLEMS_HEAVY_LOCK`.
+  Paste it as printed. It refuses until every PID still there is named, and then prints the command again
+  with the new ones. A lane release writes the ignored PIDs to the heavy log.
+
+A long-lived server started inside a heavy job is stopped with the job, so start it outside.
+
+On macOS the marker of Apple's own programs, such as `/bin/sh` and `/bin/sleep`, cannot be read. One of
+those that left the job's session before any scan saw it is therefore missed, and the slot is freed.
 
 A held lane slot also gets the dead-slot alarm after an hour. If its `held` file is missing or unreadable, it
 is an ordinary dead slot, which `--release-dead` frees through the run receipt. An older installed release
