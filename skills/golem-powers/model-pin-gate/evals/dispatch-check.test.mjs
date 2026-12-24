@@ -345,6 +345,50 @@ test("a fence closes only on the same mark, as long or longer, with nothing afte
   refuses(task("``` a`b", "Kind: speed"), STEP_ASK); // a backtick in the info string: not a fence
 });
 
+test("an indented fence mark, and a fence inside a list, are read as Markdown reads them", () => {
+  const task = (...lines) => ({ task: `${lines.join("\n")}\n${REPORT}`, role: "implementation" });
+  // Four columns, or a tab, before the mark: it is text inside the fence, not its end.
+  for (const inner of ["    ~~~", "\t~~~", "  \t~~~"]) {
+    refuses(task("Kind: speed", "~~~md", inner, STEP, EQUAL, "~~~"), STEP_ASK, EQUAL_ASK);
+    expect(notes(task("~~~", inner, "Kind: speed", "~~~"))).toContain(NO_KIND);
+    refuses(task(inner, "Kind: speed"), STEP_ASK); // and it opens none
+  }
+  refuses(task("   ~~~", "x", "   ~~~", "Kind: speed"), STEP_ASK); // three columns still do
+  // A list inside a list, and a list fence that ends with its item.
+  for (const mark of ["- - ", "1. - ", "- "]) {
+    expect(notes(task(`${mark}~~~md`, "    Kind: speed", "    ~~~"))).toContain(NO_KIND);
+    refuses(task("Kind: defect", "", `${mark}~~~md`, `    ${STEP}`, `    ${EQUAL}`, "    ~~~"), STEP_ASK, EQUAL_ASK);
+    refuses(task(`${mark}~~~md`, "  example", "", "Kind: speed"), STEP_ASK);
+    refuses(task(`${mark}text`, "", "  ~~~", "  example", "", "Kind: speed"), STEP_ASK);
+  }
+  // After the list, an indented fence is a fence of its own again.
+  expect(notes(task("- text", "", "Plain text.", "", "  ~~~", "Kind: speed", "  ~~~"))).toContain(NO_KIND);
+});
+
+test("a label counts only at the start of its line, and the refusal says so", () => {
+  const task = (...lines) => ({ task: `${lines.join("\n")}\n${REPORT}`, role: "implementation" });
+  expect(notes(task("  Kind: speed"))).toContain(NO_KIND);
+  refuses(task("Kind: speed", `  ${STEP}`, EQUAL), STEP_ASK, "at the start of a line");
+  refuses(task("Kind: speed", `  ${STEP}`, `  ${EQUAL}`), "these lines, each at the start of a line,");
+  allows(task("- Kind: speed", `- ${STEP}`, `- ${EQUAL}`));
+});
+
+test("a task that follows plain words, not a file, gets the note; an unclear name stays quiet", () => {
+  const says = (text) => notes({ task: `${text}\n${REPORT}`, role: "implementation" });
+  for (const prose of ["Read and follow the checklist.", "Read and follow the checklist. Then build it.", "Read and follow the steps below\n"]) {
+    expect(says(prose)).toContain(NO_KIND);
+  }
+  for (const unclear of [
+    `Read and follow the brief ${GONE}, then build.`,
+    "Read and follow the plan in\n/plans/a.md first.",
+    "Read and follow brief.md.",
+    "Read and follow `brief`.",
+    `Read and follow the checklist. Read and follow ${GONE}, too.`,
+  ]) {
+    expect(says(unclear)).not.toContain(NO_KIND);
+  }
+});
+
 test("real text in a field has a letter or digit in any script", () => {
   for (const bad of ["-", "—", "--", "*", "?!"]) {
     refuses({ task: `Kind: speed\nStep 0: ${bad}\nEqual output: ${bad}\n${REPORT}`, role: "implementation" }, STEP_ASK, EQUAL_ASK);

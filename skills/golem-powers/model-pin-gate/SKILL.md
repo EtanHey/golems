@@ -69,7 +69,7 @@ The same hook checks every T3 `delegate_task` call (`src/dispatch-check.mjs`). I
 | the target is Codex (`driverKind` `codex`, or an instance id `codex` or `codex-*`) with no `serviceTier` | refused |
 | the task says `Read and follow <absolute path>.md`, has no `target.environmentId`, and that file does not exist here | refused |
 | neither the task nor its brief, when the hook can read it, says where to report, or `title` has no seat prefix | one-line note to the calling agent, never refused |
-| a `Kind: speed` or `Kind: defect` line, outside code fences, with no real `Step 0:` (what is measured on the unmodified code first) or `Equal output:` (how unchanged output is shown) line; no `Kind:` line on a `role: "implementation"` call is only a note | refused; never asked of `role: "review"`. Task and brief lines count together; with a brief it can't read, only a kind stated in the task is judged |
+| a `Kind: speed` or `Kind: defect` line, at the start of a line and outside code fences, with no real `Step 0:` (what is measured on the unmodified code first) or `Equal output:` (how unchanged output is shown) line; no `Kind:` line on a `role: "implementation"` call is only a note | refused; never asked of `role: "review"`. Task and brief lines count together; with a brief it can't read, only a kind stated in the task is judged |
 
 A refusal names the field and the value to pass.
 

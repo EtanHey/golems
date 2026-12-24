@@ -23,6 +23,9 @@ const STARTS_SENTENCE = /[.!?][ \t]+(?:Read|First,? read)$/;
 // "ONLY if it exists".
 const PATH_THEN_END =
   /(?:([`"'])(\/[^`"'\n]+\.md)\1|(\/[^\s`"']+?\.md))(?=\.(?:\s|$)|[ \t\r]*(?:$|\n[ \t\r]*(?:\n|$)))/y;
+// Words up to a full stop, a blank line or the end, with nothing that could
+// name a file: "the checklist.", not "the plan in /a/b.md" or "brief.md".
+const PLAIN_WORDS = /^[^\n/\\.<>{}$`"']*(?:\.(?=\s|$)|\n[ \t\r]*(?:\n|$)|$)/;
 const UNCLEAR_PATH = /[<>{}$*?\\|,]|\.\.\./; // a placeholder, or a list of paths
 // Only ever turns a refusal into an allow: the worker may make the file first.
 const MAKES_A_FILE = /\b(?:creat|writ|wrote|sav(?:e|ing)|generat)/i;
@@ -149,28 +152,37 @@ function labelled(line, at) {
   return [label, line.slice(at)];
 }
 
-// { kind, "step 0", "equal output" } from the lines of each text, outside code
-// fences. Two valid kinds: speed or defect beats other. A Step 0 or Equal output
-// line counts once one of them has real text.
+// { kind, "step 0", "equal output" } from the lines of each text. A label counts
+// only at the very start of a line, after at most one list mark, and outside a
+// code fence. An indented line never counts, so a fence inside a list needs no
+// tracking: its text is indented, and an unindented line ends the list. Two valid
+// kinds: speed or defect beats other. A Step 0 or Equal output line counts once
+// one of them has real text.
 function measureLines(texts) {
   const found = { kind: null, "step 0": false, "equal output": false };
   for (const text of texts) {
     let fence = null;
+    let inList = false;
     for (const line of text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/)) {
       const indent = skipBlanks(line, 0);
+      // A fence mark stands at most three columns in; a tab is four.
+      const near = indent <= 3 && !line.slice(0, indent).includes("\t");
       if (fence) {
         // Closes only on the same mark, at least as long, with nothing after it.
-        const close = fenceAt(line, indent);
+        const close = near ? fenceAt(line, indent) : null;
         if (close && close.char === fence.char && close.length >= fence.length && skipBlanks(close.rest, 0) === close.rest.length) fence = null;
         continue;
       }
-      const start = afterListMark(line, indent);
-      const open = fenceAt(line, start);
+      if (indent === line.length) continue;
+      const start = near ? afterListMark(line, indent) : indent;
+      if (start !== indent) inList = true;
+      else if (indent === 0) inList = false;
+      const open = near && !inList ? fenceAt(line, indent) : null;
       if (open && !(open.char === "`" && open.rest.includes("`"))) {
         fence = open;
         continue;
       }
-      const match = labelled(line, start);
+      const match = indent === 0 ? labelled(line, start) : null;
       if (!match) continue;
       const [label, raw] = match;
       if (label === "kind") {
@@ -187,13 +199,21 @@ function measureLines(texts) {
   return found;
 }
 
+// True when "Read and follow" may name a file this hook could not settle.
+function mayNameAFile(task) {
+  const phrase = FOLLOW.exec(task);
+  if (!phrase) return false;
+  const rest = task.slice(phrase.index + phrase[0].length);
+  return FOLLOW.test(rest) || !PLAIN_WORDS.test(rest);
+}
+
 // A speed or defect brief asks for its measurement first and for the check that
 // the output stays the same. Lines from the task and a brief read here count
 // together; when a named brief can't be read, only a task that states its kind
 // is judged. A review is never asked.
 function checkMeasureFirst(input, task, brief, briefText, result) {
   if (input.role === "review") return;
-  const readAll = !FOLLOW.test(task) || briefText != null;
+  const readAll = briefText != null || !mayNameAFile(task);
   const found = measureLines(briefText != null ? [task, briefText] : [task]);
   if (found.kind === "speed" || found.kind === "defect") {
     const missing = ["step 0", "equal output"].filter((label) => !found[label]);
@@ -201,7 +221,7 @@ function checkMeasureFirst(input, task, brief, briefText, result) {
     const where = briefText != null ? `the brief ${brief.path}` : "the task";
     const hint = readAll ? "" : " (its brief can't be read here, so put them in the task)";
     result.refusals.push(
-      `${where} says Kind: ${found.kind} but has no ${missing.map((l) => ASKS_FOR[l]).join(" and no ")}, or only a placeholder. Add ${missing.length === 2 ? "these lines" : "this line"} to ${where}${hint}.`,
+      `${where} says Kind: ${found.kind} but has no ${missing.map((l) => ASKS_FOR[l]).join(" and no ")}, or only a placeholder. Add ${missing.length === 2 ? "these lines, each at the start of a line," : "it at the start of a line"} to ${where}${hint}.`,
     );
   } else if (found.kind === null && readAll && input.role === "implementation") {
     result.notes.push("neither the task nor its brief has a Kind: line (speed, defect or other); a speed or defect brief also carries Step 0: and Equal output:");
