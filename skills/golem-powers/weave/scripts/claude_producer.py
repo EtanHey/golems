@@ -260,7 +260,7 @@ def validate_blocks(row, n, links):
             need(kind == "text" and label(block.get("text")), "unsupported_block")
 
 
-def project(unit, copy, old, cwd, counts):
+def project(unit, copy, old, cwd, counts, *, history=None):
     sid, native = old["session_id"], unit["is_native"]
     cutoff = condense.utc(unit["as_of"])
     path_parent = condense.claude_parent(Path(copy["src"]))
@@ -296,7 +296,7 @@ def project(unit, copy, old, cwd, counts):
                 continue
             need(condense.utc(row["timestamp"]) < cutoff, "cutoff")
             pending = False
-            need(row.get("cwd", cwd) == cwd, "other_cwd")
+            need(row.get("cwd", cwd) == cwd if history is None else history.observe(row, n), "other_cwd")
             if isinstance(typ, str) and typ in SKIP_TYPES:
                 if typ in SKIP_VALIDATORS:
                     texts.update(SKIP_VALIDATORS[typ](row) or ())
@@ -427,12 +427,12 @@ def pack(work, src):
 
 def produce(work, info, counts):
     unit, copy, old, inventory = select(info)
-    projected, links = project(unit, copy, old, info["cwd"], counts)
+    projected, links, folders = project_pin(unit, copy, old, info, counts)
     src = source_for(info["unit"], projected, links)
     checks = dict(unit=info["unit"], unit_id_sha256=sha(unit["unit_id"].encode()),
                   kinds=dict(Counter(r[3] for r in projected)), flags=[], input_sha256=inventory,
                   decoder=info["scripts"]["domain_source.py"], selector=info["scripts"]["condense.py"],
-                  **counts)
+                  **counts, **folders)
     check_sha = save(work / "checks.json", checks)
     bodies = work / "event-bodies.txt"
     write_private(bodies, b"".join(r[5].encode() + b"\n" for r in projected))
@@ -803,6 +803,38 @@ def parse_options(args):
         if len(rest) == 3 or rest == ["--counts"]:
             return rest, dict(name_unlisted_types=True, name_api_fields=True)
     return args, {}
+
+
+class FolderHistory:
+    """Only explicit dated observations establish a move. Never add paths to public counts."""
+
+    def __init__(self):
+        self.previous = None
+        self.rows = Counter()
+        self.moves = []
+
+    def observe(self, row, line):
+        if "cwd" not in row:
+            return True
+        cwd = row["cwd"]
+        if (not isinstance(cwd, str) or not cwd.startswith("/") or ".." in Path(cwd).parts
+                or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", cwd)):
+            return False
+        if self.previous is not None and cwd != self.previous:
+            self.moves.append({"line": line, "from": self.previous, "to": cwd})
+        self.rows[cwd] += 1
+        self.previous = cwd
+        return True
+
+
+def project_pin(unit, copy, old, info, counts):
+    need("folders" not in info or info["folders"] == "any", "scope")
+    history = FolderHistory() if "folders" in info else None
+    projected, links = project(unit, copy, old, info["cwd"], counts, history=history)
+    if history is not None and history.rows:
+        need(info["cwd"] in history.rows, "other_cwd")
+    private = {} if history is None else dict(moves=history.moves, folder_rows=history.rows)
+    return projected, links, private
 
 
 if __name__ == "__main__":
