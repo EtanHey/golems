@@ -2191,8 +2191,8 @@ def tracked_inside(target):
 def compiler_products(target):
     """The names the compiler gives its files (SOURCE_PRODUCTS) for the source files Git tracks in the checkout around
     target, a folder in a .build.noindex that sits at the checkout's top (decide_build_output). A name counts only
-    through such a source: an untracked one, or a tracked link, gives none. A Git error refuses. Package checkouts
-    inside the folder give no names: a clone there has a .git, which refuses the row anyway."""
+    through such a source: an untracked one, a tracked link, or a path in an unresolved merge gives none. A Git error
+    refuses. Package checkouts inside the folder give no names: a clone there has a .git, which refuses the row."""
     try:
         listed = ask_git(target.parent.parent, 'ls-files', '-z', '--stage').stdout
     except Refused as error:
@@ -2200,9 +2200,11 @@ def compiler_products(target):
                       'database') from None
     names = set()
     for row in os.fsdecode(listed).split('\0')[:-1]:
-        about, path = row.split('\t', 1)  # <mode> <object> <stage>, then the path; a regular file's mode is 100...
+        about, path = row.split('\t', 1)
+        # A regular file's mode is 100...; stages 1 to 3 are an unfinished merge's versions, maybe of a file now gone.
+        mode, _, stage = about.split(' ')
         source, ending = os.path.splitext(path.rsplit('/', 1)[-1])
-        if about.startswith('100'):
+        if mode.startswith('100') and stage == '0':
             names.update(source + product for product in SOURCE_PRODUCTS.get(ending, ()))
     return names
 

@@ -6763,7 +6763,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             ('deeper', f'{at}/copied/{name}.o', None),
             ('another first folder', at.replace('out/', 'plugins/', 1) + f'/{name}.o', None),
             ('another configuration', at.replace('/Debug/', '/Mine/') + f'/{name}.o', None),
-            ('a target folder without .build', at.replace('-p.build', '-p') + f'/{name}.o', None),
+            ('a project folder without .build', at.replace('VoiceBar.build', 'VoiceBar') + f'/{name}.o', None),
+            ('a target folder without .build',at.replace('-p.build', '-p') + f'/{name}.o', None),
             ('another architecture', at.replace('arm64', 'notes') + f'/{name}.o', None),
             # A name no tracked source has, and a wrong ending.
             ('no such source', f'{at}/OtherTokenTests.o', None),
@@ -6784,8 +6785,26 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 folder = self.compiled_folder(sources=(f'{name}.swift', *(sources or ())), products=[rel])
                 self.assert_refused(self.entry(folder), f'contains secret ({rel})')
 
+    def unfinished_merge(self):
+        """GlyphTokenTests.swift as an unresolved conflict: a regular file in the merge base (stage 1), a link on our
+        side (stage 2) and in the checkout, and no stage 0."""
+        repo, source = self.noindex_repo(), 'flow-bar/Tests/GlyphTokenTests.swift'
+
+        def git(*args, text=None):
+            return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True, input=text,
+                                  env=self.module.git_env()).stdout
+        base = git('hash-object', '-w', source).strip()
+        ours = git('hash-object', '-w', '--stdin', text='Other.swift').strip()
+        git('rm', '-q', '--cached', source)
+        (repo / source).unlink()
+        os.symlink('Other.swift', repo / source)
+        git('update-index', '--index-info', text=f'100644 {base} 1\t{source}\n120000 {ours} 2\t{source}\n')
+        self.assertEqual([row.split()[::2] for row in git('ls-files', '--stage', source).splitlines()],
+                         [['100644', '1'], ['120000', '2']])
+
     def test_compiler_product_must_be_a_file_with_a_source_git_tracks(self):
         product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+        certificate = 'out/Products/Debug/cacert.pem'
 
         def link(folder, repo):
             (folder / product).unlink()
@@ -6813,7 +6832,15 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         def credential(folder, repo):
             (folder / product).write_bytes(b'\0' + self.KEY_PEM)
 
+        def conflict(folder, repo):
+            self.unfinished_merge()
+
+        def cleared_by_another_rule(folder, repo):  # certificates alone pass in a .build, never here
+            self.put_tree(folder, {certificate: self.pem(self.certificate_der())})
+
         cases = [
+            (conflict, f'contains secret ({product})'),
+            (cleared_by_another_rule, f'contains secret ({certificate})'),
             (link, f'contains secret ({product})'), (directory, f'contains secret ({product})'),
             (untracked, f'contains secret ({product})'), (tracked_link, f'contains secret ({product})'),
             (model, f'contains model ({self.PRODUCTS}/GlyphTokenTests.onnx)'),
@@ -6864,6 +6891,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             path.write_text('PRODUCT')  # same size, and the time stamp is put back
             os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         for change, late in ((untrack, 'Git no longer tracks the source file of GlyphTokenTests.d'),
+                             (self.unfinished_merge, 'Git no longer tracks the source file of GlyphTokenTests.d'),
                              (rewrite, f'{product} is not the entry that was checked')):
             with self.subTest(change.__name__):
                 self.new_home(f'again-{change.__name__}')
@@ -6876,7 +6904,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
                 self.assertIn('nothing removed', applied.stderr)
                 self.assertTrue((folder / product).exists())
-                # The same change after apply's own first pass, right before the removal.
+            with self.subTest(change.__name__, late=True):  # after apply's own first pass, right before the removal
                 self.new_home(f'late-{change.__name__}')
                 folder = self.compiled_folder()
                 self.assert_kept(self.entry(folder), self.during_removal(self.module, 'unused', 1, change), late)

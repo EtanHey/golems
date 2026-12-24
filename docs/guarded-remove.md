@@ -303,8 +303,9 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
       where the Swift Build backend writes it;
     - Git tracks, in the checkout around the folder, a regular source file with that name and an ending that
       compiles to this one. A `.swift` file gives `.d`, `.dia`, `.o`, `.swiftconstvalues` and `.swiftdeps`; a `.c`,
-      `.cc`, `.cpp`, `.cxx`, `.m` or `.mm` file gives `.d`, `.dia`, `.o` and `.o.scan`. Upper and lower case count.
-      An untracked source or a tracked link does not, and a Git error refuses the row;
+      `.cc`, `.cpp`, `.cxx`, `.m` or `.mm` file gives `.d`, `.dia`, `.o` and `.o.scan`.
+      Names and endings match in exact case. An untracked source, a tracked link and a source with an unresolved
+      merge conflict do not count, and a Git error refuses the row;
     - it is not a never-exempt name (`.env*`, `id_rsa*`, … [below](#names-judged-by-place-build-output-and-cache)).
 
     Such a file also gets the credential scan of the name rules and is bound from preview to unlink like any file
