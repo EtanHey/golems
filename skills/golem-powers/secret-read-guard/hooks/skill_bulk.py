@@ -159,12 +159,10 @@ def note(ctx, cmd, args, files, paths_of, redirects, depth):
         if shape is None:
             return
         kind, count, from_start = shape
-        whole = []
-        for path in real:
+        whole = real if from_start and count <= 1 else []
+        for path in () if from_start else real:
             size = _size(path) if kind == "bytes" else _line_count(path)
-            if size is None:
-                continue
-            if (from_start and count <= 1) or (not from_start and size <= count):
+            if size is not None and size <= count:
                 whole.append(path)
     elif cmd in ("sed", "gsed"):
         shape = _sed(args)
@@ -173,13 +171,13 @@ def note(ctx, cmd, args, files, paths_of, redirects, depth):
         end, separate = shape
         if others and end is not None and not separate:
             return  # one line range runs over all inputs, and not all are known
-        whole, used = [], 0
-        for path in real:
+        whole, used = (real if end is None else []), 0
+        for path in () if end is None else real:
             lines = _line_count(path)
             if lines is None:
                 return
             used = lines if separate else used + lines
-            if end is None or used <= end:
+            if used <= end:
                 whole.append(path)
     else:
         return
