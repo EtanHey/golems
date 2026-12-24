@@ -86,42 +86,101 @@ function readBrief(path) {
   }
 }
 
-// A line `Kind:`, `Step 0:` or `Equal output:` outside code fences; a list mark
-// or bold around the label is allowed. \2 is empty when there is no bold.
-const LABEL = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?((\*\*|__)?(kind|step 0|equal output)[ \t]*(?:\2[ \t]*:|:[ \t]*\2))(.*)$/i;
-const FENCE = /^[ \t]*(`{3,}|~{3,})/;
-const KIND_WORD = /^[*_`]*(speed|defect|other)\b/i;
+// Lines are read by hand, one pass each, so no run of spaces or marks is scanned twice.
+const LABELS = ["kind", "step 0", "equal output"];
+const KINDS = new Set(["speed", "defect", "other"]);
 const PLACEHOLDER = /^(?:<[^>]*>|tbd|todo|\.\.\.|…)[.!]*$/i;
+const REAL_TEXT = /[\p{L}\p{N}]/u;
 const ASKS_FOR = {
   "step 0": "Step 0: (what the worker measures or reproduces on the unmodified code before the first edit)",
   "equal output": "Equal output: (how the worker shows that what should not change did not)",
 };
 
-// { kind, "step 0", "equal output" } from the lines of each text. Two valid
-// kinds: speed or defect beats other. A Step 0 or Equal output line counts once
-// one of them has real text.
+const isBlank = (c) => c === " " || c === "\t";
+const isMark = (c) => isBlank(c) || c === "*" || c === "_" || c === "`";
+
+function skipBlanks(line, at) {
+  while (at < line.length && isBlank(line[at])) at += 1;
+  return at;
+}
+
+// Where the text after a list mark (-, *, +, 1. or 1)) and its blank starts, or `at`.
+function afterListMark(line, at) {
+  let end = at;
+  if ("-*+".includes(line[end] ?? "x")) end += 1;
+  else {
+    while (end < line.length && line[end] >= "0" && line[end] <= "9") end += 1;
+    if (end === at || (line[end] !== "." && line[end] !== ")")) return at;
+    end += 1;
+  }
+  return end < line.length && isBlank(line[end]) ? skipBlanks(line, end) : at;
+}
+
+// The run of ``` or ~~~ at `at`, as { char, length, rest }, or null.
+function fenceAt(line, at) {
+  const char = line[at];
+  if (char !== "`" && char !== "~") return null;
+  let end = at;
+  while (line[end] === char) end += 1;
+  return end - at >= 3 ? { char, length: end - at, rest: line.slice(end) } : null;
+}
+
+// Spaces, bold and code marks off both ends, one pass each.
+function stripMarks(value) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isMark(value[start])) start += 1;
+  while (end > start && isMark(value[end - 1])) end -= 1;
+  return value.slice(start, end);
+}
+
+// [label, value] when the line, from `at`, is `Label:`, `**Label:**` or
+// `**Label**:` (or with __), else null.
+function labelled(line, at) {
+  const bold = line.startsWith("**", at) || line.startsWith("__", at) ? line.slice(at, at + 2) : "";
+  at += bold.length;
+  const label = LABELS.find((name) => line.slice(at, at + name.length).toLowerCase() === name);
+  if (!label) return null;
+  at = skipBlanks(line, at + label.length);
+  if (bold && line.startsWith(bold, at)) at = skipBlanks(line, at + bold.length);
+  if (line[at] !== ":") return null;
+  at += 1;
+  if (bold && line.startsWith(bold, skipBlanks(line, at))) at = skipBlanks(line, at) + bold.length;
+  return [label, line.slice(at)];
+}
+
+// { kind, "step 0", "equal output" } from the lines of each text, outside code
+// fences. Two valid kinds: speed or defect beats other. A Step 0 or Equal output
+// line counts once one of them has real text.
 function measureLines(texts) {
   const found = { kind: null, "step 0": false, "equal output": false };
   for (const text of texts) {
     let fence = null;
-    for (const line of text.split(/\r?\n/)) {
-      const marker = FENCE.exec(line)?.[1];
-      if (marker) {
-        if (!fence) fence = marker;
-        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+    for (const line of text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/)) {
+      const indent = skipBlanks(line, 0);
+      if (fence) {
+        // Closes only on the same mark, at least as long, with nothing after it.
+        const close = fenceAt(line, indent);
+        if (close && close.char === fence.char && close.length >= fence.length && skipBlanks(close.rest, 0) === close.rest.length) fence = null;
         continue;
       }
-      if (fence) continue;
-      const match = LABEL.exec(line);
+      const start = afterListMark(line, indent);
+      const open = fenceAt(line, start);
+      if (open && !(open.char === "`" && open.rest.includes("`"))) {
+        fence = open;
+        continue;
+      }
+      const match = labelled(line, start);
       if (!match) continue;
-      const label = match[3].toLowerCase();
-      const value = match[4].trim();
+      const [label, raw] = match;
       if (label === "kind") {
-        const kind = KIND_WORD.exec(value)?.[1].toLowerCase();
-        if (kind && (found.kind === null || found.kind === "other")) found.kind = kind;
+        let value = stripMarks(raw);
+        if (value.endsWith(".")) value = stripMarks(value.slice(0, -1));
+        const kind = value.toLowerCase();
+        if (KINDS.has(kind) && (found.kind === null || found.kind === "other")) found.kind = kind;
       } else {
-        const bare = value.replace(/^[*_`\s]+|[*_`\s]+$/g, "");
-        if (bare && !PLACEHOLDER.test(bare)) found[label] = true;
+        const bare = stripMarks(raw);
+        if (REAL_TEXT.test(bare) && !PLACEHOLDER.test(bare)) found[label] = true;
       }
     }
   }

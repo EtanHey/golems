@@ -296,3 +296,58 @@ test("the kind rule never hides an older refusal", () => {
   expect(reason.match(/DISPATCH-CHECK/g)).toHaveLength(1);
   refuses({ task: `Read and follow ${GONE}. Kind: speed`, role: "implementation" }, GONE);
 });
+
+test("a long run of spaces in a field is read in linear time and keeps an older refusal", () => {
+  const fast = { target: { ...CLAUDE, options: { effort: "medium", fastMode: true } } };
+  const field = (spaces) => `Kind: defect\nStep 0: baseline${" ".repeat(spaces)}test\n${EQUAL}\n`;
+  const pad = (text) => text + "Some text.\n".repeat(Math.floor((250 * 1024 - text.length) / 11));
+  const short = briefOf("spaces-short.md", pad(field(1)));
+  const long = briefOf("spaces-long.md", pad(field(200_000)));
+  const timed = (input) => {
+    const started = performance.now();
+    const reason = refuses({ ...fast, ...input }, "fastMode");
+    return [performance.now() - started, reason];
+  };
+  timed(via(short)); // warm up
+  const [base] = timed(via(short));
+  const [took, reason] = timed(via(long));
+  expect(reason).not.toContain(STEP_ASK);
+  expect(took - base).toBeLessThan(100);
+  // the same field in the task
+  const [inTask] = timed({ role: "implementation", task: `${field(200_000)}${REPORT}` });
+  expect(inTask - base).toBeLessThan(100);
+});
+
+test("the whole kind value decides", () => {
+  for (const value of ["speed-sample", "defect.created", "speed of delivery", "speed | kph", "speedy", "other things"]) {
+    expect(notes({ task: `Kind: ${value}\n${REPORT}`, role: "implementation" })).toContain(NO_KIND);
+  }
+  for (const value of ["__defect__", "**speed**", "`speed`", "speed.", "**Defect**.", "  speed  "]) {
+    refuses({ task: `Kind: ${value}\n${REPORT}`, role: "implementation" }, STEP_ASK);
+  }
+  // a byte-order mark before the first line, and a lone CR as a line end
+  refuses(via(file("bom.md", `\uFEFFKind: speed\n${REPORT}\n`)), STEP_ASK);
+  refuses({ task: `Kind: speed\r${REPORT}`, role: "implementation" }, STEP_ASK);
+  allows({ task: `Kind: speed\r${STEP}\r${EQUAL}\r${REPORT}`, role: "implementation" });
+});
+
+test("a fence closes only on the same mark, as long or longer, with nothing after it", () => {
+  const task = (...lines) => ({ task: `${lines.join("\n")}\n${REPORT}`, role: "implementation" });
+  expect(notes(task("~~~md", "~~~js", "Kind: speed", "~~~", "~~~"))).toContain(NO_KIND);
+  refuses(task("Kind: defect", "~~~md", "~~~js", "Step 0: example", "Equal output: example", "~~~", "~~~"), STEP_ASK, EQUAL_ASK);
+  expect(notes(task("- ~~~text", "  Kind: speed", "  ~~~"))).toContain(NO_KIND);
+  expect(notes(task("1. ```js", "   Kind: speed", "   ```"))).toContain(NO_KIND);
+  expect(notes(task("````", "```", "Kind: speed", "````"))).toContain(NO_KIND); // shorter does not close
+  expect(notes(task("```", "~~~", "Kind: speed", "```"))).toContain(NO_KIND); // other mark does not close
+  refuses(task("~~~", "x", "~~~~", "Kind: speed"), STEP_ASK); // longer closes
+  refuses(task("```", "x", "```   ", "Kind: speed"), STEP_ASK); // trailing spaces close
+  refuses(task("- ~~~text", "  x", "  ~~~", "Kind: speed"), STEP_ASK);
+  refuses(task("``` a`b", "Kind: speed"), STEP_ASK); // a backtick in the info string: not a fence
+});
+
+test("real text in a field has a letter or digit in any script", () => {
+  for (const bad of ["-", "—", "--", "*", "?!"]) {
+    refuses({ task: `Kind: speed\nStep 0: ${bad}\nEqual output: ${bad}\n${REPORT}`, role: "implementation" }, STEP_ASK, EQUAL_ASK);
+  }
+  allows({ task: `Kind: speed\nStep 0: מדידה של כל שלב\nEqual output: 1\n${REPORT}`, role: "implementation" });
+});
