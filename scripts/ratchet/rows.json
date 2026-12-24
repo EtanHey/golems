@@ -14,6 +14,17 @@
       "timeout_s": 60
     },
     {
+      "id": "explicit-top-level-settle",
+      "metric": "Claude alone requires an explicit settle target for known top-level callers and allow delegates and unknown state",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "7afebc458ba609f5c609ccfcdef6624f4f20aa03",
+      "command": "bun test ./scripts/tests/thread-settle.test.mjs"
+    },
+    {
       "id": "guards-daily-refusal-accounting",
       "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
       "kind": "real",

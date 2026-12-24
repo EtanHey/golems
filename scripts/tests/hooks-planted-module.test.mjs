@@ -25,6 +25,7 @@ const PAYLOADS = {
   "heredoc-guard": { tool_name: "Bash", tool_input: { command: "echo ok" } },
   "antigravity-brief-gate": { tool_name: "mcp__t3-code__delegate_task", deny: true,
     tool_input: { task: "npm install", target: { providerInstanceId: "antigravity" } } },
+  "thread-settle-gate": { tool_name: "mcp__t3-code__t3_thread_organize", tool_input: { action: "settle" } },
   "thread-group-gate": { tool_name: "mcp__t3-code__t3_thread_group", deny: true,
     tool_input: { action: "group", group: { id: "domain-id", name: "Infrastructure" } } },
   "secret-read-guard": { tool_name: "Bash", tool_input: { command: "printenv" }, deny: true },

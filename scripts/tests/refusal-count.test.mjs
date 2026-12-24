@@ -32,6 +32,7 @@ const NOT_COUNTED = [
   "  collab-guard",
   "  daemon-gate-precheck",
   "  thread-group-gate",
+  "  thread-settle-gate",
   "  model-pin-gate",
   "  reviewer-order-gate",
   "  agent-routing-reload-gate (its ledger records fail-open allows, not refusals)",
