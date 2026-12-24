@@ -543,7 +543,9 @@ class DiskKeeperTests(unittest.TestCase):
                 self.assertEqual(len(self.posts()), posts)
 
     def test_a_holder_without_a_known_start_is_one_log_line_and_no_alarm(self):
-        fleet, long_ago = self.home / '.golems/fleet', json.dumps({'time': OLD, 'removing': 'uv prune'})
+        # Counted from now, not from OLD: in the full suite this test starts minutes after the file was loaded.
+        three_days_ago = time.time() - 3 * 24 * 3600
+        fleet, long_ago = self.home / '.golems/fleet', json.dumps({'time': three_days_ago, 'removing': 'uv prune'})
         fleet.mkdir(parents=True)
         with open(fleet / 'disk-keeper.lock', 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
