@@ -122,10 +122,10 @@ class GuardedRemoveTests(unittest.TestCase):
     def entry(self, path, kind='build-output', *, checkout=True, **extra):
         """One manifest row. A build-output row must sit in a Git checkout, so its top folder in the home becomes one
         unless it is in one already, or the test says checkout=False."""
-        path = Path(path)
-        if kind == 'build-output' and checkout and path.is_relative_to(self.home):
-            top = self.home.joinpath(*path.relative_to(self.home).parts[:1])
-            if top != path and path.parent.is_dir() and not any((up / '.git').exists() for up in path.parents):
+        target = Path(path)
+        if kind == 'build-output' and checkout and target.is_relative_to(self.home):
+            top = self.home.joinpath(*target.relative_to(self.home).parts[:1])
+            if top != target and target.parent.is_dir() and not any((up / '.git').exists() for up in target.parents):
                 self.fixture_git('init', '-q', top)
         row ={'path': str(path), 'kind': kind, 'reason': 'fixture', 'authority': 'test ruling, row 0'}
         row.update(extra)
@@ -6959,20 +6959,20 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             self.assert_refused(self.entry(cache, 'cache'), 'contains PEM private key (manifests/manifest.db)')
 
     def test_names_links_below_a_cleared_folder_are_checked(self):
-        def package(rel, pkg):
-            dist = self.put_tree(self.js_checkout(rel, 'dist'), {
+        def package(rel, pkg, name='dist'):
+            dist = self.put_tree(self.js_checkout(rel, name), {
                 f'node_modules/{pkg}/package.json': '{}', f'node_modules/{pkg}/index.js': 'module.exports = 1;\n'})
             os.symlink('index.js', dist / f'node_modules/{pkg}/current')
             return dist
 
         for index, pkg in enumerate(('js-tokens', '@alcalzone/ansi-tokenize')):
             with self.subTest(f'a modified tracked link in {pkg}'):
-                dist = package(f'link-trk{index}', pkg)
-                subprocess.run(['git', '-C', str(dist.parent), 'add', '-f', f'dist/node_modules/{pkg}/current'],
-                               check=True, env=self.module.git_env())
-                (dist / f'node_modules/{pkg}/current').unlink()
-                os.symlink('package.json', dist / f'node_modules/{pkg}/current')
-                self.assert_refused(self.entry(dist), f'Git tracks node_modules/{pkg}/current')
+                self.new_home(f'link-trk{index}')
+                cache = package('.npm', pkg, '_cacache')
+                self.fixture_git('-C', cache.parent, 'add', '-f', f'_cacache/node_modules/{pkg}/current')
+                (cache / f'node_modules/{pkg}/current').unlink()
+                os.symlink('package.json', cache / f'node_modules/{pkg}/current')
+                self.assert_refused(self.entry(cache, 'cache'), f'Git tracks node_modules/{pkg}/current')
         with self.subTest('a retargeted untracked link changes the preview digest'):
             dist = package('link-untracked', 'js-tokens')
             link = dist / 'node_modules/js-tokens/current'

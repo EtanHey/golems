@@ -721,6 +721,7 @@ class WorkCopyTests(unittest.TestCase):
                 self.fixture()
                 output = self.home / 'project' / 'dist'
                 output.mkdir(parents=True)
+                subprocess.run(['git', 'init', '-q', str(output.parent)], check=True, env=self.module.git_env())
                 other = dict(path=str(output), kind='build-output', reason='fixture', authority='fixture')
                 self.preview(self.row(self.targets['pack']), other)
                 setattr(self, proof, getattr(self, proof).rename(output / getattr(self, proof).name))
