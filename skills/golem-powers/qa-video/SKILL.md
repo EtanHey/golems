@@ -6,7 +6,7 @@ execute: scripts/default.sh
 
 # /qa-video — Video-Based QA + Gems Pipeline
 
-**One judge, gatherers under it.** The seat that receives a QA request dispatches ONE `claude.judgment` judge
+**One judge, gatherers under it.** The seat that receives a QA request dispatches ONE judge (role and call: § Execution routing)
 as a delegate child (T3 `delegate_task`; a Claude terminal seat `Agent`), never a top-level thread.
 The judge dispatches visible T3 gatherer children with image attachments: scripts extract, crop
 and measure; gatherers read frames and return JSON findings with opaque IDs and decoded `pts_s`.
@@ -149,7 +149,7 @@ Read the user's request and route to the right workflow:
 **Execution routing — ONE route per request:**
 
 **One judge, dispatched as a child, where the recording lives.** The requesting seat (a lead, or
-whoever received the request) does no media work: it briefs one `claude.judgment` judge and waits. In T3:
+whoever received the request) does no media work: it briefs one judge and waits. In T3:
 `delegate_task({title: "qa-video judge: <run>", role: "test", target: {providerInstanceId: "claudeAgent", model: "<node scripts/model-roles.mjs claude.judgment --field model>", options: {fastMode: false}, environmentId: "<the Mac holding the recording, when not this one>"}, task: "Read and follow <WORKDIR>/briefs/qa-judge.md"})`
 (per [agent-routing/references/cross-machine.md](../agent-routing/references/cross-machine.md) § 1).
 On a Claude terminal seat: `Agent` with that model and the same brief. Never `t3_thread_launch` or
@@ -182,7 +182,7 @@ tools it follows the no-dispatch runner contract below.
 
 | Request | Execution owner | Image reader |
 |---|---|---|
-| QA a recording (default) | One `claude.judgment` judge, a delegate child of the requesting seat: extraction scripts in its own shell, then the gather below | Visible T3 delegate_task children pinned to claude.subagent.cheap with t3_thread_send_attachments; else NEEDS_READERS. The judge judges their text and spot-checks ≤2 frames per reported finding |
+| QA a recording (default) | The judge above, a delegate child of the requesting seat: extraction scripts in its own shell, then the gather below | Visible T3 delegate_task children pinned as in Gathering below, with t3_thread_send_attachments; else NEEDS_READERS. The judge judges their text and spot-checks ≤2 frames per reported finding |
 | Debrief/review (default) | The same judge child (`debrief.py` in its own shell), mode=debrief/review | The same gatherers over the ≤24 initial cue-bracketing stills; spot-check per kept visual claim |
 | Extract gems (default) | `Agent(video-gems)` with source and artifact directory | Visible T3 children read every new still via attachments; no dispatch means NEEDS_READERS |
 | Etan explicitly asks for a visible Gemini worker | Lead opens a cmux Gemini worker with `agy --agent video-qa` and an explicit absolute `docs.local` workdir | That worker views sheets and runs the same iterative loop |
@@ -390,14 +390,11 @@ If a provenance tool or column is missing, keep reading the frames directly, say
 
 7. **BrainLayer is the destination for gems** — Files are intermediate artifacts. Use `brain_digest` for full transcripts/notes, then `brain_store` the structured gems. If BrainLayer is unavailable, write the full output to `docs.local/qa-video/[date]-[title].md` and flag that persistence failed.
 
-8. **One pipeline route** — a named model/subagent owns the entire pass under
-    Subagent routing; otherwise debrief and review follow the default QA route. QA: one `claude.judgment` judge child,
-    on the machine holding the recording, owns extraction, hotspots and refinement in its own Bash, then fans the
-    frame windows out to gatherers (visible T3 children + attachments → TOOLING FAILURE)
-    and judges their text, spot-checking ≤2 frames per reported finding;
-    no single runner. Gems uses `video-gems`. A cmux `video-qa` worker is allowed only on Etan's explicit visible-Gemini-worker
-    request. This rule and the routing table are the same contract. Persistence
-    and archival follow the evidence pass.
+8. **One pipeline route** — the § Execution routing table is this rule: a named model/subagent owns the entire pass under
+    Subagent routing; otherwise debrief and review follow the default QA route. The judge child, on the machine holding
+    the recording, owns extraction, hotspots and refinement in its own Bash; with no visible T3 gatherer children it reports
+    TOOLING FAILURE; no single runner. Gems uses `video-gems`. A cmux `video-qa` worker is allowed only on Etan's explicit
+    visible-Gemini-worker request. Persistence and archival follow the evidence pass.
 
 ---
 

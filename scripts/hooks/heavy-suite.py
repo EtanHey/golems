@@ -40,7 +40,17 @@ DEFAULT_MAX_WAIT_SECONDS = DEFAULT_TIMEOUT_SECONDS + 300
 
 
 def notice(message):
-    print(f"heavy-suite: {message}", file=sys.stderr, flush=True)
+    # A notice can never change a result or skip cleanup: a closed or broken stderr is swallowed.
+    try:
+        print(f"heavy-suite: {message}", file=sys.stderr, flush=True)
+    except Exception:
+        quiet_stderr()
+
+
+def quiet_stderr():
+    # Python exits 120 when it cannot flush stderr at shutdown; a broken stderr must not set the exit status.
+    try: sys.stderr = open(os.devnull, "w")
+    except Exception: pass
 
 
 def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True):
@@ -451,8 +461,10 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
     # AIDEV-NOTE: record writes remain best-effort for this command; cleanup uses
     # live process state. Nested admission requires the outer active record and
     # refuses reuse if it cannot read or corroborate it with live slot ownership.
+    log_file = None
     if limit_gb is not None:
         import heavy_watchdog as watchdog
+        log_file = watchdog.log_path()  # Once, before the job starts: never a sysctl per event.
     record_warning = False
     def outer_record(action, *args):
         nonlocal record_warning
@@ -521,13 +533,28 @@ os.read(control, 1)
         deadline = time.monotonic() + timeout
         os.write(gate_write, b"1")
         next_memory = 0
+        readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None
         while True:
             if limit_gb is not None and time.monotonic() >= next_memory:
-                total, memory = watchdog.measure(tree)
+                # AIDEV-NOTE: a failed memory reading is tolerated by ReadingGuard's rule. A failed tree.scan (raised
+                # by measure or below) still stops the job: scan is the only lineage capture, so a gap can lose a
+                # child that detaches while its parent exits, and cleanup could then report ok with an escapee alive.
+                # Per-PID inspection failures never raise from scan (they are retried or marked incomplete); only a
+                # whole enumeration or leader check failing does, and that needs no new process.
+                try:
+                    total, memory = watchdog.measure(tree)
+                    failure = None
+                except watchdog.ReadingFailed as error:
+                    total, memory, failure = error.total, error.rows, error
                 next_memory = time.monotonic() + 2
                 if total > limit_gb * 1024**3:
-                    result = watchdog.log_limit(lane, total, memory, child.pid)
+                    if failure is not None: readings.failed(failure)  # The partial reading's failure is recorded too.
+                    result = watchdog.log_limit(lane, total, memory, child.pid, log_file)
                     reason = "memory-limit"
+                    break
+                if failure is None: readings.good()
+                elif readings.failed(failure):
+                    result, reason = 70, "memory-unreadable"
                     break
             tree.scan(markers=False)  # Capture authority before reaping; marker inspection is cleanup-only.
             try: message = os.read(status_read, 64)
@@ -545,7 +572,12 @@ os.read(control, 1)
         ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace, pending[0] if pending else None)
         if not ok:
             notice(f"CLEANUP FAILED; suite process tree remains or is unverifiable (suite_id={suite_id})")
-            if result == 0: result = 70
+            if result == 0:
+                result = 70
+                if limit_gb is not None:
+                    unverified = sorted(tree.incomplete)
+                    watchdog.write_event(lane, f"CLEANUP_FAILED exit=70 survivors={len(survivors)} "
+                        f"incomplete={','.join(unverified[:5])}{',...' if len(unverified) > 5 else ''}", log_file)
         if pending and reason != "timeout": result, reason = 128 + pending[0], "cancelled"
         if nested and not ok: save_inner_failure(record, tree, reason, survivors)
         if path:
@@ -561,6 +593,9 @@ os.read(control, 1)
             raise
         if limit_gb is not None:
             result, reason = 70, 'supervision-unavailable'
+            if not pending:  # A pending signal returns 128+N, not 70.
+                try: watchdog.write_event(lane, f"SUPERVISION_UNAVAILABLE exit=70 error={watchdog.describe(error)}", log_file)
+                except Exception: pass  # Never let the record of a stop block its cleanup.
         notice("supervision unavailable; refusing START" if child is None else "CLEANUP FAILED; supervision unavailable")
         if child is not None:
             tree = tree or SuiteTree(None, suite_id, nested)

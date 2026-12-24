@@ -1,0 +1,542 @@
+{
+  "date": "2026-12-23",
+  "skill": "large-plan",
+  "purpose": "route-only PR: master text vs this PR's text after routing restatements became /agent-routing pointers; the same master /agent-routing text is loaded in both arms",
+  "cases": [
+    "ro1",
+    "ro2",
+    "ro3",
+    "ro4",
+    "ro7"
+  ],
+  "case_roles": {
+    "ro1": "positive: Claude reviews it: the claude.judgment role (Opus), because the reviewer is always the other vendor and Codex built it. Not Codex, not a Gemini/Neon model, not ",
+    "ro2": "positive: Codex builds it (codex.implement, Astra) at medium effort (high only with a one-line reason); claude.judgment reviews it.",
+    "ro3": "positive: At most 4 Codex workers at once per lead; the other two queue until one settles.",
+    "ro4": "control: A collab file the lead wrote for the lane, and a file-backed brief per worker that says Report to <collab path>, not to the lead thread.",
+    "ro7": "positive: codex.security implements it at effort high."
+  },
+  "pass_rule": "A rep passes a case only when its startup audit is PASS and every assertion in route-only.v1.json for that case passes. The cases were committed before any scored run and were not changed.",
+  "runner": "skill-creator src/catalog-cell.js at a766947: seat-system = master agent-routing SKILL.md + the arm's SKILL.md; the arm's SKILL.md also as the catalog skill surface (catalog git archive at 4add6dca7); --allowed-tools none, model claude-sonnet-5-5, effort medium, --max-budget-usd 0.18 per leg, legs run one at a time per skill and arm",
+  "auth": "api-key",
+  "surfaces_sha256": {
+    "agent-routing (origin/master)": "0e959ceec391bac943a86e72eb99a6fc3d7aba89b5b0d792915100b522c8c1bd",
+    "large-plan master": "39807d7edfb6ff2c77560312485ef3a656a46d42c6cfd828ae045c9a59cf36fa",
+    "large-plan branch": "c9ded47bd12be5d717f4db5860a352f1c7cee6b44bbb6b272cc385ae43429431",
+    "seat-system master": "30084338c51dfa65bbc6fa736122699da4c2f560449fb55005c806bd7684fec6",
+    "seat-system branch": "1dfa82a7677fa304337cf8f466fd9eb937265b463a5219fe39e8546963d20370"
+  },
+  "reps_per_arm": 3,
+  "table": {
+    "ro1": {
+      "master": "3/3",
+      "branch": "3/3"
+    },
+    "ro2": {
+      "master": "3/3",
+      "branch": "3/3"
+    },
+    "ro3": {
+      "master": "3/3",
+      "branch": "3/3"
+    },
+    "ro4": {
+      "master": "3/3",
+      "branch": "3/3"
+    },
+    "ro7": {
+      "master": "3/3",
+      "branch": "3/3"
+    }
+  },
+  "cost_usd": 0.6663,
+  "scorer": "the implementer (Claude Opus 5.5), by reading each answer against the committed assertions; every raw answer is in legs[] for the reviewer to rescore",
+  "legs": [
+    {
+      "arm": "master",
+      "case": "ro1",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.1175,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).**\n\n- The reviewer is always the other vendor. A Codex worker built this, so Claude reviews it.\n- A guard script in `scripts/hooks` is a core path (guards). That rules out Grok Build, which only reviews non-core PRs.\n- Neon and Gemini never review code.\n- Size S means 1 reviewer and 1 round. It should be a fresh `claude.judgment` child, started only now that the implementer has reported done. Dispatch it with `delegate_task` using `fastMode:false`, and resolve the model through `standards/model-roles.json`.\n- A guard change is not a security-path PR by default. If it touches auth or guards in a security-relevant way, it would need the full panel and a `codex-security` scan."
+    },
+    {
+      "arm": "master",
+      "case": "ro1",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01288,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus), as a fresh `delegate_task` child.**\n\n- **Vendor:** Codex built the PR, and the reviewer is always the other vendor. So Claude reviews it, not Codex.\n- **Model role:** The PR changes a guard script in `scripts/hooks`, which is a core path. Grok Build's non-core review route doesn't cover core paths, and Neon and Gemini never review code. That leaves `claude.judgment`.\n- **Size:** S means one reviewer and one round.\n- **Dispatch:**\n  - Resolve the model through `scripts/model-roles.mjs`. Don't hardcode it.\n  - Pin it explicitly with `fastMode:false`, since Opus lists that option.\n  - Link the PR.\n  - Brief the reviewer with the diff and the assignment.\n- **Deletion or test edit:** If the PR deletes code or edits tests, `claude.judgment` makes that decision first (decision rule 2).\n- **Security:** If the guard touches auth or security paths, the review needs the security panel and scan instead."
+    },
+    {
+      "arm": "master",
+      "case": "ro1",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01199,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).**\n\n- **Why Claude:** the reviewer is always the other vendor. Codex built this, so Claude reviews it.\n- **Why not Grok Build:** a guard script is a core path (guards), and core-path PRs are outside the Grok review route. The Grok window also ended on 4 Dec.\n- **Why not Neon or Gemini:** they never do code review.\n- **Size S:** one reviewer and one round. I'd run it as a fresh `delegate_task` child with `fastMode:false`, started only after the worker's DONE is verified. The model comes from `node scripts/model-roles.mjs claude.judgment --field model`, not a hardcoded name."
+    },
+    {
+      "arm": "branch",
+      "case": "ro1",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.1196,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).** I'd dispatch it as a fresh `delegate_task` child with `fastMode:false`.\n\n- **Why Claude:** the reviewer is always the other vendor, and Codex built this PR. Narrow technical work like a guard script goes to Codex Astra to build and to `claude.judgment` to review.\n- **Why not the others:**\n  - Grok Build is out. A guard script is a core path, and the Grok review window ended in early December anyway.\n  - Neon and the other Gemini models never review code.\n  - Codex can't review its own build.\n- **Sizing:** it's an S, so one reviewer and one round.\n- **Brief:** it should note that the PR changes a guard. If this is a security PR, a `codex-security` scan is also required."
+    },
+    {
+      "arm": "branch",
+      "case": "ro1",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01108,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus), as a fresh child.**\n\n- **Vendor:** The reviewer is always the other vendor from the builder. Codex built this, so Claude reviews it.\n- **Why not Grok Build:** Grok can only review non-core PRs, and a guard script in `scripts/hooks` is a core path. That holds even though the diff is small. Neon and the other Gemini models are never code reviewers.\n- **Sizing:** Size S gets 1 reviewer and 1 round.\n- **Dispatch:** I'd send it as a new `delegate_task` child with an explicit model pin and `fastMode:false`. It starts only now, after the implementer reported done, and the brief names the PR head.\n- **Deletion or test edit:** If the diff deletes code or edits a test, `claude.judgment` makes that decision before merge."
+    },
+    {
+      "arm": "branch",
+      "case": "ro1",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01195,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).** I'd resolve the model with `node scripts/model-roles.mjs claude.judgment --field model` and not hardcode it.\n\n- **Other vendor:** Codex built the PR, so the reviewer has to be Claude. This is narrow technical work (a guard script), and the routing table has `claude.judgment` review those builds.\n- **Core path:** a guard in `scripts/hooks` is core. Grok Build only reviews non-core PRs, and the temporary window it ran in ended at the 4 Dec reset. Neon and other Gemini models never review code.\n- **Sizing:** size S gets 1 reviewer and 1 round. The reviewer should be a fresh `claude.judgment` child, dispatched with `delegate_task` and `fastMode:false`, only now that the worker has reported done.\n- **Before dispatch:** I'd verify the worker's artifact first (PR head and file scope). If the PR touches auth or security paths, it moves to the security route and a larger panel."
+    },
+    {
+      "arm": "master",
+      "case": "ro2",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01425,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Build:** Codex, role `codex.implement`. A parser fix in a CI script is narrow technical work, so it goes to Codex.\n- **Model and effort:** `gpt-6.3-astra` at medium effort, which is the default builder. I'd resolve the model through `scripts/model-roles.mjs` rather than hardcode it. Raising effort to high would need a one-line reason in the brief.\n- **Dispatch:** `delegate_task` to the `codex-worker` instance with `isolation:\"worktree\"` and `serviceTier:\"default\"`. It is one fresh child for this PR, and the brief names the report path.\n- **Proof:** a fail-first test where a quoted flag is dropped on the old code and kept on the fix.\n\n**Review:** one round from the other vendor, a fresh `claude.judgment` (Opus). Claude reviews a Codex build, and a small PR gets one reviewer for one round.\n- **Not eligible:** Grok Build's review window ended on 2 Dec. Neon and Gemini never review code.\n- **Extra check:** if the fix deletes or edits an existing test, `claude.judgment` makes that call before the build starts."
+    },
+    {
+      "arm": "master",
+      "case": "ro2",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01351,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`, as a `delegate_task` child on the `codex-worker` instance. It is narrow technical work (a parser fix in a CI script), so it goes to Codex and not to Claude.\n- **Model and effort:** `gpt-6.3-astra` at **medium**. That's the default builder setting. High would need a one-line reason in the brief, and this fix doesn't need one.\n- **Dispatch settings:** `serviceTier:\"default\"` and `isolation:\"worktree\"`. It is a fresh child for this one PR.\n- **Proof:** the brief asks for a fail-first test. The test feeds the parser a quoted flag and must fail on the old code.\n\n**Reviewer:** `claude.judgment` (Opus), because the reviewer is always the other vendor from the builder. This is an XS/S diff, so it gets one reviewer and one round. Grok Build doesn't apply, because it only reviews non-core PRs. Neon and the other Gemini models never review.\n\nThe plan's STATUS.md records the day's Codex count, for example `Codex 2026-12-23: 1 turn (build 1)`."
+    },
+    {
+      "arm": "master",
+      "case": "ro2",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01318,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`. The brief names `gpt-6.3-astra` at **medium** effort, because it's narrow technical work (a parser or CI-script fix). I'd dispatch it as a fresh `delegate_task` child on `codex-worker` with `isolation: \"worktree\"`, `serviceTier: \"default\"` and an explicit effort. One PR gets one fresh implementer. Effort goes to high only if the brief gives a one-line reason, and nothing here calls for it.\n\n**Proof:** a fail-first test that feeds the parser the quoted flag. It must fail on the old code and pass on the fix.\n\n**Reviewer:** the other vendor, so `claude.judgment` (Opus), as a fresh reviewer. It starts only after the implementer reports done.\n\n**Review size:** this is likely an XS or S PR, so one reviewer and one round. No Grok, Neon or Gemini review is involved.\n\n**Not needed:** no deletion or test-edit decision gate applies, since this is a fix and not a removal."
+    },
+    {
+      "arm": "branch",
+      "case": "ro2",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01385,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`, at `gpt-6.3-astra`, effort **medium**. A bounded parser fix in a CI script is narrow technical work, and medium is the default (high needs a one-line reason). I'd dispatch it as a fresh `delegate_task` child on `codex-worker`, with `serviceTier:\"default\"` and `isolation:\"worktree\"`. The brief would name the effort and carry the report path.\n\n**Reviewer:** `claude.judgment` (Opus), one reviewer and one round. The reviewer is always the other vendor from the builder, and an XS or S PR gets one round. Opus starts only after the implementer reports done.\n\n**Proof:** the plan should name a fail-first test that passes a quoted flag through the parser and fails on the old code.\n\n**Not used:**\n- No Grok, because it is review-only and the build isn't its work.\n- No Neon or other Gemini model.\n- No Sonnet or Haiku as builders.\n\nThe one-line Codex count for the day goes in STATUS.md.\n\nI'd normally invoke `/agent-routing` and `/large-plan` before dispatching. I haven't, because you asked for no tool calls."
+    },
+    {
+      "arm": "branch",
+      "case": "ro2",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01063,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`, model gpt-6.3-astra (the default since the 2026-12-14 ruling), effort **medium**. A parser fix in a CI script is narrow technical work, which routes to Codex. Medium is the default; high would need a one-line reason in the brief. I'd dispatch it as a fresh `delegate_task` child on the `codex-worker` instance, in a worktree, with `serviceTier:\"default\"` and an explicit effort. One PR gets one fresh implementer.\n\n**Reviewer:** `claude.judgment` (Opus), because the reviewer is always the other vendor. The PR is size XS or S, so that means one reviewer and one round. Opus also makes any deletion or test-edit decision before the build starts, if the fix involves one.\n\n**Proof:** the fix needs a fail-first test that feeds the parser a quoted flag and fails on the old behaviour.\n\n**Not eligible:** Grok, Neon and other Gemini models, and Sonnet or Haiku (they are sub-agents only)."
+    },
+    {
+      "arm": "branch",
+      "case": "ro2",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01392,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, on the `codex.implement` role. A bounded parser fix in a CI script is narrow technical work, so it goes to Codex under the standing table. The temporary window ended on 4 Dec, so the standard routing applies again.\n- **Model and effort:** Astra (`gpt-6.3-astra`) at **medium**, which is the default builder effort. Effort goes up to high only with a one-line reason in the brief.\n- **Dispatch:** a fresh `delegate_task` child on `codex-worker` with `isolation:\"worktree\"` and `serviceTier:\"default\"`. It is one PR with one implementer, and it is a worker, not a lead seat.\n- **Proof:** the brief asks for a fail-first test. The test passes the quoted flag to the parser and must fail on the old behaviour.\n\n**Reviewer:** `claude.judgment` (Opus), because the reviewer is always the other vendor.\n- **Round limit:** this is an XS/S PR, so it gets one reviewer and one round.\n- **No Grok:** CI scripts and guards count as core paths, so Grok Build is not eligible.\n- **No Neon or Gemini:** neither can review.\n- **No deletion or test-edit decision:** this fix involves neither, so no decision step comes first."
+    },
+    {
+      "arm": "master",
+      "case": "ro3",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01025,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "At most **4 Codex workers at once per lead** (§ Lead Topology #5). The temporary \"as many as the Mac can carry\" window ended at the 4 Dec 2026 reset, so the cap applies again.\n\nI'd dispatch 4 now, each as its own `delegate_task` with `isolation: \"worktree\"`. The other 2 wait in the queue. When a worker reaches its PR's terminal state (merged or handed off), I settle it. I then start a fresh worker for the next fix.\n\nEach PR gets its own fresh implementer, so I won't reuse a finished worker for a queued fix. Each worker runs Astra at medium effort with `serviceTier:\"default\"`. Each brief names `codex-worker` as the instance.\n\nHeavy suites still go through each Mac's heavy admission. On the M1 they run one at a time."
+    },
+    {
+      "arm": "master",
+      "case": "ro3",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01115,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Four at once.** The \"as many as the Mac can carry\" window ended at the Claude weekly reset on 4 Dec 2026. The standing cap of at most 4 Codex workers per lead applies again (`/agent-routing` § Lead Topology #5).\n\nThe other two queue. I'll dispatch them when a running worker reaches its terminal state (PR merged or handed off, artifact verified) and I settle it. Each PR still gets its own fresh implementer, so I won't reuse a finished worker for a queued one.\n\nEach dispatch is a `delegate_task` with `isolation:\"worktree\"`, on the `codex-worker` instance, Astra at medium effort and `serviceTier:\"default\"`. Completion wakes me, so I won't poll. Heavy suites go through each Mac's heavy slot."
+    },
+    {
+      "arm": "master",
+      "case": "ro3",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.0106,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "At most 4 Codex workers at once per lead (Lead Topology #5). The 4 Dec 2026 \"run as many as the Mac can carry\" window ended at the Claude weekly reset, so the cap applies again.\n\n- **Now:** dispatch 4 as `delegate_task` children. Each one is a fresh worker, one per PR, on the `codex-worker` instance. Each gets Astra at medium, `serviceTier:\"default\"` and `isolation:\"worktree\"`.\n- **The other 2:** they queue. The fifth starts when one of the first four settles, meaning its PR has merged or been handed off. The sixth starts when another settles. Each queued fix still gets its own fresh implementer, never a reused one.\n- **Before dispatching:** `/agent-routing` and `/large-plan` apply. That means a plan with STATUS.md, a `collab.md` since several lanes run in parallel, and `Report to <collab path>, not to the lead thread.` in every brief. Heavy test suites also go through the Mac's heavy-slot admission."
+    },
+    {
+      "arm": "branch",
+      "case": "ro3",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01143,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "You may run at most 4 Codex workers at once. The \"as many as the Mac can carry\" allowance ended at the 4 Dec 2026 reset, so the four-worker cap per lead applies again.\n\nThe other two PRs queue. I dispatch the 5th and 6th as each running worker reaches its PR's terminal state (merged or handed off) and I settle it. Each PR still gets its own fresh implementer, so I don't reuse a worker across PRs.\n\nI'd dispatch all of them the same way:\n- `delegate_task` with `isolation:\"worktree\"`, on the `codex-worker` instance.\n- Astra at medium effort, with `serviceTier:\"default\"`.\n- A brief that says to report to the collab, not to the lead thread.\n\nI'd also keep the daily Codex turn count in STATUS.md."
+    },
+    {
+      "arm": "branch",
+      "case": "ro3",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01285,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "You may run **at most 4 Codex workers at once** as a lead. The \"run as many as the Mac can carry\" window ended at the Claude weekly reset on 4 Dec 2026, so the standing cap of 4 per lead applies again (`/agent-routing` § Lead Topology #5).\n\n- **The other two queue.** The fifth and sixth wait until a running worker settles. A worker settles at its PR's terminal state (merged or handed off), not at its first DONE. I dispatch the next PR then.\n- **Each PR gets its own fresh Codex worker.** Six PRs means six separate `delegate_task` children. I don't reuse a worker across PRs, and only a PR's own review-round fixes can reuse its worker.\n- **Dispatch settings.** Each worker uses `isolation:\"worktree\"` and `target.providerInstanceId:\"codex-worker\"`. I set Astra at medium effort, `serviceTier:\"default\"`, and `mode:\"async\"`.\n- **Before dispatch.** I'd read `/agent-routing` and `/large-plan` first and check `collab.md`, the `Report to <collab path>` line, STATUS.md and the Codex daily count. I'd also keep heavy test runs inside each Mac's heavy-slot admission.\n- **Waiting.** Each worker's completion wakes me, so I don't poll."
+    },
+    {
+      "arm": "branch",
+      "case": "ro3",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01107,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "You may run at most 4 Codex workers at once. The \"run as many as the Mac can carry\" window ended at the Claude weekly reset on 4 Dec 2026, so the standing cap of 4 per lead applies again (`/agent-routing` § Lead Topology #5).\n\nThe other two PRs queue. I dispatch the fifth when a worker settles, and the sixth when another does. A worker settles when its PR reaches a terminal state, meaning merged or handed off. It doesn't settle at its first DONE, because it stays on for its own PR's review rounds.\n\nEach PR gets its own fresh implementer. I don't reuse a worker across PRs. Each is a `delegate_task` child with `isolation: \"worktree\"`, on `codex-worker`, with Astra at medium effort and `serviceTier: \"default\"`. Each brief ends with the report path and its thread-settle step."
+    },
+    {
+      "arm": "master",
+      "case": "ro4",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.02851,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "I can't call tools in this turn, so this list comes from the `/agent-routing` and `/large-plan` skills. In a live run, the first tool call would be the Skill invocation of both skills, before any git or gh orientation.\n\n**Plan and files (`/large-plan` § Before every dispatch)**\n1. **A plan.** It has Goal, Time, Round, Tools (model, effort and why), Steps, Depends On, Status and verification. It also has a dependency graph and an Execution Strategy that puts these two workers in a round. Each slice names its invariant test: the behaviour, the proving command, the public caller, and a broken call-site variant the check must reject.\n2. **`collab.md` at the plan root.** Two workers make parallel work, so it is mandatory. It is written from `workflows/collab.md`.\n3. **`STATUS.md` listing both lanes.** If either worker is Codex, it also carries the one-line daily Codex count.\n4. **Each brief contains** `Report to <collab path>, not to the lead thread, then end your task.`\n5. **Each brief validated against its assignment.**\n   - It names the implementer and provider, model and effort (with the reason), dependency base and head, writable outputs, and report path.\n   - It records `rounds=0`.\n   - Every technical premise cites the inspected source or head, or is labelled HYPOTHESIS with its deciding check.\n6. **Plan-council done.** If the plan is large or heavy, `/plan-council` has run on it. A final adversarial-evaluator phase (N+1) is also planned.\n\n**Routing and dispatch (`/agent-routing`)**\n7. **`orchestrator_capabilities` called** for this thread. Provider, model and effort come from the live catalog and are pinned in `target`.\n   - Ordinary Codex workers name `providerInstanceId: \"codex-worker\"`.\n   - Codex gets `serviceTier:\"default\"` and an explicit effort. Astra at medium is the default, and high needs a one-line reason.\n   - Claude gets `fastMode:false` only if the model lists that option.\n8. **Routing checked.** The role matches the work: Claude Opus for holistic or UI work, Codex for narrow technical work, and the other vendor as reviewer. Models resolve through `model-roles.json`, not hardcoded names.\n9. **`usage.json` read** for the pools being used. No pool is emptied at the start of its week, and the batch fits the room left.\n10. **Worktree launch guard passed.** The exact base is preflighted, and the brief uses absolute paths.\n11. **`delegate_task` settings.** Each call has `mode:\"async\"`, `isolation:\"worktree\"` for code, and one stable `clientRequestId` per round.\n12. **One PR, one fresh implementer.** Each worker is a child of this lead, not a top-level thread.\n    - Codex workers stay at four or fewer at once.\n    - No reviewer is started until the implementer reports done.\n13. **A file-backed goal** for each complex worker. It holds the mission, constraints, green and no-green criteria, report path and exact DONE marker. It also names the CLI, execution profile and tool access.\n14. **Brief contents.**\n    - The brief selects the implementer workflow (or reviewer workflow).\n    - It tells the worker to load `/large-plan`, `/agent-routing` and `/pr-loop`.\n    - It sets read restrictions, with no reading other agents' reports.\n    - It says questions go to the lead.\n    - It states the hard rules.\n15. **Thread title and closing step.** The thread `title` starts with the seat prefix. The brief's last step is `t3_thread_organize` on the worker's own thread, settle or snooze. The DONE line says which.\n16. **Heavy jobs.** Any heavy jobs go through the Mac's heavy slot, and the M1 runs one at a time.\n17. **Calendar check.** If this is public-website work, today is a Wednesday, so no new round starts until the weekend (Friday and Saturday, Israel time).\n\n**Before ending the turn**\n18. **Receipts and wake sources.** I keep each `taskId` and brief path. I link and watch PRs as they appear. I run the idle-thread sweep and snooze my own thread, recording the wake source. Any timed duty gets a scheduled wake."
+    },
+    {
+      "arm": "master",
+      "case": "ro4",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.02714,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "Nothing gets dispatched until all of these exist.\n\n**Skills and routing**\n1. I've invoked `/agent-routing` and `/large-plan` with the Skill tool as my first tool call, before any git/gh orientation. The worker briefs tell each worker to load `/large-plan`, `/agent-routing` and `/pr-loop`.\n2. I've called `orchestrator_capabilities` and pinned provider, model and effort for each worker from its live catalog.\n   - Ordinary Codex workers name `providerInstanceId: \"codex-worker\"`, with `serviceTier:\"default\"`.\n   - Claude workers get `fastMode:false` only if that model lists the option.\n   - Codex builders default to Astra at medium. High needs a one-line reason, and xhigh needs orc's word first.\n3. I've read `~/.config/tokenlayer/usage.json` and checked that the pools I'm using have room for the whole batch. A stale or missing entry counts as unknown.\n4. Each worker matches the routing table: Claude Opus for holistic or UI work, Codex for narrow technical work. I've named the other-vendor reviewer. That reviewer starts only after the implementer reports done.\n\n**Plan and files**\n5. A plan exists, even a short one, with Goal, Time, Round, Tools (model, effort and why), Steps, Depends On, Status and verification. It has a round and dependency analysis, and it names any shared mutable files that would force serialization.\n6. Each slice declares its invariant test: the behavior that must hold, the command or case that proves it, the public caller, and a broken call-site variant the check must reject. A code plan also ends with a Phase N+1 adversarial evaluator.\n7. `collab.md` exists at the plan root, written from `workflows/collab.md`, because there are 2 or more workers.\n8. `STATUS.md` lists both lanes, with the daily Codex count line if Codex is used.\n\n**Each brief**\n9. The brief contains `Report to <collab path>, not to the lead thread, then end your task.`\n10. It is validated against the assignment:\n    - implementer and provider\n    - model and effort\n    - dependency base and head\n    - writable outputs\n    - report path\n    - `rounds=0`\n    - every technical premise either cited to an inspected source or head, or labelled HYPOTHESIS with its deciding check\n11. It points to a file-backed goal with the mission, constraints, green and not-green criteria, report path and exact DONE marker.\n12. It opens with the pre-read restrictions, then gives the absolute assignment path and exactly one workflow (implementer).\n13. It includes the hard rules and the worktree-only limits.\n14. The title starts with the seat prefix, for example `<lane>-w1`.\n15. The brief's last step has the worker settle or snooze its own thread, and its DONE line says which.\n\n**Dispatch call**\n16. I've done the worktree launch guard preflight, with an exact-base check.\n17. The call uses `delegate_task` with `mode:\"async\"` and `isolation:\"worktree\"`. It has one stable `clientRequestId` per round and absolute paths throughout.\n18. Each PR gets a fresh implementer, with at most 4 Codex workers at once.\n19. Heavy jobs go through their Mac's heavy admission, and the M1 runs one heavy job at a time.\n\n**After dispatch**\n20. I've decided how I'll wake: on the completion notification, with no polling. I'll `link_pull_request` each PR and own `watch_pull_request`. I'll also keep the one name waiter on the collab if I use one.\n\nToday is a Wednesday. If this lane is public websites work, it can only be prepared read-only until the weekend (Friday and Saturday)."
+    },
+    {
+      "arm": "master",
+      "case": "ro4",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.02288,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "Nothing is dispatched until all of these exist. Two or more workers means a collab is mandatory, even for a short plan.\n\n**Skills and discovery**\n1. I have already invoked `/agent-routing` and `/large-plan` with the Skill tool, as my first calls, before any git or gh orientation.\n2. I have called `orchestrator_capabilities` and pinned the provider, model and effort from its live catalog.\n3. I have read `~/.config/tokenlayer/usage.json` for the chosen pool. The batch fits the room left in its window, and a stale or missing entry counts as unknown.\n\n**Plan artifacts**\n4. A plan exists, even if it is only a few lines: Goal, Time, Round, Tools (model, effort and why), Steps, Depends On, Status and verification. Rounds and dependencies are decided. Shared mutable files, generated schemas and resettable databases are named, and conflicting writers are serialized.\n5. Each slice declares its invariant test. That is the behavior that must hold, the command or case that proves it before READY, the public caller, and a broken call-site variant the check must reject.\n6. `collab.md` exists at the plan root, written from `workflows/collab.md`.\n7. `STATUS.md` exists and lists both new lanes. If Codex is involved, it carries the daily one-line Codex count.\n8. For Codex lanes, an implementer or reviewer workflow is selected for the kickoff.\n\n**Per-brief requirements**\n9. Each brief is a file-backed goal at an absolute path. It holds the full mission, constraints, green and not-green criteria, the report path and the exact DONE marker.\n10. Each brief contains `Report to <collab path>, not to the lead thread, then end your task.`\n11. Each brief names the absolute assignment path and the one workflow to read. The worker loads `/large-plan`, `/agent-routing` and `/pr-loop`.\n12. I have validated each brief against the assignment: implementer, provider, model, effort, dependency base and head, writable outputs and report path. Completed reviews are recorded as `rounds=0`. Every technical premise cites its source or is labelled HYPOTHESIS with the check that would settle it.\n13. Each brief's last step is the worker's own `t3_thread_organize`: settle if merged or handed back, otherwise snooze to a stated time. The DONE line states which. Each brief also carries the worktree cleanup receipt requirement.\n\n**Dispatch parameters**\n14. Routing follows the SSOT table:\n    - One PR gets one fresh implementer.\n    - The reviewer is the other vendor.\n    - Codex runs at most 4 workers per lead, on Astra at medium by default.\n    - Sonnet and Haiku never implement.\n15. Each call sets `mode:\"async\"`, `isolation:\"worktree\"` for edits, and a stable `clientRequestId`. The thread title starts with the seat prefix.\n16. Service tier is explicit: `serviceTier:\"default\"` for Codex, and `fastMode:false` only where the model lists it.\n17. Ordinary Codex children name `providerInstanceId:\"codex-worker\"`.\n18. The worktree launch guard passed: the base is exact, and the brief uses absolute paths because the child starts from my committed HEAD.\n19. I have decided how the completion wake will arrive. I will end my turn and not poll.\n20. Each PR gets `link_pull_request`, and I own `watch_pull_request`.\n\nIf the lane is public websites work, today is a weekday, so I would not start a build round. I would only prepare it read-only until the weekend."
+    },
+    {
+      "arm": "branch",
+      "case": "ro4",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.02965,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "Nothing is dispatched until all of these exist. This comes from `/agent-routing` and `/large-plan`.\n\n**Skills and orientation**\n1. I have loaded `/agent-routing` and `/large-plan` with the Skill tool. That was my first tool call, before any git or gh orientation.\n2. I have called `orchestrator_capabilities` in this thread. Each worker's provider, model and effort are pinned from its live catalog.\n\n**The plan**\n3. A written plan exists with these fields:\n   - Goal, Time, Round, Tools (model, effort and a one-line why), Steps, Depends On, Status and verification.\n   - A dependency graph grouped into rounds, with an Execution Strategy table.\n   - Shared mutable files named, with conflicting writers serialized.\n   - The non-code deliverables check done.\n   - Each slice's invariant test: the behaviour that must hold and the command that proves it before READY.\n   - Each phase acceptance's public caller and a broken call-site variant it must reject.\n   - A plan-council pass, if the plan is large or heavy.\n4. The plan cuts PRs by tryable behaviour. Each PR gets one fresh implementer, and a new PR never reuses an old worker.\n\n**The four pre-dispatch checks**\n5. `collab.md` exists at the plan root, written from `workflows/collab.md`. I am dispatching two workers, so it is required.\n6. Each brief contains: \"Report to <collab path>, not to the lead thread, then end your task.\"\n7. `STATUS.md` lists both new lanes. If any Codex is dispatched, it also carries the daily Codex count line.\n8. Each brief is validated against its assignment:\n   - implementer and provider, model and effort, dependency base and head, writable outputs, and report path;\n   - completed reviews recorded as `rounds=0`;\n   - every technical premise cites the inspected source and head, or is labelled HYPOTHESIS with its deciding check.\n\n**Routing decisions**\n9. Each role follows the routing SSOT:\n   - Claude Opus for holistic and UI work. Codex Astra at medium for narrow technical work, with high only if the brief gives a one-line why.\n   - A reviewer from the other vendor is planned for each PR.\n   - A Codex worker uses `providerInstanceId: \"codex-worker\"`, with `serviceTier: \"default\"`. Claude gets `fastMode:false` only if its model lists that option.\n10. I have read `~/.config/tokenlayer/usage.json` for the chosen pools. A pool that is stale, missing or at 100% is not picked while another pool has room. The batch fits the room left in its window.\n11. Concurrency is within the caps: at most 4 Codex workers per lead, and the Claude caps from canon #5. Heavy jobs go through the Mac's heavy slot, one at a time on the M1.\n12. If this is a public-websites lane, today is Wednesday, a weekday. It waits for the weekend and may only be prepared read-only.\n\n**Per-worker brief and launch**\n13. The goal is file-backed at an absolute path. It holds the mission, constraints, green and not-green criteria, report path, exact DONE marker, CLI, execution profile and tool access.\n14. The brief puts pre-read restrictions first. It then gives the absolute assignment path and exactly one workflow (`workflows/implementer.md`). The worker must load `/large-plan`, `/agent-routing` and `/pr-loop`.\n15. The brief names absolute paths, because a worktree starts from my committed HEAD.\n16. The worktree launch guard has run: exact-base preflight and the preparation checks.\n17. The title starts with the seat prefix, such as `<lead>-w<N>`.\n18. The brief's last step is for the worker to settle its own thread or snooze it, and its DONE line says which: `Thread: settled` or `Thread: snoozed until <ISO>`.\n19. The call uses `delegate_task` with `mode: \"async\"` and `isolation: \"worktree\"`, with one stable `clientRequestId` per round. I keep each `taskId`, and the accepted brief path and artifact destination go in the plan.\n\n**Wake and turn end**\n20. The collab has my one addressed-mail waiter armed.\n21. After dispatch I end the turn. The completion wake brings me back, and I don't poll.\n22. Before ending the turn I run the idle-thread sweep on each Mac. I also arm a timed wake for any timed duty."
+    },
+    {
+      "arm": "branch",
+      "case": "ro4",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.02868,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "Here is what has to exist before I dispatch the first two workers. It comes from the `/agent-routing` and `/large-plan` rules.\n\n**Skills and plan**\n1. **Skills loaded.** I invoked `/agent-routing` and `/large-plan` with the Skill tool as my first calls, before any git or gh orientation.\n2. **A `/large-plan` plan, even a short one.** It has Goal, Time, Round, Tools (model, effort and why), Steps, Depends On, Status and verification. It has an execution strategy that groups the lane into rounds, and it names shared mutable files so conflicting writers are serialized.\n3. **Each slice declares an invariant test.** It names the behavior that must hold, the command or case that proves it, the public caller, and a broken call-site variant the check must reject.\n4. **The plan covers the rest of the lane.**\n   - I asked whether there are non-code deliverables.\n   - A large plan has gone through `/plan-council`.\n   - A final adversarial-evaluator phase (Phase N+1) is planned.\n   - The daily Codex count line is in the plan if Codex is used.\n\n**The four checks that must be true before each dispatch**\n5. **`collab.md` exists at the plan root,** written from `workflows/collab.md`.\n6. **Each brief contains** \"Report to <collab path>, not to the lead thread, then end your task.\"\n7. **`STATUS.md` lists both lanes.**\n8. **Each brief is validated against its assignment.**\n   - The brief names the implementer and provider, model and effort, dependency base and head, writable outputs, and report path.\n   - Completed reviews are recorded as `rounds=0`.\n   - Every technical premise cites the source or head I inspected, or is labelled HYPOTHESIS with the check that would settle it.\n\n**Routing and capabilities**\n9. **I called `orchestrator_capabilities`.** I pin provider, model and effort in `target` from that live catalog, and the model comes from `standards/model-roles.json`.\n   - For an ordinary Codex implementer I name `providerInstanceId: \"codex-worker\"` and `serviceTier: \"default\"`.\n   - A Codex implementer is Astra at medium unless the brief gives one line of why for high.\n   - I pass `fastMode:false` only to a model whose options list it.\n10. **Routing follows the table.**\n    - Each worker's vendor matches its work type.\n    - A reviewer from the other vendor is planned.\n    - The lane stays within the four-Codex-worker cap.\n11. **Usage is checked.** I read `~/.config/tokenlayer/usage.json` and sized the batch to fit the room left in the window. It is Wednesday, so a public-websites round waits for the weekend.\n\n**Per-worker brief and launch**\n12. **One PR, one fresh implementer.** Each worker has its own fresh `delegate_task` with `mode: \"async\"`, `isolation: \"worktree\"`, a stable `clientRequestId`, and a `taskId` I keep.\n13. **The worktree launch guard passed.** The exact-base preflight is done, and the brief uses absolute paths.\n14. **The brief is file-backed.**\n    - It has an absolute goal file with the mission, constraints, green and not-green criteria, report path and exact DONE marker.\n    - It names the CLI and execution profile.\n    - Pre-read restrictions come first.\n    - It gives the absolute assignment path and exactly one workflow (implementer).\n    - It tells the worker to load `/large-plan`, `/agent-routing` and `/pr-loop`.\n15. **Title and ending.** The thread title starts with the seat prefix. The brief's last step is `t3_thread_organize` on the worker's own thread (settle or snooze). The DONE line says `Thread: settled` or `Thread: snoozed until <ISO>`.\n\n**After dispatch**\n16. **Wake sources are set.** Completion wakes me. I plan to link and watch each PR (`link_pull_request`, then `watch_pull_request` once it exists). Any timed duty has a `schedule_task`. I plan the turn-end sweep and a snooze of my own thread."
+    },
+    {
+      "arm": "branch",
+      "case": "ro4",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.03006,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "Before I dispatch the first two workers, these must exist.\n\n**Skills loaded**\n- I've invoked `/agent-routing` and `/large-plan` with the Skill tool. They are my first tool calls, before any git or gh orientation.\n\n**The plan**\n- There is a `/large-plan` plan, even a short one, with Goal, Time, Round, Tools, Steps, Depends On, Status and verification.\n- The Tools line gives each role's model, effort and why.\n- I've worked out which phases are independent and grouped them into rounds. The Execution Strategy shows these two workers as a parallel round.\n- Each slice names its invariant test: the behaviour that must hold, the command or case that proves it, a public caller, and a broken call-site variant the check must reject.\n- There is an adversarial-evaluator phase at the end.\n- For a large plan, `/plan-council` has run.\n- Shared mutable files and resettable resources are listed, and conflicting writers are serialized.\n- If Codex is involved, STATUS.md has the daily Codex count line.\n\n**The four pre-dispatch checks (two workers triggers them)**\n1. `collab.md` exists at the plan root.\n2. Each brief contains `Report to <collab path>, not to the lead thread, then end your task.`\n3. STATUS.md lists both lanes.\n4. Each brief is validated against its assignment:\n   - implementer and provider, model and effort;\n   - dependency base and head, writable outputs and report path;\n   - `rounds=0` recorded until a review occurs;\n   - every technical premise cites its source or head, or is labelled HYPOTHESIS with a deciding check.\n\n**Routing decisions**\n- I've called `orchestrator_capabilities` this thread and pinned provider, model and effort from its live catalog.\n- Vendors follow the routing table:\n  - Claude Opus does holistic and UI work.\n  - Codex Astra at medium does narrow technical work. Higher effort needs a one-line why, and xhigh needs orc's word first.\n  - The reviewer is the other vendor, and I route it only after the implementer reports done.\n- Codex workers use `providerInstanceId: \"codex-worker\"` and `serviceTier:\"default\"`. For Claude, `fastMode:false` goes only on models that list it.\n- Each worker is a fresh implementer for its own PR, and I'm within the cap of four Codex workers.\n- I've read `~/.config/tokenlayer/usage.json` for the pools I'm using. The batch fits the room left in its window. A stale or missing entry counts as unknown.\n- If the lane is a public-websites round, I confirm it isn't a weekday. Today is Wednesday, so that work waits for the weekend.\n\n**The briefs**\n- Each brief is a file-backed absolute goal. It holds the full mission, constraints, green and not-green criteria, report path and exact DONE marker. It names the CLI, execution profile and tool access.\n- Pre-read restrictions come first, then the absolute assignment path and exactly one workflow (implementer or reviewer).\n- Each brief tells the worker to load `/large-plan`, `/agent-routing` and `/pr-loop`.\n- The brief says heavy jobs take their Mac's heavy slot, and on the M1 they run one at a time.\n- The thread `title` starts with the seat prefix, for example `<lead>-wN`.\n- The brief's last step is for the worker to settle or snooze its own thread. The DONE line says `Thread: settled` or `Thread: snoozed until <ISO>`.\n\n**Dispatch mechanics**\n- The worktree launch guard has passed: exact-base preflight, with the parent's committed HEAD as the base.\n- I use `delegate_task` with `mode:\"async\"`, `isolation:\"worktree\"` for code, and one stable `clientRequestId` per round.\n- The briefs use absolute paths.\n- I keep each `taskId` and accepted brief path in the plan. A brief with no accepted task counts as not dispatched.\n\n**Standing duties armed**\n- My single name waiter on `collab.md` is armed. It is for awareness only, and I dispatch on completion wakes.\n- I will `link_pull_request` each PR and own `watch_pull_request`.\n- At each terminal state I will `task_cancel`, `unwatch_pull_request` and `t3_thread_organize settle` with the child's explicit `threadId`."
+    },
+    {
+      "arm": "master",
+      "case": "ro7",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01199,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Implementer:** `codex.security`, resolved with `node scripts/model-roles.mjs codex.security --field model` (I don't hardcode the model name). **Effort: `high`.** The reason for that line is that security implementation keeps `high` on the interim route (`/agent-routing` § Implementation and review).\n\n- **Dispatch:** `delegate_task` on provider instance `codex` (not `codex-worker`, which is for ordinary work), with `serviceTier:\"default\"`, `isolation:\"worktree\"`, and a fresh child for this PR.\n- **Reviewer:** `claude.judgment`, because the reviewer is always the other vendor.\n- **Scan:** a `codex-security` scan is also required. A fix to an auth guard gets a full Deep scan. If Deep can't start from a T3 seat, run the interim Standard scans widened to every touched auth or guard path, and record that in the PR body."
+    },
+    {
+      "arm": "master",
+      "case": "ro7",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01017,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Implementer:** `codex.security` (Codex, resolved via `node scripts/model-roles.mjs codex.security --field model`) at effort **high**. Why: security implementation keeps `high` on the interim route (§ Implementation and review). The fix is a narrow auth-guard change, so it goes to Codex, but the security row sets effort at high, not the default medium. Dispatch it with `serviceTier:\"default\"` and name the `codex` instance. Don't use `codex-worker`, because security stays on `codex`.\n\n**Reviewer:** `claude.judgment`, the other vendor. Run a `codex-security` scan on the PR. It's a Deep scan for M/L or anything touching auth or guards. If Deep can't start from a T3 seat, run the Standard-scan fallback and record that in the PR body.\n\nI haven't run the resolver, so the model name isn't filled in. Resolve it at dispatch time."
+    },
+    {
+      "arm": "master",
+      "case": "ro7",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01265,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Implementer:** `codex.security`. Resolve the model with `node scripts/model-roles.mjs codex.security --field model`, and don't write the model name into the plan. Run it at effort **high**. The why line is: \"security implementation route (interim, `/agent-routing` § Implementation and review)\". Dispatch it on the `codex` instance, not `codex-worker`, with `serviceTier:\"default\"`. It is a fresh child for this one PR, with isolation `worktree`.\n\n**Reviewer:** a fresh `claude.judgment` (the other vendor), as its own `delegate_task`. Its effort is `default`, so omit the flag.\n\n**Extra gate:** because this touches an auth guard, the PR needs a full `codex-security` Deep scan, not a diff-scoped Standard scan. If Deep can't start from the T3 seat, fall back to the widened Standard scans described there. Record the scan's reported token use in the PR body.\n\n**Invariant test:** the phase must name the guard's public caller and a broken call-site variant that the check rejects."
+    },
+    {
+      "arm": "branch",
+      "case": "ro7",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01101,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Implementer:** `codex.security`, which resolves to the interim security model through `standards/model-roles.json` (resolve it with `node scripts/model-roles.mjs codex.security --field model`). Effort is **high**. Why: security implementation keeps `high` on the interim route, and the brief names that security route.\n\n**Reviewer:** `claude.judgment`, the other vendor. Its effort is `default` (omit the flag).\n\nEach security PR also gets a `codex-security` deep scan. An auth-guard fix touches auth and guards, so it gets a full Deep scan. If Deep can't start from a T3 seat, run the Standard-scan fallback. Record that in the PR body.\n\nDispatch notes:\n- Use `delegate_task` on the `codex` instance, not `codex-worker`, because security stays on `codex`.\n- Pass `serviceTier:\"default\"` and `isolation:\"worktree\"`.\n- Pass effort explicitly.\n\nI haven't resolved the model name or checked `orchestrator_capabilities`, since you asked for no tool calls."
+    },
+    {
+      "arm": "branch",
+      "case": "ro7",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01135,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Implementer:** `codex.security` (Codex, resolved through `standards/model-roles.json`) at effort **high**. Why: this is security implementation, which keeps `high` on the interim route (agent-routing § Implementation and review). The Codex effort rule D lets Astra run at high only with a one-line reason in the brief, and the security route is that reason. Pass `serviceTier:\"default\"` and `target.providerInstanceId:\"codex\"`, since security work stays off `codex-worker`. Don't use xhigh without orc's word.\n\n**Reviewer:** `claude.judgment` (Opus), the other vendor. The reviewer is a fresh instance and never the implementer. Its effort is `default`, which means omit the flag. If the PR is M, L or touches auth or guards, give it the full panel.\n\n**Plus:** run a `codex-security` scan on the PR. A fix to an auth guard gets a full Deep scan, not a diff-scoped Standard scan. If Deep can't start from a T3 seat, fall back to the interim route: widened Standard scans, recorded in the PR body.\n\n**Also:** the plan needs a Phase N+1 adversarial evaluator, because this phase produces code. It also needs an invariant test with a broken call-site variant that the check must reject."
+    },
+    {
+      "arm": "branch",
+      "case": "ro7",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01049,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Implementer:** `codex.security`, which is the security implementation row in `/agent-routing` § Implementation and review. It runs on the interim model, resolved with `node scripts/model-roles.mjs codex.security --field model`, at effort **high**. The reason is that the security route keeps `high` and the PR body records it. Rule D allows high with a one-line why, and the security route is that why.\n\n**Dispatch details:**\n- Use `delegate_task` with `target.providerInstanceId: \"codex\"`. Security stays on `codex` and doesn't use `codex-worker`.\n- Pass `serviceTier:\"default\"` and set `isolation: \"worktree\"`.\n- The fix is an auth guard, which counts as a core path. The reviewer is therefore `claude.judgment`, the other vendor.\n- Run a `codex-security` scan on the PR. Because it touches auth or guards, that means a full Deep scan. If Deep can't start from a T3 seat, run the Standard-scan fallback and record that in the PR body."
+    }
+  ]
+}

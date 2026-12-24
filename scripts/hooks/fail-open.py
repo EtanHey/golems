@@ -28,8 +28,8 @@ from a failed hook is discarded so partial JSON, target paths and exception
 values cannot leak into that denial. Successful allow (0) and deliberate block
 (2) retain their output and status. --budget <s> adds a watchdog: the hook
 runs in a forked child in its own process group, and if it has not finished
-within <s> seconds the whole group is SIGKILLed and the static denial is
-emitted. A harness hook timeout does not block (Claude Code), so the installer
+within <s> seconds the whole group is SIGKILLed and a static "took too long,
+retry" denial is emitted (no reinstall hint: the hook ran, it was slow). A harness hook timeout does not block (Claude Code), so the installer
 registers budget = manifest timeout - 1 s. The policy gates opt in via the
 host manifest (#488): tmp-block, heredoc-guard, secret-read-guard, git-guardian pre_tool_use, human-confirm. A failure before this file
 runs (interpreter missing, launcher unparseable) is the installer's /bin/sh
@@ -55,6 +55,10 @@ from io import StringIO
 FAIL_CLOSED_PROTOCOL = 2  # 2: --budget watchdog
 REPAIR_REASON = "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
 CLIENT_REPAIR_REASON = "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
+# The --budget watchdog fired: the check ran but took too long, which on a loaded
+# machine is far more often load than a broken install. Reinstalling would not help.
+SLOW_REASON = ("Blocked: a golems safety check took too long and was stopped (often a busy machine). "
+               "Retry the command in a minute.")
 # Read before main() rewrites sys.argv, so a launcher crash still knows its mode.
 FAIL_CLOSED = sys.argv[1:2] == ["--fail-closed"]
 CLIENT_INSTALL = sys.argv[1:3] == ["--fail-closed", "--client"]
@@ -64,8 +68,8 @@ def _warn(message):
     print(f"golems-fail-open: {message} (allowing)".replace("\n", " "), file=sys.stderr)
 
 
-def _block():
-    reason = CLIENT_REPAIR_REASON if CLIENT_INSTALL else REPAIR_REASON
+def _block(reason=None):
+    reason = reason or (CLIENT_REPAIR_REASON if CLIENT_INSTALL else REPAIR_REASON)
     print(json.dumps({"decision": "block", "reason": reason, "hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
@@ -137,7 +141,7 @@ def _watch(seconds):
                 except OSError:
                     pass
             os.waitpid(pid, 0)
-            return _block()
+            return _block(SLOW_REASON)
         time.sleep(0.01)
     code = os.waitstatus_to_exitcode(status)
     return code if code in (0, 2) else _block()
