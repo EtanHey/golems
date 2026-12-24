@@ -51,8 +51,9 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 
 ## Manifest
 
-A JSON list. Each entry names one directory, except for `verified-archive` and `drive-verified-raw` (one file each) and
-`worktree-scratch`, `ignored-eval-run` and `archive-work-copy` (one directory or one regular file each).
+A JSON list. Each entry names one directory, except for `verified-archive`, `drive-verified-raw` and
+`model-graph` (one file each) and `worktree-scratch`, `ignored-eval-run` and `archive-work-copy` (one directory or one
+regular file each).
 
 ```json
 [{
@@ -102,6 +103,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `drive-verified-raw` | One owner-approved recording outside Git with matching local hashes and fresh Drive metadata. See [raw recordings](#raw-recordings). |
 | `archive-work-copy` | One copy an archive job left behind: its stage, its verification download folder or a pack file. The receipts agree, Drive has the archive now, and every byte in the copy is in it. See [its section](#archive-work-copy). |
 | `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
+| `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -905,6 +907,39 @@ The deny lists do not apply to this kind. The update names a copy after the path
 Apply repeats all of this. Right before the removal, every entry must still have the change time it had before apply's
 proofs were read, so an edit that puts the old time stamp back is caught, and the process list is read once more.
 
+## `model-graph`
+
+TLC, the TLA+ model checker, writes its whole state graph to disk when it runs with `-dump dot`. One file can reach
+5 GB, and running the model again makes it again. One row removes one such file, never a folder; its log, `run.json`,
+`.tla` and `.cfg` files stay.
+
+```json
+[{
+  "kind": "model-graph",
+  "path": "/Users/<you>/work/project/.build.noindex/formal/run-1/Fixed.dot",
+  "reason": "State graph of a finished model check",
+  "authority": "Example owner decision, row 4"
+}]
+```
+
+- **The place.** The file is at any depth below `.build.noindex` at the top of its nearest Git checkout or linked
+  worktree. Git ignores it, and no checkout around it tracks it. It is a regular file of the current user with one
+  link, and no symlink leads to it.
+- **The content, not the name.** At most 1 MiB is read from the start, and 128 bytes from the end of a `.json`:
+  - `.dot`: the exact header TLC writes, then a first state with a numeric id and `/\ variable = value` text. The
+    `_liveness.dot` graph TLC writes beside it for temporal properties has its own first-state form, which is
+    accepted too. Any other Graphviz file refuses. A dump from a run that was stopped is accepted.
+  - `.json`: that graph as a script saves it with Python's `json.dumps`: `{"nodes": {id: text}, "edges": [[id, id]]}`,
+    with numeric ids and the same text, and nothing after the edges. A plain list of states refuses, because the trace
+    of a failed check looks the same, and a trace is evidence.
+- **Not in use, not changing.** No process has it open, and its inode, size, modification time and change time are the
+  same at the preview, before the lsof check and right before the unlink.
+- **The name lists** [below](#refusals-the-whole-entry-nothing-removed) apply to the file's own name, so a graph named
+  after a `Token` model refuses.
+
+A model with one variable has no `/\` in its state text, so its graph refuses. The middle of the file is not read: a
+file that starts as a graph and holds something else later is not noticed.
+
 ## `ruled-folder`
 
 Set `ruling_file` to the absolute path of a regular file outside all removal targets, as
@@ -1349,7 +1384,7 @@ its root or tree identity moved, nothing is removed. Entries refused at preview 
 (and the run exits 1).
 
 Directory removals then run in this order, with nothing slow between the checks and the removal.
-Verified archive members and [raw recordings](#raw-recordings) each have their own sequence. A
+Verified archive members, [raw recordings](#raw-recordings) and [model graphs](#model-graph) each have their own sequence. A
 worktree scratch file gets the same scratch and identity checks as a scratch directory,
 then the bound file's identity is verified again before it is unlinked through its
 parent descriptor.
