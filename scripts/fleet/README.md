@@ -80,23 +80,94 @@ Requires /opt/homebrew/bin/node, authenticated gh, and an ssh host configured in
 Run offline checks with
 `node --test scripts/fleet/ratchet-inbox-relay.test.mjs`.
 
-## Worktree sweeper and disk guard
+## Disk keeper
 
-Both run hourly via the adjacent launchd templates. The separate guarded hook
-installer integration installs and drift-checks these jobs; do not copy configs
-from a checkout. Neither job needs an LLM or a scheduled agent session.
+`disk-keeper.py` is the one job that watches free space, the same on both Macs. It needs
+no model. launchd runs it every 30 minutes from the installed release
+(`~/.golems/current/scripts/fleet/disk-keeper.py`).
 
-`fleet-runtime.mjs` and the other fleet jobs still read only
+| | Disk over 1000 GiB | Smaller disk |
+|---|---|---|
+| Work line | 60 GiB | 45 GiB |
+| Alarm line | 40 GiB | 25 GiB |
+
+At or above the work line it logs one line and stops. Free space is `statvfs` `f_bfree`,
+which leaves out purgeable space. Below the line it takes one `heavy-run` slot (it waits at
+most 2 minutes, then leaves the work to the next run) and does this until free space is 10 GiB above the
+work line or 10 minutes have passed:
+
+1. It runs `uv cache prune` and `pnpm store prune`. Each is skipped while that tool is
+   running. For uv that is any uv process. For pnpm a process that only runs a script does not count.
+2. It writes the candidates to a manifest and previews them with `scripts/guarded-remove`.
+   Caches go in one manifest, and each worktree's build output in its own. At most 5 of the
+   10 minutes go to looking.
+3. It takes the ELIGIBLE rows, largest first. Each row gets a second manifest of its own,
+   a preview, and an apply with that preview's id. One row at a time, because apply
+   refuses its whole manifest when one row changed.
+
+A removal that has started is not cut off at 10 minutes. The slot tool ends it after 20.
+
+The remover decides what goes. The job offers only kinds `cache` and `build-output`:
+
+- **Caches:** npm, bun, pip, Yarn, node-gyp, Playwright's browsers, Xcode's DerivedData, and
+  `worktree-checkouts` and `pull-requests` under `~/.t3/caches`. The remover's closed list does not have Yarn, node-gyp,
+  Playwright or the two T3 folders today, so it refuses those and they stay.
+- **Build output:** folders named in `scripts/lib/trim-build-output-names.txt`, and folders
+  directly inside `.build.noindex`, in a registered linked worktree under `~/Gits`. The
+  worktree must be on a branch, clean, unlocked and without a KEEP marker. Nothing in it changed
+  for 24 hours, and its branch is merged: by a merge commit on the default branch, or as
+  the head of a merged pull request (`gh`). Worktrees under `~/.t3` are not offered,
+  because the remover refuses build output there. The repositories `brainlayer` and `voicelayer`
+  and anything in a `docs.local` are never offered.
+
+It sends one inbox line when a run removed 1 GiB or more, or when free space is below the
+alarm line after the run. The alarm line repeats after 6 hours, or when another 5 GiB is
+gone. It starts afresh once free space has been back at the work line. The line names the
+Mac, free space before and after, what was freed, swap in use and the five largest folders
+of the home. Those folders get 45 seconds in all, and a size reads "at least" when it was cut
+off or left something out. Folders that make macOS ask for access (Desktop, Documents,
+Downloads, Pictures, Music, Movies, iCloud Drive, app containers) are not measured.
+
+The inbox comes from the relay config: `~/.golems/ratchet/relay.json`, or else
+`~/.config/golems/ratchet-relay.json`. The line goes to `escalate`, or to `sshHost` and
+`remoteInbox` when that is absent. With no config it is only logged. A line that could not
+be sent goes out with the next run. The same file can change the constants on that Mac:
+
+```json
+{ "diskKeeper": { "workGiB": 60, "alarmGiB": 40, "intervalMinutes": 30 } }
+```
+
+`intervalMinutes` is read by the installer, so install the job again after changing it.
+
+A step that fails is logged by name, and the free-space line still comes. Log, state, lock and
+manifests are `~/.golems/fleet/disk-keeper*`. The lock belongs to the kernel, so a killed
+run leaves none behind.
+
+```sh
+~/.golems/current/scripts/fleet/disk-keeper.py --dry-run   # previews only, whatever the free space
+launchd/install-job.sh com.golems.disk-keeper              # or launchd/install.sh, from the root checkout
+launchd/install.sh --status                                # installed, current, loaded?
+```
+
+The release must carry the script before the job is installed. `--status` says
+`its script is missing` when it does not.
+
+Tests: `python3 -m pytest scripts/tests/test_disk_keeper.py`, a synthetic home with the real
+remover and the real slot tool.
+
+## Worktree sweeper
+
+It runs hourly via the adjacent launchd template. The separate guarded hook
+installer integration installs and drift-checks it; do not copy configs
+from a checkout. It needs no LLM or scheduled agent session.
+
+`fleet-runtime.mjs` and the sweeper still read only
 ~/.config/golems/ratchet-relay.json. Their routing is not covered by the relay's
 ROUTING notice. Do not remove the old config file after moving the relay to its
 new path.
 
-That old config may additionally contain `repoRoots` (absolute paths)
-and `diskThresholdGiB` (hostname to positive GiB threshold). Defaults scan
-~/Gits and ~/.t3/worktrees; volumes below 1000 GiB default to 40 GiB, larger
-volumes to 60 GiB. Free space uses statfs bfree, excluding purgeable estimates.
-Largest immediate child directories are reported with deltas from the last
-successful scan; a first observation has UNKNOWN delta. du errors fail the run.
+That old config may additionally contain `repoRoots` (absolute paths). Defaults
+scan ~/Gits and ~/.t3/worktrees.
 
 Sweeping fetches origin before eligibility checks, protects root/locked trees,
 hidden index flags, detached trees, missing upstream/default refs, dirty files,

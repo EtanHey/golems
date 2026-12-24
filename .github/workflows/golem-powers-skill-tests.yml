@@ -156,6 +156,7 @@ jobs:
           python -m pytest scripts/tests/test_daemon_gate_precheck.py -q
           python -m pytest scripts/tests/test_deepsource_issues.py -q
           python -m pytest scripts/tests/test_disk_available.py -q
+          python -m pytest scripts/tests/test_disk_keeper.py -q
           python -m pytest scripts/tests/test_frontend_proof_guidance.py -q
           python -m pytest scripts/tests/test_gemini_brain_worker.py -q
           python -m pytest scripts/tests/test_gemini_context.py -q

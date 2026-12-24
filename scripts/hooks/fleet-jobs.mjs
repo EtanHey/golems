@@ -3,7 +3,7 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, realpat
 import { join } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
-export const jobs = ['worktree-sweeper', 'disk-guard'];
+export const jobs = ['worktree-sweeper'];
 export const xml = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 export function fleetJobFiles(live, home = homedir(), node = process.execPath) {
   return jobs.map(name => ({

@@ -53,6 +53,7 @@
     "scripts/settle-worktree",
     "scripts/trim-builds",
     "scripts/guarded-remove",
+    "scripts/fleet/disk-keeper.py",
     "scripts/drive/raw-metadata.mjs",
     "scripts/drive/verify-ledger.mjs",
     "scripts/drive/lint-name.mjs",

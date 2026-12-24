@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>@HOME@</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:@HOME@/.local/share/vite-plus/bin</string>
+		<key>PYTHONDONTWRITEBYTECODE</key>
+		<string>1</string>
+	</dict>
+	<key>Label</key>
+	<string>com.golems.disk-keeper</string>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>Nice</key>
+	<integer>10</integer>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/python3</string>
+		<string>-B</string>
+		<string>@HOME@/.golems/current/scripts/fleet/disk-keeper.py</string>
+	</array>
+	<key>StartInterval</key>
+	<integer>@DISK_KEEPER_SECONDS@</integer>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/.golems/fleet/disk-keeper.log</string>
+	<key>StandardOutPath</key>
+	<string>@HOME@/.golems/fleet/disk-keeper.log</string>
+	<key>WorkingDirectory</key>
+	<string>@HOME@</string>
+</dict>
+</plist>

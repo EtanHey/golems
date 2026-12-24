@@ -15,8 +15,13 @@ node_bin=${NODE_BIN:-$(command -v node)}
 
 [[ -f $source_plist ]] || { printf 'missing plist template: %s\n' "$source_plist" >&2; exit 2; }
 mkdir -p "$(dirname "$destination_plist")"
+# The disk keeper owns its interval, with a config override: ask it, so the plist never carries a second copy.
+keeper_seconds=
+if grep -q '@DISK_KEEPER_SECONDS@' "$source_plist"; then
+  keeper_seconds=$(python3 -B "$script_dir/../scripts/fleet/disk-keeper.py" --interval-seconds)
+fi
 
-TASK_HOME=$task_home GOLEMS_PATH=$golems_root TASK_NODE=$node_bin perl -pe '
+TASK_HOME=$task_home GOLEMS_PATH=$golems_root TASK_NODE=$node_bin KEEPER_SECONDS=$keeper_seconds perl -pe '
   BEGIN {
     for my $name (qw(TASK_HOME GOLEMS_PATH TASK_NODE)) {
       $ENV{$name} =~ s/&/&amp;/g;
@@ -28,6 +33,7 @@ TASK_HOME=$task_home GOLEMS_PATH=$golems_root TASK_NODE=$node_bin perl -pe '
   s/__HOME__/$ENV{TASK_HOME}/g;
   s/\@GOLEMS_ROOT\@/$ENV{GOLEMS_PATH}/g;
   s/\@NODE_BIN\@/$ENV{TASK_NODE}/g;
+  s/\@DISK_KEEPER_SECONDS\@/$ENV{KEEPER_SECONDS}/g;
 ' "$source_plist" > "$destination_plist"
 
 if grep -E -q '@[A-Z][A-Z0-9_]*@' "$destination_plist"; then

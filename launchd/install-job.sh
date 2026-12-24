@@ -4,7 +4,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 label=${1:?usage: install-job.sh com.golems.LABEL [--skip-launchctl]}
 case "$label" in
-  com.golems.actions-minutes|com.golems.stream-watcher|com.golems.stalker-live-guard|com.golems.comfyui|com.golems.worktree-gc|com.golems.marketplace-gc) source_plist="$script_dir/$label.plist" ;;
+  com.golems.actions-minutes|com.golems.stream-watcher|com.golems.stalker-live-guard|com.golems.comfyui|com.golems.worktree-gc|com.golems.marketplace-gc|com.golems.disk-keeper) source_plist="$script_dir/$label.plist" ;;
   com.golems.ratchet-inbox-relay) source_plist="$script_dir/../scripts/fleet/$label.plist.template" ;;
   *) echo 'Use the dedicated installer for this job' >&2; exit 2 ;;
 esac
@@ -13,6 +13,7 @@ if [[ $label == com.golems.actions-minutes ]]; then
   [[ $(/usr/sbin/sysctl -n machdep.cpu.brand_string) == *M4* ]] || { echo 'Actions minutes installs only on the M4 owner Mac' >&2; exit 2; }
 fi
 [[ $# == 1 || ( $# == 2 && $2 == --skip-launchctl ) ]] || exit 2
+if [[ $label == com.golems.disk-keeper ]]; then mkdir -p "$HOME/.golems/fleet"; fi  # its log directory
 installed="$HOME/Library/LaunchAgents/$label.plist"
 candidate="$installed.candidate"
 "$script_dir/render-plist.sh" "$source_plist" "$candidate"
