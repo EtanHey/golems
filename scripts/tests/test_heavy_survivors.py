@@ -19,6 +19,9 @@ import proc_identity as proc
 import heavy_queue
 import heavy_watchdog
 
+# All that a small child of these tests gets. Never the parent environment: a failing test could print it.
+SMALL_ENV = {'PATH': os.defpath, 'LANG': 'C', 'PYTHONDONTWRITEBYTECODE': '1'}
+
 DETACHED = ('import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
             'new = Path.home()/"detached.new"; new.write_text(str(os.getpid())); new.rename(Path.home()/"detached"); '
             'time.sleep(40)')
@@ -126,8 +129,7 @@ os.killpg = full
 class Tool:
     def __init__(self, home, path):
         self.home, self.path, self.started = home, path, []
-        self.env = {'PATH': os.defpath, 'HOME': str(home), 'LANG': 'C', 'GOLEMS_HEAVY_SUITE_SLOTS': '1',
-                    'PYTHONDONTWRITEBYTECODE': '1'}
+        self.env = {**SMALL_ENV, 'HOME': str(home), 'GOLEMS_HEAVY_SUITE_SLOTS': '1'}
 
     def command(self, prelude=''):
         lane = ['--lane-slots'] if self.path == 'lane' else []
@@ -193,7 +195,7 @@ class Tool:
 
     def hold(self, processes):
         """A slot as a job that was not fully gone left it: its wrapper is dead, `processes` are recorded."""
-        gone = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+        gone = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], env=SMALL_ENV)
         birth = proc.start_token(gone.pid)
         gone.kill(); gone.wait()
         held = dict(suite_id='a' * 32, leader=[gone.pid, birth], processes=processes)
@@ -233,7 +235,7 @@ def tool(request, tmp_path):
 
 @pytest.fixture
 def stranger():
-    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, env=SMALL_ENV)
     yield child
     child.kill(); child.wait()
 
@@ -263,7 +265,7 @@ def test_next_job_starts_after_the_detached_child_is_stopped(tool, ending):
 
 
 def test_an_unreaped_child_is_gone(tmp_path):
-    zombie = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE)
+    zombie = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE, env=SMALL_ENV)
     try:
         if sys.platform == 'darwin':  # Python before 3.13 has no os.waitid on macOS.
             import select
@@ -275,7 +277,7 @@ def test_an_unreaped_child_is_gone(tmp_path):
             zombie.stdin.close()
             os.waitid(os.P_PID, zombie.pid, os.WEXITED | os.WNOWAIT)
         (tmp_path / 'detached').write_text(str(zombie.pid))
-        subprocess.run([sys.executable, '-c', NEXT], env={**os.environ, 'HOME': str(tmp_path)}, check=True, timeout=20)
+        subprocess.run([sys.executable, '-c', NEXT], env={**SMALL_ENV, 'HOME': str(tmp_path)}, check=True, timeout=20)
         assert (tmp_path / 'next').read_text() == 'gone'
         assert heavy_queue.recorded_processes([{'pid': zombie.pid, 'birth': None}]) == {}
     finally: zombie.wait()
@@ -473,11 +475,11 @@ def test_unrecorded_processes_of_the_job_hold_the_slot():
     suite_id = uuid.uuid4().hex
     source = 'import os,sys,time; os.setpgid(0,0); print(os.getpid(),flush=True); time.sleep(60)'
     leader = subprocess.Popen([sys.executable, '-c', f'import subprocess,sys; subprocess.Popen([sys.executable,"-c",{source!r}])'],
-                              start_new_session=True, stdout=subprocess.PIPE, text=True)
+                              start_new_session=True, stdout=subprocess.PIPE, text=True, env=SMALL_ENV)
     member = int(leader.stdout.readline())
     birth = proc.start_token(member)
     marked = subprocess.Popen([sys.executable, '-c', 'import time; print(1,flush=True); time.sleep(60)'], start_new_session=True,
-                              stdout=subprocess.PIPE, env={**os.environ, 'GOLEMS_HEAVY_SUITE_ID': suite_id})
+                              stdout=subprocess.PIPE, env={**SMALL_ENV, 'GOLEMS_HEAVY_SUITE_ID': suite_id})
     marked.stdout.readline()
     try:
         leader.wait(timeout=10)
@@ -501,7 +503,7 @@ def test_only_a_verified_process_is_signalled(monkeypatch, stranger, case):
     spec = importlib.util.spec_from_file_location('survivor_suite', HOOKS / 'heavy-suite.py')
     suite = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(suite)
-    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, env=SMALL_ENV)
     leader, real = proc.identity(child.pid), proc.identity(stranger.pid)
     tree = suite.SuiteTree(leader, 'e' * 32, False)
     member = proc.ProcIdentity(real.pid, real.ppid, real.pgid, real.uid, real.ruid,
@@ -533,7 +535,7 @@ def test_no_process_is_left_out_of_a_long_hold(monkeypatch, stranger):
     spec = importlib.util.spec_from_file_location('survivor_suite_long', HOOKS / 'heavy-suite.py')
     suite = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(suite)
-    child = subprocess.Popen([sys.executable, '-c', 'pass'], start_new_session=True)
+    child = subprocess.Popen([sys.executable, '-c', 'pass'], start_new_session=True, env=SMALL_ENV)
     child.wait(timeout=20)
     tree, real = suite.SuiteTree(None, 'c' * 32, False), proc.identity(stranger.pid)
     pids = [*range(2**31 - 1002, 2**31 - 2), stranger.pid]
@@ -559,7 +561,7 @@ def test_stop_still_reaches_known_members_without_a_process_list(monkeypatch, st
     spec = importlib.util.spec_from_file_location('survivor_suite_blind', HOOKS / 'heavy-suite.py')
     suite = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(suite)
-    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, env=SMALL_ENV)
     tree = suite.SuiteTree(proc.identity(child.pid), 'f' * 32, False)
     member = proc.identity(stranger.pid)
     tree.known[member.pid, member.start] = member
@@ -674,7 +676,7 @@ def test_an_unreadable_process_holds_only_by_its_session_or_group(monkeypatch):
     """In the last look, a listed process that cannot be described is the job's only by its session or group."""
     source = 'import os,sys,time; os.setpgid(0,0); print(os.getpid(),flush=True); time.sleep(60)'
     leader = subprocess.Popen([sys.executable, '-c', f'import subprocess,sys; subprocess.Popen([sys.executable,"-c",{source!r}])'],
-                              start_new_session=True, stdout=subprocess.PIPE, text=True)
+                              start_new_session=True, stdout=subprocess.PIPE, text=True, env=SMALL_ENV)
     member = int(leader.stdout.readline())
     birth = proc.start_token(member)
     try:

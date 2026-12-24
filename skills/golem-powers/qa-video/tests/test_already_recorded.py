@@ -1,4 +1,5 @@
 """The places gems.md names for already-recorded streams must stay the real ones."""
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -29,7 +30,7 @@ def test_followed_channel_is_where_the_section_says():
     stub = 'yt-dlp() { echo "${@: -1}" >&3; return 1; }'
     body = '\n'.join([*parse, stub, check.group(0), 'check_live', 'echo "quality=$QUALITY" >&3'])
     out = subprocess.run(['bash', '-c', f'exec 3>&1\n{body}', 'guard', channel, quality],
-                         capture_output=True, text=True, check=True).stdout.split()
+                         capture_output=True, text=True, check=True, env={'PATH': os.defpath}).stdout.split()
     assert out[0] == f'https://www.twitch.tv/{channel}'
     is_quality = re.compile(r'best|worst|audio_only|\d+p\d*').fullmatch
     assert is_quality(out[-1].removeprefix('quality=')) and not is_quality(channel)

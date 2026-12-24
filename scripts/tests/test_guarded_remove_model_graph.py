@@ -243,7 +243,7 @@ class ModelGraphTests(unittest.TestCase):
         (self.bin / 'lsof').unlink()
         with subprocess.Popen([sys.executable, '-c', 'import sys; f = open(sys.argv[1]); print("open", flush=True); '
                                'sys.stdin.read()', str(self.target)], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE) as holder:
+                              stdout=subprocess.PIPE, env={'PATH': os.defpath}) as holder:
             self.assertEqual(holder.stdout.readline(), b'open\n')
             self.refused(self.target, 'busy: a process has a file open')
             holder.stdin.close()
