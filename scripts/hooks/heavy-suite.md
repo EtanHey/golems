@@ -222,7 +222,9 @@ A directory without `owner` stays foreign; no timestamp or PID permits reclaim. 
 and birth token. Release requires the original directory inode, owner-file inode,
 PID, birth token and random token, and uses nonrecursive rmdir. Foreign, ownerless,
 replaced or nonempty directories are never reclaimed. Catchable INT/TERM/HUP,
-normal/nonzero exit and watchdog cleanup release the owned slot. SIGKILL or a
+normal/nonzero exit and watchdog cleanup release the owned slot. A cancel that lands
+as the slot is being released, or a second one during the first, still ends the run
+with 128+N, after the release. SIGKILL or a
 host crash cannot clean a mkdir slot: inspect its ownership before manual repair.
 Like the lanes' mkdir protocol, this assumes cooperating same-user writers;
 concurrent malicious renaming between ownership verification and rmdir is not
