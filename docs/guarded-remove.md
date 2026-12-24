@@ -817,7 +817,8 @@ Preview, apply's first pass and the last step before removal each check that:
   files, and only folders above them or in the pack manifest. The `.sha256` file must be the
   one line for this archive.
 - **Git does not hold it.** Inside a checkout, the target must be ignored, with no tracked
-  file in it. A target outside every checkout passes.
+  file in it, in any upper or lower case. A target outside every checkout passes; a `.git` file
+  above it that leads nowhere refuses.
 - **Nothing has it open**, as for the other kinds.
 
 Hashing, the open-file check and the Drive lookup are slow, and run in that order. After the last
@@ -1315,8 +1316,9 @@ counts them; APFS clones and snapshots mean the volume may gain less.
 
 `~/.golems/guarded-remove/receipts.jsonl` (directory 700, file 600, append-only). The
 directory must be outside every repository: the tool runs `git rev-parse` there with every
-`GIT_*` variable removed and the C locale, and only git's own `not a git repository` answer
-(exit 128) counts. Any other exit or output refuses, and so does a work tree, a bare
+`GIT_*` variable removed and the C locale, and only git's own answer that neither the folder nor
+any folder above it is a repository (exit 128) counts. Any other exit or output refuses, such as
+the one for a `.git` file that leads nowhere, and so does a work tree, a bare
 repository or Git metadata at or above the directory. One JSON row per entry per run,
 previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set, the user and
 parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why;

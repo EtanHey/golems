@@ -704,6 +704,35 @@ class WorkCopyTests(unittest.TestCase):
         self.refuse('pack', tracked, 'Git tracks the target or a file in it')
         self.refuse('stage', lambda _: (self.lab / '.gitignore').write_text(''), 'target is not ignored')
 
+    def test_git_index_with_another_spelling_of_the_target(self):
+        """The volume finds these names as the target's. Git is told them directly, and lists them as they are."""
+        def spelled(old, new):
+            def track(target):
+                self.assertTrue(Path(str(target).replace(old, new)).samefile(target))
+                path = target / 'notes/a.txt' if target.is_dir() else target
+                name = str(path.relative_to(self.lab)).replace(old, new)
+                run = dict(check=True, env=self.module.git_env(), capture_output=True, text=True)
+                blob = subprocess.run(['git', '-C', str(self.lab), 'hash-object', '-w', str(path)], **run).stdout.strip()
+                subprocess.run(['git', '-C', str(self.lab), 'update-index', '--add', '--cacheinfo',
+                                f'100644,{blob},{name}'], **run)
+            return track
+        for role, old, new in (('stage', 'sample/docs', 'sample/doc\u017f'), ('pack', '-sample-', '-\u017fample-'),
+                               ('pack', '-sample-', '-Sample-'), ('pack', '/job/', '/Job/')):
+            self.refuse(role, spelled(old, new), 'Git tracks the target or a file in it')
+
+    def test_a_git_file_that_leads_nowhere(self):
+        for role in ('stage', 'pack'):
+            self.refuse(role, lambda _: (self.work / '.git').write_text('gitdir: nowhere\n'),
+                        'cannot establish the Git repository root')
+
+    def test_a_checkout_that_points_elsewhere(self):
+        def point(_):
+            other = self.home / 'other'
+            other.mkdir()
+            subprocess.run(['git', '-C', str(self.lab), 'config', 'core.worktree', str(other)], check=True,
+                           env=self.module.git_env())
+        self.refuse('pack', point, 'target is not inside the Git checkout at its parent')
+
     def test_ruling_must_name_the_exact_target(self):
         self.refuse('stage', lambda target: self.write_ruling(target.parent, f'{target}2', f'{target}/notes'),
                     'ruling_file must name the exact target')

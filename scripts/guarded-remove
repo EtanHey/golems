@@ -2072,6 +2072,23 @@ NO_REPO_AROUND = re.compile(
     r'Stopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.)\n')
 
 
+def no_repository(result):
+    """Whether this finished rev-parse says that no repository holds the folder it was asked from."""
+    return (result.returncode == 128 and not result.stdout
+            and NO_REPO_AROUND.fullmatch(os.fsdecode(result.stderr)) is not None)
+
+
+def tracked_under(listed, rel):
+    """The paths at or below rel in listed, Git's whole index (ls-files -z from the checkout's top), relative to rel,
+    '' for rel itself. fold compares, because Git's own icase knows ASCII letters only."""
+    count, wanted, tracked = len(rel.parts), fold(rel.as_posix()), []
+    for path in os.fsdecode(listed).split('\0')[:-1]:
+        parts = path.split('/')
+        if fold('/'.join(parts[:count])) == wanted:
+            tracked.append('/'.join(parts[count:]))
+    return tracked
+
+
 def ask_git(folder, *args, codes=(0,), outside=False):
     """Git's answer from folder. Any error or warning refuses; with outside, None when no repository holds folder."""
     try:
@@ -2079,8 +2096,7 @@ def ask_git(folder, *args, codes=(0,), outside=False):
                                 env=git_env())
     except (OSError, subprocess.SubprocessError):
         raise Refused('cannot run git') from None
-    if (outside and result.returncode == 128 and not result.stdout
-            and NO_REPO_AROUND.fullmatch(os.fsdecode(result.stderr))):
+    if outside and no_repository(result):
         return None
     if result.returncode not in codes or result.stderr:
         raise Refused(f'git {args[0]} failed or warned (exit {result.returncode})')
@@ -2090,9 +2106,8 @@ def ask_git(folder, *args, codes=(0,), outside=False):
 def tracked_inside(target):
     """(root of the nearest checkout or None, paths inside target that Git tracks). Every enclosing checkout is asked,
     from its own root with the target's full path, so a nested checkout or another spelling of a parent folder hides
-    nothing. Git lists its whole index and fold compares, because Git's own icase knows ASCII letters only. A path is
-    relative to target, '' for the target itself. A bare repository above the nearest checkout has no files of its own
-    to track."""
+    nothing. A path is relative to target, '' for the target itself. A bare repository above the nearest checkout has
+    no files of its own to track."""
     nearest, tracked, folder = None, [], target.parent
     while True:
         bare = ask_git(folder, 'rev-parse', '--is-bare-repository', outside=True)
@@ -2104,12 +2119,8 @@ def tracked_inside(target):
             root = Path(os.fsdecode(ask_git(folder, 'rev-parse', '--show-toplevel').stdout.removesuffix(b'\n')))
             if not folder.is_relative_to(root):  # so root.parent is always strictly above folder, and the walk ends
                 raise Refused('the path is not inside the Git checkout at its parent')
-            nearest, rel = nearest or root, target.relative_to(root)
-            wanted = fold(rel.as_posix())
-            for path in os.fsdecode(ask_git(root, 'ls-files', '-z').stdout).split('\0')[:-1]:
-                parts = path.split('/')
-                if fold('/'.join(parts[:len(rel.parts)])) == wanted:
-                    tracked.append('/'.join(parts[len(rel.parts):]))
+            nearest = nearest or root
+            tracked += tracked_under(ask_git(root, 'ls-files', '-z').stdout, target.relative_to(root))
         if root == root.parent:
             return nearest, tracked
         folder = root.parent
@@ -3750,21 +3761,23 @@ def inspect_work_copy(bound, home, copy):
 def work_copy_git(target):
     """In a checkout, Git must ignore the target and track nothing in it. Asked from the actual parent, so a nested
     checkout cannot borrow an outer ignore rule. Outside every checkout there is nothing tracked."""
-    def git(*args):
+    def git(folder, *args):
         try:
-            return subprocess.run(['git', '-C', str(target.parent), *GIT_QUIET, *args],
+            return subprocess.run(['git', '-C', str(folder), *GIT_QUIET, *args],
                                   capture_output=True, timeout=60, env=git_env())
         except (OSError, subprocess.SubprocessError):
             raise Refused('archive-work-copy: cannot run git') from None
 
-    top = git('rev-parse', '--show-toplevel')
-    if top.returncode == 128 and not top.stdout and os.fsdecode(top.stderr).startswith(NOT_A_REPO):
+    top = git(target.parent, 'rev-parse', '--show-toplevel')
+    if no_repository(top):
         return
     copy_require(top.returncode == 0 and top.stdout and not top.stderr, 'cannot establish the Git repository root')
-    tracked = git('ls-files', '-z', '--', ':(literal,icase)' + target.name)
-    copy_require(tracked.returncode == 0 and not tracked.stderr, 'git ls-files failed')
-    copy_require(not tracked.stdout, 'Git tracks the target or a file in it')
-    ignored = git('check-ignore', '-q', '--', './' + target.name)
+    root = Path(os.fsdecode(top.stdout.removesuffix(b'\n')))
+    copy_require(target.parent.is_relative_to(root), 'target is not inside the Git checkout at its parent')
+    listed = git(root, 'ls-files', '-z')
+    copy_require(listed.returncode == 0 and not listed.stderr, 'git ls-files failed')
+    copy_require(not tracked_under(listed.stdout, target.relative_to(root)), 'Git tracks the target or a file in it')
+    ignored = git(target.parent, 'check-ignore', '-q', '--', './' + target.name)
     copy_require(ignored.returncode == 0 and not ignored.stderr, 'target is not ignored by its repository')
 
 
@@ -5400,12 +5413,12 @@ def outside_every_repo(directory, *, role='receipt directory'):
     """Only git's own 'not a git repository' answer proves it; anything else refuses."""
     try:
         result = subprocess.run(['git', '-C', str(directory), 'rev-parse', '--is-inside-work-tree'],
-                                capture_output=True, text=True, timeout=30, env=git_env())
+                                capture_output=True, timeout=30, env=git_env())
     except (OSError, subprocess.SubprocessError):
         raise Refused(f'cannot run git to prove the {role} is outside every repo') from None
     if result.returncode == 0:
         raise Refused(f'{role} is inside a Git work tree, a bare repository or Git metadata')
-    if result.returncode != 128 or result.stdout.strip() or not result.stderr.startswith(NOT_A_REPO):
+    if not no_repository(result):
         raise Refused(f'git could not prove the {role} is outside every repo '
                       f'(exit {result.returncode})')
 

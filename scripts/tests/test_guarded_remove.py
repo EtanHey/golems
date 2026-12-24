@@ -1478,6 +1478,43 @@ class GuardedRemoveTests(unittest.TestCase):
                     (outer / 'middle/.git').write_text(link.format(outer=outer))
                     self.assert_refused(self.entry(target), 'git rev-parse failed or warned (exit 128)')
 
+    def test_a_git_file_that_leads_nowhere_does_not_prove_outside(self):
+        def raw():
+            target, _, entry = self.raw_fixture()
+            return entry, target.parent.parent, 'drive-verified-raw target'
+
+        def ruled():
+            target, _, entry = self.ruled_folder()
+            (target / 'a.txt').write_text('x')
+            return entry, target.parent, 'ruled-folder target'
+        for make in (raw, ruled):
+            with self.subTest(make.__name__):
+                self.new_home(f'outside-{make.__name__}')
+                entry, folder, role = make()
+                self.eligible(entry)
+                (folder / '.git').write_text('gitdir: nowhere\n')
+                self.assert_refused(entry, f'git could not prove the {role} is outside every repo (exit 128)')
+                (folder / '.git').unlink()
+                late = self.during_removal(self.module, 'check_lsof', 1,
+                                           lambda: (folder / '.git').write_text('gitdir: nowhere\n'))
+                self.assert_kept(entry, late, f'git could not prove the {role} is outside every repo')
+                (folder / '.git').unlink()
+                result = self.apply_with([entry])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(Path(entry['path']).exists())
+        with self.subTest('receipts'):
+            self.new_home('outside-receipts')
+            entry = self.entry(self.build_output())
+            folder = self.home / '.golems'
+            folder.mkdir()
+            (folder / '.git').write_text('gitdir: nowhere\n')
+            result = self.run_tool([entry])
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn('git could not prove the receipt directory is outside every repo', result.stderr)
+            self.assertFalse(self.receipts_path().exists())
+            (folder / '.git').unlink()
+            self.eligible(entry)
+
     def test_only_an_answer_about_every_folder_above_means_no_repository(self):
         nowhere, around = 'fatal: not a git repository', '(or any of the parent directories): .git\n'
         mount = ('(or any parent up to mount point /)\n'
