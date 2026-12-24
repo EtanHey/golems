@@ -15,6 +15,7 @@ Environment:
 Branch safety:
   Feature branches: git push/commit ALLOWED automatically (agents are autonomous on feature branches)
   main/master: git push/commit BLOCKED unless AUTONOMOUS=1
+  Detached HEAD: a push must name a single feature destination for HEAD
 
 Rules enforced:
   1. git push on main/master without AUTONOMOUS=1 → BLOCK
@@ -48,27 +49,33 @@ AUTONOMOUS = os.environ.get("AUTONOMOUS") == "1"
 
 _branch_cache = {"branch": None, "checked": 0, "cwd": None}
 
-def _on_protected_branch(cwd=None):
-    """Check if current git branch is main/master (protected). Feature branches are safe.
-    Caches result for 30 seconds to avoid spawning git subprocess on every tool call."""
+def _current_branch(cwd=None):
+    """An empty branch means detached HEAD. A failed lookup returns None."""
     import time
     now = time.time()
     cwd = cwd if cwd is not None else os.getcwd()
     if _branch_cache["cwd"] == cwd and _branch_cache["branch"] is not None and (now - _branch_cache["checked"]) < 30:
-        return _branch_cache["branch"] in ("main", "master", "")
+        return _branch_cache["branch"]
     try:
         import subprocess
         result = subprocess.run(
             ["git", "branch", "--show-current"],
-            capture_output=True, text=True, timeout=5, cwd=cwd
+            capture_output=True, text=True, timeout=5, cwd=cwd, check=True
         )
         branch = result.stdout.strip()
         _branch_cache["branch"] = branch
         _branch_cache["cwd"] = cwd
         _branch_cache["checked"] = now
-        return branch in ("main", "master", "")
+        return branch
     except Exception:
-        return True  # If we can't tell, assume protected
+        return None
+
+
+def _on_protected_branch(cwd=None, *, push=None):
+    branch = _current_branch(cwd)
+    if branch == "" and push is not None:
+        return not _explicit_feature_push(push, cwd)
+    return branch in (None, "main", "master", "")
 
 # Directories where Kilo is blocked (matches any path component)
 KILO_BLOCKED_PATTERNS = [
@@ -165,6 +172,30 @@ def _verified_branch_cleanup(command, cwd=None):
 _PUSH_VALUE_OPTIONS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
 
 
+def _explicit_feature_push(command, cwd):
+    """Require a literal remote and one HEAD refspec, with no other shell input."""
+    import subprocess
+    match = re.fullmatch(
+        r"git[ \t]+push[ \t]+(?:(?:-u|--set-upstream)[ \t]+)?"
+        r"[A-Za-z0-9_][A-Za-z0-9_.-]*[ \t]+HEAD:([A-Za-z0-9_./-]+)",
+        command,
+    )
+    if not match:
+        return False
+    branch = match[1].removeprefix("refs/heads/")
+    if branch.lower() in ("main", "master", "head"):
+        return False
+    if branch.startswith(("refs/", "heads/", "tags/", "remotes/")):
+        return False
+    try:
+        return subprocess.run(
+            ["git", "check-ref-format", "--branch", branch],
+            capture_output=True, timeout=5, cwd=cwd,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _push_names_branch(command):
     """Does this `git push ...` name a refspec? Only picks the refusal text."""
     import shlex
@@ -202,15 +233,14 @@ def check_bash(command, cwd=None):
     """Check Bash commands for blocked patterns."""
     stripped = command.strip()
 
-    # 1. git push — block on main/master only (feature branches are autonomous)
-    if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd):
+    # 1. A detached checkout needs an explicit feature destination.
+    if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd, push=stripped):
         if _verified_branch_cleanup(command, cwd): return
         if not _push_names_branch(stripped):
             # No refspec: git picks the target, which can be the default branch.
             block(
                 "Name the branch: git push origin <your-feature-branch>. "
-                "This checkout is on main/master or a detached HEAD, which this guard "
-                "treats as main/master. To keep the commits here, run "
+                "This checkout is on main/master or a detached HEAD. To keep the commits here, run "
                 "git switch -c <new-feature-branch> (a new branch at this commit). "
                 "Otherwise ask your lead.",
                 "bdc.push-unnamed-branch",

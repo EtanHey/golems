@@ -2,6 +2,18 @@
   "schema": 1,
   "rows": [
     {
+      "id": "guards-detached-feature-push",
+      "metric": "Source hook permits one named feature destination from detached HEAD and refuses bare, empty and protected targets",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "95f8d0c6e7ce0f5907660ea47b17894209d4bf00",
+      "fix_sha": "b26eb2e5184fb09eb402584a40a97cbcba3b4d8e",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider scripts/tests/test_block_dangerous_commands.py",
+      "timeout_s": 60
+    },
+    {
       "id": "guards-daily-refusal-accounting",
       "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
       "kind": "real",
@@ -33,6 +45,18 @@
       "bug_sha": "d55a60ac983ba3617cbe89aec161ebef55257dad",
       "fix_sha": "2647fdcfd5a28e733d875c7520d216b047e22848",
       "command": "out=$(node --test --test-reporter=tap --test-name-pattern='publication boundary vocabulary' scripts/tests/boundary-prepush.test.mjs) && printf '%s\\n' \"$out\" | grep -qx '# pass 16'"
+    },
+    {
+      "id": "git-guardian-sql-search",
+      "metric": "Source hook accepts literal Git and ripgrep search patterns and refuses destructive SQL outside patterns",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "69e4443b0142c401ebe9cfbdf9f86c156c18aa55",
+      "fix_sha": "c6e08bc7f5f66d2f1389261108dc55867cba3f70",
+      "command": "python3 -B -m pytest -q --tb=no -p no:cacheprovider skills/golem-powers/git-guardian/hooks/tests/test_pre_tool_use.py -k sql_search",
+      "timeout_s": 60
     },
     {
       "id": "git-guardian-secret-write-targets",

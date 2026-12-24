@@ -39,6 +39,7 @@ def _fake_home(tmp_path):
 def _run(home, command, *, cwd=None):
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_GUARDIAN_LIB", "CLAUDE_WORKER")}
     env["HOME"] = str(home)
+    env["GIT_GUARDIAN_LEDGER"] = str(home / "refusals.jsonl")
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "t"}
     if cwd is not None:
         payload["tool_input"]["cwd"] = str(cwd)
@@ -75,6 +76,39 @@ def test_commit_stdin_replays_reported_false_positive(tmp_path):
 def test_git_message_forms_are_data(tmp_path, command):
     result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("command", (
+    "git grep -n -i 'create table|drop table' -- test_a.py test_b.py test_c.py",
+    'git grep -E -e "DROP DATABASE|TRUNCATE TABLE" -- tests',
+    "sed -n '2,4p' guide.md\n"
+    "rg -n 'example|other' docs\n"
+    "sed -n '1,3p;5,7p' tests/sample.py\n"
+    "rg -n -i 'drop table|truncate table|drop database' src/{unit,tests} docs\n"
+    "sed -n '1,8p' sample.py\n"
+    "rg -n 'example' helpers.py",
+), ids=("git-pattern", "git-explicit-pattern", "multiline-search"))
+def test_sql_search_literal_patterns_are_data(tmp_path, command):
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == {}
+    assert not result.stderr
+
+
+@pytest.mark.parametrize("command", (
+    'sqlite3 sample.db "DROP TABLE sample"',
+    'psql -c "DROP DATABASE sample"',
+    'psql -c "TRUNCATE TABLE sample"',
+    "git grep 'drop table' -- tests\n" 'sqlite3 sample.db "DROP TABLE sample"',
+    "git grep -n 'example' -- 'drop table'",
+), ids=("table", "database", "truncate", "separate-statement", "non-pattern"))
+def test_sql_search_preserves_refusals(tmp_path, command):
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == 2
+    response = json.loads(result.stdout)
+    assert response["decision"] == "block"
+    assert "(deleting database data)" in response["reason"]
+    assert not result.stderr
 
 
 @pytest.mark.parametrize("command", (
