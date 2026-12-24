@@ -6,7 +6,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import errno
 import fcntl
 import hashlib
@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import shlex
 from pathlib import Path
 from threading import Event
 import signal
@@ -151,6 +152,13 @@ def holder_status(fd):
     return f"pid={pid} cmd={record.get('executable', '?')} started={record.get('started', '?')}"
 
 
+def lock_base():
+    base = Path(os.environ.get("GOLEMS_HEAVY_LOCK") or Path.home() / ".local/state/golems/heavy-suite.lock")
+    if {".held", ".first"} & set(base.suffixes):  # Its lock files could bear the name of another lock's note.
+        raise ValueError("GOLEMS_HEAVY_LOCK may not contain .held or .first; refusing START")
+    return base
+
+
 def try_slot(base, lease):
     holders = []
     with ExitStack() as legacy:
@@ -168,6 +176,16 @@ def try_slot(base, lease):
                 except BlockingIOError:
                     holders.append(f"slot={index}: {holder_status(fd)}")
                 else:
+                    try:
+                        held = heavy_queue.read_held(None, held_path(index))
+                        running = heavy_queue.still_running(held, release_command(index)) if held else ""
+                    except heavy_queue.UnreadableHold as error:
+                        holders.append(f"slot={index}: held, {heavy_queue.unreadable_line(error, release_command(index))}")
+                        continue
+                    if running:
+                        holders.append(f"slot={index}: held, its last job is not fully gone: {running}")
+                        continue
+                    with suppress(OSError): held_path(index).unlink(missing_ok=True)
                     lease.enter_context(legacy.pop_all())
                     lease.enter_context(slot.pop_all())
                     return fd, index, holders
@@ -178,7 +196,7 @@ def try_slot(base, lease):
 def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executable,
                  strict_load=True, strict_slot=True):
     # Retain the call signature for existing helpers; neither flag relaxes admission.
-    base = Path(os.environ.get("GOLEMS_HEAVY_LOCK") or Path.home() / ".local/state/golems/heavy-suite.lock")
+    base = lock_base()
     base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     next_notice = 0
     fd = index = record = None
@@ -226,11 +244,93 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
 
 def write_record(fd, record):
     try:
+        data = (json.dumps(record) + "\n").encode()
         os.lseek(fd, 0, os.SEEK_SET)
-        os.ftruncate(fd, 0)
-        os.write(fd, (json.dumps(record) + "\n").encode())
+        written = os.write(fd, data)  # Over the old record: a disk that takes nothing leaves that one as it was.
+        os.ftruncate(fd, written)
+        if written != len(data): raise OSError(errno.ENOSPC, "short write")
     except OSError as error:
         notice(f"WARNING holder record unavailable{short_cause(error, ': ')}")
+
+
+def held_path(index):
+    """Named after the whole name of its slot's lock file: a note of no other lock, and no lock file, has this name."""
+    base = lock_base()
+    return base.with_name(f"{base.stem}.slot{index}{base.suffix}.held")
+
+
+def release_command(index):
+    moved = f"GOLEMS_HEAVY_LOCK={shlex.quote(str(lock_base().absolute()))} " if os.environ.get("GOLEMS_HEAVY_LOCK") else ""
+    return moved + heavy_queue.release_command("heavy-suite.py", index)
+
+
+class SlotHold:
+    """Keeps a flock slot after this process. The kernel lock goes with it; the file beside the slot does not.
+
+    The job's runner calls it while a cancel can only wait: before the job starts with the job's leader, and after
+    the cleanup with what is left (None: nothing). The first note holds nothing by itself, so SIGKILL of the wrapper
+    frees the slot as ever. It is there for a full disk: when the last hold cannot be written, it takes its place,
+    which needs no new file, and holds the slot for every process in the job's session or with its marker.
+    """
+    def __init__(self, index):
+        self.index, self.path, self.left = index, held_path(index), None
+        self.first, self.noted = self.path.with_suffix(".first"), False
+
+    def __call__(self, held, final=True):
+        self.left = held
+        if held is None:
+            try:
+                for path in (self.path, self.first): path.unlink(missing_ok=True)
+            except OSError as error: notice(f"WARNING old hold not removed; the next waiter clears it{short_cause(error, ': ')}")
+        elif not final:
+            try: heavy_queue.write_held(None, self.first, held); self.noted = True
+            except (OSError, ValueError) as error:
+                with suppress(OSError): self.first.unlink(missing_ok=True)  # Never the note of an earlier job.
+                notice(f"WARNING first note of the job not written{short_cause(error, ': ')}")
+        else:
+            try: heavy_queue.write_held(None, self.path, held)
+            except (OSError, ValueError) as error:
+                notice(heavy_queue.unwritten_line(self.index, held, error, self.fall_back(held)))
+            else:
+                with suppress(OSError): self.first.unlink(missing_ok=True)
+                notice(heavy_queue.held_line(self.index, held, release_command(self.index)))
+
+    def fall_back(self, held):
+        """Put the first note in place, and say what the slot is kept for now."""
+        try:
+            if not self.noted: raise FileNotFoundError("no first note of this job")  # One left by an earlier job is not.
+            os.rename(self.first, self.path)
+            noted = set(heavy_queue.related_processes(held))
+        except (OSError, proc.ProcIdentityUnavailable): noted = set()
+        loose = [entry["pid"] for entry in held["processes"] if entry["pid"] not in noted]
+        if noted and not loose:
+            return ("The note from the job's start keeps the slot until they are gone. "
+                    + heavy_queue.way_out(release_command(self.index), noted))
+        return (f"The slot is NOT kept for pids={heavy_queue.shown_pids(loose)}: the next job can start beside them. "
+                "If they are this job's, stop them before the next heavy job.")
+
+
+def release_held(index, ignore):
+    """Give up a held flock slot. Refuses while a process that was not named still holds it."""
+    base = lock_base()
+    try:
+        with heavy_queue.open_fd(base.with_name(f"{base.stem}.slot{index}{base.suffix}"), os.O_RDWR) as fd:
+            try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error: raise ValueError("the slot is in use") from error
+            try:
+                held = heavy_queue.read_held(None, held_path(index))
+                if held is None: raise ValueError("the slot is not held")
+                running = heavy_queue.still_running(held, release_command(index), ignore)
+            except heavy_queue.UnreadableHold as error:
+                if not error.damaged: raise
+                running = ""  # Nothing in it can be checked: the person who runs this gives it up.
+            if running: raise ValueError(f"not fully gone: {running}")
+            held_path(index).unlink()
+            notice(f"released held slot {index}; ignored pids: {','.join(map(str, sorted(ignore))) or 'none'}")
+            return 0
+    except (OSError, ValueError) as error:
+        notice(f"release refused: {error}")
+        return 75
 
 
 def cap_list(value):
@@ -373,6 +473,13 @@ class SuiteTree:
                     self.incomplete.add(f"unattributed marker process (not signalled):{pid}")
         return found
 
+    def strays(self, markers=True):
+        """Processes of the job that no scan ever linked to it; None when that cannot be told now."""
+        if self.nested: return {}  # They carry the outer run's marker, and the outer run looks for them.
+        leader = self.leader and [self.leader.pid, proc.birth_token(self.leader.start)]
+        try: return heavy_queue.related_processes({"leader": leader, "suite_id": self.suite_id.decode() if markers else None})
+        except proc.ProcIdentityUnavailable: return None
+
     def send(self, rows, signum):
         for row in rows.values():
             try:
@@ -393,7 +500,7 @@ def cleanup_tree(tree, child, grace, signum=None):
     initial_group_signal = signum if signum is not None else signal.SIGTERM
     group_sent = None
     group_error = False
-    rows = {}
+    rows, strays = {}, {}
     while time.monotonic() <= start + grace + 2:
         try:
             rows = tree.scan(cleanup=True)
@@ -411,6 +518,9 @@ def cleanup_tree(tree, child, grace, signum=None):
             child.poll()
             empty = empty + 1 if not rows and child.returncode is not None else 0
             if empty >= 2:
+                # The scan looked for the marker. A child that left the group unseen, without one, still has the session.
+                strays = {} if tree.incomplete else tree.strays(markers=False)
+                if strays is None or strays: runtime_wait(.02); continue
                 if group_error:
                     # A delivered TERM can leave only an unreaped zombie (Darwin EPERM).
                     # After reaping, signal zero only observes existence; never kill a reused group.
@@ -423,7 +533,37 @@ def cleanup_tree(tree, child, grace, signum=None):
             tree.send(rows, signal.SIGKILL if time.monotonic() >= start + grace else signal.SIGTERM)
         except proc.ProcIdentityUnavailable: tree.incomplete.add("scan-unavailable")
         runtime_wait(.02)
+    tree.incomplete.update(["strays-unavailable"] if strays is None else
+                           [f"unattributed process of the job (not signalled):{pid}" for pid in strays])
     return False, list(rows)
+
+
+def job_hold(tree, child, suite_id):
+    """A hold on every process known to the job, whether it still runs or not."""
+    births = [(row.pid, proc.birth_token(row.start)) for row in tree.known.values()]
+    seen = {pid for pid, _ in births}
+    for pid in (*tree.identity_reasons, *([child.pid] if child.returncode is None else [])):
+        if pid in seen: continue
+        try: birth = proc.start_token(pid)
+        except proc.ProcIdentityUnavailable: birth = None
+        births.append((pid, birth))
+    return {"suite_id": suite_id, "processes": [{"pid": pid, "birth": birth} for pid, birth in births],
+            "leader": [child.pid, proc.birth_token(tree.leader.start) if tree.leader else None]}
+
+
+def left_running(tree, child, suite_id):
+    """After a failed cleanup: the hold for the job's slot, or None when nothing of the job is left.
+
+    A failed cleanup alone holds nothing: often a member was only unreadable for a moment and is gone by now.
+    """
+    held = job_hold(tree, child, suite_id)
+    held["processes"] = entries = [entry for entry in held["processes"] if heavy_queue.recorded_processes([entry])]
+    try:
+        related = heavy_queue.related_processes(held, {entry["pid"] for entry in entries})
+        entries += [{"pid": pid, "birth": birth} for pid, birth in related.items()]
+        if not entries: return None
+    except proc.ProcIdentityUnavailable: pass  # Not known to be empty: the next waiter looks again.
+    return held
 
 
 def private_pipe():
@@ -451,7 +591,7 @@ def verified_nested_admission():
             return False
         slot = record.get("slot")
         if type(slot) is int and 0 <= slot < 8:
-            base = Path(os.environ.get("GOLEMS_HEAVY_LOCK") or Path.home() / ".local/state/golems/heavy-suite.lock")
+            base = lock_base()
             with heavy_queue.open_fd(base.with_name(f"{base.stem}.slot{slot}{base.suffix}"), os.O_RDWR) as fd:
                 owner = read_record(fd)
                 if owner.get("pid") != holder or owner.get("state") != "running":
@@ -493,7 +633,14 @@ def verified_nested_admission():
     return False
 
 
-def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite"):
+def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite", keep=None,
+                record_required=False):
+    # AIDEV-NOTE: `record_required` (heavy-run): once a job has left a lane slot dead, only this run record lets
+    # `--release-dead` free it, so the job does not start without one. The save that counts is the one with the
+    # leader's group, made while the gate is still shut; the save before it may fail.
+    # AIDEV-NOTE: `keep(hold, final)` stores what holds the caller's slot. It is only called while the handlers below
+    # are in place, where a cancel just waits in `pending`: nothing can come between "this job left something" and
+    # the hold on disk. Never move that step to the caller, who gets its own raising handlers back.
     # AIDEV-NOTE: record writes remain best-effort for this command; cleanup uses
     # live process state. Nested admission requires the outer active record and
     # refuses reuse if it cannot read or corroborate it with live slot ownership.
@@ -511,6 +658,31 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
                 notice(f"WARNING outer record unavailable{short_cause(error, ': ')}")
                 record_warning = True
 
+    def settle(ok):
+        nonlocal settled
+        settled = True
+        if keep is None: return
+        members = tree or SuiteTree(None, suite_id, nested)
+        try: held = None if ok else left_running(members, child, suite_id)
+        except Exception as error:
+            notice(f"WARNING cannot tell what is left of the job{short_cause(error, ': ')}")
+            held = job_hold(members, child, suite_id)
+        keep(held)
+
+    def unsaved():
+        """Save the run record. True when it is required and could not be saved: the caller then gives the slot back."""
+        if not record_required:
+            outer_record(save_run, path, record)
+            return False
+        try: save_run(path, record)
+        except Exception as error:
+            notice(f"REFUSED START: the run record could not be saved{short_cause(error, ': ')}; the disk may be full. "
+                   f"The job did not start and its slot is given back (suite_id={suite_id})")
+            outer_record(lambda: path.unlink(missing_ok=True))
+            return True
+        return False
+
+    settled = False
     child, pending, tree, path = None, [], None, None
     gate_read = gate_write = status_read = status_write = None
     suite_id = os.environ.get("GOLEMS_HEAVY_SUITE_ID", "")
@@ -564,8 +736,13 @@ os.read(control, 1)
         leader = proc.identity(child.pid)
         if leader is None: raise proc.ProcIdentityUnavailable("leader unavailable")
         tree = SuiteTree(leader, suite_id, nested)
+        if keep is not None: keep(job_hold(tree, child, suite_id), final=False)  # Before the job itself may start.
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
-        if path: outer_record(save_run, path, record)
+        if path and unsaved():
+            os.write(gate_write, b"0")  # Anything but "1": the waiting leader exits 125 without starting the job.
+            child.wait()
+            settle(True)
+            return 75
         deadline = time.monotonic() + timeout
         # AIDEV-NOTE: a job cancelled before this check never runs: the gate stays shut, and the loop below reports
         # the cancel and cleans up the waiting child. The signals are held across the check and the write, so no
@@ -614,6 +791,7 @@ os.read(control, 1)
                 break
             runtime_wait(min(.02, max(0, deadline - time.monotonic())))
         ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace, pending[0] if pending else None)
+        settle(ok)
         if not ok:
             notice(f"CLEANUP FAILED; suite process tree remains or is unverifiable (suite_id={suite_id})")
             if result == 0:
@@ -650,6 +828,7 @@ os.read(control, 1)
             tree = tree or SuiteTree(None, suite_id, nested)
             tree.incomplete.add("supervision-unavailable")
             ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace)
+            settle(ok)
             # The record names the cancel, as the exit status does. The lost supervision stays in `incomplete`, and
             # cleanup stays failed.
             if pending and reason != "timeout": reason = "cancelled"
@@ -661,15 +840,18 @@ os.read(control, 1)
                 outer_record(save_run, path, record)
         elif path: outer_record(lambda: path.unlink(missing_ok=True))
     finally:
-        if previous_sigchld is not None:
-            signal.signal(signal.SIGCHLD, previous_sigchld)
-        for fd in (gate_read, gate_write, status_read, status_write):
-            if fd is not None: os.close(fd)
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
-        for sig in signal.sigpending().intersection(signals).difference(mask):
-            pending.append(sig); signal.sigwait({sig})
-        for sig, handler in previous.items(): signal.signal(sig, handler)
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        try:
+            if child is not None and not settled: settle(False)  # The cleanup itself broke: nobody stopped the job.
+        finally:
+            if previous_sigchld is not None:
+                signal.signal(signal.SIGCHLD, previous_sigchld)
+            for fd in (gate_read, gate_write, status_read, status_write):
+                if fd is not None: os.close(fd)
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+            for sig in signal.sigpending().intersection(signals).difference(mask):
+                pending.append(sig); signal.sigwait({sig})
+            for sig, handler in previous.items(): signal.signal(sig, handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     return result if reason == "timeout" or not pending else 128 + pending[0]
 
 
@@ -680,18 +862,24 @@ def main(argv=None):
     for flag, default in (("timeout-seconds", str(DEFAULT_TIMEOUT_SECONDS)), ("kill-grace-seconds", str(DEFAULT_KILL_GRACE_SECONDS))):
         parser.add_argument("--" + flag, default=os.environ.get("GOLEMS_HEAVY_" + flag.upper().replace("-", "_"), default))
     parser.add_argument("--lane-slots", action="store_true", help="use one lane mkdir slot instead of flock admission")
-    parser.add_argument("--release-dead", metavar="SLOT", help="release a verified dead lane slot")
+    parser.add_argument("--release-dead", metavar="SLOT", help="release a verified dead lane slot (heavy-run) or a held slot number (heavy-suite.py)")
+    parser.add_argument("--ignore-pids", metavar="PID,PID", help="with --release-dead: give a held slot up although these processes still run")
     parser.add_argument("--limit-gb", type=float)
     parser.add_argument("--max-wait", dest="max_wait_seconds", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--lane", default="heavy-suite")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.ignore_pids is not None and (args.release_dead is None or
+                                         not re.fullmatch(r"[0-9]{1,10}(,[0-9]{1,10})*", args.ignore_pids)):
+        parser.error("--ignore-pids takes PIDs separated by commas, and only with --release-dead")
     if args.release_dead is not None:
-        if not args.lane_slots or command:
-            parser.error("--release-dead requires heavy-run and accepts only a slot name")
+        if command or not (args.lane_slots or re.fullmatch(r"[0-7]", args.release_dead)):
+            parser.error("--release-dead accepts only a slot name (heavy-run) or a slot number 0-7 (heavy-suite.py)")
+        ignore = frozenset(map(int, (args.ignore_pids or "").split(","))) if args.ignore_pids else frozenset()
+        if not args.lane_slots: return release_held(int(args.release_dead), ignore)
         import heavy_lane
-        return heavy_lane.release_dead(args.release_dead, notice)
+        return heavy_lane.release_dead(args.release_dead, notice, ignore)
     if not command:
         parser.error("provide a command after --")
     for flag, positive in (("timeout_seconds", True), ("kill_grace_seconds", False)):
@@ -704,7 +892,9 @@ def main(argv=None):
         setattr(args, flag, value)
     if args.limit_gb is not None and (not math.isfinite(args.limit_gb) or args.limit_gb <= 0):
         parser.error("limit-gb must be finite and positive")
-    def run(slot=None): return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane)
+    def run(slot=None, keep=None):
+        return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane, keep,
+                           record_required=args.lane_slots)
     if (os.environ.get("GOLEMS_HEAVY_PRE_PUSH") == "1"
             and sys.stdin is not None and not sys.stdin.isatty()):
         updates = [line.split() for line in sys.stdin.buffer]
@@ -746,8 +936,9 @@ def main(argv=None):
                     executable=Path(command[0]).name))
             except OSError as error:
                 raise ValueError(f"lock unavailable; refusing START: {error}") from error
-            result = run(index)
-            if fd is not None:
+            hold = SlotHold(index)
+            result = run(index, hold)
+            if fd is not None and hold.left is None:
                 write_record(fd, {**record, "state": "done", "exit_code": result})
             return result
     except ValueError as error:
