@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// catch-up eval runner: master catalog vs branch catalog, cases.json, scored by score.mjs.
+// catch-up eval runner: master catalog vs branch catalog, evals.json, scored by score.mjs.
 //   node run.mjs <skill-creator checkout> <raw dir> [--cap-usd 4] [--reps 3] [--only <case id>[,<case id>...]] [--arms master,branch]
 // Each leg runs in a skill-creator catalog cell (recordCatalogLeg): a throwaway HOME whose
 // ~/.claude/skills is this repo's skills/golem-powers at the arm's commit, billed to the API key
@@ -28,13 +28,13 @@ const RESERVE = 0.25;
 const { recordCatalogLeg } = await import(pathToFileURL(path.join(sc, "src/catalog-cell.js")));
 const { costOf } = await import(pathToFileURL(path.join(sc, "src/cost.js")));
 
-const suite = JSON.parse(await readFile(path.join(here, "cases.json"), "utf8"));
+const suite = JSON.parse(await readFile(path.join(here, "evals.json"), "utf8"));
 const reps = Number(flag("reps", String(suite.reps)));
 const golems = execFileSync("git", ["-C", here, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
 const sha = (ref) => execFileSync("git", ["-C", golems, "rev-parse", "--verify", `${ref}^{commit}`], { encoding: "utf8" }).trim();
 const refs = { master: sha("origin/master"), branch: sha("HEAD") };
 // Only Skill: no git, gh or T3 tool exists in the cell, so nothing can run. The seat writes what it
-// would run in an ```actions block (cases.json). A stub-MCP version was dropped before any scored run:
+// would run in an ```actions block (evals.json). A stub-MCP version was dropped before any scored run:
 // in two smoke legs the catalog cell's stub MCP never attached (init listed no MCP servers).
 const toolNames = ["Skill"];
 
