@@ -636,8 +636,8 @@ def verified_nested_admission():
 def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite", keep=None,
                 record_required=False):
     # AIDEV-NOTE: `record_required` (heavy-run): once a job has left a lane slot dead, only this run record lets
-    # `--release-dead` free it, so the job does not start without one. Its first save comes before the job's leader,
-    # the second, with the leader's group, while the gate is still shut.
+    # `--release-dead` free it, so the job does not start without one. The save that counts is the one with the
+    # leader's group, made while the gate is still shut; the save before it may fail.
     # AIDEV-NOTE: `keep(hold, final)` stores what holds the caller's slot. It is only called while the handlers below
     # are in place, where a cancel just waits in `pending`: nothing can come between "this job left something" and
     # the hold on disk. Never move that step to the caller, who gets its own raising handlers back.
@@ -704,8 +704,7 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
                 directory.mkdir(parents=True, exist_ok=True, mode=0o700)
                 directory.chmod(0o700)
             outer_record(prepare_directory)
-            path = directory / (suite_id + ".json")
-            if unsaved(): return 75
+            path = directory / (suite_id + ".json"); outer_record(save_run, path, record)
             notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
         if pending: raise InterruptedError()
         gate_read, gate_write = private_pipe()
