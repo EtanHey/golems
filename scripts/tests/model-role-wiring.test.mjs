@@ -232,7 +232,7 @@ test('large-plan generated phases and authored templates retain config-driven st
   try {
     const run = spawnSync('bash', [join(root, 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh'), dir, 'role-wiring', '2'], { encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
-    for (const text of [readFileSync(join(dir, 'phase-1/README.md'), 'utf8'), readFileSync(join(dir, 'phase-2/README.md'), 'utf8'), read('skills/golem-powers/large-plan/SKILL.md'), read('skills/golem-powers/large-plan/workflows/scaffold.md'), read('skills/golem-powers/large-plan/workflows/collab.md')]) {
+    for (const text of [readFileSync(join(dir, 'phase-1/README.md'), 'utf8'), readFileSync(join(dir, 'phase-2/README.md'), 'utf8'), read('skills/golem-powers/large-plan/workflows/scaffold.md'), read('skills/golem-powers/large-plan/workflows/collab.md')]) {
       assert.match(text, /`\/agent-routing`.*Routing rules \(SSOT\)/);
       assert.ok(text.includes('standards/model-roles.json'));
       assert.ok(text.includes('scripts/model-roles.mjs'));
@@ -246,7 +246,7 @@ test('large-plan generated phases and authored templates retain config-driven st
     assert.match(phaseEffort, /Effort is not in the model-roles config; the phase declares it\./);
     assert.match(phaseEffort, /48 verified runs/);
     assert.doesNotMatch(phaseEffort, /effort_note|config's effort/);
-    for (const path of ['skills/golem-powers/large-plan/SKILL.md', 'skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
+    for (const path of ['skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
       assert.equal(section(read(path)), phaseEffort, path);
     }
 
@@ -262,7 +262,7 @@ test('large-plan generated phases and authored templates retain config-driven st
     const implementer = generated.split('\n').find(line => line.startsWith('- **Implementer:**'));
     assert.match(implementer, /role selected via `\/agent-routing` § Routing rules \(SSOT\)/);
     assert.doesNotMatch(staffing, /Daybreak Blue implements|Claude reviews|Codex reviews/);
-    for (const path of ['skills/golem-powers/large-plan/SKILL.md', 'skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
+    for (const path of ['skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
       assert.equal(read(path).replaceAll('\\`', '`').split('\n').find(line => line.startsWith('- **Implementer:**')), implementer, path);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -416,7 +416,7 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
 });
 
 test('large-plan staffing lines resolve through the SSOT including any dated trial and the Codex model list', () => {
-  for (const path of ['skills/golem-powers/large-plan/SKILL.md', 'skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
+  for (const path of ['skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
     const lines = read(path).replaceAll('\\`', '`').split('\n');
     assert.match(lines.find(l => l.startsWith('- **Implementer:**')), /Routing rules \(SSOT\), including any dated trial>/, path);
     assert.match(lines.find(l => l.startsWith('- **Reviewer / decisions:**')), /including any dated trial and review sizing>/, path);
@@ -469,7 +469,9 @@ test('one PR = one fresh implementer replaces lane-wide worker reuse', () => {
 test('short plans use the same skeleton and multi-PR plans declare invariant tests and chain span', () => {
   const text = read('skills/golem-powers/large-plan/SKILL.md');
   for (const rule of ['ALWAYS use `/large-plan` for planning', 'a few lines', 'same skeleton', 'Each slice of a multi-PR plan declares its invariant test', 'chain span as its convergence metric']) assert.ok(text.includes(rule), rule);
-  assert.match(text, /## Invariant test/);
+  assert.match(read('skills/golem-powers/large-plan/workflows/scaffold.md'), /## Invariant test/);
+  // /agent-routing links the effort rungs by this section name; the skill points on to the template.
+  assert.match(text, /### Choosing effort per phase\n[^]*scaffold\.md#5-fill-in-phase-readmes/);
 });
 
 test('large-plan defaults to T3-native execution and keeps cmux monitors as an adapter', () => {
@@ -482,16 +484,14 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
     'one name waiter also watches it', 'no second collab monitor', `Don't relay worker updates into chat`, 'then end your task.', 'for awareness only', 'never from a waiter-woken turn', '`ScheduleWakeup`', '`CronCreate`', 'end the turn', 'verify the artifact',
     '`watch_pull_request`', '`codex.subagent.mechanical`', 'deadline', 'one terminal report',
     'No routine list or rearm', 'child for PR waiting', 'outside T3 only',
-    '`task_cancel`', '`unwatch_pull_request`', '(Etan 2026-10-18, via orc collab)',
+    '`task_cancel`', '`unwatch_pull_request`',
   ]) assert.ok(t3.includes(rule), rule);
-  const cmux = skill.split('### cmux adapter: parallel rounds')[1].split('### Plan Lifecycle')[0];
-  assert.ok(cmux.includes('Arms the addressed monitor'), 'round monitor procedure lives under the cmux adapter');
-  const parallel = skill.split('## Parallel Execution')[1].split('\n## ')[0];
-  assert.ok(parallel.indexOf('### cmux adapter: orchestrator duties') < parallel.indexOf('**The orchestrator MUST:**'), 'parallel monitor procedure lives under the cmux adapter');
-  const table = skill.split('## Platform Features')[1].split('\n## ')[0];
-  assert.match(table, /\| Feature \| T3 \(default in T3\) \| cmux adapter: Claude Code \| cmux adapter: universal fallback \|/);
-  for (const cell of ['`delegate_task`', 'Completion notification', '`watch_pull_request`', '`unwatch_pull_request`', '`task_cancel`']) assert.ok(table.includes(cell), cell);
-  for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/capabilities.yaml`, `${dir}/workflows/collab.md`]) {
+  assert.ok(skill.split('### cmux adapter: parallel rounds')[1].split('\n## ')[0].includes('(adapters/cmux.md)'), 'the skill points at the cmux adapter file');
+  assert.doesNotMatch(skill, /Arm(s)? the addressed monitor/, 'the monitor procedure lives only in the cmux adapter');
+  const cmux = read(`${dir}/adapters/cmux.md`);
+  assert.ok(cmux.includes('Arm the addressed monitor **before dispatching any worker**'), 'round monitor procedure lives in the cmux adapter');
+  assert.match(cmux, /\| Feature \| cmux adapter: Claude Code \| cmux adapter: universal fallback \|/);
+  for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/cmux.md`, `${dir}/adapters/capabilities.yaml`, `${dir}/workflows/collab.md`]) {
     const text = read(path);
     assert.doesNotMatch(text, /Codex uses packaged|Codex seats use (its|the) packaged|collab-monitor\.sh (start|follow)/, `${path}: Codex seats run no collab monitor`);
   }
@@ -521,7 +521,7 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
     for (const [where, text] of [['collab header', header], ['kickoff prompt', kickoff], ['scaffold header rule', scaffoldDoc.split('**Mandatory sections to fill at scaffold time')[1].split('**Additional sections')[0]], ...generated.map((t, i) => [`generated phase-${i + 1}`, t])]) {
       assert.doesNotMatch(text, polling, `${where}: no polling cadence in generated instructions`);
     }
-    for (const path of [`${dir}/SKILL.md`, `${dir}/workflows/collab.md`, `${dir}/workflows/scaffold.md`, `${dir}/workflows/execute-phase.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/codex.md`]) {
+    for (const path of [`${dir}/SKILL.md`, `${dir}/workflows/collab.md`, `${dir}/workflows/scaffold.md`, `${dir}/workflows/execute-phase.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/cmux.md`, `${dir}/adapters/codex.md`]) {
       for (const para of read(path).split(/\n\s*\n/).filter(p => polling.test(p) || /30\+ min|30-minute expiry|keep polling/i.test(p))) {
         assert.match(para, /cmux adapter|never|Does not|Do not poll|No polling|must not poll/i, `${path}: cadence must be labelled cmux adapter: ${para}`);
       }
