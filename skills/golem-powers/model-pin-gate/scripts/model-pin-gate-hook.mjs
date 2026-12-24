@@ -16,6 +16,7 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { checkDispatch } from "../src/dispatch-check.mjs";
 import { detectModelPin } from "../src/model-pin-gate.mjs";
+import { recentAssistantModel } from "../lib/transcript.mjs";
 
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
@@ -123,16 +124,18 @@ function runDispatchCheck(parsed) {
   }
 }
 
-// A transcript that cannot be read hides only the seat's model. The advisory stays for the
-// Fable-seat rules; the rules that do not need the seat still run on the original payload.
+// A transcript that cannot be read, or whose events cannot be decoded, hides only the seat's
+// model. The advisory stays for the Fable-seat rules; the rules that do not need the seat still
+// run on the payload without its transcript.
 function runPinCheck(parsed) {
   try {
     let payload;
     let seatUnread = false;
     try {
       payload = enrichPayload(parsed);
+      recentAssistantModel(payload?.transcript);
     } catch {
-      payload = parsed;
+      payload = { ...parsed, transcript: undefined };
       seatUnread = true;
     }
     if (payload == null) return {};

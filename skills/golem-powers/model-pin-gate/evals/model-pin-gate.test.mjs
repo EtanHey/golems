@@ -363,6 +363,14 @@ for (const fx of reds) {
   });
 }
 
+test("an authorized lead's text Fable target with a missing pin keeps both codes", () => {
+  const partial = reds.filter((fx) => fx.specimen.includes("fable-lead-text-target"));
+  expect(partial.length).toBe(2);
+  for (const fx of partial) {
+    expect(replay(fx).violations.map((v) => v.code)).toEqual(["MODELPIN_DELEGATE_UNPINNED", "MODELPIN_SPAWN_UNPINNED"]);
+  }
+});
+
 for (const fx of greens) {
   test(`GREEN ${fx.file} (${fx.specimen}) -> PASS`, () => {
     const started = performance.now();

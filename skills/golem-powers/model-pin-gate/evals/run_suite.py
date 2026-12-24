@@ -233,6 +233,8 @@ SEATS = {
 }
 FABLE_SEAT = {"transcript": SEATS["fable seat"]}
 MISSING_TRANSCRIPT = {"transcript_path": "/nonexistent-model-pin-gate/transcript.jsonl"}
+# Valid JSONL whose newest event has a role that cannot be turned into text.
+UNDECODABLE_EVENT = {"role": {"toString": "unreadable"}}
 REPORT = "Report to /collab.md, not to the lead thread."
 CLAUDE_TARGET = {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": {"effort": "medium"}}
 CODEX_TARGET = {"providerInstanceId": "codex-worker", "model": "gpt-6.3-astra",
@@ -262,7 +264,7 @@ def spawn(tool: str, target) -> tuple[str, dict]:
     return "mcp__t3-code__create_threads", {"threads": [{"title": "skills-w1 build", "prompt": REPORT, "target": target}]}
 
 
-def spawn_cases() -> list[tuple[str, str, dict, str | None]]:
+def spawn_cases(unread: dict[str, dict]) -> list[tuple[str, str, dict, str | None]]:
     """(name, tool_name, payload extras, expected refusal text or None for allow)."""
     cases = []
     for seat, transcript in SEATS.items():
@@ -319,8 +321,9 @@ def spawn_cases() -> list[tuple[str, str, dict, str | None]]:
         else:
             name, tool_input = spawn(tool, {} if tool != "Agent" else {"prompt": "x"})
         code = "MODELPIN_AGENT_UNPINNED" if tool in ("Agent", "Task") else "MODELPIN_SPAWN_UNPINNED"
-        cases.append((f"{tool} unpinned, transcript unreadable", name, {**MISSING_TRANSCRIPT, "tool_input": tool_input},
-                      (code, "could not run its Fable-seat rules")))
+        for how, transcript in unread.items():
+            cases.append((f"{tool} unpinned, transcript {how}", name, {**transcript, "tool_input": tool_input},
+                          (code, "could not run its Fable-seat rules")))
     name, tool_input = spawn("delegate_task", {**CLAUDE_TARGET, "options": "effort=medium"})
     cases.append(("delegate_task unreadable options", name, {"tool_input": tool_input}, "options.<effort option>"))
     name, tool_input = spawn("t3_thread_launch", "claudeAgent")
@@ -349,7 +352,18 @@ def spawn_cases() -> list[tuple[str, str, dict, str | None]]:
 
 def verify_spawn_pins() -> tuple[bool, str]:
     """Every seat, every spawn tool: unpinned model or effort refused, pinned allowed."""
-    cases = spawn_cases()
+    with tempfile.TemporaryDirectory(prefix="modelpin-seat-") as tmp:
+        odd = Path(tmp) / "transcript.jsonl"
+        odd.write_text(json.dumps(UNDECODABLE_EVENT) + "\n")
+        return check_spawn_pins({
+            "missing": MISSING_TRANSCRIPT,
+            "undecodable": {"transcript_path": str(odd)},
+            "undecodable inline": {"transcript": [UNDECODABLE_EVENT]},
+        })
+
+
+def check_spawn_pins(unread: dict[str, dict]) -> tuple[bool, str]:
+    cases = spawn_cases(unread)
     failed = []
     for name, tool_name, extra, refusal in cases:
         payload = {"hook_event_name": "PreToolUse", "tool_name": tool_name, **extra}
@@ -369,16 +383,18 @@ def verify_spawn_pins() -> tuple[bool, str]:
                 and refusal != "MODELPIN_FABLE_BELOW_APEX":
             failed.append(f"{name}: the refusal suggests a model")
     # A pinned call whose transcript cannot be read is allowed, with the advisory.
-    payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", **MISSING_TRANSCRIPT, "tool_input": {"model": "sonnet", "prompt": "x"}}
-    try:
-        proc = subprocess.run([NODE, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
-                              env=child_env(), timeout=TIMEOUT_SECONDS, check=False)
-        parsed = json.loads(proc.stdout)
-        if parsed.get("decision") == "block" or "could not run" not in parsed.get("systemMessage", ""):
-            failed.append(f"pinned Agent, transcript unreadable: expected allow with advisory, got {parsed!r}")
-    except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
-        failed.append(f"pinned Agent, transcript unreadable: {exc}")
-    cases.append(("pinned Agent, transcript unreadable", "Agent", {}, None))
+    for how, transcript in unread.items():
+        label = f"pinned Agent, transcript {how}"
+        cases.append((label, "Agent", {}, None))
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", **transcript, "tool_input": {"model": "sonnet", "prompt": "x"}}
+        try:
+            proc = subprocess.run([NODE, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
+                                  env=child_env(), timeout=TIMEOUT_SECONDS, check=False)
+            parsed = json.loads(proc.stdout)
+            if parsed.get("decision") == "block" or "could not run its Fable-seat rules" not in parsed.get("systemMessage", ""):
+                failed.append(f"{label}: expected allow with advisory, got {parsed!r}")
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+            failed.append(f"{label}: {exc}")
     if os.environ.get("MODEL_PIN_GATE_LIST_FAILURES"):
         for line in failed:
             print(f"spawn-pins FAIL {line}", file=sys.stderr)

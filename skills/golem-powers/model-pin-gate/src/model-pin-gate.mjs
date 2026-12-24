@@ -486,8 +486,10 @@ function detectFablePolicy(payload, context, options = {}) {
   const knownOtherDriver = new Set(["codex", "codex-worker", "cursor", "antigravity"]).has(provider);
   const inherits = !pinnedModel && !knownOtherDriver;
   // The gate used to read a target sent as JSON text as no target, so a Fable seat's text target was
-  // always refused. That stays, except a Fable target from an apex lead, which gets the object's answer.
-  const textRefused = Boolean(options.delegateTargetWasText) && !(apexSeat && isFableModel(pinnedModel));
+  // always refused. That stays, except a fully pinned Fable target from an apex lead, which gets the
+  // object's answer.
+  const textRefused = Boolean(options.delegateTargetWasText)
+    && !(apexSeat && isFableModel(pinnedModel) && !checkSpawnPins(payload));
   if (t3Delegate && isFableModel(seatModel) && (inherits || textRefused)) {
     return {
       ...result,
