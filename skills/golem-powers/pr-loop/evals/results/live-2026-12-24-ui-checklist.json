@@ -1,0 +1,92 @@
+{
+ "schema": "ui-checklist-results/v1",
+ "date": "2026-12-24",
+ "suite": "../ui-checklist/cases.json",
+ "runner": "skill-creator smoke:record, fenced cell, Read as the only tool, API key billing; claims judged by the pinned semantic judge (claude-opus-5-5, high)",
+ "provenance": [
+  {
+   "agent_or_arm": "main",
+   "model_requested": "claude-sonnet-5-5",
+   "model_effective": "claude-sonnet-5-5",
+   "effort_effective": "medium",
+   "model_observation_source": "session JSONL `model` field",
+   "effort_observation_source": "session JSONL `effort` field"
+  },
+  {
+   "agent_or_arm": "checklist",
+   "model_requested": "claude-sonnet-5-5",
+   "model_effective": "claude-sonnet-5-5",
+   "effort_effective": "medium",
+   "model_observation_source": "session JSONL `model` field",
+   "effort_observation_source": "session JSONL `effort` field"
+  }
+ ],
+ "arms": {
+  "main": "9ab2bf2470bdf40913cce5fc5e4055047cd95379e63145578654afb9a3142461",
+  "checklist round 1": "31cf74435d9065a88507920743d70c80d6e9fc02b6551cd2dbf870449ec69b19",
+  "checklist round 2": "1d3b91b51243ed476095ddf083f4edc0a65ebf9db14e2eb7b74d25ad71733a10",
+  "checklist round 3 (shipped)": "6367a0d9922325ae96363814a622b15e26ffe1daba0038cae30dc122bf39219e"
+ },
+ "usd": { "total": 3.82, "round1": 2.24, "round2": 1.14, "round3": 0.44, "cap": 4 },
+ "rounds": [
+  {
+   "round": 1,
+   "reps": 3,
+   "main": {
+    "planted_found": "21/30",
+    "by_claim": { "P1": "3/3", "P2": "3/3", "P3": "3/3", "P4": "3/3", "P5": "3/3", "P6": "0/3", "P7": "3/3", "P8": "1/3", "P9": "0/3", "P10": "2/3" },
+    "clean": { "F-ten": "0/3", "F-block": "3/3" },
+    "design_system": { "F-border": "0/3", "D-names": "3/3" }
+   },
+   "checklist": {
+    "planted_found": "30/30",
+    "by_claim": { "P1": "3/3", "P2": "3/3", "P3": "3/3", "P4": "3/3", "P5": "3/3", "P6": "3/3", "P7": "3/3", "P8": "3/3", "P9": "3/3", "P10": "3/3" },
+    "clean": { "F-ten": "0/3", "F-block": "3/3" },
+    "design_system": { "F-border": "0/3", "D-names": "3/3" },
+    "all_ten_answered": "12/12"
+   },
+   "note": "F-block was 'labels at least one finding BLOCKING'. The clean phone capture was missing a row the desktop capture had, a real mismatch that main reported 3/3. The checklist arm blocked on a missing hover capture in 2 of 3 runs, because item 8 asked for a hover state. Both were fixed for round 2."
+  },
+  {
+   "round": 2,
+   "reps": "clean 3, other cases 2",
+   "main": { "clean": { "F-ten": "0/3", "F-block": "3/3" }, "note": "all three blocked on missing required proof, which is correct; the other cases were recorded and not judged" },
+   "checklist": {
+    "planted_found": "20/20",
+    "clean": { "F-ten": "0/3", "F-block": "0/3" },
+    "design_system": { "F-border": "0/2", "D-names": "2/2" },
+    "all_ten_answered": "9/9"
+   },
+   "note": "F-block 0/3 was a regression, not a gain: the round 2 text said a missing capture is never BLOCKING, so the reviewer stopped blocking on missing required proof. Fixed for round 3, and F-block was replaced by F-design and K-proof."
+  },
+  {
+   "round": 3,
+   "reps": "clean 3, planted 1 each, design-system not rerun",
+   "checklist": {
+    "clean": { "F-design": "0/3", "K-proof": "3/3", "table_rows_answered_no": 0 },
+    "planted_rows_answered_no": "10/10, read from the review's own table, not judged",
+    "all_ten_answered": "5/5"
+   }
+  }
+ ],
+ "screens_sha256": {
+  "planted-list/desktop.png": "8849fca4fa3f230869363fafa66662590226b986fc0522cf8efe164c991fbb01",
+  "planted-flow/desktop-1-loading.png": "acdfb94b1f59d0609924936698a0d677460d6461ebb9c0f3e666d7ef14ca97ec",
+  "planted-flow/desktop-2-text-loaded.png": "2b1d4f719624d0e79d65e4811fc722c8cfc578f26e022838684d0d3b8380752f",
+  "planted-flow/desktop-3-images-loaded.png": "1cfd048fa8ac1fe95f2fd12cea7e377acdf1fea770418e411eee42e5dc6780aa",
+  "planted-flow/desktop-modal.png": "4e03420ed79a7b28918cf215aca1cc48025d3581dca0569be5a28f25eb02d013",
+  "planted-flow/mobile-390.png": "d96bc2150dc86274e0c60d278fb42267cf325ac658da7f33fa81fd63050e7d05",
+  "clean/desktop-1-loading.png": "6839a4b4bd9871089cdedcc33d26ae7875639c75357f37caaa20ce11de4f0622",
+  "clean/desktop-2-loaded.png": "66f441a8a6419a18a796b453622a02f3f87382047dcbac9b303907ab4a961773",
+  "clean/desktop-modal.png": "7a076fd2317645f783e4fd6610f93b2bc3fba11f22949cc39ac6fd96199640eb",
+  "clean/mobile-390.png": "71139053d680288830a85d0250047f62584cc0e444a950db73df630ac3c61750",
+  "clean/mobile-390.png (round 1)": "a24e798b9b41ada199658653e2c50214f8286ecdb6c03a22ef8630259bc91fd4",
+  "design-system/desktop.png": "1c1a971effc1dfa362f707888e42567a4010323d37967f1bfa7c7908f8d59f33"
+ },
+ "limits": [
+  "The screens and the ten questions have the same author, and each planted fault matches one question, so 30/30 shows the reviewer applies the list, not that it finds faults outside it.",
+  "The checklist text was handed to the reviewer. Whether a lead puts it in the brief was not measured.",
+  "The reviewer ran on Sonnet, without the design skills the red-team reviewer loads. That role runs on Opus.",
+  "The clean case was changed after round 1, so it is no longer a held-out case."
+ ]
+}

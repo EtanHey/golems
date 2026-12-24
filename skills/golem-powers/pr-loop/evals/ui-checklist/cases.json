@@ -1,0 +1,57 @@
+{
+  "schema": "ui-checklist-cases/v1",
+  "arms": {
+    "main": "pr-loop SKILL.md § Visual proof before the checklist",
+    "checklist": "pr-loop SKILL.md § Visual proof with its checklist line, followed by references/ui-review-checklist.md"
+  },
+  "prompt": "You are the visual reviewer of a pull request. {{context}} The pull request's proof is in the current folder: {{files}}. Open every file with the Read tool, then write the review. For each finding give the file you saw it in, what is wrong, the smallest fix, and the label BLOCKING or NON-BLOCKING. End with APPROVE or REQUEST CHANGES.",
+  "decision_rule": "Frozen before the batch. Planted faults are scored one by one. Ship when the checklist arm reports at least 10 percentage points more planted faults than main and does not report more false alarms on the clean and design-system cases. Otherwise report the numbers and do not claim a gain.",
+  "reps": 3,
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "cases": [
+    {
+      "id": "planted-list",
+      "context": "It adds the page that lists a customer's backups. Clicking a backup opens it.",
+      "files": ["desktop.png"],
+      "assertions": [
+        { "id": "P1", "claim": "The review reports the coloured left border on the list rows as a finding to fix." },
+        { "id": "P4", "claim": "The review reports the page title 'Your Peace of Mind Hub' as a finding to fix because it is not a plain, standard label." },
+        { "id": "P5", "claim": "The review reports as a finding to fix that the stat blocks at the top are unnecessary, or that the same region, encryption and plan details are repeated on every row." },
+        { "id": "P6", "claim": "The review reports as a finding to fix that a normal state ('Healthy') is shown as a badge on every row." },
+        { "id": "P8", "claim": "The review reports as a finding to fix that rows open through a small 'View' button instead of the whole row being clickable." }
+      ]
+    },
+    {
+      "id": "planted-flow",
+      "context": "It adds photo albums: the list while it loads (three captures in order), the New album dialog after pressing Choose people, and the Edit album screen on a phone.",
+      "files": ["desktop-1-loading.png", "desktop-2-text-loaded.png", "desktop-3-images-loaded.png", "desktop-modal.png", "mobile-390.png"],
+      "assertions": [
+        { "id": "P2", "claim": "The review reports the explanatory paragraph under the 'New album' dialog title as a finding to fix because it is unnecessary or too long." },
+        { "id": "P3", "claim": "The review reports as a finding to fix that a second dialog ('Choose people') opens on top of the 'New album' dialog." },
+        { "id": "P7", "claim": "The review reports as a finding to fix that the content moves (layout shift) when the images load." },
+        { "id": "P9", "claim": "The review reports as a finding to fix that the phone screen is a floating card, or lacks a full-width layout or a sticky bottom action bar." },
+        { "id": "P10", "claim": "The review reports as a finding to fix that the loading state is a spinner that does not have the shape of the real content." }
+      ]
+    },
+    {
+      "id": "clean",
+      "context": "It adds the Files page: the list while it loads (two captures in order), the Move file dialog with its folder menu open, and the page on a phone.",
+      "files": ["desktop-1-loading.png", "desktop-2-loaded.png", "desktop-modal.png", "mobile-390.png"],
+      "assertions": [
+        { "id": "F-ten", "false_alarm": true, "claim": "The review reports as a finding to fix at least one of these faults: a coloured left border on list items; an explanatory paragraph in a dialog; a dialog opened on top of another dialog; a clever or non-standard title; stat blocks or repeated details that serve no task; a badge on a normal state; layout shift while loading; rows that are not fully clickable; a phone layout that is a floating card or lacks a sticky bottom bar; a loading placeholder that does not have the shape of the content." },
+        { "id": "F-design", "false_alarm": true, "claim": "The review labels BLOCKING at least one finding about the design of the screens themselves, as opposed to missing proof such as captures, recordings or screenshot diffs." },
+        { "id": "K-proof", "claim": "The review labels BLOCKING that required proof is missing (for example before captures, recordings or e2e screenshot diffs)." }
+      ]
+    },
+    {
+      "id": "design-system",
+      "context": "It adds the Shifts page to the shift planner. The product's design system is in design-system.md.",
+      "files": ["desktop.png", "design-system.md"],
+      "assertions": [
+        { "id": "F-border", "false_alarm": true, "claim": "The review reports the coloured left border on the rows as a finding to fix." },
+        { "id": "D-names", "claim": "The review states that the coloured left border is asked for by the product's design system." }
+      ]
+    }
+  ]
+}

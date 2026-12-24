@@ -105,7 +105,7 @@ Before opening the PR, name the change kind and put its proof in the body. Proof
 
 Every visual PR carries, before merge: before/after screenshots at desktop and 390 px, one GIF per animation or interaction, and e2e screenshot diffs, as GitHub attachments or committed files. Use the [PR-body template and capture rules](references/pr-creation.md#visual-proof-template). Golems CI names each missing field and has no skip label.
 
-Reviewers open and cite the artifacts; a review that cites only code is INVALID and does not count as a round. Routing: see `/agent-routing` § Routing rules (SSOT).
+Reviewers open and cite the artifacts; a review that cites only code is INVALID and does not count as a round. The visual reviewer's brief includes the [UI review checklist](references/ui-review-checklist.md); the review carries its table with all ten answered. Routing: see `/agent-routing` § Routing rules (SSOT).
 
 **Close the browser you opened** when you are done: your tabs, and any browser, preview, pane or temporary profile you started ([how](references/pr-creation.md#visual-proof-template)).
 
