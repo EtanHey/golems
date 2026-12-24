@@ -24,6 +24,17 @@ class FakeTree:
         return dict(self.rows)
 
 
+def refuse_native_read(error):
+    """Refuse the read this platform really uses: proc_pid_rusage on macOS, /proc/<pid>/statm on Linux."""
+    from unittest.mock import patch
+    if watchdog.sys.platform == 'darwin':
+        return patch.object(watchdog, 'physical_footprint', side_effect=error)
+    def refuse(path, *args, **kwargs):
+        if str(path).endswith('/statm'): raise error
+        return open(path, *args, **kwargs)
+    return patch.object(watchdog, 'open', refuse, create=True)  # Shadows the builtin in that module only.
+
+
 class WatchdogTests(unittest.TestCase):
     def test_memory_rows_ignores_continuation_lines(self):
         from unittest.mock import patch
@@ -177,15 +188,14 @@ time.sleep(10)
         finally:
             child.communicate('x', timeout=10)
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin native API')
     def test_refused_native_read_uses_one_ps_fallback(self):
         from unittest.mock import patch
-        refused = PermissionError(errno.EPERM, 'proc_pid_rusage failed')
+        refused = PermissionError(errno.EPERM, 'native read refused')
         live = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read(1)'], stdin=subprocess.PIPE,
                                 env={'PATH': os.defpath, 'LANG': 'C'})
         gone = subprocess.Popen([sys.executable, '-c', 'pass'], env={'PATH': os.defpath, 'LANG': 'C'}); gone.wait()
         try:
-            with patch.object(watchdog, 'physical_footprint', side_effect=refused):
+            with refuse_native_read(refused):
                 size, metric = watchdog.read_memory(live.pid)
                 self.assertEqual(metric, 'rss_fallback')
                 self.assertGreater(size, 1024*1024)
@@ -194,7 +204,7 @@ time.sleep(10)
                     watchdog.read_memory(live.pid, fallback_seconds=0)  # Budget spent: incomplete, not zero.
             # The fallback is slow too: a failed reading, not a zero, described without the command line.
             timeout = subprocess.TimeoutExpired(['ps', 'private-argument'], 2)
-            with patch.object(watchdog, 'physical_footprint', side_effect=refused), \
+            with refuse_native_read(refused), \
                  patch.object(subprocess, 'run', side_effect=timeout):
                 with self.assertRaises(watchdog.ReadingFailed) as failed:
                     watchdog.measure(FakeTree([live.pid]))
@@ -207,7 +217,7 @@ time.sleep(10)
                     (1, '', 'CalledProcessError(status=1)'), (1, '12345\n', 'CalledProcessError(status=1)'),
                     (0, '12 34\n', 'ValueError()')):
                 answer = subprocess.CompletedProcess(['ps'], returncode, stdout=stdout, stderr='')
-                with patch.object(watchdog, 'physical_footprint', side_effect=refused), \
+                with refuse_native_read(refused), \
                      patch.object(subprocess, 'run', return_value=answer):
                     with self.assertRaises(watchdog.ReadingFailed) as failed:
                         watchdog.measure(FakeTree([live.pid]))
@@ -226,7 +236,7 @@ time.sleep(10)
                 time.sleep(timeout); raise subprocess.TimeoutExpired(argv, timeout)
             time.sleep(.9)
             return subprocess.CompletedProcess(argv, 0, stdout='9999999\n', stderr='')
-        with patch.object(watchdog, 'physical_footprint', side_effect=PermissionError(errno.EPERM, 'refused')), \
+        with refuse_native_read(PermissionError(errno.EPERM, 'refused')), \
              patch.object(subprocess, 'run', side_effect=slow_ps):
             started = time.monotonic()
             with self.assertRaises(watchdog.ReadingFailed) as failed:
@@ -371,11 +381,15 @@ time.sleep(10)
         # Once the job has six processes, every native read is refused and a slow (0.9 s) but successful ps
         # reports a huge RSS. One reading may spend only 2 s on ps, and its first rows over the limit stop the job.
         fake_ps = 'echo x >> "$HOME/ps-calls"\nsleep .9\necho 99999999\n'
-        refuse_late = ('import os\nfrom pathlib import Path\nreal = w.physical_footprint\n'
-            'def refuse(pid):\n'
-            ' if (Path.home()/"six-up").exists(): raise PermissionError(1, "injected refusal")\n'
-            ' return real(pid)\n'
-            'w.physical_footprint = refuse')
+        # The refusal is injected at the read this platform really uses (see refuse_native_read).
+        refuse_late = ('from pathlib import Path\n'
+            'darwin = w.sys.platform == "darwin"\n'
+            'real = w.physical_footprint if darwin else open\n'
+            'def refuse(target, *args, **kwargs):\n'
+            ' if (darwin or str(target).endswith("/statm")) and (Path.home()/"six-up").exists():\n'
+            '  raise PermissionError(1, "injected refusal")\n'
+            ' return real(target, *args, **kwargs)\n'
+            'setattr(w, "physical_footprint" if darwin else "open", refuse)')
         source = ('import subprocess,sys,time; from pathlib import Path\n'
             'kids=[subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"]) for _ in range(4)]\n'
             'time.sleep(.5); (Path.home()/"six-up").touch(); time.sleep(30)')
