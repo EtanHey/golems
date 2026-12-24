@@ -142,14 +142,15 @@ class DiskKeeperTests(unittest.TestCase):
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         return [row['path'] for row in rows if row['mode'] == 'apply' and row['verdict'] == verdict]
 
-    def start_applying(self):
+    def start_applying(self, output=subprocess.PIPE):
         """A run whose remover stands still in an apply, about to unlink. Returns the run and what lets it go on."""
         applying, hold = self.base / 'applying', self.base / 'hold-apply'
         applying.unlink(missing_ok=True)
         hold.touch()
-        run = subprocess.Popen(self.command(), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        run = subprocess.Popen(self.command(), env=self.env, stdout=output, stderr=subprocess.STDOUT,
                                text=True, start_new_session=True)
-        self.addCleanup(run.stdout.close)
+        if run.stdout:
+            self.addCleanup(run.stdout.close)
         self.addCleanup(hold.unlink, missing_ok=True)
         self.wait_for(applying.exists)
         return run, hold.unlink
@@ -450,7 +451,8 @@ class DiskKeeperTests(unittest.TestCase):
         self.keep()
         (line,) = self.posts()
         self.assertRegex(line, r'^### disk-keeper → @orc — \S+ \S+: STUCK: one run has had the lock for 3\.1 hours, '
-                               r'removing ~/\.npm/_cacache; the job does nothing until somebody looks$')
+                               r'removing ~/\.npm/_cacache; 50\.0 GiB free now; the job does nothing until somebody '
+                               r'looks$')
         older('disk-keeper.held.json', 23.9)
         self.keep()
         self.assertEqual(len(self.posts()), 1)
@@ -461,6 +463,84 @@ class DiskKeeperTests(unittest.TestCase):
         go_on()
         out = run.communicate(timeout=60)[0]
         self.assertEqual((run.returncode, cache.exists()), (0, False), out)
+
+    def test_the_run_that_waits_for_a_stuck_removal_reports_it_itself(self):
+        # launchd starts no second run while this one waits, so no other run is started here either.
+        self.constants(FOLDER_SECONDS=1, WAIT_SECONDS=0.2, HELD_SECONDS=1, HELD_REPEAT_SECONDS=4)
+        cache, log = self.cache(), self.base / 'run.log'
+        self.inbox.rename(self.base / 'away')
+        self.inbox.mkdir()
+        with open(log, 'w') as out:
+            run, go_on = self.start_applying(out)
+        self.wait_for(lambda: log.read_text().count('step failed: inbox') >= 2)  # tried again, and still waiting
+        self.assertTrue(cache.exists() and run.poll() is None)
+        self.inbox.rmdir()
+        (self.base / 'away').rename(self.inbox)
+        self.wait_for(self.posts)
+        first = time.monotonic()
+        self.assertRegex(self.posts()[0], r': STUCK: one run has had the lock for 0\.0 hours, removing '
+                                          r'~/\.npm/_cacache; 50\.0 GiB free now; the job does nothing until')
+        time.sleep(2)
+        self.assertEqual(len(self.posts()), 1)
+        self.wait_for(lambda: len(self.posts()) == 2)
+        self.assertGreater(time.monotonic() - first, 3.5)
+        self.assertTrue(cache.exists() and run.poll() is None)
+        go_on()
+        self.assertEqual(run.wait(60), 0, log.read_text())
+        self.assertFalse(cache.exists())
+
+    def test_a_receipt_of_another_remover_does_not_hide_ours(self):
+        self.constants(FOLDER_SECONDS=1)
+        for ended_early in (False, True):
+            with self.subTest(ended_early=ended_early):
+                cache, posted = self.cache(), len(self.posts())
+                self.free(50, gains={cache: 5})
+                (self.base / 'other-receipt').write_text(json.dumps(
+                    {'mode': 'apply', 'path': str(cache), 'preview': 'f' * 32, 'verdict': 'REFUSED', 'bytes': None}))
+                if ended_early:
+                    run, go_on = self.start_applying()
+                    run.kill()
+                    run.wait(30)
+                    go_on()
+                    self.wait_for(lambda: 'another run' not in self.keep())
+                else:
+                    self.keep()
+                self.assertFalse(cache.exists())
+                self.assertEqual(len(self.posts()), posted + 1)
+                self.assertIn('freed 5.0 GiB (~/.npm/_cacache', self.posts()[-1])
+
+    def test_space_that_a_kept_row_or_a_waiting_uv_did_not_free_is_not_counted(self):
+        self.constants(FOLDER_SECONDS=1, POST_FREED=1024 ** 3)
+        state, elsewhere = self.home / '.golems/fleet/disk-keeper.json', self.base / 'elsewhere'
+        stale, cache = self.base / 'change-before-apply', self.cache()
+        stale.write_text(str(cache / 'entry.js'))
+        self.free(50, gains={stale: 2})  # 2 GiB come free by themselves during the refused removal
+        out = self.keep()
+        self.assertIn('tree or verdict changed since preview', out)
+        self.assertIn('52.0 GiB free after the run, 0.0 GiB freed', out)
+        self.assertEqual(self.posts(), [])
+        self.assertIn('cleaned', json.loads(state.read_text()))
+        (cache / 'entry.js').unlink()
+        cache.rmdir()
+        for says, code, posts in (('Timeout (30s) when waiting for lock on the cache', 0, 0), ('disk error', 1, 1)):
+            with self.subTest(uv=says):
+                state.unlink()
+                elsewhere.touch()
+                self.free(50, gains={elsewhere: 2})
+                self.stub('uv', f'rm "{elsewhere}"; echo "error: {says}" >&2; exit 2')
+                self.keep(code=code)
+                self.assertEqual(len(self.posts()), posts)
+                self.assertEqual('cleaned' in json.loads(state.read_text()), not posts)
+        # The same after a run that was ended early while uv ran.
+        for says, code, posts in (('waiting for lock', 0, 1), ('Removed 9 files', 0, 2)):
+            with self.subTest(ended_early=says):
+                step = {'name': 'uv prune', 'path': None, 'preview': None, 'receipts': 0, 'free': 60 * 1024 ** 3}
+                state.write_text(json.dumps({'run': {'before': step['free'], 'gained': 0, 'not_ours': 0, 'removed': [],
+                                                     'step': step}}))
+                (state.parent / 'disk-keeper.removal.log').write_text(says)
+                self.free(62)
+                self.keep(code=code)
+                self.assertEqual(len(self.posts()), posts)
 
     def test_a_holder_without_a_known_start_is_one_log_line_and_no_alarm(self):
         fleet, long_ago = self.home / '.golems/fleet', json.dumps({'time': OLD, 'removing': 'uv prune'})

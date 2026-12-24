@@ -29,6 +29,7 @@ def remover(argv):
     stale = FIXTURE / 'change-before-apply'  # a file that gets new content between the preview and the apply
     if '--apply' in argv and stale.exists():
         Path(stale.read_text()).write_text('changed after the preview')
+        stale.unlink()
     hold = FIXTURE / 'hold-apply'  # an apply waits here, about to unlink, for as long as this file exists
     if '--apply' in argv and hold.exists():
         remove_entry = module.remove_entry
@@ -39,7 +40,12 @@ def remover(argv):
                 time.sleep(0.05)
             return remove_entry(*args, **options)
         module.remove_entry = held_back
-    return module.main(argv)
+    code = module.main(argv)
+    other = FIXTURE / 'other-receipt'  # what another remover writes right after this apply
+    if '--apply' in argv and other.exists():
+        with open(Path(os.environ['HOME']) / '.golems/guarded-remove/receipts.jsonl', 'a') as out:
+            out.write(other.read_text() + '\n')
+    return code
 
 
 def keeper(argv):

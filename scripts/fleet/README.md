@@ -110,8 +110,9 @@ is left. A run that ran out of time says so in its log and names what it did not
 
 A removal that has started is never stopped. It has no time limit, and it runs in its own session,
 so ending or reloading the job leaves it alone. It holds the job's lock until it is done, so no
-other run starts beside it. The next run reads its receipt and reports it. When one run has held the
-lock for more than 3 hours, the runs it keeps out send one inbox line a day that names what it is removing.
+other run starts beside it. The next run reads its receipt and reports it. When the lock has been held for
+more than 3 hours, one inbox line a day names what is being removed and the free space: the run that waits
+for the removal sends it, or the next run when that one has ended.
 
 What was freed is read from the disk, not added up from the sizes. After a run that freed less
 than 1 GiB, the next cleaning is 6 hours later, or when another 5 GiB is gone. Free space is still

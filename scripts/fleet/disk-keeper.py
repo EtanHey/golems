@@ -10,6 +10,7 @@ uv's own prune command. Lines, targets, the inbox line and the config: scripts/f
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import heapq
 import json
@@ -47,7 +48,10 @@ HELD_REPEAT_SECONDS = 24 * 3600  # at most this often
 FOLDER_SECONDS = 45           # for the five largest folders, all of them together
 KEEP_PENDING = 20
 LOG_BYTES = 1024 ** 2
+WAIT_SECONDS = 10 * 60        # a run that waits for its removal looks this often whether it is stuck
 HOLDER = 'disk-keeper.holder.json'
+HELD = 'disk-keeper.held.json'
+REMOVAL_LOG = 'disk-keeper.removal.log'
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 PYTHON = [sys.executable, '-B']
@@ -301,15 +305,22 @@ class Kept(Exception):
     """The remover refused, so nothing was removed. An ordinary answer, not a failed step."""
 
 
-def finish(command, folder, lock, **options):
+def finish(command, folder, lock, waiting, **options):
     """(exit code, output) of a command that removes files. Once started it is never stopped: it has no time limit, and
     its own session keeps a signal or a reload meant for this job away from it. It holds this job's lock, so no second
-    run starts while it works, and it writes to a file, so it does not need this job to be there."""
-    output = folder / 'disk-keeper.removal.log'
+    run starts while it works, and it writes to a file, so it does not need this job to be there. waiting is called
+    every WAIT_SECONDS until it is done, and must not raise."""
+    output = folder / REMOVAL_LOG
     with open(output, 'w') as out:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                    start_new_session=True, pass_fds=(lock.fileno(),), **options)
-    return process.wait(), output.read_text(errors='replace').strip()
+    while True:
+        try:
+            code = process.wait(WAIT_SECONDS)
+            break
+        except subprocess.TimeoutExpired:
+            waiting()
+    return code, output.read_text(errors='replace').strip()
 
 
 class Receipts:
@@ -321,8 +332,9 @@ class Receipts:
     def end(self):
         return self.file.stat().st_size if self.file.exists() else 0
 
-    def applied(self, path, start):
-        """The last receipt after start for an apply on this path, or None."""
+    def applied(self, path, preview, start):
+        """The last receipt after start for the apply of this preview on this path, or None. Another remover may have
+        worked on the same path."""
         found = None
         if self.file.exists():
             with open(self.file, 'rb') as rows:
@@ -332,7 +344,7 @@ class Receipts:
                         row = json.loads(line)
                     except ValueError:  # a line that another remover is still writing
                         continue
-                    if row.get('mode') == 'apply' and row.get('path') == path:
+                    if (row.get('mode'), row.get('path'), row.get('preview')) == ('apply', path, preview):
                         found = row
         return found
 
@@ -341,8 +353,8 @@ class Remover:
     """Two manifests: what was found (previewed once), then one ELIGIBLE row at a time (previewed again, then
     applied). One row, because apply refuses its whole manifest when one row changed, and caches change often."""
 
-    def __init__(self, home, folder, lock):
-        self.folder, self.lock, self.receipts = folder, lock, Receipts(home)
+    def __init__(self, home, folder, carry_out):
+        self.folder, self.carry_out, self.receipts = folder, carry_out, Receipts(home)
 
     def command(self, name, *args):
         return [*REMOVER, '--manifest', str(self.folder / f'disk-keeper.{name}.json'), *args]
@@ -366,8 +378,9 @@ class Remover:
             raise ValueError('the remover printed no preview id')
         return preview[1], [{**row, **verdicts[row['path']]} for row in rows]
 
-    def remove(self, row, until):
-        """The bytes the remover's receipt says it removed, or None when it was kept."""
+    def remove(self, row, until, starting):
+        """The bytes the remover's receipt says it removed, or None when it was kept. starting gets the preview id
+        right before the apply."""
         try:
             preview, checked = self.preview('remove', [row], until)
             if checked[0]['verdict'] != 'ELIGIBLE':
@@ -377,8 +390,9 @@ class Remover:
                 raise Kept(f'its worktree {why}')
             left(until)
             start = self.receipts.end()
-            code, output = finish(self.command('remove', '--apply', '--preview', preview), self.folder, self.lock)
-            receipt = self.receipts.applied(row['path'], start) or {}
+            starting(preview)
+            code, output = self.carry_out(self.command('remove', '--apply', '--preview', preview))
+            receipt = self.receipts.applied(row['path'], preview, start) or {}
             if receipt.get('verdict') == 'REMOVED':
                 return receipt['bytes'] or 0
             if code == 2:
@@ -391,13 +405,16 @@ class Remover:
 
 # ---------------------------------------------------------------- one clearing pass
 
-def prune_uv(home, folder, lock):
-    """uv takes its own lock for this, so a running uv decides. It is never forced."""
-    code, output = finish(UV_PRUNE, folder, lock, cwd=home,
-                          env={**os.environ, 'UV_LOCK_TIMEOUT': str(UV_LOCK_SECONDS)})
-    if code and re.search(r'\block\b', output, re.I):
+def uv_was_locked(output):
+    return re.search(r'\block\b', output, re.I) is not None
+
+
+def prune_uv(home, carry_out):
+    """uv takes its own lock for this, so a running uv decides. It is never forced. None when it did not run."""
+    code, output = carry_out(UV_PRUNE, cwd=home, env={**os.environ, 'UV_LOCK_TIMEOUT': str(UV_LOCK_SECONDS)})
+    if code and uv_was_locked(output):
         log('uv: not pruned, a running uv holds its lock')
-        return False
+        return None
     if code:
         raise ValueError(f'exit {code}: {output[-300:]}')
     log('uv: pruned with its own command')
@@ -408,10 +425,11 @@ def short(path, home):
     return '~/' + os.path.relpath(path, home)
 
 
-def clean(home, folder, target, dry_run, steps, lock, free_now, progress, record):
+def clean(home, folder, target, dry_run, steps, carry_out, free_now, progress, record):
     """Clear until free space reaches target or the time is up. progress is written down before each removal and after
-    it, so that the next run can still report what this one removed when this one is ended early."""
-    remover, missed, eligible = Remover(home, folder, lock), [], []
+    it, so that the next run can still report what this one removed when this one is ended early. carry_out runs a
+    command that removes files (finish)."""
+    remover, missed, eligible = Remover(home, folder, carry_out), [], []
     start = time.monotonic()
     deadline = start + CLEAN_SECONDS
 
@@ -431,15 +449,22 @@ def clean(home, folder, target, dry_run, steps, lock, free_now, progress, record
                 return default
         return steps.run(name, call, default=default)
 
-    def removal(name, path, step, *args):
-        """Run one removal and note what it did. The space it freed is read from the disk."""
-        free = free_now()
-        progress['step'] = {'name': name, 'path': path, 'receipts': remover.receipts.end(), 'free': free}
+    def starting(preview):
+        progress['step']['preview'] = preview
         record()
-        size = limited(name if path is None else f'removal of {name}', step, *args)
+
+    def removal(name, path, step, *args):
+        """Run one removal and note what it did. The space it freed is read from the disk; one that never started, or
+        whose target was kept, freed nothing."""
+        free, failed = free_now(), 'failed'
+        progress['step'] = {'name': name, 'path': path, 'preview': None, 'receipts': remover.receipts.end(),
+                            'free': free}
+        record()
+        size = limited(name if path is None else f'removal of {name}', step, *args, default=failed)
         gained = max(0, free_now() - free)
-        progress['gained'] += gained
-        if size is not None and size is not False:
+        kept = size is None or (size == failed and path is not None and not progress['step']['preview'])
+        progress['not_ours' if kept else 'gained'] += gained
+        if size is not None and size != failed:
             progress['removed'].append({'name': name, 'bytes': gained if path is None else size})
             log(f'{name}: done, free space went up by {gib(gained)}')
         progress['step'] = None
@@ -452,7 +477,7 @@ def clean(home, folder, target, dry_run, steps, lock, free_now, progress, record
     elif late():
         missed.append('uv prune')
     elif not enough():
-        removal('uv prune', None, prune_uv, home, folder, lock)
+        removal('uv prune', None, prune_uv, home, carry_out)
     look_until = min(deadline, time.monotonic() + LOOK_SECONDS)
 
     def look(name, paths, kind, tree=None):
@@ -498,7 +523,7 @@ def clean(home, folder, target, dry_run, steps, lock, free_now, progress, record
         if late():
             missed.append(f'removal of {name} ({gib(row["bytes"])})')
             continue
-        removal(name, row['path'], remover.remove, row, deadline)
+        removal(name, row['path'], remover.remove, row, deadline, starting)
     if missed:
         log(f'cut short by the time limit after {time.monotonic() - start:.0f} s, not done: {", ".join(missed)}')
 
@@ -601,21 +626,30 @@ def deliver(text, settings):
 
 # ---------------------------------------------------------------- one run
 
-def resume(home, state, free):
+def no_progress(free):
+    """not_ours: how much free space went up while the remover kept a row, or while uv did not prune."""
+    return {'before': free, 'gained': 0, 'not_ours': 0, 'removed': [], 'step': None}
+
+
+def resume(home, folder, state, free):
     """What this run has to report: nothing yet, or what a run that was ended early had removed. Its last removal went
     on without it, and is over now, because this run has the lock. The receipt says how it went."""
     progress = state.get('run')
     if not progress:
-        return {'before': free, 'gained': 0, 'removed': [], 'step': None}
+        return no_progress(free)
     log('the run before this one was ended early; what it removed is reported now')
     step, progress['step'] = progress['step'], None
     if step:
-        gained = max(0, free - step['free'])
-        receipt = Receipts(home).applied(step['path'], step['receipts']) if step['path'] else None
-        if receipt and receipt['verdict'] == 'REMOVED':
-            progress['removed'].append({'name': step['name'], 'bytes': receipt['bytes'] or 0})
-        if not step['path'] or (receipt and receipt['verdict'] != 'REFUSED'):
-            progress['gained'] += gained
+        if step['path']:
+            receipt = step['preview'] and Receipts(home).applied(step['path'], step['preview'], step['receipts'])
+            verdict = receipt['verdict'] if receipt else None
+            if verdict == 'REMOVED':
+                progress['removed'].append({'name': step['name'], 'bytes': receipt['bytes'] or 0})
+            ran = verdict in ('REMOVED', 'FAILED')
+        else:
+            output = folder / REMOVAL_LOG
+            ran = output.exists() and not uv_was_locked(output.read_text(errors='replace'))
+        progress['gained' if ran else 'not_ours'] += max(0, free - step['free'])
     return progress
 
 
@@ -624,34 +658,42 @@ def note_holder(folder, started, step=None):
     save(folder / HOLDER, {'time': started, 'removing': step and step['name']})
 
 
-def locked_out(home, folder, dry_run, now):
-    """Another run has the lock. It is never stopped, but one that has had it for hours is reported, once a day."""
-    busy, sent_file = 'another run is still going; nothing done', folder / 'disk-keeper.held.json'
+def last_stuck_line(folder):
+    return float(load(folder / HELD).get('time', 0))
+
+
+def report_stuck(home, folder, started, removing, last, now):
+    """One inbox line when a run has had the lock for hours, at most once a day. Raises when it could not be sent."""
+    if now - started <= HELD_SECONDS or now - last < HELD_REPEAT_SECONDS:
+        return
+    text = headed(f'STUCK: one run has had the lock for {(now - started) / 3600:.1f} hours, removing '
+                  f'{removing or "nothing right now"}; {gib(disk(home)[0])} free now; the job does nothing until '
+                  'somebody looks', now)
+    log('inbox line: ' + text.strip())
+    settings = config(home)
+    save(folder / HELD, {'time': now})  # first: a line that cannot be noted would go out again and again
     try:
-        holder, last = load(folder / HOLDER), load(sent_file)
-        held, since_last = now - holder['time'], now - last.get('time', 0)
+        if routed(settings):
+            deliver(text, settings)
+    except Exception:
+        save(folder / HELD, {'time': last})  # not sent: tried again later
+        raise
+
+
+def locked_out(home, folder, dry_run, now):
+    """Another run has the lock, or a removal that outlived its run. It is never stopped, only reported. While a run
+    waits for its removal launchd starts no other, so that run reports itself (waiting)."""
+    busy = 'another run is still going; nothing done'
+    try:
+        holder, last = load(folder / HOLDER), last_stuck_line(folder)
+        started = float(holder['time'])
     except (OSError, ValueError, KeyError, TypeError) as error:
         log(f'{busy}; how long it has been going is not known ({type(error).__name__})')
         return 0
     log(busy)
-    if dry_run or held <= HELD_SECONDS or since_last < HELD_REPEAT_SECONDS:
-        return 0
-    text = headed(f'STUCK: one run has had the lock for {held / 3600:.1f} hours, removing '
-                  f'{holder.get("removing") or "nothing right now"}; the job does nothing until somebody looks', now)
-    log('inbox line: ' + text.strip())
-
-    def send():
-        settings = config(home)
-        save(sent_file, {'time': now})  # first: a line that cannot be noted would go out every 30 minutes
-        try:
-            if routed(settings):
-                deliver(text, settings)
-        except Exception:
-            save(sent_file, last)  # not sent: the next run tries again
-            raise
-
     steps = Steps()
-    steps.run('inbox', send)
+    if not dry_run:
+        steps.run('inbox', report_stuck, home, folder, started, holder.get('removing'), last, now)
     return int(bool(steps.failed))
 
 
@@ -662,14 +704,14 @@ def run(home, folder, dry_run, lock):
     before, total = disk(home)
     settings = steps.run('config', config, home, default={})
     work, alarm = lines(settings, total)
-    nothing = {'before': before, 'gained': 0, 'removed': [], 'step': None}
+    nothing = no_progress(before)
     if dry_run:
         log(f'dry run: {gib(before)} free, work line {gib(work)}, alarm line {gib(alarm)}')
-        steps.run('clearing', clean, home, folder, 0, True, steps, lock, lambda: before, nothing, lambda: None)
+        steps.run('clearing', clean, home, folder, 0, True, steps, None, lambda: before, nothing, lambda: None)
         return int(bool(steps.failed))
     steps.run('log', cap_log, folder / 'disk-keeper.log')
     state = steps.run('state', load, state_file, default={})
-    progress = steps.run('last run', resume, home, state, before, default=nothing)
+    progress = steps.run('last run', resume, home, folder, state, before, default=nothing)
     state.pop('run', None)
     readings = [before]
 
@@ -681,11 +723,22 @@ def run(home, folder, dry_run, lock):
         steps.run('holder', note_holder, folder, started, progress['step'])
         steps.run('state', save, state_file, {**state, 'run': progress})
 
+    def waiting():
+        """This run's removal is still going. Whatever goes wrong here, the wait goes on (even a log on a full disk
+        raises). Its own Steps, because a line that failed here says nothing about this run's own inbox line."""
+        with contextlib.suppress(Exception):
+            Steps().run('inbox', lambda: report_stuck(home, folder, started, progress['step']['name'],
+                                                      last_stuck_line(folder), time.time()))
+
+    def carry_out(command, **options):
+        return finish(command, folder, lock, waiting, **options)
+
     cleaning = before < work and due(state.get('cleaned'), before, time.time())
     if cleaning:
         log(f'{gib(before)} free, below the work line ({gib(work)})')
         record()
-        steps.run('clearing', clean, home, folder, int(work + HEADROOM), False, steps, lock, free_now, progress, record)
+        steps.run('clearing', clean, home, folder, int(work + HEADROOM), False, steps, carry_out, free_now, progress,
+                  record)
     elif before >= work:
         log(f'{gib(before)} free, at or above the work line ({gib(work)})')
     else:
@@ -695,7 +748,7 @@ def run(home, folder, dry_run, lock):
     # The disk decides what was freed: what the removals gained one by one, or the whole way, when space came back late.
     freed = 0
     if progress['removed'] or progress['gained']:
-        freed = max(progress['gained'], after - progress['before'])
+        freed = max(progress['gained'], after - progress['before'] - progress['not_ours'])
     if cleaning:
         log(f'{gib(after)} free after the run, {gib(freed)} freed')
         state.pop('cleaned', None)
