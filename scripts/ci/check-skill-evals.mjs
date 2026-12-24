@@ -48,13 +48,19 @@ function taskOf(item) {
 const hasCheck = (item) =>
   areStatements(item.assertions) || areStatements(item.expected_behaviors) || hasExpectations(item.expect);
 
+// One text per task whatever the key order: keys sorted at every level, arrays kept in order.
+const sortKeys = (value) =>
+  Array.isArray(value) ? value.map(sortKeys)
+  : isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortKeys(value[key])]))
+  : value;
+
 // Cases with a task and something to score; copies of one task count once.
 export function countUsableCases(text) {
   const suite = JSON.parse(text);
   const list = Array.isArray(suite) ? suite : LIST_KEYS.map((key) => suite?.[key]).find(Array.isArray);
   if (!list) throw new Error(`no case list (expected an array under ${LIST_KEYS.join(", ")})`);
   const usable = list.filter((item) => isRecord(item) && taskOf(item) !== undefined && hasCheck(item));
-  return new Set(usable.map((item) => JSON.stringify(taskOf(item)))).size;
+  return new Set(usable.map((item) => JSON.stringify(sortKeys(taskOf(item))))).size;
 }
 
 // Tracked files only: an ignored or never-added suite does not ship.
@@ -91,6 +97,25 @@ function baseDebt(root, base) {
   return new Map(Object.entries(JSON.parse(text)));
 }
 
+const inBaseTree = (root, base, skill) =>
+  execFileSync("git", ["-C", root, "ls-tree", "--name-only", base, "--", skillFile(skill)], { encoding: "utf8" }).trim() !== "";
+
+// Skills git sees as moved since the base (old SKILL.md -> new SKILL.md), as new name -> old name.
+function movedSkills(root, base) {
+  const out = execFileSync("git", ["-C", root, "diff", "--cached", "-M", "--name-status", "-z", base, "--", SKILLS], {
+    encoding: "utf8",
+  }).split("\0");
+  const moved = new Map();
+  for (let i = 0; i < out.length; i++) {
+    if (!out[i].startsWith("R")) continue;
+    const [from, to] = [out[i + 1], out[i + 2]];
+    i += 2;
+    const name = (file) => file.match(/^skills\/golem-powers\/([^/]+)\/SKILL\.md$/)?.[1];
+    if (name(from) && name(to)) moved.set(name(to), name(from));
+  }
+  return moved;
+}
+
 export function checkAllSkills(root, base) {
   const tracked = trackedFiles(root);
   const skills = [...tracked]
@@ -99,17 +124,28 @@ export function checkAllSkills(root, base) {
   if (!skills.length) throw new Error(`no tracked ${SKILLS}/*/SKILL.md under ${root}`);
   const debt = new Map(Object.entries(JSON.parse(readFileSync(join(root, DEBT), "utf8"))));
   const before = base === undefined ? null : baseDebt(root, base);
+  const moved = before ? movedSkills(root, base) : new Map();
 
   const problems = [];
+  const isNew = `is new in the list; a new skill ships with at least ${MINIMUM} usable cases`;
   for (const [skill, allowed] of debt) {
     if (!Number.isInteger(allowed) || allowed < 0 || allowed >= MINIMUM) {
       problems.push(`${DEBT}: ${skill} must be a whole number from 0 to ${MINIMUM - 1}`);
     }
     if (!skills.includes(skill)) problems.push(`${DEBT}: ${skill} is not a skill any more; remove it`);
-    if (before && !before.has(skill)) {
-      problems.push(`${DEBT}: ${skill} is new in the list; a new skill ships with at least ${MINIMUM} usable cases`);
-    } else if (before && allowed < before.get(skill)) {
-      problems.push(`${DEBT}: ${skill} is listed as ${allowed}, down from ${before.get(skill)}; restore its cases`);
+    if (base === undefined) continue;
+    if (!before) {
+      // The base has no list yet: only a skill already in the base tree may be listed.
+      if (!inBaseTree(root, base, skill)) problems.push(`${DEBT}: ${skill} ${isNew}`);
+      continue;
+    }
+    // A renamed listed skill keeps its entry. A git rename means the old SKILL.md is gone, and an old
+    // entry left in the list fails above as no longer a skill.
+    const from = before.has(skill) ? skill : moved.get(skill);
+    if (!before.has(from)) {
+      problems.push(`${DEBT}: ${skill} ${isNew}`);
+    } else if (allowed < before.get(from)) {
+      problems.push(`${DEBT}: ${skill} is listed as ${allowed}, down from ${before.get(from)}; restore its cases`);
     }
   }
   for (const skill of skills) {

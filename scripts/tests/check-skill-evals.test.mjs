@@ -25,7 +25,7 @@ const env = {
 
 // Runs the real CLI on a scratch repository; `untracked` files are written but never added.
 // With `baseDebt` a first commit carries that debt list (or none, for null) and its SHA is passed as --base.
-function lint(t, { files, debt = {}, untracked = {}, args = [], baseDebt }) {
+function lint(t, { files, debt = {}, untracked = {}, args = [], baseDebt, baseFiles = {}, removed = [] }) {
   const root = mkdtempSync(join(tmpdir(), "skill-evals-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (entries) => {
@@ -41,10 +41,12 @@ function lint(t, { files, debt = {}, untracked = {}, args = [], baseDebt }) {
   };
   git("init", "-q");
   if (baseDebt !== undefined) {
-    write(baseDebt === null ? { "README.md": "base\n" } : { "scripts/ci/skill-evals-debt.json": JSON.stringify(baseDebt) });
+    write({ "README.md": "base\n", ...baseFiles });
+    if (baseDebt !== null) write({ "scripts/ci/skill-evals-debt.json": JSON.stringify(baseDebt) });
     git("add", "-A");
     git("commit", "-q", "-m", "base");
     args = [...args, "--base", git("rev-parse", "HEAD")];
+    if (removed.length) git("rm", "-q", "-r", "--", ...removed);
   }
   write({ "scripts/ci/skill-evals-debt.json": JSON.stringify(debt), ...files });
   git("add", "-A");
@@ -140,6 +142,16 @@ for (const [name, item] of [
   });
 }
 
+test("a copied structured task with its keys in another order counts once", () => {
+  const rows = [0, 1, 2, 3].map((i) => ({ input: { script: "run.py", args: [`${i}`] }, assertions: ["works"] }));
+  rows.push({ input: { args: ["0"], script: "run.py" }, assertions: ["works"] });
+  assert.equal(countUsableCases(JSON.stringify(rows)), 4);
+  // Array order still matters: the same arguments in another order are another task.
+  rows.push({ input: { script: "run.py", args: ["b", "a"] }, assertions: ["works"] });
+  rows.push({ input: { script: "run.py", args: ["a", "b"] }, assertions: ["works"] });
+  assert.equal(countUsableCases(JSON.stringify(rows)), 6);
+});
+
 test("cases are found under every list name the suites use", () => {
   for (const key of ["evals", "cases", "scenarios"]) assert.equal(countUsableCases(suite(3, key)), 3);
 });
@@ -198,11 +210,55 @@ for (const [name, baseDebt, debt, count, status, expected] of [
 ]) {
   test(`--base: ${name}`, (t) => {
     const files = { ...skill("old", suite(count)), ...("fresh" in debt ? skill("fresh") : {}) };
-    const result = lint(t, { files, debt, baseDebt });
+    const result = lint(t, { files, debt, baseDebt, baseFiles: skill("old") });
     assert.equal(result.status, status, result.output);
     assert.match(result.output, expected);
   });
 }
+
+test("--base without a list yet: a skill new in the pull request cannot be listed", (t) => {
+  const files = { ...skill("old", suite(1)), ...skill("fresh") };
+  const result = lint(t, { files, debt: { old: 1, fresh: 0 }, baseDebt: null, baseFiles: skill("old") });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /fresh is new in the list/);
+  assert.doesNotMatch(result.output, /old is new/);
+});
+
+// SKILL.md text long enough for git to pair an identical copy as a rename and to tell another one apart.
+const body = (words) => `# ${words}\n\n${Array.from({ length: 12 }, (_, i) => `${words} line ${i}`).join("\n")}\n`;
+const moveBase = (count) => ({
+  [`skills/golem-powers/eli5/SKILL.md`]: body("explain simply"),
+  [`skills/golem-powers/eli5/evals/evals.json`]: suite(count),
+});
+const movedTo = (name, text, count) => ({
+  [`skills/golem-powers/${name}/SKILL.md`]: text,
+  [`skills/golem-powers/${name}/evals/evals.json`]: suite(count),
+});
+
+for (const [name, files, debt, status, expected] of [
+  ["a pure rename keeps its entry", movedTo("eli6", body("explain simply"), 2), { eli6: 2 }, 0, /1 known short skills remain/],
+  ["a rename may raise its entry", movedTo("eli6", body("explain simply"), 3), { eli6: 3 }, 0, /1 known short skills remain/],
+  ["a rename must drop the old entry", movedTo("eli6", body("explain simply"), 2), { eli5: 2, eli6: 2 }, 1, /eli5 is not a skill any more/],
+  ["a rename may not lower its entry",movedTo("eli6", body("explain simply"), 1), { eli6: 1 }, 1, /eli6 is listed as 1, down from 2/],
+  ["deleting one skill and adding another gives no credit", movedTo("other", body("route the fleet"), 2), { other: 2 }, 1, /other is new in the list/],
+]) {
+  test(`--base: ${name}`, (t) => {
+    const result = lint(t, {
+      files, debt, baseDebt: { eli5: 2 }, baseFiles: moveBase(2), removed: ["skills/golem-powers/eli5"],
+    });
+    assert.equal(result.status, status, result.output);
+    assert.match(result.output, expected);
+  });
+}
+
+test("--base: one old name gives credit to one new name only", (t) => {
+  const files = { ...movedTo("eli6", body("explain simply"), 2), ...movedTo("eli7", body("explain simply"), 2) };
+  const result = lint(t, {
+    files, debt: { eli6: 2, eli7: 2 }, baseDebt: { eli5: 2 }, baseFiles: moveBase(2), removed: ["skills/golem-powers/eli5"],
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /eli[67] is new in the list/);
+});
 
 test("a listed skill that no longer exists fails", (t) => {
   const { status, output } = lint(t, { files: skill("good", suite(5)), debt: { gone: 0 } });
