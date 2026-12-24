@@ -33,6 +33,9 @@ SHAPE_BYTES = 1_048_576
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
 NAME_UNLISTED = "--name-unlisted-types"
+# Text spellings of the fixture folder, and originals that must hold however they are mixed.
+SPELLINGS = ("/sample/", "/sample//", "//sample", "///sample", "/./sample", "/sample/.", "//./sample/.//")
+DOTDOT = ("/a/../sample", "/sample/..", "//a/../sample", "/a/./../sample/", "/a//..//sample/.")
 INVALID_TAGS = ("Upper", "under_score", "1first", "a"*41, "newline\n", 1, [], None, "")
 
 
@@ -1219,6 +1222,79 @@ print(obj if"""))
             with self.subTest(reason=reason):
                 self.invoke(ASK, dict(ANSWER, cwd="/elsewhere", **fields), folders="any", reason=reason)
                 self.assertNotIn(b"/elsewhere", self.stdout)
+
+    def fresh(self):
+        self.runs = getattr(self, "runs", 0) + 1
+        self.output = self.output.with_name(f"candidate-{self.runs}")
+
+    def folders_of(self, *cwds, pin_cwd="/sample"):
+        """Admit ASK in /sample, then one row per folder. Return the private folder record."""
+        self.fresh()
+        self.invoke(ASK, *(dict(ANSWER, cwd=cwd) for cwd in cwds), folders="any", pin_cwd=pin_cwd)
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        return checks["moves"], checks["folder_rows"]
+
+    @staticmethod
+    def clear_flags(unit):
+        unit.update(uncertainty=[])
+        unit["copies"][0].update(uncertainty=[])
+
+    def test_folder_spelling_rows(self):
+        self.assertEqual(self.folders_of(*SPELLINGS), ([], {"/sample": 1 + len(SPELLINGS)}))
+
+    def test_folder_spelling_rows_strict(self):
+        self.invoke(ASK, *(dict(ANSWER, cwd=cwd) for cwd in SPELLINGS))
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertFalse(checks.keys() & {"moves", "folder_rows"})
+
+    def test_folder_spelling_pin(self):
+        for cwd in SPELLINGS:
+            with self.subTest(cwd=cwd):
+                self.assertEqual(self.folders_of("/sample", pin_cwd=cwd), ([], {"/sample": 2}))
+
+    def test_folder_spelling_pin_strict(self):
+        for cwd in SPELLINGS:
+            with self.subTest(cwd=cwd):
+                self.fresh()
+                self.invoke(ASK, ANSWER, pin_cwd=cwd)
+
+    def test_folder_real_moves(self):
+        real, link = self.root / "real", self.root / "link"
+        real.mkdir()
+        link.symlink_to(real, target_is_directory=True)
+        # Different folders by text: same prefix, case, Unicode form, link, names made of dots, root.
+        path = ["/sample", "/a/b", "/a/bc", "/a/b", "/a/B", "/a/caf\u00e9", "/a/cafe\u0301",
+                str(real), str(link), "/a/b", "/a/.b", "/a/b", "/a/b/...", "/"]
+        # Each stop is reported in two spellings, so it is one move and two rows.
+        moves, rows = self.folders_of(*(cwd for stop in path[1:] for cwd in (stop, "/" + stop + "/.")))
+        self.assertEqual(moves, [{"line": 2 * i, "from": path[i - 1], "to": path[i]} for i in range(1, len(path))])
+        self.assertEqual(rows, {cwd: 1 if cwd == "/sample" else 2 * path.count(cwd) for cwd in path})
+
+    def test_folder_real_moves_strict(self):
+        for cwd in ("/sampler", "/sample/b", "/Sample", "/"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), reason="other_cwd")
+
+    def test_folder_refusals_see_original(self):
+        # The census flags these rows first. Clear its flags to reach the producer's own refusal.
+        for cwd in (*DOTDOT, "sample", "./sample", "/sample/\n", "/sample/\x85/.", 7):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), mutate=self.clear_flags, folders="any", reason="other_cwd")
+        for cwd in (DOTDOT[0], DOTDOT[2], "sample", None):
+            with self.subTest(cwd=cwd, strict=True):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), mutate=self.clear_flags, reason="other_cwd")
+
+    def test_folder_pin_refusals(self):
+        for cwd in (*DOTDOT, "sample", "/sample/\n"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, ANSWER, pin_cwd=cwd, folders="any", reason="scope")
+        # A strict pin is refused even when every row repeats its exact text.
+        for cwd in ("/sample/\n", "/sample/\x85/."):
+            with self.subTest(cwd=cwd, strict=True):
+                self.fresh()
+                self.invoke(dict(ASK, cwd=cwd), dict(ANSWER, cwd=cwd), pin_cwd=cwd, reason="scope")
+        self.fresh()
+        self.invoke(ASK, ANSWER, pin_cwd=DOTDOT[0], reason="scope")
 
     def test_bad_block(self):
         self.invoke(ASK, message("assistant", [dict(type="text", text="x"), dict(type="future")]),
